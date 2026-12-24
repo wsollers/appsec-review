@@ -117,8 +117,8 @@ a description that such a call contradicted. The claim is then undecided with `d
 - **How long it counts:** In all later rounds that continue this one, until the Lean text changes. The wrong text
   counts again if it comes back. `kept_description_tests` of the round keeps it. The comparison
   [runs the input again](job_lean_correspondence.md#whether-a-description-fits) with a corrected text, so a call that
-  this text doesn't allow either counts against it too. Without its input, a contradiction also counts against the
-  corrected text.
+  this text doesn't allow either counts against it too. If the input was too long to be kept, the contradiction
+  counts against every corrected text, until the function's code changes. The decision and the report say so.
   A later comparison that passes doesn't end it, because the records don't show whether the same call was checked
   again ([T-5294](../TODO.md)). If the comparison itself was at fault, start a run that continues no earlier round.
 - **The order of the claims doesn't matter.** What the search for one claim finds also stops the refutations that this
@@ -126,6 +126,10 @@ a description that such a call contradicted. The claim is then undecided with `d
 - **A missing record** can hide a contradiction. If a function was compared but has no readable record for a
   description, the claim is undecided with `description_tests_missing`, and a gap gives the number for each
   contract.
+- **A corrected text that was not tried** with the input that broke the old one can be just as wrong. If the
+  comparison couldn't judge that call, the claim is undecided with `description_tests_missing` too, and
+  `calls.unsettled` gives the reason. The gap of the comparison has the same text. It ends when a later comparison
+  judges the call. [What counts as an answer](job_lean_correspondence.md#whether-a-description-fits)
 - **What the comparisons didn't show** doesn't stop a refutation, but the result says it for each assumption.
   `untried` lists what an outside function may do and never did when the functions of the decision were compared,
   for example `throws (compared: parse)`. `any call` means that no agreed input called it. `calls.unchecked` lists the
@@ -209,11 +213,14 @@ no claim is refuted (`correspondence_missing`), and a gap names what was lost.
 
 The [model comparison](job_lean_correspondence.md#which-lines-the-inputs-reached) says something about the code that its
 inputs ran and nothing about the rest. A model can be wrong there without any sign of it. A finding is therefore
-only refuted if an input on which the model and the compiled function agreed ran the code that the finding names.
+only refuted if inputs on which the model and the compiled function agreed ran all the code that the finding names.
 Otherwise it is undecided with `claimed_place_not_compared`, and the search for a proof doesn't start.
 
 - **Which lines count:** Every named line that has code, in every function of the statement that contains it. That
   includes code from a header that the compiler put into the function.
+- **A line that ran only in part** counts as not run. In `if (p) free(p);` every call evaluates the condition, but if
+  `p` was always null, nothing shows that the model of the call is right. The reason says `ran only a part of` for
+  such lines and `no agreed input … ran` for lines that never ran.
 - **A finding about a whole function** needs all of the function's recorded lines. It is one that gives no lines, or
   only lines before the first one with code. The line on which a function begins isn't enough, because every call
   reaches it.
@@ -229,9 +236,8 @@ What the comparisons left out elsewhere doesn't stop a refutation, but the resul
 - `correspondence[].lines` lists for each function the code that no agreed input ran (`not_reached`), the lines of
   which only a part ran (`partly_reached`), files whose lines can't be found again (`unplaced`), and how many inputs
   returned (`returned`). It is left out if nobody recorded it.
-- `claimed_lines` is about the finding's own lines. `partly_reached` are those of which only a part ran, such as an
-  `if (a && b)` whose second condition was never evaluated. `no_code` are those without recorded code, next to others
-  that ran. The field is left out if there are none.
+- `claimed_lines` is about the finding's own lines. `no_code` are those without recorded code, next to others that
+  ran. The field is left out if there are none.
 
 Code that no input can reach looks the same as code that the inputs missed. A finding there stays undecided
 ([T-5297](../TODO.md#t-5297-refute-findings-about-code-that-no-input-can-reach)).
@@ -293,8 +299,10 @@ those with this field in at least one assumption. Which uses are third-party is 
 
 A proof consists of groups of lemmas. Each group is about one function and is a Lean module of its own.
 
-1. **The question:** The writer gets the statement, the model of the claimed function, the signatures of
-   the functions it calls, and every lemma that was already proved about them.
+1. **The question:** The writer gets the statement, the model of the claimed function, the functions it
+   calls, and every lemma that was already proved about them. The code of called functions has 40,000
+   characters of room. If some is left, the functions behind the called ones follow, nearest first. Where a
+   function already has a lemma, only the functions that the lemma names follow.
 2. **Its answer** is one of three:
    - *Lemmas* for the statement or for a loop on the way to it. The job compiles them.
    - *What it needs* to know about a called function. The job asks for lemmas about that function first, in

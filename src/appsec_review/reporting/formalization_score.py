@@ -521,6 +521,12 @@ def object_fact_errors(cases: Sequence[Case], method: str, beside: Mapping[str, 
         name: _wrong_among(filter(near, cases), method)(rests) for name, near in beside.items()}}
 
 
+def untried_code_errors(cases: Sequence[Case], method: str) -> dict[str, Any]:
+    """The same for refutations whose models have code that no comparison ran. The claimed place itself always ran."""
+    wrong = _wrong_among(cases, method)
+    return {"untried_code": wrong(lambda row: row.untried_code), "others": wrong(lambda row: not row.untried_code)}
+
+
 def left_undecided(item: FindingSet, rests: Callable[[Answer], bool]) -> FindingSet:
     """The same answers, with every refutation that ``rests`` picks left undecided."""
     def changed(row: Answer) -> Answer:
@@ -1146,7 +1152,9 @@ def _refutations(sets: Sequence[FindingSet]) -> list[dict[str, Any]]:
                                "ruled_out_inputs": {"all": ruled_out_errors(cases, method),
                                                     "certain": ruled_out_errors(certain, method)},
                                "object_facts": {"all": object_fact_errors(cases, method, beside),
-                                                "certain": object_fact_errors(certain, method, beside)}})
+                                                "certain": object_fact_errors(certain, method, beside)},
+                               "untried_code": {"all": untried_code_errors(cases, method),
+                                                "certain": untried_code_errors(certain, method)}})
     return result
 
 
@@ -1201,6 +1209,7 @@ def score(sets: Sequence[FindingSet], *, planted: Mapping[str, Any] | None = Non
          "callers_rule_out_input": case.answers[PIPELINE].callers_rule_out_input,
          "described": list(case.answers[PIPELINE].described), "stops_only": list(case.answers[PIPELINE].stops_only),
          "third_party": list(case.answers[PIPELINE].third_party), "object_facts": case.answers[PIPELINE].object_facts,
+         "untried_code": case.answers[PIPELINE].untried_code,
          "cause": causes.get((item.list_id, case.label.finding_id), "not assigned yet")}
         for item in sets for case in item.cases if wrongly_dismissed(case, PIPELINE)]
     result["refutations"] = _refutations(sets)

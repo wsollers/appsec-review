@@ -18,7 +18,7 @@ from appsec_review.lean.determination.result import NamedValue, NativeReproducti
 from appsec_review.lean.determination.reuse import UNFINISHED
 from appsec_review.lean.determination.run_record import JobState
 from appsec_review.lean.determination.source_lists import rules_out_yes
-from appsec_review.lean.determination.statement_check import StatementCheck, map_problem, start_problem
+from appsec_review.lean.determination.statement_check import StatementCheck, map_problem, start_problem, state_problem
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     AssumptionSupport,
@@ -560,6 +560,8 @@ def _calls_line(calls: RecordedCalls) -> str:
     """What real calls said about a description of an outside function."""
     if calls.contradictions:
         return f"A real call contradicts it: {calls.contradictions[0]}."
+    if calls.unsettled:
+        return f"Not settled: {'; '.join(calls.unsettled)}."
     if calls.missing:
         return f"The records of real calls are missing for {many(calls.missing, 'compared function')}."
     if calls.checked:
@@ -706,12 +708,8 @@ def _evidence(row: FindingDecision, places: Places) -> Iterator[Block]:
         lines.append(f"The model was compared with the compiled code for {many(len(result.correspondence), 'function')}. "
                      f"Weakest level: {words(weakest.level)}.")
     if result.claimed_lines:
-        if result.claimed_lines.partly_reached:
-            lines.append(("Test inputs ran only a part of the claimed code at ",
-                          *_line_ranges(result.claimed_lines.partly_reached), "."))
-        if result.claimed_lines.no_code:
-            lines.append(("The comparison recorded no code at ", *_line_ranges(result.claimed_lines.no_code),
-                          ". There is none, or it only runs while an exception passes through."))
+        lines.append(("The comparison recorded no code at ", *_line_ranges(result.claimed_lines.no_code),
+                      ". There is none, or it only runs while an exception passes through."))
     if result.satisfiability:
         lines.append(("Input that meets all assumptions" + (" and reaches the claimed situation" if
                       result.satisfiability.exercised else ""), ": ", *_values(result.satisfiability.inputs), "."))
@@ -793,7 +791,8 @@ def _native_lines(row: FindingDecision) -> Iterator[Line]:
         yield ("A stand-in answered for ", Code(answer.symbol), f": {answer.result}")
     if found.satisfies_limits is False:
         yield "The input breaks a limit that the callers are said to keep."
-    for problem in (start_problem(native, row.contract), map_problem(native, row.contract)) if row.contract else ():
+    for problem in (start_problem(native, row.contract), map_problem(native, row.contract),
+                    state_problem(native)) if row.contract else ():
         if problem is not None:
             yield f"Not enough to confirm the finding: {problem}."
 

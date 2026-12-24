@@ -41,7 +41,7 @@ from appsec_review.jobs.cpp_index_scopes import IndexScope, accepted_cpp_scopes,
 from appsec_review.jobs.lean_code import lean_code_identity
 from appsec_review.lean.determination._fields import is_source_path, plain
 from appsec_review.lean.determination.answering import ContractChoice, choose_contracts
-from appsec_review.lean.determination.bundle import RoundBundle, load_bundle
+from appsec_review.lean.determination.bundle import Opened, RoundBundle, load_bundle
 from appsec_review.lean.determination.changes import ReboundContract, rebind_contract
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.dependencies import DecisionState
@@ -211,6 +211,8 @@ class _Generation:
     scope_loader: ScopeLoader
     components: dict[str, dict[str, Any]] = field(default_factory=dict)
     not_applicable: list[dict[str, Any]] = field(default_factory=list)
+    #: What the previous rounds have in common, so that it is parsed once.
+    opened: Opened = field(default_factory=dict)
     gaps: list[dict[str, Any]] = field(default_factory=list)
     folders: dict[tuple[str, str], str] = field(default_factory=dict)
     lean: LeanTools | None = None
@@ -648,7 +650,7 @@ class _Generation:
         if configured is not None:
             assert self.lean is not None
             try:
-                previous = load_bundle(self.repository / configured.path, configured.sha256)
+                previous = load_bundle(self.repository / configured.path, configured.sha256, self.opened)
                 plan = tuple(plan_upkeep(previous, DecisionState(
                     contract, manifest, profile.graph, {}, self.lean.tool, NOT_A_DECISION, NOT_A_DECISION),
                     outside_digests(contract, manifest)).items)

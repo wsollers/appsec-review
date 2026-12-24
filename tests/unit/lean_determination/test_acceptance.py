@@ -493,6 +493,44 @@ def test_a_run_says_whether_its_keys_were_in_order_only_if_that_was_checked() ->
         closed(whole)
 
 
+def with_state(result: DeterminationResult, *wrong: str, checked: bool = True) -> DeterminationResult:
+    assert result.counterexample is not None and result.counterexample.native is not None
+    return with_part("counterexample", native=replace(
+        result.counterexample.native, unproven_state=wrong if checked else None))(result)
+
+
+UNKNOWN_STATE = ("no program is known to have the library objects that the run started with in its variables "
+                 "(rows: std::list<int>)")
+NOT_CHECKED = "nothing checked the library objects in the variables that the run started with"
+
+
+@pytest.mark.parametrize("wrong, checked, problem", [
+    (("rows: std::list<int>",), True, UNKNOWN_STATE), ((), False, NOT_CHECKED)], ids=["unknown state", "not checked"])
+def test_a_library_object_that_no_program_may_have_confirms_nothing(wrong: tuple[str, ...], checked: bool, problem: str) -> None:
+    target, row, proposition, state = case()
+    good = confirmed(target, row, proposition)
+    result = with_state(good, *wrong, checked=checked)
+    assert check_determination(good, row, proposition, state) == ()
+    assert check_determination(result, row, proposition, state) == (problem,)
+    assert check_determination(reopened(result, R.LIBRARY_STATE_NOT_CHECKED, "parse"), row, proposition, state) == ()
+    assert check_determination(reopened(good, R.LIBRARY_STATE_NOT_CHECKED, "parse"), row, proposition, state) == (
+        "the result keeps no failure of a run that started with an unchecked library object in a variable",)
+    whole = confirmed(target, row, proposition, run=native("network", V.ReproductionLevel.PROGRAM))
+    assert check_determination(whole, row, proposition, state) == (), "a program sets its variables up itself"
+
+
+def test_a_run_says_what_the_check_of_its_variables_found() -> None:
+    target, row, proposition, _ = case()
+    good = confirmed(target, row, proposition)
+    for result in (good, with_state(good, "rows: std::list<int>"), with_state(good, checked=False)):
+        assert closed(result) == result
+    assert '"unproven_state": []' in json.dumps(closed(good).to_dict())
+    assert "unproven_state" not in json.dumps(closed(with_state(good, checked=False)).to_dict())
+    whole = with_state(confirmed(target, row, proposition, run=native("network", V.ReproductionLevel.PROGRAM)))
+    with pytest.raises(ValueError, match="is a run of the whole program, which sets its variables up itself"):
+        closed(whole)
+
+
 @pytest.mark.parametrize("reason", sorted(R))
 def test_a_result_can_be_written_with_every_reason(reason: V.UndecidedReason) -> None:
     schema = json.loads((ROOT / "docs/schemas/lean/lean-determination-result.schema.json").read_text(encoding="utf-8"))

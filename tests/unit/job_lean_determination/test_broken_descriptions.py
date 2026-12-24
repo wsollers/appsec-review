@@ -11,27 +11,32 @@ from appsec_review.lean.compare.inputs import read_case
 from appsec_review.lean.determination.bundle import RoundBundle
 from appsec_review.lean.determination.claims import Claim, SourceLocation
 from appsec_review.lean.determination.counterexample import BrokenDescription, SearchResult
+from appsec_review.lean.determination.description_tests import input_sha256
+from appsec_review.lean.determination.model import RepeatedInput
 from appsec_review.lean.determination.proposition import FrozenProposition
 from tests.unit.job_lean_determination.run import Given, Ran, edited, finding, passes, run, target
 from tests.unit.job_lean_determination.test_rounds import REFUTED, first, given, pinned
 from tests.unit.lean_determination.examples import Target, describing, freeze, sha
 
 STOPPED = ("undecided", "description_contradicted")
+INPUT = "case 0 0 1 i 1"
 
 
 def broke(statement: FrozenProposition, **changes: Any) -> SearchResult:
     """A search in which the real ``recv`` did what its description rules out, and the model did the same as the code."""
     return passes(statement, contradictions=(BrokenDescription(
-        "external:recv", statement.function_id, "case 0 0 1 i 1", 0, "returns", "it did not return", ("-O0",), sha("binary"), 1,
+        "external:recv", statement.function_id, INPUT, 0, "returns", "it did not return", ("-O0",), sha("binary"), 1,
         sha(f"log of {statement.function_id}")),), **changes)
 
 
 def descriptions() -> tuple[Target, Target]:
-    """A target whose contract says something wrong about ``recv``, and the same target with corrected words."""
+    """A target whose contract says something wrong about ``recv``, and the same target with corrected words, which
+    the call that broke the wrong ones fits."""
     wrong = pinned(target(**describing("parse")))
     fact, = wrong.facts
     return wrong, replace(wrong, name="corrected", facts=(
-        replace(fact, statement="recv returns or ends.", lean_expr="returns or ends"),))
+        replace(fact, statement="recv returns or ends.", lean_expr="returns or ends"),),
+        recorded=(("parse", {"repeated": (RepeatedInput(input_sha256(INPUT)),)}),))
 
 
 def in_unrelated(place: Target) -> Claim:
@@ -103,6 +108,8 @@ def test_a_corrected_description_ends_it_until_the_wrong_one_is_back(tmp_path: P
     def after(place: Target, name: str, previous: RoundBundle) -> Ran:
         return run(tmp_path, given(place), name=name, previous=[previous])
 
+    untried = after(replace(right, recorded=()), "run-1b", before.as_round())
+    assert untried.decided == {"V-1": ("undecided", "description_tests_missing")}
     corrected = after(right, "run-2", before.as_round())
     assert corrected.decided == REFUTED
     saved = corrected.as_round(before.as_round())

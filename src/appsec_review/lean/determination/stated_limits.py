@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING
 
 from .blind_spots import rule_of, words_of
 from .claims import Claim
-from .container_ends import called_directly, without_arguments
+from .container_ends import called_directly
 from .expressions import Term, parameters_of, reads_memory, show
 from .member_bounds import OF_A_NUMBER, ORDER, RANGES, moved_from, places_of, said_by
 from .model import ModelFunction, ModelManifest, ModelParameter
@@ -60,8 +60,7 @@ _HANDS_OUT = frozenset({
     "pop_back", "remove_prefix", "remove_suffix", "first", "last", "subspan"})
 # The same from outside the class, such as ``std::data(v)``.
 _FREE = re.compile(r"std::(?:ranges::\w+::_)?(C?R?(?:Begin|End|Data)|c?r?(?:begin|end)|data)(?:::operator\(\))?")
-_TO_ONE = re.compile(r"[\w: ]+&{1,2}")
-_TO_VALUE = re.compile(r"(?:const )?(?:[\w: ]+ \()?([\w: ]+?|.*\*)\)? ?\*(?: const)?")
+_TO_VALUE = re.compile(r"(?:const )?(?:[\w: ]+ \()?([\w: ]+?|.*\*(?: const)?)\)? ?(?:\*(?: const)?|&{1,2})")
 _SIZES = {name: size for size, names in {
     1: ("bool", "char", "signed char", "unsigned char"), 2: ("short", "unsigned short"), 4: ("int", "unsigned int", "float"),
     8: ("long", "unsigned long", "long long", "unsigned long long", "double")}.items() for name in names}
@@ -181,10 +180,9 @@ def _is_one_object(function: ModelFunction, row: ModelParameter, at: int | None,
     if at is None or at < 0 or size.low is None or size.low != size.high:
         return False
     pointer = _TO_VALUE.fullmatch(row.source_type)
-    if pointer is not None and at == 0 and size.low == (8 if pointer[1].endswith("*") else _SIZES.get(pointer[1])):
+    if pointer is not None and at == 0 and size.low == (8 if "*" in pointer[1] else _SIZES.get(pointer[1])):
         return True
-    return _TO_ONE.fullmatch(without_arguments(row.source_type)) is not None or any(
-        own.parameter == row.name and own.size >= at + size.low for own in function.own_objects)
+    return any(one.parameter == row.name and one.size >= at + size.low for one in (*function.object_sizes, *function.own_objects))
 
 
 def _is_above_another(name: str, leaf: Term, holds: bool) -> bool:

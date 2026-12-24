@@ -350,9 +350,9 @@ TABLE_TYPES = "".join(f"""
 """ for n, name, of in ((130, "table", "!110"), (132, "title", "!60")))
 
 
-def with_variables(tmp: Path, own: bool, *needs: str) -> tuple[list[Case], Callable[[Case], bool | None]]:
-    """Inputs of ``item`` for a statement that names variables of its own file or of another one, and the check."""
-    ir = typed()
+def searched(tmp: Path, own: bool, *needs: str, ir: str = "") -> tuple[list[Case], C.Typed, stated.Stated]:
+    """Inputs of ``item`` for a statement that names variables of its own file or of another one."""
+    ir = ir or typed()
     with_both = ir.replace("define", TABLES + "define", 1) + TABLE_TYPES
     runner = comparer(tmp, ir=with_both if own else ir)
     if not own:
@@ -364,9 +364,13 @@ def with_variables(tmp: Path, own: bool, *needs: str) -> tuple[list[Case], Calla
         ModelVariable("title", "title", "std::string", 32, False))))
     start = Entry("item", (UNIT, "item"), scene.statement(NO_UB))
     plan = C.planned(runner, start, 200, 1)
-    known, said = C.Typed.of(runner, start, plan.translated), stated.read(start.statement, start.space)
-    return plan.cases, lambda case: ascending(
-        Attempt(known.types, known.rows, said, case, (), random.Random(0), known.held))
+    return plan.cases, C.Typed.of(runner, start, plan.translated), stated.read(start.statement, start.space)
+
+
+def with_variables(tmp: Path, own: bool, *needs: str) -> tuple[list[Case], Callable[[Case], bool | None]]:
+    """The same inputs, and the check of their maps."""
+    found, known, said = searched(tmp, own, *needs)
+    return found, lambda case: ascending(Attempt(known.types, known.rows, said, case, (), random.Random(0), known.held))
 
 
 def variable(case: Case, name: str) -> int:

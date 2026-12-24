@@ -405,6 +405,17 @@ def test_a_null_argument_is_a_null_dereference_only_when_the_native_code_used_it
     assert (unknown.kind, unknown.reproduced) == (K.NULL_DEREFERENCE, True)
 
 
+def test_an_address_made_from_null_is_a_null_dereference_where_the_native_code_uses_it() -> None:
+    """The model stops at the address itself. No sanitizer does, so the crash can be on a later line."""
+    for line in (2, 9):
+        crash = report("SEGV on unknown address 0x00000000000c", line, access="read")
+        found = examined("nullArith", crash, K.NULL_DEREFERENCE)
+        assert (found.kind, found.place, found.reproduced) == (K.NULL_DEREFERENCE, ("src/row.c", line), True)
+        assert not examined("nullArith", crash, K.INVALID_POINTER_ARITHMETIC).reproduced
+    for other in (Run("ok"), report("SEGV on unknown address 0x7f0000001000", 9)):
+        assert not examined("nullArith", other, K.NULL_DEREFERENCE).reproduced
+
+
 def test_an_uninitialized_read_needs_the_memory_build() -> None:
     quiet = Run("ok")
     missing = examined("uninitRead", quiet, K.UNINITIALIZED_READ)
@@ -851,8 +862,22 @@ def test_an_input_with_a_map_that_a_program_can_build_is_preferred(
     example = result.counterexample
     assert result.as_claimed and example is not None and example.native is not None
     assert example.native.map_keys_ascending is ordered
-    assert sum("maps are not known to be in order" in note for note in result.entry_notes) == (0 if ordered else notes)
+    assert sum("no program is known to have" in note for note in result.entry_notes) == (0 if ordered else notes)
     assert not ordered or int(next(v.value for v in example.inputs if v.name == "n"), 16) >= least
+
+
+@pytest.mark.parametrize("started, notes", ((False, 0), (True, 1)), ids=("the function", "an entry"))
+@pytest.mark.parametrize("least, known", ((3, True), (10**10, False)), ids=("some", "none"))
+def test_an_input_with_library_objects_that_a_program_can_have_is_preferred(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, started: bool, notes: int, least: int, known: bool) -> None:
+    wrong = ("rows: std::list<int>",)
+    monkeypatch.setattr(C, "unproven", lambda case, *_: () if case.args[1][1] >= least else wrong)
+    result = search(question(tmp_path, entry=started), FEW)
+    example = result.counterexample
+    assert result.as_claimed and example is not None and example.native is not None
+    assert example.native.unproven_state == (() if known else wrong)
+    assert sum("no program is known to have" in note for note in result.entry_notes) == (0 if known else notes)
+    assert not known or int(next(v.value for v in example.inputs if v.name == "n"), 16) >= least
 
 
 def test_finding_nothing_gives_no_evidence(tmp_path: Path) -> None:

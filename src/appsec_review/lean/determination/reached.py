@@ -90,47 +90,42 @@ class ClaimedCode:
     """What the comparison of one function ran of a claimed place.
 
     ``whole`` says that the claim is about the function as a whole. ``problem`` says why the comparison doesn't
-    support a refutation. ``partly`` and ``coded`` are lines of the claimed file, or of all files for a whole function.
+    support a refutation. ``coded`` are the claimed lines with code.
     """
 
     whole: bool
     problem: str | None
-    partly: tuple[CodeLines, ...] = ()
     coded: frozenset[int] = frozenset()
 
 
 def claimed_code(place: SourceLocation, name: str, row: FunctionFingerprint, found: Placed | None) -> ClaimedCode:
     """Whether agreed inputs ran the claimed code of a function.
 
-    A place that only names the function, or that ends before its first line with code, is about the whole function.
-    All its code must have run then, because a vague claim can't be easier to refute than an exact one. The line where
-    a function begins counts as run on every call, so on its own it shows nothing.
+    All code of a claimed line has to have run: ``if (p) free(p);`` can have a wrong model although every call runs a
+    part of it. A place that only names the function, or that ends before its first line with code, is about the whole
+    function, because a vague claim can't be easier to refute than an exact one. The line where a function begins
+    counts as run on every call, so on its own it shows nothing.
     """
     if found is None:
         return ClaimedCode(False, f"nothing shows which lines of {name} its comparison ran")
     here, lines = found.of(place.path), _lines(place)
     begins = row.start_line if row.source_path == place.path else None
-    coded = {*here.reached, *here.not_reached} - {begins}
-    if claimed := frozenset(coded.intersection(lines)):
-        missed = claimed - {*here.reached}
-        return ClaimedCode(False, _not_run(name, tuple(ranges(place.path, missed, sorted(coded)))) if missed else None,
-                           tuple(ranges(place.path, claimed & {*here.not_reached} - missed)), claimed)
+    recorded = {*here.reached, *here.not_reached}
+    coded = recorded - {begins}
+    if coded.intersection(lines):
+        return ClaimedCode(False, _left_out(name, [here], lines), frozenset(recorded.intersection(lines)))
     if not _about_all(lines, row, place.path, coded):
         text = _text(place.path, lines[0], lines[-1])
         if any(places.source_path == place.path for places in found.lost):
             return ClaimedCode(False, f"the comparison of {name} was made in an earlier snapshot, and nothing shows whether "
                                       f"it ran the code that is now at {text}")
         return ClaimedCode(False, f"the comparison of {name} recorded no code at {text}")
-    left = [item for places in found.rows for item in ranges(
-        places.source_path, {*places.not_reached} - {*places.reached}, sorted({*places.reached, *places.not_reached}))]
-    left += [item for places in found.lost for item in ranges(
-        places.source_path, {*places.not_reached} - {*places.reached})]
-    if left:
-        return ClaimedCode(True, f"the claim is about all of {name}, but {_not_run(name, tuple(left))}")
-    if not any(places.reached for places in (*found.rows, *found.lost)):
+    everywhere = (*found.rows, *found.lost)
+    if left := _left_out(name, everywhere):
+        return ClaimedCode(True, f"the claim is about all of {name}, but {left}")
+    if not any(places.reached for places in everywhere):
         return ClaimedCode(True, f"the comparison of {name} recorded no code that it ran")
-    return ClaimedCode(True, None, tuple(item for places in found.rows for item in ranges(
-        places.source_path, {*places.not_reached} & {*places.reached})), frozenset(lines))
+    return ClaimedCode(True, None, frozenset(lines))
 
 
 def _lines(place: SourceLocation) -> range:
@@ -153,10 +148,23 @@ def _about_all(lines: range, row: FunctionFingerprint, path: str, coded: Iterabl
                    for code in row.code_elsewhere)
 
 
-def _not_run(name: str, left: tuple[CodeLines, ...]) -> str:
+def _left_out(name: str, found: Iterable[ComparedPlaces], lines: Iterable[int] | None = None) -> str | None:
+    """The code that no agreed input ran, or None. Lines of which a part ran are named apart from the others."""
+    never, partly = list[CodeLines](), list[CodeLines]()
+    for places in found:
+        reached, left = {*places.reached}, {*places.not_reached}
+        coded = sorted(reached | left)
+        left = left if lines is None else left.intersection(lines)
+        never.extend(ranges(places.source_path, left - reached, coded))
+        partly.extend(ranges(places.source_path, left & reached, coded))
+    return ", and ".join(text + _named(rows) for text, rows in (
+        (f"no agreed input of the comparison of {name} ran ", never),
+        (f"the agreed inputs of the comparison of {name} ran only a part of ", partly)) if rows) or None
+
+
+def _named(left: list[CodeLines]) -> str:
     named = ", ".join(_text(row.source_path, row.start_line, row.end_line) for row in left[:_NAMED_PLACES])
-    more = f" and {len(left) - _NAMED_PLACES} more places" if len(left) > _NAMED_PLACES else ""
-    return f"no agreed input of the comparison of {name} ran {named}{more}"
+    return named + (f" and {len(left) - _NAMED_PLACES} more places" if len(left) > _NAMED_PLACES else "")
 
 
 def _text(path: str, first: int, last: int) -> str:

@@ -237,10 +237,23 @@ def test_the_memory_of_one_object_has_its_arrays_in_the_list() -> None:
         return sources(scene(f"writable(r, {size})", parameters=(("r", kind, "Ptr"),), unchecked_use=(), **changes),
                        about("CWE-125", IN_USE))
 
-    assert of("Reader &", 24) == set()
-    assert of("Reader *", 24) == {"contract"}
-    assert of("Reader *", 24, own_objects=(OwnObject("r", 24),)) == set()
-    assert of("Reader *", 48, own_objects=(OwnObject("r", 24),)) == {"contract"}
+    known = (OwnObject("r", 24),)
+    for kind in ("Reader *", "Reader &"):
+        # The type alone can be an alias of an array.
+        assert of(kind, 24) == {"contract"}
+        assert of(kind, 24, own_objects=known) == of(kind, 24, object_sizes=known) == set()
+        assert of(kind, 48, own_objects=known) == of(kind, 48, object_sizes=known) == {"contract"}
+
+
+@pytest.mark.parametrize(("kind", "size", "expected"), [
+    ("unsigned int *", 4, set()), ("const unsigned int &", 4, set()), ("size_t (unsigned long) &", 8, set()),
+    ("char &", 1, set()), ("char * const &", 8, set()), ("const char *&", 8, set()), ("Bytes (char *) *", 8, set()),
+    ("unsigned int *", 8, {"contract"}), ("char * const &", 16, {"contract"}), ("const char[8] &", 8, {"contract"}),
+    ("char *[1] &", 8, {"contract"}),
+])
+def test_a_single_number_or_pointer_has_no_unused_part(kind: str, size: int, expected: set[str]) -> None:
+    made = scene(f"writable(r, {size})", parameters=(("r", kind, "Ptr"),), unchecked_use=())
+    assert sources(made, about("CWE-125", IN_USE)) == expected
 
 
 @pytest.mark.parametrize(("name", "expected"), [

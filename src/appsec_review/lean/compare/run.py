@@ -106,8 +106,9 @@ ENDS = ["_exit", "_Exit", "quick_exit"]
 #: Functions that each build calls through the runtime, which corrects what the sanitizer does with them.
 WRAPPED = {
     "address": [
-        *("malloc", "calloc", *SIGNS, *TREES, *ENDS, "__asan_memcpy", "__asan_memmove", "__asan_memset"),
-        *("__asan_set_shadow_f8", "__asan_alloca_poison", *(f"__asan_stack_malloc_{size}" for size in range(11))),
+        *("malloc", "calloc", "realloc", *SIGNS, *TREES, *ENDS, "__asan_memcpy", "__asan_memmove", "__asan_memset"),
+        *("__cxa_allocate_exception", "__asan_set_shadow_f8", "__asan_alloca_poison"),
+        *(f"__asan_stack_malloc_{size}" for size in range(11)),
     ],
     "memory": ["_Znwm", "_Znam", *SIGNS, *TREES, *ENDS, *UNSEEN, "__msan_memcpy", "__msan_memmove", "__msan_memset"],
 }
@@ -1193,7 +1194,8 @@ class Comparer:
                         answers[a.symbol, a.arguments, a.results].add(a, before, names)
                         before += len(a.new)
             for k in [k for k in range(1, len(p.variants) + 1) if k not in detected and not out_of_time(there)]:
-                shown = [visible(model.get(cid, missing), model.get(cid + "~")) for cid in (f"{n}.{i}.0", f"{n}.{i}.{k}")]
+                shown = [visible(model.get(cid, missing), model.get(cid + "~"), context.buffers)
+                         for cid in (f"{n}.{i}.0", f"{n}.{i}.{k}")]
                 # Two models can stop at bad pointers on one line and still differ in what follows.
                 apparent = not same_outcome(*shown, locate)
                 other = apparent or not same_outcome(here, model.get(f"{n}.{i}.{k}", missing), locate)

@@ -113,6 +113,15 @@ def test_the_calls_before_an_unset_read_are_those_of_the_model(model: int, progr
         assert f"native calls look (call {model}) before it reads the indeterminate value" in verdict.why
 
 
+def test_a_load_that_native_does_not_check_can_come_before_the_calls_that_native_makes() -> None:
+    """Two loads on one line with a call between them. Native reports only the second."""
+    case = replace(CASE, unwatched=lambda site: "native does not check this load")
+    for judged, result in ((case, "inconclusive"), (CASE, "mismatch")):
+        native = unset_read(calling(parse("0 ok i 5")[1], 1), 1)
+        verdict = judge(native, parse(f"0 {UNSET}")[1], None, judged)
+        assert verdict.result == result, verdict
+
+
 def test_a_call_that_only_a_chosen_answer_could_end_is_still_a_missing_call() -> None:
     """The model had no call to choose an answer for, so the memory build stops at it."""
     memory = parse("0 unanswered look")[1]

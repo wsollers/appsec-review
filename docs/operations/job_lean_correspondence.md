@@ -35,8 +35,8 @@ the inputs that were tried. Three lists of wrong models show how strong that evi
 - `undetected_controls`: they behaved differently on an input that could be judged, and the comparison did not
   notice. One of these is enough for `none`.
 - `unexercised_controls`: they behaved the same on every input.
-- `unjudged_controls`: they behaved differently, but only on inputs that could not be judged. Nobody knows
-  whether the comparison would notice such an error.
+- `unjudged_controls`: they behaved differently, but only on inputs that could not be judged or in a way that
+  no input could show. Nobody knows whether the comparison would notice such an error.
 
 A wrong model usually replaces one rule of the function's model, such as an addition that subtracts. Where
 no rule fits, as in a function that returns its argument, the wrong models run the right one and then
@@ -50,15 +50,20 @@ could not start. Such a record says nothing about the function, and the next rou
 
 - **How the function ends:** a return with its value, an error, a stop of the program, or an exception
   with its type. A class derived from `std::runtime_error` or `std::logic_error` also has its message
-  compared, if the model describes that text.
+  compared, if the model describes that text. A stop by `abort`, `std::terminate` or a failed assertion
+  differs from one by `exit` or `_exit`. The exit status is not compared.
 - **Memory** that the caller can still reach through the arguments, the result and global data. This also
   holds where the function stops the program, for example in a failed assertion or with `_exit`.
-- **What the function leaves behind:** heap storage that it allocated and that nothing reaches any more,
-  and how many exceptions are still being handled. A handler that never ends, or a model that forgets to
-  free something, is visible only here.
+- **What the function leaves behind:** heap storage that nothing reaches any more, and how many exceptions are
+  still being handled. A handler that never ends, or a model that forgets to free something, is visible only
+  here. Storage counts if the function requested it with `new`, `malloc`, `calloc` or `realloc`, or if an outside
+  function handed it over. What an outside function allocates and keeps for itself is on neither side.
 
-The last part is left out when the model calls outside functions, when the function makes more than 4,096
-allocations, or when the function ends with an exception whose destructor is the project's own.
+The last part can't be compared when the function makes more than 4,096 allocations, or when it ends with an
+exception whose destructor is the project's own. If the model has storage that nothing reaches any more, freed or
+not, such an input is inconclusive.
+A program that ended itself doesn't show what it had freed. A wrong model that only forgets a `free` before that
+point is therefore listed under `unjudged_controls`, unless something still leads to the storage.
 
 ### Which lines the inputs reached
 
@@ -102,14 +107,26 @@ At each call the arguments and the memory behind them must agree:
 - **Bytes that were never set** count too, also in local variables. If the program stored a value and the model
   did not, that is a disagreement. A zero byte in a local variable that the model never set can be padding, which
   the compiler may clear. Such an input is inconclusive.
-- **Pointers.** If the model does not show the block behind a pointer, for example an exception object, the
-  compiled program must not have a null pointer or another object there.
+- **Pointers.** If the model does not show the block behind a pointer, the compiled program must not have a null
+  pointer or another object there.
+- **Exception objects** that the function threw, in every byte that the model knows. If a library threw the object,
+  the model knows none of them, and the input is inconclusive.
+- **A structure passed by value.** The compiled code passes on its own copy, so the copy counts and not the
+  original. If the program does not show the copy, the input is inconclusive.
+- **Bytes of a library**, for example a pointer to storage that only the library knows. The model has no value for them.
+  The program must have the same kind of byte there: one of such a pointer, or one that was never set.
 - **The number of calls**, also before an error. Only errors that the compiled program cannot notice, such as an
   index past the end of an array inside a structure, may stop the model after fewer calls. The model may never
   make more calls than the program.
 - **The calls before a value that was never set is read.** The build with AddressSanitizer runs on after such a
   read, so the build with MemorySanitizer counts here. It records its calls too. If it makes one that the model
-  leaves out, that is a disagreement, although both sides then report the same error.
+  leaves out, that is a disagreement, although both sides then report the same error. If it makes fewer calls, the
+  input is inconclusive: this build reuses freed storage, and an outside function may answer it differently.
+
+An outside function can also change memory that the call does not lead to, because it kept a pointer from an
+earlier call. The answer then says nothing about the change, so the input is inconclusive. Changes to memory of the
+library that the program cannot name are left out of the answer. If the function later uses such memory, the model
+stops there and the input is inconclusive.
 
 The deliberately wrong models of such a function always include three about the outside code: its answer is off
 by one, what it writes is lost, and it gets a changed argument.
@@ -129,7 +146,8 @@ Such a record says that the model and the code agree when the outside functions 
 says nothing about whether they really do, so their descriptions keep `not_run`.
 
 The numbers in the answers are random, come from the assumption, are arguments of the call, or are ones that the
-function itself compares with, because a wrong comparison shows only there. If the assumption allows it, an answer
+function itself compares with, because a wrong comparison shows only there. The size of a new object comes from the
+assumption too: a number, or what it calculates from the arguments of the call. If the assumption allows it, an answer
 can hand over new objects as the result, behind an argument or in a variable, link up to 4 of them to a list, and
 release a whole list. For such a description, every second call looks first for an answer with a new object. Never
 chosen are an exception, an object that a library keeps for itself, and what a call reads. A change behind two
@@ -168,7 +186,7 @@ the return value, the memory it may change, the objects it creates or releases, 
 | `undecided` | Calls that reach bytes whose value the model does not know. They count neither for nor against it. |
 | `contradictions` | Up to 20 calls that broke a clause, with the function, the input, the clause and what was seen. |
 | `not_run` | Why no call was checked, for example `no compared input called it`, or because the description names a program variable that the function's model does not use. |
-| `repeated` | Inputs that broke an earlier text of the description and had to run again, each with the reason if its calls could not be checked. |
+| `repeated` | Inputs that broke an earlier text of the description and had to run again, each with the reason if its calls could not be checked. `no_call` says that the input ran to the end and led to no such call. |
 
 One contradiction means that the assumption is wrong. This job only publishes it. The deciding jobs
 [refuse every refutation](job_lean_determination.md#descriptions-that-a-real-call-contradicted) that rests on
@@ -177,11 +195,22 @@ every description that a function's code can use, even if nothing was run. Calls
 tests and not a proof. A record with `not_run`, or with undecided calls only, says nothing.
 
 When the Lean text of a description changes, the inputs that broke the old text run again, and their calls are checked
-against the new one. A call that breaks both counts against the new text as well. Some inputs give no answer, for
-example because the function has other parameters now or no longer makes the call. A gap then names the description,
-the function and the input, in every later round, and blocks nothing. An input over 4 MB is never kept. Its
-contradiction counts against every later text of the same description, because nothing can show that the text allows
-the call.
+against the new one. A call that breaks both counts against the new text as well. Some inputs give no answer. A gap
+then names the description, the function and the input, in every later round.
+
+| Why there is no answer | Effect |
+| --- | --- |
+| The call could not be judged, the comparison did not run, stopped or did not report on the input, or the input does not fit the function any more. | No finding is refuted with the new text (`description_tests_missing`), until a later comparison judges the input. |
+| The input ran to the end and led to no such call, although the function's code is the same. | The same. |
+| The input ran to the end and led to no such call, and the function's code has changed. | None, only the gap. |
+| The function no longer calls it, or no compared model has the function. | None, only the gap. |
+
+An input over 4 MB is never kept. Its contradiction counts against every later text of the same description, because
+nothing can show that the text allows the call. That ends when the function's code changes, or with a new contract if
+the description is not from a library. If the function is gone, nobody can tell, and it keeps counting.
+
+The checks use the answers as the model received them, in a run in which it goes on after errors that the compiled
+program cannot notice. A call after such an error is therefore checked too.
 
 `basis` names the description, the contract, the function, its code and the comparison that the record is about.
 A record without it, or with another one, is made again.
@@ -445,7 +474,7 @@ flowchart TD
 | `TRUNCATED` | Functions were not reached in time. Each function that the contract names goes first, together with everything it calls. Claims about the others cannot be dismissed. | Raise `total_seconds`, or name the saved round of this run in `previous_rounds` of the next one, which then continues with the functions that are left. |
 | `PRODUCER_BLOCKED` | No comparison could start for a component, or its functions could not be compared because an image is missing, is not the pinned one, or has another Lean version than the models were made with. | Restore the image, or rerun `job_lean_model_generation` when the new image is wanted. Then resume the run. |
 | `PROVENANCE_UNAVAILABLE` | The model that would be tested is not the one the manifest names. | Rerun `job_lean_model_generation`. |
-| `PRODUCER_REPORTED_GAP` | The library cannot compare some functions, a part of the evidence is missing, such as the memory sanitizer build, or an assumption could not be checked against any call. Also inputs that broke an earlier text of an assumption and don't show whether the text in its place is right. | Each record says why. |
+| `PRODUCER_REPORTED_GAP` | The library cannot compare some functions, a part of the evidence is missing, such as the memory sanitizer build, or an assumption could not be checked against any call. Also inputs that broke an earlier text of an assumption and don't show whether the text in its place is right. The reason says if nothing is refuted because of them. | Each record says why. |
 | `INPUT_UNAVAILABLE` | The inputs or the earlier round of one component could not be read, or the inputs of any contract's round on which a model and its code differed or that broke a description. | Fix the named input. The other components are not affected. Without those inputs the functions stay undecided. |
 
 A disagreement or a contradicted assumption is a result and not a gap. A disagreement can be a fault of the model or of the
@@ -547,7 +576,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L259) |
+| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L262) |
 
 ### Accepted input declarations
 
