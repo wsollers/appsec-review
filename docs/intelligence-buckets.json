@@ -161,6 +161,7 @@
     "jvm_build_actions": "build_and_deployment",
     "language_build_receipts": "build_and_deployment",
     "lead_triage": "review_products",
+    "lean_broken_description": "review_products",
     "lean_build_cache": "build_and_deployment",
     "lean_claim_intake": "scanner_observations",
     "lean_claim_set": "scanner_observations",
