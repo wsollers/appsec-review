@@ -12,7 +12,10 @@ If the wording for a function uses its result, only a normal return is accepted.
 
 When all of these are proved, the fact holds between any two calls: some establishing function made
 it true, and no function that ran since broke it. Functions may use other facts on entry, because
-all facts are established and kept together, one call after the other.
+all facts are established and kept together, one call after the other. A fact that follows a pointer
+mostly needs another one that says where the pointer leads. ``FactKeepers.needs`` names those, and a
+keeping function may use each on entry. That is sound only if they hold whenever the fact itself does,
+which ``_need_problems`` checks.
 
 The functions may belong to several contracts. Then each contract states the same fact for its own
 functions, and it is proved when it is proved in all of them. The first step may also lie outside:
@@ -40,7 +43,14 @@ from typing import Any, ClassVar, NamedTuple, Protocol
 from appsec_review.storage.atomic import canonical_json_sha256
 
 from ._fields import MODEL_DEPENDENCY_LIMIT, MODEL_LIST_LIMIT, Document, Fields, optional_field, plain, read_lines
-from .component import ComponentContract, ExternalAssumption, Precondition, constructed_class, split_name
+from .component import (
+    ComponentContract,
+    ContractFunction,
+    ExternalAssumption,
+    Precondition,
+    constructed_class,
+    split_name,
+)
 from .expressions import ERRNO, ExpressionError, Term, condition, parameters_of, say, show, variables_of
 from .identity import Cost, Dependency, DocumentRef, Tool, read_cost, read_dependencies, read_ref
 from .inventory import CallGraph
@@ -242,6 +252,32 @@ def _statement_id(fact: str, function_id: str) -> str:
     return name if len(name) <= 200 else f"fact:{hashlib.sha256(name.encode()).hexdigest()}"
 
 
+def _given(row: ExternalAssumption, lean_expr: str | None) -> Precondition:
+    return Precondition(row.assumption_id, row.statement, lean_expr, (row.assumption_id,))
+
+
+def _needed_on_entry(fact: ExternalAssumption, scoped: ContractFunction, contract: ComponentContract,
+                     given: tuple[Precondition, ...]) -> tuple[Precondition, ...]:
+    """The facts that this one needs, about the same object and in the words of the function that keeps it."""
+    assert fact.keepers is not None
+    own, rows = fact.keepers.worded(scoped.function_id), []
+    known = {item for row in (*scoped.required, *given) for item in row.assumption_ids}
+    for name in fact.keepers.needs:
+        needed = contract.assumption(name)
+        assert needed is not None and needed.keepers is not None
+        words = needed.keepers.worded(scoped.function_id)
+        if (words.object if words is not None else None) != (own.object if own is not None else None):
+            raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, f"{fact.assumption_id} needs {name}, and the two "
+                              f"name the object differently for {scoped.qualified_name}")
+        apart = contract.assumption(words.apart_by) if words is not None and words.apart_by is not None else None
+        for row, text in ((needed, words.lean_expr if words is not None else needed.lean_expr),
+                          (apart, apart.lean_expr if apart is not None else None)):
+            if row is not None and row.assumption_id not in known:
+                known.add(row.assumption_id)
+                rows.append(_given(row, text))
+    return tuple(rows)
+
+
 def fact_statement(fact: ExternalAssumption, function_id: str, contract: ComponentContract, manifest: ModelManifest,
                    graph: CallGraph) -> FactStatement:
     """The statement for one listed function. Raises ``NotRendered`` when there is none."""
@@ -251,12 +287,13 @@ def fact_statement(fact: ExternalAssumption, function_id: str, contract: Compone
     if function is None or scoped is None:
         raise NotRendered(UndecidedReason.FUNCTION_NOT_IN_SCOPE, f"{function_id} is not in the contract and its model")
     entry = part is FactPart.KEPT and not any(fact.assumption_id in row.assumption_ids for row in scoped.required)
-    extra = (Precondition(fact.assumption_id, fact.statement, fact.keepers.wording(function_id) or fact.lean_expr,
-                          (fact.assumption_id,)),) if entry else ()
+    extra = (_given(fact, fact.keepers.wording(function_id) or fact.lean_expr),) if entry else ()
     wording = fact.keepers.worded(function_id)
     apart = contract.assumption(wording.apart_by) if wording is not None and wording.apart_by is not None else None
     if apart is not None:
-        extra += (Precondition(apart.assumption_id, apart.statement, apart.lean_expr, (apart.assumption_id,)),)
+        extra += (_given(apart, apart.lean_expr),)
+    if part is FactPart.KEPT:
+        extra += _needed_on_entry(fact, scoped, contract, extra)
     question = fact_question(fact, function, contract, manifest, extra)
     # A call to outside code can keep the fact while the function is still making it true. What the statement takes from
     # that is shown by the proofs of the functions that such a call runs, not by this one, so the fact doesn't rest on itself.
@@ -344,6 +381,8 @@ def _shared(fact: ExternalAssumption, component: Modeled,
         elif (said.statement, said.lean_expr, set(said.keepers.classes)) != (
                 fact.statement, fact.lean_expr, set(keepers.classes)):
             problems.append(f"contract {name} states it with other words, another expression or other classes")
+        elif set(said.keepers.needs) != set(keepers.needs):
+            problems.append(f"contract {name} does not name the same facts that it needs")
         elif {name, *said.keepers.contracts} != everyone:
             problems.append(f"contract {name} does not name the same contracts for it")
         elif other.manifest.inventory != component.manifest.inventory:
@@ -392,7 +431,8 @@ def _needs_of(fact: ExternalAssumption, component: Modeled, components: Mapping[
                              "the object are unknown"))
     if not any(said.established_by or said.starts_by for _, said in keeping):
         rows.append(FactNeed(name, None, None, "the contract names no function that makes it true"))
-    rows += [FactNeed(name, None, None, text) for text in _unpinned(fact, component)]
+    rows += [FactNeed(name, None, None, text) for text in (
+        *_unpinned(fact, component), *_need_problems(fact, parts, component, components))]
     if _needs_itself(fact, component, components):
         rows.append(FactNeed(name, None, None, "the functions that make it true need it already, through a fact that "
                              "another contract states"))
@@ -422,6 +462,54 @@ def _unpinned(fact: ExternalAssumption, component: Modeled) -> Iterator[str]:
             if function is None or function.key not in reached:
                 yield (f"{table.assumption_id} says that calls to outside code run {function.qualified_name if function else item}"
                        ", and none of the functions whose code it describes can reach that one")
+
+
+def _need_problems(fact: ExternalAssumption, parts: Iterable[tuple[Modeled, ExternalAssumption]], component: Modeled,
+                   components: Mapping[str, Modeled]) -> Iterator[str]:
+    """Why a fact in ``needs`` may be false of an object that this fact is still claimed for.
+
+    Then the functions that keep this fact could not use it on entry. It has to begin wherever this one does and to end
+    nowhere before it, for the same objects. The object is compared where the statement is written.
+    """
+    contract, keepers = component.contract, fact.keepers
+    assert keepers is not None
+
+    def names(function_ids: Iterable[str]) -> str:
+        return ", ".join(sorted(row.qualified_name if (row := contract.function(item)) is not None else item
+                                for item in function_ids))
+
+    ending = {row.key for part, said in parts if said.keepers is not None for item in said.keepers.ended_by
+              if (row := part.manifest.function(item)) is not None}
+    for name in keepers.needs:
+        needed = contract.assumption(name)
+        assert needed is not None and needed.keepers is not None
+        others = needed.keepers
+        if set(others.classes) != set(keepers.classes):
+            yield f"it needs {name}, which is about other classes"
+        if missing := set(keepers.established_by) - set(others.established_by):
+            yield f"it needs {name}, which is not made true by {names(missing)}"
+        if missing := set(others.ended_by) - set(keepers.ended_by):
+            yield f"it needs {name}, which ends in {names(missing)} although this fact does not"
+        if missing := set(keepers.kept_by) - {*others.kept_by, *others.established_by}:
+            yield f"it needs {name}, which is not said to be kept by {names(missing)}"
+        if keepers.starts_by is not None and others.starts_by != keepers.starts_by:
+            yield (f"it needs {name}, and {keepers.starts_by} creates objects for which this fact is true, but {name} does "
+                   "not start with it")
+        if missing := set(keepers.contracts) - set(others.contracts):
+            yield f"it needs {name}, which is not stated together with {', '.join(sorted(missing))}"
+        for part, said in _shared(needed, component, components)[0]:
+            where = part.contract.contract_id
+            if where == contract.contract_id or where in keepers.contracts or said.keepers is None:
+                continue
+            for item in said.keepers.ended_by:
+                row = part.manifest.function(item)
+                if row is None or row.key not in ending:
+                    yield (f"it needs {name}, which ends in {row.qualified_name if row is not None else item} of contract "
+                           f"{where} although this fact does not")
+        for table in contract.assumptions:
+            if any(fact.assumption_id in row.keeps and name not in row.keeps for row in table.elsewhere):
+                yield (f"it needs {name}, and {table.assumption_id} says that a call to outside code keeps this fact without "
+                       f"saying so of {name}")
 
 
 def _needs_itself(fact: ExternalAssumption, component: Modeled, components: Mapping[str, Modeled]) -> bool:
