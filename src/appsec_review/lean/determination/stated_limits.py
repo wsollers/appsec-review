@@ -134,8 +134,8 @@ def beyond_use(question: Question, claim: Claim, manifest: ModelManifest,
     if _USED.search(text) is None:
         if leaves_the_whole(claim, derived_failure):
             return ()
-        names_length = _NAMES_LENGTH.search(_OF_THE_WHOLE.sub(" ", text)) is not None or not _LENGTH_RULES.isdisjoint(
-            (rule_of(claim), claim.cwe))
+        names_length = (_NAMES_LENGTH.search(_OF_THE_WHOLE.sub(" ", text)) is not None
+                        or rule_of(claim) in _LENGTH_RULES or claim.cwe in _LENGTH_RULES)
         if not names_length or _NAMES_ARRAY.search(_own(claim)) is not None:
             return tuple(_of_containers(question.function, manifest))
     return unused_parts(question, manifest, _side(claim, text))
