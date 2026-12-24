@@ -46,6 +46,8 @@ LINKAGE = (
 PLACEMENT = re.compile(
     rf"\b(?:{LINKAGE}|dso_local|dso_preemptable|hidden|protected|default|unnamed_addr|local_unnamed_addr)\b ?"
 )
+#: The start of a variable that this unit does not define.
+DECLARED = re.compile(r"(?:\w+ )*(?:external|extern_weak) ")
 COMDAT = re.compile(r',? ?\bcomdat(?:\(\$(?:"(?:[^"\\]|\\.)*"|[-\w$.]+)\))?')
 LAMBDA_PLACE = re.compile(r"\(((?:lambda|unnamed [a-z]+|anonymous [a-z]+)) at [^()]*?:\d+:\d+\)")
 SYMBOL_LIMIT = 4096
@@ -86,6 +88,8 @@ class Definition:
     #: of the types and variables that ``Layouts`` has to look up.
     interface: str | None = None
     interface_uses: frozenset[str] = frozenset()
+    #: Variables that its body or the variables in it name and that this unit only declares.
+    declared: frozenset[str] = frozenset()
 
 
 class _Names:
@@ -104,7 +108,7 @@ class UnitDigests:
     def __init__(self, module: Module, elsewhere: Callable[[str], str | None] = lambda name: None) -> None:
         self.m = module
         self.elsewhere = elsewhere
-        self._globals: dict[str, tuple[str, frozenset[str], bool]] = {}
+        self._globals: dict[str, tuple[str, frozenset[str], bool, frozenset[str]]] = {}
         self.interface = UnitInterface(module, Places(module).scope)
 
     # types: numbered in order of first use, so that neither names nor unrelated types matter
@@ -124,15 +128,16 @@ class UnitDigests:
     def _is_function(self, name: str) -> bool:
         return name in self.m.defines or name in self.m.declares or name in self.m.aliases
 
-    def constant(self, name: str) -> tuple[str, frozenset[str], bool]:
-        """Digest of a global with everything it refers to, the functions among those, and whether a
-        file-local variable is among them."""
+    def constant(self, name: str) -> tuple[str, frozenset[str], bool, frozenset[str]]:
+        """Digest of a global with everything it refers to, the functions among those, whether a
+        file-local variable is among them, and those that this unit only declares."""
         if name in self._globals:
             return self._globals[name]
         order, types, functions = _Names(), _Names(), set()
         order(name)
         rows: list[str] = []
         own_state = False
+        declared: set[str] = set()
 
         def token(t: re.Match[str]) -> str:
             text = t[0]
@@ -148,16 +153,17 @@ class UnitDigests:
             return "" if text[0] in "!#$" else text
 
         while len(rows) < len(order.table):
-            text = self.m.globals_text[list(order.table)[len(rows)]]
-            text = re.sub(r", !dbg !\d+", "", text)
+            current = list(order.table)[len(rows)]
+            text = re.sub(r", !dbg !\d+", "", self.m.globals_text[current])
             outside = ""
-            if re.match(r"(?:\w+ )*(?:external|extern_weak) ", text):
-                outside = self.elsewhere(list(order.table)[len(rows)]) or ""
+            if DECLARED.match(text):
+                declared.add(current)
+                outside = self.elsewhere(current) or ""
             head, sep, rest = re.split(r"\b(global|constant)\b", text, maxsplit=1)
             thread = "thread_local " if "thread_local" in head else ""
             own_state |= sep == "global" and head.startswith(("internal ", "private "))
             rows.append(thread + sep + TOKEN.sub(token, COMDAT.sub("", rest)) + outside)
-        self._globals[name] = digest(*rows, self._type_text(types)), frozenset(functions), own_state
+        self._globals[name] = digest(*rows, self._type_text(types)), frozenset(functions), own_state, frozenset(declared)
         return self._globals[name]
 
     def _private(self, name: str) -> bool:
@@ -170,6 +176,18 @@ class UnitDigests:
             return None
         return self.constant(name)[0]
 
+    def given(self, name: str) -> tuple[str | None, frozenset[str]] | None:
+        """What this unit gives a variable for all units: its content if it can change later, and the variables
+        in it that this unit only declares. None if this unit does not define it."""
+        found = self.m.resolve(name)
+        text = self.m.globals_text.get(found)
+        local = name in self.m.internal_aliases or name == found and (text or "").startswith(("internal ", "private "))
+        if text is None or local or DECLARED.match(text):
+            return None
+        content, _, _, declared = self.constant(found)
+        kind = re.search(r"\b(global|constant)\b", text)
+        return content if kind and kind[1] == "global" else None, declared
+
     # functions
 
     def function(self, name: str) -> Definition:
@@ -178,6 +196,7 @@ class UnitDigests:
         calls: set[str] = set()
         addresses: set[str] = set()
         variables: set[str] = set()
+        declared: set[str] = set()
         indirect = own_state = False
 
         def symbol(text: str, called: bool) -> str:
@@ -188,8 +207,9 @@ class UnitDigests:
                 return "@self"
             if other in m.globals_text:
                 variables.add(other)
-                content, functions, own = self.constant(other)
+                content, functions, own, further = self.constant(other)
                 addresses.update(functions)
+                declared.update(further)
                 own_state |= own
                 return f"@{'' if self._private(other) else other}<{content}>"
             if not other.startswith("llvm."):
@@ -237,7 +257,7 @@ class UnitDigests:
         interface, uses = self.interface.function(name, variables) or (None, frozenset())
         return Definition(
             digest(*rows), digest(self._type_text(types)), frozenset(calls), frozenset(addresses), indirect, own_state,
-            interface, uses,
+            interface, uses, frozenset(declared),
         )  # fmt: skip
 
     @cached_property
@@ -448,6 +468,7 @@ class Program:
             except (IRSyntaxError, IndexError) as e:
                 self.incomplete[path] = f"the compiled form could not be read: {e}"
         self._constants: dict[str, str | None] = {}
+        self._given: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
         self._where: dict[str, list[Key]] = {}
         self.bodies: dict[Key, _Body] = {}
         self._read()
@@ -576,6 +597,30 @@ class Program:
         d = self.bodies[key].definition
         return None if d.interface is None else self.layouts.complete((d.interface, d.interface_uses))
 
+    def given(self, name: str) -> tuple[frozenset[str], frozenset[str]]:
+        """The initial values that the units of the build give a changeable variable, normally one, and the variables
+        that its definition or that of a constant leaves to other units."""
+        if name not in self._given:
+            rows = [row for unit in self.digests.values() if (row := unit.given(name)) is not None]
+            self._given[name] = (frozenset(value for value, _ in rows if value is not None),
+                                 frozenset(other for _, further in rows for other in further))
+        return self._given[name]
+
+    def values_elsewhere(self, key: Key) -> str | None:
+        """Digest of the initial values of changeable variables that a function names but its unit does not define,
+        and of those that they lead to. The representation has only the names of these variables, because no
+        model relies on such a value. None if there are none. One that no unit defines is not mentioned."""
+        seen: set[str] = set()
+        pending = set(self.bodies[key].definition.declared)
+        rows: set[tuple[str, str]] = set()
+        while pending:
+            name = pending.pop()
+            seen.add(name)
+            values, further = self.given(name)
+            rows.update((name, value) for value in values)
+            pending |= further - seen
+        return digest(*(text for row in sorted(rows) for text in row)) if rows else None
+
     def is_ambiguous(self, unit: str, symbol: str) -> bool:
         """Whether a call could reach bodies that are not copies of each other."""
         return len({self.keys[k] for k in self.resolve(unit, symbol)}) > 1
@@ -657,6 +702,7 @@ def fingerprints(program: Program, origins: Origins) -> Iterator[FunctionFingerp
             interface_sha256=program.interface(key),
             code_elsewhere=tuple(target_lines(place.elsewhere, origins)),
             receives_object=place.receives_object,
+            values_elsewhere_sha256=program.values_elsewhere(key),
         )
 
 
