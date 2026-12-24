@@ -283,30 +283,32 @@ def test_stored_pointers_are_only_known_of_a_function_with_a_model(answer: bool)
 OWN = {"parameter": "n", "size": 12}
 
 
-def with_own_objects(rows: list[dict[str, Any]]) -> dict[str, Any]:
+def with_objects(rows: list[dict[str, Any]], name: str = "own_objects") -> dict[str, Any]:
     raw = Target().manifest.to_dict()
-    raw["functions"][0]["own_objects"] = rows
+    raw["functions"][0][name] = rows
     return raw
 
 
-def test_the_parameters_that_a_list_of_limits_relies_on_are_kept() -> None:
-    assert "own_objects" not in str(Target().manifest.to_dict())
-    assert closed(ModelManifest.from_mapping(with_own_objects([OWN]))).functions[0].own_objects == (OwnObject("n", 12),)
+@pytest.mark.parametrize("name", ["own_objects", "object_sizes"])
+def test_the_objects_behind_parameters_are_kept(name: str) -> None:
+    assert name not in str(Target().manifest.to_dict())
+    assert getattr(closed(ModelManifest.from_mapping(with_objects([OWN], name))).functions[0], name) == (OwnObject("n", 12),)
 
 
+@pytest.mark.parametrize("name", ["own_objects", "object_sizes"])
 @pytest.mark.parametrize("rows, message", [
-    ([OWN, {**OWN, "size": 8}], "own_objects"),
+    ([OWN, {**OWN, "size": 8}], "NAME"),
     ([{**OWN, "parameter": "other"}], "must name parameters of the model"),
     ([{**OWN, "size": 0}], "size"),
-    ([], "own_objects"),
+    ([], "NAME"),
 ])
-def test_an_own_object_belongs_to_one_parameter(rows: list[dict[str, Any]], message: str) -> None:
-    with pytest.raises(ValueError, match=message):
-        ModelManifest.from_mapping(with_own_objects(rows))
+def test_an_object_belongs_to_one_parameter(rows: list[dict[str, Any]], message: str, name: str) -> None:
+    with pytest.raises(ValueError, match=message.replace("NAME", name)):
+        ModelManifest.from_mapping(with_objects(rows, name))
 
 
 def test_an_own_object_requires_a_list_of_limits() -> None:
-    raw = with_own_objects([OWN])
+    raw = with_objects([OWN])
     del raw["functions"][0]["unchecked_limits"], raw["functions"][0]["unchecked_elements"]
     with pytest.raises(ValueError, match="own_objects requires unchecked_limits"):
         ModelManifest.from_mapping(raw)

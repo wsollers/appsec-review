@@ -1134,7 +1134,7 @@
     },
     "own_object": {
       "type": "object",
-      "description": "A parameter that points to an object of a class with size bytes.",
+      "description": "A parameter that points to an object of a type with size bytes.",
       "additionalProperties": false,
       "required": [
         "parameter",
@@ -1415,6 +1415,18 @@
             "null"
           ],
           "description": "The parameters for which unchecked_limits is shorter, because the model reports the left out accesses if the memory ends with the one object the parameter points to. The list holds only if the contract describes nothing outside these objects. Absent when there is none.",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/own_object"
+          }
+        },
+        "object_sizes": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "description": "The size of what each pointer or reference parameter points to, by its type. Has no row for void, for a type that is only declared, for an array, also one behind an alias, and where the debug information does not say. Absent when there is none, and for a function that is not modeled.",
           "minItems": 1,
           "maxItems": 256,
           "items": {
