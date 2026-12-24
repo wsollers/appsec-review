@@ -160,6 +160,8 @@ def _run(row: Mapping[str, Any]) -> str:
         *(f"{_CUT_OFF[kind]}: {count}." for kind, count in sorted(row["claims_cut_off"].items())),
         f"Contracts without a saved round: {', '.join(row['contracts_without_round'])}."
         if row["contracts_without_round"] else "",
+        f"It could not read most files of {', '.join(row['mostly_unread'])}, like the run before it."
+        if row.get("mostly_unread") else "",
         f"Gaps that jobs reported: {gaps}." if gaps else "")))
 
 

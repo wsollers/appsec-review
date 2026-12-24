@@ -44,12 +44,13 @@ def test_how_facts_are_searched_is_not_set_twice() -> None:
 
 
 def test_an_earlier_failed_search_counts_only_while_the_search_is_the_same() -> None:
-    usual = DeterminationSettings()
-    assert usual.search_sha256("a" * 64) == DeterminationSettings(workers=4).search_sha256("a" * 64)
-    assert len({usual.search_sha256("a" * 64), usual.search_sha256("b" * 64),
-                DeterminationSettings(tries_per_function=7).search_sha256("a" * 64),
-                DeterminationSettings(proof_seconds=60).search_sha256("a" * 64),
-                DeterminationSettings(cases=301).search_sha256("a" * 64)}) == 5
+    usual, texts = DeterminationSettings(), ("a" * 64, "c" * 64)
+    assert usual.search_sha256(*texts) == DeterminationSettings(workers=4).search_sha256(*texts)
+    assert len({usual.search_sha256(*texts), usual.search_sha256("b" * 64, texts[1]),
+                usual.search_sha256(texts[0], "b" * 64),
+                DeterminationSettings(tries_per_function=7).search_sha256(*texts),
+                DeterminationSettings(proof_seconds=60).search_sha256(*texts),
+                DeterminationSettings(cases=301).search_sha256(*texts)}) == 6
 
 
 def test_the_example_answers_have_the_format_the_proof_writer_must_use() -> None:

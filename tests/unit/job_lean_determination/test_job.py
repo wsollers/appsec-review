@@ -305,8 +305,9 @@ def test_a_tool_failure_affects_one_claim(tmp_path: Path, tool: str) -> None:
 
 
 def test_every_model_call_is_in_the_telemetry_of_the_run(tmp_path: Path) -> None:
-    rejected = ModelOutputError("cut off", usage={"input_tokens": 70, "output_tokens": 9})
-    done = run(tmp_path, one(), Writer.in_turn(rejected, proves()))
+    rejected = ModelOutputError("cut off", usage={
+        "input_tokens": 70, "output_tokens": 9, "cache_tokens": 0, "cache_write_tokens": 60})
+    done = run(tmp_path, one(), Writer.in_turn(rejected, replace(proves(), cache_tokens=65)))
     assert done.decided == {"V-1": ("refuted", None)}
     records, _ = PipelineLog(done.context.run_root).read()
     calls = [row["details"] | {"job_id": row["job_id"]} for row in records if row["event_type"] == "MODEL_CALL_COMPLETED"]
@@ -315,6 +316,9 @@ def test_every_model_call_is_in_the_telemetry_of_the_run(tmp_path: Path) -> None
     cost = done.row("V-1").cost
     assert sum(row["input_tokens"] for row in calls) == cost.input_tokens
     assert sum(row["output_tokens"] for row in calls) == cost.output_tokens
+    cached = [(0, 60), (65, None)]
+    assert [(row["cache_tokens"], row.get("cache_write_tokens")) for row in calls] == cached
+    assert [(row.cache_tokens, row.cache_write_tokens) for row in done.row("V-1").steps[-1].tries] == cached
 
 
 @pytest.mark.parametrize("refusing", [1, 3], ids=["neon-answers", "hydrogen-answers"])
@@ -361,8 +365,8 @@ def test_a_try_without_a_refusal_is_stored_as_before(tmp_path: Path) -> None:
 
 def test_an_earlier_failure_counts_only_with_the_same_fallback_models() -> None:
     settings = DeterminationSettings.from_mapping({"enabled": True, **SETTINGS})
-    given = [settings.search_sha256("a" * 64, models) for models in ((), ORDER, ORDER[::-1])]
-    assert len(set(given)) == 3 and given[0] == settings.search_sha256("a" * 64)
+    given = [settings.search_sha256("a" * 64, "b" * 64, models) for models in ((), ORDER, ORDER[::-1])]
+    assert len(set(given)) == 3 and given[0] == settings.search_sha256("a" * 64, "b" * 64)
 
 
 @pytest.mark.parametrize(("change", "calls"), [

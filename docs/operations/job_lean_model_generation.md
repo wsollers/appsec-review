@@ -101,7 +101,7 @@ file of the manifest:
 | `project`, `build_unit_id` | the other project |
 | `source_path`, `start_line`, `end_line`, `qualified_name` | the function there. Without lines and name, the row is about the whole file |
 | `code_elsewhere` | more lines that the function runs, such as the default value of a member |
-| `function_ids` | the functions of the manifest it was compared with. Empty if only the other project has code there |
+| `function_ids` | the functions of the manifest it was compared with. Empty if the row is only about its lines, for example because only the other project has code there |
 | `result` | `same`, `different` or `not_compared` |
 | `reason` | the nearest difference, or why there was no comparison. Null for `same` |
 | `main_paths` | the project's files with a `main`. Empty if they are not known |
@@ -109,6 +109,8 @@ file of the manifest:
 - **`different` or `not_compared`:** a finding at this place, or one whose proof uses one of these functions, cannot
   be refuted. It stays undecided with `other_build_not_covered`. It can still be confirmed, and the decision then names
   the project whose code failed.
+- **More than one version:** the main build can have several versions of a function, for example from a header that two
+  files compile with other macros. If the other project has one that is not in the manifest, that counts as `different`.
 - **`same`:** the refutation holds for both. If it rests on the callers, every file in `main_paths` also has to be a
   program of the contract. Otherwise the finding is undecided with `callers_not_covered`.
 - **An empty list** means that no other project compiles these files. A manifest without the list, such as one from an
@@ -116,7 +118,8 @@ file of the manifest:
 
 **If a project can't be configured,** for example because a package is missing, every manifest file that it may
 compile gets a row for the whole file with the error. To find these files, the job follows `#include` lines and
-compares only the last part of the path. It finds too many files rather than too few. A single file that does not
+compares only the last part of the path. It finds too many files rather than too few. A file that only the build writes counts as one that can
+include every header. A single file that does not
 compile, or was built with another compiler than Clang, is treated the same way.
 
 **The image.** Projects are configured in the compiler image, or in the image that the setting
@@ -1124,7 +1127,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L693) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L714) |
 
 ### Accepted input declarations
 

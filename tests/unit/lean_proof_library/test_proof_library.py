@@ -1,10 +1,12 @@
 """The lemma library as text: what it offers to a proof writer, and what it must not contain."""
 from __future__ import annotations
 
+from pathlib import Path
 import re
 
 import pytest
 
+from appsec_review.lean import proof_library
 from appsec_review.lean.contracts import FORBIDDEN_SAFETY_PROOF_TACTICS
 from appsec_review.lean.determination.helper_module import every_module
 from appsec_review.lean.map_lemmas import MAP_LEMMAS, map_lemma_statements, map_lemmas
@@ -15,6 +17,7 @@ from appsec_review.lean.proof_library import (
 
 OWN = sorted(name for name in proof_library_modules() if name.split(".")[0] == PROOF_LIBRARY_ROOT and name != PROOF_LIBRARY_HELPERS)
 MAP_TEXTS = {row.name: row.text for row in map_lemmas()}
+PROOF_LIBRARY_FOLDER = Path(proof_library.__file__).parent
 ROOT_TEXT = "import CxxProof.Made\n"
 MADE = '''import CxxProof.Exec
 
@@ -89,6 +92,13 @@ def test_every_module_is_listed_within_the_limit_and_every_name_once() -> None:
     names = re.findall(r"^(?:def |structure |tactic )?([\w.]+).* -- ", text, re.MULTILINE)
     names += [name for row in re.findall(r" Also ((?:[\w.]+, )*[\w.]+)\.$", text, re.MULTILINE) for name in row.split(", ")]
     assert len(names) == len(set(names))
+
+
+def test_the_file_for_the_fixed_text_of_the_writer_is_up_to_date() -> None:
+    path = PROOF_LIBRARY_FOLDER / "statements.md"
+    assert path.read_text(encoding="utf-8") == proof_library_statements(), (
+        "Write it again: python -c 'import pathlib, appsec_review.lean.proof_library as p; "
+        "pathlib.Path(p.__file__).with_name(\"statements.md\").write_text(p.proof_library_statements(), encoding=\"utf-8\")'")
 
 
 def test_the_definitions_that_statements_share_come_with_the_library_under_one_fixed_name() -> None:
