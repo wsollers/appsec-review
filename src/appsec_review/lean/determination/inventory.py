@@ -8,7 +8,7 @@ from typing import Any, ClassVar
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from ._fields import Document, Fields, optional_field, unique_by
+from ._fields import Fields, LargeDocument, optional_field, unique_by
 from .identity import (
     Dependency,
     DocumentRef,
@@ -190,7 +190,7 @@ class FileVersion:
 
 
 @dataclass(frozen=True, slots=True)
-class SnapshotInventory(Document):
+class SnapshotInventory(LargeDocument):
     """Every compiled function of a build, including those outside any component contract.
 
     Count target code with ``in_target``: the list also holds the outside code it depends on.

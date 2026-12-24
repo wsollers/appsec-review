@@ -16,6 +16,7 @@ from typing import Any
 
 from appsec_review.lean.determination.acceptance import check_determination, check_uses
 from appsec_review.lean.determination.bundle import (
+    Opened,
     RoundBundle,
     SavedPart,
     load_bundle,
@@ -630,9 +631,10 @@ class _Saved:
 
     @classmethod
     def load(cls, output: Path, sha256: str) -> _Saved:
-        run = load_run(output / RUN_FOLDER, sha256)
+        opened: Opened = {}
+        run = load_run(output / RUN_FOLDER, sha256, opened)
         return cls(run.record, previous_parts(run, [load_bundle(
-            output / ROUNDS_FOLDER / sanitize_instance_slug(item.contract.id), item.sha256)
+            output / ROUNDS_FOLDER / sanitize_instance_slug(item.contract.id), item.sha256, opened)
             for item in run.record.rounds]), attempt_folder(output))
 
     @property

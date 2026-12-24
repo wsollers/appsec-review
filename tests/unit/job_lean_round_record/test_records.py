@@ -49,3 +49,21 @@ def test_a_job_of_the_same_run_reads_the_record_with_its_rounds(tmp_path: Path) 
     assert read_saved(tmp_path / "out/lean_run_record", tmp_path / "out/lean_round_bundle") == (run.saved, run.bundles)
     with pytest.raises(ValueError, match="were not published"):
         read_saved(tmp_path / "out/lean_run_record", None)
+
+
+def test_the_shared_inventory_is_one_object_but_every_copy_is_checked(tmp_path: Path) -> None:
+    run, _ = saved(tmp_path)
+    folders = tmp_path / "out/lean_run_record", tmp_path / "out/lean_round_bundle"
+    inventory = run.bundles[0].inventory
+    _, rounds = read_saved(*folders)
+    assert [row.inventory for row in rounds] == [inventory, inventory]
+    assert rounds[0].inventory is rounds[1].inventory
+    copies = sorted(folders[1].glob(f"*/documents/{inventory.ref.sha256}.json"))
+    assert len(copies) == 2
+    for copy in copies:
+        payload = copy.read_bytes()
+        copy.write_bytes(payload.replace(b"release", b"releasf"))
+        with pytest.raises(ValueError, match="was changed"):
+            read_saved(*folders)
+        copy.write_bytes(payload)
+    assert read_saved(*folders) == (run.saved, run.bundles)
