@@ -18,6 +18,7 @@ from appsec_review.jobs.job_lean_determination.pieces import Draft, Lemma, Piece
 from appsec_review.lean.determination.checker import PROOF_MODULE, ProofModule
 from appsec_review.lean.determination.component import Precondition
 from appsec_review.lean.map_lemmas import MAP_LEMMAS, map_lemma_statements, map_lemmas
+from appsec_review.lean.map_lemmas.shapes import FunctionLemmas, MapFunctions, MapLemma, Unknown
 from tests.unit.job_lean_determination.run import (
     Calling,
     Given,
@@ -129,8 +130,7 @@ def test_only_a_statement_about_a_map_gets_the_lemmas_about_maps(tmp_path: Path)
             return proves("by\n  exact parse_1.finds") if task["lemmas"] else needs("parse")
         return proves()
 
-    table = Precondition("table", "a valid map at p", "map(p, 16)", ("caller-length",))
-    done = run(tmp_path, given("serve", "parse", "serve", on_entry=(table,)), Writer(write), settings={"workers": 1})
+    done = run(tmp_path, given("serve", "parse", "serve", on_entry=(TABLE,)), Writer(write), settings={"workers": 1})
     assert set(done.decided.values()) == {REFUTED} and [len(done.used(tool)) for tool in ("compile", "check")] == [1, 3]
     about_map, about_called, _, without = (row.summary for row in done.writer.requests)
     assert [row["map_lemmas"] for row in (about_map, about_called)] == [map_lemma_statements()] * 2
@@ -138,6 +138,53 @@ def test_only_a_statement_about_a_map_gets_the_lemmas_about_maps(tmp_path: Path)
     assert "map_lemmas" not in without and not without["lemmas"] and "CxxMaps" not in without["library"]
     assert proof_modules(done) == [*(row.name.removeprefix(f"{PROOF_MODULE}.") for row in map_lemmas()), "parse_1", "serve_1"]
     assert proof_modules(done, "V-2") == ["parse_2"]
+
+
+def by_code(monkeypatch: pytest.MonkeyPatch, *names: str, unknown: tuple[Unknown, ...] = ()) -> None:
+    """Let code find a lemma about each of these functions."""
+    made = MapFunctions(tuple(FunctionLemmas(f"Model.t.{name}", (MapLemma("found", ": 1 < 2", "  by omega", True),))
+                              for name in names), unknown)
+    monkeypatch.setattr(proving, "map_functions", lambda _texts, _start: made)
+
+
+TABLE = Precondition("table", "a valid map at p", "map(p, 16)", ("caller-length",))
+
+
+def test_lemmas_written_by_code_are_checked_once_and_used_like_others(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    unknown = Unknown("Model.t.read_u16", "_ZNSt3mapIiiE4findERKi", "M_begin has another text")
+    by_code(monkeypatch, "parse", unknown=(unknown,))
+    done = run(tmp_path, given("serve", "serve", on_entry=(TABLE,)), Writer(
+        lambda _: proves("by\n  exact parse_1.found")), settings={"workers": 1})
+    assert done.decided == {"V-1": REFUTED, "V-2": REFUTED}
+    assert [name.rsplit(".", 1)[1] for name in done.used("compile")] == ["parse_1"]
+    assert [row.summary["lemmas"] for row in done.writer.requests] == [
+        [{"namespace": "Lemmas.parse_1", "about": "Model.t.parse", "definitions": "open CxxProof CxxMaps",
+          "lemmas": ["theorem found : 1 < 2"]}]] * len(done.writer.requests)
+    assert "parse_1" in proof_modules(done)
+    detail = done.row().steps[-1].detail
+    assert "Functions of std::map with lemmas written by code: 1." in detail
+    assert "about Model.t.read_u16 (_ZNSt3mapIiiE4findERKi): M_begin has another text" in detail
+
+
+def test_a_lemma_written_by_code_that_lean_refuses_is_not_passed_on(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It is not tried again for the next statement. The writer can still prove one about the same function."""
+    by_code(monkeypatch, "parse")
+    answers = Writer.in_turn(needs("parse"), lemmas(lemma("own")), proves("by\n  exact parse_2.own"), gives_up("Nothing."))
+    done = run(tmp_path, given("serve", "serve", on_entry=(TABLE,)), answers,
+               settings={"workers": 1}, refuses=lambda text: error_in(text, "found") if "theorem found" in text else None)
+    assert done.decided["V-1"] == REFUTED
+    assert [name.rsplit(".", 1)[1] for name in done.used("compile")] == ["parse_1", "parse_2"]
+    assert done.writer.requests[0].summary["lemmas"] == []
+    assert "No lemmas written by code about Model.t.parse: " in done.row().steps[-1].detail
+    assert "with lemmas written by code" not in done.row().steps[-1].detail
+
+
+def test_only_a_statement_about_a_map_asks_for_lemmas_written_by_code(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    by_code(monkeypatch, "parse")
+    assert decide(tmp_path, Writer(lambda _: proves()), "serve").used("compile") == []
 
 
 def test_a_fact_and_a_claim_use_the_same_lemmas(tmp_path: Path) -> None:

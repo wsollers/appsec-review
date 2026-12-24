@@ -66,7 +66,7 @@ import re
 from .blind_spots import why_unset
 from .claims import Claim
 from .component import ComponentContract, ExternalAssumption, Precondition, elsewhere_of
-from .container_ends import reads_nodes, why_absent
+from .container_ends import reads_absent, why_absent
 from .elsewhere import TAKEN, Elsewhere
 from .expressions import (
     AFTER,
@@ -1586,7 +1586,7 @@ def _absent_elements(question: Question, claim: Claim, kinds: Collection[ModelEr
         return
     if (why := why_absent(claim, kinds, question.function, manifest, failure)) is not None:
         yield f"READS OF AN ELEMENT THAT A CONTAINER DOES NOT HAVE. {why[0].upper()}{why[1:]} The statement cannot dismiss that."
-    elif (text := reads_nodes(question.function, manifest)) is not None:
+    elif (text := reads_absent(question.function, manifest)) is not None:
         yield f"Reads of an element that a container does not have. {text}"
 
 

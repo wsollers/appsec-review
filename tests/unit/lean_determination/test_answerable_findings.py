@@ -56,24 +56,25 @@ def test_what_keeps_a_finding_open(script: ModuleType) -> None:
     def parse(made: Scene) -> Any:
         return next(row for row in script.rows(made.contract, made.manifest) if row.function == "parse")
 
-    assert parse(scene()).counted() == (True,) * 9
+    assert parse(scene()).counted() == (True,) * 7
     both = parse(scene(unchecked_limits=(LIMIT, CALLED)))
-    assert both.past_end == both.any == tuple(sorted((script.OWN, script.CALLED)))
-    assert both.places == ("src/packet.cpp:40",)
-    assert parse(scene(unchecked_limits=None, unchecked_elements=None)).any == (script.UNCHECKED,)
-    for places, cause in ((LIMIT,), script.ELEMENT), (None, script.UNCHECKED_ELEMENTS):
-        assert parse(scene(unchecked_elements=places)).counted() == (*(True,) * 5, False, False, True, True)
-        assert parse(scene(unchecked_elements=places)).element == (cause,)
-    for places, begin in ((LIMIT,), "Only a part "), (None, "Nobody checked "):
-        assert parse(scene(unchecked_use=places)).counted() == (*(True,) * 6, False, True, True)
-        assert parse(scene(unchecked_use=places)).in_use == (script.IN_USE[begin],)
-    for name, pointer, absent in (("std::map<int, int>::erase", (script.NODES,), (script.NODES,)),
-                                  ("std::vector<int>::front", (), (script.ELEMENTS,))):
+    assert both.block == both.array == both.unclear == tuple(sorted((script.OWN, script.CALLED)))
+    assert both.places == ("src/packet.cpp:40",) and both.counted() == (*(True,) * 3, *(False,) * 3, True)
+    assert parse(scene(unchecked_limits=None, unchecked_elements=None)).block == (script.UNCHECKED,)
+    for changes, cause in (
+            ({"unchecked_elements": (LIMIT,)}, script.ELEMENT), ({"unchecked_elements": None}, script.UNCHECKED_ELEMENTS),
+            ({"unchecked_use": (LIMIT,)}, script.IN_USE["Only a part "]),
+            ({"unchecked_use": None}, script.IN_USE["Nobody checked "])):
+        found = parse(scene(**changes))
+        assert found.unclear == (cause,) and found.counted() == (*(True,) * 5, False, True)
+    data = parse(calling("std::vector<int>::data"))
+    assert (data.block, data.array, data.unclear, data.pointer) == ((), (script.CONTAINER,), (script.CONTAINER,), ())
+    for name, cause in ("std::map<int, int>::erase", script.NODES), ("std::vector<int>::front", script.ELEMENTS):
         found = parse(calling(name))
-        assert (found.pointer, found.absent) == (pointer, absent) and found.counted()[-2:] == (not pointer, False)
-    assert parse(scene(*TIE, parameters=READER)).any == (script.TIED,)
+        assert found.pointer == (cause,) and cause in found.block and found.counted()[3:] == (False,) * 4
+    assert parse(scene(*TIE, parameters=READER)).block == (script.TIED,)
     inline = parse(scene(INLINE, parameters=TEXT))
-    assert (inline.past_end, inline.any) == ((), (script.INLINE,))
+    assert inline.block == () and script.INLINE in inline.unclear
     assert "entries" in parse(without_formal_text()).not_stated
 
 
@@ -85,10 +86,10 @@ def test_the_table_counts_each_contract_and_all_of_them(script: ModuleType, tmp_
     assert script.main([str(tmp_path / "run"), "--json", str(tmp_path / "rows.json")]) == 0
     lines = {line.split()[0]: line.split()[1:] for line in capsys.readouterr().out.partition("\n\n")[0].splitlines()}
     size = len(scene().contract.functions)
-    assert lines["clean"] == [str(size)] * 9
-    assert lines["lost"] == [str(size)] * 3 + [str(size - 1)] * 4 + [str(size)] * 2
-    assert lines["informal"] == [str(size)] * 2 + ["0"] * 7
-    assert lines["total"] == [str(number) for number in (3 * size, 3 * size, 2 * size, *(2 * size - 1,) * 4, *(2 * size,) * 2)]
+    assert lines["clean"] == [str(size)] * 7
+    assert lines["lost"] == [str(size)] * 3 + [str(size - 1)] * 3 + [str(size)]
+    assert lines["informal"] == [str(size)] * 2 + ["0"] * 5
+    assert lines["total"] == [str(number) for number in (3 * size, 3 * size, 2 * size, *(2 * size - 1,) * 3, 2 * size)]
     assert len(json.loads((tmp_path / "rows.json").read_text(encoding="utf-8"))) == 3 * size
     assert script.main([str(tmp_path / "run"), "--contract", "clea"]) == 0
     assert "lost" not in capsys.readouterr().out.partition("\n\n")[0]

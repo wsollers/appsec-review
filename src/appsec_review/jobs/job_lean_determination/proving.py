@@ -31,10 +31,11 @@ from appsec_review.lean.determination.rounds import total_cost
 from appsec_review.lean.extract.library import IMPORT, support_modules
 from appsec_review.lean.determination.library_module import MAPS
 from appsec_review.lean.map_lemmas import map_lemma_statements, map_lemmas, with_map_lemmas
+from appsec_review.lean.map_lemmas.shapes import OPENED, map_functions
 
 from .inputs import Ground
 from .measure import Meter
-from .pieces import CONTENTS, THEOREM, Draft, Piece, Shelf, assemble, read_draft
+from .pieces import CONTENTS, THEOREM, Draft, Lemma, Piece, Shelf, assemble, read_draft
 from .records import LeanUse, ProofTry, Step, StepKind, StepResult, TryResult
 from .settings import DeterminationSettings
 
@@ -235,7 +236,7 @@ class _Work:
     """One statement being proved. ``cost`` and ``lean`` are what the next step still has to account for.
 
     ``pieces`` are the kept ones that mention the statement, so nothing else can use them. ``blocked``
-    has the called functions about which nothing could be proved.
+    has the called functions about which nothing could be proved. ``notes`` are for whoever reads the result.
     """
 
     ground: Ground
@@ -252,6 +253,7 @@ class _Work:
     tries: list[ProofTry] = field(default_factory=list)
     pieces: list[Piece] = field(default_factory=list)
     blocked: dict[str, str] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
 
     def step(self, kind: StepKind, result: StepResult, detail: str) -> Step:
         cost = total_cost([_Costed(self.cost), *self.tries])
@@ -443,6 +445,8 @@ class ProofSearch:
     def _search(self, work: _Work, known: KnownProof | None) -> list[Step]:
         """Prove the statement, or say why that ended."""
         roots = tuple(name for name in work.statement.statement.imports if name in work.model)
+        if MAPS in work.contents:
+            self._about_maps(work, roots)
         try:
             missing = self._prove(work, _Group(roots, known=known))
         except _Stop as stop:
@@ -456,10 +460,49 @@ class ProofSearch:
     def _ended(work: _Work, result: StepResult, detail: str) -> list[Step]:
         if result is not StepResult.FOUND:
             detail += "".join(f"\nNothing could be proved about {name}: {why}" for name, why in work.blocked.items())
+        detail += "".join(f"\n{row}" for row in work.notes)
         if result is not StepResult.NOT_RUN:
             return [work.step(StepKind.PROOF, result, detail)]
         ran = work.tries or work.cost.ran
         return [*([work.step(StepKind.PROOF, StepResult.SPENT, detail)] if ran else []), _out_of_time(detail)]
+
+    def _about_maps(self, work: _Work, roots: Sequence[str]) -> None:
+        """Put lemmas about the model's own ``std::map`` functions on the shelf. Code writes them and Lean checks them.
+
+        They only save questions. Without one the search goes on, and its result says why there is none.
+        """
+        made = map_functions(work.model, roots)
+        without = {f"{row.function} ({row.cpp_name})": row.reason for row in made.unknown}
+        written = 0
+        turn = work.shelf.turn(MAPS)
+        if not turn.acquire(timeout=min(max(work.deadline - time.monotonic(), 0), threading.TIMEOUT_MAX)):
+            return
+        try:
+            for row in made.found:
+                draft = Draft(OPENED, tuple(Lemma(one.name, one.statement, one.proof, one.offered) for one in row.lemmas))
+                known = any(piece.function == row.function and piece.draft == draft for piece in work.shared)
+                if not known and row.function not in work.shelf.refused:
+                    if time.monotonic() > work.deadline:
+                        break
+                    piece = assemble(draft, work.shelf.new_name(row.function), (row.function,), (), None)
+                    checked = self._run(work, [piece.module], f"{work.folder}/maps/{piece.name}", None)
+                    work.cost, work.lean = total_cost([_Costed(work.cost), checked]), work.lean + checked.lean
+                    if checked.done is None:
+                        without[row.function] = f"The checker failed: {checked.problem}"
+                        break
+                    if checked.refusal is None:
+                        work.shelf.keep(piece)
+                        known = True
+                    else:
+                        work.shelf.refused[row.function] = f"{checked.refusal}: {piece.located(checked.done.detail)}"
+                written += known
+                if not known:
+                    without[row.function] = work.shelf.refused[row.function]
+        finally:
+            turn.release()
+        if written:
+            work.notes.append(f"Functions of std::map with lemmas written by code: {written}.")
+        work.notes += [f"No lemmas written by code about {name}: {why}" for name, why in without.items()]
 
     def _prove(self, work: _Work, group: _Group) -> str | None:
         """Ask until the group is proved. The result is what is missing when the writer gives up."""

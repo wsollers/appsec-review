@@ -80,6 +80,16 @@ def test_library_named_only_in_a_condition_is_part_of_the_statement(need: str) -
     assert "ext'" not in statement.source
 
 
+@pytest.mark.parametrize("need, larger", [
+    ("apart(box(b), q, 8)", False), ("¬ apart(box(b), q, 8)", True), ("apart(box(b), box(q)) → count(b) = 0", True),
+    ("disjoint(box(b), (q, 8))", False), ("¬ disjoint(box(b), (q, 8))", True),
+    ("distinct(box(b, 4))", False), ("¬ distinct(box(b, 4))", True),
+    ("inside(box(b), box(q))", True), ("count(b) = 0 ∨ inside(box(b), box(q))", True), ("¬ inside(box(b), box(q))", False)])
+def test_condition_that_puts_one_object_into_another_hides_accesses(need: str, larger: bool) -> None:
+    found = unseen(without_calls("box(b)", need).question(NO_UB), only_past_end=False)
+    assert bool(found) is larger
+
+
 @pytest.mark.parametrize("need", ["string(b)", "has_text(b)"])
 def test_word_that_every_library_has_needs_no_library(need: str) -> None:
     statement = without_calls(need).statement(NO_UB)

@@ -89,6 +89,7 @@ from appsec_review.runtime.artifacts import sanitize_instance_slug
 from appsec_review.runtime.configuration import configuration_snapshot
 from appsec_review.storage.atomic import atomic_json
 
+from .alone import alone
 from .built import built_programs
 from .functions import Comparison, FunctionRow, counted, function_rows, new_elsewhere
 from .named import doubts
@@ -451,8 +452,12 @@ class _Generation:
         # An answer counts only for the text of a fact as published. Later pinning changes only library functions,
         # and a fact about an object does not rest on those.
         moved = [rebind_contract(contract, graph, {}).contract for contract in contracts]
-        found, threads = program_access(program, graph, moved, graph.inventory.inventory_id.removeprefix("inventory:"))
-        profile = graph.inventory.build_profile
+        profile, settings = graph.inventory.build_profile, self.settings
+        found, threads = program_access(
+            program, graph, moved, graph.inventory.inventory_id.removeprefix("inventory:"),
+            alone=lambda step: alone(step, settings.program_seconds, settings.program_memory_mb),
+            report=lambda reason: self.gap(f"for build profile {profile}, nothing is known about who changes an object or which "
+                                           f"thread writes what in one of the programs: {reason}"[:4000], profile))
         if found is not None:
             document = found.to_dict()
             ObjectAccess.from_mapping(document)
