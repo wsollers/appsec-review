@@ -714,16 +714,17 @@ def code_behind(generated: ExternalAssumption, variables: Iterable[ModelVariable
 
     A program that was not linked completely can have any code there, and then no digest is recorded.
     """
+    defined = {row.assumption_id for row in manifest.generated_assumptions}
+    outer = tuple(row.name for row in variables if outside_id("storage", row.name) in defined)
     for row in manifest.boundary_functions:
         if generated.assumption_id in row.assumption_ids:
-            return Code(written=row.changed_variables, reason=row.changed_reason, returns=next(
+            return Code(outer=outer, written=row.changed_variables, reason=row.changed_reason, returns=next(
                 (f"{why.detail} ({why.source_path or body.source_path}{f':{why.line}' if why.line else ''})"
                  for body in row.bodies for why in body.reasons if why.can_return), None))
     if not generated.describes or any(row.kind is not DependencyKind.LIBRARY or row.sha256 is None
                                       for row in generated.describes):
-        return Code()
-    defined = {row.assumption_id for row in manifest.generated_assumptions}
-    return Code(library=True, outer=tuple(row.name for row in variables if outside_id("storage", row.name) in defined))
+        return Code(outer=outer)
+    return Code(library=True, outer=outer)
 
 
 def describe_outside(assumption: ExternalAssumption, manifest: ModelManifest,

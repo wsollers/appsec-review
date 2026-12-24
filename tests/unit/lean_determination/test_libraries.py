@@ -29,6 +29,7 @@ from appsec_review.lean.determination.libraries import (
     TypeSize,
     UnusedName,
 )
+from appsec_review.lean.determination.library_names import only_library_names
 from appsec_review.lean.determination.model import (
     CASE_LIMIT,
     ComparedPlaces,
@@ -392,3 +393,38 @@ def test_a_contradiction_keeps_its_whole_input_or_says_that_it_has_none() -> Non
     lost = [replace(found, case=None, **other) for other in ({}, {"call": 4}, {"clause": "errno"}, {"seen": "result = 2"}, {})]
     assert len(index_tests((), (replace(tests, contradictions=tuple(lost)),))[tests.basis.description_sha256].contradictions) == 4
     assert [kept_case(text) for text in ("case 0 0 0", "case 0\x00", "c" * (CASE_LIMIT + 1))] == ["case 0 0 0", None, None]
+
+
+#: Real symbols of libstdc++ and what they are: ``regex_match`` of a string, the constructor and the destructor of a regex.
+OWN_NAMES = (
+    "_ZSt11regex_matchISt11char_traitsIcESaIcEcNSt7__cxx1112regex_traitsIcEEEbRKNS3_12basic_stringIT1_T_T0_EERKNS3_11basic_regexIS7_T2_EENSt15regex_constants15match_flag_typeE",
+    "_ZNSt7__cxx1111basic_regexIcNS_12regex_traitsIcEEEC2EPKcNSt15regex_constants18syntax_option_typeE",
+    "_ZNSt7__cxx1111basic_regexIcNS_12regex_traitsIcEEED2Ev",
+    "_ZNSt6vectorIiSaIiEE9push_backEOi", "json_contains_a")
+#: ``Foo``, ``camera::traits``, a comparator given as a function, a lambda, a local class, and names cut off or not known.
+PROGRAM_NAMES = (
+    "_Z3foov", "_ZNSt6vectorI3FooSaIS0_EE9push_backEOS0_", "_ZNSt7__cxx1111basic_regexIcN6camera6traitsEEC2EOS3_",
+    "_ZSt4sortIPiPFbiiEEvT_S3_T0_", "_ZSt4sortIPiZ4mainEUliiE_EvT_S2_T0_", "_ZSt11regex_matchB5cxx113Foov",
+    "_ZNSt3mapIiiZ3foovE4less", "_ZNSt6vectorIiSaIiEE9push_ba", "_ZNSt6vectorIiSaIiEE9push_backEOu3foo")
+
+
+@pytest.mark.parametrize(("symbols", "library"), [(OWN_NAMES, True), (PROGRAM_NAMES, False)], ids=["library", "program"])
+def test_symbol_tells_whether_a_type_of_the_program_is_in_it(symbols: tuple[str, ...], library: bool) -> None:
+    assert [symbol for symbol in symbols if only_library_names(symbol) is not library] == []
+
+
+def test_only_a_shared_description_with_limits_says_that_a_call_keeps_every_variable() -> None:
+    def file(symbol: str, *limits: str) -> LibraryDescriptions:
+        row = LibraryFunction("push", (LibrarySymbol(symbol, "void (ptr, ptr)"),), "It adds a number.", "returns; keeps variables",
+                              "vector.modifiers", limits=limits)
+        return replace(JSON, limits=(OWN_NEW,) if limits else (), functions=(*JSON.functions, row))
+
+    good = file(OWN_NAMES[-2], "no-own-new")
+    assert closed(good) == good
+    for row, text in ((file(OWN_NAMES[-2]), "limits must name what keeps"),
+                      (file(PROGRAM_NAMES[1], "no-own-new"), "has a type of the program in it")):
+        with pytest.raises(ValueError, match=text):
+            LibraryDescriptions.from_mapping(row.to_dict())
+    own = replace(generated("external:json_at", "at"), lean_expr="returns;  keeps  variables", formal_role=V.FormalRole.HYPOTHESIS)
+    with pytest.raises(ValueError, match="only the shared description of a library"):
+        ComponentContract.from_mapping(replace(Target().contract, assumptions=(own,)).to_dict())

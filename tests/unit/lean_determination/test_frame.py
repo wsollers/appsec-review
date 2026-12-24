@@ -90,6 +90,32 @@ def test_compiled_code_changes_all_but_the_variables_that_it_cannot_write() -> N
     assert left(in_project(scene, "other", OWN.name)) == left(scene), "the row is about another function"
 
 
+def test_shared_description_can_say_that_a_call_keeps_every_variable_of_the_program() -> None:
+    """The library's own variables, those that no file defines and those that the code is known to write can still change."""
+    own = ModelVariable("_ZSt4cout", "std::cout", "std::ostream", 8, False)
+
+    def row(code: Code, needs: str = "") -> Outside:
+        return Outside.read("external:log", Signature.of("log", "void (ptr)"), ("parse",),
+                            f"returns; keeps variables{needs}", (OWN, SHARED, FIXED, own), code)
+
+    unknown = row(Code(outer=("stderr",), reason="log calls through a pointer"))
+    theirs = "(varied' mem' after' [(\"stderr\", 8), (\"_ZSt4cout\", 8)])"
+    assert unknown.kept() == theirs and [kept.name for kept in unknown.frame.kept] == [OWN.name]
+    assert row(Code(library=True, outer=("stderr",))).kept() == theirs, "it runs no function that it is given either"
+    assert row(Code(written=(OWN.name,), outer=("stderr",))).kept() == "(varied' mem' after' [(\"retries@src/a.cpp\", 4)])"
+    said = "\n".join(unknown.reading())
+    assert "log leaves every variable of the program as it is, except stderr, std::cout." in said
+    assert "The build does not show that: log calls through a pointer." in said
+
+
+@pytest.mark.parametrize("more", ["changes variables", "changes elsewhere", "keeps variable(retries@src/a.cpp)",
+                                  "changes variable(retries@src/a.cpp), 4"])
+def test_call_that_keeps_every_variable_cannot_also_change_or_name_one(more: str) -> None:
+    for text in (f"returns; keeps variables; {more}", f"returns; {more}; keeps variables"):
+        with pytest.raises(ExpressionError, match="every variable of the program stays as it is"):
+            Outside.read("external:log", Signature.of("log", "void (ptr)"), ("parse",), text, (OWN, SHARED, FIXED))
+
+
 def test_code_of_which_nothing_is_known_changes_every_variable() -> None:
     scene = logging("returns")
     assert left(in_project(scene, "log", reason="it calls through a pointer")) == ALL
