@@ -2051,7 +2051,7 @@
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
           },
-          "description": "The functions of this manifest that it was compared with. Empty where only the other project has code."
+          "description": "The functions of this manifest that it was compared with. Empty where only the other project has code, or a version of a function that this build has not while it also has each version of this build."
         },
         "result": {
           "type": "string",

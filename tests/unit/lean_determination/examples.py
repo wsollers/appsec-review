@@ -63,6 +63,7 @@ from appsec_review.lean.determination.identity import (
     Cost,
     Dependency,
     DocumentRef,
+    FileRef,
     NamedValue,
     SnapshotRef,
     SourceLocation,
@@ -254,6 +255,8 @@ class Target:
     harness: str = "native"
     #: How many files the build compiles, with the incomplete ones. None is an older inventory.
     files: int | None = None
+    #: The compiled files that the build generated.
+    build_wrote: tuple[FileRef, ...] = ()
 
     def changed(self, name: str, *changed: FunctionFingerprint, removed: tuple[str, ...] = (),
                 **settings: Any) -> Target:
@@ -272,7 +275,8 @@ class Target:
         own = any(row.linkage_name == "main" for row in self.functions)
         return CallGraph(closed(SnapshotInventory(
             f"inventory-{self.name}", self.snapshot, "release", V.RepresentationKind.LLVM_IR, "rules-1",
-            tool("extractor"), self.functions if own else (*self.functions, MAIN), self.incomplete, self.files)))
+            tool("extractor"), self.functions if own else (*self.functions, MAIN), self.incomplete, self.files,
+            self.build_wrote)))
 
     @cached_property
     def assumption(self) -> ExternalAssumption:

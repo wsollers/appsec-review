@@ -191,6 +191,7 @@
     "lean_function_correspondence": "scanner_observations",
     "lean_freeze_round_items": "review_products",
     "lean_frozen_proposition": "review_products",
+    "lean_generated_sources": "source_snapshot",
     "lean_history": "history",
     "lean_maintenance_round": "review_products",
     "lean_model_disagreement": "review_products",

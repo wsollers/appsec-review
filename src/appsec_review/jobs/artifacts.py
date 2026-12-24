@@ -3538,6 +3538,22 @@ LEAN_SOURCE_REGIONS = Artifact(
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
     description='Lines each build profile leaves out through #if and #ifdef, one folder for each build profile.',
 )
+LEAN_GENERATED_SOURCES = Artifact(
+    job='job_lean_model_generation',
+    name='lean_generated_sources',
+    pattern='**/*',
+    kind='file',
+    optional=True,
+    schema='appsec-review/lean-generated-source/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Source files that the build generated and compiled or included, one folder for each build profile.',
+)
 LEAN_MODEL_MANIFEST = Artifact(
     job='job_lean_model_generation',
     name='lean_model_manifest',
@@ -4774,6 +4790,7 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         LEAN_OBJECT_ACCESS,
         LEAN_THREAD_ACCESS,
         LEAN_SOURCE_REGIONS,
+        LEAN_GENERATED_SOURCES,
         LEAN_MODEL_MANIFEST,
         LEAN_MODEL_PACKAGE,
         LEAN_MODEL_SOURCE_MAP,

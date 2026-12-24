@@ -18,6 +18,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_UNFROZEN_RESULT,
 )
 from appsec_review.jobs.job_lean_finding_verification.verifier import build_lean_runner
+from appsec_review.jobs.lean_sources import generated_sources
 from appsec_review.lean.asking import recorded
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.identity import Cost
@@ -126,8 +127,10 @@ def _freeze_all(unit: UnitContext, settings: PropositionFreezeSettings, inputs: 
                 authors.append(Author(repository_root, job.run_root, settings, recorded(infer, unit)))
             return authors[0]
 
+    generated = {row.graph.inventory.ref: generated_sources(job, row.graph.inventory) for row in inputs.components}
     freezer = Freezer(inputs, settings, author, compilers, lambda claim, functions, component: read_source(
-        job.target_root, claim, functions, component, settings.max_excerpt_lines), store)
+        job.target_root, claim, functions, component, settings.max_excerpt_lines,
+        generated[component.graph.inventory.ref]), store)
     claims = inputs.claims.claims
     work = [freezer.route(row) for row in claims]
     spent = 0
