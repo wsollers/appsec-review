@@ -42,9 +42,11 @@ from .artifacts import (
 )
 from .bound_artifacts import read_bound
 from .job_lean_claim_intake.job import RUN_SOURCE_ID
+from .job_lean_determination.reading import published_documents
 from .job_lean_round_record.records import NO_MODEL, published_run, round_folder
 
 INPUTS = (LEAN_RUN_RECORD, LEAN_ROUND_BUNDLE, LEAN_CLAIM_INTAKE)
+_FAILED_TWICE = " degraded to COMPLETED_WITH_GAPS after retry fault: "  # how the runtime words it
 PAGE_INPUTS = (*INPUTS, DEPENDENCY_HANDOFF, NATIVE_ADVISORY_LOOKUP)
 # What the final report counts as an explicit negative. A claim without enough evidence was not rejected.
 REJECTED = frozenset({ClaimState.CONTRADICTED, ClaimState.NOT_REACHABLE,
@@ -108,10 +110,10 @@ def read_decisions(context: JobContext, *, move_refuted: bool) -> PublishedDecis
         return _no_decisions(context)
     run, bundles = published
     decisions = LeanDecisions.of(run, bundles)
-    found = context.require_inputs(LEAN_CLAIM_INTAKE)
+    found = published_documents(context, LEAN_CLAIM_INTAKE)
     if len(found) != 1:
         raise LeanReportError(f"this run has {len(found)} records of how its findings were read")
-    claims_of, left_out, rejected = _findings_of_review(found[0].read_json(), run.claims)
+    claims_of, left_out, rejected = _findings_of_review(found[0], run.claims)
     return PublishedDecisions(decisions, make_marks(decisions, claims_of, left_out, move_refuted, rejected))
 
 
@@ -139,18 +141,27 @@ def _findings_of_review(intake: Mapping[str, Any], claims: ClaimSet,
 
 def _no_decisions(context: JobContext) -> NoDecisions | None:
     ended = {row["terminal_status"] for row in context.upstream_statuses(LEAN_RUN_RECORD.job).values()}
-    intake = context.inputs(LEAN_CLAIM_INTAKE) if context.upstream_statuses(LEAN_CLAIM_INTAKE.job) else []
-    if not ended and not intake:
+    read = bool(context.upstream_statuses(LEAN_CLAIM_INTAKE.job) and context.inputs(LEAN_CLAIM_INTAKE))
+    if not ended and not read:
         return None
+    intake = published_documents(context, LEAN_CLAIM_INTAKE) if read else ()
+    failed = (_failed_intake(context),) if read and not intake else ()
     causes = group([_reason(gap.scope_id, gap.reason, context)
                     for _, gap in context.iter_upstream_gaps(LEAN_RUN_RECORD.job)])
     if ProducerStatus.NOT_APPLICABLE in ended:
         causes = (Cause("No component contract is for this target, so there was nothing to make a model of."),)
     elif not ended:
         causes = (Cause(f"{LEAN_RUN_RECORD.job} did not run or did not finish, so no decision was saved."),)
-    elif not causes:
+    elif not causes and not failed:
         raise LeanReportError(f"{LEAN_RUN_RECORD.job} finished without a run record and does not say why")
-    return NoDecisions(NothingJudged(causes, Supplied.from_intake(intake[0].read_json()) if intake else None))
+    return NoDecisions(NothingJudged((*failed, *causes), Supplied.from_intake(intake[0]) if intake else None))
+
+
+def _failed_intake(context: JobContext) -> Cause:
+    """The runtime lets a run go on after a job failed twice, with a placeholder for each of its records."""
+    said = dict.fromkeys(_reason(None, gap.reason, context)[1]
+                         for _, gap in context.iter_upstream_gaps(LEAN_CLAIM_INTAKE.job))
+    return Cause(" ".join(("There is no record of the findings that Lean was given.", *said)))
 
 
 def _reason(contract: str | None, reason: str, context: JobContext) -> tuple[str | None, str]:
@@ -158,7 +169,9 @@ def _reason(contract: str | None, reason: str, context: JobContext) -> tuple[str
     for folder in (context.run_root, context.repository_root):
         reason = reason.replace(f"{folder}/", "").replace(f"{Path(folder).resolve()}/", "")
     text = reason.removeprefix(f"{contract}{NO_MODEL}")
-    return (contract if text != reason else None), text
+    contract = contract if text != reason else None
+    unit, twice, messages = text.partition(_FAILED_TWICE)
+    return contract, f"{unit.partition('.')[0]} failed twice: {messages}" if twice else text
 
 
 def write_page(context: JobContext, found: PublishedDecisions | NoDecisions, folder: Path) -> tuple[Path, Path]:
@@ -175,7 +188,7 @@ def _context(context: JobContext, artifact: Artifact) -> Mapping[str, Any] | Non
     if artifact not in context.consumes:
         return None
     try:
-        return context.read_first_json(artifact)
+        return next(iter(published_documents(context, artifact)), None)
     except FileNotFoundError:
         return None
 
