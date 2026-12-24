@@ -8,7 +8,7 @@ every contract that models them. No refutation may rest on one of them.
 New code or a new model does not end this, because nobody has run the input with it. It ends when a
 comparison has run the input again, with a new model or a new test program, and both agree. After a change
 of the code the same input can lead to other values further on. An agreement then shows nothing about a
-function whose own code is unchanged, unless the translator is another one. An open result that no tried run
+function whose own code is unchanged, also if the translator is another one. An open result that no tried run
 of the model matched also ends with the model, which may then settle it in another way.
 
 A function can come back under another name: a static one is named after a file that contains it, and a
@@ -73,12 +73,7 @@ def model_disagreement(kind: DisagreementKind, function_id: str, manifest: Model
                                   claim.sha256 if claim is not None else None, seen if case is None else case])
     return ModelDisagreement(f"disagreement:{name}", manifest.snapshot, kind, manifest.contract.id, code, test_sha256,
                              functions, ran is not None, claim,
-                             None if case is None else kept_case(case), seen[:_SEEN_LIMIT],
-                             log_sha256, _made_by(manifest))
-
-
-def _made_by(manifest: ModelManifest) -> str:
-    return canonical_json_sha256([manifest.translator.sha256, manifest.support_library.sha256])
+                             None if case is None else kept_case(case), seen[:_SEEN_LIMIT], log_sha256)
 
 
 def _body(graph: CallGraph, key: str) -> str | None:
@@ -150,14 +145,17 @@ def _meaning(row: ModelFunction, part: ModeledPart) -> object | None:
         return None  # Two files can have different variables with one name.
     # The code has only numbers for its types, so equal code can use other offsets.
     return (code.representation_sha256, code.types_sha256, code.build_sha256, frozenset(called), row.assumption_ids,
-            _made_by(part.manifest))
+            part.manifest.translator.sha256, part.manifest.support_library.sha256)
 
 
 def _is_new(item: ModelDisagreement, row: ModelFunction, part: ModeledPart) -> bool:
-    """Whether the function itself is translated anew since then, not only what it calls."""
-    return row.model_sha256 not in {ran.model_sha256 for ran in item.functions} and (
-        _body(part.graph, row.key) not in {ran.body_sha256 for ran in item.functions}
-        or item.translator_sha256 not in (None, _made_by(part.manifest)))
+    """Whether the function itself has new code and a new model since then.
+
+    A new model alone can come from a change in what it calls, or from an edit of the translator that has
+    nothing to do with the mistake.
+    """
+    return (row.model_sha256 not in {ran.model_sha256 for ran in item.functions}
+            and _body(part.graph, row.key) not in {ran.body_sha256 for ran in item.functions})
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,18 +285,21 @@ class KnownDisagreements:
             end = f"The input can't be run with the present code: {self.unfit[digest][:_SHOWN]}. Then only {_START_OVER}"
         elif digest not in self.answered:
             end = "This counts until a comparison has run the input again and both agree"
+        elif first and not _is(item.functions[0], row, graph):
+            end = f"The input agrees now, but {name} still has the same code as {item.function_id}, whose model was wrong"
         elif first:
-            end = (f"The input agrees now, but either with another model of {name}, or other code has changed and "
-                   f"{name} and the translator have not")
+            end = (f"The input agrees now, but either with another model of {name}, or some code has changed and the "
+                   f"code or the model of {name} is as recorded")
         elif copied:
             end = f"The input agrees now, but nothing shows that this also holds for the model of {name}"
         else:
-            end = (f"The input agrees now, but nothing shows that {name} still runs for it, or other code has changed "
-                   f"and {name} and the translator have not")
+            end = (f"The input agrees now, but nothing shows that {name} still runs for it, or some code has changed "
+                   f"and the code or the model of {name} is as recorded")
         if item.case is not None and digest not in self.unfit:
             both = "both agree" if first else f"{copied or name} runs for this input and both agree"
-            end += (f". What can end it is a corrected translator or support library, new code of {name} itself, or a "
-                    f"corrected test program while no code changes, each with a comparison in which {both}. "
+            fixed = "" if first and not _is(item.functions[0], row, graph) else (
+                " or, while no code changes, a corrected translator, support library or test program, each")
+            end += (f". What can end it is new code of {name} itself{fixed} with a comparison in which {both}. "
                     f"Otherwise only {_START_OVER}")
         return f"{text}. {end}{f'. A new model of {name} also ends this' if open_result else ''}"
 

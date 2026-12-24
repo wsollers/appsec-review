@@ -84,6 +84,8 @@ from .pointees import Pointees
 
 #: A constant or function in the text of a model. Names of other shapes are not compared by address.
 NAMED = re.compile(r'\.(glob|code) "([\w.$@%/+-]+)"')
+#: No variables besides those of the model.
+NONE: Mapping[str, Storage] = MappingProxyType({})
 RUNTIME = ("native_runtime.cpp", "native_outside.h", "native_case.h", "native_tree.h")
 CALLS = "native_calls.cpp"
 #: Functions of which C++ only fixes the sign of the result, or only whether it is zero. ``native_runtime.cpp``
@@ -424,6 +426,8 @@ class _Plan:
     answered_before: dict[int, str] = field(default_factory=dict)
     #: The numbers that the code compares with or computes with, and their neighbours.
     words: tuple[int, ...] = ()
+    #: The variables that the cases set although the model does not use them.
+    beside: Mapping[str, Storage] = NONE
 
     @property
     def chosen(self) -> bool:
@@ -505,7 +509,9 @@ class Comparer:
         """The descriptions of calls that the model of a function makes."""
         return applying(self.descriptions, self.library.externals(key))
 
-    def outside(self, library: Library, result: Comparison) -> tuple[Outside, ...] | None:
+    def outside(
+        self, library: Library, result: Comparison, beside: Mapping[str, Storage] = NONE,
+    ) -> tuple[Outside, ...] | None:
         """The calls of a function that get an answer, and in ``result`` what assumptions say about them. None
         if one that it needs has no answer.
 
@@ -513,7 +519,7 @@ class Comparer:
         from what the assumptions allow, which says nothing about whether an assumption is right."""
         result.externals = library.externals(result.key)
         rows = [self.descriptions[n] for n in applying(self.descriptions, result.externals)]
-        state = self.state(library, result.key)
+        state = self.state(library, result.key, beside)
         result.described = {d.assumption_id: CallChecks(d.symbol, not_run=without_place(d, state), unchecked=unwatched(d, state))
                             for d in rows}
         try:
@@ -537,11 +543,13 @@ class Comparer:
 
     def plan(
         self, key: Key, count: int, seed: int, controls: int, *, answers: bool = False, again: Sequence[str] = (),
+        beside: Mapping[str, Storage] = NONE,
     ) -> _Plan | Comparison:
         """The inputs and wrong models for a function, or why it can't be compared.
 
         ``answers`` says that the caller passes on what functions outside the model answered. ``again`` are
-        saved inputs to run besides the generated ones."""
+        saved inputs to run besides the generated ones. ``beside`` has variables that each input sets although
+        the model does not use them, because the caller asks about them."""
         result = Comparison(key, seed=seed)
         t = self.library.translated(key)
         if isinstance(t, Refused):
@@ -552,7 +560,7 @@ class Comparer:
         if externals and not answers:
             result.reason = f"calls {', '.join(sorted(externals)[:3])}, which only an assumption describes"
             return result
-        outside = self.outside(self.library, result)
+        outside = self.outside(self.library, result, beside)
         if outside is None:
             return result
         project = self.library.project
@@ -564,7 +572,7 @@ class Comparer:
             if isinstance(other, Translated) and k[0] == t.unit:
                 related.append(other.function)
         try:
-            used = variables.variables(project.statics, self.state(self.library, key))
+            used = variables.variables(project.statics, self.state(self.library, key, beside))
             pointees = self.pointees.naming(self.library.given(key))
             generator = Generator(
                 unit.module, unit.layout, t.function, related, self.heap(key), seed, used, pointees, t.unit, registers
@@ -585,7 +593,7 @@ class Comparer:
         library, module, table = self.with_given(key, names)
         if library is not self.library:
             result.given = tuple(sorted(names - set(self.library.given(key))))
-            outside = self.outside(library, result)
+            outside = self.outside(library, result, beside)
             if outside is None:
                 return result
         counted = counting_printer()
@@ -603,7 +611,7 @@ class Comparer:
             variants = wrong_outcomes(t, module)[:controls]
         return _Plan(result, t, module, cases, variants, library, raws, outside, refused(library, key),
                      unanswered(library, key, outside), saved=saved, answered_before=before,
-                     words=tuple(generator.words))
+                     words=tuple(generator.words), beside=beside)
 
     def repeated(
         self, generator: Generator, key: Key, cases: Sequence[Input], again: Sequence[str], result: Comparison
@@ -777,13 +785,13 @@ class Comparer:
     def variables(self, plans: Sequence[_Plan]) -> dict[str, Storage]:
         out: dict[str, Storage] = {}
         for p in plans:
-            out |= self.state(p.library, p.result.key)
+            out |= self.state(p.library, p.result.key, p.beside)
         return out
 
     @staticmethod
-    def state(library: Library, key: Key) -> Mapping[str, Storage]:
-        """The variables that a case of the function sets."""
-        return variables.with_errno(library.state(key), key[0], library.externals(key))
+    def state(library: Library, key: Key, beside: Mapping[str, Storage] = NONE) -> Mapping[str, Storage]:
+        """The variables that a case of the function sets: those of its model, and those ``beside`` it."""
+        return {**variables.with_errno(library.state(key), key[0], library.externals(key)), **beside}
 
     def symbols(self, unit: str, extra: Sequence[str], plans: Sequence[_Plan]) -> dict[str, str]:
         """The linker symbols to look up, by the name in the model.
@@ -807,6 +815,7 @@ class Comparer:
         out = {home for home, _ in self.named(plans).values() if home}
         replaced: list[Key] = []
         for p in plans:
+            out |= {s.unit for s in p.beside.values()}
             for k in p.library.closure(p.result.key):
                 t = self._translated(k)
                 out.add(k[0])
@@ -1167,7 +1176,7 @@ class Comparer:
         r.places, r.returned = places.lines(), places.returned
         r.differences = _telling(different.values())
         if p.chosen:
-            pointers = variables.with_pointers(self.library.project.statics, self.state(p.library, r.key))
+            pointers = variables.with_pointers(self.library.project.statics, self.state(p.library, r.key, p.beside))
             for d in self.descriptions:
                 shape = (d.symbol, argument_letters(d), result_letters(d))
                 if d.assumption_id in r.described and (left := untried(d, pointers, answers[shape])):
