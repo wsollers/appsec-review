@@ -23,7 +23,11 @@ _IMPORT = re.compile(r"^import (\S+)", re.M)
 _HOW_TO_READ = """\
 The rest is about `std::map` and `std::set`, in the namespace `CxxMaps`, and written in the same way. `m` is a
 `Mem`, `size` the size of an entry in bytes, `p` the address of the container, `ns` its nodes in order, each the
-number of an allocation. The entry of node `b` is at `.loc (.dyn b) 32`. `Side` is `StdTree.Side`."""
+number of an allocation. The entry of node `b` is at `.loc (.dyn b) 32`. `Side` is `StdTree.Side`.
+
+The conditions `string(…)` and `disjoint(…)` of a statement are `CxxObjects.string` and `CxxObjects.distinct`. `string_at`
+gives what the rules for `std::string` need, and `disjoint_part`, `disjoint_parts` and `members` that two of the listed
+things share no memory."""
 
 
 @lru_cache(maxsize=1)
