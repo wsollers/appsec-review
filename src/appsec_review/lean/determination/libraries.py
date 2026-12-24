@@ -16,7 +16,7 @@ from appsec_review.storage.atomic import canonical_json_sha256
 
 from ._fields import Document, Fields, optional_field, plain, unique_by
 from .identity import DocumentRef, FileRef
-from .vocabulary import AnswerKind, AuthorKind, TypeForm
+from .vocabulary import AnswerKind, AuthorKind, ThirdPartyKind, TypeForm
 
 LIBRARY_DESCRIPTIONS_SCHEMA = "appsec-review/lean-library-descriptions/1"
 
@@ -526,3 +526,48 @@ class BundledLibrary:
 def bundled_library(path: str | None, qualified_name: str, bundled: Iterable[BundledLibrary]) -> BundledLibrary | None:
     """The library that a function in the target's repository belongs to, if it is not the project's own."""
     return next((row for row in bundled if row.owns(path, qualified_name)), None)
+
+
+@dataclass(frozen=True, slots=True)
+class Package:
+    name: str
+    version: str
+    purl: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> Package:
+        read = Fields(raw, where)
+        result = cls(read.text("name", 200), read.text("version", 200), read.text("purl", 1000))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class ThirdPartyCode:
+    """A library that a decision trusts to work as documented, and the names that make this matter.
+
+    ``name`` and ``version`` are those of the package that owns a linked file, or of the release that a
+    bundled copy was compared with. ``path`` is that file in the build image, or the folder of the copy.
+    """
+
+    kind: ThirdPartyKind
+    name: str
+    version: str
+    path: str
+    purl: str | None
+    names: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ThirdPartyCode:
+        read = Fields(raw, where)
+        result = cls(read.enum("kind", ThirdPartyKind), read.text("name", 200), read.text("version", 200),
+                     read.text("path", 5000), read.optional("purl", lambda name: read.text(name, 1000)),
+                     read.scalars("names", "symbol", minimum=1))
+        read.done()
+        if (result.purl is not None) is not (result.kind is ThirdPartyKind.LINKED):
+            raise ValueError(f"{where} needs purl exactly for a linked library")
+        return result
+
+    @property
+    def title(self) -> str:
+        return f"{self.name} {self.version}"

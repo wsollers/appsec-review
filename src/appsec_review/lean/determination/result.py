@@ -23,6 +23,7 @@ from .identity import (
     read_ref,
     read_tool,
 )
+from .libraries import ThirdPartyCode
 from .source_lists import SourceList, left_out, read_source_lists, rules_out_yes
 from .vocabulary import (
     SHOWN_BY_SOURCE,
@@ -389,6 +390,8 @@ class AssumptionUse:
     null for an assumption that no recorded call can contradict, and while nobody looked at the calls.
     ``untried`` has what the comparisons behind the decision don't show about the calls that this describes, each
     with the compared functions: that no agreed input makes one, or a clause that no chosen answer used.
+    ``third_party`` are the libraries that do what a ``searched`` one rules out for the project's own code.
+    The decision assumes that they work as documented.
     """
 
     assumption_id: str
@@ -397,6 +400,7 @@ class AssumptionUse:
     callers: tuple[str, ...]
     calls: RecordedCalls | None = optional_field(None)
     untried: tuple[str, ...] = optional_field(())
+    third_party: tuple[ThirdPartyCode, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> AssumptionUse:
@@ -404,7 +408,8 @@ class AssumptionUse:
         result = cls(read.identifier("assumption_id"), read.sha256("content_sha256"),
                      read.enum("support", AssumptionSupport), read.keys("callers"),
                      read.optional("calls", lambda name: RecordedCalls.from_mapping(read.take(name), f"{where}.{name}")),
-                     read.optional("untried", lambda name: read.scalars(name, "text")) or ())
+                     read.optional("untried", lambda name: read.scalars(name, "text")) or (),
+                     read.optional("third_party", lambda name: read.items(name, ThirdPartyCode.from_mapping)) or ())
         read.done()
         if result.callers and result.support is not AssumptionSupport.JUDGED:
             raise ValueError(f"{where} names callers, so it is judged")

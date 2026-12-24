@@ -46,6 +46,7 @@ from .facts import entry_problems, misfiled_state, relying_on_facts
 from .failures import confirmed_by_result, endings_of, faults_of, needs_classes, why_not_covered
 from .identity import Cost, Dependency, DocumentRef, SourceLocation
 from .inventory import CallGraph
+from .libraries import ThirdPartyCode
 from .library_module import libraries_behind
 from .member_bounds import MEMBER_ASSUMPTION, only_past_the_end, unseen, why_out_of_bounds
 from .model import FunctionCorrespondence, assumption_index
@@ -68,7 +69,7 @@ from .result import (
     SharedPart,
     UnchangingMember,
 )
-from .searching import why_not_met
+from .searching import third_party_code, why_not_met
 from .source_lists import left_out
 from .statement_check import FINDING, has_known_caller, input_limits_sha256, map_problem, reported_inputs, start_problem
 from .tracing import follow_claim, functions_at, may_be_generated, removal_neighbours
@@ -260,8 +261,14 @@ def _assumption_uses(ground: Grounds, state: DecisionState) -> tuple[AssumptionU
     known, calls = assumption_index(state.contract, state.manifest), dict(recorded_calls(ground, state))
     left = _untried(ground, state)
     return tuple(AssumptionUse(item, known[item].content_sha256, *_support(known[item], ground, state),
-                               _recorded(calls.get(item)), left.get(item, ()))
+                               _recorded(calls.get(item)), left.get(item, ()), _third_party(known[item], state))
                  for item in ground.assumption_ids if item in known)
+
+
+def _third_party(assumption: ExternalAssumption, state: DecisionState) -> tuple[ThirdPartyCode, ...]:
+    if not assumption.searched:
+        return ()
+    return third_party_code(assumption, state.contract, state.manifest.searches)
 
 
 _ANY_CALL = "any call"

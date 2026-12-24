@@ -462,8 +462,16 @@ class Reader:
 #: thread, in a signal handler, or when the program ends.
 ELSEWHERE = ("thread", "threadend", "signal", "exit")
 #: What some functions of a library keep for others, which are not given the address again: exceptions, buffers of
-#: files and of streams, and the values and functions to release them that a SQL statement has.
-FOR_LATER = ("exception", "stdio", "stream", "sqlite", "sqlitefree")
+#: files and of streams, the values and functions to release them that a SQL statement has, the data and functions
+#: that are options of curl, and what code in Rust has from the program.
+FOR_LATER = ("exception", "stdio", "stream", "sqlite", "sqlitefree", "curldata", "curlcall", "rust")
+#: How the names start that the cxx crate gives to functions between C++ and Rust.
+BRIDGE = "cxxbridge1$"
+#: Those that nothing else outside the build has, by how the names of the functions start that use them. A function
+#: of such a name without a rule can do everything with them.
+KEPT_APART = {"curl_": ("curldata", "curlcall"), BRIDGE: ("rust",)}
+#: Functions whose effect depends on a number, and which argument that is.
+BY_NUMBER = {"curl_easy_setopt": 1}
 
 
 def _rule(text: str) -> Effects:
@@ -734,10 +742,7 @@ RULES = {
     "sqlite3_column_blob sqlite3_column_text sqlite3_errmsg sqlite3_expanded_sql": "w0 >sqlite",
     "sqlite3_libversion": ">sqlite",
     "sqlite3_libversion_number": "",
-    # curl keeps what an option is set to, and calls it or writes there while a request is worked on. So there is no
-    # rule for the functions that do this: curl_{easy,multi}_perform, curl_easy_cleanup, and curl_multi_ with
-    # add_handle, remove_handle and cleanup.
-    "curl_easy_setopt": "w0 k2",
+    # curl: see _curl for the options and what happens with them later
     "curl_easy_init curl_multi_init curl_easy_strerror curl_multi_strerror curl_version_info": ">curl",
     "curl_easy_escape": "r1 >curl",
     "curl_free": "f0",
@@ -911,6 +916,74 @@ def _string_member(name: str) -> Effects | None:
     return b.out
 
 
+#: The functions of curl that work on a request, or give it up.
+CURL_WORKS = frozenset({
+    "curl_easy_perform", "curl_multi_perform", "curl_easy_cleanup", "curl_multi_add_handle", "curl_multi_remove_handle",
+    "curl_multi_cleanup",
+})
+
+
+def _curl(name: str, option: int | None) -> Effects | None:
+    """curl keeps what an option is set to. While it works on a request, it can write there and call it.
+
+    Options from 20000 to 29999 are functions, and no others are (``CURLOPTTYPE_FUNCTIONPOINT`` in ``curl.h``)."""
+    b = _Builder()
+    if name == "curl_easy_setopt":
+        b.add("write", None, "0")
+        is_function = option is not None and 20_000 <= option < 30_000
+        for what, given in (("curlcall", is_function or option is None), ("curldata", not is_function)):
+            if given:
+                b.add("keep", None, "2", what=what)
+    elif name == "curl_easy_getinfo":
+        b.add("write", None, "2", size=8)
+        for what in ("curldata", "curl"):  # what the program set as CURLOPT_PRIVATE, or memory of the library
+            b.add("store", None, "2", b.add("recall", b.temp(), what=what), size=8)
+    elif name in CURL_WORKS:
+        b.add("write", None, "0")
+        if name != "curl_easy_perform":
+            b.add("write", None, "1", size=4 if name == "curl_multi_perform" else None)
+        data = b.add("recall", b.temp(), what="curldata")
+        b.add("write", None, data)
+        # The functions have up to five parameters. Each can be an address that was set, or memory of the library.
+        given = b.add("join", b.temp(), data, b.add("recall", b.temp(), what="curl"))
+        b.add("call", None, *[given] * 5, callee=b.add("recall", b.temp(), what="curlcall"))
+    else:
+        return None
+    return b.out
+
+
+def bridged(functions: Iterable[Address]) -> Effects:
+    """What code in Rust does that uses the objects it is given only through these functions, or by calling them."""
+    b = _Builder()
+    for k in b.out.parameters:
+        b.add("keep", None, k, what="rust")
+    given = b.add("recall", b.temp(), what="rust")
+    for callee in (*functions, given):
+        b.add("keep", None, b.add("call", b.temp(), *[given] * len(b.out.parameters), callee=callee), what="rust")
+    b.add("join", RESULT, given)
+    return b.out
+
+
+def references(parameters: str) -> tuple[str, ...] | None:
+    """The classes that a function has references to, if its parameters are only those and numbers, which give "".
+
+    ``parameters`` is the end of its mangled name."""
+    out: list[str] = []
+    rest = "" if parameters == "v" else parameters
+    while rest:
+        m = re.match(r"RK?(\d+)(?=[A-Za-z_])", rest)
+        if m:
+            end = m.end() + int(m[1])
+            out.append(rest[m.end():end])
+        elif rest[0] in "bcahstijlmxyfd":
+            end = 1
+            out.append("")
+        else:
+            return None
+        rest = rest[end:]
+    return tuple(out)
+
+
 def _written_out(name: str) -> Effects | None:
     b = _Builder()
     if name == "realloc":
@@ -932,10 +1005,9 @@ def _written_out(name: str) -> Effects | None:
         b.add("new", " a", what="heap")
         b.add("store", None, b.at(" a", 0), b.anywhere(" a"), size=None)
         b.add("store", None, "3", " a", size=8)
-    elif name == "curl_easy_getinfo":
-        b.add("write", None, "2", size=8)
-        b.add("recall", " k", what="kept")
-        b.add("store", None, "2", " k", size=8)
+    elif name == "__once_proxy":
+        # std::call_once is compiled with the program, and leaves in this variable what is to be run.
+        b.add("call", None, callee=b.add("load", b.temp(), Address("_ZSt11__once_call"), size=8))
     elif name in ("recvmsg", "recvmmsg"):
         # The kernel writes the messages to the places that the headers name.
         b.add("write", None, "1")
@@ -1036,6 +1108,8 @@ def _lines() -> dict[str, str]:
     return out
 
 
+#: Variables of the C++ library that only code in its headers sets, which is compiled with the program.
+SET_BY_HEADERS = frozenset({"_ZSt15__once_callable", "_ZSt11__once_call"})
 #: The virtual functions of library classes that a program derives from or makes objects of, in order.
 TABLES = {
     "_ZTVNSt6thread6_StateE": "_ZNSt6thread6_StateD1Ev _ZNSt6thread6_StateD0Ev __cxa_pure_virtual",
@@ -1052,12 +1126,15 @@ def by_rule(name: str) -> bool:
 
 
 @cache
-def outside(name: str) -> Effects | None:
-    """What a library function does. Its parameters are called "0", "1" and so on."""
+def outside(name: str, number: int | None = None) -> Effects | None:
+    """What a library function does. Its parameters are called "0", "1" and so on.
+
+    ``number`` is the argument that ``BY_NUMBER`` names, if it is a constant. Variables have the name that they have
+    in every file."""
     text = _lines().get(name)
     if text is not None:
         return _rule(text)
-    return _string_member(name) or _written_out(name)
+    return _string_member(name) or _written_out(name) or _curl(name, number)
 
 
 def renamed(e: Effect, name: Callable[[Operand], Operand]) -> Effect:

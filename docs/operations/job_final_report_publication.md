@@ -320,7 +320,9 @@ it was.
   before the files were counted have no numbers.
 - Findings undecided for the same reason, in one group with the text of the reason once.
 - For each refuted finding, the statement and what it rests on, in separate groups: proved, judged by an
-  agent, described functions of the target, and libraries that are assumed to work as documented.
+  agent, described functions of the target, and libraries that are assumed to work as documented. An
+  assumption that a search of the programs confirmed names the libraries that do what the project's own code
+  must not do.
 - For each refuted finding that relies on a proof about an object, that this takes for granted that no memory
   error happened earlier in the same run of the program. Nobody checks that. If Lean confirmed a memory
   error in the same program, the page names it there. The decision stays as it is.

@@ -163,6 +163,9 @@ class ModelGenerationSettings:
     #: The image that configures and compiles the target's other projects. Empty means the compiler image.
     other_projects_tool_id: str = ""
     previous_models: PreviousModels | None = None
+    #: Limits for following the pointers of one program.
+    program_seconds: int = 1800
+    program_memory_mb: int = 4096
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelGenerationSettings:
@@ -195,4 +198,6 @@ class ModelGenerationSettings:
             PreviousRun.from_mapping(run, "previous_run") if (run := raw.get("previous_run")) else None,
             other_projects,
             PreviousModels.from_mapping(models, "previous_models") if (models := raw.get("previous_models")) else None,
+            _integer(raw, "program_seconds", 1800, 1, 86_400),
+            _integer(raw, "program_memory_mb", 4096, 64, 65_536),
         )

@@ -39,8 +39,10 @@ def test_the_job_is_registered_after_the_compiled_build_and_off_by_default() -> 
     ({"previous_models": {"path": "run", "sha256": "latest"}}, "previous_models needs the SHA-256 .* compiled-models.json"),
     ({"memory": "lots"}, "memory"),
     ({"lean_num_threads": 0}, "lean_num_threads"),
+    ({"program_seconds": 0}, "program_seconds"),
+    ({"program_memory_mb": 1}, "program_memory_mb"),
 ], ids=["unknown", "enabled", "parent", "absolute", "twice", "no-hash", "round-parent", "round-keys", "boundary-twice", "boundary-empty", "boundary-text",
-        "models-parent", "models-hash", "memory", "threads"])
+        "models-parent", "models-hash", "memory", "threads", "program-seconds", "program-memory"])
 def test_settings_that_would_be_misread_are_refused(raw: dict[str, object], message: str) -> None:
     with pytest.raises(ValueError, match=message):
         ModelGenerationSettings.from_mapping(raw)
