@@ -116,6 +116,12 @@ def test_a_generated_source_that_was_not_read_leaves_its_callers_open(
     assert not {"pack", "other"} & {row.linkage_name for row in graph.inventory.functions}
 
 
+def test_a_generated_source_without_a_command_is_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(generated, "_commands_of", lambda *_: {})
+    project = open_project(built(tmp_path / "case", {"generated/codec.c": "/* no code yet */\n"}), tmp_path / "io")
+    assert problems(project) == {"build/generated/codec.c": generated.NO_COMMAND} and project.headers_only == {}
+
+
 def test_a_source_generated_outside_the_project_is_not_read(tmp_path: Path) -> None:
     scope = built(tmp_path / "case", {"generated/codec.c": CODEC}, root="app", folder="build")
     project = open_project(scope, tmp_path / "io")

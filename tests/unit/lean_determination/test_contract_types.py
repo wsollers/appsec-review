@@ -223,6 +223,34 @@ def test_an_unchecked_limit_names_a_whole_place_once(limits: list[dict[str, Any]
         ModelManifest.from_mapping(raw)
 
 
+def with_elements(limits: list[dict[str, Any]] | None, elements: list[dict[str, Any]] | None) -> dict[str, Any]:
+    raw = Target().manifest.to_dict()
+    raw["functions"][0] |= {"unchecked_limits": limits, "unchecked_elements": elements}
+    return raw
+
+
+PLACE = {"source_path": PATH, "line": 7, "column": None, "access": "write", "called_from": None}
+
+
+def test_a_manifest_without_unchecked_elements_differs_from_one_that_found_none() -> None:
+    assert "unchecked_elements" not in str(Target().manifest.to_dict())
+    for elements in (None, [], [PLACE, {**PLACE, "line": 8}]):
+        found = closed(ModelManifest.from_mapping(with_elements([], elements))).functions[0].unchecked_elements
+        assert found == (None if elements is None else tuple(UncheckedLimit.from_mapping(row, "") for row in elements))
+
+
+@pytest.mark.parametrize("limits, elements, message", [
+    ([], [PLACE, PLACE], "unchecked_elements must not contain duplicates"),
+    ([PLACE], [PLACE], "must not repeat unchecked_limits"),
+    (None, [], "unchecked_elements requires unchecked_limits"),
+], ids=["twice", "in-both-lists", "alone"])
+def test_an_unchecked_element_is_listed_once(
+    limits: list[dict[str, Any]] | None, elements: list[dict[str, Any]], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        ModelManifest.from_mapping(with_elements(limits, elements))
+
+
 @pytest.mark.parametrize("found", [None, False, True])
 def test_a_manifest_says_whether_anybody_looked_for_stored_pointers(found: bool | None) -> None:
     manifest = Target().manifest

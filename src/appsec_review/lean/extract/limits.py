@@ -22,6 +22,9 @@ the function. A result then covers only calls that the description fits, and the
 just the memory that the description names, see ``outside_uses.py``. Each of these ranges has to stay in
 the part that its pointer was formed from.
 
+The elements of an array of numbers, characters or pointers are no parts here. Neither are those of an array
+of objects or arrays, which ``elements.py`` looks at.
+
 A call through a pointer is a call out of the model only if a function that an assumption describes, or a
 library rule, can be behind it. A modeled function there has places of its own. At every other address the
 model may do anything at all, so no proof covers a call that can reach one.
@@ -56,15 +59,18 @@ class Reach(NamedTuple):
 
     ``before`` and ``after`` count the bytes up to the nearest limit that the model does not check,
     infinite if there is none. ``start`` and ``end`` are the largest possible distances to the ends of
-    the allocation, which it does check."""
+    the allocation, which it does check. ``unit`` is the size of the array element that certainly starts here,
+    infinite if that is not known. Only ``elements.py`` sets it."""
 
     before: float
     after: float
     start: float
     end: float
+    unit: float = inf
 
     def moved(self, low: float, high: float) -> Reach:
-        return Reach(_add(self.before, low), _add(self.after, -high), _add(self.start, high), _add(self.end, -low))
+        unit = self.unit if low == high == 0 else inf
+        return Reach(_add(self.before, low), _add(self.after, -high), _add(self.start, high), _add(self.end, -low), unit)
 
     def part(self, size: float) -> Reach:
         """The same address as the start of a part of ``size`` bytes."""
@@ -76,9 +82,27 @@ class Reach(NamedTuple):
         )
 
     def join(self, other: Reach) -> Reach:
+        unit = self.unit if other.unit == self.unit or not other.limited else other.unit if not self.limited else inf
         return Reach(
-            min(self.before, other.before), min(self.after, other.after), max(self.start, other.start), max(self.end, other.end)
-        )
+            min(self.before, other.before), min(self.after, other.after), max(self.start, other.start), max(self.end, other.end),
+            unit,
+        )  # fmt: skip
+
+    def element(self, size: float) -> Reach:
+        """The same address as the start of ``size`` bytes that can lie between others of the same kind."""
+        alone = self.start <= 0 and self.end <= size
+        return self if self.limited or alone else Reach(0, size, self.start, self.end, size)
+
+    def another(self, size: float) -> Reach:
+        """The same address before a step of ``size`` bytes. A step from one element to the next is no overrun."""
+        return self.free() if self.unit == size and self.covers(size) else self
+
+    def inner(self, size: float) -> Reach:
+        """The same address as the start of a part of ``size`` bytes, whose end is looked at elsewhere."""
+        return self.free() if self.covers(size) else self
+
+    def free(self) -> Reach:
+        return Reach(inf, inf, self.start, self.end)
 
     @property
     def limited(self) -> bool:
@@ -318,11 +342,26 @@ class _Reader:
 
     def part(self, x: Operand, size: float) -> Operand:
         """``x`` as the address of a part of ``size`` bytes."""
+        return self.along(x, ("part", size, 0))
+
+    def along(self, x: Operand, *path: tuple[str, float, float]) -> Operand:
         if isinstance(x, Reach):
-            return x.part(size)
+            return along(x, path)
         name = f"{x} part{len(self.steps)}"
-        self.add("move", x, dst=name, path=(("part", size, 0),))
+        self.add("move", x, dst=name, path=path)
         return name
+
+    def used(self, v: Value, n: float) -> Operand:
+        """The address ``v`` where the code uses ``n`` bytes of it as they are."""
+        return self.operand(v)
+
+    def node(self, v: Value) -> Operand:
+        """The address ``v`` of a tree node as other nodes keep it."""
+        return self.part(self.operand(v), NODE)
+
+    def inline_text(self) -> tuple[str, float, float]:
+        """The text inside a string as a step of a path."""
+        return "part", INLINE_TEXT, 0
 
     def standing(self, v: Value, target: Declared | None) -> tuple[float, float] | None:
         """The part that ``v`` stands for when it is used that way: how many bytes may be used without
@@ -375,6 +414,9 @@ class _Reader:
             return (low, high) if low >= 0 else (0, (1 << width) - 1)
         if ins.op == "sext":
             return max(low, -(1 << (width - 1))), min(high, (1 << (width - 1)) - 1)
+        if ins.op == "trunc":
+            half = 1 << (v.ty[1] - 1)
+            return (low, high) if -half <= low and high < half else (-inf, inf)
         constant = a[1].data if len(a) > 1 and a[1].kind == "int" else None
         if constant is None or constant < 0:
             return -inf, inf
@@ -519,12 +561,14 @@ class _Reader:
         pointer = ins.name is not None and carries(self.lay, ins.ty)
         if op == "load":
             assert a and ins.ty
-            self.add("touch", self.operand(a[0]), size=self.lay.size(ins.ty), kind="read", dbg=ins.dbg)
+            size = self.lay.size(ins.ty)
+            self.add("touch", self.used(a[0], size), size=size, kind="read", dbg=ins.dbg)
             if pointer:
                 self.add("take", dst=ins.name, kind="text" if self.is_text_field(a[0]) else "memory")
         elif op == "store":
             assert a
-            self.add("touch", self.operand(a[1]), size=self.lay.size(a[0].ty), kind="write", dbg=ins.dbg)
+            size = self.lay.size(a[0].ty)
+            self.add("touch", self.used(a[1], size), size=size, kind="write", dbg=ins.dbg)
             if carries(self.lay, a[0].ty):
                 x = self.operand(a[0])
                 if a[0].ty == ("ptr",):
@@ -532,7 +576,8 @@ class _Reader:
                     x = self.seen_as(a[0], x, slot.pointee if slot is not None else None)
                 self.add("put", x, kind="text" if self.is_text_field(a[1]) else "memory")
         elif op in ("atomicrmw", "cmpxchg") and a and not carries(self.lay, a[1].ty):
-            self.add("touch", self.operand(a[0]), size=self.lay.size(a[1].ty), kind="write", dbg=ins.dbg)
+            size = self.lay.size(a[1].ty)
+            self.add("touch", self.used(a[0], size), size=size, kind="write", dbg=ins.dbg)
         elif op == HINT:
             assert a
             self.add("join", self.seen_as(a[0], self.operand(a[0]), ins.info["type"]), dst=ins.name)
@@ -626,7 +671,7 @@ class _Reader:
                 x = self.seen_as(v, x, types[k] if k < len(types) else None)
             if "byval" in at:
                 size = self.lay.size(at["byval"])
-                self.add("touch", x, size=size, kind="read", dbg=ins.dbg)
+                self.add("touch", self.used(v, size), size=size, kind="read", dbg=ins.dbg)
                 x = whole(size)
             elif k in numbers:
                 x = self.behind_number(v)
@@ -722,8 +767,7 @@ class _Reader:
         nodes: list[Operand] = []
         for v in (v for v in a if v.ty == ("ptr",)):
             self.library_access(v, NODE, ins.dbg, checked=False)
-            nodes.append(name := f"node{len(self.steps)}")
-            self.add("move", self.operand(v), dst=name, path=(("part", NODE, 0),))
+            nodes.append(self.node(v))
         near = f"node{len(self.steps)}"
         self.add("take", dst=near, kind="memory")
         self.add("touch", near, size=NODE, kind="library_call", dbg=ins.dbg)
@@ -744,9 +788,11 @@ class _Reader:
             if v.ty[0] != "ptr" or code == "-" or op in UNREAD:
                 continue
             if i < len(EXCEPTIONS.get(op, ())):
-                self.add("touch", self.operand(v), size=EXCEPTIONS[op][i], kind="library_call", dbg=ins.dbg)
+                size = EXCEPTIONS[op][i]
+                self.add("touch", self.used(v, size), size=size, kind="library_call", dbg=ins.dbg)
             elif code == "p" and kind == "StdString" and short != "copyChars" and not (short == "setData" and i == 1):
-                self.add("touch", self.operand(v), size=OBJECTS.get(short, STRING), kind="library_call", dbg=ins.dbg)
+                size = OBJECTS.get(short, STRING)
+                self.add("touch", self.used(v, size), size=size, kind="library_call", dbg=ins.dbg)
             elif short == "setData":
                 self.add("put", self.operand(v), kind="text")
             else:
@@ -764,12 +810,12 @@ class _Reader:
             return
         first = self.operand(a[0]) if a and a[0].ty[0] == "ptr" else UNKNOWN
         if op in FRESH:
-            size = FRESH[op]
-            self.add("give", whole(self.length(a[size]) if size is not None else inf), dst=result)
+            n = FRESH[op]
+            self.add("give", whole(self.length(a[n]) if n is not None else inf), dst=result)
         elif kind == "StdString" and short in TEXT:
             low, high = self.span(a[1]) if short == "index" else (0, TEXT[short])
             low, high = max(low, 0), min(high, TEXT[short])
-            path = (("move", INLINE_TEXT, INLINE_TEXT), ("part", INLINE_TEXT, 0), ("move", low, high))
+            path = (("move", INLINE_TEXT, INLINE_TEXT), self.inline_text(), ("move", low, high))
             own = f"{result} inline"
             self.add("move", first, dst=own, path=path)
             self.add("join", own, *(() if short == "localData" else (self.held(),)), dst=result)
@@ -784,7 +830,7 @@ class _Reader:
 
 def along(at: Reach, path: Path) -> Reach:
     for op, x, y in path:
-        at = at.moved(x, y) if op == "move" else at.part(x)
+        at = at.moved(x, y) if op == "move" else getattr(at, op)(x)
     return at
 
 
@@ -831,6 +877,10 @@ def _sites(places: Iterable[Place]) -> set[tuple[Key, int | None, str, int | Non
 class Limits:
     """The unchecked places of each function of a library, with everything the function calls."""
 
+    READER = _Reader
+    #: The address of the text of a string before anything is known.
+    ANY_TEXT = whole(inf).join(OUTSIDE.part(INLINE_TEXT))
+
     library: Library
     steps: dict[Key, list[Step]] = field(default_factory=dict)
     _known: dict[tuple[object, ...], _Outcome] = field(default_factory=dict)
@@ -850,7 +900,7 @@ class Limits:
 
     def body(self, key: Key) -> list[Step]:
         if key not in self.steps:
-            self.steps[key] = _Reader(self.library, key, self.types).read()
+            self.steps[key] = self.READER(self.library, key, self.types).read()
         return self.steps[key]
 
     def targets(self, step: Step, root: Key) -> list[Key]:
@@ -959,6 +1009,18 @@ class Limits:
             at = at.part(a.standing[1])
         return at.moved(row.offset, row.offset).covers(size)
 
+    @staticmethod
+    def exposed(use: Uses | None, given: list[Reach], memory: Reach) -> bool:
+        """Whether a function outside the model may use a pointer into a part.
+
+        It can get one as an argument or find one in memory through any pointer it gets."""
+        return any(x.limited for x in given) or (memory.limited and any(x != NOTHING for x in given))
+
+    @staticmethod
+    def kept(use: Uses | None, leaves: bool) -> Reach:
+        """The pointers that memory holds after such a call, which may leave a part if ``leaves``."""
+        return UNKNOWN if leaves or (use is not None and use.stores) else NOTHING
+
     def run(
         self,
         key: Key,
@@ -1007,12 +1069,6 @@ class Limits:
                 return x
             return cells[x].value if x in cells else NOTHING if x in made else UNKNOWN
 
-        def exposed(given: list[Reach]) -> bool:
-            """Whether a function outside the model may use a pointer into a part.
-
-            It can get one as an argument or find one in memory through any pointer it gets."""
-            return any(x.limited for x in given) or (memory.limited and any(x != NOTHING for x in given))
-
         def leaves(s: Step, use: Uses | None, given: list[Reach]) -> bool:
             """Whether a call that is ``exposed`` may leave a part, as far as the description tells."""
             if use is None or (use.memory and memory.limited):
@@ -1043,10 +1099,9 @@ class Limits:
                     new = back
                 elif s.op in ("outside", "through"):
                     new = (UNKNOWN if strict else OUTSIDE).join(back)
-                    if out and exposed(values):
+                    if out and self.exposed(use, values, memory):
                         new = UNKNOWN
-                        if leaves(s, use, values) or (use is not None and use.stores):
-                            stored.add(UNKNOWN)
+                        stored.add(self.kept(use, leaves(s, use, values)))
                 if s.dst is not None and new is not None:
                     changed |= cells.setdefault(s.dst, _Cell()).add(new)
         calls: list[tuple[Key, tuple[Reach, ...]]] = []
@@ -1057,7 +1112,7 @@ class Limits:
             values = [value(x) for x in s.src]
             if s.op == "touch" and s.deferred not in later and not values[0].covers(s.size):
                 touched.append((s.dbg, s.kind))
-            elif out and exposed(values) and leaves(s, use, values):
+            elif out and self.exposed(use, values, memory) and leaves(s, use, values):
                 touched.append((s.dbg, "outside_call"))
             elif s.op == "call":
                 assert s.target is not None
@@ -1130,7 +1185,7 @@ class Limits:
         given = {k: [_Cell(UNKNOWN if k in loose else NOTHING) for _ in self.params(k)] for k in order}
         for n, c in enumerate(given[key]):
             c.add(whole(own[n]) if own and n in own else OUTSIDE)
-        memory, text = _Cell(OUTSIDE), _Cell(whole(inf).join(OUTSIDE.part(INLINE_TEXT)))
+        memory, text = _Cell(OUTSIDE), _Cell(self.ANY_TEXT)
         if strict:
             memory.add(UNKNOWN)
             text.add(UNKNOWN)

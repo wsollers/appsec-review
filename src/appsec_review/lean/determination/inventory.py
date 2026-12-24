@@ -19,6 +19,7 @@ from .identity import (
     read_code_place,
     read_snapshot,
     read_tool,
+    source_of_unit,
     symbol_key,
 )
 from .vocabulary import DependencyKind, RepresentationKind
@@ -79,8 +80,9 @@ class FunctionFingerprint:
 
     ``values_elsewhere_sha256`` covers the initial values of changeable variables that the function names and
     another file defines. ``representation_sha256`` has only their names. A model treats such a variable as
-    unknown, so ``own_digest`` leaves the values out, but they can decide what a caller passes. It is None if
-    there is no such variable, or in an older inventory.
+    unknown, so ``own_digest`` leaves the values out, but they can decide what a caller passes. The same goes
+    for a constant that several files define differently. It is None if there is no such variable, or in an
+    older inventory.
     """
 
     linkage_name: str
@@ -146,6 +148,10 @@ class FunctionFingerprint:
         ])
 
 
+def _function_key(raw: object, where: str) -> str:
+    return Fields({"value": raw}, where).text("value", 5000)
+
+
 @dataclass(frozen=True, slots=True)
 class IncompleteUnit:
     path: str
@@ -156,6 +162,30 @@ class IncompleteUnit:
         read = Fields(raw, where)
         result = cls(read.path("path"), read.text("reason"))
         read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class FileVersion:
+    """One of several versions of a source file, which the build compiled with other options for another program.
+
+    ``objects`` are the object files with this version, and ``programs`` the programs that they can be part of. Both
+    are paths in the build's folder. No program is named if the build did not record what it linked.
+    """
+
+    unit: str
+    source_path: str
+    objects: tuple[str, ...]
+    programs: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> FileVersion:
+        read = Fields(raw, where)
+        result = cls(read.path("unit"), read.path("source_path"), read.scalars("objects", "path"),
+                     read.scalars("programs", "path"))
+        read.done()
+        if source_of_unit(result.unit) != result.source_path:
+            raise ValueError(f"{where}.unit is not a version of {result.source_path}")
         return result
 
 
@@ -171,8 +201,16 @@ class SnapshotInventory(Document):
     ``unit_count`` is how many files the build compiles, with those in ``incomplete_units``. It is
     null in inventories from before it was recorded.
 
+    ``file_versions`` lists the versions of each file from which the build makes different code for different
+    programs. Each is a unit of its own and counts in ``unit_count``. ``unit`` of a function says which one it is
+    from, unless its code is the same in all of them.
+
     ``generated_sources`` are the files that the build wrote and compiled or included. The target's
     checkout does not have them, so their text is published next to the inventory.
+
+    ``before_main`` are the functions that the program loader starts before ``main``, in the order of their
+    priority. Most of them give global variables their first value. It is None in older inventories, which
+    is not the same as none.
     """
 
     SCHEMA: ClassVar[str] = SNAPSHOT_INVENTORY_SCHEMA
@@ -187,6 +225,8 @@ class SnapshotInventory(Document):
     incomplete_units: tuple[IncompleteUnit, ...]
     unit_count: int | None = optional_field(None)
     generated_sources: tuple[FileRef, ...] = optional_field(())
+    before_main: tuple[str, ...] | None = optional_field(None)
+    file_versions: tuple[FileVersion, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> SnapshotInventory:
@@ -200,9 +240,12 @@ class SnapshotInventory(Document):
             read.items("incomplete_units", IncompleteUnit.from_mapping, limit=100_000),
             read.optional("unit_count", read.integer),
             read.optional("generated_sources", lambda name: read.items(name, FileRef.from_mapping, limit=100_000)) or (),
+            read.optional("before_main", lambda name: read.items(name, _function_key, limit=1_000_000)),
+            read.optional("file_versions", lambda name: read.items(name, FileVersion.from_mapping, limit=100_000)) or (),
         )
         read.done()
         unique_by(result.generated_sources, lambda row: row.path, "inventory.generated_sources")
+        unique_by(result.file_versions, lambda row: row.unit, "inventory.file_versions")
         if result.unit_count is not None and result.unit_count < len(result.incomplete_units):
             raise ValueError("inventory.unit_count is smaller than the number of incomplete units")
         known = unique_by(result.functions, lambda row: row.key, "inventory.functions")
@@ -211,6 +254,9 @@ class SnapshotInventory(Document):
             if missing:
                 raise ValueError(f"inventory function {row.key} calls {missing[0]}, which is not listed; "
                                  "list functions without a body under external_callees")
+        started = result.before_main or ()
+        if len(set(started)) != len(started) or not known.keys() >= set(started):
+            raise ValueError("inventory.before_main names a function twice or one that is not listed")
         return result
 
     @property
@@ -230,6 +276,10 @@ class CallGraph:
     Caller digests and the digest of the program also cover the initial values that other files give to
     the variables used there. For a caller digest this includes the function itself and what it calls, because
     a condition at its entry can be about such a variable. The closure digest leaves these values out.
+
+    Code that runs before ``main`` calls nobody's callers but sets the variables that they read. So the digest of
+    all callers also covers what the loader starts and everything that this code can run, and so does the digest
+    of the program. An older inventory does not say what that is, and its digests are never equal to newer ones.
     """
 
     inventory: SnapshotInventory
@@ -251,7 +301,7 @@ class CallGraph:
         for row in self.inventory.functions:
             for callee in row.callees:
                 self._callers[callee].add(row.key)
-        self._program = self._digest(self.rows, self.rows)
+        self._program = self._digest(self.rows, self.rows, started=self.inventory.before_main)
 
     def callees(self, key: str) -> tuple[str, ...]:
         row = self.rows[key]
@@ -279,12 +329,14 @@ class CallGraph:
                     pending.append(item)
         return seen
 
-    def _digest(self, keys: Iterable[str], used: Iterable[str] = ()) -> str:
-        """Digest of these functions, and of the initial values that other files give to variables of those in ``used``."""
+    def _digest(self, keys: Iterable[str], used: Iterable[str] = (), started: tuple[str, ...] | None = None) -> str:
+        """Digest of these functions, of the initial values that other files give to variables of those in ``used``,
+        and of what starts before ``main``."""
         given = self.values_elsewhere(used)
         return canonical_json_sha256([
             self.inventory.representation.value, self.inventory.normalization,
-            sorted((key, self._own[key]) for key in keys), *([given] if given else ())])
+            sorted((key, self._own[key]) for key in keys), *([given] if given else ()),
+            *([{"before_main": started}] if started is not None else ())])
 
     def values_elsewhere(self, keys: Iterable[str]) -> list[tuple[str, str]]:
         """The functions among these that have ``values_elsewhere_sha256``, with it."""
@@ -335,12 +387,12 @@ class CallGraph:
         if kind is DependencyKind.TRANSITIVE_CALLERS:
             reached = self._reach((key,), backwards=True)
             return (self._program if any(self.rows[item].address_taken for item in reached)
-                    else self._with_callers(key, reached))
+                    else self._with_callers(key, reached, self.inventory.before_main))
         raise ValueError(f"{kind.value} is not a code dependency")
 
-    def _with_callers(self, key: str, callers: Iterable[str]) -> str:
-        around = self.around(key, callers)
-        return self._digest(around, around | self.closure(key))
+    def _with_callers(self, key: str, callers: Iterable[str], started: tuple[str, ...] | None = None) -> str:
+        around = self.around(key, (*callers, *(started or ())))
+        return self._digest(around, around | self.closure(key), started)
 
     def dependency(self, kind: DependencyKind, key: str) -> Dependency:
         return Dependency(kind, key, self.digest(kind, key))

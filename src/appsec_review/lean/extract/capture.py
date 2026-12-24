@@ -57,13 +57,15 @@ class CaptureError(Exception):
 class CompileUnit:
     """One translation unit. ``path`` is relative to the source root.
 
-    ``removed`` has the options that an earlier job took out of the build's command.
+    ``removed`` has the options that an earlier job took out of the build's command. ``outputs`` are the object
+    files that the build made with it.
     """
 
     path: str
     directory: str
     argv: tuple[str, ...]
     removed: tuple[str, ...] = ()
+    outputs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
