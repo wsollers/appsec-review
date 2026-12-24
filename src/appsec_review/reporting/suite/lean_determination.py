@@ -465,9 +465,9 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
     _R.CORRESPONDENCE_DISAGREES: ReasonText(
         "The model differs from the code", "A test gave other results for the model than for the compiled code."),
     _R.CLAIMED_PLACE_NOT_COMPARED: ReasonText(
-        "No test ran the claimed code",
-        "The model was compared with the compiled code, but nothing shows that the comparison ran the claimed lines. A "
-        "mistake in the model could go unnoticed there."),
+        "No test ran all of the claimed code",
+        "The model was compared with the compiled code, but nothing shows that the comparison ran everything on the "
+        "claimed lines. A mistake in the model could go unnoticed there."),
     _R.NO_PROOF_OR_COUNTEREXAMPLE: ReasonText(
         "No proof and no failing input", "The search ended without either."),
     _R.RESOURCE_LIMIT: ReasonText("A limit was reached", "The work stopped at its limit for time, tries or cost."),
@@ -584,7 +584,7 @@ def limits_of(result: DeterminationResult) -> tuple[str, ...]:
     if result.ruled_out_inputs:
         limits.append("The code may well fail on the reported input. An agent judged that this input never arrives.")
     if result.claimed_lines is not None:
-        limits.append("The comparison of the model with the compiled code did not show all of the claimed code to match.")
+        limits.append("The comparison of the model with the compiled code recorded no code on some of the claimed lines.")
     if not result.carries_over:
         limits.append("Holds for the analysed build and does not carry over to the deployed program.")
     limits.extend(_EFFECTS.get(row) or f"Still possible: {words(row)}." for row in result.remaining_effects)

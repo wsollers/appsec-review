@@ -253,16 +253,13 @@ def _claimed(claim: Claim, proposition: FrozenProposition,
 
 def claimed_lines(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> ClaimedLines | None:
     """What the comparisons leave open at the claimed places without standing in the way of a refutation."""
-    partly, silent = set[CodeLines](), set[CodeLines]()
+    silent = set[CodeLines]()
     for place, rows in _claimed(claim, proposition, state):
-        partly.update(item for _, code in rows for item in code.partly)
         if rows and place.start_line is not None:
             lines = {*range(place.start_line, (place.end_line or place.start_line) + 1)}
             silent.update(ranges(place.path, lines.difference(*(code.coded for _, code in rows))))
-    if not partly and not silent:
-        return None
-    return ClaimedLines(*(tuple(sorted(rows, key=lambda row: (row.source_path, row.start_line, row.end_line)))
-                          for rows in (partly, silent)))
+    return ClaimedLines(tuple(sorted(silent, key=lambda row: (row.source_path, row.start_line, row.end_line)))
+                        ) if silent else None
 
 
 def _callers(assumption: ExternalAssumption, ground: Grounds, state: DecisionState) -> tuple[str, ...]:
