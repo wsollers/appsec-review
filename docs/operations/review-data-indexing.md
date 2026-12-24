@@ -160,7 +160,7 @@ file, unit, or artifact-count truncation caps, while
 indexed SQLite outputs such as `SANITIZER_BUILD_INDEX` (`sanitizer_build_index`,
 `appsec-review/retrieval-index/2`) and the consolidated `INDEX_MANIFEST` (`index_manifest`,
 `appsec-review/retrieval-manifest/2`) are summarized directly from `current/out/`.
-The audit enumerates the 51-job registry and the run-owned resolved configuration, inspects
+The audit enumerates the 65-job registry and the run-owned resolved configuration, inspects
 completed `jobs/<job_id>/<instance>/current/` instances and any retained run-owned `data/` paths
 (bounded by `max_run_files`), verifies declared artifacts, and summarizes every accepted shard
 (row counts are recomputed, not trusted). It emits one row per `Artifact` dataset
@@ -190,7 +190,7 @@ can share those flags and remain graph producers. Feed snapshots are external ac
 maintenance does not need to publish a completed instance in every review run.
 
 The producer-consumer matrix distinguishes `available`, `supplied` and observed `read`
-identities across all 60 registered jobs, including CBMC and ESBMC, disabled graph jobs, maintenance and
+identities across all 65 registered jobs, including CBMC and ESBMC, disabled graph jobs, maintenance and
 internal transactions; `cited` remains unknown because framework reads do not attest model
 reasoning. Only eligible producers enter the publication-stage audit.
 See [job input contracts](../architecture/job-input-contracts.md) for missing/partial policies.

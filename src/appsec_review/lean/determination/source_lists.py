@@ -5,11 +5,13 @@ ones that may change what a condition speaks of, and the ones that can call the 
 belongs there was not shown, nobody can know that the condition always holds, whatever a model says. For
 the other lists it depends on the condition, so there the answer stays and what was missing is named.
 
-A duty that names only the direct callers has two more lists. The first has the direct callers that have no
-source, because the compiler made them or they belong to a library. Nobody can read what these do, and the
-duty does not record who calls them, so one of them rules out a yes. The second has the code that calls the
-direct callers. The duty does not record that either, and it can change later. So the agent always says as
-well whether a direct caller hands on what it was given, and a yes needs a no there.
+A duty of callers has a list of direct callers that have no source, because the compiler made them or they
+belong to a library. Nobody can read what these do, so one of them rules out a yes. For a duty about every
+caller, or about the whole program, only those are on it that nothing in the source leads to.
+
+A duty that names only the direct callers has one more list, with the code that calls these. The duty does not
+record that code, and it can change later. So the agent always says as well whether a direct caller hands on
+what it was given, and a yes needs a no there.
 """
 from __future__ import annotations
 

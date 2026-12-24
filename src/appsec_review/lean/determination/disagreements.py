@@ -6,13 +6,14 @@ function that was run can be right and one that it calls wrong, so all that ran 
 every contract that models them. No refutation may rest on one of them.
 
 New code or a new model does not end this, because nobody has run the input with it. It ends when a
-comparison has run the input again, with a new model or a new test program, and both agree. An open
-result that no tried run of the model matched also ends with the model, which may then settle it in
-another way.
+comparison has run the input again, with a new model or a new test program, and both agree. After a change
+of the code the same input can lead to other values further on. An agreement then shows nothing about a
+function whose own code is unchanged, unless the translator is another one. An open result that no tried run
+of the model matched also ends with the model, which may then settle it in another way.
 
 A function can come back under another name: a static one is named after a file that contains it, and a
-lambda after its position. So one with the same symbol or the same code counts as the same while the
-recorded one is not there unchanged.
+lambda or a class in a function after its position. So one with the same symbol or the same code counts as
+the same while the recorded one is not there unchanged.
 """
 from __future__ import annotations
 
@@ -39,8 +40,12 @@ from .vocabulary import DependencyKind, DisagreementKind
 NATIVE_HARNESS = "native-harness"
 _SEEN_LIMIT = 4000
 _SHOWN = 600
-#: ``$_0`` with its length in front, ``UlvE0_`` or ``Ut0_``. The first of the last two has no number.
-_POSITION = re.compile(r"\d+(\$_)\d+|(Ul.*?E|Ut)\d*(?=_)")
+_START_OVER = "a run that continues no earlier round leaves it out"
+#: A symbol with a number that depends on the position: ``$_0``, the lambda ``UlvE0_``, the unnamed type ``Ut0_`` or
+#: the class ``Z5parseiE4Step_0`` in a function. The first of the last three has none.
+_NUMBERED = re.compile(r"\$_\d|Ul.*?E\d*_|Ut\d*_|(?:[^\d_]|\w_)Z.*E")
+#: These numbers. The length in front of ``$_0`` and other digits after ``_`` go with them, which only makes more alike.
+_NUMBER = re.compile(r"\d+(\$_)\d+|(E|Ut)\d+(?=_)|__\d+_|_\d")
 
 
 def model_disagreement(kind: DisagreementKind, function_id: str, manifest: ModelManifest, graph: CallGraph, *,
@@ -69,7 +74,11 @@ def model_disagreement(kind: DisagreementKind, function_id: str, manifest: Model
     return ModelDisagreement(f"disagreement:{name}", manifest.snapshot, kind, manifest.contract.id, code, test_sha256,
                              functions, ran is not None, claim,
                              case if case is not None and len(case) <= CASE_LIMIT else None, seen[:_SEEN_LIMIT],
-                             log_sha256)
+                             log_sha256, _made_by(manifest))
+
+
+def _made_by(manifest: ModelManifest) -> str:
+    return canonical_json_sha256([manifest.translator.sha256, manifest.support_library.sha256])
 
 
 def _body(graph: CallGraph, key: str) -> str | None:
@@ -78,15 +87,15 @@ def _body(graph: CallGraph, key: str) -> str | None:
 
 
 def _stem(symbol: str) -> str:
-    """A symbol without the numbers that lambdas and unnamed types get from their position in the file."""
-    return _POSITION.sub(lambda found: found[1] or found[2], symbol)
+    """A symbol without the numbers that lambdas, unnamed types and classes in functions get from their position."""
+    return _NUMBER.sub(lambda found: found[1] or found[2] or "", symbol)
 
 
 def _is(recorded: RanFunction, row: ModelFunction, graph: CallGraph) -> bool:
     """Whether this is the recorded function, or may be it after a change of its name or code."""
     if recorded.key == row.key:
         return True
-    if _POSITION.search(recorded.linkage_name) and _stem(recorded.linkage_name) == _stem(row.linkage_name):
+    if _NUMBERED.search(recorded.linkage_name) and _stem(recorded.linkage_name) == _stem(row.linkage_name):
         return True  # Another one can have the recorded number now, and even the same code around it.
     if _body(graph, recorded.key) == recorded.body_sha256:
         return False
@@ -136,10 +145,19 @@ class ModeledPart:
 def _meaning(row: ModelFunction, part: ModeledPart) -> object | None:
     """Equal only for functions whose models do the same under different names. None if that isn't certain."""
     called = [other.model_sha256 for other in part.manifest.closure(row.function_id) if other is not row]
-    if row.variables or None in called:
+    code = part.graph.rows.get(row.key)
+    if code is None or row.variables or None in called:
         return None  # Two files can have different variables with one name.
-    return (_body(part.graph, row.key), frozenset(called), row.assumption_ids, part.manifest.translator,
-            part.manifest.support_library)
+    # The code has only numbers for its types, so equal code can use other offsets.
+    return (code.representation_sha256, code.types_sha256, code.build_sha256, frozenset(called), row.assumption_ids,
+            _made_by(part.manifest))
+
+
+def _is_new(item: ModelDisagreement, row: ModelFunction, part: ModeledPart) -> bool:
+    """Whether the function itself is translated anew since then, not only what it calls."""
+    return row.model_sha256 not in {ran.model_sha256 for ran in item.functions} and (
+        _body(part.graph, row.key) not in {ran.body_sha256 for ran in item.functions}
+        or item.translator_sha256 not in (None, _made_by(part.manifest)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,12 +174,14 @@ class KnownDisagreements:
     """All recorded disagreements, with what the present comparisons say about them.
 
     ``agreed`` has pairs of a disagreement and a model that is no longer held back by it. ``unfit`` says
-    why an input could not be run again, by disagreement. Use ``of`` unless there are no earlier ones.
+    why an input could not be run again, by disagreement. ``answered`` are those whose input agreed for some
+    function. Use ``of`` unless there are no earlier ones.
     """
 
     items: tuple[ModelDisagreement, ...] = ()
     agreed: frozenset[tuple[str, str]] = frozenset()
     unfit: Mapping[str, str] = field(default_factory=dict)
+    answered: frozenset[str] = frozenset()
     _by_name: dict[str, list[tuple[ModelDisagreement, RanFunction]]] = field(init=False, repr=False, compare=False)
     _by_body: dict[str, list[tuple[ModelDisagreement, RanFunction]]] = field(init=False, repr=False, compare=False)
 
@@ -178,9 +198,9 @@ class KnownDisagreements:
     def of(cls, items: Iterable[ModelDisagreement], parts: Iterable[ModeledPart]) -> KnownDisagreements:
         """``parts`` are all contracts of the run, because equal models can be in several."""
         known, everyone = {row.ref.sha256: row for row in items}, tuple(parts)
-        agreed: set[tuple[str, str]] = set()
-        copied: dict[str, set[object]] = defaultdict(set)
+        cleared: list[tuple[str, ModelFunction, ModeledPart]] = []
         unfit: dict[str, str] = {}
+        answered: set[str] = set()
         for part in everyone:
             for record in part.correspondences:
                 row = part.manifest.function(record.function_id)
@@ -195,24 +215,38 @@ class KnownDisagreements:
                     if again.problem is not None:
                         unfit[again.disagreement] = again.problem
                         continue
+                    answered.add(again.disagreement)
                     ran = {row.function_id, *(again.functions or ())}
+                    same_code = item.code_sha256 == part.graph.digest(DependencyKind.FUNCTION_CLOSURE, row.key)
                     if not _is(item.functions[0], row, part.graph):
                         ran = {row.function_id}  # Only a copy, whose model may never have been wrong.
-                    elif item.code_sha256 == part.graph.digest(DependencyKind.FUNCTION_CLOSURE, row.key) and (
-                            again.functions is None or item.test_sha256 == _test_program(record)):
+                    elif same_code and (again.functions is None or item.test_sha256 == _test_program(record)):
                         # The same code runs the same functions for the same input, so all that ran then ran again.
                         # Another test program can read the input differently, so a list of what ran goes first.
                         ran |= {other.function_id for other in part.manifest.closure(row.function_id)}
-                    for other in part.manifest.functions:
-                        if other.function_id in ran and other.model_sha256 is not None:
-                            agreed.add((again.disagreement, other.model_sha256))
-                            copied[again.disagreement].add(_meaning(other, part))
+                    cleared += [(again.disagreement, other, part) for other in part.manifest.functions
+                                if other.function_id in ran and other.model_sha256 is not None
+                                and (same_code or _is_new(item, other, part))]
+        agreed = {(digest, str(row.model_sha256)) for digest, row, _ in cleared}
         # The input can't be run for a copy of a function that was only called, so both end together.
-        for digest, meanings in copied.items():
-            agreed |= {(digest, row.model_sha256) for part in everyone for row in part.manifest.functions
-                       if row.model_sha256 is not None and not _is_first(known[digest], row, part.graph)
-                       and (meaning := _meaning(row, part)) is not None and meaning in meanings}
-        return cls(tuple(known.values()), frozenset(agreed), unfit)
+        copies: dict[str | None, list[tuple[ModelFunction, ModeledPart]]] = defaultdict(list)
+        for part in everyone if cleared else ():
+            for row in part.manifest.functions:
+                if row.model_sha256 is not None:
+                    copies[_body(part.graph, row.key)].append((row, part))
+        meanings: dict[tuple[int, str], object | None] = {}
+
+        def meaning(row: ModelFunction, part: ModeledPart) -> object | None:
+            place = id(part), row.function_id
+            if place not in meanings:
+                meanings[place] = _meaning(row, part)
+            return meanings[place]
+
+        for digest, ended, part in cleared:
+            agreed |= {(digest, str(row.model_sha256)) for row, there in copies[_body(part.graph, ended.key)]
+                       if row.model_sha256 != ended.model_sha256 and not _is_first(known[digest], row, there.graph)
+                       and meaning(ended, part) is not None and meaning(row, there) == meaning(ended, part)}
+        return cls(tuple(known.values()), frozenset(agreed), unfit, frozenset(answered))
 
     def and_new(self, items: Iterable[ModelDisagreement]) -> KnownDisagreements:
         """With those that this run has found since. No comparison knows them yet."""
@@ -233,32 +267,39 @@ class KnownDisagreements:
     def explain(self, item: ModelDisagreement, row: ModelFunction, graph: CallGraph) -> str:
         """Why this one stands against the model of the function, and what would end that."""
         name, digest, open_result = row.function_id, item.ref.sha256, item.kind is DisagreementKind.NO_MATCHING_RUN
+        first, copied = _is_first(item, row, graph), ""
         did = ("what none of the tried runs of its model did, where the language leaves the result open" if open_result
                else "something else than its model")
-        if _is_first(item, row, graph):
+        if first:
             then = f" (then {item.function_id})" if item.function_id != name else ""
             text = f"the compiled code of {name}{then} did {did}"
         else:
-            copy = not any(_is(ran, row, graph) for ran in item.functions)
-            who = next(ran.linkage_name for ran in item.functions if ran.body_sha256 == _body(graph, row.key)) if (
-                copy) else name
-            text = (f"{who} {'ran' if item.traced else 'can have run'} for an input on which the compiled code of "
-                    f"{item.function_id} did {did}. Nobody knows which of the functions that ran has the wrong model"
-                    + (f", and {name} has the same code as {who}" if copy else ""))
+            if not any(_is(ran, row, graph) for ran in item.functions):
+                copied = next(ran.linkage_name for ran in item.functions if ran.body_sha256 == _body(graph, row.key))
+            text = (f"{copied or name} {'ran' if item.traced else 'can have run'} for an input on which the compiled code "
+                    f"of {item.function_id} did {did}. Nobody knows which of the functions that ran has the wrong model"
+                    + (f", and {name} has the same code as {copied}" if copied else ""))
         text += (f". The search for claim {item.claim.id}" if item.claim is not None
                  else f". The comparison of {item.function_id}") + f" found it: {item.seen[:_SHOWN]}"
         if item.case is None:
-            end = "The input was not kept, so no comparison can run it again"
+            end = f"The input was not kept, so no comparison can run it again. Only {_START_OVER}"
         elif digest in self.unfit:
-            end = f"The input can't be run with the present code: {self.unfit[digest][:_SHOWN]}"
-        elif all(known != digest for known, _ in self.agreed):
+            end = f"The input can't be run with the present code: {self.unfit[digest][:_SHOWN]}. Then only {_START_OVER}"
+        elif digest not in self.answered:
             end = "This counts until a comparison has run the input again and both agree"
-        elif _is_first(item, row, graph):
-            end = "The input agrees with another model of this function, but not yet with this one"
-        elif copy:
+        elif first:
+            end = (f"The input agrees now, but either with another model of {name}, or other code has changed and "
+                   f"{name} and the translator have not")
+        elif copied:
             end = f"The input agrees now, but nothing shows that this also holds for the model of {name}"
         else:
-            end = f"The input agrees now, but nothing shows that {name} still runs for it"
+            end = (f"The input agrees now, but nothing shows that {name} still runs for it, or other code has changed "
+                   f"and {name} and the translator have not")
+        if item.case is not None and digest not in self.unfit:
+            both = "both agree" if first else f"{copied or name} runs for this input and both agree"
+            end += (f". What can end it is a corrected translator or support library, new code of {name} itself, or a "
+                    f"corrected test program while no code changes, each with a comparison in which {both}. "
+                    f"Otherwise only {_START_OVER}")
         return f"{text}. {end}{f'. A new model of {name} also ends this' if open_result else ''}"
 
     def unfound(self, builds: Iterable[CallGraph], parts: Iterable[ModeledPart]) -> tuple[Unfound, ...]:

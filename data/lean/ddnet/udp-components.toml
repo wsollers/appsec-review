@@ -151,9 +151,9 @@ vector_filled = """
 #
 # One row for each. `symbol` is DDNet's own wrapper, whose body then gets no model, or with
 # `library = true` a library function that the UDP code calls itself. `system` names what a wrapper calls.
-# `lean` says what a statement may assume about a call, in the clauses of determination/outside.py. A row
-# without it says what no clause can, and a function that needs it stays undecided. `ends` marks a function
-# that stops the process. The generator writes that assumption itself.
+# `lean` says what a statement may assume about a call, in the clauses of determination/outside.py. `ends`
+# marks a function that stops the process. The generator writes that assumption itself. A component whose
+# functions reach a row with neither is refused.
 
 [[outside]]
 symbol = "dbg_assert_imp"

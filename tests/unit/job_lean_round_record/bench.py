@@ -22,6 +22,7 @@ from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.dependencies import Grounds
 from appsec_review.lean.determination.facts import FactProof
 from appsec_review.lean.determination.identity import Agent, Cost
+from appsec_review.lean.determination.model import ModelDisagreement
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import DeterminationResult, EarlierDecision
 from appsec_review.lean.determination.reuse import follow_on
@@ -51,6 +52,7 @@ class Upstream:
     failed twice under the runtime's guard, which then publishes placeholders for them.
 
     ``unreadable`` are the reasons why contract files could not be used.
+    ``differing`` are the inputs on which the comparison found a wrong model.
     ``real`` gets the run's ID and returns files that replace every made-up file of the same artifacts.
     """
 
@@ -72,6 +74,7 @@ class Upstream:
     failed_questions: tuple[S.QuestionRow, ...] = ()
     facts_of: tuple[Target, ...] = ()
     extra: tuple[tuple[Artifact, str, bytes], ...] = ()
+    differing: tuple[ModelDisagreement, ...] = ()
     checker: Agent = CHECKER
     real: Callable[[str], Mapping[Artifact, Mapping[str, bytes]]] = lambda _: {}
 
@@ -200,12 +203,15 @@ def _documents(up: Upstream, run_id: str) -> dict[str, list[tuple[Artifact, str,
     for row in up.contracts:
         of = {"contract": plain(row.contract.ref), "manifest": plain(row.manifest.ref)}
         folder = round_folder(row.component)
+        wrong = [item for item in up.differing if item.contract_id == row.contract.contract_id]
+        found += [(A.LEAN_COMPARISON_DISAGREEMENT, f"{folder}/{item.ref.sha256[:20]}.json", _raw(item)) for item in wrong]
         found += [(A.LEAN_COMPONENT_CONTRACT, f"{folder}/component-contract.json", _raw(row.contract)),
                   (A.LEAN_MODEL_MANIFEST, f"{folder}/model-manifest.json", _raw(row.manifest)),
                   (A.LEAN_MODEL_ROUND_ITEMS, f"{folder}/model-round-items.json", _raw({**of, "items": [
                       plain(RoundItem(ItemKind.MODEL, "parse", Disposition.GENERATED, "It is new.", (), None, None, None,
                                       row.manifest.ref, Cost(wall_ms=5, cost_microusd=0)))]})),
-                  (A.LEAN_CORRESPONDENCE_ROUND_ITEMS, f"{folder}/correspondence-round-items.json", _raw({**of, "items": []})),
+                  (A.LEAN_CORRESPONDENCE_ROUND_ITEMS, f"{folder}/correspondence-round-items.json", _raw({
+                      **of, "items": [], "disagreements": [plain(item.ref) for item in wrong]})),
                   (A.LEAN_STATEMENT_CHECK_ROUND_ITEMS, f"{row.contract.ref.sha256}.json", _raw(_questions(up, row, run_id)))]
         found += [(A.LEAN_FUNCTION_CORRESPONDENCE, f"{folder}/{sha(name)[:20]}.json", _raw(item))
                   for name, item in row.state.correspondences.items()]

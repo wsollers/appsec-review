@@ -39,17 +39,23 @@ class _Digests:
 
     A digest covers the own digests of a set of functions, so it differs exactly when that set, one
     of its members or the rules do. Only a function that reaches a difference can have another set.
+    A caller digest also covers the initial values that other files give to the variables used there.
     """
 
     def __init__(self, old: CallGraph, new: CallGraph, changed: set[str], rules_changed: bool) -> None:
         self.old, self.new, self.changed, self.rules_changed = old, new, changed, rules_changed
         lost, found = old.rows.keys() - new.rows.keys(), new.rows.keys() - old.rows.keys()
-        self.any = bool(rules_changed or changed or lost or found)
+        given = {key for key in old.rows.keys() & new.rows.keys()
+                 if old.rows[key].values_elsewhere_sha256 != new.rows[key].values_elsewhere_sha256}
+        self.any = bool(rules_changed or changed or lost or found or given)
         self.reaching = old.affected_by(changed | lost) | new.affected_by(changed | found)
         # The same code can still reach other functions through a pointer.
         linked = {key for key in old.rows.keys() & new.rows.keys() if old.callees(key) != new.callees(key)}
         self._relinked = old.affected_by(linked | lost)
-        self._disturbed = self.reaching | self._relinked
+        self._disturbed = self.reaching | self._relinked | old.affected_by(given) | new.affected_by(given)
+        # Those of them that reach a function with such values, so what they reach can have other values now.
+        self._valued = self._disturbed & set[str]().union(*(
+            graph.affected_by(key for key, _ in graph.values_elsewhere(graph.rows)) for graph in (old, new)))
 
     def closure(self, key: str) -> bool:
         return self.rules_changed or key in self.reaching or (
@@ -65,12 +71,16 @@ class _Digests:
             kind = DependencyKind.DIRECT_CALLERS
             return self.old.digest(kind, key) != self.new.digest(kind, key)
         before, after = self.old.callers(key), self.new.callers(key)
-        if before == after and before.isdisjoint(self._disturbed):
+        if before == after and before.isdisjoint(self._disturbed) and key not in self._valued:
             return False
         around = self.old.around(key, before, self.changed)
         if not around.isdisjoint(self.changed):
             return True
-        return (before != after or not before.isdisjoint(self._relinked)) and around != self.new.around(key, after)
+        now = around
+        if before != after or not before.isdisjoint(self._relinked):
+            now = self.new.around(key, after)
+        return around != now or (self.old.values_elsewhere(around | self.old.closure(key))
+                                 != self.new.values_elsewhere(now | self.new.closure(key)))
 
 
 def diff_inventories(old: CallGraph, new: CallGraph) -> tuple[FunctionChange, ...]:

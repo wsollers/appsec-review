@@ -223,11 +223,15 @@ def promises_bytes(question: Question) -> bool:
 def _said(term: Term, holds: bool = True, without: Term | None = None) -> Iterator[tuple[Term, bool]]:
     """Every comparison and fact, and whether the condition says it or only its opposite or a case for it.
 
-    Alternatives that need ``without`` are left out.
+    Alternatives that need ``without`` are left out. So is ``in_variable(p, x)`` next to ``not_in_variable(p)``: the
+    pointer can then lead into an object of any size as well.
     """
     if term.op == "∨":
-        for row in alternatives(term):
-            if without is None or not holds or without not in required(row):
+        rows = alternatives(term)
+        free = {row.args for row in rows if row.name == "not_in_variable"} if holds else set()
+        for row in rows:
+            if (without is None or not holds or without not in required(row)) and not (
+                    row.name == "in_variable" and row.args[:1] in free):
                 yield from _said(row, holds, without)
     elif term.op == "→":
         yield from _said(term.args[0], not holds, without)
@@ -311,6 +315,8 @@ def _links(rows: Iterable[tuple[Term, bool]], texts: Collection[str],
         links.extend(_Link(leaf, holds, *item.args) for item in leaf.walk() if item.name == "distance")
         if leaf.name in ("separate", "different_objects") and not holds:
             problems.append(f"that {show(leaf)} is false")
+        if leaf.name == "in_variable" and holds:
+            problems.append(show(leaf))
         if leaf.op == "linked":
             # What it says about each entry is not compared with what is said about other pointers.
             problems.append(show(leaf))

@@ -69,6 +69,8 @@ CITATIONS = {
                          "supplied excerpt path, inclusive displayed lines and exact text from that span.",
     "poc_source_location": "Use the brief's labels and accepted declaration/source locations in the "
                            "specified answer fields; no invented functions, paths or executed-result claims.",
+    "read_source_lines": "Each places item is exactly {path, start_line, end_line, why} and names lines of the "
+                         "target that this conversation has already shown you.",
     "relation_id": "evidence_ids contains exact supplied relation_id strings, not source paths, "
                     "claim IDs, arbitrary hashes or the planner's argument.",
     "owasp_typed_reference": "Copy a complete accepted typed reference, including source_identity and "
@@ -779,6 +781,18 @@ def request_card(request: Any) -> dict[str, Any]:
                     "path_must_be_admitted": True,
                 }
             gaps = len(body.get("source_gaps", ()))
+        elif request.role == "source_only_judge":
+            from appsec_review.jobs.job_source_only_judgment.source_reader import tool_catalog as source_tools
+            citation = "read_source_lines"
+            places = task.get("input", {}).get("finding", {}).get("places", ())
+            scope_ids("paths", [row.get("path") for row in places])
+            rows = [dataset("accepted_source", available=True, authority="direct")]
+            expected = {item["name"]: item["parameters"] for item in source_tools()}
+            for operation in protocol.get("tool_catalog", ()):
+                if expected.get(operation["name"]) != operation["parameters"]:
+                    raise GuidanceError("card names an unlisted source operation or altered schema")
+                operations.append(operation)
+            gaps = 0
     else:
         from .workers import SPECIALIZED_WORKERS
         selected = next((worker for worker in SPECIALIZED_WORKERS.values() if worker.response == request.schema), None)

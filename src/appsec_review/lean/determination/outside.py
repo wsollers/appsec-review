@@ -5,7 +5,7 @@ The manifest lists each of them as an assumption ``external:<symbol>`` that says
 the function does. A contract describes the function by restating that assumption, with the same ID,
 as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
 
-    returns; requires C; format P; scan F, S; changes P, N; releases P; creates; ensures C
+    returns; requires C; format P; scan F, S; changes P, N; keeps variable(X); releases P; creates; ensures C
 
 ``returns``            comes first. A covered call comes back, without undefined behaviour. Write
                        ``returns or throws`` if an exception may leave it instead, and ``returns or
@@ -49,6 +49,10 @@ as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
                        that names this memory for each function a statement can be about (``elsewhere.py``). A
                        function that it does not name has no statement. A test of the description calls the
                        function alone, so it says nothing about what a caller does after such a change.
+``keeps variable(X)``  the call leaves the variable X of the program as it is, also through code that it calls
+                       back. It is for what the build does not show, for example because the call goes through a
+                       pointer to a function. May be repeated. X can be a variable that no model uses, if a condition
+                       names it. Where no condition does, the clause changes nothing.
 ``releases P``         the call releases the heap object that starts at P, as ``free`` would. For the
                        call to be covered, P has to be the start of a live heap object. Any later use
                        or release of that object is an error in the model. At most once, because two
@@ -66,13 +70,14 @@ as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
 
 Conditions use the language of ``expressions.py``. The arguments are ``arg1``, ``arg2`` and so on,
 and an ``i1`` is a truth value. ``variable(name)`` and ``errno`` can be named too. A part of ``ensures`` about a
-variable that the model of the question does not have is left out, so one description serves all of them.
+variable that neither the model of the question nor a condition in it names is left out, so one description serves
+all of them.
 
 A description that speaks about a ``std::string``, for example with ``alters string(arg1)``, is read by
 ``library_calls.py``, which has more clauses and refuses ``releases`` and ``format``.
 
 Whatever no clause mentions stays as it was, except ``errno`` and variables of the program. ``frame.py`` says
-which of those a call may change, and ``ensures unchanged(...)`` takes one out again.
+which of those a call may change, and ``ensures unchanged(...)`` or ``keeps`` takes one out again.
 
 The statement then speaks about every behaviour that meets the assumptions. Two rules keep an
 assumption from hiding a fault:
@@ -342,21 +347,24 @@ class Outside:
         """
         variables = tuple(variables)
         known, unknown = {ERRNO, *(row.name for row in variables)}, set()
+        kept: set[str] = set()
         first, *rows = [" ".join(row.split()) for row in text.split(";")]
         if first not in _FIRST:
             raise ExpressionError(f"it has to start with {' or '.join(map(repr, _FIRST))}, as in '{EXAMPLE}'")
-        before = Scope(signature.parameters, variables=None, functions=functions)
-        after = Scope(signature.parameters, signature.result, variables=None, functions=functions)
+        before = Scope(signature.parameters, variables=None, functions=functions,
+                       named=tuple((row.name, row.size) for row in variables) or None)
+        after = Scope(signature.parameters, signature.result, variables=None, functions=functions, named=None)
         calls_back = elsewhere = False
         changes: list[tuple[Term, Term, Term | None]] = []
+        changed: set[str | None] = set()
         found: dict[str, str] = {}
         for row in rows:
             word, _, rest = row.partition(" ")
-            if word not in ("requires", "format", "scan", "changes", "releases", "creates", "ensures") or (
+            if word not in ("requires", "format", "scan", "changes", "keeps", "releases", "creates", "ensures") or (
                     bool(rest) == (word == "creates")):
                 raise ExpressionError(f"{row!r} is not a clause; the clauses are 'requires C', 'format P', 'scan F, S', "
-                                      "'changes P, N', 'changes P, N if C', 'changes variables', 'changes elsewhere', 'releases P', "
-                                      "'creates' and 'ensures C'")
+                                      "'changes P, N', 'changes P, N if C', 'changes variables', 'changes elsewhere', "
+                                      "'keeps variable(X)', 'releases P', 'creates' and 'ensures C'")
             if row == "changes variables":
                 calls_back = True
             elif row == "changes elsewhere":
@@ -365,10 +373,13 @@ class Outside:
                 span, _, only = rest.partition(" if ")
                 start, size = clause(word, region, span, before)
                 when = clause(word, condition, only, before) if only else None
-                if (name := _variable(start)) is not None and name not in known:
+                changed.add(name := _variable(start))
+                if name is not None and name not in known:
                     unknown.add(name)
                 else:
                     changes.append((start, size, when))
+            elif word == "keeps":
+                kept.add(clause(word, one_variable, rest, before))
             elif word in found:
                 raise ExpressionError(f"{word} is given twice; " + (
                     "two pointers could name the same object, which the call would then release twice"
@@ -378,21 +389,24 @@ class Outside:
                 found[word] = rest
         if first == "throws" and "ensures" in found:
             raise ExpressionError("ensures: it says what is true once the call has returned, and with 'throws' it never does")
-        if first == "throws" and code.returns is not None and "requires" not in found:
-            raise ExpressionError(f"throws: the compiled code of {signature.symbol} can return. {code.returns}")
         if elsewhere and first not in ("returns", "returns or ends"):
             raise ExpressionError(f"changes elsewhere: nothing says what holds there when an exception leaves "
                                   f"{signature.symbol}, so the text has to start with 'returns' or 'returns or ends'")
         said = required(clause("requires", condition, found["requires"], before)) if "requires" in found else []
+        if first == "throws" and code.returns is not None and all(truth(row) == {True} for row in said):
+            raise ExpressionError(f"throws: the compiled code of {signature.symbol} can return. {code.returns}")
         freed = clause("releases", to_release, found["releases"], before) if "releases" in found else None
         release_list = freed if freed is not None and freed.op == "linked" else None
         releases: Term | None = freed if release_list is None else release_list.args[0]
         start = clause("format", place, found["format"], before) if "format" in found else None
         scan = signature.scanned(*clause("scan", two_places, found["scan"], before)) if "scan" in found else None
-        if scan is not None and (first != "returns" or calls_back or elsewhere or changes
+        if scan is not None and (first != "returns" or calls_back or elsewhere or changes or kept
                                  or found.keys() - {"scan", "requires", "ensures"}):
             raise ExpressionError(f"scan: it says that {signature.symbol} returns and all that it changes, so besides it the "
                                   "text can only have 'returns', 'requires C' and 'ensures C'")
+        if both_ways := kept & changed:
+            raise ExpressionError(f"keeps: the clause 'changes' says that the call may change {' and '.join(sorted(both_ways))}")
+        unknown |= kept - known
         needed = [*said,
                   *(() if start is None else (format_of(start, signature.printed(start), changes),)),
                   *(() if scan is None else (scan,)),
@@ -402,10 +416,13 @@ class Outside:
         covered = both(*dict.fromkeys(needed)) if needed else None
         _check_arguments(signature, needed)
         if strange := {name for row in (*needed, *(term for row in changes for term in row if term is not None))
-                       for name in variables_of(row)} - known:
+                       for name in (*variables_of(row), *_led_into(row))} - known:
             raise ExpressionError(f"{' and '.join(sorted(strange))} is not a variable of this model, so nothing tells which "
                                   "calls the assumption covers or how much they change")
         ensures = clause("ensures", condition, found["ensures"], after) if "ensures" in found else None
+        if ensures is not None and (led := _led_into(ensures)):
+            raise ExpressionError(f"ensures: in_variable(...) can only be required. To say that a pointer leads into {led[0]}, say "
+                                  f"which byte it leads to, as in 'result = variable({led[0]})'")
         _check_copies(signature, {"changes": [start for start, _, _ in changes], "releases": [releases], "format": [start]},
                       ensures)
         if ensures is not None and (missing := variables_of(ensures) - known):
@@ -433,7 +450,7 @@ class Outside:
             raise ExpressionError(f"ensures: nothing can meet {show(ensures, False)}")
         # sscanf calls nothing it is given, whatever its places are.
         data = only_data(signature, needed) if scan is None else tuple(name for name, _ in signature.parameters)
-        frame = Frame.of(signature.parameters, variables, code, calls_back=calls_back, data=data)
+        frame = Frame.of(signature.parameters, variables, code, calls_back=calls_back, data=data, kept=kept)
         return cls(assumption_id, signature, callers, first != "throws", first in ("returns or throws", "throws"),
                    first == "returns or ends", covered, tuple(changes), releases, "creates" in found, ensures, scan, frame,
                    tuple(sorted(unknown)), code.returns if first == "throws" else None, release_list, elsewhere)
@@ -588,6 +605,8 @@ class Outside:
                + self._released())
         if (spared := self.frame.spared(name, bool(self.changes) or self.scan is not None)) is not None:
             yield spared
+        if (claimed := self.frame.claimed(name)) is not None:
+            yield claimed
         if self.unknown:
             yield (f"What the text says about {' and '.join(self.unknown)} is left out, because the code in question does not "
                    f"use {'that variable' if len(self.unknown) == 1 else 'those variables'}.")
@@ -670,6 +689,19 @@ def _variable(place: Term) -> str | None:
     while place.op.startswith("move"):
         place = place.args[0]
     return place.name if place.op == "variable" else None
+
+
+def one_variable(text: str, scope: Scope) -> str:
+    """The variable after ``keeps``."""
+    found = place(text, scope)
+    if found.op != "variable" or found.name == ERRNO:
+        raise ExpressionError("it takes one variable of the program, as in 'keeps variable(name)'")
+    return found.name
+
+
+def _led_into(term: Term) -> tuple[str, ...]:
+    """The variables that ``in_variable`` names."""
+    return tuple(sorted({row.name for row in term.walk() if row.op == "named"}))
 
 
 def _is_errno(row: Term) -> bool:

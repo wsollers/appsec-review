@@ -46,6 +46,9 @@ def add_parser(commands: Any) -> None:
                        help="record of what other threads can write of the memory the modeled functions use, made from "
                             "the same inventory; without it the source decides what a question about threads shows")
     check.add_argument("--source", type=Path, required=True, metavar="DIR", help="target source at that snapshot")
+    check.add_argument("--generated", type=Path, metavar="DIR",
+                       help="the files the build generated, published next to the inventory, by their path in the "
+                            "target; needed when the inventory lists such files")
     check.add_argument("--claims", type=Path, action="append", required=True, metavar="FILE",
                        help="claim set; repeatable")
     check.add_argument("--statement", type=Path, action="append", default=[], metavar="FILE",
@@ -115,6 +118,7 @@ def check_statements(args: argparse.Namespace, load_config: Callable[[], Any], *
     from appsec_review.jobs.job_lean_statement_check.questions import Component, Questions, questions_for
     from appsec_review.jobs.job_lean_statement_check.settings import JOB_ID
     from appsec_review.jobs.job_lean_statement_check.sources import Code, SourceFiles
+    from appsec_review.jobs.lean_sources import checked_sources
     from appsec_review.lean.determination._fields import plain
     from appsec_review.lean.determination.claims import Claim, ClaimSet
     from appsec_review.lean.determination.component import ComponentContract
@@ -139,7 +143,10 @@ def check_statements(args: argparse.Namespace, load_config: Callable[[], Any], *
     (inventory,) = _read([args.inventory], SnapshotInventory.from_mapping)
     access = next(iter(_read([args.object_access] if args.object_access else [], ObjectAccess.from_mapping)), None)
     threads = next(iter(_read([args.thread_access] if args.thread_access else [], ThreadAccess.from_mapping)), None)
-    names, graph, files = [row.contract_id for row in contracts], CallGraph(inventory), SourceFiles(args.source)
+    generated = checked_sources(inventory, (
+        (row.path, (args.generated / row.path).read_bytes()) for row in inventory.generated_sources
+        if args.generated and (args.generated / row.path).is_file()))
+    names, graph, files = [row.contract_id for row in contracts], CallGraph(inventory), SourceFiles(args.source, generated)
     if len(set(names)) != len(names):
         raise ValueError("--contract and --also give the same contract twice")
     statements: dict[str, list[FrozenProposition]] = {name: [] for name in names}

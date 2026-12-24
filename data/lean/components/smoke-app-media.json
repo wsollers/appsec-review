@@ -359,7 +359,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN6camera11coordinatesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     },
@@ -407,7 +407,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN6camera11coordinatesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     },
@@ -457,7 +457,7 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN6camera10collectionERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN8nlohmann4jsonE",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     },
@@ -634,12 +634,12 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN6camera11coordinatesERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN6camera12_GLOBAL__N_110coordinateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEd@app/src/media.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     },
@@ -681,17 +681,17 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZN6camera10collectionERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN8nlohmann4jsonE",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN6camera12_GLOBAL__N_16base64B5cxx11EPKhm@app/src/media.cpp",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN6camera5photoERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKN8nlohmann4jsonE",
-          "sha256": "616351de6159627d7b9eb8d8ac4274f27c589921a54003ffeb08ef3ddc3d5685"
+          "sha256": "66513eb20fa588ec7fcc0bf9c87fe07227bc711314f297edf78d226aeeacbfea"
         }
       ]
     }

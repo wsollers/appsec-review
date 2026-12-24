@@ -185,6 +185,15 @@ theorem Erased.keep {P : BlockId → Int → Prop} (h : Erased m size c i a ns) 
 theorem Erased.quiet (h : Erased m size c i a ns) (s : CxxProof.Quiet m m') : Erased m' size c i a ns :=
   h.keep s (fun _ _ _ => trivial) fun _ _ _ _ _ => trivial
 
+theorem Erased.few (h : Erased m size c i a ns) : ns.length + 1 < 2 ^ 64 := number_few h.count
+
+/-- `hv` of `wp_set_count h.tree`, for the count of `wp_erased_count` lowered by one. -/
+theorem Erased.lowered (h : Erased m size c i a ns) :
+    (BitVec.ofNat 64 (ns.length + 1) + 0xffffffffffffffff#64).toNat = ns.length := by
+  have few := h.few
+  rw [BitVec.toNat_add, BitVec.toNat_ofNat, BitVec.toNat_ofNat, Nat.mod_eq_of_lt few]
+  omega
+
 /-- Releases the memory of the node. -/
 theorem wp_erased_delete {n : Nat} {Q : Unit → Mem → Prop} (h : Erased m size c i a ns) (hb : Blk m (.dyn a) .new 16 n)
     (q : ∀ m', Erased m' size c i a ns → CxxProof.Same (fun b _ => b ≠ .dyn a) m m' → Q () m') (e : o = 0 := by cxx_side) :
@@ -202,7 +211,7 @@ theorem wp_erased_deleteSized {n : Nat} {N : BitVec 64} {Q : Unit → Mem → Pr
     injection e with e
     exact h.gone (e ▸ hb)) s) e hn (.inr (.inl rfl))
 
-/-- The count before it is lowered. Write the new one with `wp_set_count h.tree`. -/
+/-- The count before it is lowered. Write the new one with `wp_set_count h.tree _ h.lowered`. -/
 theorem wp_erased_count {Q : BitVec (8 * 8) → Mem → Prop} (h : Erased m size c i a ns) (q : Q (BitVec.ofNat 64 (ns.length + 1)) m)
     (e : o = i + 40 := by cxx_side) : wp (loadInt 8 (.loc c o) 8 s) Q E m := by
   subst e

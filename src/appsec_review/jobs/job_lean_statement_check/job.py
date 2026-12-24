@@ -18,6 +18,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_CLAIM_SET,
     LEAN_COMPONENT_CONTRACT,
     LEAN_FROZEN_PROPOSITION,
+    LEAN_GENERATED_SOURCES,
     LEAN_MODEL_MANIFEST,
     LEAN_OBJECT_ACCESS,
     LEAN_SNAPSHOT_INVENTORY,
@@ -34,6 +35,7 @@ from appsec_review.jobs.job_lean_proposition_freeze.inputs import (
     load_contracts,
     load_rounds,
 )
+from appsec_review.jobs.lean_sources import generated_sources
 from appsec_review.lean.asking import recorded
 from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.identity import Agent, Cost, DocumentRef
@@ -79,7 +81,7 @@ ROOT = Path(__file__).resolve().parents[4]
 # The freeze job also publishes its round items and its model calls. Both hold the reasoning of the
 # agent that wrote the statements, so they must never be added here.
 CONSUMES = (LEAN_CLAIM_SET, LEAN_FROZEN_PROPOSITION, LEAN_COMPONENT_CONTRACT, LEAN_MODEL_MANIFEST,
-            LEAN_SNAPSHOT_INVENTORY, LEAN_OBJECT_ACCESS, LEAN_THREAD_ACCESS)
+            LEAN_SNAPSHOT_INVENTORY, LEAN_GENERATED_SOURCES, LEAN_OBJECT_ACCESS, LEAN_THREAD_ACCESS)
 PRODUCES = (LEAN_STATEMENT_CHECK, LEAN_STATEMENT_CHECK_REQUEST, LEAN_STATEMENT_CHECK_RESPONSE,
             LEAN_STATEMENT_CHECK_ROUND_ITEMS)
 TOPOLOGY = {"check": ("statement_questions",)}
@@ -130,14 +132,15 @@ def _questions(job: JobContext, settings: StatementCheckSettings, components: tu
             raise ValueError(f"{proposition.proposition_id} belongs to no published model")
         statements[proposition.contract.id].append(proposition)
     known = {row.claim_id: row for row in claims.claims}
-    files = SourceFiles(job.target_root)
+    files = {ref: SourceFiles(job.target_root, generated_sources(job, inventory))
+             for ref, inventory in {row.graph.inventory.ref: row.graph.inventory for row in components}.items()}
     # Without a record for an inventory nobody looked, and the source decides what a question shows.
     access = {row.inventory: row for row in (
         ObjectAccess.from_mapping(item.read_json()) for item in job.inputs(LEAN_OBJECT_ACCESS))}
     threads = {row.inventory: row for row in (
         ThreadAccess.from_mapping(item.read_json()) for item in job.inputs(LEAN_THREAD_ACCESS))}
     questions = questions_for([Asked(
-        Code(row.contract, row.manifest, row.graph, files, settings.max_source_characters,
+        Code(row.contract, row.manifest, row.graph, files[row.graph.inventory.ref], settings.max_source_characters,
              access.get(row.graph.inventory.ref), threads.get(row.graph.inventory.ref)),
         tuple(sorted(statements[row.contract.contract_id], key=lambda item: item.proposition_id)))
         for row in components], known)

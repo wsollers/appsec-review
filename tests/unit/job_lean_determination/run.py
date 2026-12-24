@@ -29,6 +29,7 @@ from appsec_review.jobs.job_lean_determination.records import (
     FactRow,
 )
 from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.bundle import RoundBundle, complete_bundle, save_bundle
 from appsec_review.lean.determination.checker import Compiled, ProofCheck, ProofChecker, ProofModule, Refusal
 from appsec_review.lean.determination.claims import Claim
@@ -463,6 +464,18 @@ def _component_files(place: Target) -> dict[Artifact, dict[str, Any]]:
             "manifest": {"id": manifest.manifest_id, "sha256": manifest.ref.sha256},
             "native_environment_sha256": state.native_environment_sha256}},
     }
+
+
+def differing(given: Given, *items: ModelDisagreement) -> dict[Artifact, dict[str, Any]]:
+    """The files of a comparison that also found these inputs, on which a model did something else than its code."""
+    folders = {place.state.contract.contract_id: place.component for place in given.places}
+    return {
+        A.LEAN_COMPARISON_DISAGREEMENT: {
+            f"{folders[row.contract_id]}/{row.ref.sha256[:20]}.json": row.to_dict() for row in items},
+        A.LEAN_CORRESPONDENCE_ROUND_ITEMS: {
+            name: {**document, "disagreements": [
+                plain(row.ref) for row in items if folders[row.contract_id] == name.split("/")[0]]}
+            for name, document in given.files[A.LEAN_CORRESPONDENCE_ROUND_ITEMS].items()}}
 
 
 def _elsewhere(place: Target, statement: FrozenProposition) -> list[StatementCheck]:

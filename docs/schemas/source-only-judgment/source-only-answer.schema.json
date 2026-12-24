@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/source-only-judgment/source-only-answer.schema.json",
+  "title": "Source-only answer",
+  "description": "The final answer of the agent that judges one finding from its text and the target's source.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verdict",
+    "reason",
+    "places",
+    "missing"
+  ],
+  "properties": {
+    "verdict": {
+      "enum": [
+        "real",
+        "not_real",
+        "cannot_tell"
+      ],
+      "description": "real: the source shows the claim holds. not_real: the source shows it cannot. cannot_tell: the source does not decide."
+    },
+    "reason": {
+      "type": "string",
+      "maxLength": 4000,
+      "minLength": 1
+    },
+    "places": {
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "start_line",
+          "end_line",
+          "why"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "start_line": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "end_line": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "why": {
+            "type": "string",
+            "maxLength": 1000
+          }
+        }
+      }
+    },
+    "missing": {
+      "type": "string",
+      "maxLength": 1000
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "verdict": {
+            "enum": [
+              "real",
+              "not_real"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "places": {
+            "minItems": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "missing": {
+            "minLength": 1
+          }
+        }
+      }
+    }
+  ]
+}

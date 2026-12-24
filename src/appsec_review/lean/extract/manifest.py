@@ -83,6 +83,7 @@ from .limits import Described, Limits, Place
 from .names_used import NamesUsed
 from .outcomes import clipped, error_kinds, model_errors, plain, refusal_reason, short_name
 from .outside_uses import Uses, read_uses
+from .pointed_variables import named_variables
 from .returning import Returning
 from .starts import variable_starts
 from .statics import Storage
@@ -725,7 +726,7 @@ class _Builder:
 
     def boundary(self, sources: Mapping[str, BoundarySource], used: Iterable[str],
                  variables: Iterable[ModelVariable]) -> tuple[BoundaryFunction, ...]:
-        """The functions left to assumptions. ``used`` and ``variables`` are what the models of the manifest have."""
+        """The functions left to assumptions. ``used`` and ``variables`` are what the models and the contract name."""
         about = self.about(used)
         bodies, local = boundary_names(self.program) if sources else {}, self.program.project.local
         code = Returning(self.program, self.graph, self.origins)
@@ -739,8 +740,11 @@ class _Builder:
             never, first = code.declared(bodies[name]), bodies[name][0]
             compiled = code.bodies(bodies[name])
             throws = all(row.exceptions and {why.kind for why in row.reasons} == {ReturnKind.THROWS} for row in compiled)
+            # ``Outside`` refuses to say 'throws' of code that can be seen to return, but not of code that is unclear.
+            unclear = any(why.kind is not ReturnKind.THROWS and not why.can_return for row in compiled for why in row.reasons)
             stops = {x for x in ids if x in self.assumptions and ends_program(self.assumptions[x].statement)}
-            ending = (x for x in ids if x in stops or never and not (throws and x in throwing))
+            ending = (x for x in ids if x in stops or (
+                (never or unclear) and not throws if x in throwing else never))
             symbol, unit = (first[1], self.program.canonical(first)[0]) if first in local else (name, None)
             changed = writing.changed(bodies[name])
             rows.append(BoundaryFunction.of(symbol, source, ids, compiled, tuple(ending), unit,
@@ -1029,6 +1033,10 @@ def build_manifest(
         raise ValueError("the facts are about another library or call graph")
     make = _Builder(program, library, graph, contract, chain, origins, rejected or {}, blocking or {},
                     different or {}, facts, installed or Installed(chain.image))
+    try:
+        pointed = named_variables(contract, program.project.statics, make.variable)
+    except ValueError as error:
+        raise ManifestError(str(error)) from None
     wanted = set(scoped.values()) | set(also)
     keys = set(wanted)
     for key in wanted:
@@ -1045,7 +1053,7 @@ def build_manifest(
     used = {name for row in rows for name in row.assumption_ids}
     used |= make.limits(used)
     for what, count, limit in (("modules", len(modules), MODEL_LIST_LIMIT), ("assumptions", len(used), MODEL_LIST_LIMIT),
-                               ("named functions", len(named), LIST_LIMIT)):
+                               ("named functions", len(named), LIST_LIMIT), ("named variables", len(pointed), LIST_LIMIT)):
         if count > limit:
             raise ManifestError(f"the component needs {count} {what} and a manifest holds {limit}; use smaller contracts")
     units = sorted({program.by_key[key][0] for key in keys}) or sorted(program.digests)[:1]
@@ -1076,11 +1084,12 @@ def build_manifest(
         functions=tuple(sorted(rows, key=lambda row: row.function_id)),
         generated_assumptions=tuple(a for name, a in sorted(make.assumptions.items()) if name in used),
         cost=cost,
-        boundary_functions=make.boundary(boundary, used, (variable for row in rows for variable in row.variables)),
+        boundary_functions=make.boundary(boundary, used, (*pointed, *(variable for row in rows for variable in row.variables))),
         linked_libraries=make.linked(used),
         uncaught_exceptions=make.uncaught(exceptions, rows, used),
         variable_starts=starts,
         named_functions=named,
+        named_variables=pointed,
         searches=make.searches(uses or NamesUsed(exceptions, "nobody looked at them"), rows, used),
     )
     return ModelPackage(manifest, dict(sorted(modules.items())), start_modules,

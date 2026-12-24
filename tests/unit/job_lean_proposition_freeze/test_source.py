@@ -26,4 +26,6 @@ def test_initial_values_are_shown_with_the_constructor_that_runs_them(tmp_path: 
     assert [(item.start_line, item.end_line) for item in shown.excerpts][:2] == [(parse.start_line, parse.end_line), (44, 45)]
     assert shown.excerpts[1].text == "line 44;\nline 45;"
     small = read_source(tmp_path, row, (), component, (parse.end_line or 0) - (parse.start_line or 0) + 2)
+    (tmp_path / PATH).unlink()
+    assert read_source(tmp_path, row, (), component, 200, {PATH: text.encode()}) == shown
     assert any(item.startswith(f"code that {parse.qualified_name} contains ({PATH}:44-45)") for item in small.omitted)

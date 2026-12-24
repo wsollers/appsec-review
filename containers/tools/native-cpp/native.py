@@ -7,6 +7,7 @@ import io
 import json
 import hashlib
 import os
+import re
 from pathlib import Path
 import shlex
 import shutil
@@ -211,6 +212,16 @@ def _make_ast_selector(
     }
     linkages = wanted_linkages or set()
 
+    def matches(name: str, mangled: str) -> bool:
+        tail = name.rsplit("::", 1)[-1] if name else ""
+        if linkages and mangled:
+            return mangled in linkages or mangled in exact_names
+        return bool(
+            (name and (name in exact_names or name in tails))
+            or (tail and tail in tails)
+            or (not linkages and mangled and (mangled in exact_names or mangled in tails))
+        )
+
     def select_node(node: object) -> dict | None:
         if not isinstance(node, dict):
             return None
@@ -222,30 +233,198 @@ def _make_ast_selector(
             if kept_children:
                 return {**node, "inner": kept_children}
             return None
-        name = str(node.get("name") or "")
-        tail = name.rsplit("::", 1)[-1] if name else ""
-        mangled = str(node.get("mangledName") or "")
-        if linkages:
-            if mangled:
-                matched = mangled in linkages or mangled in exact_names
-            else:
-                matched = bool(
-                    (name and (name in exact_names or name in tails))
-                    or (tail and tail in tails)
-                )
-        else:
-            matched = bool(
-                (name and (name in exact_names or name in tails))
-                or (tail and tail in tails)
-                or (mangled and (mangled in exact_names or mangled in tails))
-            )
-        if matched:
+        if matches(str(node.get("name") or ""), str(node.get("mangledName") or "")):
             _walk_subtree_locations(node, state, stamp_missing=True)
             return node
         _walk_subtree_locations(node, state, stamp_missing=False)
         return None
 
-    return select_node
+    return matches, select_node
+
+
+class _AstLayoutError(ValueError):
+    """The text is not laid out the way Clang prints a syntax tree."""
+
+
+class _AstLevel:
+    """The line starts Clang prints for a declaration at one indentation."""
+
+    def __init__(self, indent: int) -> None:
+        line = b"\n" + b" " * indent
+        self.start = line + b"{"
+        self.end = line + b"}"
+        self.kind = line + b'  "kind": "'
+        self.name = line + b'  "name": "'
+        self.mangled = line + b'  "mangledName": "'
+        self.members = line + b'  "inner": ['
+        self.members_end = line + b"  ]"
+        self.end_or_members = re.compile(re.escape(line) + rb'(?:\}|  "inner": \[)')
+
+
+def _json_text(raw: bytes) -> str:
+    """The value of a JSON string, given what follows its opening quote on the line."""
+    raw = raw.rstrip(b",\r")
+    if b"\\" in raw:
+        return str(json.loads((b'"' + raw).decode("utf-8", errors="replace")))
+    return raw[:-1].decode("utf-8", errors="replace")
+
+
+class _AstText:
+    """Reads the declarations Clang prints, decoding only those that are kept.
+
+    Nearly all of a dump is header declarations nobody asked for. Clang indents every level by two
+    spaces, so the end of a declaration and its members are found without decoding them. The text of
+    one top-level declaration stays in memory, so that it can still be decoded as a whole.
+    """
+
+    def __init__(self, stream, state: list[str | None], matches, select_node) -> None:
+        self._stream = stream
+        self._state = state
+        self._matches = matches
+        self._select_node = select_node
+        self._text = bytearray(b"\n")
+        self._at = 0
+        self._located = 0
+        self._levels: dict[int, _AstLevel] = {}
+        # Where each declaration around the current one starts, and the file named last before it.
+        self._around: list[list] = []
+
+    def selected(self):
+        """Each kept top-level declaration."""
+        while True:
+            if self._at > 1 << 20:
+                self._locate(self._at)
+                del self._text[:self._at]
+                self._at = self._located = 0
+            start = self._find(b"\n    {", self._at)
+            if start < 0:
+                return
+            self._at = start
+            before = self._located, self._state[0]
+            try:
+                kept = self._select(4)
+            except ValueError:
+                self._around.clear()
+                end = self._find(b"\n    }", start)
+                if end < 0:
+                    return
+                self._at = end + 6
+                self._located, self._state[0] = before
+                self._locate(start)
+                self._located = self._at
+                try:
+                    kept = self._select_node(self._decode(start, self._at))
+                except json.JSONDecodeError:
+                    continue
+            if kept is not None:
+                yield kept
+
+    def _more(self) -> bool:
+        block = self._stream.read(1 << 20)
+        self._text += block
+        return bool(block)
+
+    def _find(self, wanted: bytes, start: int) -> int:
+        while (at := self._text.find(wanted, start)) < 0:
+            start = max(start, len(self._text) - len(wanted) + 1)
+            if not self._more():
+                return -1
+        return at
+
+    def _starts(self, wanted: bytes) -> bool:
+        while len(self._text) < self._at + len(wanted) and self._more():
+            pass
+        return self._text.startswith(wanted, self._at)
+
+    def _decode(self, start: int, end: int):
+        return json.loads(self._text[start:end].decode("utf-8", errors="replace"))
+
+    def _value(self, key: bytes, start: int, end: int) -> str:
+        at = self._text.find(key, start, end)
+        if at < 0:
+            return ""
+        at += len(key)
+        return _json_text(bytes(self._text[at:self._text.index(b"\n", at)]))
+
+    def _locate(self, end: int) -> None:
+        """Note the last file named before ``end``. Clang prints a file only where it changes."""
+        text, at = self._text, end
+        while (at := text.rfind(b'"file": "', self._located, at)) >= 0:
+            line = max(text.rfind(b"\n", 0, at), 0)
+            # ``includedFrom`` names the including file, which is not where the declaration is.
+            if text[max(0, line - 40):line].rstrip().endswith(b'"includedFrom": {'):
+                continue
+            name = _json_text(bytes(text[at + 9:text.index(b"\n", at)]))
+            if name:
+                self._state[0] = name
+                break
+        self._located = end
+
+    def _select(self, indent: int) -> dict | None:
+        start = self._at
+        level = self._levels.get(indent)
+        if level is None:
+            level = self._levels[indent] = _AstLevel(indent)
+        if not self._starts(level.start):
+            raise _AstLayoutError("a declaration does not start on its own line")
+        kind_at = self._find(level.kind, start)
+        if kind_at < 0 or kind_at - start > 512:
+            raise _AstLayoutError("a declaration does not name its kind first")
+        kind_end = self._find(b"\n", kind_at + 1)
+        if kind_end < 0:
+            raise _AstLayoutError("a declaration does not end")
+        if self._value(level.kind, kind_at, kind_end) in _AST_CONTAINERS:
+            searched = kind_end
+            while (found := level.end_or_members.search(self._text, searched)) is None:
+                searched = max(searched, len(self._text) - len(level.members))
+                if not self._more():
+                    raise _AstLayoutError("a declaration does not end")
+            if self._text.endswith(b"[", kind_end, found.end()):
+                return self._select_members(indent, level, start, found.start(), found.end())
+        end = self._find(level.end, kind_end)
+        if end < 0:
+            raise _AstLayoutError("a declaration does not end")
+        members = self._text.find(level.members, kind_end, end)
+        head_end = members if members >= 0 else end
+        name = self._value(level.name, kind_end, head_end)
+        mangled = self._value(level.mangled, kind_end, head_end)
+        self._at = end = end + len(level.end)
+        if not self._matches(name, mangled):
+            return None
+        for around in self._around:
+            if len(around) == 1:
+                self._locate(around[0])
+                around.append(self._state[0])
+        self._locate(start)
+        self._located = end
+        return self._select_node(self._decode(start, end))
+
+    def _select_members(self, indent: int, level: _AstLevel, start: int, head_end: int, members: int) -> dict | None:
+        kept = []
+        around = [start]
+        self._around.append(around)
+        self._at = members
+        while True:
+            selected = self._select(indent + 4)
+            if selected is not None:
+                kept.append(selected)
+            if not self._starts(b","):
+                break
+            self._at += 1
+        self._around.pop()
+        if not self._starts(level.members_end):
+            raise _AstLayoutError("a member list does not end on its own line")
+        rest = self._at + len(level.members_end)
+        end = self._find(level.end, rest)
+        if end < 0:
+            raise _AstLayoutError("a declaration does not end")
+        self._at = end + len(level.end)
+        if not kept:
+            return None
+        stub = self._text[start:head_end] + level.members + b"]" + self._text[rest:self._at]
+        node = json.loads(stub.decode("utf-8", errors="replace"))
+        _advance_ast_locations(node, [around[1]], stamp_missing=True)
+        return {**node, "inner": kept}
 
 
 def _filter_ast_json(
@@ -266,7 +445,7 @@ def _filter_ast_json(
     exact_names, tail_names, wanted_linkages = _normalize_ast_wanted(filters, linkages)
     state: list[str | None] = [None]
     _advance_ast_locations(document, state, stamp_missing=False)
-    select_node = _make_ast_selector(
+    matches, select_node = _make_ast_selector(
         exact_names, state, tail_names=tail_names, wanted_linkages=wanted_linkages
     )
     kept = [
@@ -346,7 +525,7 @@ def _stream_filter_ast_stream(
     exact_names, tail_names, wanted_linkages = _normalize_ast_wanted(filters, linkages)
     state: list[str | None] = [None]
     _advance_ast_locations(root_stub, state, stamp_missing=False)
-    select_node = _make_ast_selector(
+    matches, select_node = _make_ast_selector(
         exact_names, state, tail_names=tail_names, wanted_linkages=wanted_linkages
     )
 
@@ -354,41 +533,18 @@ def _stream_filter_ast_stream(
     out_len = len(b'{"kind":"TranslationUnitDecl","inner":[]}')
     truncated = False
     if not empty_inner:
-        child_lines: list[bytes] = []
-        in_child = False
-        for raw_line in stream:
-            stripped = raw_line.rstrip(b"\r\n")
-            if not in_child:
-                if stripped == b"    {":
-                    child_lines = [raw_line]
-                    in_child = True
-                elif stripped.startswith(b"  ]"):
-                    break
-                continue
-            child_lines.append(raw_line)
-            if stripped in (b"    }", b"    },"):
-                in_child = False
-                if stripped == b"    },":
-                    child_lines[-1] = b"    }"
-                raw_child = b"".join(child_lines)
-                child_lines.clear()
-                try:
-                    child = json.loads(raw_child.decode("utf-8", errors="replace"))
-                except json.JSONDecodeError:
-                    continue
-                selected = select_node(child)
-                if selected is not None:
-                    encoded_child = json.dumps(selected, separators=(",", ":")).encode("utf-8")
-                    sep = 1 if kept_parts else 0
-                    if out_len + sep + len(encoded_child) <= AST_STDOUT_LIMIT:
-                        kept_parts.append(encoded_child)
-                        out_len += sep + len(encoded_child)
-                    else:
-                        remain = AST_STDOUT_LIMIT - out_len - sep
-                        if remain > 0:
-                            kept_parts.append(encoded_child[:remain])
-                        out_len = AST_STDOUT_LIMIT + 1
-                        truncated = True
+        for selected in _AstText(stream, state, matches, select_node).selected():
+            encoded_child = json.dumps(selected, separators=(",", ":")).encode("utf-8")
+            sep = 1 if kept_parts else 0
+            if out_len + sep + len(encoded_child) <= AST_STDOUT_LIMIT:
+                kept_parts.append(encoded_child)
+                out_len += sep + len(encoded_child)
+            else:
+                remain = AST_STDOUT_LIMIT - out_len - sep
+                if remain > 0:
+                    kept_parts.append(encoded_child[:remain])
+                out_len = AST_STDOUT_LIMIT + 1
+                truncated = True
     while stream.read(65536):
         pass
     body = b",".join(kept_parts)
@@ -554,7 +710,7 @@ def replay(mode: str) -> int:
     if not commands:
         _write_receipt_atomic(destination, results_by_index)
         return 0
-    max_parallel = 2 if mode == 'ast' else min(4, os.cpu_count() or 2)
+    max_parallel = min(4, os.cpu_count() or 2)
     workers = min(len(commands), max_parallel)
     if workers <= 1:
         for idx, row in enumerate(commands):

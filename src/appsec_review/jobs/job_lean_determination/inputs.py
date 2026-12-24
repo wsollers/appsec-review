@@ -11,6 +11,7 @@ from typing import Any, cast
 
 from appsec_review.jobs.artifacts import (
     LEAN_CLAIM_SET,
+    LEAN_COMPARISON_DISAGREEMENT,
     LEAN_COMPONENT_CONTRACT,
     LEAN_CORRESPONDENCE_ROUND_ITEMS,
     LEAN_DESCRIPTION_TESTS,
@@ -43,9 +44,9 @@ from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.description_tests import ComparedPart, index_tests
 from appsec_review.lean.determination.disagreements import KnownDisagreements, ModeledPart
 from appsec_review.lean.determination.facts import FactProof, index_facts
-from appsec_review.lean.determination.identity import Agent, Tool
+from appsec_review.lean.determination.identity import Agent, DocumentRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph
-from appsec_review.lean.determination.model import DescriptionTests, FunctionCorrespondence
+from appsec_review.lean.determination.model import DescriptionTests, FunctionCorrespondence, ModelDisagreement
 from appsec_review.lean.determination.proposition import FrozenProposition, check_coverage, check_proposition
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.statement_check import StatementCheck, index_checks, index_failures
@@ -61,7 +62,8 @@ from .records import FactRoundItems
 CONSUMES = (
     LEAN_CLAIM_SET, LEAN_COMPONENT_CONTRACT, LEAN_SNAPSHOT_INVENTORY, LEAN_MODEL_MANIFEST, LEAN_MODEL_PACKAGE,
     LEAN_MODEL_GENERATION_TOOL_IO, LEAN_FUNCTION_CORRESPONDENCE, LEAN_CORRESPONDENCE_ROUND_ITEMS,
-    LEAN_DESCRIPTION_TESTS, LEAN_FROZEN_PROPOSITION, LEAN_UNFROZEN_RESULT, LEAN_STATEMENT_CHECK,
+    LEAN_COMPARISON_DISAGREEMENT, LEAN_DESCRIPTION_TESTS, LEAN_FROZEN_PROPOSITION, LEAN_UNFROZEN_RESULT,
+    LEAN_STATEMENT_CHECK,
 )
 #: Stands for the native environment of a component whose models were not compared. No real one has it.
 _NOT_COMPARED = "0" * 64
@@ -113,8 +115,13 @@ class Inputs:
                    default=None)
 
 
-def _compared(reader: Reader) -> dict[str, tuple[Mapping[str, Any], dict[str, FunctionCorrespondence]]]:
-    """What the comparison published for each component folder."""
+def _compared(reader: Reader) -> tuple[dict[str, tuple[Mapping[str, Any], dict[str, FunctionCorrespondence]]],
+                                       tuple[ModelDisagreement, ...]]:
+    """What the comparison published for each component folder, and every input on which a model was wrong.
+
+    Such an input counts for each function that ran, in all contracts. If a record of one is lost, nobody knows
+    which functions those were, so no function of this run counts as compared.
+    """
     records: dict[str, dict[str, FunctionCorrespondence]] = {}
     for row, record in reader.records(
             LEAN_FUNCTION_CORRESPONDENCE, FunctionCorrespondence.from_mapping,
@@ -122,7 +129,16 @@ def _compared(reader: Reader) -> dict[str, tuple[Mapping[str, Any], dict[str, Fu
         records.setdefault(folder_of(row), {})[record.function_id] = record
     items = reader.records(LEAN_CORRESPONDENCE_ROUND_ITEMS, _round_items,
                            "The component counts as not compared, so no claim about it can be refuted or confirmed.")[0]
-    return {folder_of(row): (document, records.get(folder_of(row), {})) for row, document in items}
+    effect = "Nobody can tell which models it says are wrong, so no claim of any contract can be refuted in this run."
+    found, broken = reader.records(LEAN_COMPARISON_DISAGREEMENT, ModelDisagreement.from_mapping, effect)
+    differing = tuple(row for _, row in found)
+    missing = {row for _, document in items for row in _listed(document)} - {row.ref for row in differing}
+    if missing and not broken:
+        reader.lost.append(Lost(LEAN_COMPARISON_DISAGREEMENT.name, (
+            f"{len(missing)} record(s) of {LEAN_COMPARISON_DISAGREEMENT.name} are listed but were not published. {effect}")))
+    if missing or broken:
+        records = {}
+    return {folder_of(row): (document, records.get(folder_of(row), {})) for row, document in items}, differing
 
 
 def _round_items(document: Any) -> Mapping[str, Any]:
@@ -130,7 +146,12 @@ def _round_items(document: Any) -> Mapping[str, Any]:
         raise ValueError("it is not an object")
     if not _is_digest(document["native_environment_sha256"]):
         raise ValueError("native_environment_sha256 is not a SHA-256 digest")
+    _listed(document)
     return document
+
+
+def _listed(document: Mapping[str, Any]) -> list[DocumentRef]:
+    return [DocumentRef.from_mapping(row, "disagreements") for row in document.get("disagreements", ())]
 
 
 def _is_digest(value: Any) -> bool:
@@ -223,7 +244,7 @@ def load_inputs(context: JobContext, claims: ClaimSet, *, proof_checker: Callabl
     if MODEL_JOB_ID not in resolved_configuration(context.run_root).get("jobs", {}):
         reader.lost.append(Lost("previous_rounds", f"the configuration of this run has no settings of {MODEL_JOB_ID}, "
                                 "so nobody can tell which earlier rounds it continues, and none was used"))
-    compared = _compared(reader)
+    compared, differing = _compared(reader)
     answers = recorded_checks(reader, rounds)
     checks, failures = (index(answers, statement_checkers) for index in (index_checks, index_failures))
     grounds, library = {}, proof_library_digest()
@@ -239,9 +260,9 @@ def load_inputs(context: JobContext, claims: ClaimSet, *, proof_checker: Callabl
             items.get("native_environment_sha256", _NOT_COMPARED), checks, proof_library_sha256=library,
             failures=failures))
     recorded = index_tests(parts, (row for earlier in rounds for row in contradicting(earlier.bundle)))
-    differing = KnownDisagreements.of((row for earlier in rounds for row in disagreeing(earlier.bundle)),
-                                      modeled_parts(grounds))
-    grounds = {name: replace(row, state=replace(row.state, description_tests=recorded, disagreements=differing))
+    known = KnownDisagreements.of((*(row for earlier in rounds for row in disagreeing(earlier.bundle)), *differing),
+                                  modeled_parts(grounds))
+    grounds = {name: replace(row, state=replace(row.state, description_tests=recorded, disagreements=known))
                for name, row in grounds.items()}
     inputs = Inputs(
         claims, connected(grounds), unmodeled, _planned(rounds, grounds, statement_checkers),

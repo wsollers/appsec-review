@@ -9,9 +9,10 @@ import shutil
 import time
 import traceback
 from collections import Counter, defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from appsec_review.jobs.artifacts import (
     HISTORY_DOCUMENTS,
     LEAN_COMPONENT_CONTRACT,
     LEAN_CONTRACT_CHOICE,
+    LEAN_GENERATED_SOURCES,
     LEAN_MODEL_GENERATION_TOOL_IO,
     LEAN_MODEL_MANIFEST,
     LEAN_MODEL_PACKAGE,
@@ -36,14 +38,14 @@ from appsec_review.jobs.artifacts import (
     REVIEW_INTAKE,
 )
 from appsec_review.jobs.cpp_index_scopes import IndexScope, accepted_cpp_scopes, project_prefix
-from appsec_review.lean.determination._fields import plain
+from appsec_review.lean.determination._fields import is_source_path, plain
 from appsec_review.lean.determination.answering import ContractChoice, choose_contracts
 from appsec_review.lean.determination.bundle import RoundBundle, load_bundle
 from appsec_review.lean.determination.changes import ReboundContract, rebind_contract
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.describing import LIBRARIES_DIR, pin_descriptions
-from appsec_review.lean.determination.identity import DocumentRef, SnapshotRef, Tool, symbol_key
+from appsec_review.lean.determination.identity import DocumentRef, FileRef, SnapshotRef, Tool, symbol_key
 from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
 from appsec_review.lean.determination.library_sizes import check_sizes
 from appsec_review.lean.determination.model import LinkedLibrary, ModelManifest, check_manifest
@@ -77,7 +79,10 @@ from appsec_review.lean.fault_barrier import record_lean_gap, wrap_non_halting_u
 from appsec_review.lean.images import lean_toolchain
 from appsec_review.lean.runner import LeanContainerRunner
 from appsec_review.lean.saved_capture import save_capture
-from appsec_review.observability.findings.target_identity import ResolvedTargetIdentity, resolve_target_identity
+from appsec_review.observability.findings.target_identity import (
+    ResolvedTargetIdentity,
+    resolve_target_identity,
+)
 from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import sanitize_instance_slug
 from appsec_review.runtime.configuration import configuration_snapshot
@@ -117,6 +122,7 @@ PRODUCES = (
     LEAN_OBJECT_ACCESS,
     LEAN_THREAD_ACCESS,
     LEAN_SOURCE_REGIONS,
+    LEAN_GENERATED_SOURCES,
     LEAN_MODEL_MANIFEST,
     LEAN_MODEL_PACKAGE,
     LEAN_MODEL_SOURCE_MAP,
@@ -211,6 +217,7 @@ class _Generation:
     scopes: Sequence[IndexScope] = ()
     unavailable: Mapping[str, str] = field(default_factory=dict)
     plan: Mapping[str, Any] = field(default_factory=dict)
+    left_out_sources: dict[str, dict[str, str]] = field(default_factory=dict)
     other_projects: dict[str, dict[str, Any]] = field(default_factory=dict)
     object_facts: dict[str, dict[str, Any]] = field(default_factory=dict)
     thread_facts: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -349,6 +356,8 @@ class _Generation:
                  contracts: Sequence[ComponentContract]) -> None:
         native = self.native_factory(self.repository, self.run_root)
         project = open_project(scope, saved)
+        if project.headers_only:
+            self.left_out_sources[name] = dict(project.headers_only)
         captured = compile_project(native, project, work)
         program, origins = Program(captured), origins_of(project, native.image)
         if program.incomplete:
@@ -361,10 +370,14 @@ class _Generation:
         snapshot = snapshot_of(contracts[0].snapshot.target, self.identity)
         inventory = build_inventory(program, snapshot, name, origins,
                                     f"inventory:{snapshot.target}:{name}:{snapshot.snapshot_id[:12]}")
+        regions = native.regions(captured, work / "regions")
+        inventory = replace(inventory, generated_sources=self.publish_generated(
+            folder, project, {*captured.units, *regions.files, *(place.source_path for row in inventory.functions
+                                                                 for place in row.written_at)}))
         self.job.write_json(LEAN_SNAPSHOT_INVENTORY, f"{folder}/snapshot-inventory.json", inventory.to_dict())
         self.job.write_json(LEAN_SOURCE_REGIONS, f"{folder}/source-regions.json", {
             "schema": LEAN_SOURCE_REGIONS.schema, "snapshot": plain(snapshot), "build_profile": name,
-            "inventory": plain(inventory.ref), **native.regions(captured, work / "regions").to_dict()})
+            "inventory": plain(inventory.ref), **regions.to_dict()})
         compiler = _compiler(captured, native)
         save_capture(saved / "capture", captured, inventory.ref, compiler, native.image, self.run_root)
         if len(program.incomplete) == len(captured.units):
@@ -406,12 +419,22 @@ class _Generation:
         if ready.earlier:
             self.report_new_functions(name, ready)
 
+    def publish_generated(self, folder: str, project: Project, used: Collection[str]) -> tuple[FileRef, ...]:
+        """The text of the files of the build that the program has code from, since no checkout has them."""
+        published = []
+        for path in sorted(row for row in used if row in project.generated and is_source_path(row)):
+            content = (project.source_root / path).read_bytes()
+            self.job.write_bytes(LEAN_GENERATED_SOURCES, f"{folder}/{path}", content)
+            published.append(FileRef(path, sha256(content).hexdigest()))
+        return tuple(published)
+
     def others(self, scope: IndexScope, project: Project, native: NativeTools, work: Path, graph: CallGraph, origins: Origins,
                libraries: Sequence[LinkedLibrary], contracts: Sequence[ComponentContract], snapshot: SnapshotRef) -> OtherProjects:
         """The other C++ projects of the target, which may compile the same files in another way."""
         paths = {row["target_path"]: other.case_root / "source" / row["target_path"].removeprefix(project_prefix(other.root))
                  for other in self.scopes for row in other.files}
-        paths.update({row["target_path"]: project.source_root / row["target_path"] for row in scope.files})
+        own = (*(row["target_path"] for row in scope.files), *project.generated)
+        paths.update({path: project.source_root / path for path in own})
         return OtherProjects(find_projects(self.plan, self.scopes, self.unavailable, scope), scope,
                              project.source_root, side(graph, libraries, origins), contracts, snapshot, Files(paths), native,
                              self.settings.other_projects_tool_id, work / "other-projects")
@@ -692,6 +715,7 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
                                       if row.contract_id not in run.components],
         "contract_choice": None if choice is None else choice.to_dict(),
         "new_functions_outside_components": run.new_functions,
+        "left_out_sources": run.left_out_sources,
         "other_projects": run.other_projects,
         "object_facts": run.object_facts,
         "thread_facts": run.thread_facts,
@@ -705,8 +729,8 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
 def _lost(_unit: UnitContext, _reason: str) -> Mapping[str, Any]:
     return {"run_target_names": [], "contract_target_names": [], "no_contract": None,
             "components": [], "not_applicable": [], "contracts_for_other_targets": [], "unused_previous_rounds": [],
-            "unused_boundary_functions": [], "contract_choice": None, "new_functions_outside_components": {}, "other_projects": {},
-            "object_facts": {}, "thread_facts": {}, "compiled_models": None}
+            "unused_boundary_functions": [], "contract_choice": None, "new_functions_outside_components": {}, "left_out_sources": {},
+            "other_projects": {},            "object_facts": {}, "thread_facts": {}, "compiled_models": None}
 
 
 def build_job(*, native_factory: NativeFactory = ContainerTools, lean_factory: LeanFactory = container_lean,
