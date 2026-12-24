@@ -307,8 +307,9 @@ REPORTS = {job.job_id: job for job in (job_detailed_finding_report.build_job(), 
 SHOWS_A_DECISION = ("jobs/lean_decisions.py", "reporting/lean_marks.py", "reporting/suite/lean_determination_pages.py")
 REST_OF_THE_REPORT = ("jobs/job_final_report_publication/render.py", "reporting/executive_report.py",
                       "reporting/suite/_common.py")
-REPORT_FRAME = {"reporting/__init__.py", "reporting/suite/__init__.py", "reporting/suite/_common.py"}
-"""What the code that shows decisions uses of every report: text and layout, nothing about a decision."""
+REPORT_FRAME = {"reporting/__init__.py", "reporting/suite/__init__.py", "reporting/suite/_common.py",
+                "reporting/telemetry/inputs.py"}
+"""What the code that shows decisions uses of every report: text, layout and times, nothing about a decision."""
 
 
 def test_the_key_of_the_reports_has_all_code_that_shows_a_decision() -> None:
@@ -317,7 +318,8 @@ def test_the_key_of_the_reports_has_all_code_that_shows_a_decision() -> None:
     known = shown.union(REPORT_FRAME, *(files for job_id, files in _keys().items() if job_id in read))
     for name in sorted(shown):
         homes = {home for row in _imports(name) for home in _homes(*row) if not home.startswith(GENERAL)}
-        assert homes <= known, f"{name}: add the missing files to SHOWN_BY in jobs/lean_decisions.py"
+        assert homes <= known, (f"{name}: add the missing files to SHOWN_BY in jobs/lean_decisions.py, or to REPORT_FRAME "
+                                "here if they say nothing about a decision")
 
 
 SETTINGS = {LEAN_CLAIM_INTAKE.job: f"""
