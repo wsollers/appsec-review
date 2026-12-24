@@ -9,7 +9,6 @@ from typing import Any
 
 from appsec_review.inference import Infer
 from appsec_review.interchange import ProducerStatus
-from appsec_review.jobs.accepted_review import SOURCE_CONTEXT_ARTIFACTS, dedup_artifacts
 from appsec_review.jobs.artifacts import (
     CLAIM_LEDGER,
     INDEPENDENT_CLUB_VERIFICATION,
@@ -23,6 +22,7 @@ from appsec_review.jobs.artifacts import (
     REVIEW_ACCEPTED_SCOPE,
     SCORES_AND_FINDINGS,
 )
+from appsec_review.jobs.source_context import SOURCE_CONTEXT_ARTIFACTS, dedup_artifacts
 from appsec_review.lean import (
     LEAN_FINDING_VERIFICATION_JOB,
     LEAN_FINDING_VERIFICATION_JOB_SCHEMA,
