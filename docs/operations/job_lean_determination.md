@@ -127,17 +127,25 @@ The [model comparison](job_lean_correspondence.md) of the same run records such 
   has run the same input again, with a new model or a new test program, and both agree. New code or a new model alone
   doesn't end it, because random inputs may not hit the same place twice. `kept_disagreements` of each round keeps the
   record. An agreement counts only for the model that was compared.
+- **After a change of the code:** The same input can then lead to other values in the functions that ran, so an
+  agreement no longer shows that a function whose own code is unchanged is modeled correctly. It counts for such a
+  function only if the translator or the support library is another one than in the record. It also counts once the
+  code of all functions is as recorded again.
+- **What to do about a difference:** Correct the translator, the support library or the function itself, and let the
+  next round's comparison run the same input again. If the test program was wrong, correct it before the code changes.
+  Starting over with a run that continues no earlier round also works. The reason of each undecided claim says this.
 - **How long an unmatched result counts:** The same, but a new model of a function also ends it for that function.
   The compiled code may have been right all along, with a value that wasn't tried.
-- **New names:** A static function is named after a file that contains it, and a lambda after its position, which is
-  also in the names of the templates that get the lambda. If a recorded function is no longer there unchanged, every
-  function with the same symbol counts as the recorded one. Names that differ only in such a position count as the
-  same even if it is there, because another lambda may have the old position now. If no build has the recorded
-  function any more, a gap names it, until every function that may be it agreed for the same input.
+- **New names:** A static function is named after a file that contains it. A lambda or a class inside a function is
+  named after its position, which is also in the names of the templates that get it. If a recorded function is no
+  longer there unchanged, every function with the same symbol counts as the recorded one. Names that differ only in
+  such a position count as the same even if it is there, because another lambda may have the old position now. If no
+  build has the recorded function any more, a gap names it, until every function that may be it agreed for the same
+  input.
 - **Copies:** A function with the same compiled code as a recorded one also counts, for example another instance of a
   template. For a copy of the function that was run, the comparison runs the input as well. The input can't be run
-  for a copy of a called function, so it ends together with that function, but only if neither uses variables and
-  the models of what both call are equal.
+  for a copy of a called function, so it ends together with that function, but only if neither uses variables, both
+  have the same types and the models of what both call are equal.
 - **What nothing ends:** The claims stay undecided if the input wasn't kept because it is over 4 MiB, if it no longer
   fits the parameters, or if the function that was run is gone. The same holds for a called function if the comparison
   lists the functions that ran and this one isn't among them, or if the code changed and there is no such list. The

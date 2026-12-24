@@ -32,12 +32,14 @@ from tests.unit.lean_determination.examples import (
     seen,
     sha,
     shared,
+    tool,
 )
 
 DIFFERS, NO_RUN = V.DisagreementKind.DIFFERS, V.DisagreementKind.NO_MATCHING_RUN
 CONTRADICTED, NOT_MODELED = V.UndecidedReason.MODEL_CONTRADICTED, V.UndecidedReason.NATIVE_RESULT_NOT_MODELED
 BOTH = ["parse", "read_u16"]
 NEW_MODEL = {"rewritten": ("parse",)}
+NEW_TRANSLATOR = {"translator": tool("translator", "2")}
 
 
 def parts(*targets: Target) -> list[ModeledPart]:
@@ -141,12 +143,15 @@ def test_a_change_ends_only_a_result_that_the_language_leaves_open(
     ({"harness": "another test program"}, {}, []),
     (other_body("parse"), {}, ["read_u16"]),
     (other_body("parse"), {"functions": ("parse",)}, ["read_u16"]),
-    (other_body("parse"), {"functions": ("parse", "read_u16")}, []),
-], ids=["nothing-new", "other-model", "other-test", "other-code", "no-longer-called", "other-code-all-ran"])
+    (other_body("parse"), {"functions": ("parse", "read_u16")}, ["read_u16"]),
+    ({**other_body("parse"), **NEW_TRANSLATOR, "rewritten": ("read_u16",)}, {"functions": ("parse", "read_u16")}, []),
+], ids=["nothing-new", "other-model", "other-test", "other-code", "no-longer-called", "other-code-all-ran",
+        "other-code-new-translator"])
 @pytest.mark.parametrize("kind", [DIFFERS, NO_RUN])
 def test_an_agreement_counts_for_the_functions_that_ran_again(
         changes: dict[str, Any], answer: dict[str, Any], left: list[str], kind: V.DisagreementKind) -> None:
-    """The same code runs the same functions for the same input. After a change somebody has to have looked."""
+    """The same code runs the same functions for the same input. After a change somebody has to have looked, and a
+    model that is still the same can be wrong for a value that the input no longer leads to."""
     item = seen(Target(), kind=kind)
     assert held(answering(Target(name="next", **changes), item, **answer), item) == left
 
@@ -178,7 +183,17 @@ def test_an_input_that_can_not_run_again_holds_the_models_back(
     found = seen(Target(), **item)
     now = Target(name="next", **other_body("parse"))
     now = answering(now, found, **answer) if answer else now
-    assert [(row.subject, said in row.text) for row in obstacles(now, found)] == [("parse", True), ("read_u16", True)]
+    rows = obstacles(now, found)
+    assert [(row.subject, said in row.text) for row in rows] == [("parse", True), ("read_u16", True)]
+    assert all("nly a run that continues no earlier round" in row.text and "corrected" not in row.text for row in rows)
+
+
+@pytest.mark.parametrize("answer", [None, {"functions": ("parse", "read_u16")}], ids=["not-run", "agrees"])
+def test_the_reason_names_what_can_end_it(answer: dict[str, Any] | None) -> None:
+    found, now = seen(Target()), Target(name="next", **other_body("parse"))
+    text = obstacles(now if answer is None else answering(now, found, **answer), found)[-1].text
+    assert "a corrected translator or support library, new code of read_u16 itself, or a corrected test program" in text
+    assert text.endswith("Otherwise only a run that continues no earlier round leaves it out")
 
 
 # -- the same function under another name
@@ -218,7 +233,7 @@ def test_a_copy_of_the_wrong_function_is_wrong_too_and_settles_only_itself() -> 
         return Target(scope=("parse", "copy"), functions=(*FUNCTIONS, function("copy", 40, "parse", ("read_u16",))),
                       **changes)
 
-    before, now = with_copy(), with_copy(name="next", rewritten=("parse", "copy"))
+    before, now = with_copy(), with_copy(name="next", rewritten=("parse", "copy"), **NEW_TRANSLATOR)
     item = seen(before)
     known = KnownDisagreements.of((item,), parts(answering(now, item, "copy", functions=("copy", "read_u16"))))
     assert {name: bool(known.against(now.manifest.function(name), now.graph)) for name in ("copy", *BOTH)} == {
@@ -229,7 +244,8 @@ def test_a_copy_of_the_wrong_function_is_wrong_too_and_settles_only_itself() -> 
 @pytest.mark.parametrize("changes, instead", [
     ({"scope": ("serve",), "functions": (FUNCTIONS[0], function("serve", 30, "serve", ("read_u16",)))}, ()),
     ({"functions": (FUNCTIONS[0], function("parse_all", 11, "parse", ("read_u16",)),
-                    function("serve", 30, "serve", ("parse_all",))), "scope": ("parse_all",)}, ("parse_all",)),
+                    function("serve", 30, "serve", ("parse_all",))), "scope": ("parse_all",),
+      "rewritten": ("parse_all",), **NEW_TRANSLATOR}, ("parse_all",)),
 ], ids=["gone", "renamed"])
 def test_a_function_that_no_build_has_any_more_is_named(changes: dict[str, Any], instead: tuple[str, ...]) -> None:
     before, now = Target(), Target(name="next", **changes)

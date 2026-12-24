@@ -86,10 +86,11 @@ def _git(checkout: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["git", "-C", str(checkout), *arguments], capture_output=True, text=True, check=False)
 
 
-def _missing_commits(required: Sequence[Mapping[str, Any]], target: str, checkout: Path) -> list[str]:
+def _missing_commits(required: Sequence[Mapping[str, Any]], target: str, checkout: Path, continues: bool) -> list[str]:
     """The fixes that this pipeline lacks. A fix that is still to come has no commit yet."""
-    return [row["commit"] or row["still_missing"] for row in required if row.get("target", target) == target and (
-        row["commit"] is None or _git(checkout, "merge-base", "--is-ancestor", row["commit"], "HEAD").returncode)]
+    return [row["commit"] or row["still_missing"] for row in required
+            if row.get("target", target) == target and (continues or not row.get("continued_only")) and (
+                row["commit"] is None or _git(checkout, "merge-base", "--is-ancestor", row["commit"], "HEAD").returncode)]
 
 
 def _wrong_settings(config: Path, wanted: Mapping[str, str]) -> list[str]:
@@ -121,6 +122,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--target", default="", help="the target setting of the run")
     parser.add_argument("--contracts-dir", default="data/lean/components", help="the contracts_dir setting of the run")
     parser.add_argument("--config", type=Path, help="the configuration file of the run, if not that of the checkout")
+    parser.add_argument("--continues", metavar="RUN_ID", help="the earlier run whose saved round this one continues")
     parser.add_argument("--repair", action="store_true", help="the run is named already and continues with a new commit")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[3], help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -149,7 +151,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(f"{folders[0]} has no contract for {args.target or known['target']}")
     found = compare_entries(listed, selection.readable, args.source)
     refused = [f"the pipeline lacks {row}" for row in _missing_commits(
-        registry["required_commits"], known["target"], args.pipeline)]
+        registry["required_commits"], known["target"], args.pipeline,
+        bool(named[0].get("continues") if args.repair else args.continues))]
     image = registry.get(OTHER_PROJECTS_IMAGE, {}).get(known["target"])
     refused += _wrong_settings(args.config or args.pipeline / "appsec-review.toml", {
         "target": args.target, "contracts_dir": args.contracts_dir,
@@ -175,7 +178,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         named[0].setdefault("repaired_commits", []).append(commit)
     else:
         named = [{"run_id": args.run_id, "snapshot_id": snapshot, "pipeline_commit": commit, "target": args.target,
-                  "contracts_dir": args.contracts_dir}]
+                  "contracts_dir": args.contracts_dir, **({"continues": args.continues} if args.continues else {})}]
         known["runs"].extend(named)
     named[0].update(contracts_sha256=folder_identity(*folders), entries_sha256=digest)
     (args.root / REGISTRY_PATH).write_text(json.dumps(registry, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

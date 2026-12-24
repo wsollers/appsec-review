@@ -13,7 +13,8 @@
       "answers_sha256": {
         "model_reading": "68e7894b9cf2bb8dc634ac2fb0bda91fe3afac6fab29fafb4832ee5714861ae4"
       },
-      "baseline_files_sha256": "943dfd141a0cfa4d3a8c2e7c94c63406e209c37c64c2ba7f5fd0cffa3a925790"
+      "baseline_files_sha256": "943dfd141a0cfa4d3a8c2e7c94c63406e209c37c64c2ba7f5fd0cffa3a925790",
+      "sorted_conditions_sha256": "17da6275901caa50385f583c5c646e9b1565497209b85a5fe430423421ff9859"
     },
     {
       "list_id": "ddnet-fix-history-r0",
@@ -26,7 +27,8 @@
       "answers_sha256": {
         "model_reading": "23b792d09762f573eecc000935371f099c3201fa15550d3561a6ffec49c18afa"
       },
-      "baseline_files_sha256": "e6d87f9518c273c968efbdda220132bc49e9fb9efdd01600d51be20a8f510f1a"
+      "baseline_files_sha256": "e6d87f9518c273c968efbdda220132bc49e9fb9efdd01600d51be20a8f510f1a",
+      "sorted_conditions_sha256": "7bc6d8be2e73cf4a4efb9e107894ca7d9a168c3fe29beaf83cdf264159bc7784"
     },
     {
       "list_id": "smoke-cpp-hard-r0",
@@ -221,6 +223,42 @@
       "commit": "424e6d4d272ff7bca2a112515744efcf7a186af9"
     },
     {
+      "commit": "ceac8bef90ed91cd962882d27a7238c4b7ecd045"
+    },
+    {
+      "commit": "3b828d70af0e9eba3a8e2d5e5d87b7ff259c97d8"
+    },
+    {
+      "commit": "fe514ea2541524fef23a2e3c4899a70c9c6d9db1"
+    },
+    {
+      "commit": "a001e99295431f5c4adec6a21cb869532d245953"
+    },
+    {
+      "commit": "ed40ba5303d7a023a7ac2cac7cc79651e8bd852a"
+    },
+    {
+      "commit": "053bafe97279903b1f1e67832fc9292daf024bd1"
+    },
+    {
+      "commit": "7921257fb5f59ae8145bb3ac2e734c68ead47250"
+    },
+    {
+      "commit": "828c4d780ee24a8f711a1add367b9a974a0e6bf0"
+    },
+    {
+      "commit": "63d4fdf1854b927a5dd5515134c97a0a9820c7c4"
+    },
+    {
+      "commit": "e1d9196b4e48cbc2e8ecdd9fed338e032ae20266"
+    },
+    {
+      "commit": "358f7465d4b2e986db5610e362333103fa5bfd33"
+    },
+    {
+      "commit": "ac5ffb071e2b8685038523011fc0a909fe238625"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -257,6 +295,14 @@
       "target": "ddnet"
     },
     {
+      "commit": "2c9f24ca0a4e1aed232802edc7697060cae1a22b",
+      "target": "ddnet"
+    },
+    {
+      "commit": "009970c6d697f75c5b6b5776d09d7e60c4a1ac5d",
+      "target": "ddnet"
+    },
+    {
       "commit": "7b5b2ff234eecfdf8b344395d1e60d258f3713b5",
       "target": "appsec-review-smoke-cpp"
     },
@@ -266,27 +312,36 @@
     },
     {
       "commit": null,
-      "still_missing": "the fix so that a yes of a model that stepped in for the checking agent supports no refutation"
+      "still_missing": "the fix so that the statement check uses the fallback models too, and a yes of such a model supports no refutation"
     },
     {
       "commit": null,
-      "still_missing": "the fix for two gaps that 04dd0a2c4 leaves, and the repeated test: a caller that is missing or too large must rule out a yes also for a condition that is tied only to the whole program, and functions that are handed to a library must be named to the checking agent"
+      "still_missing": "the repeated test of 358f7465d and ac5ffb071, for callers that are missing and functions that are handed to a library"
     },
     {
       "commit": null,
-      "still_missing": "the part of the comparison that runs the input of a recorded difference again, without which no difference can end, the fix for four gaps that de104a0eb leaves, and the repeated test of both"
+      "still_missing": "the repeated test of 63d4fdf18 and 828c4d780, for recorded differences between a model and its compiled code, also for those that the comparison itself found, and evidence that a function that runs inlined is always listed"
     },
     {
       "commit": null,
-      "still_missing": "the repeated test of 2cf1f5604, with which a function that reads a value nobody set no longer passes as tested although the model left out a call before that read"
+      "still_missing": "the fix so that a refutation needs a conclusively compared input that reached the claimed place, and until then the refusal of a refutation whose claimed line no compared input covered"
     },
     {
       "commit": null,
-      "still_missing": "the fix so that a refutation needs a conclusively compared input that reached the claimed place"
+      "still_missing": "the repeated test of a001e9929, for functions described as always throwing whose body can't be read or whose condition is always true"
     },
     {
       "commit": null,
-      "still_missing": "the fix for a gap that 239b949b4 leaves: a function that throws in one case and ends the program or loops in another"
+      "still_missing": "the fix so that an outside function that returns a new object through a pointer argument is also compared with an object"
+    },
+    {
+      "commit": null,
+      "still_missing": "the fix so that a description that a real function broke during the search stops every finding that rests on it, not only those whose functions the searched one can reach"
+    },
+    {
+      "commit": null,
+      "continued_only": true,
+      "still_missing": "the fix so that the input that broke a description runs again with the corrected text"
     },
     {
       "commit": null,
@@ -296,7 +351,7 @@
     {
       "commit": null,
       "target": "ddnet",
-      "still_missing": "the contract conditions for memory that lines of the log change"
+      "still_missing": "the contract conditions for memory that lines of the log change, for packet, connection and server"
     },
     {
       "commit": null,

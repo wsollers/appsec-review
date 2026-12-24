@@ -47,7 +47,7 @@ from appsec_review.lean.determination.identity import Dependency, OutsideSource,
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint  # noqa: E402
 from appsec_review.lean.determination.libraries import LibraryUse, outside_id  # noqa: E402
 from appsec_review.lean.determination.vocabulary import DependencyKind, FunctionRole  # noqa: E402
-from appsec_review.lean.extract import debuginfo  # noqa: E402
+from appsec_review.lean.extract import callbacks, debuginfo  # noqa: E402
 from appsec_review.lean.extract.capture import (  # noqa: E402
     CAPTURE_FLAGS,
     Capture,
@@ -70,6 +70,7 @@ from appsec_review.lean.extract.manifest import (  # noqa: E402
     ModelPackage,
     Toolchain,
     build_manifest,
+    component_library,
     contract_function,
     function_id,
     refusal_detail,
@@ -530,7 +531,11 @@ class Description:
         return found
 
     def externals(self, function: Function) -> set[str]:
-        return set(self.library.externals(function.key)) if function.modeled else set()
+        return self.open_calls(function.key)
+
+    def open_calls(self, key: tuple[str, str]) -> set[str]:
+        """The functions without a model that the model of a function calls. Empty if it has none itself."""
+        return set(self.library.externals(key)) if isinstance(self.library.translated(key), Translated) else set()
 
     def outside_calls(self, key: str) -> dict[str, set[str]]:
         """The outside functions that a compiled function calls itself, and the types of those calls."""
@@ -545,9 +550,12 @@ class Description:
                 found.setdefault(name, set()).add(types)
         return found
 
-    def outside_types(self, functions: Iterable[Function]) -> dict[str, set[str]]:
-        """The outside functions that these functions reach, modeled or not, and the types of the calls."""
-        todo, seen, found = [f.row.key for f in functions], set(), {}
+    def outside_types(self, functions: Iterable[Function], named: Iterable[str] = ()) -> dict[str, set[str]]:
+        """The outside functions that these functions reach, modeled or not, and the types of the calls.
+
+        ``named`` has the keys of functions that they call through a pointer.
+        """
+        todo, seen, found = [*(f.row.key for f in functions), *named], set(), {}
         while todo:
             key = todo.pop()
             if key in seen or key in self.boundary:
@@ -855,6 +863,19 @@ def expand(text: str, macros: Mapping[str, str], members: Members) -> str:
     return re.sub(r"\b(\w+) \+ 0(?=\))", r"\1", text)
 
 
+def with_clauses(text: str, more: str) -> str:
+    """The description ``text`` with more clauses. The format takes ``requires`` and ``ensures`` once, so these are joined."""
+    rows = [row.strip() for row in text.split(";")]
+    for row in map(str.strip, more.split(";")):
+        word, _, condition = row.partition(" ")
+        at = next((n for n, old in enumerate(rows) if word in ("requires", "ensures") and old.startswith(f"{word} ")), None)
+        if at is None:
+            rows.append(row)
+        else:
+            rows[at] = f"{word} ({rows[at].removeprefix(word).strip()}) ∧ ({condition})"
+    return "; ".join(rows)
+
+
 def applies(patterns: str | list[str], function: Function) -> bool:
     name = plain_name(function.row.qualified_name)
     return any(re.fullmatch(item, name) for item in ([patterns] if isinstance(patterns, str) else patterns))
@@ -898,8 +919,24 @@ class ContractWriter:
                     self.sizes.setdefault(class_name(f), set()).add(parameter.attrs["dereferenceable"])
         for row in own:  # a fact about `this` that no method needs in its own words
             if "lean" in row:
-                term = expressions.condition(self.fill(row["lean"]), expressions.Scope((("this_", "Ptr"),)))
-                self.formal[row["id"]] = {expressions.show(term)}
+                self.formal[row["id"]] = {expressions.show(self.read(row["lean"], (("this_", "Ptr"),)))}
+
+    @cached_property
+    def named(self) -> tuple[str, ...]:
+        """The keys of the functions that the component's texts let a pointer hold. A call through the pointer runs them."""
+        rows = [*self.component.get("require", ()), *self.component.get("assumption", ())]
+        texts = [*(row["lean"] for row in rows if "lean" in row), *(row[1] for item in rows for row in item.get("wordings", ()))]
+        names = sorted({name for text in texts for name in expressions.function_names(self.fill(text))})
+        for name in names:
+            if why := callbacks.problem(self.d.program.project.statics, name):
+                raise SystemExit(f'{self.component["id"]}, is_function(p, "{name}"): {why}')
+        bodies = (body for name in names for body in self.d.library.targets[name].definitions)
+        return tuple(dict.fromkeys(self.d.program.keys[body] for body in bodies))
+
+    def read(self, text: str, parameters: tuple[tuple[str, str], ...], result: str | None = None) -> expressions.Term:
+        """A condition with its macros filled in. It may name any function, and ``named`` checks the names."""
+        text = self.fill(text)
+        return expressions.condition(text, expressions.Scope(parameters, result, functions=expressions.function_names(text)))
 
     def condition(self, function: Function, key: str, text: str, lean: str,
                   assumptions: str | list[str], wording: bool = False, confirms_only: bool = False) -> dict[str, Any]:
@@ -909,7 +946,7 @@ class ContractWriter:
         """
         name, names = function.row.qualified_name, [assumptions] if isinstance(assumptions, str) else assumptions
         try:
-            term = expressions.condition(self.fill(lean), expressions.Scope(tuple(row[:2] for row in function.parameters)))
+            term = self.read(lean, tuple(row[:2] for row in function.parameters))
         except expressions.ExpressionError as error:
             raise SystemExit(f"{name}, {key}: {error}\n  {self.fill(lean)}") from error
         for item in names:
@@ -1057,7 +1094,8 @@ class ContractWriter:
 
         `established` names the functions that make it true, `ended` those that end it, and `kept` functions
         outside the classes that keep it. Every other constructor or destructor ends it, and every other member
-        keeps it. The classes are those named in `state`. `classes` names them instead when others matter: a
+        keeps it. A static member gets no object, so it is only listed if it is named here or has its own wording.
+        The classes are those named in `state`. `classes` names them instead when others matter: a
         subclass, a class whose functions reach the state from outside, or none. A name without template
         arguments stands for every instance. `Class::Name(pArgument)` names only the overloads with that parameter.
 
@@ -1083,7 +1121,9 @@ class ContractWriter:
         for f in self.functions:
             name = str(f.row.qualified_name)
             part = next((named[row] for row in names_of(f) if row in named), None)
-            if part or split_name(name)[0] in classes:
+            speaks = (f.row.key in self.wordings.get(item["id"], {}) or any(row[0] == "this_" for row in f.parameters)
+                      or any(applies(row[0], f) for row in item.get("wordings", ())))
+            if part or speaks and split_name(name)[0] in classes:
                 key = contract_function(f.row, f.role).function_id
                 part = part or ("ended_by" if constructed_class(name) else "kept_by")
                 rows[part].append(key)
@@ -1103,9 +1143,9 @@ class ContractWriter:
 
     def wording(self, function: Function, key: str, text: str, established: bool) -> str:
         """A fact in the words of one function, which may name its result if it makes the fact true."""
-        scope = expressions.Scope(tuple(row[:2] for row in function.parameters), function.returns if established else None)
         try:
-            return expressions.show(expressions.condition(self.fill(text), scope), not established)
+            term = self.read(text, tuple(row[:2] for row in function.parameters), function.returns if established else None)
+            return expressions.show(term, not established)
         except expressions.ExpressionError as error:
             raise SystemExit(f"{key} in the words of {function.row.qualified_name}: {error}") from error
 
@@ -1117,23 +1157,35 @@ class ContractWriter:
         names every compiled function that gets no model. Library functions that do so are the generator's.
         A function that a library file describes gets no row. The contract names the library instead.
 
+        The model generation job leaves a function's code out only if the contract describes the function. So a row
+        that says neither what the function does nor that it ends the process is refused: the job would model more
+        functions than this tool.
+
         A log line can change memory that no argument leads to. Whether that matters depends on what the
-        caller reads next, so the text of a row with `by_contract` ends with the component's own part.
+        caller reads next, so the text of a row with `by_contract` ends with the component's own part. If the
+        component's calls pass a pointer that leads to such memory, that part adds clauses to the formal text.
         """
         described = library_symbols(self.d.config)
-        reached = {name: types for name, types in self.d.outside_types(self.functions).items() if name not in described}
+        reached = {name: types for name, types in self.d.outside_types(self.functions, self.named).items() if name not in described}
         rows = {row["symbol"]: row for row in self.d.config["outside"]}
-        if unknown := set().union(*(self.d.externals(f) for f in self.functions)) - {*rows, *described}:
+        called = (self.d.open_calls(self.d.program.by_key[key]) for key in self.named)
+        if unknown := set().union(*(self.d.externals(f) for f in self.functions), *called) - {*rows, *described}:
             raise SystemExit(f"{self.component['id']} calls functions that no assumption describes: {sorted(unknown)}")
         own = {row["symbol"]: row for row in self.component.get("outside_use", ())}
         if wrong := own.keys() ^ {symbol for symbol in reached if rows[symbol].get("by_contract")}:
             raise SystemExit(f"{self.component['id']}.toml needs [[outside_use]] for each row it reaches that says by_contract, "
                              f"and for no other: {sorted(wrong)}")
+        if silent := sorted(symbol for symbol in reached if "lean" not in rows[symbol] and not rows[symbol].get("ends")):
+            raise SystemExit(f"{self.component['id']} reaches {', '.join(silent)}. The row in udp-components.toml keeps the code out "
+                             "of the models here, but has no `lean`, so the contract cannot describe the function and the model "
+                             "generation job follows its code. Add a `lean`, or delete the row.")
         for symbol in sorted(reached):
             item = rows[symbol]
             if part := own.get(symbol):
                 item = {**item, "statement": f"{item['statement']} {part['statement']}",
                         "refs": list(dict.fromkeys((*item["refs"], *part["refs"])))}
+                if "lean" in part:
+                    item["lean"] = with_clauses(item["lean"], expand(part["lean"], self.component["macros"], self.d.members))
             if item.get("ends") and item.get("library"):
                 continue
             key, text = outside_id("external", symbol), item.get("lean")
@@ -1185,7 +1237,7 @@ class ContractWriter:
     def libraries(self) -> list[dict[str, Any]]:
         """The library files that describe a function which the component reaches."""
         described = library_symbols(self.d.config)
-        used = {described[name] for name in self.d.outside_types(self.functions) if name in described}
+        used = {described[name] for name in self.d.outside_types(self.functions, self.named) if name in described}
         return [plain(LibraryUse(name, self.d.config["libraries"][name].identity_sha256, ())) for name in sorted(used)]
 
     def contract(self) -> ComponentContract:
@@ -1199,7 +1251,7 @@ class ContractWriter:
             "build_profile": self.d.config["profile"], "functions": functions,
             "assumptions": self.assumptions(),
             "exclusions": [{"subject": row["subject"], "reason": " ".join(row["reason"].split())}
-                           for row in (*self.d.config["exclusion"], *self.component.get("exclusion", ()), *self.unstated())
+                           for row in (*self.d.config["exclusion"], *self.component.get("exclusion", ()))
                            if not (row.get("server_only") and self.component.get("every_program"))],
             "differences": [*self.d.config.get("difference", ()), *self.component.get("difference", ())],
             "interfaces": self.interfaces(), "programs": self.programs(), "libraries": self.libraries()}
@@ -1209,13 +1261,6 @@ class ContractWriter:
         add_libraries(self.d, contract, package)
         document["assumptions"] += other_types(contract.assumptions, package.manifest.generated_assumptions)
         return ComponentContract.from_mapping(document)
-
-    def unstated(self) -> Iterator[dict[str, str]]:
-        """The outside functions that the component reaches and that no formal text can describe."""
-        for item in self.outside():
-            if item["lean"] is None and not item.get("ends"):
-                yield {"subject": f"Everything that needs to know what `{item['symbol']}` does",
-                       "reason": f"{item['statement']} {item['why']}"}
 
     def interfaces(self) -> list[dict[str, Any]]:
         """What outside the source feeds the component. Every entry must be reachable from one of the starts."""
@@ -1258,7 +1303,8 @@ def model_package(d: Description, contract: ComponentContract, name: str) -> Mod
     """The models of a contract's functions. The tools in it are placeholders, so its identity means nothing."""
     unknown = sha256(b"only used to check that statements compile")
     chain = Toolchain(Tool("clang", "18", unknown), Tool("lean", "4", unknown), OutsideSource("compile image", unknown))
-    return build_manifest(d.program, d.graph, contract, chain, d.origins, name, library=d.library)
+    library = component_library(contract, d.program, d.graph) if callbacks.named(contract) else d.library
+    return build_manifest(d.program, d.graph, contract, chain, d.origins, name, library=library)
 
 
 def add_libraries(d: Description, contract: ComponentContract, package: ModelPackage) -> ComponentContract:
