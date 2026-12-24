@@ -15,10 +15,10 @@ from appsec_review.jobs.job_cpp_compiled_analysis.job import normalize_compile_d
 from appsec_review.jobs.job_lean_model_generation.project import (
     Project,
     choose_scope,
-    compared,
     compile_project,
     files_all_missing,
     open_project,
+    without_code,
     without_optimization,
 )
 from appsec_review.lean.determination.component import ComponentContract
@@ -84,7 +84,7 @@ def test_commands_that_differ_only_in_their_output_are_compiled_once(tmp_path: P
     ("low and 1\n", [("-fwrapv",), ()], "different results; .* in -fwrapv"),
     ("START and 1\n", [("-DSTART=error",), ("-DSTART=low",)], "error and 1"),
 ], ids=["code", "option-that-the-code-does-not-show", "one-fails"])
-def test_a_file_with_several_versions_is_a_failed_unit(
+def test_a_file_with_several_versions_is_a_failed_unit_where_a_line_needs_one_meaning(
         tmp_path: Path, text: str, options: list[tuple[str, ...]], expected: str) -> None:
     for number, order in enumerate((options, options[::-1])):
         unit, _ = built(tmp_path / str(number), text, *order)
@@ -170,7 +170,7 @@ def test_a_file_whose_precompiled_header_has_no_known_text_counts_as_not_compile
 
 def test_the_reason_says_when_only_the_folder_differs() -> None:
     unit = CapturedUnit("a.c", ("clang-18", "a.c"), "/build/one", "1" * 64, Path("a.ll"))
-    assert compared(unit, replace(unit, cwd="/build/two", ir_sha256="2" * 64)).error.endswith("in the folder they run in")
+    assert without_code(unit, replace(unit, cwd="/build/two", ir_sha256="2" * 64)).error.endswith("in the folder they run in")
 
 
 def test_a_project_below_the_target_root_keeps_paths_relative_to_the_target(tmp_path: Path) -> None:

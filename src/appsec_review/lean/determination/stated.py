@@ -44,6 +44,7 @@ FIRST_INDEXES = (8, 4, 2)
 _TOKEN = re.compile(r'"[^"]*"' r"|[()¬∀]|[^\s()¬]+")
 _DEFINITION = re.compile(r"^def (Allowed|Limits)(\d*) .*?\(mem' : \S+\)(.*) : Prop :=\n((?:  .*(?:\n|\Z))+)", re.M)
 _BINDER = re.compile(r"\((\S+) : ([^()]*)\)")
+_PLACE = re.compile(r'Ptr\.loc \(\.glob "([^"]+)"\) ')
 _AFTERWARDS = re.compile(r"^def (?:Claimed|Thrown|Stopped) .* : Prop :=\n((?:  .*(?:\n|\Z))+)", re.M)
 # A definition of an earlier version that a later one uses, and any name.
 _EARLIER = re.compile(r"(?<![\w'.])(Version\d+)\.([\w']+)")
@@ -125,6 +126,7 @@ class Stated:
     has to keep. ``unread`` has the conditions of which at least a part was left out. ``about_unset_bytes`` says that after the
     call the statement asks only which bytes are initialized, and for no value that a byte has to have.
     ``maps`` has every ``std::map`` that a condition names, also in a condition that was left out.
+    ``places`` are the program variables whose address the statement uses anywhere.
     """
 
     parameters: Mapping[str, str] = field(default_factory=dict)
@@ -133,6 +135,7 @@ class Stated:
     unread: tuple[str, ...] = ()
     about_unset_bytes: bool = False
     maps: tuple[MapAt, ...] = ()
+    places: frozenset[str] = frozenset()
 
 
 def text_of(statement: LeanStatement, space: str) -> str:
@@ -190,7 +193,8 @@ def read(statement: LeanStatement, space: str) -> Stated:
     # A value that is read from memory comes with the condition that it is there. ``same'`` needs one too.
     about = re.search(r"initialized'|exact'|plain'|\.isSet", said) and not re.search(r"\.isSome|same'", said)
     return Stated(parameters, tuple(found["Allowed"]), tuple(found["Limits"]), tuple(unread), bool(about),
-                  tuple({repr((one.size, one.place, one.inside)): one for one in maps}.values()))
+                  tuple({repr((one.size, one.place, one.inside)): one for one in maps}.values()),
+                  frozenset(_PLACE.findall(text)))
 
 
 def _maps(parameters: Mapping[str, str], row: list, inside: tuple[tuple[str, Any], ...]) -> Iterator[MapAt]:

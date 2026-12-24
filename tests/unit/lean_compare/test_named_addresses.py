@@ -111,7 +111,7 @@ define dso_local void @f(ptr %e, ptr %what) {
 def plans_of(library: Library) -> list[SimpleNamespace]:
     key = ("0.cpp", "f")
     result = SimpleNamespace(key=key)
-    return [SimpleNamespace(result=result, library=library, module=library.module(key), cases=[], outside=())]
+    return [SimpleNamespace(result=result, library=library, module=library.module(key), cases=[], outside=(), beside={})]
 
 
 def test_symbols_are_looked_up_where_they_are_defined() -> None:

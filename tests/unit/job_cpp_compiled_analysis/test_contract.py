@@ -62,6 +62,21 @@ def test_job_identity_units_and_implementation_files() -> None:
     assert any(path.name == "reader_process.py" for path in impl)
 
 
+def test_a_change_of_the_driver_script_alone_changes_the_reuse_key(tmp_path: Path) -> None:
+    driver = tmp_path / "containers" / "tools" / "native-cpp" / "native.py"
+
+    def key() -> str | None:
+        return build_job().probe_input_identity(None, tmp_path / "run", repository_root=tmp_path)
+
+    driver.parent.mkdir(parents=True)
+    absent = key()
+    driver.write_text("LIMIT = 1\n")
+    first = key()
+    assert first is not None and key() == first != absent
+    driver.write_text("LIMIT = 2\n")
+    assert key() not in {first, absent}
+
+
 def test_datasets_and_contract_declarations() -> None:
     assert all(isinstance(item, Artifact) for item in PRODUCES)
     assert all(isinstance(item, Artifact) for item in CONSUMES)

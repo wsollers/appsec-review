@@ -26,6 +26,7 @@ from appsec_review.lean.determination.result import CheckUse, FactUse, ScriptedA
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.run_record import GapCount, JobState, save_run
 from appsec_review.lean.determination.statement_check import failure_check, index_checks, outside_answer_task
+from appsec_review.lean.determination.vocabulary import CheckAnswer
 from appsec_review.reporting.formalization_answers import (
     ANSWERS_SCHEMA,
     Answer,
@@ -48,6 +49,7 @@ from appsec_review.reporting.formalization_score import (
     FindingSet,
     Label,
     agents,
+    best_for_tools,
     decide_github,
     decide_value,
     exact_interval,
@@ -1615,3 +1617,85 @@ def test_command_refuses_changed_labels_and_output_inside_a_repository(files: Pa
     path.write_text(path.read_text(encoding="utf-8").replace("not_real", "real"), encoding="utf-8")
     with pytest.raises(ValueError, match="not the registered one"):
         run(files, outside)
+
+
+PLANTED_NO = {"schema": PLANTED_SCHEMA, "checker": ASKED, "statements": [{"kind": "wrong", "answer": "no"}] * 20}
+
+
+def read_well(count: int, **changes: Any) -> list[Case]:
+    """20 real findings and 20 that aren't, all judged rightly by the pipeline. ESBMC left the first ones open."""
+    return [replace(row, answers={**row.answers, "esbmc": undecided(row.label.finding_id, favourable=True, **changes)})
+            if index < count else row for index, row in enumerate(group(20, 20, 20))]
+
+
+@pytest.mark.parametrize(("count", "changes", "withheld"), [
+    (0, {}, False), (1, {}, False), (20, {}, True), (20, {"statement": "no"}, False)],
+    ids=["one-reading", "same-verdict", "other-verdict", "statement-rejected"])
+def test_a_verdict_that_the_best_reading_for_the_tools_changes_is_withheld(
+        count: int, changes: dict[str, str], withheld: bool) -> None:
+    changes = {name: CheckAnswer(value) for name, value in changes.items()}
+    found = score([FindingSet("L", "ddnet", "fix_history", 0, tuple(read_well(count, **changes)), {})], planted=PLANTED_NO)
+    row, text = found["verdicts"]["value"], render({**found, "corrections": []})
+    assert (row["verdict"], row["withheld"]) == (("Not enough evidence", True) if withheld else ("Has value", False))
+    assert row["with_judgment_calls"]["verdict"] == row["verdict"]
+    assert row["without_described_functions"]["verdict"] == row["verdict"]
+    assert found["lists"][0]["right_only_in_best_reading"]["esbmc"] == (0 if changes else count)
+    assert ("**Has value** (rule 2)" in text) is not withheld
+    assert ("can be read in two ways" in text) is withheld
+    assert ("is the same" in text) is (count > 0 and not withheld)
+
+
+def test_the_best_reading_never_refutes_a_real_finding() -> None:
+    item = FindingSet("L", "T", "fix_history", 0, (case(real=True, esbmc=undecided(favourable=True)),), {})
+    assert best_for_tools(item) == item
+
+
+@pytest.mark.parametrize(("method", "row"), [
+    ("sanitizers", {"outcome": "undecided"}), ("pipeline", {"outcome": "undecided"}), ("cbmc", {"outcome": "refuted"})])
+def test_only_a_bounded_tool_that_left_a_finding_open_has_a_best_reading(method: str, row: dict[str, str]) -> None:
+    with pytest.raises(ValueError, match="favourable"):
+        Answer.from_mapping({"finding_id": "F", "favourable": True, **row}, method)
+
+
+def corrected(method: str = "esbmc", **changes: Any) -> Answers:
+    return Answers.from_mapping({
+        "schema": ANSWERS_SCHEMA, "list_id": "L", "method": method, "note": "Its code was changed during the run.",
+        "answers": [{"finding_id": "F", "outcome": "undecided"}], "repeated": [{
+            "finding_id": "F", "corrected": "an assumption", "second": {"outcome": "holds", "seconds": 90},
+            "first": {"outcome": "undecided", "reasons": ["loop_cut"]}, **changes}]})
+
+
+def test_report_lists_corrected_harnesses_and_what_to_know_about_the_answers() -> None:
+    item = FindingSet("L", "ddnet", "fix_history", 0, (case(real=False, esbmc=undecided()),), {"esbmc": corrected()})
+    found = score([item])
+    text = render({**found, "corrections": []})
+    assert "| ESBMC | F | not real | an assumption | undecided (loop cut) | holds, 1.5 minutes |" in text
+    assert "ESBMC: Its code was changed during the run." in text
+    assert any("Its code was changed" in note for note in found["verdicts"]["value"]["notes"])
+
+
+@pytest.mark.parametrize(("method", "changes"), [
+    ("model_reading", {}), ("esbmc", {"finding_id": "G"}), ("esbmc", {"corrected": ""}),
+    ("esbmc", {"first": {"outcome": "refuted"}})], ids=["no-tool", "no-answer", "no-reason", "no-outcome"])
+def test_a_corrected_harness_needs_its_reason_and_both_results(method: str, changes: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        corrected(method, **changes)
+
+
+def test_a_yes_that_the_pipeline_would_not_count_accepts_nothing() -> None:
+    wrong, right = {"kind": "wrong", "answer": "yes"}, {"kind": "matching", "answer": "yes"}
+    ruled = ruled_out(20, 2, 0)
+    found = planted_summary({
+        "schema": PLANTED_SCHEMA, "checker": ASKED,
+        "statements": [wrong, {**wrong, "not_counted": "source_missing"}, {**right, "not_counted": "direct_caller"}, right],
+        "ruled_out_inputs": [{**ruled[0], "not_counted": "source_missing"}, *ruled[1:]]})
+    assert (found["wrong_accepted"], found["matching_rejected"]) == (1, 1)
+    assert found["yes_not_counted"] == {
+        "source_missing": {"wrong": 1, "matching": 0}, "direct_caller": {"wrong": 0, "matching": 1}}
+    assert found["ruled_out_inputs"]["wrong_accepted"] == 1
+    text = render({**score([], planted={"schema": PLANTED_SCHEMA, "checker": ASKED, "statements": [
+        {**wrong, "not_counted": "source_missing"}]}), "corrections": []})
+    assert "| statements | source was missing from the question | 1 | 0 |" in text
+    for row in ({"answer": "no", "not_counted": "source_missing"}, {"answer": "yes", "not_counted": "other"}):
+        with pytest.raises(ValueError, match="not_counted"):
+            planted_summary({"schema": PLANTED_SCHEMA, "checker": ASKED, "statements": [{"kind": "wrong", **row}]})

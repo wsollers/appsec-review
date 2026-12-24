@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
 import random
 from typing import Any
@@ -14,6 +15,7 @@ from appsec_review.lean.determination import stated
 from appsec_review.lean.determination.counterexample import Entry
 from appsec_review.lean.determination.layout import Walk
 from appsec_review.lean.determination.map_keys import ascending, link_up, nodes, text_at, valid
+from appsec_review.lean.determination.model import ModelVariable
 from appsec_review.lean.determination.repair import Attempt
 from tests.unit.lean_determination.scenes import NO_UB, Scene
 from tests.unit.lean_determination.test_counterexample import UNIT, comparer
@@ -335,3 +337,71 @@ def test_a_grown_map_owns_its_texts(tmp_path: Path) -> None:
         found = nodes(case, case.args[V][1:], 64) or []
         outside = [to for b in found for at in (32, 64) if (to := case.buffers[b].links[at][0]) != b]
         assert len(outside) == len(set(outside)) and not set(outside) & set(found)
+
+
+#: ``std::map<int, long> table;`` and ``std::string title;``. The file has only zeros there.
+TABLES = """@table = dso_local global [48 x i8] zeroinitializer, align 8, !dbg !130
+@title = dso_local global [32 x i8] zeroinitializer, align 8, !dbg !132
+
+"""
+TABLE_TYPES = "".join(f"""
+!{n} = !DIGlobalVariableExpression(var: !{n + 1}, expr: !DIExpression())
+!{n + 1} = distinct !DIGlobalVariable(name: "{name}", scope: !0, file: !1, line: 3, type: {of}, isLocal: false, isDefinition: true)
+""" for n, name, of in ((130, "table", "!110"), (132, "title", "!60")))
+
+
+def with_variables(tmp: Path, own: bool, *needs: str) -> tuple[list[Case], Callable[[Case], bool | None]]:
+    """Inputs of ``item`` for a statement that names variables of its own file or of another one, and the check."""
+    ir = typed()
+    with_both = ir.replace("define", TABLES + "define", 1) + TABLE_TYPES
+    runner = comparer(tmp, ir=with_both if own else ir)
+    if not own:
+        runner.library.project.add_unit(
+            "src/table.c", with_both.partition("define")[0] + "!llvm.dbg.cu" + with_both.partition("!llvm.dbg.cu")[2])
+    scene = Scene.of(*needs, parameters=PARAMETERS, result="Unit")
+    scene = replace(scene, manifest=replace(scene.manifest, named_variables=(
+        ModelVariable("table", "table", "std::map<int, long>", 48, False),
+        ModelVariable("title", "title", "std::string", 32, False))))
+    start = Entry("item", (UNIT, "item"), scene.statement(NO_UB))
+    plan = C.planned(runner, start, 200, 1)
+    known, said = C.Typed.of(runner, start, plan.translated), stated.read(start.statement, start.space)
+    return plan.cases, lambda case: ascending(
+        Attempt(known.types, known.rows, said, case, (), random.Random(0), known.held))
+
+
+def variable(case: Case, name: str) -> int:
+    return next(n for n, b in enumerate(case.buffers) if b.kind == f"g:{name}")
+
+
+FILES = pytest.mark.parametrize("own", (True, False), ids=("own file", "other file"))
+
+
+@FILES
+def test_the_program_has_set_up_each_map_and_text_of_a_variable(tmp_path: Path, own: bool) -> None:
+    found, check = with_variables(tmp_path, own, "u64(variable(table) + 40) \u2264 64", "u64(variable(title) + 8) \u2264 64")
+    maps = [nodes(case, (variable(case, "table"), 0), 16) for case in found]
+    keys = [[key_of_node(case, b, NUMBER) for b in row or ()] for case, row in zip(found, maps, strict=True)]
+    assert all(row == sorted(set(row)) for row in keys) and sum(len(row) > 2 for row in keys) > 30
+    # Now and then a byte of an input has no value. No program can start with such a map.
+    wrong = [case for case, row in zip(found, maps, strict=True) if row is None]
+    assert len(wrong) < 10 and all(check(case) is False for case in wrong)
+    assert all(0 in case.buffers[variable(case, "title")].links for case in found)
+
+
+@FILES
+def test_swapped_keys_in_a_variable_are_noticed(tmp_path: Path, own: bool) -> None:
+    found, check = with_variables(tmp_path, own, "map(variable(table), 16)")
+    case, row = next((case, row) for case in found if len(row := nodes(case, (variable(case, "table"), 0), 16) or []) > 1)
+    assert check(case) is True
+    a, b = (case.buffers[n].data for n in row[:2])
+    a[32:36], b[32:36] = b[32:36], a[32:36]
+    assert check(case) is False
+    # A pointer of another type that leads to the same map hides nothing.
+    case.args[[name for name, _, _ in PARAMETERS].index("text")] = ("p", variable(case, "table"), 0)
+    assert check(case) is False
+
+
+@FILES
+def test_a_pointer_to_a_structure_can_lead_to_a_variable(tmp_path: Path, own: bool) -> None:
+    found, _ = with_variables(tmp_path, own, "in_variable(v, variable(table)) /\\ u64(v + 40) = 3")
+    assert sum(case.args[V] == ("p", variable(case, "table"), 0) and number(case, V, 40) == 3 for case in found) > 30

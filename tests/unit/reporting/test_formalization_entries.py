@@ -167,6 +167,17 @@ def test_a_fix_for_continued_runs_is_needed_only_by_a_run_that_continues_another
     assert "continues" not in registered(tmp_path)["runs"][0]
 
 
+def test_a_fix_for_repaired_runs_is_only_a_reminder(name_run: Callable[..., int],
+                                                    capsys: pytest.CaptureFixture[str]) -> None:
+    def later(raw: dict[str, Any]) -> None:
+        raw["required_commits"] = [{"commit": None, "repaired_only": True, "still_missing": "the resume fix"}]
+
+    assert name_run(change=later) == 0
+    assert "the resume fix" not in capsys.readouterr().out
+    assert name_run("--repair") == 0
+    assert "note: for a repaired run, the pipeline lacks the resume fix" in capsys.readouterr().out
+
+
 def test_a_run_that_continues_another_is_named_as_such(tmp_path: Path, name_run: Callable[..., int]) -> None:
     assert name_run("--continues", "run-0") == 0
     assert registered(tmp_path)["runs"][0]["continues"] == "run-0"
