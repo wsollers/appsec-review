@@ -38,7 +38,7 @@ TEXT_TYPE = r"std::(?:\w+::)*(?:basic_)?string"
 
 _K, _T = ModelErrorKind, PropertyTemplate
 _KINDS = frozenset({_K.OUT_OF_BOUNDS_READ, _K.OUT_OF_BOUNDS_WRITE, _K.INVALID_POINTER_ARITHMETIC})
-_ONLY_NUMBERS = frozenset({_K.SIGNED_OVERFLOW, _K.DIVISION_BY_ZERO, _K.INVALID_SHIFT, _K.INVALID_CONVERSION})
+ONLY_NUMBERS = frozenset({_K.SIGNED_OVERFLOW, _K.DIVISION_BY_ZERO, _K.INVALID_SHIFT, _K.INVALID_CONVERSION})
 _RULES = frozenset(f"CWE-{number}" for number in (
     *range(118, 128), 129, 130, 131, 135, 170, 193, *range(466, 470), 680, *range(785, 789), 805, 806, 823, 839,
     1284, 1285))
@@ -139,7 +139,7 @@ def _is_open(claim: Claim) -> bool:
     """Whether the rule leaves open which failure a wrong size or index leads to."""
     failure = failure_of(claim)
     return rule_of(claim) is None or rule_of(claim) in NAMES_NO_FAILURE or failure is None or (
-        {*failure.templates} <= {_T.NO_UNDEFINED_BEHAVIOR, _T.POSTCONDITION} and {*failure.error_kinds} <= _ONLY_NUMBERS)
+        {*failure.templates} <= {_T.NO_UNDEFINED_BEHAVIOR, _T.POSTCONDITION} and {*failure.error_kinds} <= ONLY_NUMBERS)
 
 
 def only_past_the_end(claim: Claim, derived_failure: str | None = None) -> bool:

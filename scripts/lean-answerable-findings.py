@@ -7,13 +7,11 @@
 contract. Nothing is compiled or proved, so a count says what could be tried, not what would succeed.
 
 The columns count the functions that a contract lists: all, those with a model, those for which "no undefined
-behavior" can be stated, and those where that statement would answer a finding about an access outside an
-array. ``past end`` is for a finding that is only about accesses behind the last byte of the whole array or
-block, and ``any`` for one that can also be about accesses before it. The next two are for a finding about
-accesses past the end of something smaller: ``element`` if it is about one element of an array, or doesn't
-clearly say that the whole array is left, and ``in use`` if it is about the bytes, entries or characters in use.
-``pointer`` is for a finding about a null, dangling or unset pointer, and ``absent`` for one about an element that a
-container does not have.
+behavior" can be stated, and those where a proof of that statement could refute a finding. That depends on what the
+finding says. ``block`` and ``array`` are for one that clearly goes past the end of a whole heap block, or of a
+whole array or object. ``unclear`` is for every other finding about an access outside an array, because it could
+be about one element of the array or about the part in use. ``pointer`` is for a finding about something else that
+is not only a calculation, such as a null or dangling pointer.
 ``--contract`` takes a part of a contract's name and can be repeated. ``--json`` writes one row for each function.
 """
 from __future__ import annotations
@@ -39,18 +37,18 @@ from appsec_review.lean.determination.stated_limits import open_elements, unused
 
 CONTRACT, MANIFEST = "component-contract.json", "model-manifest.json"
 NO_UB = Property(V.PropertyTemplate.NO_UNDEFINED_BEHAVIOR)
-COLUMNS = ("functions", "model", "statement", "past end", "any", "element", "in use", "pointer",
-           "absent")
+COLUMNS = ("functions", "model", "statement", "block", "array", "unclear", "pointer")
 OWN, CALLED = "limit lost in the function", "limit lost in a called function"
 UNCHECKED = "manifest without a list of lost limits"
 TIED, INLINE = "pointers tied by the contract", "text inside a short string"
 ELEMENT, UNCHECKED_ELEMENTS = "limit of an element lost", "manifest without a list of lost limits of elements"
+CONTAINER = "functions of a container that do not check its size"
 NODES, ELEMENTS = "nodes of a map, set or list are read", "elements of a vector or the like are read without a check"
 #: How the texts about memory that is there but not in use begin.
 IN_USE = {
     "Nobody checked ": "manifest without a list of memory of which a part can be in use",
     "Only a part ": "array or block of which a part can be in use",
-    "The code uses ": "functions of a container that do not check its size",
+    "The code uses ": CONTAINER,
     "The contract promises ": "contract does not say how much of the memory is in use",
     "The parameter ": "contract does not say how much of the memory is in use",
 }
@@ -64,23 +62,18 @@ class Row:
     has_model: bool
     #: Why there is no statement. None if there is one or if there is no model.
     not_stated: str | None = None
-    #: What stands in the way of an answer to a finding about an access outside an array.
-    past_end: tuple[str, ...] = ()
-    any: tuple[str, ...] = ()
-    #: The same for accesses past the end of one element, and past the part in use.
-    element: tuple[str, ...] = ()
-    in_use: tuple[str, ...] = ()
-    #: The same for a finding about a bad pointer, and for one about an element that a container does not have.
+    #: What stands in the way of refuting a finding, for each of the columns.
+    block: tuple[str, ...] = ()
+    array: tuple[str, ...] = ()
+    unclear: tuple[str, ...] = ()
     pointer: tuple[str, ...] = ()
-    absent: tuple[str, ...] = ()
     #: The places in called functions where the limit is lost.
     places: tuple[str, ...] = ()
 
     def counted(self) -> tuple[bool, ...]:
         stated = self.has_model and self.not_stated is None
         return (True, self.has_model, stated, *(
-            stated and not causes for causes in (
-                self.past_end, self.any, self.element, self.in_use, self.pointer, self.absent)))
+            stated and not causes for causes in (self.block, self.array, self.unclear, self.pointer)))
 
 
 def pairs(folders: Iterable[Path]) -> Iterator[tuple[ComponentContract, ModelManifest]]:
@@ -118,22 +111,21 @@ def rows(contract: ComponentContract, manifest: ModelManifest) -> Iterator[Row]:
         lost = [limit for question in questions for limit in question.function.unchecked_limits or ()]
         limits = {CALLED if limit.called_from else OWN for limit in lost}
 
-        def causes(only_past_end: bool) -> tuple[str, ...]:
+        def lost_limits(only_past_end: bool) -> set[str]:
             texts = {text for question in questions for text in unseen(question, only_past_end=only_past_end)}
-            found = {cause for text in texts for cause in kinds(text, limits)}
-            return tuple(sorted(found))
+            return {cause for text in texts for cause in kinds(text, limits)}
 
-        past_end = causes(True)
         elements = {UNCHECKED_ELEMENTS if question.function.unchecked_elements is None else ELEMENT
                     for question in questions if open_elements(question.function) is not None}
         in_use = {cause for question in questions for text in unused_parts(question, manifest)
                   for begin, cause in IN_USE.items() if text.startswith(begin)}
         called = [question.function for question in questions]
-        nodes = (NODES,) * any(reads_nodes(function, manifest) for function in called)
-        single = (ELEMENTS,) * any(reads_elements(function, manifest) for function in called)
-        yield Row(start.contract, start.function, start.name, True, None, past_end, causes(False),
-                  tuple(sorted({*past_end, *elements})), tuple(sorted({*past_end, *elements, *in_use})), nodes, (*single, *nodes),
-                  tuple(sorted({f"{limit.source_path}:{limit.line}" for limit in lost if limit.called_from})))
+        absent = {cause for cause, reads in ((NODES, reads_nodes), (ELEMENTS, reads_elements))
+                  if any(reads(function, manifest) for function in called)}
+        block = lost_limits(True) | absent
+        yield Row(start.contract, start.function, start.name, True, None, *(tuple(sorted(causes)) for causes in (
+            block, block | in_use & {CONTAINER}, lost_limits(False) | absent | elements | in_use, absent,
+            {f"{limit.source_path}:{limit.line}" for limit in lost if limit.called_from})))
 
 
 def kinds(text: str, limits: set[str]) -> set[str]:
@@ -163,12 +155,10 @@ def reasons(found: Sequence[Row], most: int) -> Iterator[str]:
     stated = [row for row in found if row.has_model and row.not_stated is None]
     yield "\nWithout a statement, by reason:"
     yield from listed(Counter(shape(row.not_stated) for row in found if row.not_stated is not None), most)
-    for title, chosen in (("past the end", [row.past_end for row in stated]),
-                          ("in any direction", [row.any for row in stated]),
-                          ("past the end of one element", [row.element for row in stated]),
-                          ("past the part in use", [row.in_use for row in stated]),
-                          ("about a bad pointer", [row.pointer for row in stated]),
-                          ("about an element that is not there", [row.absent for row in stated])):
+    for title, chosen in (("past the end of a whole heap block", [row.block for row in stated]),
+                          ("past the end of a whole array or object", [row.array for row in stated]),
+                          ("outside an array in unclear words", [row.unclear for row in stated]),
+                          ("about a bad pointer or the like", [row.pointer for row in stated])):
         causes = Counter(cause for part in chosen for cause in part)
         alone = Counter(part[0] for part in chosen if len(part) == 1)
         yield f"\nA finding {title} stays open, by cause (functions / functions with no other cause):"

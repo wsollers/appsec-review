@@ -37,38 +37,26 @@ def test_the_name_of_a_template_without_its_arguments(name: str, expected: str) 
     assert without_arguments(name) == expected
 
 
-@pytest.mark.parametrize(("rule", "statement"), [
-    ("CWE-476", "The result of the search is used without comparing it to end()."),
-    ("CWE-754", "The return value of the map lookup is not checked."),
-    ("CWE-672", "The iterator is used although the key is absent."),
-    ("CWE-825", "The past-the-end position is dereferenced."),
-    (None, "front() is called on an empty list."),
-    (None, "An unknown client id leads to a crash."),
-    (None, "The code assumes that the entry was found, but it may not exist."),
-    ("CWE-476", "The optional is read when it holds no value."),
-])
+@pytest.mark.parametrize("kinds", [
+    (), (E.NULL_DEREFERENCE,), (E.OUT_OF_BOUNDS_READ,), (E.INVALID_FREE,), (E.CALLEE_PRECONDITION,),
+    (E.SIGNED_OVERFLOW, E.DANGLING_POINTER)])
 @pytest.mark.parametrize("name", [MAP_STEP, VECTOR_FRONT])
-def test_claims_that_say_that_an_element_is_not_there(rule: str | None, statement: str, name: str) -> None:
-    assert text_of(calling(name), about(rule, statement)) is not None
-    assert text_of(calling(PLAIN), about(rule, statement), E.NULL_DEREFERENCE) is None
+def test_every_claim_counts_where_an_element_is_read_without_a_check(
+    name: str, kinds: tuple[V.ModelErrorKind, ...]) -> None:
+    for rule, statement in (("CWE-476", "The session was removed."), (None, "The code assumes that the player exists.")):
+        assert text_of(calling(name), about(rule, statement), *kinds) is not None
+        assert text_of(calling(PLAIN), about(rule, statement), *kinds) is None
 
 
-@pytest.mark.parametrize("kind", [E.NULL_DEREFERENCE, E.DANGLING_POINTER, E.UNINITIALIZED_READ, E.OUT_OF_BOUNDS_READ])
-def test_a_claim_about_a_bad_pointer_counts_without_such_words_where_nodes_are_read(kind: V.ModelErrorKind) -> None:
-    row = about("CWE-476", "A bad pointer is used when the packet is handled.")
-    assert text_of(calling(MAP_STEP), row, kind) is not None
-    assert text_of(calling(VECTOR_FRONT), row, kind) is None
-    assert text_of(calling(PLAIN), row, kind) is None
-
-
-@pytest.mark.parametrize("statement", [
-    "The sum of both lengths wraps around.",
-    "The divisor can be zero.",
-    "A missing length check lets the sum wrap around.",
-    "The invalid size of an entry makes the sum wrap around.",
+@pytest.mark.parametrize(("rule", "statement", "kind", "expected"), [
+    ("CWE-190", "The score wraps around.", E.SIGNED_OVERFLOW, False),
+    ("CWE-369", "The divisor can be zero.", E.DIVISION_BY_ZERO, False),
+    # The wrong number leads to an access.
+    ("CWE-190", "The sum wraps around, so the copy goes past the end of the buffer.", E.SIGNED_OVERFLOW, True),
 ])
-def test_a_claim_about_something_else_is_not_affected(statement: str) -> None:
-    assert text_of(calling(MAP_STEP), about("CWE-190", statement), E.SIGNED_OVERFLOW) is None
+def test_a_claim_that_is_only_about_a_calculation_does_not(
+    rule: str, statement: str, kind: V.ModelErrorKind, expected: bool) -> None:
+    assert (text_of(calling(MAP_STEP), about(rule, statement), kind) is not None) is expected
 
 
 @pytest.mark.parametrize(("name", "expected"), [
