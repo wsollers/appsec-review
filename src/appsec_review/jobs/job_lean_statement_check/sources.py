@@ -622,6 +622,9 @@ def for_statement(code: Code, claim: Claim, proposition: FrozenProposition) -> S
     shown.functions(_nearest_first(stated, code.called_in_model), "which the checked function calls")
     _versions(code, shown, stated)
     _symbols(code, shown, (name for name in code.manifest.function_names if f'"{name}"' in proposition.statement.source))
+    for row in code.manifest.named_variables:
+        if f'"{row.name}"' in proposition.statement.source:
+            shown.note(f'The variable "{row.name}" is {row.qualified_name} ({row.source_type}, {row.size} bytes).')
     for flow in claim.alert.data_flows if claim.alert else ():
         for step in flow:
             if step.location is not None:
