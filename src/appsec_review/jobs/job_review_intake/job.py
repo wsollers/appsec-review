@@ -504,7 +504,8 @@ def build_job(*, check_models: ModelCheck | None = None) -> Job:
                 "coverage_gaps": snapshot["gaps"], "gaps": coverage_gap_records(unit.unit_id, snapshot["gaps"]),
                 "configured_exclusions": snapshot["configured_exclusions"],
                 "excluded_assets": snapshot["excluded_assets"],
-                "file_discovery": snapshot["file_discovery"]}
+                "file_discovery": snapshot["file_discovery"],
+                **{key: snapshot[key] for key in ("scm_client_files_excluded",) if key in snapshot}}
 
     def fingerprint_target(unit: UnitContext) -> Mapping[str, Any]:
         actual = source_fingerprint(_target(unit))

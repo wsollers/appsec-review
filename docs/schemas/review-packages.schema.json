@@ -1992,11 +1992,19 @@
                 ]
               },
               "reason": {
-                "enum": [
-                  null,
-                  "producer_unavailable",
-                  "no_record",
-                  "feed_unavailable"
+                "anyOf": [
+                  {
+                    "enum": [
+                      null,
+                      "producer_unavailable",
+                      "no_record",
+                      "feed_unavailable"
+                    ]
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^history_unavailable:[a-z][A-Za-z0-9_:-]{0,127}$"
+                  }
                 ]
               }
             }

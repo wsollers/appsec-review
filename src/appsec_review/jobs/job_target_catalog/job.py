@@ -354,7 +354,8 @@ def build_job(*, fail_task: str | None = None) -> Job:
                 "file_discovery": snapshot["file_discovery"],
                 "target_artifacts": target_artifacts,
                 "configured_exclusions": snapshot["configured_exclusions"],
-                "excluded_assets": snapshot["excluded_assets"]}
+                "excluded_assets": snapshot["excluded_assets"],
+                **{key: snapshot[key] for key in ("scm_client_files_excluded",) if key in snapshot}}
 
     def census(unit: UnitContext) -> Mapping[str, Any]:
         maybe_fail(unit)
