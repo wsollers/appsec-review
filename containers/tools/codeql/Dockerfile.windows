@@ -12,3 +12,4 @@ RUN New-Item -ItemType Directory -Force -Path 'C:\scratch', 'C:\mounts' | Out-Nu
 ENV CODEQL_ALLOW_INSTALLATION_ANYWHERE="true"
 ENV PATH="C:\codeql;${PATH}"
 WORKDIR C:\scratch
+ENTRYPOINT []
