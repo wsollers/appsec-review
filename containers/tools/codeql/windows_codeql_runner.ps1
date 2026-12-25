@@ -20,7 +20,7 @@ function Stop-ProcessTreeById {
 }
 
 function Get-TailLines {
-    param([string]$Path, [int]$Count = 15)
+    param([string]$Path, [int]$Count = 20)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return @() }
     try { return @(Get-Content -LiteralPath $Path -Tail $Count -ErrorAction SilentlyContinue | ForEach-Object { [string]$_ }) }
     catch { return @() }
@@ -62,6 +62,20 @@ try {
     if (-not (Test-Path -LiteralPath $RequestPath -PathType Leaf)) { throw "Missing request: $RequestPath" }
     $request = [System.IO.File]::ReadAllText($RequestPath, [System.Text.UTF8Encoding]::new($false, $true)) | ConvertFrom-Json
     if ($request.schema -cne 'appsec-review/windows-codeql-build-request/1') { throw "Unsupported schema: $($request.schema)" }
+
+    # Materialize any single staged build script into C:\mounts\drive_<x>\... before subst mapping.
+    if ($request.PSObject.Properties.Name -contains 'staged_scripts' -and $null -ne $request.staged_scripts) {
+        foreach ($item in $request.staged_scripts) {
+            $guestPath = [string]$item.guest_path
+            if (-not $guestPath.StartsWith('C:\mounts\', [System.StringComparison]::OrdinalIgnoreCase) -or $guestPath.Contains('..')) {
+                throw "Unsafe staged_script guest_path: $guestPath"
+            }
+            $parentDir = Split-Path -Parent $guestPath
+            if ($parentDir) { New-Item -ItemType Directory -Force -Path $parentDir | Out-Null }
+            $rawBytes = [System.Convert]::FromBase64String([string]$item.content_b64)
+            [System.IO.File]::WriteAllBytes($guestPath, $rawBytes)
+        }
+    }
 
     if ($null -ne $request.drive_mappings) {
         foreach ($prop in $request.drive_mappings.PSObject.Properties) {
@@ -163,8 +177,12 @@ try {
         [System.IO.File]::WriteAllLines($cleanCmdPath, $cleanLines, [System.Text.Encoding]::ASCII)
         $cleanProc = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList @('/d','/c',$cleanCmdPath) `
             -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $logsDir 'clean.stdout.log') -RedirectStandardError (Join-Path $logsDir 'clean.stderr.log')
+        # PowerShell 5.1 requires caching .Handle immediately so .ExitCode is populated.
+        $null = $cleanProc.Handle
         $cleanProc.WaitForExit()
-        if ($cleanProc.ExitCode -ne 0) { throw "Pre-capture clean_command failed ($($cleanProc.ExitCode))" }
+        if ($null -eq $cleanProc.ExitCode -or [int]$cleanProc.ExitCode -ne 0) {
+            throw "Pre-capture clean_command failed ($($cleanProc.ExitCode))"
+        }
     }
 
     $language = if ($request.language) { [string]$request.language } else { 'cpp' }
@@ -183,13 +201,16 @@ try {
     $stderrLog = Join-Path $logsDir 'codeql-create.stderr.log'
     $proc = Start-Process -FilePath $codeqlExe -ArgumentList $createArgs -WorkingDirectory $workingDir `
         -NoNewWindow -PassThru -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog
+    # PowerShell 5.1: cache .Handle before polling WaitForExit(ms) so .ExitCode is never $null!
+    $null = $proc.Handle
 
     $compilationStarted = $false; $firstCompilerUtc = $null; $lastActivityUtc = [DateTime]::UtcNow
-    $lastTrapCount = 0; $lastTrapBytes = [int64]0; $lastCpuTotal = [double]0.0; $timedOut = $false; $stalled = $false
+    $lastTrapScanUtc = [DateTime]::MinValue
+    $trapCount = 0; $lastTrapCount = 0; $lastCpuTotal = [double]0.0; $timedOut = $false; $stalled = $false
     $trapRoot = Join-Path $dbDir "trap\$language"
 
     try {
-        while (-not $proc.WaitForExit(2000)) {
+        while (-not $proc.WaitForExit(5000)) {
             $now = [DateTime]::UtcNow
             $elapsed = ($now - $startedUtc).TotalSeconds
             $compilerProcs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
@@ -199,17 +220,23 @@ try {
             $cpuSum = 0.0
             foreach ($cp in $compilerProcs) { try { $cpuSum += [double]$cp.CPU } catch {} }
 
-            $trapCount = 0; $trapBytes = [int64]0
-            if (Test-Path -LiteralPath $trapRoot -PathType Container) {
-                foreach ($tf in Get-ChildItem -LiteralPath $trapRoot -Recurse -File -ErrorAction SilentlyContinue) {
-                    $trapCount++; $trapBytes += $tf.Length
-                }
+            # Recount trap files at most every 15s via lightweight EnumerateFiles (no FileInfo objects).
+            if ((($now - $lastTrapScanUtc).TotalSeconds -ge 15.0) -and (Test-Path -LiteralPath $trapRoot -PathType Container)) {
+                $lastTrapScanUtc = $now
+                try {
+                    $cnt = 0
+                    foreach ($ignored in [System.IO.Directory]::EnumerateFiles($trapRoot, '*', [System.IO.SearchOption]::AllDirectories)) {
+                        $cnt++
+                    }
+                    $trapCount = $cnt
+                } catch {}
             }
+
             if (-not $compilationStarted -and ($nonCodeql.Count -gt 0 -or $trapCount -gt 0)) {
                 $compilationStarted = $true; $firstCompilerUtc = $now.ToString('o')
             }
-            if ($trapCount -ne $lastTrapCount -or $trapBytes -ne $lastTrapBytes -or [Math]::Abs($cpuSum - $lastCpuTotal) -gt 0.05) {
-                $lastActivityUtc = $now; $lastTrapCount = $trapCount; $lastTrapBytes = $trapBytes; $lastCpuTotal = $cpuSum
+            if ($trapCount -ne $lastTrapCount -or [Math]::Abs($cpuSum - $lastCpuTotal) -gt 0.05) {
+                $lastActivityUtc = $now; $lastTrapCount = $trapCount; $lastCpuTotal = $cpuSum
             }
             $idleSec = ($now - $lastActivityUtc).TotalSeconds
             $activeNames = @($compilerProcs | Select-Object -ExpandProperty ProcessName -Unique | Sort-Object)
@@ -218,12 +245,15 @@ try {
                 build_id = [string]$request.build_id; phase = 'capturing'; codeql_pid = $proc.Id; codeql_version = $actualVersion
                 compilation_started = $compilationStarted; first_compiler_observed_at = $firstCompilerUtc
                 active_processes = $activeNames; active_compiler_count = $nonCodeql.Count
-                trap_file_count = $trapCount; trap_bytes = $trapBytes
+                trap_file_count = $trapCount
                 elapsed_seconds = [Math]::Round($elapsed, 1); seconds_since_last_activity = [Math]::Round($idleSec, 1)
                 stdout_tail = @(Get-TailLines -Path $stdoutLog -Count 10); stderr_tail = @(Get-TailLines -Path $stderrLog -Count 10)
             })
             if ($elapsed -ge $timeoutSec) { $timedOut = $true; Stop-ProcessTreeById -ProcessId $proc.Id; break }
             if ($idleSec -ge $stallSec) { $stalled = $true; Stop-ProcessTreeById -ProcessId $proc.Id; break }
+        }
+        if (-not $timedOut -and -not $stalled) {
+            $proc.WaitForExit()
         }
     } finally {
         if (-not $proc.HasExited) { Stop-ProcessTreeById -ProcessId $proc.Id }
@@ -231,9 +261,10 @@ try {
 
     if ($timedOut) { throw "CodeQL build capture timed out after $timeoutSec seconds." }
     if ($stalled) { throw "CodeQL build capture stalled for $stallSec seconds." }
-    if ($proc.ExitCode -ne 0) {
-        $tail = ((Get-TailLines -Path $stderrLog -Count 20) + (Get-TailLines -Path $stdoutLog -Count 20)) -join "`n"
-        throw "codeql database create exited $($proc.ExitCode): $tail"
+    $finalExitCode = if ($null -eq $proc.ExitCode) { -1 } else { [int]$proc.ExitCode }
+    if ($finalExitCode -ne 0) {
+        $tail = ((Get-TailLines -Path $stderrLog -Count 25) + (Get-TailLines -Path $stdoutLog -Count 25)) -join "`n"
+        throw "codeql database create exited ${finalExitCode}: $tail"
     }
 
     $dbYml = Join-Path $dbDir 'codeql-database.yml'; $srcZip = Join-Path $dbDir 'src.zip'

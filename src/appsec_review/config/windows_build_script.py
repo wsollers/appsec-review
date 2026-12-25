@@ -12,6 +12,7 @@ from typing import Any
 ALLOWED_SHELLS = frozenset({"powershell", "pwsh", "cmd"})
 ALLOWED_LANGUAGES = frozenset({"cpp", "csharp"})
 ALLOWED_ISOLATIONS = frozenset({"process", "hyperv"})
+FORBIDDEN_DOCKER_NETWORKS = frozenset({"nat", "default", "host", "transparent", "l2bridge", "ics"})
 ALLOWED_VCVARS_MODES = frozenset({"none", "auto", "explicit"})
 ALLOWED_SCRIPT_EXTENSIONS = (".ps1", ".bat", ".cmd")
 MAX_ARGUMENTS = 64
@@ -31,6 +32,7 @@ WINDOWS_BUILD_SCRIPT_KEYS = frozenset({
     "language",
     "target_root",
     "script",
+    "script_content",
     "arguments",
     "shell",
     "source_root",
@@ -42,6 +44,7 @@ WINDOWS_BUILD_SCRIPT_KEYS = frozenset({
     "stall_timeout_seconds",
     "docker_context",
     "docker_host",
+    "docker_network",
     "docker_image",
     "docker_image_id",
     "isolation",
@@ -147,6 +150,7 @@ def _coerce_environment(raw: Any) -> Mapping[str, str]:
 class WindowsBuildScriptSettings:
     enabled: bool = False
     script: str = ""
+    script_content: str = ""
     arguments: tuple[str, ...] = ()
     shell: str = "powershell"
     working_directory: str = "."
@@ -161,6 +165,7 @@ class WindowsBuildScriptSettings:
     stall_timeout_seconds: int = 1800
     docker_context: str = ""
     docker_host: str = "npipe:////./pipe/docker_windows"
+    docker_network: str = "appsec-build-offline"
     docker_image: str = "audit-codeql-windows:custom-2.27.0"
     docker_image_id: str = ""
     isolation: str = "process"
@@ -241,6 +246,14 @@ class WindowsBuildScriptSettings:
         if not isinstance(self.docker_host, str):
             raise ValueError("windows_build_script.docker_host must be a string")
         _validate_no_control_chars(self.docker_host, "windows_build_script.docker_host")
+        if not isinstance(self.script_content, str):
+            raise ValueError("windows_build_script.script_content must be a string")
+        if "\x00" in self.script_content or len(self.script_content.encode("utf-8")) > 1_048_576:
+            raise ValueError("windows_build_script.script_content is invalid or exceeds 1 MiB")
+        if not isinstance(self.docker_network, str) or not _CONTEXT_NAME_RE.fullmatch(self.docker_network):
+            raise ValueError("windows_build_script.docker_network is invalid")
+        if self.docker_network.lower() in FORBIDDEN_DOCKER_NETWORKS:
+            raise ValueError(f"windows_build_script.docker_network forbids non-isolated network {self.docker_network!r}")
         if not isinstance(self.docker_image, str) or not self.docker_image.strip():
             raise ValueError("windows_build_script.docker_image must be a non-empty string")
         _validate_no_control_chars(self.docker_image, "windows_build_script.docker_image")
@@ -296,6 +309,7 @@ class WindowsBuildScriptSettings:
             "language": self.language,
             "target_root": self.target_root.replace("\\", "/"),
             "script": self.script,
+            "script_content": self.script_content,
             "arguments": list(self.arguments),
             "shell": self.shell,
             "source_root": self.source_root,
@@ -307,6 +321,7 @@ class WindowsBuildScriptSettings:
             "stall_timeout_seconds": self.stall_timeout_seconds,
             "docker_context": self.docker_context,
             "docker_host": self.docker_host,
+            "docker_network": self.docker_network,
             "docker_image": self.docker_image,
             "docker_image_id": self.docker_image_id,
             "isolation": self.isolation,
@@ -345,6 +360,7 @@ def parse_windows_build_script(value: Any, *, allow_host_paths: bool = False) ->
         "language",
         "target_root",
         "script",
+    "script_content",
         "shell",
         "source_root",
         "working_directory",
@@ -353,6 +369,7 @@ def parse_windows_build_script(value: Any, *, allow_host_paths: bool = False) ->
         "stall_timeout_seconds",
         "docker_context",
         "docker_host",
+    "docker_network",
         "docker_image",
         "docker_image_id",
         "isolation",

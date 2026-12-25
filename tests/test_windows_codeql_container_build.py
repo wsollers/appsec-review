@@ -1,9 +1,9 @@
 """Focused unit regressions for Windows CodeQL container build configuration, transport, and pipeline wiring."""
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
-import json
 from pathlib import Path
 import tarfile
 from types import SimpleNamespace
@@ -18,6 +18,7 @@ from appsec_review.config.windows_build_script import (
     parse_windows_build_script,
 )
 from appsec_review.container_runtime.windows_codeql_build import (
+    WindowsBindMount,
     WindowsCodeQLBuildResult,
     build_container_request_payload,
     compute_windows_drive_mounts,
@@ -27,36 +28,95 @@ from appsec_review.jobs.job_codeql_analysis.job import FrameworkIntegrityError, 
 from appsec_review.jobs.windows_script_build import execute_windows_script_build
 
 
-def test_windows_build_script_container_settings_and_mounts() -> None:
-    raw = {
-        "enabled": True,
-        "id": "client-release",
-        "language": "cpp",
-        "target_root": ".",
-        "shell": "cmd",
-        "script": r"D:\Builds\build-client.bat",
-        "source_root": r"D:\Builds\Engine\code",
-        "working_directory": r"D:\Builds\Engine\code\client",
-        "docker_context": "windows-codeql",
-        "docker_image": "audit-codeql-windows:custom-2.27.0",
-        "docker_image_id": "sha256:" + ("a" * 64),
-        "isolation": "process",
-        "vcvars_mode": "none",
-        "artifact_directories": [r"D:\Builds\Engine\code\bin"],
-        "threads": 8,
-        "ram_mb": 32768,
-        "max_parallel_compile_jobs": 8,
-        "min_compiled_files": 25,
-    }
-    parsed = parse_windows_build_script(raw, allow_host_paths=True)
-    assert parsed is not None
-    assert parsed.family == "native"
-    assert parsed.build_unit_id == "windows_script_client_release"
+def test_narrow_mounts_and_staged_script_never_widen_parent_directory() -> None:
+    # Refuses accidental widening to D:\Builds when script sits in shared parent without script_content
+    shared_parent = WindowsBuildScriptSettings(
+        enabled=True,
+        id="client-release",
+        language="cpp",
+        target_root=".",
+        shell="cmd",
+        script=r"D:\Builds\build-client.bat",
+        source_root=r"D:\Builds\Engine\code",
+        working_directory=r"D:\Builds\Engine\code\client",
+        allow_host_paths=True,
+    )
+    with pytest.raises(ValueError, match="Refusing to widen mount"):
+        compute_windows_drive_mounts(shared_parent)
 
-    payload, mounts = build_container_request_payload(parsed)
-    assert payload["schema"] == "appsec-review/windows-codeql-build-request/1"
+    # With script_content, stages ONLY the single script file and mounts ONLY D:\Builds\Engine\code
+    staged = parse_windows_build_script(
+        {
+            "enabled": True,
+            "id": "client-release",
+            "language": "cpp",
+            "target_root": ".",
+            "shell": "cmd",
+            "script": r"D:\Builds\build-client.bat",
+            "script_content": "@echo off\r\ncall build.exe\r\n",
+            "source_root": r"D:\Builds\Engine\code",
+            "working_directory": r"D:\Builds\Engine\code\client",
+            "docker_context": "windows-codeql",
+            "docker_network": "appsec-build-offline",
+            "docker_image": "audit-codeql-windows:custom-2.27.0",
+            "docker_image_id": "sha256:" + ("a" * 64),
+            "isolation": "process",
+            "vcvars_mode": "none",
+            "artifact_directories": [r"D:\Builds\Engine\code\build\out"],
+            "min_compiled_files": 5000,
+        },
+        allow_host_paths=True,
+    )
+    assert staged is not None
+    assert staged.docker_network == "appsec-build-offline"
+    payload, mounts = build_container_request_payload(staged)
     assert payload["drive_mappings"] == {"D": r"C:\mounts\drive_d"}
-    assert mounts == [(r"D:\Builds", r"C:\mounts\drive_d\Builds")]
+    assert mounts == [
+        WindowsBindMount(
+            source=r"D:\Builds\Engine\code",
+            target=r"C:\mounts\drive_d\Builds\Engine\code",
+            readonly=False,
+        )
+    ]
+    assert len(payload["staged_scripts"]) == 1
+    assert payload["staged_scripts"][0]["guest_path"] == r"C:\mounts\drive_d\Builds\build-client.bat"
+    assert base64.b64decode(payload["staged_scripts"][0]["content_b64"]) == b"@echo off\r\ncall build.exe\r\n"
+
+
+def test_disjoint_script_folder_mounts_readonly_and_forbids_nat_network() -> None:
+    disjoint = WindowsBuildScriptSettings(
+        enabled=True,
+        id="client-ro-script",
+        shell="powershell",
+        script=r"D:\docker-windows\local-scripts\invoke.ps1",
+        source_root=r"D:\Builds\Engine\code",
+        working_directory=r"D:\Builds\Engine\code",
+        allow_host_paths=True,
+    )
+    _, mounts, staged = compute_windows_drive_mounts(disjoint)
+    assert staged == []
+    assert mounts == [
+        WindowsBindMount(
+            source=r"D:\Builds\Engine\code",
+            target=r"C:\mounts\drive_d\Builds\Engine\code",
+            readonly=False,
+        ),
+        WindowsBindMount(
+            source=r"D:\docker-windows\local-scripts",
+            target=r"C:\mounts\drive_d\docker-windows\local-scripts",
+            readonly=True,
+        ),
+    ]
+    assert mounts[1].as_docker_arg().endswith(",readonly")
+
+    for bad_net in ("nat", "default", "host", "transparent"):
+        with pytest.raises(ValueError, match="forbids non-isolated network"):
+            WindowsBuildScriptSettings(
+                enabled=True,
+                id="bad-net",
+                script="build.bat",
+                docker_network=bad_net,
+            )
 
 
 def test_compute_windows_drive_mounts_rejects_system_drive() -> None:
@@ -110,7 +170,7 @@ def test_execute_windows_script_build_and_codeql_run_db_inspection(tmp_path: Pat
         language="cpp",
         target_root=".",
         shell="cmd",
-        script=r"D:\Builds\build.bat",
+        script=r"D:\Builds\src\build.bat",
         source_root=r"D:\Builds\src",
         working_directory=r"D:\Builds\src",
         min_compiled_files=1,
@@ -120,8 +180,10 @@ def test_execute_windows_script_build_and_codeql_run_db_inspection(tmp_path: Pat
     def _fake_executor(ws: WindowsBuildScriptSettings, out_root: Path) -> WindowsCodeQLBuildResult:
         db_dir = out_root / "codeql-db"
         ws_dir = out_root / "workspace"
+        lg_dir = out_root / "logs"
         (db_dir / "db-cpp").mkdir(parents=True)
         ws_dir.mkdir(parents=True)
+        lg_dir.mkdir(parents=True)
         (db_dir / "codeql-database.yml").write_text(
             "primaryLanguage: cpp\nfinalised: true\nsourceLocationPrefix: D:\\Builds\\src\n",
             encoding="utf-8",
@@ -141,6 +203,7 @@ def test_execute_windows_script_build_and_codeql_run_db_inspection(tmp_path: Pat
             archived_source_file_count=1,
             database_dir=db_dir,
             workspace_dir=ws_dir,
+            logs_dir=lg_dir,
             artifacts=(
                 {
                     "relative_path": "bin/client.exe",
@@ -192,17 +255,18 @@ enabled = true
 language = "cpp"
 target_root = "."
 shell = "cmd"
-script = "D:\\\\Builds\\\\client.bat"
+script = "D:\\\\Builds\\\\src\\\\client.bat"
 source_root = "D:\\\\Builds\\\\src"
 working_directory = "D:\\\\Builds\\\\src"
 docker_context = "windows-codeql"
+docker_network = "appsec-build-offline"
 docker_image = "audit-codeql-windows:custom-2.27.0"
 isolation = "process"
 vcvars_mode = "none"
 threads = 8
 ram_mb = 32768
 max_parallel_compile_jobs = 8
-min_compiled_files = 10
+min_compiled_files = 5000
 """.lstrip(),
         encoding="utf-8",
     )
@@ -212,4 +276,5 @@ min_compiled_files = 10
     scripts = configured_windows_build_scripts(cfg.job("job_project_build").settings)
     assert len(scripts) == 1
     assert scripts[0].docker_context == "windows-codeql"
-    assert scripts[0].min_compiled_files == 10
+    assert scripts[0].docker_network == "appsec-build-offline"
+    assert scripts[0].min_compiled_files == 5000

@@ -2,6 +2,7 @@
 param(
     [string]$DockerHost = 'npipe:////./pipe/docker_windows',
     [string]$DockerExecutable = '',
+    [string]$DockerNetwork = 'appsec-build-offline',
     [string]$BaseImage = '',
     [string]$LocalTag = 'audit-codeql-windows:local',
     [string]$CustomTag = 'audit-codeql-windows:custom-2.27.0',
@@ -25,6 +26,17 @@ $dockerPrefix = if ([string]::IsNullOrWhiteSpace($DockerHost)) { @() } else { @(
 $osType = (& $DockerExecutable @dockerPrefix info --format '{{.OSType}}').Trim()
 if ($LASTEXITCODE -ne 0 -or $osType -ne 'windows') {
     throw "Target Docker daemon is not a running Windows container engine (got '$osType')."
+}
+
+# Ensure offline private network exists (avoids Moby #51822 --network=none HNS panic when WSL is running).
+$netDriver = (& $DockerExecutable @dockerPrefix network inspect $DockerNetwork --format '{{.Driver}}' 2>$null)
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace([string]$netDriver)) {
+    & $DockerExecutable @dockerPrefix network create -d private --subnet 172.29.11.0/24 $DockerNetwork *> $null
+    if ($LASTEXITCODE -ne 0) { throw "Failed creating private offline network '$DockerNetwork'" }
+    $netDriver = 'private'
+}
+if (([string]$netDriver).Trim() -notin @('private', 'internal', 'null')) {
+    throw "Refusing non-isolated Docker network '$DockerNetwork' (driver='$netDriver')"
 }
 
 if ([string]::IsNullOrWhiteSpace($BaseImage)) {
@@ -80,13 +92,13 @@ if ($LASTEXITCODE -ne 0) {
     if ($LASTEXITCODE -ne 0) { throw "Failed to pull $BaseImage" }
 }
 
-& $DockerExecutable @dockerPrefix build --isolation=$Isolation --network=none --pull=false `
+& $DockerExecutable @dockerPrefix build --isolation=$Isolation --network=$DockerNetwork --pull=false `
     --file (Join-Path $Here 'Dockerfile.windows-bundle') `
     --build-arg "BASE_IMAGE=$BaseImage" `
     --tag $LocalTag $StageDirectory
 if ($LASTEXITCODE -ne 0) { throw "Failed building $LocalTag" }
 
-& $DockerExecutable @dockerPrefix build --isolation=$Isolation --network=none --pull=false `
+& $DockerExecutable @dockerPrefix build --isolation=$Isolation --network=$DockerNetwork --pull=false `
     --file (Join-Path $Here 'Dockerfile.windows-custom-source') `
     --build-arg "CODEQL_SOURCE_IMAGE=$LocalTag" `
     --tag $CustomTag $StageDirectory

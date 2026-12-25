@@ -10,6 +10,7 @@ param(
     [string]$Language = 'cpp',
     [string]$DockerImage = 'audit-codeql-windows:custom-2.27.0',
     [string]$DockerHost = 'npipe:////./pipe/docker_windows',
+    [string]$DockerNetwork = 'appsec-build-offline',
     [string]$DockerExecutable = '',
     [ValidateSet('process', 'hyperv')][string]$Isolation = 'process',
     [ValidateSet('none', 'auto', 'explicit')][string]$VcVarsMode = 'none',
@@ -25,7 +26,8 @@ param(
     [int]$TimeoutSeconds = 14400,
     [int]$StallTimeoutSeconds = 1800,
     [int]$MemoryLimitGb = 48,
-    [int]$CpuCount = 12
+    [int]$CpuCount = 12,
+    [int]$ScratchSizeGb = 120
 )
 
 Set-StrictMode -Version Latest
@@ -44,46 +46,100 @@ $osType = (& $DockerExecutable @dockerPrefix info --format '{{.OSType}}').Trim()
 if ($LASTEXITCODE -ne 0 -or $osType -ne 'windows') {
     throw "Windows Docker daemon '$DockerHost' is not reachable or not in Windows containers mode."
 }
+$netDriver = (& $DockerExecutable @dockerPrefix network inspect $DockerNetwork --format '{{.Driver}}' 2>$null)
+if ($LASTEXITCODE -ne 0 -or ([string]$netDriver).Trim() -notin @('private', 'internal', 'null')) {
+    throw "Windows offline Docker network '$DockerNetwork' is missing or uses non-isolated driver '$netDriver'; run scripts/setup-windows-docker-context.ps1."
+}
 $imageId = (& $DockerExecutable @dockerPrefix image inspect $DockerImage --format '{{.Id}}' 2>$null)
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace([string]$imageId)) {
     throw "Required Windows CodeQL container image '$DockerImage' is not present on '$DockerHost'."
 }
 
-$resolvedSourceRoot = (Resolve-Path -LiteralPath $SourceRoot).ProviderPath
-$resolvedWorkingDir = if ([string]::IsNullOrWhiteSpace($WorkingDirectory)) { $resolvedSourceRoot } else { (Resolve-Path -LiteralPath $WorkingDirectory).ProviderPath }
+$resolvedSourceRoot = (Resolve-Path -LiteralPath $SourceRoot).ProviderPath.TrimEnd('\')
+$resolvedWorkingDir = if ([string]::IsNullOrWhiteSpace($WorkingDirectory)) {
+    $resolvedSourceRoot
+} else {
+    (Resolve-Path -LiteralPath $WorkingDirectory).ProviderPath.TrimEnd('\')
+}
 $candidateScript = if ([System.IO.Path]::IsPathRooted($BuildScript)) { $BuildScript } else { Join-Path $resolvedWorkingDir $BuildScript }
 $resolvedBuildScript = (Resolve-Path -LiteralPath $candidateScript).ProviderPath
 
 New-Item -ItemType Directory -Force -Path $OutputRoot | Out-Null
-$resolvedOutputRoot = (Resolve-Path -LiteralPath $OutputRoot).ProviderPath
+$resolvedOutputRoot = (Resolve-Path -LiteralPath $OutputRoot).ProviderPath.TrimEnd('\')
 
-$pathsToCover = [System.Collections.Generic.List[string]]::new()
-$pathsToCover.Add($resolvedSourceRoot)
-$pathsToCover.Add($resolvedWorkingDir)
-$pathsToCover.Add((Split-Path -Parent $resolvedBuildScript))
-foreach ($mr in $MountRoots) { if (-not [string]::IsNullOrWhiteSpace($mr)) { $pathsToCover.Add((Resolve-Path -LiteralPath $mr).ProviderPath) } }
+# Collect exact directory roots to mount (never widen D:\Projects\Engine\code to all of D:\Projects!).
+$rawMountDirs = [System.Collections.Generic.List[string]]::new()
+$rawMountDirs.Add($resolvedSourceRoot)
+$rawMountDirs.Add($resolvedWorkingDir)
+foreach ($mr in $MountRoots) {
+    if (-not [string]::IsNullOrWhiteSpace($mr)) {
+        $rawMountDirs.Add((Resolve-Path -LiteralPath $mr).ProviderPath.TrimEnd('\'))
+    }
+}
 foreach ($ad in $ArtifactDirectories) {
     $adFull = if ([System.IO.Path]::IsPathRooted($ad)) { $ad } else { Join-Path $resolvedSourceRoot $ad }
-    if (Test-Path -LiteralPath $adFull) { $pathsToCover.Add((Resolve-Path -LiteralPath $adFull).ProviderPath) }
+    if (Test-Path -LiteralPath $adFull -PathType Container) {
+        $rawMountDirs.Add((Resolve-Path -LiteralPath $adFull).ProviderPath.TrimEnd('\'))
+    }
 }
 
+# Validate drives and deduplicate descendants covered by an already-selected ancestor mount.
+$sortedDirs = @($rawMountDirs | Sort-Object { $_.Length })
+$acceptedDirs = [System.Collections.Generic.List[string]]::new()
 $driveMappings = [ordered]@{}
 $bindMounts = [System.Collections.Generic.List[object]]::new()
-$seenBindSources = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
-foreach ($fullPath in $pathsToCover) {
-    if ($fullPath -notmatch '^([A-Za-z]):\\([^\\]+)') {
-        throw "Path '$fullPath' must reside inside a subdirectory of a local drive (e.g. D:\Projects\...)."
+foreach ($dirPath in $sortedDirs) {
+    if ($dirPath -notmatch '^([A-Za-z]):\\(.+)$') {
+        throw "Directory '$dirPath' must be a subdirectory on a non-system drive (D:..Z:), not a drive root."
     }
-    $dl = $Matches[1].ToUpperInvariant(); $topSeg = $Matches[2]
-    if ($dl -eq 'C') { throw "Source/build path '$fullPath' must be on a non-system data drive (D:..Z:)." }
-    $hostTopDir = "${dl}:\${topSeg}"
-    $guestDriveRoot = "C:\mounts\drive_$($dl.ToLowerInvariant())"
-    $guestTopDir = "$guestDriveRoot\$topSeg"
-    $driveMappings[$dl] = $guestDriveRoot
-    if ($seenBindSources.Add($hostTopDir)) {
-        $bindMounts.Add([pscustomobject]@{ Source = $hostTopDir; Target = $guestTopDir })
+    $dl = $Matches[1].ToUpperInvariant()
+    $subPath = $Matches[2].TrimEnd('\')
+    if ($dl -eq 'C') { throw "Source/build path '$dirPath' must be on a non-system data drive (D:..Z:)." }
+    $covered = $false
+    foreach ($existing in $acceptedDirs) {
+        if ($dirPath.Equals($existing, [System.StringComparison]::OrdinalIgnoreCase) -or
+            $dirPath.StartsWith("$existing\", [System.StringComparison]::OrdinalIgnoreCase)) {
+            $covered = $true
+            break
+        }
     }
+    if (-not $covered) {
+        $acceptedDirs.Add($dirPath)
+        $guestDriveRoot = "C:\mounts\drive_$($dl.ToLowerInvariant())"
+        $driveMappings[$dl] = $guestDriveRoot
+        $bindMounts.Add([pscustomobject]@{
+            Source = $dirPath
+            Target = "$guestDriveRoot\$subPath"
+        })
+    }
+}
+
+# If BuildScript sits outside the mounted directories (e.g. D:\Projects\build.bat), stage ONLY that file!
+$scriptCovered = $false
+foreach ($existing in $acceptedDirs) {
+    if ($resolvedBuildScript.StartsWith("$existing\", [System.StringComparison]::OrdinalIgnoreCase)) {
+        $scriptCovered = $true
+        break
+    }
+}
+$stagedScripts = [System.Collections.Generic.List[object]]::new()
+if (-not $scriptCovered) {
+    if ($resolvedBuildScript -notmatch '^([A-Za-z]):\\(.+)$') {
+        throw "BuildScript '$resolvedBuildScript' must reside on a local drive."
+    }
+    $sdl = $Matches[1].ToUpperInvariant()
+    $sSub = $Matches[2]
+    if ($sdl -eq 'C') { throw "BuildScript '$resolvedBuildScript' must reside on a non-system drive (D:..Z:)." }
+    $guestDriveRoot = "C:\mounts\drive_$($sdl.ToLowerInvariant())"
+    $driveMappings[$sdl] = $guestDriveRoot
+    $scriptItem = Get-Item -LiteralPath $resolvedBuildScript
+    if ($scriptItem.Length -gt 1048576) { throw "External BuildScript exceeds 1 MiB staging limit: $resolvedBuildScript" }
+    $b64 = [System.Convert]::ToBase64String([System.IO.File]::ReadAllBytes($resolvedBuildScript))
+    $stagedScripts.Add([ordered]@{
+        guest_path = "$guestDriveRoot\$sSub"
+        content_b64 = $b64
+    })
 }
 
 $envOrdered = [ordered]@{}
@@ -95,7 +151,8 @@ $requestDoc = [ordered]@{
     source_root = $resolvedSourceRoot; working_directory = $resolvedWorkingDir; build_script = $resolvedBuildScript
     arguments = @($Arguments); vcvars_mode = $VcVarsMode; vcvars_path = $VcVarsPath
     clean_command = $CleanCommand; environment = $envOrdered; artifact_directories = @($ArtifactDirectories)
-    drive_mappings = $driveMappings; threads = $Threads; ram_mb = $RamMb
+    drive_mappings = $driveMappings; staged_scripts = @($stagedScripts)
+    threads = $Threads; ram_mb = $RamMb
     max_parallel_compile_jobs = $MaxParallelCompileJobs; min_compiled_files = $MinCompiledFiles
     timeout_seconds = $TimeoutSeconds; stall_timeout_seconds = $StallTimeoutSeconds
 }
@@ -109,7 +166,7 @@ Remove-Item -LiteralPath $innerProgressPath, $resultPath -Force -ErrorAction Sil
 
 $runArgs = [System.Collections.Generic.List[string]]::new()
 foreach ($p in $dockerPrefix) { $runArgs.Add($p) }
-foreach ($x in @('run','--rm','--name',$containerName,"--isolation=$Isolation",'--network=none','--storage-opt','size=120G')) { $runArgs.Add($x) }
+foreach ($x in @('run','--rm','--name',$containerName,"--isolation=$Isolation","--network=$DockerNetwork",'--storage-opt',"size=${ScratchSizeGb}G")) { $runArgs.Add($x) }
 if ($CpuCount -gt 0) { $runArgs.Add("--cpu-count=$CpuCount") }
 if ($MemoryLimitGb -gt 0) { $runArgs.Add("--memory=${MemoryLimitGb}g") }
 $runArgs.Add('--mount'); $runArgs.Add("type=bind,source=$resolvedOutputRoot,target=C:\scratch")
@@ -123,16 +180,19 @@ $dockerProc = $null
 try {
     $dockerProc = Start-Process -FilePath $DockerExecutable -ArgumentList $runArgs `
         -NoNewWindow -PassThru -RedirectStandardOutput $wrapperStdout -RedirectStandardError $wrapperStderr
+    # PowerShell 5.1: cache .Handle immediately so .ExitCode is populated after WaitForExit(ms)!
+    $null = $dockerProc.Handle
 
     $hostMeta = [ordered]@{
         schema = 'appsec-review/windows-codeql-wrapper/1'; build_id = $BuildId
         wrapper_pid = $PID; docker_client_pid = $dockerProc.Id; container_name = $containerName
-        docker_image = $DockerImage; docker_image_id = ([string]$imageId).Trim(); docker_host = $DockerHost
+        docker_image = $DockerImage; docker_image_id = ([string]$imageId).Trim()
+        docker_host = $DockerHost; docker_network = $DockerNetwork
         output_root = $resolvedOutputRoot; started_at = [DateTime]::UtcNow.ToString('o')
     }
     [System.IO.File]::WriteAllText($hostProgressPath, ($hostMeta | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
 
-    while (-not $dockerProc.WaitForExit(3000)) {
+    while (-not $dockerProc.WaitForExit(5000)) {
         if (Test-Path -LiteralPath $innerProgressPath -PathType Leaf) {
             try {
                 $prog = Get-Content -LiteralPath $innerProgressPath -Raw | ConvertFrom-Json
@@ -142,17 +202,19 @@ try {
             } catch {}
         }
     }
+    $dockerProc.WaitForExit()
+    $dockerExit = if ($null -eq $dockerProc.ExitCode) { -1 } else { [int]$dockerProc.ExitCode }
 
-    if ($dockerProc.ExitCode -ne 0) {
-        $errTail = if (Test-Path -LiteralPath $wrapperStderr) { (Get-Content -LiteralPath $wrapperStderr -Tail 20) -join "`n" } else { '' }
-        throw "Container build '$containerName' exited with code $($dockerProc.ExitCode). $errTail"
+    if ($dockerExit -ne 0) {
+        $errTail = if (Test-Path -LiteralPath $wrapperStderr) { (Get-Content -LiteralPath $wrapperStderr -Tail 25) -join "`n" } else { '' }
+        throw "Container build '$containerName' exited with code $dockerExit (logs under $resolvedOutputRoot\logs). $errTail"
     }
     if (-not (Test-Path -LiteralPath $resultPath -PathType Leaf)) {
         throw "Container exited 0 but did not produce result.json at $resultPath"
     }
     $finalResult = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
     if ($finalResult.status -cne 'SUCCEEDED') {
-        throw "Container build reported status $($finalResult.status): $($finalResult.error)"
+        throw "Container build reported status $($finalResult.status) (logs under $resolvedOutputRoot\logs): $($finalResult.error)"
     }
     Write-Host "[windows-build-wrapper] SUCCEEDED: $resultPath (archived_files=$($finalResult.archived_source_file_count), artifacts=$($finalResult.artifacts.Count))"
     exit 0

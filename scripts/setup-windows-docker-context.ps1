@@ -2,12 +2,14 @@
 <#
 .SYNOPSIS
 Configure mutual-TLS access from a local WSL2 Dagster checkout to the host's
-docker-windows container engine (audit-codeql-windows:custom-2.27.0).
+docker-windows container engine and provision the offline private network.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$WslDistro,
     [string]$ContextName = 'windows-codeql',
+    [string]$OfflineNetwork = 'appsec-build-offline',
+    [string]$OfflineSubnet = '172.29.11.0/24',
     [string]$DataRoot = 'D:\docker-windows',
     [int]$TlsPort = 2376
 )
@@ -71,7 +73,7 @@ foreach ($name in @('ca.pem', 'server-cert.pem', 'server-key.pem')) {
 }
 & icacls.exe $srvKeyPath /inheritance:r /grant:r 'SYSTEM:(F)' 'Administrators:(F)' *> $null
 
-# Allow WSL -> Windows mTLS TCP port in both Windows Firewall and Hyper-V WSL Firewall.
+# Allow WSL -> Windows mTLS TCP port in both Windows Firewall (restricted to loopback + WSL IP) and Hyper-V WSL Firewall.
 $ruleName = 'AppSec-Review-Docker-Windows-mTLS'
 Remove-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
 New-NetFirewallRule -DisplayName $ruleName -Direction Inbound -Profile Any -Protocol TCP -LocalPort $TlsPort `
@@ -84,9 +86,11 @@ if ($wslCreator) {
         -VMCreatorId $wslCreator.VMCreatorId -Protocol TCP -LocalPorts $TlsPort -Action Allow | Out-Null
 }
 
+# Bind tcp://0.0.0.0:$TlsPort so docker-windows starts cleanly at boot before WSL creates its vEthernet IP,
+# while firewall rules + mandatory mTLS client-certificate verification restrict access to loopback and WSL.
 $pipe = 'npipe:////./pipe/docker_windows'
 $daemonCfg = [ordered]@{
-    hosts = @($pipe, "tcp://127.0.0.1:$TlsPort", "tcp://${wslGatewayIp}:$TlsPort")
+    hosts = @($pipe, "tcp://0.0.0.0:$TlsPort")
     tls = $true
     tlsverify = $true
     tlscacert = (Join-Path $tlsDir 'ca.pem')
@@ -119,6 +123,17 @@ for ($i = 0; $i -lt 20; $i++) {
     Start-Sleep -Seconds 1
 }
 
+# Ensure private offline network exists (avoids Moby #51822 --network=none HNS panic when WSL is running).
+$netDriver = (& $docker -H $pipe network inspect $OfflineNetwork --format '{{.Driver}}' 2>$null)
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace([string]$netDriver)) {
+    & $docker -H $pipe network create -d private --subnet $OfflineSubnet $OfflineNetwork *> $null
+    if ($LASTEXITCODE -ne 0) { throw "Failed creating private network '$OfflineNetwork'" }
+    $netDriver = 'private'
+}
+if (([string]$netDriver).Trim() -notin @('private', 'internal')) {
+    throw "Docker network '$OfflineNetwork' uses unexpected driver '$netDriver'; expected 'private' or 'internal'."
+}
+
 $ctxScript = @"
 set -euo pipefail
 CFG="`$HOME/.config/appsec-review/msvc-docker"
@@ -129,7 +144,7 @@ DOCKER_CONFIG="`$CFG" docker context rm -f $ContextName >/dev/null 2>&1 || true
 DOCKER_CONFIG="`$CFG" docker context create $ContextName --docker "host=tcp://${wslGatewayIp}:${TlsPort},ca=`$CERTS/ca.pem,cert=`$CERTS/cert.pem,key=`$CERTS/key.pem" >/dev/null
 chmod -R a+rX "`$CFG"
 os_type=`$(DOCKER_CONFIG="`$CFG" docker --context $ContextName info --format '{{.OSType}}')
-img_id=`$(DOCKER_CONFIG="`$CFG" docker --context $ContextName image inspect audit-codeql-windows:custom-2.27.0 --format '{{.Id}}')
-echo "Verified WSL mTLS context '$ContextName': OSType=`$os_type Image=`$img_id"
+net_drv=`$(DOCKER_CONFIG="`$CFG" docker --context $ContextName network inspect $OfflineNetwork --format '{{.Driver}}')
+echo "Verified WSL mTLS context '$ContextName': OSType=`$os_type Network=$OfflineNetwork(`$net_drv)"
 "@
 $ctxScript | wsl.exe -d $WslDistro -- bash -e
