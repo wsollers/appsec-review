@@ -2019,7 +2019,7 @@ def _assemble_dissection_board_impl(
                 if int(kind_counts.get("entry_point", 0)) + int(kind_counts.get("sink_site", 0)) > 0:
                     ac_rows = db.execute(
                         "SELECT e.identity, e.kind, l.path FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                        "WHERE e.kind IN ('entry_point', 'sink_site') ORDER BY l.path, l.start_line, e.identity LIMIT 10000"
+                        "WHERE e.kind IN ('entry_point', 'sink_site') ORDER BY l.path, l.start_line, e.identity LIMIT 100000"
                     ).fetchall()
                     for acrow in ac_rows:
                         acid = _safe_logical_id(acrow["identity"])
@@ -2032,7 +2032,7 @@ def _assemble_dissection_board_impl(
                     s_rows = db.execute(
                         "SELECT e.identity, e.name, e.text, e.payload_json, l.path, l.start_line "
                         "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                        "WHERE e.kind = 'symbol' ORDER BY l.path, l.start_line, e.identity LIMIT 50000"
+                        "WHERE e.kind = 'symbol' ORDER BY l.path, l.start_line, e.identity LIMIT 500000"
                     ).fetchall()
                     for srow in s_rows:
                         sid = _safe_logical_id(srow["identity"])
@@ -2054,7 +2054,7 @@ def _assemble_dissection_board_impl(
                     ast_ph = ",".join("?" for _ in _CALLABLE_AST_NODE_TYPES)
                     ast_rows = db.execute(
                         f"SELECT e.identity, l.path, l.start_line FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                        f"WHERE e.kind = 'ast_node' AND e.name IN ({ast_ph}) ORDER BY l.path, l.start_line, e.identity LIMIT 25000",
+                        f"WHERE e.kind = 'ast_node' AND e.name IN ({ast_ph}) ORDER BY l.path, l.start_line, e.identity LIMIT 250000",
                         _CALLABLE_AST_NODE_TYPES,
                     ).fetchall()
                     for ast_row in ast_rows:

@@ -122,7 +122,7 @@ def configuration_snapshot(run_root: Path, expected_sha256: str | None = None) -
     document = _document(resolved_path)
     for layer in manifest.get("source_layers", ()):
         filename = layer.get("file")
-        if filename not in ("profile.toml", "overlay.toml"):
+        if filename not in ("profile.toml", "overlay.toml", "exclusions.toml"):
             raise ValueError("unsupported immutable configuration source layer")
         layer_sha = layer.get("sha256")
         if not isinstance(layer_sha, str):
@@ -146,7 +146,7 @@ def configuration_snapshot(run_root: Path, expected_sha256: str | None = None) -
         except ValueError as exc:
             raise ValueError("configuration host-pins hash mismatch") from exc
     if "sources" not in manifest:
-        from appsec_review.config.loader import HOST_PINS_LAYER, OVERLAY_LAYER, PROFILE_LAYER
+        from appsec_review.config.loader import EXCLUSIONS_LAYER, HOST_PINS_LAYER, OVERLAY_LAYER, PROFILE_LAYER
 
         raw_sources = document.get("configuration_sources")
         src_path: str | None = None
@@ -188,6 +188,21 @@ def configuration_snapshot(run_root: Path, expected_sha256: str | None = None) -
                     "layer": OVERLAY_LAYER,
                     "path": overlay_rec["path"],
                     "sha256": overlay_rec["sha256"],
+                }
+            )
+        exclusions_rec = document.get("configuration_exclusions")
+        if (
+            isinstance(exclusions_rec, Mapping)
+            and isinstance(exclusions_rec.get("path"), str)
+            and exclusions_rec["path"]
+            and isinstance(exclusions_rec.get("sha256"), str)
+            and exclusions_rec["sha256"]
+        ):
+            sources_list.append(
+                {
+                    "layer": EXCLUSIONS_LAYER,
+                    "path": exclusions_rec["path"],
+                    "sha256": exclusions_rec["sha256"],
                 }
             )
         hp_file = directory / "host-pins.toml"
@@ -281,7 +296,8 @@ def persist_configuration_revision(config: AppConfig, run_root: Path) -> Configu
         immutable_bytes(run_root, relative + "/host-pins.toml", config.host_pins.content)
     source_layers = []
     for name, path, expected in (("profile", config.profile_path, config.profile_sha256),
-                                 ("overlay", config.overlay_path, config.overlay_sha256)):
+                                 ("overlay", config.overlay_path, config.overlay_sha256),
+                                 ("exclusions", config.exclusions_path, config.exclusions_sha256)):
         if path is None:
             continue
         content = path.read_bytes()
@@ -298,6 +314,7 @@ def persist_configuration_revision(config: AppConfig, run_root: Path) -> Configu
         "sources": [dict(layer) for layer in config.layers],
         "selection": {"profile": config.profile,
                       "overlay": str(config.overlay_path) if config.overlay_path else None,
+                      **({"exclusions": str(config.exclusions_path)} if config.exclusions_path else {}),
                       "compiler_target": config.compiler_target.value,
                       "source": config.selection_source,
                       **({"no_build": True} if config.no_build else {}),

@@ -147,7 +147,7 @@ def _verify_snapshot_sources(root: Path, relative_dir: str,
             raise ValueError("invalid configuration source layer")
         filename = layer.get("file")
         expected = layer.get("sha256")
-        if (filename not in ("profile.toml", "overlay.toml")
+        if (filename not in ("profile.toml", "overlay.toml", "exclusions.toml")
                 or not isinstance(expected, str) or not _SHA256.fullmatch(expected)):
             raise ValueError("unsupported immutable configuration source layer")
         raw, _ = read_bytes(root, f"{relative_dir}/{filename}", expected=expected)

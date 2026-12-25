@@ -925,12 +925,13 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
         raise ValueError("resolved configuration must be an object")
     from .development import DEVELOPMENT_PROFILES, parse_job_development, reject_development
     for doc in (before, after):
-        overlay = doc.get("configuration_overlay")
-        if isinstance(overlay, Mapping) and isinstance(overlay.get("document"), Mapping):
-            try:
-                reject_development(overlay["document"], "configuration_overlay")
-            except ValueError as exc:
-                raise MaterialConfigurationChange(str(exc)) from exc
+        for layer_key in ("configuration_overlay", "configuration_exclusions"):
+            layer_meta = doc.get(layer_key)
+            if isinstance(layer_meta, Mapping) and isinstance(layer_meta.get("document"), Mapping):
+                try:
+                    reject_development(layer_meta["document"], layer_key)
+                except ValueError as exc:
+                    raise MaterialConfigurationChange(str(exc)) from exc
     declarations = {setting.resolved_path: setting for setting in OPERATIONAL_SETTINGS}
     source_declarations = {setting.source_path: setting for setting in OPERATIONAL_SETTINGS}
     retired_declarations = {setting.resolved_path: setting for setting in RETIRED_OPERATIONAL_SETTINGS}
@@ -954,7 +955,7 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
     def compare(left: Any, right: Any, path: tuple[str, ...]) -> None:
         if _canonical(left) == _canonical(right):
             return
-        if path in (("configuration_profile",), ("configuration_overlay",)):
+        if path in (("configuration_profile",), ("configuration_overlay",), ("configuration_exclusions",)):
             if not isinstance(left, Mapping) or not isinstance(right, Mapping):
                 material.append(".".join(path))
                 return
@@ -977,9 +978,9 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
                 if key in first and key in second and _canonical(first[key]) == _canonical(second[key]):
                     continue
                 if _development(key):
-                    if path == ("configuration_overlay",):
+                    if path in (("configuration_overlay",), ("configuration_exclusions",)):
                         raise MaterialConfigurationChange(
-                            "development input overrides are not allowed in configuration_overlay")
+                            f"development input overrides are not allowed in {path[0]}")
                     left_jobs = (left.get("document") or {}).get("jobs")
                     right_jobs = (right.get("document") or {}).get("jobs")
                     left_dev = left_jobs.get(key[1], {}).get("development") if isinstance(left_jobs, Mapping) and isinstance(left_jobs.get(key[1]), Mapping) else None
@@ -1065,7 +1066,7 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
             for key in sorted(set(left) | set(right)):
                 child_path = (*path, key)
                 if key not in left or key not in right:
-                    if not path and key in ("configuration_profile", "configuration_overlay"):
+                    if not path and key in ("configuration_profile", "configuration_overlay", "configuration_exclusions"):
                         compare(left.get(key, {}), right.get(key, {}), (key,))
                     elif _development(child_path):
                         compare(left.get(key), right.get(key), child_path)

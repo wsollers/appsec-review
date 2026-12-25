@@ -147,7 +147,9 @@ class RunConfigurations:
             cached = self._cache.get(key)
         if cached is not None:
             return cached
+        exclusions_arg = str(self.base.exclusions_path) if self.base.exclusions_path is not None else ""
         resolved = replace(load_config(self.base.source_path, profile=profile, overlay=key[1],
+                                       exclusions=exclusions_arg,
                                        compiler_target=target.value, collection_only=collection_only,
                                        no_build=tag_no_build, cbmc=effective_cbmc,
                                        _use_cbmc_env=False),

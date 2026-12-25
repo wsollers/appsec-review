@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from appsec_review.config.loader import (
-    OVERLAY_LAYER, PENDING_JOBS, PROFILE_LAYER, overlay_capacity_keys, profile_override_keys)
+    EXCLUSIONS_LAYER, OVERLAY_LAYER, PENDING_JOBS, PROFILE_LAYER, local_exclusions_keys, overlay_capacity_keys, profile_override_keys)
 from appsec_review.config.host_pins import HOST_PINS_LAYER, parse_host_pins
 from appsec_review.inference.refusal_fallback import FALLBACK_PROVIDER
 from appsec_review.interchange import path_gap_records
@@ -383,6 +383,13 @@ def build_job(*, check_models: ModelCheck | None = None) -> Job:
                     "path": ov_rec["path"],
                     "sha256": ov_rec["sha256"],
                 })
+            exc_rec = resolved.get("configuration_exclusions")
+            if isinstance(exc_rec, Mapping):
+                extra.append({
+                    "layer": EXCLUSIONS_LAYER,
+                    "path": exc_rec["path"],
+                    "sha256": exc_rec["sha256"],
+                })
             hp_path = unit.job.run_root / "data/configuration/host-pins.toml"
             if hp_path.is_file():
                 extra.append({
@@ -420,21 +427,36 @@ def build_job(*, check_models: ModelCheck | None = None) -> Job:
             layers.append(dict(layer))
             result["profile_keys"] = keys
         record = resolved.get("configuration_overlay")
-        if record is None and not extra:
-            pass
-        elif (record is None or len(extra) != 1 or extra[0].get("layer") != OVERLAY_LAYER or
-                extra[0].get("sha256") != record.get("sha256") or extra[0].get("path") != record.get("path")):
-            raise ValueError("configuration overlay layer does not match the resolved configuration")
+        if record is None:
+            if extra and extra[0].get("layer") == OVERLAY_LAYER:
+                raise ValueError("configuration overlay layer does not match the resolved configuration")
         else:
+            if (not extra or extra[0].get("layer") != OVERLAY_LAYER or
+                    extra[0].get("sha256") != record.get("sha256") or extra[0].get("path") != record.get("path")):
+                raise ValueError("configuration overlay layer does not match the resolved configuration")
             keys = list(overlay_capacity_keys(record.get("document")))
             if keys != record.get("keys"):
                 raise ValueError("configuration overlay capacity keys do not match the resolved configuration")
-            layers.append(dict(extra[0]))
+            layers.append(dict(extra.pop(0)))
             result["capacity_keys"] = keys
+        exc_record = resolved.get("configuration_exclusions")
+        if exc_record is None and not extra:
+            pass
+        elif (exc_record is None or len(extra) != 1 or extra[0].get("layer") != EXCLUSIONS_LAYER or
+                extra[0].get("sha256") != exc_record.get("sha256") or extra[0].get("path") != exc_record.get("path")):
+            raise ValueError("configuration local exclusions layer does not match the resolved configuration")
+        else:
+            exc_keys = list(local_exclusions_keys(exc_record.get("document")))
+            if exc_keys != exc_record.get("keys"):
+                raise ValueError("configuration local exclusions keys do not match the resolved configuration")
+            layers.append(dict(extra.pop(0)))
+            result["exclusions_keys"] = exc_keys
         profiled, overlaid = "profile_keys" in result, "capacity_keys" in result
+        excluded = "exclusions_keys" in result
         strategy = ("explicit-or-repository-default" + ("-with-profile" if profiled else "") +
                     ("-and-" if profiled and overlaid else "-with-" if overlaid else "") +
-                    ("capacity-overlay" if overlaid else ""))
+                    ("capacity-overlay" if overlaid else "") +
+                    ("-with-local-exclusions" if excluded else ""))
         return {"strategy": strategy + "-with-host-pins",
                 "layers": [*layers, host_layer], **result}
 

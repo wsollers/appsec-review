@@ -133,7 +133,7 @@ def test_identity_change_invalidates_exact_downstream_closure(tmp_path: Path, fi
     if field == "job_config":
         base_text = config.source_path.read_text(encoding="utf-8")
         cat_cfg = tmp_path / "catalog-changed.toml"
-        cat_cfg.write_text(base_text.replace("max_document_files = 50000", "max_document_files = 40000", 1),
+        cat_cfg.write_text(base_text.replace("max_document_files = 250000", "max_document_files = 40000", 1),
                            encoding="utf-8")
         downstream = GraphRunner(load_config(cat_cfg, profile="dev"), jobs)
         downstream_plan = downstream.plan(first["run_id"], fingerprint, target_root=target)
@@ -259,7 +259,7 @@ def test_corrupt_or_missing_artifact_and_force_from_invalidate_downstream(tmp_pa
 
 @pytest.mark.parametrize(("old", "new", "expected"), [
     ('[jobs.job_review_intake]\nname = "review_intake"\nworkers = 1', '[jobs.job_review_intake]\nname = "review_intake"\nworkers = 2', ["RUN", "RUN"]),
-    ("max_document_files = 50000", "max_document_files = 40000", ["REUSE", "RUN"]),
+    ("max_document_files = 250000", "max_document_files = 40000", ["REUSE", "RUN"]),
     ('execution_mode = "auto"', 'execution_mode = "source"', ["REUSE", "REUSE"]),
 ])
 def test_processing_mode_change_invalidates_entire_closure(

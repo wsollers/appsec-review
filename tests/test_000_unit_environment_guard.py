@@ -16,6 +16,7 @@ from typing import Any, Mapping
 from appsec_review.config.assurance import parse_review_policy
 from appsec_review.config.loader import (
     DEFAULT_PROFILE,
+    EXCLUSIONS_ENVIRONMENT,
     OVERLAY_ENVIRONMENT,
     PROFILE_DIRECTORY,
     PROFILE_ENVIRONMENT,
@@ -53,6 +54,9 @@ def offending_environment(environ: Mapping[str, str], *, root: Path = ROOT) -> l
     if overlay:
         offences.append(f"{OVERLAY_ENVIRONMENT}={overlay!r} applies a capacity overlay "
                         "(teams, Dagster pools, review_policy.resources)")
+    exclusions = environ.get(EXCLUSIONS_ENVIRONMENT)
+    if exclusions:
+        offences.append(f"{EXCLUSIONS_ENVIRONMENT}={exclusions!r} applies a host-local exclusions layer")
     configured = environ.get(CONFIG_ENVIRONMENT)
     if configured and Path(configured).resolve() != (root / "appsec-review.toml").resolve():
         offences.append(f"{CONFIG_ENVIRONMENT}={configured!r} selects a configuration other than "

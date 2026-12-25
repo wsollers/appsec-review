@@ -298,7 +298,7 @@ def _settings(settings: Mapping[str, Any]) -> tuple[Mapping[str, Any], int, int]
     if not isinstance(taxonomy, Mapping) or set(taxonomy) != set(_TAXONOMY_KEYS):
         raise ValueError("security tagging taxonomy settings must name exactly the pinned files and hashes")
     limits = []
-    for key, maximum in (("max_entities_per_shard", 1_000_000), ("max_assignments", 2_000_000)):
+    for key, maximum in (("max_entities_per_shard", 2_000_000), ("max_assignments", 10_000_000)):
         value = settings.get(key)
         if type(value) is not int or not 1 <= value <= maximum:
             raise ValueError(f"security tagging configured bound is invalid: {key}")

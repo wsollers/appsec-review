@@ -92,13 +92,13 @@ def test_central_config_matches_validator() -> None:
     cfg = load_config(REPO_ROOT / "appsec-review.toml")
     job_cfg = cfg.job(JOB_ID)
     assert dict(job_cfg.settings) == {
-        "max_source_files": 200000,
+        "max_source_files": 500000,
         "max_source_file_bytes": 1048576,
         "max_comments_per_file": 4000,
         "max_comment_bytes": 32768,
-        "max_prose_records": 200000,
+        "max_prose_records": 500000,
         "max_prose_bytes": 32768,
-        "max_issue_records": 200000,
+        "max_issue_records": 500000,
     }
     _validate_config(SimpleNamespace(config=job_cfg), None)
 

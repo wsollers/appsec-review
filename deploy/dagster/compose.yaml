@@ -12,6 +12,8 @@ x-dagster-environment: &dagster-environment
   APPSEC_REVIEW_MODEL_RECORDING: ${APPSEC_REVIEW_MODEL_RECORDING:-}
   # A capacity overlay under /opt/app/test/acceptance (docs/operations/inference-security-review.md); empty otherwise.
   APPSEC_REVIEW_CONFIG_OVERLAY: ${APPSEC_REVIEW_CONFIG_OVERLAY:-}
+  # Optional host-local target exclusions/dispositions file under data/ (for example data/local-exclusions.toml); empty otherwise.
+  APPSEC_REVIEW_EXCLUSIONS_FILE: ${APPSEC_REVIEW_EXCLUSIONS_FILE:-}
   # Runtime profile: dev by default; all explicit choices are in docs/operations/model-profiles.md.
   APPSEC_REVIEW_PROFILE: ${APPSEC_REVIEW_PROFILE:-dev}
   # Optional CBMC bounded model checking override (true/false); empty uses profile/base TOML (false by default).

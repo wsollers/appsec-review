@@ -631,6 +631,7 @@ class JobRunner:
         for name, source_path, expected in (
             ("profile", self.config.profile_path, self.config.profile_sha256),
             ("overlay", self.config.overlay_path, self.config.overlay_sha256),
+            ("exclusions", self.config.exclusions_path, self.config.exclusions_sha256),
         ):
             if source_path is None:
                 continue
@@ -653,6 +654,7 @@ class JobRunner:
                 "selection": {
                     "profile": self.config.profile,
                     "overlay": str(self.config.overlay_path) if self.config.overlay_path else None,
+                    **({"exclusions": str(self.config.exclusions_path)} if self.config.exclusions_path else {}),
                     "compiler_target": self.config.compiler_target.value,
                     "source": self.config.selection_source,
                     **({"collection_only": True} if self.config.collection_only else {}),

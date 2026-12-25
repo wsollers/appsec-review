@@ -811,6 +811,7 @@ class JobConfig:
 # and are resolved under ``pending_jobs`` instead. Remove a job from here when it is registered.
 PENDING_JOBS: frozenset[str] = frozenset()
 OVERLAY_ENVIRONMENT = "APPSEC_REVIEW_CONFIG_OVERLAY"
+EXCLUSIONS_ENVIRONMENT = "APPSEC_REVIEW_EXCLUSIONS_FILE"
 CBMC_ENVIRONMENT = "APPSEC_REVIEW_CBMC"
 
 
@@ -826,6 +827,7 @@ def _parse_cbmc_env(raw: str | None) -> bool | None:
         return False
     raise ValueError(f"{CBMC_ENVIRONMENT} must be 'true' or 'false': {raw!r}")
 OVERLAY_LAYER = "capacity_overlay"
+EXCLUSIONS_LAYER = "local_exclusions"
 # Besides the capacity keys, a local overlay may declare component release ids: build images are
 # host-local, so the id that names them is a per-host declaration like the capacity it sits beside.
 OVERLAY_RELEASE_KEY = "review_policy.releases.*"
@@ -901,6 +903,8 @@ class AppConfig:
     pending_jobs: Mapping[str, JobConfig] = MappingProxyType({})
     overlay_path: Path | None = None
     overlay_sha256: str | None = None
+    exclusions_path: Path | None = None
+    exclusions_sha256: str | None = None
     binary_decompilation: BinaryDecompilationSettings = BinaryDecompilationSettings()
     target_acquisition: TargetAcquisitionSettings = TargetAcquisitionSettings()
     banned_functions: BannedFunctions = BannedFunctions()
@@ -938,6 +942,9 @@ class AppConfig:
             layers.append({"path": str(self.profile_path), "sha256": self.profile_sha256, "layer": PROFILE_LAYER})
         if self.overlay_path is not None and self.overlay_sha256 is not None:
             layers.append({"path": str(self.overlay_path), "sha256": self.overlay_sha256, "layer": OVERLAY_LAYER})
+        if self.exclusions_path is not None and self.exclusions_sha256 is not None:
+            layers.append({"path": str(self.exclusions_path), "sha256": self.exclusions_sha256,
+                           "layer": EXCLUSIONS_LAYER})
         if self.host_pins is not None:
             layers.append({"path": str(self.host_pins.path), "sha256": self.host_pins.sha256,
                            "layer": HOST_PINS_LAYER})
@@ -1575,6 +1582,189 @@ def _path(root: Path, value: object, field: str) -> Path:
     return (root / candidate).resolve() if not candidate.is_absolute() else candidate.resolve()
 
 
+
+
+_DISPOSITION_KEYS = frozenset({"vendored", "sdk", "generated", "test"})
+_HISTORY_FILTER_KEYS = frozenset({"generated", "lockfile", "fixture", "documentation", "vendored", "test"})
+
+
+def local_exclusions_keys(document: object) -> tuple[str, ...]:
+    """Validate a local-exclusions layer against its closed allowlist and return the dotted keys it sets."""
+    from .exclusions import JOB_LEVEL_SUPPORT
+
+    if not isinstance(document, Mapping) or not document:
+        raise ValueError("local exclusions document must be a non-empty table")
+    unknown_top = set(document) - {"exclusions", "jobs"}
+    if unknown_top:
+        raise ValueError(
+            "local exclusions may only set [exclusions], supported [jobs.<job>.exclusions], "
+            "[jobs.job_inference_security_review.settings.source_dispositions], and "
+            "[jobs.job_source_history_analysis.settings.filters]; rejected: "
+            + ", ".join(sorted(str(k) for k in unknown_top))
+        )
+    keys: set[str] = set()
+    if "exclusions" in document:
+        exc = document["exclusions"]
+        if not isinstance(exc, Mapping) or not exc:
+            raise ValueError("local exclusions [exclusions] must be a non-empty table")
+        unknown_exc = set(exc) - {"patterns", "asset_classes"}
+        if unknown_exc:
+            raise ValueError("local exclusions [exclusions] rejected keys: " + ", ".join(sorted(str(k) for k in unknown_exc)))
+        if "patterns" in exc:
+            pats = exc["patterns"]
+            if not isinstance(pats, list) or not all(isinstance(item, str) and item.strip() for item in pats):
+                raise ValueError("local exclusions [exclusions].patterns must be a list of non-empty strings")
+            keys.add("exclusions.patterns")
+        if "asset_classes" in exc:
+            classes = exc["asset_classes"]
+            if not isinstance(classes, list) or not classes or not all(isinstance(item, Mapping) for item in classes):
+                raise ValueError("local exclusions [[exclusions.asset_classes]] must be a non-empty list of tables")
+            keys.add("exclusions.asset_classes")
+    if "jobs" in document:
+        jobs = document["jobs"]
+        if not isinstance(jobs, Mapping) or not jobs:
+            raise ValueError("local exclusions [jobs] must be a non-empty table")
+        for job_id, job_table in sorted(jobs.items()):
+            if not isinstance(job_table, Mapping) or not job_table:
+                raise ValueError(f"local exclusions [jobs.{job_id}] must be a non-empty table")
+            allowed_job_keys = set()
+            if job_id in JOB_LEVEL_SUPPORT:
+                allowed_job_keys.add("exclusions")
+            if job_id in {"job_inference_security_review", "job_source_history_analysis"}:
+                allowed_job_keys.add("settings")
+            if not allowed_job_keys or (set(job_table) - allowed_job_keys):
+                bad = sorted(set(job_table) - allowed_job_keys) or [str(job_id)]
+                raise ValueError(f"local exclusions rejected keys under jobs.{job_id}: " + ", ".join(bad))
+            if "exclusions" in job_table:
+                jexc = job_table["exclusions"]
+                if not isinstance(jexc, Mapping) or set(jexc) != {"patterns"}:
+                    raise ValueError(f"local exclusions [jobs.{job_id}.exclusions] must set patterns")
+                jpats = jexc["patterns"]
+                if not isinstance(jpats, list) or not all(isinstance(item, str) and item.strip() for item in jpats):
+                    raise ValueError(f"local exclusions [jobs.{job_id}.exclusions].patterns must be strings")
+                keys.add(f"jobs.{job_id}.exclusions.patterns")
+            if "settings" in job_table:
+                jset = job_table["settings"]
+                if job_id == "job_inference_security_review":
+                    if not isinstance(jset, Mapping) or set(jset) != {"source_dispositions"}:
+                        raise ValueError(
+                            "local exclusions [jobs.job_inference_security_review.settings] may set only source_dispositions"
+                        )
+                    disp = jset["source_dispositions"]
+                    if not isinstance(disp, Mapping) or not disp or (set(disp) - _DISPOSITION_KEYS):
+                        raise ValueError(
+                            "local exclusions source_dispositions may set only vendored, sdk, generated, or test"
+                        )
+                    for cat, globs in sorted(disp.items()):
+                        if not isinstance(globs, list) or not all(isinstance(item, str) and item.strip() for item in globs):
+                            raise ValueError(f"local exclusions source_dispositions.{cat} must be a list of strings")
+                        keys.add(f"jobs.job_inference_security_review.settings.source_dispositions.{cat}")
+                elif job_id == "job_source_history_analysis":
+                    if not isinstance(jset, Mapping) or set(jset) != {"filters"}:
+                        raise ValueError(
+                            "local exclusions [jobs.job_source_history_analysis.settings] may set only filters"
+                        )
+                    flt = jset["filters"]
+                    if not isinstance(flt, Mapping) or not flt or (set(flt) - _HISTORY_FILTER_KEYS):
+                        raise ValueError(
+                            "local exclusions source_history filters may set only generated, lockfile, fixture, documentation, vendored, or test"
+                        )
+                    for cat, globs in sorted(flt.items()):
+                        if not isinstance(globs, list) or not all(isinstance(item, str) and item.strip() for item in globs):
+                            raise ValueError(f"local exclusions filters.{cat} must be a list of strings")
+                        keys.add(f"jobs.job_source_history_analysis.settings.filters.{cat}")
+    if not keys:
+        raise ValueError("local exclusions document sets no supported exclusion or disposition keys")
+    return tuple(sorted(keys))
+
+
+def _append_unique_strings(existing: list[str], additions: list[str]) -> list[str]:
+    merged = list(existing)
+    seen = set(merged)
+    for item in additions:
+        if item not in seen:
+            seen.add(item)
+            merged.append(item)
+    return merged
+
+
+def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[str, Any]) -> None:
+    if "exclusions" in exclusions_doc:
+        base_exc = document.setdefault("exclusions", {})
+        if not isinstance(base_exc, dict):
+            raise ValueError("[exclusions] must be a table")
+        exc_in = exclusions_doc["exclusions"]
+        if "patterns" in exc_in:
+            cur_pats = base_exc.get("patterns", [])
+            if not isinstance(cur_pats, list):
+                raise ValueError("exclusions.patterns must be a list")
+            base_exc["patterns"] = _append_unique_strings(list(cur_pats), list(exc_in["patterns"]))
+        if "asset_classes" in exc_in:
+            cur_classes = list(base_exc.get("asset_classes", []))
+            by_name = {c.get("name"): idx for idx, c in enumerate(cur_classes) if isinstance(c, Mapping)}
+            for entry in exc_in["asset_classes"]:
+                cloned = copy.deepcopy(dict(entry))
+                cname = cloned.get("name")
+                if cname in by_name:
+                    cur_classes[by_name[cname]] = cloned
+                else:
+                    by_name[cname] = len(cur_classes)
+                    cur_classes.append(cloned)
+            base_exc["asset_classes"] = cur_classes
+    if "jobs" in exclusions_doc:
+        jobs_doc = document.get("jobs")
+        if not isinstance(jobs_doc, dict):
+            raise ValueError("[jobs] must be a table")
+        for job_id, job_in in exclusions_doc["jobs"].items():
+            target_job = jobs_doc.get(job_id)
+            if not isinstance(target_job, dict):
+                raise ValueError(f"local exclusions references unconfigured job: {job_id}")
+            if "exclusions" in job_in:
+                jexc = target_job.setdefault("exclusions", {})
+                if not isinstance(jexc, dict):
+                    raise ValueError(f"[jobs.{job_id}.exclusions] must be a table")
+                cur_jpats = jexc.get("patterns", [])
+                if not isinstance(cur_jpats, list):
+                    raise ValueError(f"jobs.{job_id}.exclusions.patterns must be a list")
+                jexc["patterns"] = _append_unique_strings(list(cur_jpats), list(job_in["exclusions"]["patterns"]))
+            if "settings" in job_in:
+                jsettings = target_job.setdefault("settings", {})
+                if not isinstance(jsettings, dict):
+                    raise ValueError(f"[jobs.{job_id}.settings] must be a table")
+                if job_id == "job_inference_security_review":
+                    disp = jsettings.setdefault("source_dispositions", {})
+                    if not isinstance(disp, dict):
+                        raise ValueError("jobs.job_inference_security_review.settings.source_dispositions must be a table")
+                    for cat, globs in job_in["settings"]["source_dispositions"].items():
+                        cur_globs = disp.get(cat, [])
+                        if not isinstance(cur_globs, list):
+                            raise ValueError(f"source_dispositions.{cat} must be a list")
+                        disp[cat] = _append_unique_strings(list(cur_globs), list(globs))
+                elif job_id == "job_source_history_analysis":
+                    flt = jsettings.setdefault("filters", {})
+                    if not isinstance(flt, dict):
+                        raise ValueError("jobs.job_source_history_analysis.settings.filters must be a table")
+                    for cat, globs in job_in["settings"]["filters"].items():
+                        cur_globs = flt.get(cat, [])
+                        if not isinstance(cur_globs, list):
+                            raise ValueError(f"filters.{cat} must be a list")
+                        flt[cat] = _append_unique_strings(list(cur_globs), list(globs))
+
+
+def _exclusions_source(path: str | Path, repository_root: Path) -> Path:
+    raw = str(path)
+    parsed = urlparse(raw)
+    windows_path = bool(re.match(r"^[A-Za-z]:[\\/]", raw))
+    if parsed.scheme:
+        return _config_source(path)
+    candidate = Path(path)
+    if not candidate.is_absolute() and not windows_path:
+        repo_candidate = repository_root / candidate
+        if repo_candidate.exists():
+            return repo_candidate.resolve(strict=True)
+    return candidate.resolve(strict=True)
+
+
 def _config_source(path: str | Path) -> Path:
     raw = str(path)
     parsed = urlparse(raw)
@@ -1592,6 +1782,7 @@ def _config_source(path: str | Path) -> Path:
 
 
 def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path | None = None,
+                exclusions: str | Path | None = None,
                 profile: str | None = None, compiler_target: str | None = None, collection_only: bool = False,
                 no_build: bool = False, cbmc: bool | None = None,
                 host_pins: str | Path | HostPins | None = None,
@@ -1675,6 +1866,30 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         _apply_overlay(document, overlay_document)
         overlay_record = {"layer": OVERLAY_LAYER, "path": str(overlay_source), "sha256": overlay_sha256,
                           "keys": list(overlay_keys), "document": overlay_document}
+    exclusions_value = ((exclusions or None) if exclusions is not None else
+                        (os.environ.get(EXCLUSIONS_ENVIRONMENT) or None)) if _snapshot is None else (
+                            _snapshot.manifest["selection"].get("exclusions")
+                            or (_snapshot.document.get("configuration_exclusions") or {}).get("path"))
+    exclusions_source: Path | None = None
+    exclusions_sha256: str | None = None
+    exclusions_record: dict[str, Any] | None = None
+    if exclusions_value is not None:
+        if _snapshot is None:
+            exclusions_source = _exclusions_source(exclusions_value, repository_root)
+            exclusions_bytes = exclusions_source.read_bytes()
+            exclusions_document = tomllib.loads(exclusions_bytes.decode("utf-8"))
+            exclusions_sha256 = hashlib.sha256(exclusions_bytes).hexdigest()
+        else:
+            record = _snapshot.document["configuration_exclusions"]
+            exclusions_source = Path(record["path"])
+            exclusions_sha256 = record["sha256"]
+            exclusions_document = copy.deepcopy(record["document"])
+        reject_development(exclusions_document, "the local exclusions layer")
+        exclusions_keys = local_exclusions_keys(exclusions_document)
+        _apply_local_exclusions(document, exclusions_document)
+        exclusions_record = {"layer": EXCLUSIONS_LAYER, "path": str(exclusions_source),
+                             "sha256": exclusions_sha256, "keys": list(exclusions_keys),
+                             "document": exclusions_document}
     _validate_runtime_job_guards(document)
     if _snapshot is None:
         pins = host_pins if isinstance(host_pins, HostPins) else load_host_pins(repository_root, host_pins)
@@ -1774,6 +1989,8 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
     resolved_document["configuration_profile"] = profile_record
     if overlay_record is not None:
         resolved_document["configuration_overlay"] = overlay_record
+    if exclusions_record is not None:
+        resolved_document["configuration_exclusions"] = exclusions_record
 
     tools_value = document.get("tools", {})
     if not isinstance(tools_value, dict):
@@ -2373,6 +2590,8 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         pending_jobs=MappingProxyType(pending),
         overlay_path=overlay_source,
         overlay_sha256=overlay_sha256,
+        exclusions_path=exclusions_source,
+        exclusions_sha256=exclusions_sha256,
         profile=profile_name,
         profile_path=profile_source,
         profile_sha256=profile_sha256,

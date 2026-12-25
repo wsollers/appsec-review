@@ -194,6 +194,23 @@ def run_action(action: str, platform: str, profile: str, environ: Mapping[str, s
             print(f"refusing to {action}: the mounted sources could not be signed: {error}",
                   file=sys.stderr, flush=True)
             return REFUSED
+        recorded_env = read_environment(environment_file) if environment_file.is_file() else {}
+        exclusions_raw = ({**recorded_env, **environ}.get("APPSEC_REVIEW_EXCLUSIONS_FILE") or "").strip()
+        if exclusions_raw:
+            exc_cand = Path(exclusions_raw)
+            exc_host = exc_cand.resolve() if exc_cand.is_absolute() else (repository / exc_cand).resolve()
+            data_root = (repository / "data").resolve()
+            if not exc_host.is_file():
+                print(f"refusing to {action}: APPSEC_REVIEW_EXCLUSIONS_FILE does not exist: {exc_host}",
+                      file=sys.stderr, flush=True)
+                return REFUSED
+            if not exc_host.is_relative_to(data_root):
+                print(
+                    f"refusing to {action}: APPSEC_REVIEW_EXCLUSIONS_FILE must live under {data_root} "
+                    f"(for example data/local-exclusions.toml) so Dagster containers mount it: {exclusions_raw!r}",
+                    file=sys.stderr, flush=True,
+                )
+                return REFUSED
         slice_readiness = check_host_slice_readiness(platform)
         if not slice_readiness.ok:
             print(

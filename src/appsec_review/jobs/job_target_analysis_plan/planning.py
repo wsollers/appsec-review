@@ -818,7 +818,7 @@ _INTERPRETED_SCOPE_LANGUAGES = frozenset({
     "python", "javascript", "typescript", "node", "ruby", "php",
     "perl", "shell", "powershell", "lua", "sql",
 })
-_SOURCE_ONLY_SCOPE_LIMIT = 50000
+_SOURCE_ONLY_SCOPE_LIMIT = 250000
 
 
 def _norm_scope_root(value: object) -> str:
