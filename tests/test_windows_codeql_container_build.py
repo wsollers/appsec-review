@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import json
 from pathlib import Path
 import tarfile
 from types import SimpleNamespace
@@ -16,6 +17,12 @@ from appsec_review.config.windows_build_script import (
     WindowsBuildScriptSettings,
     configured_windows_build_scripts,
     parse_windows_build_script,
+)
+from appsec_review.container_runtime.codeql_extractor_logs import (
+    REPORT_NAME,
+    extraction_gaps,
+    parse_extractor_log,
+    scan_extractor_logs,
 )
 from appsec_review.container_runtime.windows_codeql_build import (
     WindowsBindMount,
@@ -242,6 +249,120 @@ def test_execute_windows_script_build_and_codeql_run_db_inspection(tmp_path: Pat
     with pytest.raises(FrameworkIntegrityError):
         _inspect_external_database(repo_root, "run:../escape", run_root=run_root, language="cpp")
 
+
+_CLIENT = r"D:\Builds\Engine\code\client"
+
+
+def _extractor_log(error: str, source: str = _CLIENT + r"\render.cpp", echoed: str = "") -> str:
+    return "\r\n".join((
+        "[E 21:22:37 16064] CodeQL C/C++ Extractor 2.27.0",
+        f"[E 21:22:37 16064] Current directory: {_CLIENT}",
+        "[E 21:22:37 16064] Processed command line: C:\\codeql\\cpp\\tools\\win64\\extractor.exe "
+        f"--trapfolder C:\\scratch\\codeql-db\\trap\\cpp --src_archive C:\\scratch\\codeql-db\\src {source}",
+        f"[E 21:22:46 16064] Warning[extractor-c++]: In construct_text_message: {error}",
+        f"  {echoed}",
+        "[E 21:22:46 16064] Finished compilation TRAP C:\\scratch\\57102540_0.trap.zst",
+        "",
+    ))
+
+
+def _missing_header(including: str, header: str = "Common.h") -> str:
+    return f'"{including}", line 9: catastrophic error: cannot open source file "{header}"'
+
+
+def _long_including_file(joined_characters: int) -> str:
+    """An including file whose directory and ``Common.h`` join to exactly this many characters."""
+    start = _CLIENT + "\\../../shared/"
+    return start + "a" * (joined_characters - len(start) - len("/Common.h")) + "/Outer.h"
+
+
+@pytest.mark.parametrize(
+    ("including", "echoed", "including_file", "characters", "at_limit"),
+    [
+        (_CLIENT + r"\../../shared/Outer.h", '#include "Common.h"', "shared/Outer.h", 50, False),
+        (r"..\..\shared\Outer.h", '#include "Common.h"', "shared/Outer.h", 50, False),
+        (_long_including_file(259), '#include "Common.h"', None, 259, False),
+        (_long_including_file(260), '#include "Common.h"', None, 260, True),
+        (_long_including_file(300), "#include <Common.h>", None, None, False),
+    ],
+    ids=["short", "relative", "below-limit", "at-limit", "angle-include"],
+)
+def test_extractor_failure_names_compiled_file_and_blames_only_long_paths(
+    including: str, echoed: str, including_file: str | None, characters: int | None, at_limit: bool
+) -> None:
+    failure, = parse_extractor_log(_extractor_log(_missing_header(including), echoed=echoed), r"d:\builds\engine")
+    assert failure["source_file"] == "code/client/render.cpp"
+    assert failure["error"] == "cannot open source file"
+    assert failure["header"] == "Common.h"
+    assert including_file is None or failure["including_file"] == including_file
+    assert failure["header_path_characters"] == characters
+    assert failure["at_windows_path_limit"] is at_limit
+
+
+def test_extractor_log_scan_separates_other_errors_and_never_reports_unread_logs_as_clean(tmp_path: Path) -> None:
+    empty = scan_extractor_logs(tmp_path, "D:\\Builds\\Engine")
+    assert empty["fully_checked"] is False
+    assert [gap.split(":")[0] for gap in extraction_gaps(empty)] == ["codeql_extraction_not_fully_checked"]
+
+    logs = tmp_path / "log" / "extractor" / "0a" / "1b"
+    logs.mkdir(parents=True)
+    quoted = '"a.cpp", line 3: error: #error directive: "catastrophic error: cannot open source file"'
+    (logs / "00001.log").write_text("[E 21:22:37 16064] Finished\n", encoding="utf-8")
+    (logs / "00002.log").write_text(_extractor_log(_missing_header("Outer.h")), encoding="utf-8")
+    (logs / "00003.log").write_text(
+        _extractor_log('"Outer.h", line 4: catastrophic error: out of memory', source="RENDER.CPP"), encoding="utf-8")
+    report = scan_extractor_logs(tmp_path, "D:\\Builds\\Engine")
+    assert report["fully_checked"] is True
+    assert (report["logs_read"], report["logs_with_failures"], report["affected_file_count"]) == (3, 2, 1)
+    assert report["cannot_open_source_file_count"] == 1
+    assert report["other_errors"] == {"out of memory": 1}
+    gap, = extraction_gaps(report)
+    assert gap.startswith("codeql_extraction_incomplete:")
+    assert "path limit" not in gap
+
+    (logs / "00004.log").write_text(_extractor_log(quoted), encoding="utf-8")
+    (logs / "00005.log").symlink_to(logs / "00002.log")
+    report = scan_extractor_logs(tmp_path, "D:\\Builds\\Engine")
+    assert report["fully_checked"] is False
+    assert (report["logs_read"], report["failure_count"], len(report["not_checked_reasons"])) == (4, 2, 2)
+
+
+def test_extractor_failures_reach_the_receipt_of_a_build_that_still_succeeded(tmp_path: Path) -> None:
+    settings = WindowsBuildScriptSettings(
+        enabled=True, id="engine", language="cpp", target_root=".", shell="cmd",
+        script=r"D:\Builds\Engine\build.bat", source_root=r"D:\Builds\Engine",
+        working_directory=r"D:\Builds\Engine", min_compiled_files=1, allow_host_paths=True,
+    )
+
+    def _fake_executor(ws: WindowsBuildScriptSettings, out_root: Path) -> WindowsCodeQLBuildResult:
+        logs = out_root / "codeql-db" / "log" / "extractor" / "0a" / "1b"
+        logs.mkdir(parents=True)
+        for index in range(25):
+            (logs / f"{index:05x}.log").write_text(_extractor_log(
+                _missing_header(_long_including_file(260)), source=f"file{index:02d}.cpp"), encoding="utf-8")
+        return WindowsCodeQLBuildResult(
+            build_id=ws.id, language="cpp", image_tag=ws.docker_image, image_id="sha256:" + "b" * 64,
+            codeql_version="2.27.0", archived_source_file_count=25, database_dir=out_root / "codeql-db",
+            workspace_dir=out_root / "workspace", logs_dir=out_root / "logs", artifacts=(),
+            elapsed_seconds=1.0, raw_result={"status": "SUCCEEDED"},
+        )
+
+    job = SimpleNamespace(run_root=tmp_path, attempt_id="attempt_0001", source_fingerprint="c" * 64, produces=())
+    receipt = execute_windows_script_build(SimpleNamespace(job=job), settings, executor_factory=_fake_executor)
+
+    assert receipt["terminal_status"] == "SUCCEEDED"
+    assert receipt["captured_codeql_database"]["language"] == "cpp"
+    gap, = receipt["gaps"]
+    assert gap.startswith("codeql_extraction_incomplete:")
+    assert "Source files affected: 25 (25 of 25 extractor logs)" in gap
+    assert "Windows path limit is the likely cause: 25." in gap
+    assert "code/client/file04.cpp and 20 more." in gap
+    summary = receipt["codeql_extraction"]
+    assert (summary["affected_file_count"], len(summary["affected_files"])) == (25, 20)
+    report_bytes = (tmp_path / summary["report"]["path"]).read_bytes()
+    assert summary["report"]["path"].endswith("/windows_script/" + REPORT_NAME)
+    assert hashlib.sha256(report_bytes).hexdigest() == summary["report"]["sha256"]
+    assert len(json.loads(report_bytes)["affected_files"]) == 25
 
 def test_local_exclusions_accepts_extended_windows_build_script_keys(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

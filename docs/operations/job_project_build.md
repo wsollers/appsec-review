@@ -423,3 +423,13 @@ Visual C++ `.sln`/`.vcxproj` MSBuild units as `unavailable_native_project_toolch
 `COMPLETED_WITH_GAPS`) without attempting Linux C++ compilation, any cross-platform helper projects
 still build normally, and `job_codeql_analysis` imports and analyzes every configured external
 database.
+
+After a successful `cpp` build script, the receipt records which source files the CodeQL extractor
+stopped reading partway, taken from the logs in `codeql-db/log/extractor`. The usual cause is a header
+the compiler could open and the extractor could not. The rest of such a file is missing from the
+database although the file is in the source archive. The build stays `SUCCEEDED` and raises
+`codeql_extraction_incomplete`; the Windows path limit is named as the likely cause only for header
+paths of 260 or more characters. `codeql_extraction_not_fully_checked` means logs were missing,
+unreadable or over the reading limits, so a count of zero is not a clean result. The receipt's
+`codeql_extraction` holds the counts and the first 20 files, and `codeql-extractor-failures.json`,
+beside the database, holds the full list.

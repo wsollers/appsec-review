@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from appsec_review.config.windows_build_script import WindowsBuildScriptSettings, build_windows_script_argv
+from appsec_review.container_runtime import codeql_extractor_logs as extractor_logs
 from appsec_review.container_runtime.windows_codeql_build import (
     WindowsCodeQLBuildResult,
     execute_windows_codeql_container_build,
@@ -15,7 +16,7 @@ from appsec_review.jobs.artifact_kinds import binary_role
 from appsec_review.jobs.artifacts import PROBE_WORKSPACES
 from appsec_review.runtime import UnitContext, execution_safety as safety
 from appsec_review.runtime.artifacts import sanitize_instance_slug
-from appsec_review.storage import canonical_json, file_sha256
+from appsec_review.storage import atomic_json, canonical_json, file_sha256
 
 RECEIPT_SCHEMA = "appsec-review/language-build-receipt/1"
 EXECUTOR_IDENTITY = "appsec-review/windows-codeql-container-executor/1"
@@ -140,4 +141,17 @@ def execute_windows_script_build(
         "archived_source_file_count": result.archived_source_file_count,
         "codeql_version": result.codeql_version,
     }
+    if result.language == "cpp":
+        # Files the extractor gave up on are a coverage gap in a build that still succeeded.
+        extraction = extractor_logs.scan_extractor_logs(result.database_dir, settings.source_root)
+        report_path = out_root / extractor_logs.REPORT_NAME
+        atomic_json(report_path, extraction)
+        receipt["codeql_extraction"] = {
+            **extractor_logs.extraction_summary(extraction),
+            "report": {
+                "path": report_path.relative_to(unit.job.run_root).as_posix(),
+                "sha256": file_sha256(report_path),
+            },
+        }
+        receipt["gaps"].extend(extractor_logs.extraction_gaps(extraction))
     return receipt
