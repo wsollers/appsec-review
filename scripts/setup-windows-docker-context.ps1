@@ -25,8 +25,8 @@ $dockerd = 'C:\Program Files\Docker\Docker\resources\dockerd.exe'
 $docker  = 'C:\Program Files\Docker\Docker\resources\bin\docker.exe'
 if (-not (Test-Path -LiteralPath $dockerd)) { throw "dockerd.exe not found at $dockerd" }
 
-$wslIpRaw = (wsl.exe -d $WslDistro -- bash -lc "ip route show default | awk '{print `$3}'" 2>$null | Select-Object -First 1)
-$wslGatewayIp = ([string]$wslIpRaw).Trim()
+$routeLine = [string](wsl.exe -d $WslDistro -- ip route show default 2>$null | Select-Object -First 1)
+$wslGatewayIp = if ($routeLine -match 'via\s+(\d+\.\d+\.\d+\.\d+)') { $Matches[1] } else { '' }
 if ($wslGatewayIp -notmatch '^\d+\.\d+\.\d+\.\d+$') {
     throw "Could not determine WSL host gateway IP from distro '$WslDistro' (got '$wslGatewayIp')."
 }
