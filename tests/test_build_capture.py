@@ -234,7 +234,9 @@ def test_strace_normalizer_records_what_a_detached_row_establishes(tmp_path: Pat
         "1700000000.000011 ???( <detached ...>\n"
         "1700000000.000012 syscall_0xfffffffffffffffe(0xc000027f01, 0, 0, 0x7008a0f80010, 0, 0x2 <detached ...>\n"
         "1700000000.000013 syscall_0x2f0(0x200, 0x2e6, 0x17, 0x734056651010, 0x5, 0x734056652010 <detached ...>\n"
-        "1700000000.000014 futex(0xc000080148, FUTEX_WAIT_PRIVATE, 0, NULL <detached ...>\n",
+        "1700000000.000014 futex(0xc000080148, FUTEX_WAIT_PRIVATE, 0, NULL <detached ...>\n"
+        # strace saw this thread exit before it could decode the call.
+        "1700000000.000015 ???()                 = ?\n",
         encoding="utf-8")
     assert record_strace_files((trace,), recorder) == ()
     stdout, stderr = recorder.root / "stdout", recorder.root / "stderr"
@@ -245,7 +247,7 @@ def test_strace_normalizer_records_what_a_detached_row_establishes(tmp_path: Pat
     record = json.loads(path.read_text(encoding="utf-8"))
     assert record["coverage"] == {"complete": True, "gaps": []}
     assert record["events"]["counts"] == {"file_open": 2, "process_exec": 4, "process_exit": 2}
-    assert record["events"]["thread_teardown_rows"] == 6
+    assert record["events"]["thread_teardown_rows"] == 7
     rows = [json.loads(line) for line in (recorder.root / "events.jsonl").read_text().splitlines()]
     assert [row["exit_code"] for row in rows if row["kind"] == "process_exit"] == [3, 0]
     executed = [row for row in rows if row["kind"] == "process_exec"]
@@ -273,10 +275,12 @@ def test_strace_normalizer_keeps_lost_outcomes_as_collector_errors(tmp_path: Pat
         # A row that is not exactly a detached call is not interpreted at all.
         "1700000000.000006 exit_group(? <detached ...>\n"
         "1700000000.000007 ???( <detached ...> trailing\n"
+        "1700000000.000007 ???() = 0\n"
+        "1700000000.000007 ???(0x3) = ?\n"
         '1700000000.000008 execve("/usr/bin/cc", ["cc"], [] <unknown ...>\n'
         "exit_group(0 <detached ...>\n", encoding="utf-8")
     errors = record_strace_files((lost,), recorder)
-    assert errors == tuple(f"unparsed trace row: trace.52:{line}" for line in range(7, 10))
+    assert errors == tuple(f"unparsed trace row: trace.52:{line}" for line in range(7, 12))
     stdout, stderr = recorder.root / "stdout", recorder.root / "stderr"
     stdout.write_bytes(b"")
     stderr.write_bytes(b"")
