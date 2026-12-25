@@ -62,10 +62,14 @@ python3 -c 'import json,pathlib; print(json.dumps({n: pathlib.Path(n).read_text(
 
 $certJson = ($genScript | wsl.exe -d $WslDistro -- bash -e) -join "`n"
 $certs = $certJson | ConvertFrom-Json
+$srvKeyPath = Join-Path $tlsDir 'server-key.pem'
+if (Test-Path -LiteralPath $srvKeyPath) {
+    & icacls.exe $srvKeyPath /grant 'Administrators:(F)' *> $null
+}
 foreach ($name in @('ca.pem', 'server-cert.pem', 'server-key.pem')) {
     [System.IO.File]::WriteAllText((Join-Path $tlsDir $name), [string]$certs.$name, [System.Text.Encoding]::ASCII)
 }
-& icacls.exe (Join-Path $tlsDir 'server-key.pem') /inheritance:r /grant:r 'SYSTEM:(R)' 'Administrators:(R)' *> $null
+& icacls.exe $srvKeyPath /inheritance:r /grant:r 'SYSTEM:(F)' 'Administrators:(F)' *> $null
 
 # Allow WSL -> Windows mTLS TCP port in both Windows Firewall and Hyper-V WSL Firewall.
 $ruleName = 'AppSec-Review-Docker-Windows-mTLS'
