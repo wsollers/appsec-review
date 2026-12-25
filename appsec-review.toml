@@ -1353,6 +1353,9 @@ output_bytes = 33554432
 # Deprecated compatibility spelling: only false is accepted; production never runs extra probes.
 force_buildability_probe = false
 repair_attempts = 6
+# "planner" keeps an admitted planner CMake recipe as written; "full_build" always builds every
+# default target offline. A refused planner recipe falls back to the full build either way.
+cmake_recipe_preference = "planner"
 
 [jobs.job_project_build.settings.build_selection]
 schema = "appsec-review/build-selection-policy/1"

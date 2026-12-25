@@ -38,10 +38,17 @@ scope does not supply an ISA, SDK, deployment target, device kind or hardware ge
 native stages still need explicit supported target proof, and 32-bit proof remains incompatible
 unless the ISA is listed in the selection policy's `allowed_32bit_isas` (default `["wasm32"]`).
 
-The marker-derived CMake recipe is a fallback only when no recipe was selected. An existing
-recipe keeps its build directory, required output paths, configure options, target selection,
-working directories, environment and dependency files together; planning does not silently
-move its outputs to `build/` or replace specific artifacts with a generic directory requirement.
+The marker-derived CMake recipe builds every default target offline. It is used when no recipe
+was selected, when the accepted refinement refuses the planner's recipe (for example
+`network_required`), or for every planner CMake recipe when `cmake_recipe_preference` is
+`"full_build"`. It is taken only if the refinement admits it; otherwise the planner's recipe and
+its blockers stay. Each decision is listed under `recipe_replacements` in the plan output and the
+accepted dispatch document, with the full planner recipe, its hash and the reasons, and in a
+`CMAKE_RECIPE_SELECTED` event. A preferred full build that was refused is also a named gap.
+Any other admitted recipe keeps its build directory, required output paths, configure options,
+target selection, working directories, environment and dependency files together; planning does
+not silently move its outputs to `build/` or replace specific artifacts with a generic directory
+requirement. Selected recipe revisions are never replaced.
 The existing default-image/package-hint policy and recipe/refinement admission still apply.
 
 Checkpoint and whole-job reuse distinguish `plan.load_recipes.actions` and the accepted
@@ -155,6 +162,7 @@ skipped result, the later successful verification and the remaining coverage bou
 | `artifact_count_limit` | 10000 | retained project probe-helper artifact bound |
 | `force_buildability_probe` | false | deprecated; only `false` accepted, `true` rejected |
 | `repair_attempts` | 3 | retained legacy image-repair helper bound, integer 3-10; not an automatic production retry loop |
+| `cmake_recipe_preference` | `"planner"` | `"planner"` keeps an admitted planner CMake recipe; `"full_build"` always prefers the offline build of every default target, so coverage does not depend on the planner's choice of targets |
 | `build_capture.event_count_limit` | 250000 | job override of the global `[build_capture]` limit |
 | `build_capture.retain_raw_traces` | true | keep secret-scanned, hashed raw strace files under `raw-traces/` (debug period; see language-build.md) |
 | `build_capture.raw_trace_bytes_limit` | 67108864 | retained raw-trace bytes per command; truncation is flagged in `record.json` |
@@ -399,6 +407,7 @@ Execution changes affect only new attempts. Coverage changes preserve accepted r
 | --- | --- |
 | `workers` | Structural plan metadata, not a job-local pool control; use the listed pool/scheduler settings. |
 | `settings.force_buildability_probe` | Changes dispatch, required evidence, retry policy not explicitly declared, or selected feature behavior; not an execution capacity. |
+| `settings.cmake_recipe_preference` | Changes dispatch, required evidence, retry policy not explicitly declared, or selected feature behavior; not an execution capacity. |
 | `settings.unity.enabled` | Changes dispatch, required evidence, retry policy not explicitly declared, or selected feature behavior; not an execution capacity. |
 | `settings.build_capture.event_count_limit` | Capture/trace limit is part of required kernel evidence and secret-handling custody; changing it can alter protected trace completeness/retention. |
 | `settings.build_capture.retain_raw_traces` | Changes dispatch, required evidence, retry policy not explicitly declared, or selected feature behavior; not an execution capacity. |

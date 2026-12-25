@@ -113,6 +113,7 @@ def test_validation_refuses_a_changed_topology_or_task_order() -> None:
 
 @pytest.mark.parametrize(("settings_change", "message"), [
     ({"force_buildability_probe": "yes"}, "force_buildability_probe must be boolean"),
+    ({"cmake_recipe_preference": "full"}, "cmake_recipe_preference must be one of: planner, full_build"),
     ({"repair_attempts": 2}, "repair_attempts must be an integer between 3 and 10"),
     ({"repair_attempts": 11}, "repair_attempts must be an integer between 3 and 10"),
     ({"repair_attempts": True}, "repair_attempts must be an integer between 3 and 10"),
@@ -128,7 +129,7 @@ def test_validation_refuses_a_changed_topology_or_task_order() -> None:
     ({"model": {"__set__": {"retries": -1}}}, "repair model retries must be an integer between 0 and 10"),
     ({"model": {"__set__": {"retries": 11}}}, "repair model retries must be an integer between 0 and 10"),
     ({"model": {"__set__": {"retries": "2"}}}, "repair model retries must be an integer between 0 and 10"),
-], ids=["force-string", "attempts-low", "attempts-high", "attempts-bool", "model-partial", "model-missing-key",
+], ids=["force-string", "cmake-preference", "attempts-low", "attempts-high", "attempts-bool", "model-partial", "model-missing-key",
         "model-unknown-key", "model-empty-provider", "model-nonstring-name",
         "model-enabled", "model-zero", "model-string",
         "model-retries-bool", "model-retries-negative", "model-retries-high", "model-retries-string"])

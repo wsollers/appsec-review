@@ -621,10 +621,12 @@ inside its matching image profile and matching accepted refinement. Recognized b
 leave named gaps; unexpected bugs and integrity failures block publication. Static environment
 availability is persisted and rechecked, never substituted for recipe-enforced target proof.
 
-`job_project_build` resolves native CMake recipes deterministically from an accepted
-`CMakeLists.txt` marker. That narrow policy takes precedence over model-proposed CMake commands,
-is validated by the same recipe allowlist, and is marked `deterministic-cmake-marker`; it does not
-generalize to ambiguous build systems. Project-build prepares images and dispatches; generic probes
+`job_project_build` can derive a native CMake recipe deterministically from an accepted
+`CMakeLists.txt` marker. It uses that recipe when the plan has none, when the accepted refinement
+refuses the model-proposed one, or when `cmake_recipe_preference` is `"full_build"`; an admitted
+model recipe is otherwise kept unchanged. The derived recipe passes the same allowlist and
+refinement, is marked `deterministic-cmake-marker`, and leaves a `recipe_replacements` record when
+it displaces a model recipe; it does not generalize to ambiguous build systems. Project-build prepares images and dispatches; generic probes
 are compatibility no-ops, not a second compilation. Authoritative language-build iterations use
 the existing bounded recovery path. The image-repair schema permits only typed, bounded data: a complete apt package set, a
 complete environment drawn from a per-family allowlist, a package manager the family image already
