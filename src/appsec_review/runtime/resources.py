@@ -11,6 +11,7 @@ import math
 import os
 from pathlib import Path
 import re
+import signal
 import time
 from typing import Iterator
 from uuid import uuid4
@@ -277,6 +278,17 @@ def tracked_container(name: str, runner, *, label: str):
     finally:
         with safety.cleanup_scope():
             _remove_tracked_container(name, runner, label=label)
+
+
+def _kill_container_clients(name: str) -> None:
+    """Kill a dead worker's ``docker run`` client, which could still be about to start ``name``."""
+    for entry in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            argv = entry.read_bytes().split(b"\0")
+            if Path(os.fsdecode(argv[0])).name == "docker" and os.fsencode(name) in argv:
+                os.kill(int(entry.parent.name), signal.SIGKILL)
+        except (OSError, ValueError):
+            continue
 
 
 def _remove_tracked_container(name: str, runner, *, label: str):
@@ -662,6 +674,89 @@ class ResourceAdmission:
                 atomic_json(path, state)
         return removed
 
+    def _settle(self, active: ActiveLease) -> bool:
+        """Release a finished lease, or quarantine it while anything it started may still run."""
+        lease_id = active.lease_id
+        path = self.root / "leases.json"
+        lease_file = self.leases_dir / f"{lease_id}.json"
+        if not active.containers and not active.builds and not active.quarantine:
+            # Direct atomic unlink frees per-lease directory capacity immediately outside admission.lock.
+            lease_file.unlink(missing_ok=True)
+            retained = False
+            if path.exists():
+                with bounded_file_lock(self.root / "admission.lock", 30):
+                    if path.exists():
+                        state = json.loads(path.read_text(encoding="utf-8"))
+                        if isinstance(state.get("leases"), dict) and lease_id in state["leases"]:
+                            del state["leases"][lease_id]
+                            _replace_ledger_no_fsync(path, state)
+        else:
+            with bounded_file_lock(self.root / "admission.lock", 30):
+                state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {
+                    "schema": "appsec-review/resource-leases/1", "leases": {}}
+                dir_leases = _scan_lease_dir(self.leases_dir)
+                leases = _effective_leases(
+                    state.get("leases", {}), dir_leases, leases_dir_exists=True
+                )
+                if lease_id not in leases:
+                    lease_file.unlink(missing_ok=True)
+                    raise ValueError("active resource lease disappeared")
+                lease = leases[lease_id]
+                lease_file.unlink(missing_ok=True)
+                retained = bool(lease.get("containers") or lease.get("builds") or lease.get("quarantine"))
+                if retained:
+                    reason = ("image_builder_cleanup_unconfirmed"
+                              if lease.get("builds") and not lease.get("containers")
+                              else "container_death_unconfirmed")
+                    lease["quarantine"] = lease.get("quarantine", reason)
+                    lease["owner_finished"] = True
+                    leases[lease_id] = lease
+                    state["leases"] = leases
+                    atomic_json(path, state)
+                else:
+                    leases.pop(lease_id, None)
+                    state["leases"] = leases
+                    _replace_ledger_no_fsync(path, state)
+        return retained
+
+    def settle_dead_owner(self, pid: int, identity: str, runner) -> list[tuple[str, dict, bool]]:
+        """Finish the leases a killed process left open, stopping their containers first.
+
+        A killed process runs no cleanup of its own, so its containers keep running and its leases
+        keep counting against the budget. The caller must be the parent that reaped ``pid``: that is
+        the proof that nothing else will use or release them. Leases with image builds or a native
+        engine scope belong to the builder's own reconciler and stay. Returns each lease id, its
+        recorded entry and whether it had to be quarantined.
+        """
+        path = self.root / "leases.json"
+        state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        leases = _effective_leases(state.get("leases", {}), _scan_lease_dir(self.leases_dir),
+                                   leases_dir_exists=self.leases_dir.is_dir())
+        settled = []
+        for lease_id, entry in sorted(leases.items()):
+            if (entry.get("pid") != pid or entry.get("process_identity") != identity
+                    or any(entry.get(name) for name in (
+                        "persistent", "owner_finished", "quarantine", "builds", "native_engine_scope"))):
+                continue
+            admission = ResourceAdmission(
+                self.root.parent, self.budget,
+                require_container_removal=entry.get("container_cleanup") == "removed")
+            active = ActiveLease(admission, lease_id, Reservation(**entry["reservation"]),
+                                 containers=list(entry.get("containers", ())))
+            token = _ACTIVE.set(active)
+            try:
+                with safety.cleanup_scope():
+                    for name in list(active.containers):
+                        _kill_container_clients(name)
+                        try:
+                            _remove_tracked_container(name, runner, label="Orphaned")
+                        except RuntimeError:
+                            continue
+            finally:
+                _ACTIVE.reset(token)
+            settled.append((lease_id, entry, admission._settle(active)))
+        return settled
+
     @contextmanager
     def reserve(self, request: Reservation, *, events: EventLog, action: str,
                 timeout_seconds: int = 3600, unit_id: str | None = None,
@@ -747,44 +842,7 @@ class ResourceAdmission:
             with active.execution_lock:
                 active.closed = True
             _ACTIVE.reset(token)
-            if not active.containers and not active.builds and not active.quarantine:
-                # Direct atomic unlink frees per-lease directory capacity immediately outside admission.lock.
-                lease_file.unlink(missing_ok=True)
-                retained = False
-                if path.exists():
-                    with bounded_file_lock(self.root / "admission.lock", 30):
-                        if path.exists():
-                            state = json.loads(path.read_text(encoding="utf-8"))
-                            if isinstance(state.get("leases"), dict) and lease_id in state["leases"]:
-                                del state["leases"][lease_id]
-                                _replace_ledger_no_fsync(path, state)
-            else:
-                with bounded_file_lock(self.root / "admission.lock", 30):
-                    state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {
-                        "schema": "appsec-review/resource-leases/1", "leases": {}}
-                    dir_leases = _scan_lease_dir(self.leases_dir)
-                    leases = _effective_leases(
-                        state.get("leases", {}), dir_leases, leases_dir_exists=True
-                    )
-                    if lease_id not in leases:
-                        lease_file.unlink(missing_ok=True)
-                        raise ValueError("active resource lease disappeared")
-                    lease = leases[lease_id]
-                    lease_file.unlink(missing_ok=True)
-                    retained = bool(lease.get("containers") or lease.get("builds") or lease.get("quarantine"))
-                    if retained:
-                        reason = ("image_builder_cleanup_unconfirmed"
-                                  if lease.get("builds") and not lease.get("containers")
-                                  else "container_death_unconfirmed")
-                        lease["quarantine"] = lease.get("quarantine", reason)
-                        lease["owner_finished"] = True
-                        leases[lease_id] = lease
-                        state["leases"] = leases
-                        atomic_json(path, state)
-                    else:
-                        leases.pop(lease_id, None)
-                        state["leases"] = leases
-                        _replace_ledger_no_fsync(path, state)
+            retained = self._settle(active)
             events.write("RESOURCE_QUARANTINED" if retained else "RESOURCE_RELEASED",
                          **correlation)
 

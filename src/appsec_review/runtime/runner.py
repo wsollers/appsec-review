@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 from collections.abc import Mapping as _MappingBase
+from contextlib import suppress
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -42,6 +43,7 @@ from appsec_review.runtime.artifacts import (
 )
 from appsec_review.runtime.contracts import TargetAccess
 from appsec_review.runtime.job import Job, JobContext
+from appsec_review.runtime.resources import ResourceAdmission
 from appsec_review.runtime.resume import (
     ResumePlanner,
     current_instance_attempts,
@@ -695,6 +697,30 @@ class JobRunner:
         if target_root is not None:
             self.config.review_policy.check_target(target_root)
         del source_fingerprint
+
+    @staticmethod
+    def _dead_worker_settler(context: JobContext) -> Callable[[int, str], None]:
+        """Stop a dead isolated worker's containers and free the capacity it still holds."""
+        def settle(pid: int, identity: str) -> None:
+            from appsec_review.container_runtime.executor import _default_runner
+
+            def docker(argv: tuple[str, ...], timeout: int) -> tuple[int | None, bytes, bytes, bool]:
+                done = _default_runner(argv, timeout)
+                return done.exit_code, done.stdout, done.stderr, done.timed_out
+
+            try:
+                settled = ResourceAdmission(
+                    context.metadata_root, context.review_policy.resources,
+                ).settle_dead_owner(pid, identity, docker)
+                for lease_id, entry, retained in settled:
+                    context.events.write(
+                        "RESOURCE_QUARANTINED" if retained else "RESOURCE_RELEASED",
+                        span_id=lease_id, operation_id=entry["action"], reason="owner_process_died")
+            except Exception as exc:  # noqa: BLE001 - the worker's own failure is the one to report
+                with suppress(OSError):
+                    context.events.write("RESOURCE_SETTLEMENT_FAILED", owner_pid=pid,
+                                         error=f"{type(exc).__name__}: {exc}"[:2048])
+        return settle
 
     def _context(self, job: Job, claim: Mapping[str, Any]) -> JobContext:
         safety.check_running()
@@ -1389,6 +1415,7 @@ class JobRunner:
             orchestrator=str(orchestration.get("system") or "dagster"),
             cleanup_dirs=(unit_root,),
             scratch_root=unit_root / ".oom_guard",
+            on_worker_death=self._dead_worker_settler(context),
         )
         if not guarded.degraded:
             return dict(guarded.value)
@@ -1669,6 +1696,7 @@ class JobRunner:
             trigger=context.trigger,
             orchestrator=str(orchestration.get("system") or "dagster"),
             cleanup_dirs=(context.attempt_root,),
+            on_worker_death=self._dead_worker_settler(context),
         )
         if not guarded.degraded:
             return dict(guarded.value)
@@ -1860,6 +1888,7 @@ class JobRunner:
             trigger=context.trigger,
             orchestrator=str(orchestration.get("system") or "dagster"),
             cleanup_dirs=(context.attempt_root,),
+            on_worker_death=self._dead_worker_settler(context),
         )
         if not guarded.degraded:
             return dict(guarded.value)

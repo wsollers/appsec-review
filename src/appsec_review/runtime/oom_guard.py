@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 from appsec_review.interchange import GapCode, ProducerStatus, producer_gap
 from appsec_review.observability import PipelineLog
 from appsec_review.runtime import execution_safety as safety
+from appsec_review.runtime.resources import process_identity
 from appsec_review.signing.core import SignatureVerificationError
 from appsec_review.signing.sitecustomize_shim import EXIT_VERIFICATION_FAILED
 from appsec_review.storage import FileLock, atomic_bytes, atomic_json, file_sha256
@@ -915,11 +916,15 @@ def run_in_isolated_worker(
     oom_score_adj: int = OOM_SCORE_ADJ_TARGET,
     telemetry_fn: Callable[[], MemorySnapshot] = sample_memory_telemetry,
     start_method: str | None = None,
+    on_worker_death: Callable[[int, str], None] | None = None,
 ) -> tuple[bool, Any, FaultRecord | None]:
     """Run ``fn`` inside an isolated inner child subprocess with oom_score_adj=+500.
 
     Returns ``(True, value, None)`` on clean completion, ``(False, None, FaultRecord)`` on a
     recoverable crash/OOM/unit fault, or immediately re-raises fail-closed exceptions.
+
+    ``on_worker_death`` gets the worker's pid and process identity once it is dead and reaped
+    without a clean exit. Such a worker ran no cleanup, so its resource leases are still held.
     """
     safety.check_running()
     before = telemetry_fn()
@@ -969,6 +974,12 @@ def run_in_isolated_worker(
         worker_pid = proc.pid
         if worker_pid is not None:
             apply_child_oom_score_adj(worker_pid, oom_score_adj)
+        # Read before the join reaps the worker: afterwards the pid can belong to another process.
+        worker_identity = process_identity(worker_pid) if worker_pid is not None else None
+
+        def worker_died() -> None:
+            if on_worker_death is not None and worker_pid is not None and worker_identity is not None:
+                on_worker_death(worker_pid, worker_identity)
 
         try:
             proc.join()
@@ -983,9 +994,12 @@ def run_in_isolated_worker(
                         proc.join(timeout=0.5)
                 except OSError:
                     pass
+            worker_died()
             raise
 
         exit_code = int(proc.exitcode if proc.exitcode is not None else -1)
+        if exit_code != 0:
+            worker_died()
         after = telemetry_fn()
 
         # Respect stop-on-first-error / run cancellation immediately before classifying crashes.
@@ -1098,6 +1112,7 @@ def execute_with_oom_guard(
     clock_fn: Callable[[], float] = time.monotonic,
     max_quiesce_seconds: float | None = None,
     poll_quiesce_seconds: float | None = None,
+    on_worker_death: Callable[[int, str], None] | None = None,
 ) -> GuardedExecutionOutcome:
     """Execute ``fn`` with Layer-1 fault trap, graceful quiesce, reduced-concurrency retry, and gap fallback."""
     step_id, task_id = _split_step_task(unit_id)
@@ -1112,6 +1127,7 @@ def execute_with_oom_guard(
         scratch_root=scratch_root,
         env_overrides={},
         telemetry_fn=telemetry_fn,
+        on_worker_death=on_worker_death,
     )
     if ok_1:
         shutil.rmtree(scratch_root, ignore_errors=True)
@@ -1201,6 +1217,7 @@ def execute_with_oom_guard(
         scratch_root=scratch_root,
         env_overrides=retry_env,
         telemetry_fn=telemetry_fn,
+        on_worker_death=on_worker_death,
     )
     retry_duration_ms = max(0, int((clock_fn() - retry_started) * 1000))
     shutil.rmtree(sqlite_tmpdir, ignore_errors=True)

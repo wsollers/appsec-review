@@ -529,6 +529,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5295 | [Finish the fallback for refused model calls](#t-5295-finish-the-fallback-for-refused-model-calls) | review | open |
 | T-5296 | [Complete the source-only judgment after its first reviews](#t-5296-complete-the-source-only-judgment-after-its-first-reviews) | review | open |
 | T-5297 | [Refute findings about code that no input can reach](#t-5297-refute-findings-about-code-that-no-input-can-reach) | native | open |
+| T-5298 | [Free the leases of a killed step process or stack](#t-5298-free-the-leases-of-a-killed-step-process-or-stack) | pipeline | open |
 
 ## Active entries
 
@@ -6983,6 +6984,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Prove that the place is never reached, on a model in which every compiled definition of the place ends with an error instead. A definition where that changes nothing leaves the finding undecided. The error must be one that the frozen statement forbids, not one it excuses. Every path to the place needs a branch that an agreed input ran and left the other way, because otherwise the model of the branch itself is untested. Any run of the compiled program that reaches the place contradicts the proof, also one of the input search and one that proves nothing else. Give such a refutation its own mark in the result.
 - **Done when:** unit tests show a refutation for an unreachable place, and that a wrong model of the branch before it, an excused error, a definition without the place and a native run that reaches it each prevent one.
 - **Refs:** `src/appsec_review/lean/determination/reached.py`, `src/appsec_review/lean/determination/acceptance.py`, `docs/operations/job_lean_determination.md`
+
+### T-5298 — Free the leases of a killed step process or stack
+
+- **State:** open
+- **Area:** pipeline
+- **Why:** a resource lease is freed by the process that took it, or by the step process when that worker dies. If the step process or its container is killed, nothing frees the lease, and it holds CPU and memory until later jobs time out waiting. Another container cannot tell that the owner is dead, because process ids are local to a container.
+- **Scope:** Record which container an owner ran in. Before the first job of a run starts, free leases whose owner's container is confirmed gone and whose tool containers are confirmed stopped. Leave persistent leases and image builds to their own reconcilers.
+- **Done when:** a unit test kills a step process that holds a lease, and the next run frees it before its first job. A second shows that an owner in another, running container keeps its lease.
+- **Refs:** `src/appsec_review/runtime/resources.py`, `src/appsec_review/runtime/runner.py`, `docs/operations/recovery-repair.md`
 
 ## Legacy backlog
 
