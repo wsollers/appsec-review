@@ -5,13 +5,14 @@ Only the sanitizer builds can show these: the unit tests cannot compile the harn
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from appsec_review.lean.compare.inputs import Buffer, Case
-from appsec_review.lean.compare.judge import ANOTHER_ERROR, OTHER_PATH, UNOBSERVED, Run, same_path
+from appsec_review.lean.compare.inputs import Buffer, Case, read_case
+from appsec_review.lean.compare.judge import ANOTHER_ERROR, LEFT_UNKNOWN, OTHER_PATH, UNOBSERVED, Run, same_path
 from appsec_review.lean.compare.run import Comparer, Comparison
 from appsec_review.lean.extract import leanprint
 from tests.integration.lean_compare.containers import comparer_for
@@ -354,6 +355,8 @@ UNDECIDED = {
     "extend": "the model does not describe this step: strncat from the text that it extends",
     # With the length of a string that nobody set, the build that checks addresses reads on and stops later.
     "ends_with": ANOTHER_ERROR,
+    # An ``Owner`` that leaves the function. The harness of the model does not run its destructor.
+    "again": LEFT_UNKNOWN,
 }
 #: Structures in a register, with three bytes that belong to no member.
 HELD = ("answer", "half_answer", "use_half", "relay", "take_answer")
@@ -425,6 +428,15 @@ def test_both_sides_agree(results: dict[str, Comparison], name: str) -> None:
     assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
     assert set(r.inconclusive) <= {UNDECIDED.get(name)}
     assert r.agreed + sum(r.inconclusive.values()) == 60
+
+
+def test_again_is_undecided_only_for_an_owner(results: dict[str, Comparison]) -> None:
+    """Every input for which ``fail`` throws an ``Owner``, and no other."""
+    rows = [json.loads(line) for line in results["again"].transcript.splitlines()]
+    found = [(read_case(row["case"]).args[0][1], row["result"]) for row in rows if "case" in row]
+    owners = [n for n, _ in found if int(n) % 8 == 4]
+    assert owners and len(found) == 60
+    assert [n for n, result in found if result == "inconclusive"] == owners
 
 
 def test_the_one_character_that_std_string_copies_past_the_end_is_seen(native: dict[str, list[Run]]) -> None:
