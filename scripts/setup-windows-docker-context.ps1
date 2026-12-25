@@ -4,8 +4,8 @@
 Configure mutual-TLS access from a local WSL2 Dagster checkout to the host's
 docker-windows container engine and provision the offline private network.
 Binds strictly to 127.0.0.1 and the local WSL host gateway IP (never 0.0.0.0),
-and registers an S4U startup task under the distro owner account so WSL wakes
-before docker-windows binds its listener after a reboot.
+keeps the WSL distro awake via a background keepalive process, and registers an
+S4U startup task under the distro owner account.
 #>
 [CmdletBinding()]
 param(
@@ -21,6 +21,18 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function Invoke-NativeCapture {
+    param([Parameter(Mandatory = $true)][string]$FilePath, [string[]]$Arguments = @())
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = @(& $FilePath @Arguments 2>$null)
+        return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Lines = $out; Text = ($out -join "`n").Trim() }
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
 $dockerd = 'C:\Program Files\Docker\Docker\resources\dockerd.exe'
 $docker  = 'C:\Program Files\Docker\Docker\resources\bin\docker.exe'
 if (-not (Test-Path -LiteralPath $dockerd)) { throw "dockerd.exe not found at $dockerd" }
@@ -29,8 +41,12 @@ if ([string]::IsNullOrWhiteSpace($WslOwnerAccount)) {
     $WslOwnerAccount = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 }
 
-& wsl.exe -d $WslDistro -- true *> $null
-$routeLine = [string](wsl.exe -d $WslDistro -- ip route show default 2>$null | Select-Object -First 1)
+# Wake the WSL distro and start a background sleep-infinity keepalive so vmIdleTimeout does not stop it.
+$null = Invoke-NativeCapture -FilePath 'wsl.exe' -Arguments @('-d', $WslDistro, '--', 'true')
+Start-Process -FilePath 'wsl.exe' -ArgumentList @('-d', $WslDistro, '--', 'sh', '-c', 'pgrep -f "appsec-wsl-keepalive" >/dev/null || exec -a appsec-wsl-keepalive sleep infinity') -WindowStyle Hidden | Out-Null
+
+$routeRes = Invoke-NativeCapture -FilePath 'wsl.exe' -Arguments @('-d', $WslDistro, '--', 'ip', 'route', 'show', 'default')
+$routeLine = if ($routeRes.Lines.Count -gt 0) { [string]$routeRes.Lines[0] } else { '' }
 $wslGatewayIp = if ($routeLine -match 'via\s+(\d+\.\d+\.\d+\.\d+)') { $Matches[1] } else { '' }
 if ($wslGatewayIp -notmatch '^\d+\.\d+\.\d+\.\d+$') {
     throw "Could not determine WSL host gateway IP from distro '$WslDistro' (got '$routeLine')."
@@ -72,16 +88,24 @@ chmod 0600 "`$HOME/.config/appsec-review/msvc-docker-certs/"*.pem
 python3 -c 'import json,pathlib; print(json.dumps({n: pathlib.Path(n).read_text() for n in ("ca.pem","server-cert.pem","server-key.pem")}))'
 "@
 
-$certJson = ($genScript | wsl.exe -d $WslDistro -- bash -e) -join "`n"
-$certs = $certJson | ConvertFrom-Json
+$prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+try {
+    $certLines = @($genScript | wsl.exe -d $WslDistro -- bash -e 2>$null)
+    $certRc = $LASTEXITCODE
+} finally { $ErrorActionPreference = $prevEap }
+if ($certRc -ne 0 -or $certLines.Count -eq 0) {
+    throw "Failed generating mTLS certificates inside WSL '$WslDistro' (exit $certRc)"
+}
+$certs = ($certLines -join "`n") | ConvertFrom-Json
+
 $srvKeyPath = Join-Path $tlsDir 'server-key.pem'
 if (Test-Path -LiteralPath $srvKeyPath) {
-    & icacls.exe $srvKeyPath /grant 'Administrators:(F)' *> $null
+    $null = Invoke-NativeCapture -FilePath 'icacls.exe' -Arguments @($srvKeyPath, '/grant', 'Administrators:(F)')
 }
 foreach ($name in @('ca.pem', 'server-cert.pem', 'server-key.pem')) {
     [System.IO.File]::WriteAllText((Join-Path $tlsDir $name), [string]$certs.$name, [System.Text.Encoding]::ASCII)
 }
-& icacls.exe $srvKeyPath /inheritance:r /grant:r 'SYSTEM:(F)' 'Administrators:(F)' *> $null
+$null = Invoke-NativeCapture -FilePath 'icacls.exe' -Arguments @($srvKeyPath, '/inheritance:r', '/grant:r', 'SYSTEM:(F)', 'Administrators:(F)')
 
 $ruleName = 'AppSec-Review-Docker-Windows-mTLS'
 Remove-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
@@ -103,14 +127,11 @@ $daemonCfg = [ordered]@{
     tlsverify = $true
     tlscacert = (Join-Path $tlsDir 'ca.pem')
     tlscert = (Join-Path $tlsDir 'server-cert.pem')
-    tlscert_wsl_ip = $wslGatewayIp
     tlskey = (Join-Path $tlsDir 'server-key.pem')
     'data-root' = $DataRoot
     pidfile = (Join-Path $DataRoot 'docker.pid')
     'exec-opts' = @('isolation=process')
 }
-# Note: dockerd rejects unknown keys in daemon.json; remove our tracking comment key before writing!
-$daemonCfg.Remove('tlscert_wsl_ip')
 $daemonCfgPath = Join-Path $cfgDir 'daemon.json'
 [System.IO.File]::WriteAllText($daemonCfgPath, ($daemonCfg | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
 
@@ -128,7 +149,6 @@ if ($svc) {
     New-Service -Name 'docker-windows' -BinaryPathName $binPath -DisplayName 'AppSec Review Windows Docker Engine' -StartupType Manual | Out-Null
 }
 
-# Register S4U AtStartup scheduled task under $WslOwnerAccount (WSL cannot run as LocalSystem!).
 $bootLogPath = Join-Path $logsDir 'boot-startup.log'
 $setupScriptSelf = Join-Path $DataRoot 'scripts\setup-windows-docker-context.ps1'
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $setupScriptSelf) | Out-Null
@@ -146,9 +166,12 @@ function Write-BootLog([string]`$msg) {
     Add-Content -LiteralPath `$logFile -Value `$line -Encoding UTF8
 }
 try {
-    Write-BootLog "Waking WSL distro '$WslDistro' as `$([Security.Principal.WindowsIdentity]::GetCurrent().Name)..."
-    & wsl.exe -d '$WslDistro' -- true *> `$null
-    `$route = [string](wsl.exe -d '$WslDistro' -- ip route show default 2>`$null | Select-Object -First 1)
+    Write-BootLog "Waking WSL distro '$WslDistro' + starting keepalive as `$([Security.Principal.WindowsIdentity]::GetCurrent().Name)..."
+    Start-Process -FilePath 'wsl.exe' -ArgumentList @('-d', '$WslDistro', '--', 'sh', '-c', 'pgrep -f "appsec-wsl-keepalive" >/dev/null || exec -a appsec-wsl-keepalive sleep infinity') -WindowStyle Hidden | Out-Null
+    Start-Sleep -Seconds 3
+    `$prev = `$ErrorActionPreference; `$ErrorActionPreference = 'Continue'
+    try { `$routeLines = @(wsl.exe -d '$WslDistro' -- ip route show default 2>`$null) } finally { `$ErrorActionPreference = `$prev }
+    `$route = if (`$routeLines.Count -gt 0) { [string]`$routeLines[0] } else { '' }
     `$gw = if (`$route -match 'via\s+(\d+\.\d+\.\d+\.\d+)') { `$Matches[1] } else { '' }
     if (`$gw -notmatch '^\d+\.\d+\.\d+\.\d+$') {
         throw "WSL gateway IP missing after wake (route='`$route')"
@@ -182,9 +205,8 @@ Register-ScheduledTask -TaskName $bootTaskName -Action $bootAction -Trigger $boo
 
 Start-Service -Name 'docker-windows'
 for ($i = 0; $i -lt 20; $i++) {
-    $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    try { $os = (& $docker -H $pipe info --format '{{.OSType}}' 2>$null); $rc = $LASTEXITCODE } finally { $ErrorActionPreference = $prevEap }
-    if ($rc -eq 0 -and $os -eq 'windows') { break }
+    $infoRes = Invoke-NativeCapture -FilePath $docker -Arguments @('-H', $pipe, 'info', '--format', '{{.OSType}}')
+    if ($infoRes.ExitCode -eq 0 -and $infoRes.Text -eq 'windows') { break }
     Start-Sleep -Seconds 1
 }
 
@@ -200,21 +222,14 @@ foreach ($l in $listeners) {
     }
 }
 
-$prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-try {
-    $netDriver = (& $docker -H $pipe network inspect $OfflineNetwork --format '{{.Driver}}' 2>$null)
-    $inspectRc = $LASTEXITCODE
-} finally { $ErrorActionPreference = $prevEap }
-if ($inspectRc -ne 0 -or [string]::IsNullOrWhiteSpace([string]$netDriver)) {
-    $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    try {
-        & $docker -H $pipe network create -d private --subnet $OfflineSubnet $OfflineNetwork *> $null
-        $createRc = $LASTEXITCODE
-    } finally { $ErrorActionPreference = $prevEap }
-    if ($createRc -ne 0) { throw "Failed creating private network '$OfflineNetwork'" }
+$netRes = Invoke-NativeCapture -FilePath $docker -Arguments @('-H', $pipe, 'network', 'inspect', $OfflineNetwork, '--format', '{{.Driver}}')
+$netDriver = $netRes.Text
+if ($netRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($netDriver)) {
+    $createRes = Invoke-NativeCapture -FilePath $docker -Arguments @('-H', $pipe, 'network', 'create', '-d', 'private', '--subnet', $OfflineSubnet, $OfflineNetwork)
+    if ($createRes.ExitCode -ne 0) { throw "Failed creating private network '$OfflineNetwork'" }
     $netDriver = 'private'
 }
-if (([string]$netDriver).Trim() -notin @('private', 'internal')) {
+if ($netDriver -notin @('private', 'internal')) {
     throw "Docker network '$OfflineNetwork' uses unexpected driver '$netDriver'; expected 'private' or 'internal'."
 }
 
@@ -231,4 +246,12 @@ os_type=`$(DOCKER_CONFIG="`$CFG" docker --context $ContextName info --format '{{
 net_drv=`$(DOCKER_CONFIG="`$CFG" docker --context $ContextName network inspect $OfflineNetwork --format '{{.Driver}}')
 echo "Verified WSL mTLS context '$ContextName': OSType=`$os_type Network=$OfflineNetwork(`$net_drv) BoundIPs=$($allowedBindIps -join ',') BootTask=S4U($WslOwnerAccount)"
 "@
-$ctxScript | wsl.exe -d $WslDistro -- bash -e
+$prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+try {
+    $ctxOut = @($ctxScript | wsl.exe -d $WslDistro -- bash -e 2>$null)
+    $ctxRc = $LASTEXITCODE
+} finally { $ErrorActionPreference = $prevEap }
+if ($ctxRc -ne 0) {
+    throw "Failed creating/verifying WSL Docker context '$ContextName' (exit $ctxRc)"
+}
+$ctxOut | ForEach-Object { Write-Host $_ }
