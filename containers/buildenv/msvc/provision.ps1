@@ -28,8 +28,8 @@ foreach ($file in $files) {
 }
 if ($expected.Count -ne 0) { throw 'Incomplete offline layout' }
 
-# Install pinned Microsoft Root CAs from the hash-verified offline layout so offline
-# Authenticode and channel verification succeed inside Server Core without internet access.
+# Install pinned Microsoft Root CAs and cryptographically root-chained intermediate CAs/CRLs
+# from the hash-verified offline layout so OpcVerifier and Authenticode succeed offline.
 $pinnedMsRoots = @('3B1EFD3A66EA28B16697394703A72CA340A05BD5','8F43288AD272F3103B6FB1428485EA3014C0BCFE')
 if (Test-Path -LiteralPath 'C:\layout\certificates' -PathType Container) {
     $rootStore = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root','LocalMachine')
@@ -44,6 +44,35 @@ if (Test-Path -LiteralPath 'C:\layout\certificates' -PathType Container) {
         }
     } finally {
         $rootStore.Close()
+    }
+    $intermDir = 'C:\layout\certificates\intermediates'
+    if (Test-Path -LiteralPath $intermDir -PathType Container) {
+        $caStore = [System.Security.Cryptography.X509Certificates.X509Store]::new('CA','LocalMachine')
+        $caStore.Open('ReadWrite')
+        try {
+            foreach ($icFile in Get-ChildItem -LiteralPath $intermDir -Filter '*.cer' -File) {
+                $icObj = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($icFile.FullName)
+                $chain = [System.Security.Cryptography.X509Certificates.X509Chain]::new()
+                $chain.ChainPolicy.RevocationMode = [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
+                if (-not $chain.Build($icObj)) {
+                    throw "Refusing intermediate CA $($icObj.Thumbprint): failed X.509 chain verification"
+                }
+                $termRoot = $chain.ChainElements[$chain.ChainElements.Count - 1].Certificate.Thumbprint
+                if ($termRoot -notin $pinnedMsRoots) {
+                    throw "Refusing intermediate CA $($icObj.Thumbprint): chains to unpinned root $termRoot"
+                }
+                $caStore.Add($icObj)
+            }
+        } finally {
+            $caStore.Close()
+        }
+    }
+    $crlDir = 'C:\layout\certificates\crls'
+    if (Test-Path -LiteralPath $crlDir -PathType Container) {
+        foreach ($crlFile in Get-ChildItem -LiteralPath $crlDir -Filter '*.crl' -File) {
+            & 'C:\Windows\System32\certutil.exe' -addstore -f CA $crlFile.FullName *> $null
+            & 'C:\Windows\System32\certutil.exe' -addstore -f Root $crlFile.FullName *> $null
+        }
     }
 }
 
