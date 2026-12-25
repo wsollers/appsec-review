@@ -3,12 +3,6 @@
 .SYNOPSIS
 Configure mutual-TLS access from a local WSL2 Dagster checkout to the host's
 docker-windows container engine (audit-codeql-windows:custom-2.27.0).
-.DESCRIPTION
-Generates an operator-private CA, server certificate, and client certificate in
-D:\docker-windows\tls using WSL openssl, configures the docker-windows Windows
-service with --tlsverify on TCP 2376 (restricted via Windows Firewall to loopback
-and the local WSL vEthernet interface), and creates the 'windows-codeql' Docker
-context in ~/.config/appsec-review/msvc-docker inside the target WSL distro.
 #>
 [CmdletBinding()]
 param(
@@ -28,13 +22,13 @@ if (-not (Test-Path -LiteralPath $dockerd)) { throw "dockerd.exe not found at $d
 $routeLine = [string](wsl.exe -d $WslDistro -- ip route show default 2>$null | Select-Object -First 1)
 $wslGatewayIp = if ($routeLine -match 'via\s+(\d+\.\d+\.\d+\.\d+)') { $Matches[1] } else { '' }
 if ($wslGatewayIp -notmatch '^\d+\.\d+\.\d+\.\d+$') {
-    throw "Could not determine WSL host gateway IP from distro '$WslDistro' (got '$wslGatewayIp')."
+    throw "Could not determine WSL host gateway IP from distro '$WslDistro' (got '$routeLine')."
 }
 
 $tlsDir = Join-Path $DataRoot 'tls'
-New-Item -ItemType Directory -Force -Path $tlsDir | Out-Null
+$cfgDir = Join-Path $DataRoot 'config'
+New-Item -ItemType Directory -Force -Path $tlsDir, $cfgDir | Out-Null
 
-# Generate CA + server + client certificates inside WSL tmpfs and export PEMs.
 $genScript = @"
 set -euo pipefail
 work=`$(mktemp -d)
@@ -71,26 +65,46 @@ $certs = $certJson | ConvertFrom-Json
 foreach ($name in @('ca.pem', 'server-cert.pem', 'server-key.pem')) {
     [System.IO.File]::WriteAllText((Join-Path $tlsDir $name), [string]$certs.$name, [System.Text.Encoding]::ASCII)
 }
-
-# Restrict server key ACL to Administrators and SYSTEM.
 & icacls.exe (Join-Path $tlsDir 'server-key.pem') /inheritance:r /grant:r 'SYSTEM:(R)' 'Administrators:(R)' *> $null
 
-# Scoped Windows Firewall rule for WSL vEthernet + loopback.
+# Allow WSL -> Windows mTLS TCP port in both Windows Firewall and Hyper-V WSL Firewall.
 $ruleName = 'AppSec-Review-Docker-Windows-mTLS'
 Remove-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
-New-NetFirewallRule -DisplayName $ruleName -Direction Inbound -Protocol TCP -LocalPort $TlsPort `
+New-NetFirewallRule -DisplayName $ruleName -Direction Inbound -Profile Any -Protocol TCP -LocalPort $TlsPort `
     -LocalAddress @('127.0.0.1', $wslGatewayIp) -Action Allow | Out-Null
 
-# Reconfigure docker-windows service with pipe + mTLS TCP listener.
+$wslCreator = Get-NetFirewallHyperVVMCreator -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -eq 'WSL' } | Select-Object -First 1
+if ($wslCreator) {
+    Remove-NetFirewallHyperVRule -Name $ruleName -ErrorAction SilentlyContinue
+    New-NetFirewallHyperVRule -Name $ruleName -DisplayName $ruleName -Direction Inbound `
+        -VMCreatorId $wslCreator.VMCreatorId -Protocol TCP -LocalPorts $TlsPort -Action Allow | Out-Null
+}
+
 $pipe = 'npipe:////./pipe/docker_windows'
+$daemonCfg = [ordered]@{
+    hosts = @($pipe, "tcp://127.0.0.1:$TlsPort", "tcp://${wslGatewayIp}:$TlsPort")
+    tls = $true
+    tlsverify = $true
+    tlscacert = (Join-Path $tlsDir 'ca.pem')
+    tlscert = (Join-Path $tlsDir 'server-cert.pem')
+    tlskey = (Join-Path $tlsDir 'server-key.pem')
+    'data-root' = $DataRoot
+    pidfile = (Join-Path $DataRoot 'docker.pid')
+    'exec-opts' = @('isolation=process')
+}
+$daemonCfgPath = Join-Path $cfgDir 'daemon.json'
+[System.IO.File]::WriteAllText($daemonCfgPath, ($daemonCfg | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
+
 $svc = Get-Service -Name 'docker-windows' -ErrorAction SilentlyContinue
 if ($svc -and $svc.Status -ne 'Stopped') {
     Stop-Service -Name 'docker-windows' -Force
     Start-Sleep -Seconds 2
 }
-$binPath = "`"$dockerd`" --run-service --service-name docker-windows -H $pipe -H tcp://0.0.0.0:$TlsPort --tlsverify --tlscacert=`"$tlsDir\ca.pem`" --tlscert=`"$tlsDir\server-cert.pem`" --tlskey=`"$tlsDir\server-key.pem`" --data-root `"$DataRoot`" --pidfile `"$DataRoot\docker.pid`" --exec-opt isolation=process"
+$binPath = "`"$dockerd`" --run-service --service-name docker-windows --config-file `"$daemonCfgPath`""
 if ($svc) {
-    & sc.exe config docker-windows binPath= $binPath *> $null
+    $cimSvc = Get-CimInstance Win32_Service -Filter "Name='docker-windows'"
+    $chg = Invoke-CimMethod -InputObject $cimSvc -MethodName Change -Arguments @{ PathName = $binPath }
+    if ($chg.ReturnValue -ne 0) { throw "Win32_Service.Change failed with code $($chg.ReturnValue)" }
 } else {
     New-Service -Name 'docker-windows' -BinaryPathName $binPath -DisplayName 'AppSec Review Windows Docker Engine' -StartupType Automatic | Out-Null
 }
@@ -101,7 +115,6 @@ for ($i = 0; $i -lt 20; $i++) {
     Start-Sleep -Seconds 1
 }
 
-# Create dedicated Docker context inside WSL ~/.config/appsec-review/msvc-docker.
 $ctxScript = @"
 set -euo pipefail
 CFG="`$HOME/.config/appsec-review/msvc-docker"
@@ -112,6 +125,7 @@ DOCKER_CONFIG="`$CFG" docker context rm -f $ContextName >/dev/null 2>&1 || true
 DOCKER_CONFIG="`$CFG" docker context create $ContextName --docker "host=tcp://${wslGatewayIp}:${TlsPort},ca=`$CERTS/ca.pem,cert=`$CERTS/cert.pem,key=`$CERTS/key.pem" >/dev/null
 chmod -R a+rX "`$CFG"
 os_type=`$(DOCKER_CONFIG="`$CFG" docker --context $ContextName info --format '{{.OSType}}')
-echo "Verified WSL context '$ContextName' -> OSType=`$os_type (APPSEC_MSVC_CONTEXTS_DIR=`$CFG/contexts)"
+img_id=`$(DOCKER_CONFIG="`$CFG" docker --context $ContextName image inspect audit-codeql-windows:custom-2.27.0 --format '{{.Id}}')
+echo "Verified WSL mTLS context '$ContextName': OSType=`$os_type Image=`$img_id"
 "@
 $ctxScript | wsl.exe -d $WslDistro -- bash -e
