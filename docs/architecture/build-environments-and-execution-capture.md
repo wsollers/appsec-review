@@ -435,7 +435,8 @@ depends only on the call:
 - `clone`/`clone3` with `CLONE_THREAD`: the new thread, if any, joins the group being killed and
   never reaches user mode. Nothing is recorded.
 - A call outside the traced set (`???`, `syscall_0x...`, or any other name) is not one of the
-  required event kinds whether or not it completed. Nothing is recorded.
+  required event kinds whether or not it completed. Nothing is recorded. `strace` prints the same
+  undecoded row as `???() = ?` when it saw the thread exit, and it is treated the same way.
 - `connect`, and `fork`, `vfork`, or a `clone` that creates a process: the connection may have been
   made and the child outlives its parent. The outcome is lost, so the row remains an
   `unparsed trace row` collector error and the capture is incomplete.
