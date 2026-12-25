@@ -102,8 +102,11 @@ $pins = Get-WorkerToolchain $vcs[0].Name $sdks[0].Name
 if ($LASTEXITCODE -ne 0) { throw 'Cannot compile image-owned project reader' }
 Remove-Item -LiteralPath 'C:\layout' -Recurse -Force
 
-$account = [Security.Principal.NTAccount]::new('ContainerUser')
-$sid = $account.Translate([Security.Principal.SecurityIdentifier]).Value
+$sid = try {
+    [Security.Principal.NTAccount]::new('ContainerUser').Translate([Security.Principal.SecurityIdentifier]).Value
+} catch {
+    [Security.Principal.NTAccount]::new('User Manager', 'ContainerUser').Translate([Security.Principal.SecurityIdentifier]).Value
+}
 function Set-WorkerDirectoryAcl([string] $tree, [string] $rights) {
     $rules = Get-Acl -LiteralPath $tree
     $rules.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;$rights;;;$sid)",
