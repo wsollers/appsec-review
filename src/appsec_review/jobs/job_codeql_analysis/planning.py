@@ -166,16 +166,30 @@ class CodeQLScope:
     build_receipt_fingerprint: str | None
     environment_identity: str
     commands_permitted: bool
+    external_database_id: str | None = None
+    external_database_path: str | None = None
+    external_source_prefix: str | None = None
 
     def __post_init__(self) -> None:
-        if self.schema != SCOPE_SCHEMA or self.mode not in {"manual", "none"}:
+        if self.schema != SCOPE_SCHEMA or self.mode not in {"manual", "none", "imported"}:
             raise ValueError("invalid CodeQL scope contract")
-        if self.mode == "none" and self.commands_permitted:
+        if self.mode in {"none", "imported"} and self.commands_permitted:
             raise ValueError("CodeQL source/no-build scopes cannot permit commands")
-        if self.language == "rust" and self.mode != "none":
+        if self.language == "rust" and self.mode not in {"none", "imported"}:
             raise ValueError("the pinned CodeQL Rust extractor requires source/no-build mode")
         if self.mode == "manual" and (not self.commands_permitted or not self.build_unit_id):
             raise ValueError("CodeQL manual scopes require an accepted build unit")
+        if self.mode == "imported":
+            if self.build_unit_id is not None:
+                raise ValueError("CodeQL imported scopes cannot bind a local build unit")
+            if not self.external_database_id or not self.external_database_path:
+                raise ValueError("CodeQL imported scopes require external database id and path")
+        elif (
+            self.external_database_id is not None
+            or self.external_database_path is not None
+            or self.external_source_prefix is not None
+        ):
+            raise ValueError("non-imported CodeQL scopes cannot carry external database bindings")
         if self.language == "java" and "Kotlin" in self.source_languages and "Java" not in self.source_languages:
             # The extractor id is `java`, but the source coverage must still say Kotlin explicitly.
             object.__setattr__(self, "source_languages", tuple(sorted(set(self.source_languages))))
@@ -251,20 +265,64 @@ def _environment_identity(receipt: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical_json(value)).hexdigest()
 
 
+_LANGUAGE_TO_FAMILY: Mapping[str, str] = {
+    "cpp": "native", "go": "go", "java": "java", "csharp": "dotnet",
+    "javascript": "node", "python": "python", "rust": "rust", "ruby": "ruby",
+    "actions": "actions",
+}
+
+
+def _external_db_fields(item: Any, index: int) -> tuple[str, str, str, str, str | None, str | None]:
+    if isinstance(item, Mapping):
+        raw_lang = item.get("language")
+        raw_path = item.get("path")
+        raw_id = item.get("id")
+        raw_root = item.get("root", ".")
+        raw_prefix = item.get("source_prefix")
+        raw_tree = item.get("tree_sha256")
+    else:
+        raw_lang = getattr(item, "language", None)
+        raw_path = getattr(item, "path", None)
+        raw_id = getattr(item, "id", None)
+        raw_root = getattr(item, "root", ".")
+        raw_prefix = getattr(item, "source_prefix", None)
+        raw_tree = getattr(item, "tree_sha256", None)
+    if not isinstance(raw_lang, str) or not raw_lang:
+        raise ValueError("CodeQL external database language is invalid")
+    if not isinstance(raw_path, str) or not raw_path or "\\" in raw_path:
+        raise ValueError("CodeQL external database path must be a relative POSIX path under data/")
+    rel_path = PurePosixPath(raw_path)
+    if rel_path.is_absolute() or ".." in rel_path.parts or len(rel_path.parts) < 2 or rel_path.parts[0] != "data":
+        raise ValueError("CodeQL external database path must be a relative POSIX path under data/")
+    ext_id = str(raw_id) if raw_id is not None else f"{raw_lang}-{index + 1}"
+    ext_root = _path(raw_root if raw_root is not None else ".")
+    ext_prefix = str(raw_prefix) if isinstance(raw_prefix, str) and raw_prefix.strip() else None
+    ext_tree = str(raw_tree) if isinstance(raw_tree, str) and raw_tree.strip() else None
+    return ext_id, raw_lang, rel_path.as_posix(), ext_root, ext_prefix, ext_tree
+
+
 def _scope(*, language: str, source_languages: Iterable[str], mode: str, root: str,
            files: tuple[dict[str, Any], ...], receipt: Mapping[str, Any] | None,
-           environment_identity: str) -> CodeQLScope:
+           environment_identity: str,
+           external_database_id: str | None = None,
+           external_database_path: str | None = None,
+           external_source_prefix: str | None = None) -> CodeQLScope:
     build_unit_id = str(receipt.get("build_unit_id")) if receipt is not None else None
     receipt_fingerprint = str(receipt.get("fingerprint")) if receipt is not None else None
-    native = {
+    native: dict[str, Any] = {
         "language": language, "source_languages": sorted(set(source_languages)), "mode": mode,
         "root": root, "files": files, "build_unit_id": build_unit_id,
         "environment_identity": environment_identity,
     }
+    if external_database_id is not None:
+        native["external_database_id"] = external_database_id
     scope_id = "codeql-unit-" + hashlib.sha256(canonical_json(native)).hexdigest()[:24]
     return CodeQLScope(
         SCOPE_SCHEMA, scope_id, language, tuple(native["source_languages"]), mode, root, files,
         build_unit_id, receipt_fingerprint, environment_identity, mode == "manual",
+        external_database_id=external_database_id,
+        external_database_path=external_database_path,
+        external_source_prefix=external_source_prefix,
     )
 
 
@@ -488,7 +546,8 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
                       configuration_sha256: str = "0" * 64,
                       enable_swift: bool = False,
                       build_capture_disabled: bool = False,
-                      parent_roots: Iterable[str] = ()) -> CodeQLPlan:
+                      parent_roots: Iterable[str] = (),
+                      external_databases: Sequence[Any] = ()) -> CodeQLPlan:
     """Map accepted scopes using the extractor inventory reported by the pinned CLI."""
     inventory = tuple(sorted(set(str(value) for value in supported_extractors)))
     if not source_fingerprint:
@@ -514,6 +573,81 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
         configuration_sha256=configuration_sha256,
         build_capture_disabled=build_capture_disabled,
     )
+
+    external_covered_roots: list[tuple[str, str]] = []
+    seen_external_keys: set[tuple[str, str]] = set()
+    for ext_index, raw_ext in enumerate(external_databases):
+        ext_id, ext_lang, ext_path, ext_root, ext_prefix, ext_tree = _external_db_fields(raw_ext, ext_index)
+        if (ext_lang, ext_id) in seen_external_keys:
+            raise ValueError(f"CodeQL plan contains duplicate external database ({ext_lang}, {ext_id})")
+        seen_external_keys.add((ext_lang, ext_id))
+        if ext_lang == "actions":
+            ext_selected = tuple(sorted((
+                {
+                    "path": _path(item.get("path")),
+                    "sha256": str(item.get("sha256")),
+                    "size_bytes": int(item.get("size_bytes", 0)),
+                }
+                for item in normalized_files
+                if _under(_path(item.get("path")), ext_root)
+                and any(_path(item.get("path")).startswith(prefix) for prefix in _WORKFLOW_PREFIXES)
+                and PurePosixPath(_path(item.get("path"))).suffix.lower() in _WORKFLOW_SUFFIXES
+            ), key=lambda item: item["path"]))
+        else:
+            ext_selected = _language_files(normalized_files, ext_root, ext_lang)
+        ext_family = _LANGUAGE_TO_FAMILY.get(ext_lang, ext_lang)
+        if str(modes.get(ext_lang, "auto")) == "disabled":
+            if ext_selected:
+                ext_decision = _decide(
+                    project_id=f"external:{ext_id}", language=ext_lang, family=ext_family,
+                    root=ext_root, files=ext_selected, material=True,
+                    capabilities=("codeql-build", "codeql-source"),
+                    language_modes=modes, configuration_sha256=configuration_sha256)
+                decisions.append(ext_decision.as_dict())
+                covered_paths.update(item["path"] for item in ext_selected)
+            non_applicable.append({
+                "language": ext_lang,
+                "status": "SKIPPED_POLICY",
+                "reason": "POLICY_DISABLED",
+            })
+            continue
+        if not ext_selected:
+            gaps.append(f"external:{ext_id}/{ext_lang}: no accepted {ext_lang} source files exist under {ext_root}")
+            continue
+        ext_decision = _decide(
+            project_id=f"external:{ext_id}", language=ext_lang, family=ext_family,
+            root=ext_root, files=ext_selected, material=True,
+            capabilities=("codeql-build", "codeql-source"),
+            language_modes=modes, configuration_sha256=configuration_sha256)
+        decisions.append(ext_decision.as_dict())
+        covered_paths.update(item["path"] for item in ext_selected)
+        external_covered_roots.append((ext_lang, ext_root))
+        if ext_lang not in inventory:
+            gaps.append(f"external:{ext_id}/{ext_lang}: pinned runtime did not report the required extractor")
+            continue
+        env_identity = (
+            f"external-codeql-db:{ext_id}:{ext_path}:{ext_tree}"
+            if ext_tree
+            else f"external-codeql-db:{ext_id}:{ext_path}"
+        )
+        ext_source_languages = (
+            ("GitHub Actions",) if ext_lang == "actions" else _source_labels(ext_lang, ext_selected)
+        )
+        scopes.append(_scope(
+            language=ext_lang,
+            source_languages=ext_source_languages,
+            mode="imported",
+            root=ext_root,
+            files=ext_selected,
+            receipt=None,
+            environment_identity=env_identity,
+            external_database_id=ext_id,
+            external_database_path=ext_path,
+            external_source_prefix=ext_prefix,
+        ))
+
+    def _covered_by_external(lang: str, candidate_root: str) -> bool:
+        return any(el == lang and _under(candidate_root, er) for el, er in external_covered_roots)
 
     seen_build_units: set[str] = set()
     for receipt in sorted(receipts, key=lambda item: str(item.get("build_unit_id", ""))):
@@ -631,6 +765,14 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
                 "via": "ancestor_build_unit",
             })
             covered_paths.update(item["path"] for item in selected)
+            continue
+        if uses_windows_container(receipt) and _covered_by_external(language, root):
+            covered_paths.update(item["path"] for item in selected)
+            non_applicable.append({
+                "language": language,
+                "status": "SKIPPED_NA",
+                "reason": "covered by configured external CodeQL database",
+            })
             continue
         decision = _decide(
             project_id=build_unit, language=language, family=family, root=root,
@@ -800,7 +942,8 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
     workflow_files = tuple(sorted(({
         "path": _path(item.get("path")), "sha256": str(item.get("sha256")),
         "size_bytes": int(item.get("size_bytes", 0)),
-    } for item in normalized_files if any(_path(item.get("path")).startswith(prefix)
+    } for item in normalized_files if _path(item.get("path")) not in covered_paths
+        and any(_path(item.get("path")).startswith(prefix)
         for prefix in _WORKFLOW_PREFIXES) and PurePosixPath(_path(item.get("path"))).suffix.lower()
         in _WORKFLOW_SUFFIXES), key=lambda item: item["path"]))
     if workflow_files:

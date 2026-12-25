@@ -12,9 +12,11 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 import os
 from pathlib import Path, PurePosixPath
+import re
+import stat
 import struct
 from typing import Any, BinaryIO
-from urllib.parse import unquote
+from urllib.parse import unquote, urlparse
 import zipfile
 
 from .planning import CodeQLScope, replay_commands
@@ -25,6 +27,8 @@ COMPILER_INPUTS = "captured compiler inputs"
 SOURCE_FILES = "accepted source files"
 
 _ARCHIVE_NAME = "src.zip"
+_DATABASE_YML_NAME = "codeql-database.yml"
+_DATABASE_YML_MAX_BYTES = 64 * 1024
 _ARCHIVE_WORKSPACE = "scratch/workspace/"
 _ARCHIVE_INDEX_BYTES = 32 * 1024 * 1024
 _BUILD_WORKSPACE = "/workspace/"
@@ -33,6 +37,8 @@ _HEADER_SUFFIXES = frozenset({".h", ".hh", ".hpp", ".hxx"})
 # These options stop the compiler before it compiles, and CodeQL extracts nothing from such a command.
 _PREPROCESS_ONLY = frozenset({"-E", "-M", "-MM", "-###"})
 _RECORDED_PATHS, _NAMED_PATHS = 20, 5
+_WINDOWS_DRIVE_RE = re.compile(r"^([A-Za-z]):[\\/]*(.*)$")
+_SOURCE_LOCATION_PREFIX_RE = re.compile(r"^sourceLocationPrefix\s*:\s*(.+?)\s*$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +57,12 @@ def expected_files(scope: CodeQLScope, receipt: Mapping[str, Any] | None,
     if scope.mode == "none":
         candidates = [(SOURCE_FILES, files)]
         complete = True
+    elif scope.mode == "imported":
+        complete = False
+        candidates = [(
+            SOURCE_FILES,
+            frozenset(p for p in files if PurePosixPath(p).suffix.lower() not in _HEADER_SUFFIXES),
+        )]
     else:
         receipt = receipt or {}
         capture = receipt.get("capture_provenance")
@@ -63,7 +75,75 @@ def expected_files(scope: CodeQLScope, receipt: Mapping[str, Any] | None,
     return ExpectedFiles(basis if paths else None, paths, complete, len(left_out))
 
 
-def archived_files(database: Path) -> frozenset[str] | None:
+def database_source_location_prefix(database: Path) -> str | None:
+    """Read ``sourceLocationPrefix`` from ``codeql-database.yml`` when regular, non-symlink, and <64 KiB."""
+    if database.is_symlink() or not database.is_dir():
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        descriptor = os.open(database / _DATABASE_YML_NAME, flags)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(descriptor, "rb") as stream:
+            st = os.fstat(stream.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_size >= _DATABASE_YML_MAX_BYTES:
+                return None
+            payload = stream.read(_DATABASE_YML_MAX_BYTES)
+            if len(payload) >= _DATABASE_YML_MAX_BYTES:
+                return None
+        text = payload.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    for raw_line in text.splitlines():
+        match = _SOURCE_LOCATION_PREFIX_RE.match(raw_line)
+        if not match:
+            continue
+        raw_value = match.group(1).strip()
+        if len(raw_value) >= 2 and raw_value[0] == "'" and raw_value[-1] == "'":
+            unquoted = raw_value[1:-1].replace("''", "'")
+        elif len(raw_value) >= 2 and raw_value[0] == '"' and raw_value[-1] == '"':
+            unquoted = raw_value[1:-1].replace("\\\\", "\\").replace('\\"', '"')
+        else:
+            unquoted = re.sub(r"\s+#.*$", "", raw_value).strip()
+        if unquoted and not any(ch in unquoted for ch in ("\0", "\r", "\n")):
+            return unquoted
+    return None
+
+
+def _archive_prefixes(*raw_prefixes: str | None) -> tuple[str, ...]:
+    prefixes: list[str] = [_ARCHIVE_WORKSPACE]
+    for raw in raw_prefixes:
+        if not raw or not isinstance(raw, str):
+            continue
+        cleaned = raw.strip()
+        if cleaned.lower().startswith("file://"):
+            try:
+                cleaned = unquote(urlparse(cleaned).path)
+            except ValueError:
+                continue
+            if re.match(r"^/[A-Za-z]:(?:[\\/]|$)", cleaned):
+                cleaned = cleaned[1:]
+        win_match = _WINDOWS_DRIVE_RE.match(cleaned)
+        if win_match:
+            drive, rest = win_match.group(1), win_match.group(2).replace("\\", "/").strip("/")
+            suffix = f"{rest}/" if rest else ""
+            for letter in (drive, drive.upper(), drive.lower()):
+                candidate = f"{letter}_/{suffix}"
+                if candidate not in prefixes:
+                    prefixes.append(candidate)
+            continue
+        posix_clean = cleaned.replace("\\", "/")
+        if posix_clean.startswith("/"):
+            stripped = posix_clean.strip("/")
+            if stripped:
+                candidate = f"{stripped}/"
+                if candidate not in prefixes:
+                    prefixes.append(candidate)
+    return tuple(prefixes)
+
+
+def archived_files(database: Path, *, source_prefix: str | None = None) -> frozenset[str] | None:
     """Target-relative files in the database's source archive, or ``None`` when it is too large to list.
 
     The build can write the archive, so a link, another kind of file or a damaged archive holds nothing.
@@ -79,7 +159,20 @@ def archived_files(database: Path) -> frozenset[str] | None:
         return None
     except (OSError, ValueError, OverflowError, NotImplementedError, struct.error, zipfile.BadZipFile):
         return frozenset()
-    return frozenset(name[len(_ARCHIVE_WORKSPACE):] for name in names if name.startswith(_ARCHIVE_WORKSPACE))
+    prefixes = _archive_prefixes(source_prefix, database_source_location_prefix(database))
+    extracted: set[str] = set()
+    for name in names:
+        normalized = name.replace("\\", "/")
+        if normalized.endswith("/"):
+            continue
+        for prefix in prefixes:
+            if normalized.startswith(prefix):
+                rel = normalized[len(prefix):]
+                logical = PurePosixPath(rel)
+                if rel and not logical.is_absolute() and ".." not in logical.parts:
+                    extracted.add(logical.as_posix())
+                break
+    return frozenset(extracted)
 
 
 def database_record(scope: CodeQLScope, expected: ExpectedFiles, archived: frozenset[str] | None,
@@ -92,9 +185,14 @@ def database_record(scope: CodeQLScope, expected: ExpectedFiles, archived: froze
         return {**record, "reason": "its source archive is too large to list"}
     record["scope_files_in_database"] = len(files & archived)
     if expected.basis is None:
+        if scope.mode == "imported" and files and not (files & archived):
+            return {**record, "status": MISSING, "basis": SOURCE_FILES,
+                    "expected": len(files), "missing": len(files),
+                    "missing_paths": sorted(files)[:_RECORDED_PATHS],
+                    "not_compiled": 0, "not_compiled_paths": []}
         return {**record, "reason": "no list names the source files it should hold"}
     missing = sorted(expected.paths - archived)
-    not_compiled = [] if scope.mode == "none" else sorted(
+    not_compiled = [] if scope.mode in {"none", "imported"} else sorted(
         path for path in files - expected.paths - archived
         if PurePosixPath(path).suffix.lower() not in _HEADER_SUFFIXES and first_party(path)
         and not _left_out_by_design(scope.language, path, files))
@@ -126,9 +224,10 @@ def database_gaps(scope: CodeQLScope, record: Mapping[str, Any]) -> list[str]:
 
 
 def results_record(scope: CodeQLScope, archived: frozenset[str] | None,
-                   sarif: Mapping[str, Any]) -> dict[str, Any]:
+                   sarif: Mapping[str, Any], *,
+                   source_prefixes: Sequence[str] = ()) -> dict[str, Any]:
     """Compare the source archive with the files the query results list as extracted."""
-    listed = _listed_files(sarif, scope.root)
+    listed = _listed_files(sarif, scope.root, source_prefixes=source_prefixes)
     held = _scope_files(scope) & (archived or frozenset())
     if listed is None or not held:
         return {"status": NOT_CHECKED, "reason": (
@@ -220,13 +319,60 @@ def _left_out_by_design(language: str, path: str, files: Iterable[str]) -> bool:
     return language == "java" and name == "package-info.java"
 
 
-def _listed_files(sarif: Mapping[str, Any], root: str) -> frozenset[str] | None:
+def _strip_listed_uri_prefixes(uri: str, source_prefixes: Sequence[str]) -> str | None:
+    if uri.lower().startswith("file://"):
+        try:
+            decoded = unquote(urlparse(uri).path).replace("\\", "/")
+        except ValueError:
+            return None
+    else:
+        decoded = unquote(uri).replace("\\", "/")
+    if ".." in PurePosixPath(decoded).parts:
+        return None
+    if not PurePosixPath(decoded).is_absolute() and not _WINDOWS_DRIVE_RE.match(decoded):
+        return decoded
+    candidates: list[str] = ["/scratch/workspace/", "/workspace/"]
+    for raw in source_prefixes:
+        if not raw:
+            continue
+        clean = raw.strip()
+        if clean.lower().startswith("file://"):
+            try:
+                clean = unquote(urlparse(clean).path)
+            except ValueError:
+                continue
+        clean = clean.replace("\\", "/").rstrip("/")
+        if re.match(r"^/?[A-Za-z]:(?:/|$)", clean):
+            body = clean.lstrip("/")
+            drive, rest = body[0], body[2:].strip("/")
+            suffix = f"/{rest}/" if rest else "/"
+            for letter in (drive, drive.upper(), drive.lower()):
+                candidates.extend((f"/{letter}:{suffix}", f"{letter}:{suffix}"))
+        elif clean.startswith("/") and clean.strip("/"):
+            candidates.append(f"/{clean.strip('/')}/")
+    for prefix in candidates:
+        if decoded.startswith(prefix):
+            rel = decoded[len(prefix):]
+            if rel and not PurePosixPath(rel).is_absolute():
+                return rel
+    return None
+
+
+def _listed_files(sarif: Mapping[str, Any], root: str, *,
+                  source_prefixes: Sequence[str] = ()) -> frozenset[str] | None:
     """Files the results list as extracted, or ``None`` when no query of the profile lists them."""
     listed: set[str] = set()
     ran = False
     for run in _mappings(sarif, "runs"):
         ran = ran or any(str(rule.get("id", "")).endswith(_EXTRACTED_FILES_QUERY)
                          for rule in _mappings(run, "tool", "driver", "notifications"))
+        run_prefixes = list(source_prefixes)
+        bases = run.get("originalUriBaseIds")
+        if isinstance(bases, Mapping):
+            for key in ("%SRCROOT%", "SRCROOT"):
+                base_entry = bases.get(key)
+                if isinstance(base_entry, Mapping) and isinstance(base_entry.get("uri"), str):
+                    run_prefixes.append(base_entry["uri"])
         for invocation in _mappings(run, "invocations"):
             for notification in _mappings(invocation, "toolExecutionNotifications"):
                 descriptor = notification.get("descriptor")
@@ -238,5 +384,7 @@ def _listed_files(sarif: Mapping[str, Any], root: str) -> frozenset[str] | None:
                     artifact = physical.get("artifactLocation") if isinstance(physical, Mapping) else None
                     uri = artifact.get("uri") if isinstance(artifact, Mapping) else None
                     if isinstance(uri, str):
-                        listed.add(PurePosixPath(root, unquote(uri)).as_posix())
+                        rel = _strip_listed_uri_prefixes(uri, run_prefixes)
+                        if rel is not None:
+                            listed.add(PurePosixPath(root, rel).as_posix())
     return frozenset(listed) if ran else None

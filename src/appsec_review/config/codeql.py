@@ -269,6 +269,58 @@ class CodeQLPreinstalledRuntime:
             raise ValueError("CodeQL preinstalled runner_source must be image or application")
 
 
+_EXTERNAL_DB_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+
+
+@dataclass(frozen=True, slots=True)
+class ExternalCodeQLDatabase:
+    id: str
+    language: str
+    path: str
+    root: str = "."
+    source_prefix: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not _EXTERNAL_DB_ID.fullmatch(self.id):
+            raise ValueError("CodeQL external database id is invalid")
+        if not isinstance(self.language, str) or self.language not in _LANGUAGES:
+            raise ValueError("CodeQL external database language is invalid")
+        if not isinstance(self.path, str) or not self.path or "\\" in self.path or "\0" in self.path:
+            raise ValueError("CodeQL external database path must be a relative POSIX path under data/")
+        rel_path = PurePosixPath(self.path)
+        raw_parts = self.path.rstrip("/").split("/")
+        if (
+            rel_path.is_absolute()
+            or ".." in rel_path.parts
+            or len(rel_path.parts) < 2
+            or rel_path.parts[0] != "data"
+            or any(part in {"", "."} for part in raw_parts)
+        ):
+            raise ValueError("CodeQL external database path must be a relative POSIX path under data/")
+        if self.path != rel_path.as_posix():
+            object.__setattr__(self, "path", rel_path.as_posix())
+        if not isinstance(self.root, str) or not self.root or "\\" in self.root or "\0" in self.root:
+            raise ValueError("CodeQL external database root is invalid")
+        if self.root != ".":
+            root_path = PurePosixPath(self.root)
+            root_parts = self.root.rstrip("/").split("/")
+            if (
+                root_path.is_absolute()
+                or ".." in root_path.parts
+                or any(part in {"", "."} for part in root_parts)
+            ):
+                raise ValueError("CodeQL external database root is invalid")
+            if self.root != root_path.as_posix():
+                object.__setattr__(self, "root", root_path.as_posix())
+        if self.source_prefix is not None:
+            if (
+                not isinstance(self.source_prefix, str)
+                or not self.source_prefix.strip()
+                or "\0" in self.source_prefix
+            ):
+                raise ValueError("CodeQL external database source_prefix must be a non-empty string")
+
+
 @dataclass(frozen=True, slots=True)
 class CodeQLAnalysisSettings:
     enabled: bool
@@ -303,6 +355,7 @@ class CodeQLAnalysisSettings:
     # "fail": an environment without a declaration is an error once any declaration exists.
     # "derive": a wholly undeclared environment uses the bounded derived-image path.
     preinstalled_undeclared: str = "fail"
+    external_databases: tuple[ExternalCodeQLDatabase, ...] = ()
 
     @property
     def export_timeout_seconds(self) -> int:
@@ -380,6 +433,20 @@ class CodeQLAnalysisSettings:
             bindings.add(binding)
         if self.preinstalled_undeclared not in _PREINSTALLED_UNDECLARED:
             raise ValueError("CodeQL preinstalled_undeclared must be fail or derive")
+        if (
+            not isinstance(self.external_databases, tuple)
+            or len(self.external_databases) > 64
+            or any(not isinstance(item, ExternalCodeQLDatabase) for item in self.external_databases)
+        ):
+            raise ValueError("CodeQL external_databases requires at most 64 typed declarations")
+        seen_external_databases: set[tuple[str, str]] = set()
+        for item in self.external_databases:
+            ext_key = (item.language, item.id)
+            if ext_key in seen_external_databases:
+                raise ValueError(
+                    f"CodeQL external_databases has a duplicate (language, id) pair: {item.language}/{item.id}"
+                )
+            seen_external_databases.add(ext_key)
 
 
 def parse_codeql_settings(value: Mapping[str, Any]) -> CodeQLAnalysisSettings:
@@ -390,6 +457,7 @@ def parse_codeql_settings(value: Mapping[str, Any]) -> CodeQLAnalysisSettings:
         "query_timeout_seconds", "output_bytes", "database_file_limit", "database_bytes_limit",
         "sarif_bytes_limit", "result_limit", "threads", "ram_mb", "max_paths", "languages",
         "export_queries", "preinstalled_runtimes", "preinstalled_undeclared", "source_dispositions",
+        "external_databases",
     }
     unknown = set(value) - allowed
     if unknown:
@@ -489,6 +557,7 @@ def parse_codeql_settings(value: Mapping[str, Any]) -> CodeQLAnalysisSettings:
         export_queries=_export_settings(value.get("export_queries")),
         preinstalled_runtimes=_preinstalled_runtimes(value.get("preinstalled_runtimes", [])),
         preinstalled_undeclared=_preinstalled_undeclared(value.get("preinstalled_undeclared", "fail")),
+        external_databases=_external_databases(value.get("external_databases", [])),
     )
 
 
@@ -536,3 +605,53 @@ def _export_settings(value: object) -> CodeQLExportSettings:
         raise ValueError("jobs.job_codeql_analysis.settings.export_queries has unknown settings: " +
                          ", ".join(sorted(unknown)))
     return CodeQLExportSettings(**dict(value))
+
+def _external_databases(value: object) -> tuple[ExternalCodeQLDatabase, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list) or len(value) > 64:
+        raise ValueError("CodeQL external_databases must be an array of at most 64 tables")
+    allowed_fields = {"id", "language", "path", "root", "source_prefix"}
+    parsed: list[ExternalCodeQLDatabase] = []
+    seen: set[tuple[str, str]] = set()
+    for idx, item in enumerate(value):
+        if not isinstance(item, Mapping):
+            raise ValueError("CodeQL external_databases entries must be tables")
+        unknown = set(item) - allowed_fields
+        if unknown:
+            raise ValueError(
+                "CodeQL external_databases entry has unknown settings: "
+                + ", ".join(sorted(unknown))
+            )
+        language = item.get("language")
+        path = item.get("path")
+        if not isinstance(language, str) or not isinstance(path, str):
+            raise ValueError("CodeQL external_databases entry requires string language and path")
+        raw_id = item.get("id")
+        if raw_id is None and "id" not in item:
+            db_id = f"{language}-{idx + 1}"
+        elif isinstance(raw_id, str):
+            db_id = raw_id
+        else:
+            raise ValueError("CodeQL external_databases id must be a string")
+        raw_root = item.get("root", ".")
+        if not isinstance(raw_root, str):
+            raise ValueError("CodeQL external_databases root must be a string")
+        raw_prefix = item.get("source_prefix")
+        if raw_prefix is not None and not isinstance(raw_prefix, str):
+            raise ValueError("CodeQL external_databases source_prefix must be a string")
+        entry = ExternalCodeQLDatabase(
+            id=db_id,
+            language=language,
+            path=path,
+            root=raw_root,
+            source_prefix=raw_prefix,
+        )
+        key = (entry.language, entry.id)
+        if key in seen:
+            raise ValueError(
+                f"CodeQL external_databases has a duplicate (language, id) pair: {entry.language}/{entry.id}"
+            )
+        seen.add(key)
+        parsed.append(entry)
+    return tuple(parsed)
