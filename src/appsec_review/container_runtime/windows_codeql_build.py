@@ -357,6 +357,42 @@ class _WindowsDockerClient:
                 proc.wait(timeout=5)
 
 
+MAX_CONSECUTIVE_INSPECT_FAILURES = 6
+
+
+def _wait_for_container_exit(
+    client: _WindowsDockerClient,
+    container_id: str,
+    *,
+    poll_interval_seconds: float = 5.0,
+    max_consecutive_failures: int = MAX_CONSECUTIVE_INSPECT_FAILURES,
+) -> int:
+    consecutive_failures = 0
+    while True:
+        safety.check_running()
+        try:
+            raw_state = client.checked(
+                "container", "inspect", "--format", "{{json .State}}", container_id
+            )
+            state = json.loads(raw_state)
+            if not isinstance(state, Mapping):
+                raise ValueError("Windows Docker container inspect returned non-mapping State")
+            consecutive_failures = 0
+        except (RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+            consecutive_failures += 1
+            if consecutive_failures >= max_consecutive_failures:
+                raise RuntimeError(
+                    f"Windows Docker container inspect failed {consecutive_failures} consecutive times: {exc}"
+                ) from exc
+            backoff = min(15.0, poll_interval_seconds * consecutive_failures)
+            time.sleep(backoff)
+            continue
+
+        if not state.get("Running"):
+            return int(state.get("ExitCode", -1))
+        time.sleep(poll_interval_seconds)
+
+
 def _best_effort_stream_out(
     client: _WindowsDockerClient,
     container_id: str,
@@ -422,15 +458,7 @@ def execute_windows_codeql_container_build(
         client.copy_bytes_in(container_id, r"C:\scratch", "request.json", request_bytes)
         client.checked("start", container_id)
 
-        exit_code = -1
-        while True:
-            state = json.loads(
-                client.checked("container", "inspect", "--format", "{{json .State}}", container_id)
-            )
-            if not state.get("Running"):
-                exit_code = int(state.get("ExitCode", -1))
-                break
-            time.sleep(2.0)
+        exit_code = _wait_for_container_exit(client, container_id)
 
         output_root.mkdir(parents=True, exist_ok=True)
         meta_dir = output_root / "meta"

@@ -278,3 +278,89 @@ min_compiled_files = 5000
     assert scripts[0].docker_context == "windows-codeql"
     assert scripts[0].docker_network == "appsec-build-offline"
     assert scripts[0].min_compiled_files == 5000
+
+
+def test_wait_for_container_exit_tolerates_transient_inspect_failures() -> None:
+    from appsec_review.container_runtime.windows_codeql_build import _wait_for_container_exit
+
+    calls: list[int] = []
+
+    class _FlakyClient:
+        def checked(self, *_args: str) -> bytes:
+            calls.append(1)
+            if len(calls) <= 3:
+                raise RuntimeError("transient TLS read reset")
+            if len(calls) == 4:
+                return b'{"Running": true, "ExitCode": 0}'
+            return b'{"Running": false, "ExitCode": 0}'
+
+    code = _wait_for_container_exit(
+        _FlakyClient(),  # type: ignore[arg-type]
+        "a" * 64,
+        poll_interval_seconds=0.001,
+        max_consecutive_failures=6,
+    )
+    assert code == 0
+    assert len(calls) == 5
+
+    class _AlwaysBrokenClient:
+        def checked(self, *_args: str) -> bytes:
+            raise RuntimeError("daemon unreachable")
+
+    with pytest.raises(RuntimeError, match="consecutive times"):
+        _wait_for_container_exit(
+            _AlwaysBrokenClient(),  # type: ignore[arg-type]
+            "a" * 64,
+            poll_interval_seconds=0.001,
+            max_consecutive_failures=3,
+        )
+
+
+def test_subst_mount_source_location_prefix_maps_back_to_target_root(tmp_path: Path) -> None:
+    from appsec_review.jobs.job_codeql_analysis import sarif, source_coverage
+
+    db_dir = tmp_path / "codeql-db"
+    db_dir.mkdir()
+    (db_dir / "codeql-database.yml").write_text(
+        "primaryLanguage: cpp\n"
+        "finalised: true\n"
+        "sourceLocationPrefix: C:\\mounts\\drive_d\\Builds\\Engine\\code\n",
+        encoding="utf-8",
+    )
+    with zipfile.ZipFile(db_dir / "src.zip", "w") as zf:
+        zf.writestr("C_/mounts/drive_d/Builds/Engine/code/client/render.cpp", "int render() { return 1; }\n")
+        zf.writestr("C_/mounts/drive_d/Builds/Engine/libs/sdk/ext.cpp", "int ext() { return 0; }\n")
+
+    detected_prefix = source_coverage.database_source_location_prefix(db_dir)
+    assert detected_prefix == r"C:\mounts\drive_d\Builds\Engine\code"
+
+    archived = source_coverage.archived_files(db_dir, source_prefix=r"D:\Builds\Engine\code")
+    assert archived is not None
+    assert "client/render.cpp" in archived
+
+    files = [{"path": "client/render.cpp", "sha256": "d" * 64}]
+    prefixes = (r"D:\Builds\Engine\code", detected_prefix)
+
+    # Case 1: %SRCROOT%-relative SARIF URI
+    mapped_rel = sarif.map_location(
+        {"artifactLocation": {"uri": "client/render.cpp", "uriBaseId": "%SRCROOT%"}, "region": {"startLine": 12}},
+        files=files,
+        root=".",
+        uri_bases={"%SRCROOT%": {"uri": "file:///C:/mounts/drive_d/Builds/Engine/code/"}},
+        source_prefixes=prefixes,
+    )
+    assert mapped_rel.path == "client/render.cpp"
+    assert mapped_rel.confidence == 1.0
+
+    # Case 2: Absolute file:///C:/mounts/drive_d/... SARIF URI
+    mapped_abs = sarif.map_location(
+        {
+            "artifactLocation": {"uri": "file:///C:/mounts/drive_d/Builds/Engine/code/client/render.cpp"},
+            "region": {"startLine": 12},
+        },
+        files=files,
+        root=".",
+        source_prefixes=prefixes,
+    )
+    assert mapped_abs.path == "client/render.cpp"
+    assert mapped_abs.confidence == 1.0
