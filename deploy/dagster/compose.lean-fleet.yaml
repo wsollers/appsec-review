@@ -1,0 +1,17 @@
+# Lean checks run on other machines. This gives the code location the client folder that sends them there.
+services:
+  code-location:
+    environment:
+      APPSEC_REVIEW_LEAN_FLEET: /opt/appsec-lean-fleet
+    volumes:
+      - type: bind
+        source: ${APPSEC_REVIEW_LEAN_FLEET:?Supply the folder that holds fleet.py}
+        target: /opt/appsec-lean-fleet
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${APPSEC_REVIEW_LEAN_FLEET:?Supply the folder that holds fleet.py}/spool
+        target: /opt/appsec-lean-fleet/spool
+        bind:
+          create_host_path: false

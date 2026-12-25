@@ -14,6 +14,7 @@ from appsec_review.inference import ModelRequest, ModelResult, ProviderError
 from appsec_review.interchange import GAP_SCHEMA, ProducerStatus
 from appsec_review.jobs.job_lean_finding_verification import (
     JOB_ID,
+    LEAN_FINDING_RESULTS,
     LEAN_FINDING_VERIFICATION_SUMMARY,
     build_job,
 )
@@ -175,15 +176,26 @@ class _StaticOutcomeLeanRunner:
                 error_detail="tool-lean execution timed out",
             ),
         ),
+        (
+            "no_server",
+            LeanCommandOutcome(
+                ok=False,
+                status="execution_error",
+                exit_code=None,
+                stdout="",
+                stderr="",
+                receipt_path=None,
+                error_detail="LeanFleetError: no server",
+            ),
+        ),
     ],
-    ids=["missing-image", "oom-137", "timeout"],
+    ids=["missing-image", "oom-137", "timeout", "no-server"],
 )
 def test_container_faults_degrade_cleanly_without_raising(
     tmp_path: Path,
     case_id: str,
     outcome_obj: LeanCommandOutcome,
 ) -> None:
-    del case_id
     runner = make_job_runner(tmp_path)
     run_id, run_root = runner.runs.create(datetime(2026, 12, 21, tzinfo=timezone.utc))
     _seed_standard_run(run_root)
@@ -197,6 +209,9 @@ def test_container_faults_degrade_cleanly_without_raising(
     summary_doc = _assert_sealed_completed_with_gaps(run_root, outcome)
     assert summary_doc["counts"]["inconclusive_count"] == 1
     assert summary_doc["items"][0]["verdict"] == "inconclusive"
+    (finding,) = resolve_artifact_inputs(run_root, LEAN_FINDING_RESULTS)
+    said = finding.read_json()["summary"]
+    assert ("could not run" in said) == (case_id in {"image_unavailable", "no_server"}), said
 
 
 def test_llm_provider_exception_across_all_three_retries_degrades_cleanly(tmp_path: Path) -> None:

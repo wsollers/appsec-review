@@ -18,7 +18,7 @@ from appsec_review.lean.contracts import (
     parse_print_axioms,
 )
 from appsec_review.lean.fault_barrier import record_lean_gap
-from appsec_review.lean.runner import LeanCommandOutcome
+from appsec_review.lean.runner import NOT_RUN_STATUSES, LeanCommandOutcome
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.units import UnitContext
 
@@ -342,9 +342,13 @@ def _record_tool_io(
 
 
 def _outcome_gap_category(outcome: LeanCommandOutcome, default_category: str) -> str:
-    if outcome.status in {"image_unavailable", "oom", "timeout"}:
+    if outcome.status in {*NOT_RUN_STATUSES, "oom", "timeout"}:
         return outcome.status
     return default_category
+
+
+def _failed(outcome: LeanCommandOutcome) -> str:
+    return "could not run" if outcome.status in NOT_RUN_STATUSES else "failed"
 
 
 def _collect_forbidden_axioms(output_text: str) -> tuple[dict[str, tuple[str, ...]], set[str]]:
@@ -439,7 +443,7 @@ def run_replay_and_audit(
         _record_tool_io(unit, "01_lake_build", build_argv, build_out)
         if not build_out.ok:
             _emit_gap(
-                f"lake build failed ({build_out.status}): {build_out.error_detail or 'nonzero exit'}",
+                f"lake build {_failed(build_out)} ({build_out.status}): {build_out.error_detail or 'nonzero exit'}",
                 category=_outcome_gap_category(build_out, "build_failed"),
             )
             return {
@@ -466,7 +470,7 @@ def run_replay_and_audit(
             _record_tool_io(unit, "02_leanchecker", chk_argv, chk_out)
             if not chk_out.ok:
                 _emit_gap(
-                    f"leanchecker kernel replay failed ({chk_out.status}): {chk_out.error_detail or 'nonzero exit'}",
+                    f"leanchecker kernel replay {_failed(chk_out)} ({chk_out.status}): {chk_out.error_detail or 'nonzero exit'}",
                     category=_outcome_gap_category(chk_out, "leanchecker_failed"),
                 )
             else:
@@ -508,15 +512,16 @@ def run_replay_and_audit(
         all_forbidden = sorted(forbidden_from_print | set(source_forbidden_tactics))[:128]
         audited_count = len(parsed_axioms) if parsed_axioms else len(declarations)
         audit_passed = bool(audit_out.ok) and not all_forbidden
+        audit_ran = audit_out.status not in NOT_RUN_STATUSES
         axiom_audit = {
-            "checked": True,
+            "checked": audit_ran,
             "passed": audit_passed,
             "forbidden_axioms_found": all_forbidden,
-            "declarations_audited": audited_count,
+            "declarations_audited": audited_count if audit_ran else 0,
         }
         if not audit_out.ok:
             _emit_gap(
-                f"Lean axiom audit failed ({audit_out.status}): {audit_out.error_detail or 'nonzero exit'}",
+                f"Lean axiom audit {_failed(audit_out)} ({audit_out.status}): {audit_out.error_detail or 'nonzero exit'}",
                 category=_outcome_gap_category(audit_out, "axiom_audit_failed"),
             )
         elif all_forbidden:
@@ -565,6 +570,14 @@ def run_replay_and_audit(
             )
             safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", neg_pure.stem)[:48]
             _record_tool_io(unit, f"04_negative_{idx:02d}_{safe_stem}", neg_argv, neg_out)
+            if neg_out.status in NOT_RUN_STATUSES:
+                # Listing it with "passed": False would report a failed control. The gap names what is missing.
+                _emit_gap(
+                    f"negative control {neg_target_rel} could not run: {neg_out.error_detail or neg_out.status}",
+                    category=neg_out.status,
+                    scope_id=neg_target_rel,
+                )
+                continue
 
             _, neg_bad_axioms = _collect_forbidden_axioms(f"{neg_out.stdout}\n{neg_out.stderr}")
             neg_forbidden = sorted(neg_bad_axioms | neg_tactics)[:32]

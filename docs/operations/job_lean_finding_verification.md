@@ -836,6 +836,10 @@ and SHA-256 excerpt correspondence decide every verdict.
 
 ## Gaps
 
+Lean runs only on the server fleet
+([Where Lean runs](../../containers/tools/lean/README.md#where-lean-runs)); when the fleet gives no
+usable result, the gap says the check could not run, which is not a failed proof.
+
 Operational faults, unavailable `tool-lean` images, model-formulation exhaustion, timeouts, and OOM
 kills stream `appsec-review/producer-gap/1` records to `gaps.jsonl` and produce
 `ProducerStatus.COMPLETED_WITH_GAPS`:

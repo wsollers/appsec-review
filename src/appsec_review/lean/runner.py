@@ -1,4 +1,4 @@
-"""Offline, resource-capped ``tool-lean`` container execution wrapper."""
+"""Offline, resource-capped ``tool-lean`` execution on the server fleet, never in a local container."""
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
@@ -24,7 +24,10 @@ from .contracts import (
     DEFAULT_MEMORY_SWAP_LIMIT,
     LEAN_TOOL_ID,
 )
+from .fleet import FleetExecutor
 
+# Statuses of a command that Lean never got to run. They say nothing about the Lean code.
+NOT_RUN_STATUSES = frozenset({"image_unavailable", "execution_error"})
 ExecutorFactory = Callable[[ContainerCatalog, Path], ContainerExecutor]
 
 
@@ -90,7 +93,7 @@ class LeanContainerRunner:
                         self._catalog.policy,
                         MappingProxyType({**dict(self._catalog.tools), self.tool_id: bound_tool}),
                     )
-        factory = self._executor_factory or (lambda cat, rr: ContainerExecutor(cat, rr))
+        factory = self._executor_factory or FleetExecutor
         return factory(self._catalog, self.run_root)
 
     def image_id(self) -> str:

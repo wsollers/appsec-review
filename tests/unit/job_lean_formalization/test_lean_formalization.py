@@ -567,6 +567,38 @@ def test_job_runner_verified_formalization_publishes_olean_cache_and_valid_schem
     }
 
 
+class _LostAfterBuildRunner(_FakeLeanRunner):
+    """The build answers; then the servers stop answering."""
+
+    def execute(self, argv: Sequence[str], **options: Any) -> LeanCommandOutcome:
+        if self.calls:
+            self.calls.append((tuple(argv), options["working_directory"]))
+            return LeanCommandOutcome(ok=False, status="execution_error", exit_code=None, stdout="", stderr="",
+                                      receipt_path=None, error_detail="LeanFleetError: no server")
+        return super().execute(argv, **options)
+
+
+def test_checks_that_never_ran_are_gaps_and_not_failed_checks(tmp_path: Path) -> None:
+    target = _create_formalization_target(tmp_path / "target")
+    job = build_job(runner_factory=_LostAfterBuildRunner, repository_root=REPO_ROOT)
+    cfg = load_config(_write_test_config(tmp_path / "ws"))
+
+    outcome = JobRunner(cfg).run(job, target_root=target, source_fingerprint="b" * 64)
+
+    assert outcome["status"]["terminal_status"] == "COMPLETED_WITH_GAPS"
+    current = current_link_path(cfg.runtime.runs_dir / outcome["run_id"], JOB_ID)
+    summary = json.loads(
+        (current / "out" / LEAN_FORMALIZATION_SUMMARY.name / "lean-formalization-summary.json").read_text("utf-8"))
+    assert summary["build_verified"] is True and summary["leanchecker_verified"] is False
+    assert summary["axiom_audit"] == {
+        "checked": False, "passed": False, "forbidden_axioms_found": [], "declarations_audited": 0,
+    }
+    assert summary["negative_controls"] == [] and summary["cache_published"] is False
+    for check in ("leanchecker kernel replay", "Lean axiom audit",
+                  "negative control formalization/counterexamples/AxisSwap.lean"):
+        assert any(f"{check} could not run" in gap for gap in summary["gaps"]), check
+
+
 @pytest.mark.parametrize("bad_axiom", ["sorryAx", "Lean.ofReduceBool"])
 def test_job_runner_flags_forbidden_axioms_and_withholds_cache(
     tmp_path: Path,

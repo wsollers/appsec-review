@@ -52,7 +52,9 @@ replay, axiom auditing, and bounded finding-obligation verification. It is marke
 so unprovisioned hosts are not blocked by `job_image_pin_verification` (`containers/build.py build tool-lean`
 and `appsec-review update-image-pins --include-manual --write` provision and pin it on a host),
 and `LeanContainerRunner` overrides per-invocation memory to `4g` (`--memory-swap 4g`) alongside
-`--cpus 2`, `LEAN_NUM_THREADS=2`, `-M 3072`, and `-T 200000`.
+`--cpus 2`, `LEAN_NUM_THREADS=2`, `-M 3072`, and `-T 200000`. Lean runs only on a fleet of servers,
+never in a container on the review host; see
+[Where Lean runs](tools/lean/README.md#where-lean-runs).
 
 [`tool-exe-viewer`](tools/exe-viewer/README.md) packages `peelf_viewer` v1.1.0 from
 `https://github.com/wsollers/exe_viewer` (release archive pinned in

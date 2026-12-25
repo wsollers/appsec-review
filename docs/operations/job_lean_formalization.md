@@ -161,7 +161,7 @@ flowchart LR
 ### `build`
 
 1. In `build.replay_and_audit`, stage the formalization sources into an isolated attempt scratch
-   workspace and execute `lake build` inside `tool-lean` (`LeanContainerRunner` with
+   workspace and execute `lake build` inside `tool-lean` on a fleet server (`LeanContainerRunner` with
    `--network none`, `--read-only`, `--cpus 2`, `LEAN_NUM_THREADS=2`, `--memory 4g`,
    `--memory-swap 4g`, `-DwarningAsError=true`, `-M 3072`, `-T 200000`, `LAKE_NO_CACHE=true`),
    retaining container stdout, stderr, and `appsec-review/container-execution/1` receipts under
@@ -219,6 +219,11 @@ zero gaps:
 - **Missing or unsigned `tool-lean` image:** `LeanContainerRunner` catches `ImageUnavailableError`
   and `SignatureVerificationError`, records gap code `producer_reported_gap` (`category = "tool_unavailable"`),
   sets `cache_published = false`, and publishes a valid `degraded` summary.
+- **Fleet unavailable:** Lean runs only on the server fleet
+  ([Where Lean runs](../../containers/tools/lean/README.md#where-lean-runs)). When it gives no usable
+  result, the gap has `category = "execution_error"` and says the check could not run. Checks that never
+  ran are not counted as failed: the axiom audit stays `checked = false`, and negative controls that did
+  not run are named in a gap instead of being listed as results.
 - **Excerpt SHA-256 drift or missing source files:** Recorded in `excerpt_checks.mismatched` and
   `excerpt_checks.missing_files` with per-file `excerpt_verified = false` in
   `lean_formalization_coverage`, preventing downstream safety theorems on drifted files from
@@ -227,7 +232,7 @@ zero gaps:
   `leanchecker` exits, unexpected negative-control acceptance, or forbidden axioms (`sorryAx`,
   `Lean.ofReduceBool`, `Lean.trustCompiler`) mark `status = "degraded"` and record explicit gaps.
 - **Resource ceiling exhaustion:** Container timeouts (`exit 124`) or 4 GiB memory-cap OOM kills
-  (`exit 137`) stay isolated inside `docker run --rm` and record bounded gap diagnostics alongside
+  (`exit 137`) stay isolated inside the container and record bounded gap diagnostics alongside
   their container execution receipts.
 
 ## Acceptance

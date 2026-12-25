@@ -43,6 +43,7 @@ from appsec_review.lean import (
     safe_item_call,
     validate_lean_document,
 )
+from appsec_review.lean.runner import NOT_RUN_STATUSES
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.units import UnitContext
@@ -823,7 +824,8 @@ def kernel_verify_unit(
                 axioms_used=[],
                 forbidden_axioms=[],
                 witness_ref=None,
-                summary_text=f"Lean kernel check did not succeed ({lean_out.status}): {diag_tail}",
+                summary_text=f"Lean kernel check {'could not run' if lean_out.status in NOT_RUN_STATUSES else 'did not succeed'} "
+                             f"({lean_out.status}): {diag_tail}",
                 finding_gaps=[infra_gap or f"lean_{lean_out.status}: {diag_tail}"[:512], *repair_gaps],
             )
             return s_item, infra_gap
@@ -831,9 +833,10 @@ def kernel_verify_unit(
         if settings.require_leanchecker and (lc_out is None or not lc_out.ok):
             lc_status = lc_out.status if lc_out is not None else "missing"
             lc_detail = (lc_out.error_detail or lc_out.stderr or lc_status) if lc_out is not None else "not run"
+            lc_failed = "could not run" if lc_out is None or lc_status in NOT_RUN_STATUSES else "failed"
             _, lc_gap = record_lean_gap(
                 job_ctx,
-                f"leanchecker failed ({lc_status}) for {cand.claim_id}: {str(lc_detail)[:280]}",
+                f"leanchecker {lc_failed} ({lc_status}) for {cand.claim_id}: {str(lc_detail)[:280]}",
                 unit_id=unit.unit_id,
                 scope_id=cand.claim_id,
                 category="tool_unavailable" if lc_status == "image_unavailable" else "execution_error",
@@ -854,7 +857,7 @@ def kernel_verify_unit(
                 axioms_used=[],
                 forbidden_axioms=[],
                 witness_ref=None,
-                summary_text=f"leanchecker kernel replay failed ({lc_status}): {str(lc_detail)[:400]}",
+                summary_text=f"leanchecker kernel replay {lc_failed} ({lc_status}): {str(lc_detail)[:400]}",
                 finding_gaps=[lc_gap],
             )
             return s_item, lc_gap

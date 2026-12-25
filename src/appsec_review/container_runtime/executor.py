@@ -466,13 +466,16 @@ class ContainerExecutor:
             raise ValueError(f"Docker returned a non-immutable image id for {tool.tool_id}")
         if tool.expected_image_id is not None and image_id != tool.expected_image_id:
             raise ImageMismatchError(f"local image digest mismatch for {tool.tool_id}")
+        self._verify_signature(tool, image_id)
+        return image_id
+
+    def _verify_signature(self, tool: ToolImage, image_id: str) -> None:
         verifier = self._image_verifier if self._image_verifier is not None else default_image_verifier()
         try:
             verifier.verify(image_id, reference=tool.tag)
         except SignatureVerificationError as error:
             raise SignatureVerificationError(
                 f"refusing to launch {tool.tool_id} image {tool.tag} ({image_id}): {error}") from error
-        return image_id
 
     def _validate(self, request: ExecutionRequest, tool: ToolImage) -> tuple[Path, tuple[Mount, ...]]:
         target = request.target_root.resolve(strict=True)

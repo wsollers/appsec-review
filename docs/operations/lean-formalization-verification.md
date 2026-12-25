@@ -27,14 +27,16 @@ Ubuntu 24.04 runtime base. In [`containers/catalog.toml`](../../containers/catal
   supplied, so hosts without `tool-lean` pass [`job_image_pin_verification`](image-pin-verification.md)
   without error and degrade cleanly to `COMPLETED_WITH_GAPS` only if a target actually contains a
   `formalization/` Lake package.
-- On hosts that run Lean formalization verification, build, smoke-test, pin, and (when image
-  signing enforcement is enabled) sign `tool-lean` from the Linux/WSL checkout:
+- Lean containers run only on a fleet of servers, never on the review host. Set
+  `APPSEC_REVIEW_LEAN_FLEET` to the folder that holds the fleet client; see
+  [Where Lean runs](../../containers/tools/lean/README.md#where-lean-runs).
+- On hosts that run Lean formalization verification, build, pin, and (when image signing enforcement
+  is enabled) sign `tool-lean` from the Linux/WSL checkout. The servers must hold the same image ID:
 
 ```bash
 # 1. Fetch/verify hash-locked Lean 4.37.1 + Mathlib cache assets and build tool-lean offline
 python3 containers/build.py build tool-lean
-python3 containers/build.py smoke tool-lean
-python3 containers/build.py security tool-lean
+python3 "$APPSEC_REVIEW_LEAN_FLEET/fleet.py" run -- /opt/lean/bin/lake --version
 
 # 2. Record the local daemon's tool-lean image digest in host-pins.toml (including manual entries)
 appsec-review update-image-pins --include-manual --write
@@ -183,7 +185,8 @@ Because of the 3-layer non-halting fault barrier, neither Lean job ever halts a 
 | Observed `terminal_status` & payload `status` | Root cause | Operator action |
 | --- | --- | --- |
 | `NOT_APPLICABLE` (`status: "not_applicable"`) | Target checkout has no `formalization/` Lake directory (normal for targets without a Lean study). | None required; downstream jobs proceed cleanly with zero gaps. |
-| `COMPLETED_WITH_GAPS` with `ImageUnavailableError` / `SignatureVerificationError` | Target has `formalization/`, but `tool-lean` is not built, pinned in `host-pins.toml`, or signed on this host. | Build, smoke, pin (`update-image-pins --include-manual --write`), and sign `tool-lean`, then run a targeted restart from `job_lean_formalization`. |
+| `COMPLETED_WITH_GAPS` with `ImageUnavailableError` / `SignatureVerificationError` | Target has `formalization/`, but `tool-lean` is not built, pinned in `host-pins.toml`, or signed on this host. | Build, pin (`update-image-pins --include-manual --write`), and sign `tool-lean`, then run a targeted restart from `job_lean_formalization`. |
+| `COMPLETED_WITH_GAPS` with `execution_error` and "could not run" | The check never ran: `APPSEC_REVIEW_LEAN_FLEET` is not set, the fleet is down, no server has the pinned image, or a server did not apply the requested limits. The gap text names which. This says nothing about the proof. | Run `python3 "$APPSEC_REVIEW_LEAN_FLEET/fleet.py" status`, fix the named cause, then run a targeted restart from the affected Lean job. |
 | `COMPLETED_WITH_GAPS` with `excerpt_checks.mismatched > 0` | Target C++/source file moved relative to `formalization/check-sources.sh` SHA-256 digests. | Drifted files automatically downgrade from `EXCERPT_SHA256_VERIFIED` to `EXCERPT_MISMATCH` (`MODEL_PROVEN` at most, never `SOURCE_PROPERTY_PROVEN`). Refresh the target's formalization study if correspondence is expected. |
 | `COMPLETED_WITH_GAPS` with `forbidden_axioms_found` | A theorem depended on `sorryAx`, `Lean.ofReduceBool` (`bv_decide`), or `Lean.trustCompiler` (`native_decide`). | Replace `sorry`/`bv_decide`/`native_decide` with kernel-checked tactics (`simp`, `omega`, `bv_omega`, `decide`). |
 | `COMPLETED_WITH_GAPS` with `oom` (`exit 137`) or `timeout` (`exit 124`) | Elaboration or tactic search exceeded `-M 3072` / `4g` memory or `-T 200000` / wall-clock timeout. | Inspect `out/lean_formalization_tool_io/` or `out/lean_verification_cells/` receipts; tune `lean_max_heartbeats` or `command_timeout_seconds` within typed bounds if justified. |

@@ -333,6 +333,9 @@ digest-pinned Ubuntu 24.04 base (`USER 10001:10001`).
   `kind = "tool"`, and `manual = true`. Marking `manual = true` preserves `job_image_pin_verification`
   compatibility on hosts that have not yet provisioned `tool-lean`, while binding the exact local
   digest via `host-pins.toml` once built and pinned.
+- **Runs on other machines:** Lean containers run only on a fleet of servers, never on the review host,
+  with no fallback to local Docker (`FleetExecutor` in `src/appsec_review/lean/fleet.py`; see
+  [Where Lean runs](../../containers/tools/lean/README.md#where-lean-runs)).
 - **Hard per-container isolation (`LeanContainerRunner` in `src/appsec_review/lean/runner.py`):**
 
 | Boundary | Enforced value | Purpose |
@@ -351,11 +354,12 @@ or timeout. `src/appsec_review/lean/fault_barrier.py` and `runner.py` enforce th
 containment layers:
 
 1. **Layer 1 — Ephemeral container process isolation (`LeanContainerRunner.execute`):** Every
-   `lake`, `lean`, and `leanchecker` command executes inside `docker run --rm` via
-   `ContainerExecutor`. Container OOM kills (`exit 137`), timeouts (`exit 124`), nonzero exits,
+   `lake`, `lean`, and `leanchecker` command executes in its own container on a fleet server via
+   `FleetExecutor`. Container OOM kills (`exit 137`), timeouts (`exit 124`), nonzero exits,
    `ImageUnavailableError`, and `SignatureVerificationError` return normalized, non-raising
    `LeanCommandOutcome` values (`oom`, `timeout`, `nonzero_exit`, `image_unavailable`,
-   `execution_error`) without harming the Dagster or CLI Python worker process.
+   `execution_error`) without harming the Dagster or CLI Python worker process. An unreachable fleet
+   is `execution_error`, which the jobs report as a check that could not run, not as a failed proof.
 2. **Layer 2 — Unit and job catch-all wrappers (`fault_barrier.py`):** `safe_item_call`,
    `wrap_non_halting_unit` (with `.salvage_degraded` hook), and `wrap_non_halting_job` (paired with
    `strict_gaps = False`) catch every `Exception`—re-raising only `KeyboardInterrupt` and

@@ -7,7 +7,9 @@
 # 2. Optionally builds lean4checker v4.37.1 (--with-lean4checker or WITH_LEAN4CHECKER=1) and stages
 #    pre-compiled Mathlib4 v4.37.1 .olean/.ilean files (--with-mathlib4 or WITH_MATHLIB4_CACHE=1)
 #    under strict --cpus=2, --memory=4g, --memory-swap=4g, and LEAN_NUM_THREADS=2 caps so runtime
-#    review containers execute 100% offline (--network=none) without compiling Mathlib.
+#    review containers execute 100% offline (--network=none) without compiling Mathlib. These two
+#    run Lean in a container on this machine with network access, which the server fleet does not
+#    offer, so they also need LEAN_BUILD_ON_THIS_MACHINE=1. Set it only on a machine meant for that.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,6 +22,10 @@ for arg in "$@"; do
     *) echo "unknown option: $arg (expected --with-lean4checker or --with-mathlib4)" >&2; exit 2 ;;
   esac
 done
+if [[ "$with_lean4checker" == "1" || "$with_mathlib4" == "1" ]] && [[ "${LEAN_BUILD_ON_THIS_MACHINE:-0}" != "1" ]]; then
+  echo "building lean4checker or Mathlib runs Lean on this machine; set LEAN_BUILD_ON_THIS_MACHINE=1 on a machine meant for that" >&2
+  exit 2
+fi
 
 base="$(sed -n 's/^FROM \(ubuntu:24\.04@sha256:[0-9a-f]\{64\}\)$/\1/p' "$here/Dockerfile")"
 [[ -n "$base" ]] || { echo "pinned Ubuntu base not found in Dockerfile" >&2; exit 1; }

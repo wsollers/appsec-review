@@ -232,6 +232,8 @@ def run_action(action: str, platform: str, profile: str, environ: Mapping[str, s
     recorded = read_environment(environment_file) if environment_file.is_file() else {}
     if environment.get("APPSEC_MSVC_CONTEXTS_DIR", recorded.get("APPSEC_MSVC_CONTEXTS_DIR")):
         compose += ["-f", str(deployment / "compose.msvc.yaml")]
+    if environment.get("APPSEC_REVIEW_LEAN_FLEET", recorded.get("APPSEC_REVIEW_LEAN_FLEET")):
+        compose += ["-f", str(deployment / "compose.lean-fleet.yaml")]
     result = runner(compose + commands[action], cwd=repository, env=environment,
                     check=False).returncode
     if action == "status":
