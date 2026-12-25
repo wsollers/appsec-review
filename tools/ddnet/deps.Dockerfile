@@ -38,7 +38,8 @@ done < /tmp/uris
 echo "packages: $(wc -l < /tmp/uris), from regular mirror: $mirrored"
 APT_CONFIG=/tmp/keep.conf apt-get install -y -qq --no-install-recommends $packages
 ln -sf /usr/bin/rustc-1.85 /usr/local/bin/rustc
-ln -sf /usr/bin/cargo-1.85 /usr/local/bin/cargo
+# /usr/bin/cargo-1.85 is a shell script. The review trusts a compiler only if it can hash the binary itself.
+ln -sf /usr/lib/rust-1.85/bin/cargo /usr/local/bin/cargo
 rm -f /tmp/keep.conf /tmp/uris
 SH
 COPY manifests/ /tmp/manifests/
