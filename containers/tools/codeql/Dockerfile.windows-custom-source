@@ -27,5 +27,19 @@ RUN $ErrorActionPreference = 'Stop'; `
     $verJson = (& 'C:\codeql\codeql.exe' version --format=json) -join \"`n\" | ConvertFrom-Json; `
     if ($verJson.version -ne '2.27.0') { throw \"Unexpected bundled CodeQL version: $($verJson.version)\" }
 
+# The C++ extractor cannot open header paths of 260 or more characters without this manifest and the
+# LongPathsEnabled setting. Once an executable has run, Windows remembers that it had no manifest, so
+# no build step may run extractor.exe before this one.
+COPY extractor.exe.manifest C:/codeql/cpp/tools/win64/extractor.exe.manifest
+RUN $ErrorActionPreference = 'Stop'; `
+    Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1 -Type DWord
+# Checked in a separate step, so it reads what the image layers kept.
+RUN $ErrorActionPreference = 'Stop'; `
+    $extractor = 'C:\codeql\cpp\tools\win64\extractor.exe'; `
+    if (-not (Test-Path -LiteralPath $extractor -PathType Leaf)) { throw 'Missing CodeQL C++ extractor' }; `
+    $manifest = [xml][IO.File]::ReadAllText($extractor + '.manifest'); `
+    if ($manifest.assembly.application.windowsSettings.longPathAware -ne 'true') { throw 'extractor.exe.manifest does not set longPathAware' }; `
+    if ((Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem').LongPathsEnabled -ne 1) { throw 'LongPathsEnabled is not set in the image' }
+
 ENV CODEQL_ALLOW_INSTALLATION_ANYWHERE="true"
 WORKDIR C:\scratch

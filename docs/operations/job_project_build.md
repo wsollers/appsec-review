@@ -432,4 +432,6 @@ database although the file is in the source archive. The build stays `SUCCEEDED`
 paths of 260 or more characters. `codeql_extraction_not_fully_checked` means logs were missing,
 unreadable or over the reading limits, so a count of zero is not a clean result. The receipt's
 `codeql_extraction` holds the counts and the first 20 files, and `codeql-extractor-failures.json`,
-beside the database, holds the full list.
+beside the database, holds the full list. Failures at the path limit usually mean the image lacks the
+[long-path fix](../../containers/tools/codeql/README.md#header-paths-of-260-or-more-characters);
+rebuild and re-pin it.
