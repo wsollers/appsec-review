@@ -245,17 +245,55 @@ def _iter_jsonl_safe(run_root: Path, path: Path, *, max_lines: int = _MAX_LOG_LI
     return _gen()
 
 
-def _collect_run_events(run_root: Path) -> list[dict[str, Any]]:
-    seen_keys: set[tuple[Any, ...]] = set()
-    events: list[dict[str, Any]] = []
-    candidates = (
+def _event_log_candidates(run_root: Path) -> tuple[Path, ...]:
+    return (
         run_root / "data" / "logs" / "pipeline.jsonl",
         run_root / "data" / "logs" / "pipeline.log",
         run_root / "data" / "telemetry" / "pipeline.log",
         run_root / "data" / "telemetry" / "events.jsonl",
         run_root / "events.jsonl",
     )
-    for log_path in candidates:
+
+
+def _collect_model_call_events(run_root: Path) -> list[dict[str, Any]] | None:
+    """Every ``MODEL_CALL_COMPLETED`` event of the run, or ``None`` if no event log is readable.
+
+    ``_MAX_LOG_LINES`` does not apply here: a large review logs more lines than that, and a cut-off
+    log would understate the cost without saying so. Only model-call lines are parsed.
+    """
+    readable = False
+    events: list[dict[str, Any]] = []
+    for log_path in _event_log_candidates(run_root):
+        resolved = _safe_resolve_under(run_root, log_path)
+        if resolved is None or not resolved.is_file():
+            continue
+        try:
+            with resolved.open("r", encoding="utf-8", errors="replace") as handle:
+                for raw_line in handle:
+                    if "MODEL_CALL_COMPLETED" not in raw_line:
+                        continue
+                    try:
+                        record = json.loads(raw_line)
+                    except ValueError:
+                        continue
+                    if isinstance(record, dict) and record.get("event_type") == "MODEL_CALL_COMPLETED":
+                        events.append(record)
+        except OSError:
+            return None
+        readable = True
+    return events if readable else None
+
+
+def run_model_costs(run_root: Path) -> dict[str, Any] | None:
+    """Rate-card cost of every model call the run has logged so far; ``None`` if no log is readable."""
+    events = _collect_model_call_events(Path(os.path.abspath(run_root)))
+    return None if events is None else estimate_model_costs(events)
+
+
+def _collect_run_events(run_root: Path) -> list[dict[str, Any]]:
+    seen_keys: set[tuple[Any, ...]] = set()
+    events: list[dict[str, Any]] = []
+    for log_path in _event_log_candidates(run_root):
         for record in _iter_jsonl_safe(run_root, log_path):
             etype = record.get("event_type")
             if not isinstance(etype, str) or not etype:
@@ -1846,7 +1884,7 @@ def compute_run_funnel(
 
     timing = _compute_timing_section(run_root, events, dependencies)
     costs = estimate_model_costs(
-        events,
+        _collect_model_call_events(run_root) or [],
         confirmed_findings=stages["confirmed_findings"],
         price_overrides=price_overrides,
     )
@@ -2054,7 +2092,8 @@ def compute_report_funnel(
             "confirmed_findings": confirmed_cnt,
             "cost_per_confirmed_finding": None,
             "unpriced_models": [],
-            "pricing_complete": True,
+            # No call log was supplied, so nothing is known about the cost: zero here is not a measurement.
+            "pricing_complete": False,
             "missing_usage_calls": 0,
             "by_model": [],
             "by_job": [],
@@ -2283,5 +2322,6 @@ __all__ = [
     "estimate_model_costs",
     "is_non_scanner_tool_id",
     "render_funnel_markdown_section",
+    "run_model_costs",
     "scanner_owner_job",
 ]

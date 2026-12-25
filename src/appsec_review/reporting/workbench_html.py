@@ -1353,7 +1353,8 @@ def _render_funnel_dashboard_html(funnel: Mapping[str, Any]) -> str:
     else:
         usd_disp = "N/A"
         cpf_disp = "N/A"
-        tok_disp = "N/A (not bound in gate)"
+        tok_disp = ("none logged before assembly" if costs.get("pricing_complete") is True
+                    else "N/A (call log not readable)")
 
     wall_s = timing.get("total_wall_clock_seconds")
     crit_s = timing.get("critical_path_seconds")
@@ -1476,6 +1477,18 @@ def _render_funnel_dashboard_html(funnel: Mapping[str, Any]) -> str:
             '<p class="note">Unpriced models (excluded from rate-card USD sum): '
             + ", ".join(f"<code>{esc_line(m)}</code>" for m in unpriced)
             + ".</p>"
+        )
+
+    if has_cost_telemetry:
+        missing = costs.get("missing_usage_calls")
+        missing_note = (
+            f" {esc_line(_fmt_int(missing))} calls reported incomplete token counts, so the estimate is low."
+            if isinstance(missing, int) and missing > 0
+            else ""
+        )
+        parts.append(
+            '<p class="note">Cost and tokens count the model calls logged before this report was assembled.'
+            f"{missing_note}</p>"
         )
 
     if by_model:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from collections import Counter
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -444,6 +445,65 @@ def test_units_execute_clean_and_gapped_flows_and_claim_every_written_file(
     for art in report_job.PRODUCES:
         art_dir = fx_gap.root / ATTEMPT / "out" / art.name
         assert art_dir.is_dir() and any(art_dir.iterdir())
+
+
+def _log_model_call(root: Path, sequence: int, *, input_tokens: int | None = 1_000_000) -> None:
+    log = root / "data/logs/pipeline.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({
+            "event_type": "MODEL_CALL_COMPLETED", "sequence": sequence, "run_id": root.name,
+            "job_id": "job_inference_security_review", "attempt_id": "attempt_0001",
+            "details": {"model_invocation_id": f"call-{sequence}", "provider": "anthropic",
+                        "model": "claude-sonnet-5.5", "terminal_status": "SUCCEEDED",
+                        "input_tokens": input_tokens, "output_tokens": 100_000, "cache_tokens": 0},
+        }) + "\n")
+
+
+def test_report_costs_are_the_calls_logged_when_the_gate_was_loaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fx = _setup_run(tmp_path, monkeypatch, render_pdf=False)
+    _log_model_call(fx.root, 1)
+    _log_model_call(fx.root, 2, input_tokens=None)
+    outputs: dict[str, Any] = {}
+    for unit in build_job(executor_factory=fake_executor([])).units:
+        outputs[unit.unit_id] = unit.handler(fx.unit(unit.unit_id, outputs))
+        if unit.unit_id == "load.accepted_gate":
+            _log_model_call(fx.root, 3)  # a later call must not make publication disagree with assembly
+
+    report = read_bound_json(fx.root, outputs["acceptance.publish_handoff"]["artifact"])
+    costs = report["effectiveness_funnel"]["costs"]
+    assert (costs["dispatched_calls"], costs["input_tokens"], costs["output_tokens"]) == (2, 1_000_000, 200_000)
+    assert costs["estimated_usd_cost"] > 0
+    assert costs["pricing_complete"] is False and costs["missing_usage_calls"] == 1
+    assert [row["job_id"] for row in costs["by_job"]] == ["job_inference_security_review"]
+    out = fx.root / ATTEMPT / "out/final_report_publications"
+    markdown = (out / "final-report.md").read_text(encoding="utf-8")
+    html = (out / "final-report.html").read_text(encoding="utf-8")
+    assert "across 2 dispatched / 0 reused calls" in markdown
+    for text in (markdown, html):
+        assert "1 calls reported incomplete token counts, so the estimate is low" in text
+        assert "logged before this report was assembled" in text
+
+
+@pytest.mark.parametrize(("log", "known", "markdown_text", "html_text"), [
+    (None, False, "N/A (this run's model call log could not be read)", "N/A (call log not readable)"),
+    ("", True, "no model calls were logged before this report was assembled", "none logged before assembly"),
+], ids=["no-log", "no-calls"])
+def test_a_missing_call_log_is_not_reported_as_a_free_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, log: str | None, known: bool, markdown_text: str, html_text: str,
+) -> None:
+    fx = _setup_run(tmp_path, monkeypatch, render_pdf=False)
+    if log is not None:
+        (fx.root / "data/logs").mkdir(parents=True, exist_ok=True)
+        (fx.root / "data/logs/pipeline.jsonl").write_text(log, encoding="utf-8")
+    outputs = run_units(fx, build_job(executor_factory=fake_executor([])))
+    report = read_bound_json(fx.root, outputs["acceptance.publish_handoff"]["artifact"])
+    assert report["effectiveness_funnel"]["costs"]["pricing_complete"] is known
+    out = fx.root / ATTEMPT / "out/final_report_publications"
+    assert markdown_text in (out / "final-report.md").read_text(encoding="utf-8").replace("&#39;", "'")
+    assert html_text in (out / "final-report.html").read_text(encoding="utf-8")
 
 
 def test_assemble_render_and_publish_integrity_guards_fail_closed(
