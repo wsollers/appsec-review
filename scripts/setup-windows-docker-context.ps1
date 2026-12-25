@@ -182,8 +182,9 @@ Register-ScheduledTask -TaskName $bootTaskName -Action $bootAction -Trigger $boo
 
 Start-Service -Name 'docker-windows'
 for ($i = 0; $i -lt 20; $i++) {
-    $os = (& $docker -H $pipe info --format '{{.OSType}}' 2>$null)
-    if ($LASTEXITCODE -eq 0 -and $os -eq 'windows') { break }
+    $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try { $os = (& $docker -H $pipe info --format '{{.OSType}}' 2>$null); $rc = $LASTEXITCODE } finally { $ErrorActionPreference = $prevEap }
+    if ($rc -eq 0 -and $os -eq 'windows') { break }
     Start-Sleep -Seconds 1
 }
 
@@ -199,10 +200,18 @@ foreach ($l in $listeners) {
     }
 }
 
-$netDriver = (& $docker -H $pipe network inspect $OfflineNetwork --format '{{.Driver}}' 2>$null)
-if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace([string]$netDriver)) {
-    & $docker -H $pipe network create -d private --subnet $OfflineSubnet $OfflineNetwork *> $null
-    if ($LASTEXITCODE -ne 0) { throw "Failed creating private network '$OfflineNetwork'" }
+$prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+try {
+    $netDriver = (& $docker -H $pipe network inspect $OfflineNetwork --format '{{.Driver}}' 2>$null)
+    $inspectRc = $LASTEXITCODE
+} finally { $ErrorActionPreference = $prevEap }
+if ($inspectRc -ne 0 -or [string]::IsNullOrWhiteSpace([string]$netDriver)) {
+    $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        & $docker -H $pipe network create -d private --subnet $OfflineSubnet $OfflineNetwork *> $null
+        $createRc = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $prevEap }
+    if ($createRc -ne 0) { throw "Failed creating private network '$OfflineNetwork'" }
     $netDriver = 'private'
 }
 if (([string]$netDriver).Trim() -notin @('private', 'internal')) {

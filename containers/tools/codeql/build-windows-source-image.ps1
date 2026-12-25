@@ -29,10 +29,18 @@ if ($LASTEXITCODE -ne 0 -or $osType -ne 'windows') {
 }
 
 # Ensure offline private network exists (avoids Moby #51822 --network=none HNS panic when WSL is running).
-$netDriver = (& $DockerExecutable @dockerPrefix network inspect $DockerNetwork --format '{{.Driver}}' 2>$null)
-if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace([string]$netDriver)) {
-    & $DockerExecutable @dockerPrefix network create -d private --subnet 172.29.11.0/24 $DockerNetwork *> $null
-    if ($LASTEXITCODE -ne 0) { throw "Failed creating private offline network '$DockerNetwork'" }
+$prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+try {
+    $netDriver = (& $DockerExecutable @dockerPrefix network inspect $DockerNetwork --format '{{.Driver}}' 2>$null)
+    $netRc = $LASTEXITCODE
+} finally { $ErrorActionPreference = $prevEap }
+if ($netRc -ne 0 -or [string]::IsNullOrWhiteSpace([string]$netDriver)) {
+    $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        & $DockerExecutable @dockerPrefix network create -d private --subnet 172.29.11.0/24 $DockerNetwork *> $null
+        $createRc = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $prevEap }
+    if ($createRc -ne 0) { throw "Failed creating private offline network '$DockerNetwork'" }
     $netDriver = 'private'
 }
 if (([string]$netDriver).Trim() -notin @('private', 'internal', 'null')) {
@@ -86,8 +94,9 @@ if (-not (Test-Path -LiteralPath $vcDest -PathType Leaf)) {
 
 Copy-Item -LiteralPath (Join-Path $Here 'windows_codeql_runner.ps1') -Destination (Join-Path $StageDirectory 'windows_codeql_runner.ps1') -Force
 
-& $DockerExecutable @dockerPrefix image inspect $BaseImage *> $null
-if ($LASTEXITCODE -ne 0) {
+$prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+try { & $DockerExecutable @dockerPrefix image inspect $BaseImage *> $null; $imgRc = $LASTEXITCODE } finally { $ErrorActionPreference = $prevEap }
+if ($imgRc -ne 0) {
     & $DockerExecutable @dockerPrefix pull -q $BaseImage
     if ($LASTEXITCODE -ne 0) { throw "Failed to pull $BaseImage" }
 }
