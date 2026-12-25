@@ -1189,7 +1189,8 @@ snapshot, not the review handoff independently. See [remediation](remediation.md
 
 - Ordinary failures, such as provider errors, timeouts, invalid output, a failed team or an entire
   failed lane, become typed gaps. The handoff is then published with status `DEGRADED`.
-  `review_incomplete = true` is set when the gap ratio exceeds `lanes.incomplete_gap_ratio`.
+  `review_incomplete = true` is set when the gap ratio of the whole review, or of any
+  one lane, exceeds `lanes.incomplete_gap_ratio`.
   This continuation applies only while the runtime permits it: an active first-error controller
   can raise `ReviewStopped` instead. Cancellation/admission refusal is not successful coverage.
 - Integrity failures block publication and leave the accepted pointer unchanged. These include a
