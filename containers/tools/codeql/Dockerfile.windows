@@ -8,8 +8,10 @@ USER ContainerAdministrator
 SHELL ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe","-NoLogo","-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-Command"]
 COPY --from=codeql_source C:/codeql C:/codeql
 COPY --from=codeql_source C:/appsec C:/appsec
-RUN New-Item -ItemType Directory -Force -Path 'C:\scratch', 'C:\mounts' | Out-Null
+RUN $ErrorActionPreference = 'Stop'; `
+    New-Item -ItemType Directory -Force -Path 'C:\scratch', 'C:\mounts' | Out-Null; `
+    $curPath = [Environment]::GetEnvironmentVariable('Path', 'Machine'); `
+    [Environment]::SetEnvironmentVariable('Path', "C:\codeql;$curPath", 'Machine')
 ENV CODEQL_ALLOW_INSTALLATION_ANYWHERE="true"
-ENV PATH="C:\codeql;${PATH}"
 WORKDIR C:\scratch
 ENTRYPOINT []
