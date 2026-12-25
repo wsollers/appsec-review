@@ -202,8 +202,8 @@ $dbYmlText = Get-Content -LiteralPath $dbYmlPath -Raw -Encoding UTF8
 if ($dbYmlText -match '(?m)^inProgress\s*:\s*true\s*$') {
     throw "Captured CodeQL database is incomplete (inProgress: true in codeql-database.yml)."
 }
-if ($dbYmlText -notmatch '(?m)^finalized\s*:\s*true\s*$') {
-    throw "Captured CodeQL database did not record finalized: true in codeql-database.yml."
+if ($dbYmlText -notmatch '(?m)^finali[sz]ed\s*:\s*true\s*$') {
+    throw "Captured CodeQL database did not record finalised/finalized: true in codeql-database.yml."
 }
 
 $manifestPath = Join-Path $resolvedOutputDir "external-codeql-manifest.json"

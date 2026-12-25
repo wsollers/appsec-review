@@ -165,8 +165,9 @@ def archived_files(database: Path, *, source_prefix: str | None = None) -> froze
         normalized = name.replace("\\", "/")
         if normalized.endswith("/"):
             continue
+        norm_cf = normalized.casefold()
         for prefix in prefixes:
-            if normalized.startswith(prefix):
+            if normalized.startswith(prefix) or norm_cf.startswith(prefix.casefold()):
                 rel = normalized[len(prefix):]
                 logical = PurePosixPath(rel)
                 if rel and not logical.is_absolute() and ".." not in logical.parts:
@@ -183,17 +184,26 @@ def database_record(scope: CodeQLScope, expected: ExpectedFiles, archived: froze
         "scope_files": len(files), "left_out_by_design": expected.left_out_by_design}
     if archived is None:
         return {**record, "reason": "its source archive is too large to list"}
-    record["scope_files_in_database"] = len(files & archived)
+    cf_buckets: dict[str, list[str]] = {}
+    for fp in files:
+        cf_buckets.setdefault(fp.casefold(), []).append(fp)
+    unique_cf = {cf: paths[0] for cf, paths in cf_buckets.items() if len(paths) == 1}
+    canonical_archived = frozenset(
+        p if p in files else unique_cf.get(p.casefold(), p) for p in archived
+    )
+    record["scope_files_in_database"] = len(files & canonical_archived)
+    if scope.mode == "imported":
+        record["outside_target_files_in_database"] = len(canonical_archived - files)
     if expected.basis is None:
-        if scope.mode == "imported" and files and not (files & archived):
+        if scope.mode == "imported" and files and not (files & canonical_archived):
             return {**record, "status": MISSING, "basis": SOURCE_FILES,
                     "expected": len(files), "missing": len(files),
                     "missing_paths": sorted(files)[:_RECORDED_PATHS],
                     "not_compiled": 0, "not_compiled_paths": []}
         return {**record, "reason": "no list names the source files it should hold"}
-    missing = sorted(expected.paths - archived)
+    missing = sorted(expected.paths - canonical_archived)
     not_compiled = [] if scope.mode in {"none", "imported"} else sorted(
-        path for path in files - expected.paths - archived
+        path for path in files - expected.paths - canonical_archived
         if PurePosixPath(path).suffix.lower() not in _HEADER_SUFFIXES and first_party(path)
         and not _left_out_by_design(scope.language, path, files))
     return {**record,

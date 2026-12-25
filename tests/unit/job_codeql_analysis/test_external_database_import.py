@@ -67,6 +67,7 @@ def _write_synthetic_codeql_db(
     source_location_prefix: str | None = WINDOWS_PREFIX,
     language: str = "cpp",
     finalized: bool | None = True,
+    finalized_key: str = "finalised",
     in_progress: bool | None = None,
 ) -> Path:
     if db_dir.exists():
@@ -79,7 +80,7 @@ def _write_synthetic_codeql_db(
     if in_progress is not None:
         yml_lines.append(f"inProgress: {'true' if in_progress else 'false'}")
     if finalized is not None:
-        yml_lines.append(f"finalized: {'true' if finalized else 'false'}")
+        yml_lines.append(f"{finalized_key}: {'true' if finalized else 'false'}")
     (db_dir / "codeql-database.yml").write_text("\n".join(yml_lines) + "\n", encoding="utf-8")
     with zipfile.ZipFile(db_dir / "src.zip", "w") as archive:
         for entry in archived_entries:
@@ -766,3 +767,137 @@ def test_external_database_settings_parse_min_compiled_files() -> None:
         ExternalCodeQLDatabase(id="client", language="cpp", path="data/codeql-imports/client", min_compiled_files=-1)
     with pytest.raises(ValueError, match="min_compiled_files"):
         ExternalCodeQLDatabase(id="client", language="cpp", path="data/codeql-imports/client", min_compiled_files=True)  # type: ignore[arg-type]
+
+
+def test_windows_ntfs_case_differences_and_outside_target_paths_preserved_without_error(tmp_path: Path) -> None:
+    import zipfile
+    from appsec_review.jobs.job_codeql_analysis.planning import CodeQLScope, SCOPE_SCHEMA
+    from appsec_review.jobs.job_codeql_analysis.sarif import map_location, normalize_sarif, scope_first_party
+    from appsec_review.jobs.job_codeql_analysis.source_coverage import (
+        archived_files,
+        database_record,
+        expected_files,
+    )
+    from appsec_review.review.dispositions import SourceDispositions
+
+    # Target has mixed-case POSIX paths; libs/ and build/ are NOT in target
+    files = [
+        {"path": "Engine/Net/Packet.cpp", "sha256": "a" * 64, "size_bytes": 100},
+        {"path": "Game/Client/Session.cpp", "sha256": "b" * 64, "size_bytes": 100},
+    ]
+
+    # 1. SARIF %SRCROOT% with lowercase Windows path resolves 1.0 exact to Engine/Net/Packet.cpp
+    bases = {"%SRCROOT%": {"uri": "file:///D:/Projects/SampleEngine/code/"}}
+    hit = map_location(
+        {"artifactLocation": {"uri": "engine/net/packet.cpp", "uriBaseId": "%SRCROOT%"}, "region": {"startLine": 12}},
+        files=files,
+        root=".",
+        uri_bases=bases,
+        source_prefixes=("D:\\Projects\\SampleEngine\\code",),
+    )
+    assert hit.path == "Engine/Net/Packet.cpp"
+    assert hit.file_sha256 == "a" * 64
+    assert hit.confidence == 1.0 and not hit.ambiguous
+
+    # 2. Outside-target libs/ and build/ paths are kept, marked outside_target, and excluded from first-party leads
+    sarif_doc = {
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {"driver": {"name": "CodeQL", "rules": [{"id": "cpp/overflow"}]}},
+                "originalUriBaseIds": bases,
+                "results": [
+                    {
+                        "ruleId": "cpp/overflow",
+                        "message": {"text": "in first-party"},
+                        "locations": [{"physicalLocation": {"artifactLocation": {"uri": "game/client/session.cpp", "uriBaseId": "%SRCROOT%"}, "region": {"startLine": 5}}}],
+                    },
+                    {
+                        "ruleId": "cpp/overflow",
+                        "message": {"text": "in excluded libs"},
+                        "locations": [{"physicalLocation": {"artifactLocation": {"uri": "libs/zlib/inflate.c", "uriBaseId": "%SRCROOT%"}, "region": {"startLine": 40}}}],
+                    },
+                    {
+                        "ruleId": "cpp/overflow",
+                        "message": {"text": "in excluded build dir"},
+                        "locations": [{"physicalLocation": {"artifactLocation": {"uri": "build/gen/proto.cpp", "uriBaseId": "%SRCROOT%"}, "region": {"startLine": 9}}}],
+                    },
+                ],
+            }
+        ],
+    }
+    records, gaps = normalize_sarif(
+        sarif_doc,
+        files=files,
+        root=".",
+        query_identity="q1",
+        result_limit=100,
+        source_prefixes=("D:\\Projects\\SampleEngine\\code",),
+    )
+    assert len(records) == 3
+    assert records[0]["location"]["path"] == "Game/Client/Session.cpp"
+    assert records[1]["location"]["path"] is None
+    assert records[1]["location"]["producer_location"]["outside_target"] is True
+    assert records[1]["location"]["producer_location"]["outside_target_path"] == "libs/zlib/inflate.c"
+
+    dispositions = SourceDispositions(vendored=("libs/**",), generated=("build/**",))
+    kept, excluded = scope_first_party(records, dispositions)
+    assert len(kept) == 1 and kept[0]["location"]["path"] == "Game/Client/Session.cpp"
+    assert excluded == {"generated": 1, "vendored": 1}
+
+    # Even without explicit vendored/generated globs, outside_target paths bucket as "outside_target", never crashing
+    kept2, excluded2 = scope_first_party(records, SourceDispositions())
+    assert len(kept2) == 1
+    assert excluded2 == {"outside_target": 2}
+
+    # 3. src.zip with lowercase drive/folder + outside-target libs/ & build/ reconciles case-insensitively and reports PARTIAL
+    db_dir = tmp_path / "db"
+    db_dir.mkdir()
+    (db_dir / "codeql-database.yml").write_text(
+        "sourceLocationPrefix: D:\\Projects\\SampleEngine\\code\nprimaryLanguage: cpp\nfinalized: true\n",
+        encoding="utf-8",
+    )
+    with zipfile.ZipFile(db_dir / "src.zip", "w") as zf:
+        zf.writestr("d_/projects/sampleengine/code/engine/net/packet.cpp", "int x;\n")
+        zf.writestr("d_/projects/sampleengine/code/libs/zlib/inflate.c", "int y;\n")
+        zf.writestr("d_/projects/sampleengine/code/build/gen/proto.cpp", "int z;\n")
+
+    arch = archived_files(db_dir)
+    assert arch is not None and len(arch) == 3
+    scope = CodeQLScope(
+        SCOPE_SCHEMA, "codeql-unit-1", "cpp", ("C++",), "imported", ".", tuple(files),
+        None, None, "external-codeql-db:client:data/codeql-imports/client", False,
+        external_database_id="client", external_database_path="data/codeql-imports/client",
+    )
+    exp = expected_files(scope, None, lambda _id: {})
+    rec = database_record(scope, exp, arch, lambda _p: True)
+    assert rec["status"] == "partial"
+    assert rec["scope_files_in_database"] == 1
+    assert rec["outside_target_files_in_database"] == 2
+
+
+def test_external_database_accepts_british_finalised_and_american_finalized_and_rejects_missing(tmp_path: Path) -> None:
+    from appsec_review.jobs.job_codeql_analysis.job import _inspect_external_database
+
+    repo = tmp_path / "repo"
+    (repo / "data" / "codeql-imports").mkdir(parents=True)
+
+    # 1. British `finalised: true` (real CodeQL 2.27.0 output) succeeds
+    uk_db = _write_synthetic_codeql_db(repo / "data/codeql-imports/uk", finalized=True, finalized_key="finalised")
+    resolved_uk, _ = _inspect_external_database(repo, "data/codeql-imports/uk", language="cpp")
+    assert resolved_uk == uk_db.resolve()
+
+    # 2. American `finalized: true` also succeeds
+    us_db = _write_synthetic_codeql_db(repo / "data/codeql-imports/us", finalized=True, finalized_key="finalized")
+    resolved_us, _ = _inspect_external_database(repo, "data/codeql-imports/us", language="cpp")
+    assert resolved_us == us_db.resolve()
+
+    # 3. Missing both `finalised` and `finalized` is rejected as an unfinished database
+    _write_synthetic_codeql_db(repo / "data/codeql-imports/unfinished", finalized=None)
+    with pytest.raises(FrameworkIntegrityError, match="not finalized"):
+        _inspect_external_database(repo, "data/codeql-imports/unfinished", language="cpp")
+
+    # 4. `finalised: false` is rejected
+    _write_synthetic_codeql_db(repo / "data/codeql-imports/false-uk", finalized=False, finalized_key="finalised")
+    with pytest.raises(FrameworkIntegrityError, match="not finalized"):
+        _inspect_external_database(repo, "data/codeql-imports/false-uk", language="cpp")

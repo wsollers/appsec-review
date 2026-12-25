@@ -172,7 +172,7 @@ path = "data/codeql-imports/engine_client"
         {"jobs": {"job_codeql_analysis": {"settings": {"external_databases": [{"language": "cpp"}]}}}},
         {"jobs": {"job_codeql_analysis": {"settings": {"external_databases": [{"language": "", "path": "/db"}]}}}},
         {"jobs": {"job_codeql_analysis": {"settings": {"external_databases": [{"language": "cpp", "path": "/db", "unknown": "x"}]}}}},
-        {"jobs": {"job_codeql_analysis": {"settings": {"ram_mb": 4096}}}},
+        {"jobs": {"job_codeql_analysis": {"settings": {"retention": "ephemeral"}}}},
     ):
         with pytest.raises(ValueError):
             local_exclusions_keys(copy.deepcopy(bad_doc))

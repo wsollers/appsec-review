@@ -212,8 +212,29 @@ def map_location(physical: Mapping[str, Any], *, files: Sequence[Mapping[str, An
     if ".." in PurePosixPath(raw).parts or raw.startswith("//"):
         return MappedLocation(None, None, *region, 0.0, False, (), producer)
     accepted = {str(item["path"]): str(item["sha256"]) for item in files}
+    casefold_buckets: dict[str, list[str]] = {}
+    for acc_path in accepted:
+        casefold_buckets.setdefault(acc_path.casefold(), []).append(acc_path)
+
+    def _resolve_candidate(cand: str) -> MappedLocation | None:
+        if cand in accepted:
+            return MappedLocation(cand, accepted[cand], *region, 1.0, False, (cand,), producer)
+        ci_matches = casefold_buckets.get(cand.casefold())
+        if ci_matches:
+            if len(ci_matches) == 1:
+                canon = ci_matches[0]
+                return MappedLocation(canon, accepted[canon], *region, 1.0, False, (canon,), producer)
+            ordered = tuple(sorted(ci_matches))
+            return MappedLocation(None, None, *region, 0.5, True, ordered, producer)
+        return None
+
+    def _outside_target(rel_cand: str) -> MappedLocation:
+        cleaned = PurePosixPath(rel_cand).as_posix().lstrip("./")
+        tagged = {**dict(producer), "outside_target": True, "outside_target_path": cleaned} if cleaned else producer
+        return MappedLocation(None, None, *region, 0.0, False, (), tagged)
+
     if bare_windows_drive:
-        matched_prefix = next((p for p in configured_prefixes if raw.startswith(p)), None)
+        matched_prefix = next((p for p in configured_prefixes if raw.startswith(p) or raw.casefold().startswith(p.casefold())), None)
         if matched_prefix is None:
             return MappedLocation(None, None, *region, 0.0, False, (), producer)
         raw = raw[len(matched_prefix):]
@@ -224,28 +245,29 @@ def map_location(physical: Mapping[str, Any], *, files: Sequence[Mapping[str, An
         for prefix in ("/scratch/workspace/", "/workspace/"):
             if resolved_path.startswith(prefix):
                 candidate = PurePosixPath(resolved_path[len(prefix):]).as_posix()
-                if candidate in accepted:
-                    return MappedLocation(candidate, accepted[candidate], *region, 1.0, False,
-                                          (candidate,), producer)
-                return MappedLocation(None, None, *region, 0.0, False, (), producer)
+                hit = _resolve_candidate(candidate)
+                if hit is not None:
+                    return hit
+                return _outside_target(candidate)
         for prefix in configured_prefixes:
-            if resolved_path.startswith(prefix):
+            if resolved_path.startswith(prefix) or resolved_path.casefold().startswith(prefix.casefold()):
                 rel_after = PurePosixPath(resolved_path[len(prefix):]).as_posix()
                 rooted_after = (PurePosixPath(root) / rel_after).as_posix()
                 for candidate in (rooted_after, rel_after):
-                    if candidate in accepted:
-                        return MappedLocation(candidate, accepted[candidate], *region, 1.0, False,
-                                              (candidate,), producer)
-                break
+                    hit = _resolve_candidate(candidate)
+                    if hit is not None:
+                        return hit
+                return _outside_target(rel_after)
         if artifact.get("uriBaseId") in _CODEQL_SOURCE_ROOT_BASE_IDS and (
             bool(configured_prefixes) or re.match(r"^/[A-Za-z]:(?:/|$)", resolved_path) is not None
         ):
             relative = PurePosixPath(raw).as_posix()
             rooted = (PurePosixPath(root) / relative).as_posix()
             for candidate in (rooted, relative):
-                if candidate in accepted:
-                    return MappedLocation(candidate, accepted[candidate], *region, 1.0, False,
-                                          (candidate,), producer)
+                hit = _resolve_candidate(candidate)
+                if hit is not None:
+                    return hit
+            return _outside_target(relative)
         return MappedLocation(None, None, *region, 0.0, False, (), producer)
     if not PurePosixPath(raw).is_absolute():
         # Literal relative source names outrank compatibility workspace aliases.
@@ -256,11 +278,15 @@ def map_location(physical: Mapping[str, Any], *, files: Sequence[Mapping[str, An
             return MappedLocation(None, None, *region, 0.5, True, matches, producer)
         if matches:
             return MappedLocation(matches[0], accepted[matches[0]], *region, 1.0, False, matches, producer)
+        for cand in (rooted, relative):
+            ci_hit = _resolve_candidate(cand)
+            if ci_hit is not None:
+                return ci_hit
     while raw.startswith("./"):
         raw = raw[2:]
     for prefix in ("/scratch/workspace/", "scratch/workspace/", "/workspace/", "workspace/",
                    *configured_prefixes):
-        if raw.startswith(prefix):
+        if raw.startswith(prefix) or (prefix in configured_prefixes and raw.casefold().startswith(prefix.casefold())):
             raw = raw[len(prefix):]
             break
     while raw.startswith("./"):
@@ -275,12 +301,26 @@ def map_location(physical: Mapping[str, Any], *, files: Sequence[Mapping[str, An
         rooted = f"{root.rstrip('/')}/{raw}" if root != "." and not raw.startswith(root.rstrip("/") + "/") else raw
         if rooted in accepted:
             candidates, confidence = [rooted], 1.0
-        elif raw:
-            candidates = sorted(path for path in accepted if path == raw or path.endswith("/" + raw))
-            confidence = 0.8 if len(candidates) == 1 else 0.5 if candidates else 0.0
+        else:
+            ci_hit = _resolve_candidate(rooted) or _resolve_candidate(raw)
+            if ci_hit is not None:
+                return ci_hit
+            if raw:
+                raw_cf = raw.casefold()
+                candidates = sorted(
+                    path for path in accepted
+                    if path == raw or path.endswith("/" + raw)
+                    or path.casefold() == raw_cf or path.casefold().endswith("/" + raw_cf)
+                )
+                confidence = 0.8 if len(candidates) == 1 else 0.5 if candidates else 0.0
     exact = candidates[0] if len(candidates) == 1 else None
+    final_producer = (
+        {**dict(producer), "outside_target": True, "outside_target_path": raw}
+        if exact is None and not candidates and raw
+        else producer
+    )
     return MappedLocation(exact, accepted.get(exact) if exact else None, *region, confidence,
-                          len(candidates) > 1, tuple(candidates), producer)
+                          len(candidates) > 1, tuple(candidates), final_producer)
 
 
 def _rules(run: Mapping[str, Any]) -> Mapping[str, Mapping[str, Any]]:
@@ -329,7 +369,15 @@ def scope_first_party(records: Sequence[Mapping[str, Any]],
     excluded: dict[str, int] = {}
     for record in records:
         location = record.get("location") if isinstance(record.get("location"), Mapping) else None
-        kind = dispositions.classify(str(location.get("path")) if location and location.get("path") else None)
+        resolved_path = str(location.get("path")) if location and location.get("path") else None
+        prod_loc = location.get("producer_location") if isinstance(location, Mapping) else None
+        if resolved_path is None and isinstance(prod_loc, Mapping) and prod_loc.get("outside_target") is True:
+            outside_path = str(prod_loc.get("outside_target_path") or "") or None
+            outside_kind = dispositions.classify(outside_path)
+            bucket = outside_kind if outside_kind != FIRST_PARTY else "outside_target"
+            excluded[bucket] = excluded.get(bucket, 0) + 1
+            continue
+        kind = dispositions.classify(resolved_path)
         if kind == FIRST_PARTY:
             kept.append(record)
         else:

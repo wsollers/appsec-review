@@ -12,6 +12,9 @@ ALLOWED_REPOSITORY_RE = re.compile(r"^william-sollers_xbox/[A-Za-z0-9._-]+$")
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,128}$")
 _PREFIX_RE = re.compile(r"^[A-Za-z0-9._/-]{1,128}$")
 _REFUSAL_MSG = "results_repository_push refuses destinations outside william-sollers_xbox/"
+MAX_GITHUB_SINGLE_FILE_BYTES = 100 * 1024 * 1024
+DEFAULT_MAX_SINGLE_FILE_BYTES = 95 * 1024 * 1024
+
 _ALLOWED_KEYS = frozenset({
     "enabled",
     "repository",
@@ -20,6 +23,7 @@ _ALLOWED_KEYS = frozenset({
     "token_env",
     "max_files",
     "max_total_bytes",
+    "max_single_file_bytes",
     "timeout_seconds",
 })
 
@@ -91,6 +95,7 @@ class ResultsRepositoryPushSettings:
     token_env: str = "APPSEC_XBOX_PUSH_TOKEN"
     max_files: int = 10_000
     max_total_bytes: int = 536_870_912
+    max_single_file_bytes: int = DEFAULT_MAX_SINGLE_FILE_BYTES
     timeout_seconds: int = 600
 
     def __post_init__(self) -> None:
@@ -111,6 +116,14 @@ class ResultsRepositoryPushSettings:
         if type(self.max_total_bytes) is not int or not 1 <= self.max_total_bytes <= 10_737_418_240:
             raise ValueError(
                 "jobs.job_results_repository_push.settings.max_total_bytes must be an integer in [1, 10737418240]"
+            )
+        if (
+            type(self.max_single_file_bytes) is not int
+            or not 1 <= self.max_single_file_bytes <= MAX_GITHUB_SINGLE_FILE_BYTES
+        ):
+            raise ValueError(
+                f"jobs.job_results_repository_push.settings.max_single_file_bytes must be an integer in "
+                f"[1, {MAX_GITHUB_SINGLE_FILE_BYTES}]"
             )
         if type(self.timeout_seconds) is not int or not 10 <= self.timeout_seconds <= 7200:
             raise ValueError(

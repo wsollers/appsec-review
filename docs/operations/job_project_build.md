@@ -410,3 +410,15 @@ image/recipe repair, not to authorize target execution. Its
 [registered procedure](../generated/guidance.md#runtime_skills-build-image-repair) and model
 configuration are declarations, not evidence that the present production path uses that worker.
 See [worker prompt contracts](../architecture/worker-prompt-contracts.md).
+
+## Windows build-script declarations and imported CodeQL runs
+
+`windows_build_script` and `windows_build_scripts` under `[jobs.job_project_build.settings]` validate
+operator-declared Windows build scripts (`source_root`, `working_directory`, `clean_command` /
+`script_handles_clean`, and `environment`) paired with `scripts/windows-codeql-capture.ps1`.
+`job_project_build` does not yet dispatch those Windows scripts directly from a Linux host. When
+reviewing a Windows-only codebase on Linux/WSL with finalized CodeQL databases configured under
+`[[jobs.job_codeql_analysis.settings.external_databases]]`, launch the run with `--no-build`
+(`appsec/no_build=true`) so `job_project_build` and `job_language_build` immediately record
+`SKIPPED_POLICY` without attempting Linux compilation, while `job_codeql_analysis` imports and
+analyzes every configured external database.

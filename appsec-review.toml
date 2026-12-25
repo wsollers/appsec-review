@@ -1664,7 +1664,7 @@ relationship_parser_identity = "appsec-review/produced-artifact-relations/2"
 normalizer_identity = "appsec-review/produced-artifact-normalizer/1"
 mapping_identity = "appsec-review/receipt-workspace-mapping/1"
 max_artifacts = 100000
-max_artifact_bytes = 536870912
+max_artifact_bytes = 4294967296
 max_strings_per_artifact = 8000
 max_symbols_per_artifact = 20000
 
@@ -1691,11 +1691,11 @@ enabled = true
 max_artifacts = 50000
 
 [jobs.job_debug_symbol_indexing.settings.reader]
-max_input_bytes = 536870912
+max_input_bytes = 4294967296
 max_output_bytes = 268435456
-max_records = 750000
+max_records = 1000000
 max_depth = 128
-timeout_seconds = 300
+timeout_seconds = 900
 # Readers run in the accepted compiler image, with the pinned native analysis image
 # as the offline compatibility environment. Host executable paths are not settings.
 
@@ -2087,7 +2087,7 @@ retention = "run-owned"
 concurrency = 4
 inventory_timeout_seconds = 300
 database_timeout_seconds = 7200
-query_timeout_seconds = 3600
+query_timeout_seconds = 14400
 output_bytes = 8388608
 sarif_bytes_limit = 268435456
 result_limit = 100000
@@ -2117,7 +2117,7 @@ preinstalled_undeclared = "derive"
 enabled = true
 row_limit = 200000
 max_bytes = 268435456
-timeout_seconds = 1800
+timeout_seconds = 7200
 # Seeded mode exports only the call-graph neighborhood (seed_depth steps) of finding locations;
 # "whole_program" keeps the full export. See docs/architecture/seeded-codeql-neighborhoods.md.
 mode = "seeded"
@@ -4338,6 +4338,7 @@ destination_prefix = "runs"
 token_env = "APPSEC_XBOX_PUSH_TOKEN"
 max_files = 10000
 max_total_bytes = 536870912
+max_single_file_bytes = 99614720
 timeout_seconds = 600
 
 [jobs.job_results_repository_push.steps.publish]

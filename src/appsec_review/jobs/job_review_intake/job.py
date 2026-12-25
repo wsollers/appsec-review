@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -451,6 +452,17 @@ def build_job(*, check_models: ModelCheck | None = None) -> Job:
                 raise ValueError("configuration local exclusions keys do not match the resolved configuration")
             layers.append(dict(extra.pop(0)))
             result["exclusions_keys"] = exc_keys
+        push_job_doc = (resolved.get("jobs") or {}).get("job_results_repository_push")
+        if isinstance(push_job_doc, Mapping) and isinstance(push_job_doc.get("settings"), Mapping):
+            push_raw = push_job_doc["settings"]
+            if push_raw.get("enabled") is True:
+                from appsec_review.jobs.job_results_repository_push.settings import ResultsRepositoryPushSettings
+                push_settings = ResultsRepositoryPushSettings.from_mapping(push_raw)
+                if not os.environ.get(push_settings.token_env, "").strip():
+                    raise ValueError(
+                        f"enabled job_results_repository_push requires non-empty environment variable "
+                        f"{push_settings.token_env} at run start"
+                    )
         profiled, overlaid = "profile_keys" in result, "capacity_keys" in result
         excluded = "exclusions_keys" in result
         strategy = ("explicit-or-repository-default" + ("-with-profile" if profiled else "") +

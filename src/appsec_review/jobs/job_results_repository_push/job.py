@@ -3,16 +3,21 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Callable, Mapping, Sequence
+import gzip
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
 import subprocess
 import tempfile
+import time
 from typing import Any
+import urllib.error
+import urllib.parse
+import urllib.request
 
 from appsec_review.interchange import CoverageDisposition, ProducerStatus
 from appsec_review.jobs.artifacts import (
@@ -27,7 +32,7 @@ from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import completed_instances, unseal_tree
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.runtime.job import JobContext
-from appsec_review.storage import atomic_bytes, atomic_json, file_sha256
+from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 
 from .settings import (
     ALLOWED_REPOSITORY_OWNER,
@@ -41,6 +46,7 @@ SCHEMA = "appsec-review/results-repository-push/1"
 EXPORT_MANIFEST_SCHEMA = "appsec-review/results-repository-export-manifest/1"
 RECEIPT_FILENAME = "results-repository-push.json"
 EXPORT_MANIFEST_FILENAME = "export-manifest.json"
+GITHUB_API_ORIGIN = "https://api.github.com"
 
 PRODUCES = (RESULTS_REPOSITORY_PUSH_RECEIPT,)
 CONSUMES = (
@@ -74,6 +80,7 @@ OPTIONAL_RUN_FILES = (
     "data/configuration/manifest.json",
     "data/telemetry/monitor/snapshot.json",
 )
+_ALREADY_COMPRESSED_SUFFIXES = frozenset({".gz", ".zst", ".xz", ".bz2", ".zip", ".7z", ".png", ".jpg"})
 
 _SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
@@ -100,6 +107,7 @@ _HARD_CLONE_ERROR_PATTERNS = (
 )
 
 GitRunner = Callable[..., subprocess.CompletedProcess[str]]
+HttpRequester = Callable[[str, str, bytes | None, Mapping[str, str], int], tuple[int, bytes]]
 
 
 def _default_git_runner(
@@ -121,101 +129,101 @@ def _default_git_runner(
     )
 
 
-def _redact_secrets(text: str, secrets: Sequence[str]) -> str:
-    sanitized = text
-    for secret in secrets:
-        if secret:
-            sanitized = sanitized.replace(secret, "[REDACTED]")
-    return sanitized
+def _default_http_requester(
+    method: str,
+    url: str,
+    body: bytes | None,
+    headers: Mapping[str, str],
+    timeout: int,
+) -> tuple[int, bytes]:
+    if not url.startswith(f"{GITHUB_API_ORIGIN}/repos/{ALLOWED_REPOSITORY_OWNER}/"):
+        raise ValueError("results_repository_push refuses HTTP requests outside william-sollers_xbox/")
+    req = urllib.request.Request(url, data=body, headers=dict(headers), method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return int(resp.status), resp.read()
+    except urllib.error.HTTPError as err:
+        payload = err.read() if hasattr(err, "read") else b""
+        return int(err.code), payload
 
 
-def _validate_safe_segment(value: str, label: str) -> str:
+def _validate_safe_segment(value: Any, label: str) -> str:
     if not isinstance(value, str) or _SAFE_SEGMENT_RE.fullmatch(value) is None or ".." in value:
-        raise ValueError(f"invalid {label} path segment: {value!r}")
+        raise ValueError(f"invalid {label} for results_repository_push: {value!r}")
     return value
 
 
-def _ensure_no_symlinks_along(base_root: Path, relative_posix: str) -> Path:
-    current = base_root
-    for part in relative_posix.split("/"):
-        current = current / part
-        if current.is_symlink():
-            raise ValueError(f"symlinked file refused in results_repository_push: {relative_posix}")
-    return current
-
-
-def _read_optional_run_json(run_root: Path, relative_posix: str) -> Mapping[str, Any]:
-    candidate = _ensure_no_symlinks_along(run_root, relative_posix)
-    if not candidate.exists():
-        return {}
-    run_real = run_root.resolve()
-    resolved = candidate.resolve()
-    if run_real not in resolved.parents or not stat.S_ISREG(candidate.lstat().st_mode):
-        raise ValueError(f"invalid configuration path in results_repository_push: {relative_posix}")
-    payload = json.loads(resolved.read_text(encoding="utf-8"))
-    return payload if isinstance(payload, Mapping) else {}
+def _redact_secrets(text: str, secrets: Sequence[str]) -> str:
+    redacted = text
+    for secret in secrets:
+        if secret:
+            redacted = redacted.replace(secret, "[REDACTED]")
+    redacted = re.sub(
+        r"(?i)(authorization\s*:\s*(?:basic|bearer|token)\s+)[A-Za-z0-9+/=._-]+",
+        r"\1[REDACTED]",
+        redacted,
+    )
+    return redacted
 
 
 def _resolve_product_slug(run_root: Path) -> str | None:
-    resolved = _read_optional_run_json(run_root, "data/configuration/resolved.json")
-    manifest = _read_optional_run_json(run_root, "data/configuration/manifest.json")
-    candidates: list[Any] = [
-        resolved.get("product"),
-        (manifest.get("selection") or {}).get("product")
-        if isinstance(manifest.get("selection"), Mapping)
-        else None,
-        (resolved.get("selection") or {}).get("product")
-        if isinstance(resolved.get("selection"), Mapping)
-        else None,
-    ]
-    for raw in candidates:
-        if isinstance(raw, Mapping):
-            raw = raw.get("slug") or raw.get("id") or raw.get("name")
-        if isinstance(raw, str) and raw.strip():
-            return _validate_safe_segment(raw.strip(), "product_slug")
+    for rel in ("data/configuration/resolved.json", "data/configuration/manifest.json"):
+        cfg_file = run_root / rel
+        if cfg_file.is_symlink() or not cfg_file.is_file():
+            continue
+        try:
+            doc = json.loads(cfg_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(doc, Mapping):
+            continue
+        cand = doc.get("product")
+        if not cand and isinstance(doc.get("selection"), Mapping):
+            cand = doc["selection"].get("product")
+        if isinstance(cand, str) and cand.strip():
+            return _validate_safe_segment(cand.strip(), "product")
     return None
 
 
-def _assert_no_symlinks_in_tree(tree_root: Path, run_real: Path) -> None:
-    if tree_root.is_symlink():
-        raise ValueError(f"symlinked output root refused in results_repository_push: {tree_root.name}")
-    if not tree_root.exists():
+def _ensure_no_symlinks_along(base_root: Path, rel_posix: str) -> Path:
+    cur = base_root
+    for part in rel_posix.split("/"):
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"symlink refused in results_repository_push: {rel_posix}")
+    return cur
+
+
+def _assert_no_symlinks_in_tree(directory: Path, run_real: Path) -> None:
+    if directory.is_symlink():
+        raise ValueError(f"symlinked directory refused in results_repository_push: {directory}")
+    if not directory.exists():
         return
-    for dirpath_str, dirnames, filenames in os.walk(tree_root, topdown=True, followlinks=False):
-        dirpath = Path(dirpath_str)
-        if dirpath.is_symlink():
-            raise ValueError("symlinked directory refused in results_repository_push")
-        resolved_dir = dirpath.resolve()
-        if resolved_dir != run_real and run_real not in resolved_dir.parents:
-            raise ValueError("published output directory escapes run root")
+    resolved = directory.resolve()
+    if resolved != run_real and run_real not in resolved.parents:
+        raise ValueError(f"directory escapes run root: {directory}")
+    for root_str, dirnames, filenames in os.walk(directory, topdown=True, followlinks=False):
+        root_path = Path(root_str)
         for dname in dirnames:
-            if (dirpath / dname).is_symlink():
-                raise ValueError(f"symlinked directory refused in results_repository_push: {dname}")
+            dpath = root_path / dname
+            if dpath.is_symlink():
+                raise ValueError(f"symlinked subdirectory refused in results_repository_push: {dpath}")
         for fname in filenames:
-            fpath = dirpath / fname
+            fpath = root_path / fname
             if fpath.is_symlink():
-                raise ValueError(f"symlinked artifact refused in results_repository_push: {fname}")
-            st = fpath.lstat()
-            if not stat.S_ISREG(st.st_mode):
-                raise ValueError(f"non-regular file refused in results_repository_push: {fname}")
-            if run_real not in fpath.resolve().parents:
-                raise ValueError("published artifact escapes run root")
+                raise ValueError(f"symlinked file refused in results_repository_push: {fpath}")
 
 
 def _collect_verified_files(
     job_ctx: JobContext,
     settings: ResultsRepositoryPushSettings,
     archive_subpath: str,
-) -> tuple[list[tuple[str, Path]], list[dict[str, Any]], int]:
+) -> tuple[list[tuple[str, bytes]], list[dict[str, Any]], list[dict[str, Any]], list[str], int]:
+    """Return ``(staged_payloads, exported_files, omitted_oversize, gap_messages, total_bytes)``."""
     run_root = Path(job_ctx.run_root)
+    if run_root.is_symlink():
+        raise ValueError("symlinked run_root refused in results_repository_push")
     run_real = run_root.resolve()
-
-    # Exercise typed JobContext consumer contracts for required & optional upstream artifacts.
-    job_ctx.require_inputs(PUBLICATION_GATE_DECISIONS)
-    job_ctx.require_inputs(FINAL_REPORT_PUBLICATIONS)
-    job_ctx.inputs(FINAL_REPORT_SARIF)
-    job_ctx.inputs(FINAL_REPORT_SARIF_ACCOUNTING)
-
     discovered: dict[str, Path] = {}
 
     for producer_job in (*REQUIRED_EXPORT_JOBS, *OPTIONAL_EXPORT_JOBS):
@@ -266,30 +274,74 @@ def _collect_verified_files(
         )
 
     exported_files: list[dict[str, Any]] = []
-    staged_pairs: list[tuple[str, Path]] = []
+    omitted_oversize: list[dict[str, Any]] = []
+    staged_payloads: list[tuple[str, bytes]] = []
+    gap_messages: list[str] = []
     total_bytes = 0
 
     for rel_posix, src_path in ordered_items:
         st = src_path.lstat()
         if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
             raise ValueError(f"symlink or non-regular file refused: {rel_posix}")
-        size_bytes = int(st.st_size)
-        if total_bytes + size_bytes > settings.max_total_bytes:
+        raw_bytes = src_path.read_bytes()
+        if len(raw_bytes) != int(st.st_size):
+            raise ValueError(f"staged file changed during export: {rel_posix}")
+        orig_sha = hashlib.sha256(raw_bytes).hexdigest()
+        orig_size = len(raw_bytes)
+
+        effective_rel = rel_posix
+        effective_bytes = raw_bytes
+        effective_sha = orig_sha
+        extra_meta: dict[str, Any] = {}
+
+        if orig_size > settings.max_single_file_bytes:
+            suffix = PurePosixPath(rel_posix).suffix.lower()
+            compressed: bytes | None = None
+            if suffix not in _ALREADY_COMPRESSED_SUFFIXES:
+                compressed = gzip.compress(raw_bytes, compresslevel=6, mtime=0)
+            if compressed is not None and len(compressed) <= settings.max_single_file_bytes:
+                effective_rel = f"{rel_posix}.gz"
+                effective_bytes = compressed
+                effective_sha = hashlib.sha256(compressed).hexdigest()
+                extra_meta = {
+                    "compressed_gzip": True,
+                    "original_path": rel_posix,
+                    "original_size_bytes": orig_size,
+                    "original_sha256": orig_sha,
+                }
+                gap_messages.append(
+                    f"oversize_file_compressed_gzip: {rel_posix} ({orig_size} bytes -> {len(compressed)} bytes)"
+                )
+            else:
+                omitted_oversize.append({
+                    "path": rel_posix,
+                    "size_bytes": orig_size,
+                    "sha256": orig_sha,
+                    "max_single_file_bytes": settings.max_single_file_bytes,
+                })
+                gap_messages.append(
+                    f"oversize_file_omitted: {rel_posix} ({orig_size} bytes > "
+                    f"max_single_file_bytes={settings.max_single_file_bytes})"
+                )
+                continue
+
+        eff_size = len(effective_bytes)
+        if total_bytes + eff_size > settings.max_total_bytes:
             raise ValueError(
-                f"results_repository_push staged bytes ({total_bytes + size_bytes}) "
+                f"results_repository_push staged bytes ({total_bytes + eff_size}) "
                 f"exceed max_total_bytes ({settings.max_total_bytes})"
             )
-        digest = file_sha256(src_path)
-        total_bytes += size_bytes
-        staged_pairs.append((rel_posix, src_path))
+        total_bytes += eff_size
+        staged_payloads.append((effective_rel, effective_bytes))
         exported_files.append({
-            "path": rel_posix,
-            "archive_path": f"{archive_subpath}/{rel_posix}",
-            "size_bytes": size_bytes,
-            "sha256": digest,
+            "path": effective_rel,
+            "archive_path": f"{archive_subpath}/{effective_rel}",
+            "size_bytes": eff_size,
+            "sha256": effective_sha,
+            **extra_meta,
         })
 
-    return staged_pairs, exported_files, total_bytes
+    return staged_payloads, exported_files, omitted_oversize, gap_messages, total_bytes
 
 
 def _is_empty_remote_clone_failure(proc: subprocess.CompletedProcess[str]) -> bool:
@@ -301,21 +353,177 @@ def _is_empty_remote_clone_failure(proc: subprocess.CompletedProcess[str]) -> bo
     return False
 
 
-def _copy_file_verified(src: Path, dst: Path, *, expected_size: int, expected_sha256: str) -> None:
-    if src.is_symlink():
-        raise ValueError(f"symlinked source refused during staging: {src.name}")
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    data = src.read_bytes()
-    if len(data) != expected_size or hashlib.sha256(data).hexdigest() != expected_sha256:
-        raise ValueError(f"staged file changed during export: {src.name}")
-    atomic_bytes(dst, data)
-
-
 def _cleanup_temp_tree(path: Path) -> None:
     if not path.exists():
         return
     unseal_tree(path)
     shutil.rmtree(path, ignore_errors=True)
+
+
+def _publish_via_github_api(
+    *,
+    repository: str,
+    branch: str,
+    archive_subpath: str,
+    staged_payloads: Sequence[tuple[str, bytes]],
+    manifest_bytes: bytes,
+    token: str,
+    timeout_seconds: int,
+    requester: HttpRequester,
+    secrets_to_redact: Sequence[str],
+) -> str:
+    validate_allowed_repository(repository, enabled=True)
+    if not repository.startswith(f"{ALLOWED_REPOSITORY_OWNER}/"):
+        raise ValueError("results_repository_push refuses destinations outside william-sollers_xbox/")
+    if not token:
+        raise RuntimeError(
+            "results_repository_push requires a non-empty GitHub token in the configured token_env"
+        )
+    api_base = f"{GITHUB_API_ORIGIN}/repos/{repository}"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "Content-Type": "application/json",
+        "User-Agent": "appsec-review-results-push/1",
+    }
+    quoted_branch = urllib.parse.quote(branch, safe="/")
+
+    def call_json(
+        method: str,
+        subpath: str,
+        payload: Mapping[str, Any] | None = None,
+        *,
+        allow_statuses: Sequence[int] = (200, 201),
+    ) -> tuple[int, dict[str, Any]]:
+        url = f"{api_base}{subpath}"
+        raw_body = json.dumps(payload, separators=(",", ":")).encode("utf-8") if payload is not None else None
+        last_status = 0
+        last_bytes = b""
+        for attempt in range(3):
+            last_status, last_bytes = requester(method, url, raw_body, headers, timeout_seconds)
+            if last_status in allow_statuses:
+                doc = json.loads(last_bytes.decode("utf-8")) if last_bytes else {}
+                return last_status, doc if isinstance(doc, dict) else {}
+            if last_status in (429, 502, 503, 504) and attempt < 2:
+                time.sleep(0.5 * (attempt + 1))
+                continue
+            break
+        preview = _redact_secrets(last_bytes.decode("utf-8", errors="replace").strip(), secrets_to_redact)[:512]
+        raise RuntimeError(
+            f"results_repository_push GitHub API {method} {subpath} returned HTTP {last_status}"
+            + (f": {preview}" if preview else "")
+        )
+
+    manifest_repo_path = f"{archive_subpath}/{EXPORT_MANIFEST_FILENAME}"
+    status, ref_doc = call_json(
+        "GET", f"/git/ref/heads/{quoted_branch}", allow_statuses=(200, 404, 409)
+    )
+    parent_sha: str | None = None
+    if status == 200:
+        parent_sha = str(((ref_doc.get("object") or {}).get("sha") or "")).strip().lower()
+    elif status in (404, 409):
+        # Empty repository or new branch: check if default branch exists when status == 404, else bootstrap via Contents API
+        if status == 404:
+            repo_status, repo_doc = call_json("GET", "", allow_statuses=(200,))
+            default_branch = str(repo_doc.get("default_branch") or "main")
+            def_status, def_ref = call_json(
+                "GET",
+                f"/git/ref/heads/{urllib.parse.quote(default_branch, safe='/')}",
+                allow_statuses=(200, 404, 409),
+            )
+            if def_status == 200:
+                base_sha = str(((def_ref.get("object") or {}).get("sha") or "")).strip().lower()
+                call_json(
+                    "POST",
+                    "/git/refs",
+                    {"ref": f"refs/heads/{branch}", "sha": base_sha},
+                    allow_statuses=(201,),
+                )
+                parent_sha = base_sha
+        if parent_sha is None:
+            quoted_manifest = urllib.parse.quote(manifest_repo_path, safe="/")
+            _, boot_doc = call_json(
+                "PUT",
+                f"/contents/{quoted_manifest}",
+                {
+                    "message": f"Initialize review results archive for {archive_subpath}",
+                    "content": base64.b64encode(manifest_bytes).decode("ascii"),
+                    "branch": branch,
+                },
+                allow_statuses=(200, 201),
+            )
+            boot_sha = str(((boot_doc.get("commit") or {}).get("sha") or "")).strip().lower()
+            if _COMMIT_SHA_RE.fullmatch(boot_sha) is None:
+                raise RuntimeError("results_repository_push initial Contents API commit returned no valid SHA")
+            if not staged_payloads:
+                return boot_sha
+            parent_sha = boot_sha
+
+    if not parent_sha or _COMMIT_SHA_RE.fullmatch(parent_sha) is None:
+        raise RuntimeError("results_repository_push could not resolve parent commit SHA on target branch")
+
+    all_items: list[tuple[str, bytes]] = [
+        *((f"{archive_subpath}/{rel_posix}", data) for rel_posix, data in staged_payloads),
+        (manifest_repo_path, manifest_bytes),
+    ]
+    blob_entries: list[dict[str, str]] = []
+    for repo_path, data in all_items:
+        _, blob_doc = call_json(
+            "POST",
+            "/git/blobs",
+            {"content": base64.b64encode(data).decode("ascii"), "encoding": "base64"},
+            allow_statuses=(201,),
+        )
+        blob_sha = str(blob_doc.get("sha") or "").strip().lower()
+        if _COMMIT_SHA_RE.fullmatch(blob_sha) is None:
+            raise RuntimeError(f"results_repository_push blob upload failed for {repo_path}")
+        blob_entries.append({
+            "path": repo_path,
+            "mode": "100644",
+            "type": "blob",
+            "sha": blob_sha,
+        })
+
+    cur_parent = parent_sha
+    for _optimistic in range(3):
+        _, commit_info = call_json("GET", f"/git/commits/{cur_parent}", allow_statuses=(200,))
+        base_tree_sha = str(((commit_info.get("tree") or {}).get("sha") or "")).strip().lower()
+        if _COMMIT_SHA_RE.fullmatch(base_tree_sha) is None:
+            raise RuntimeError("results_repository_push parent commit lacks a valid tree SHA")
+        _, tree_doc = call_json(
+            "POST",
+            "/git/trees",
+            {"base_tree": base_tree_sha, "tree": blob_entries},
+            allow_statuses=(201,),
+        )
+        new_tree_sha = str(tree_doc.get("sha") or "").strip().lower()
+        if new_tree_sha == base_tree_sha:
+            return cur_parent
+        _, new_commit_doc = call_json(
+            "POST",
+            "/git/commits",
+            {
+                "message": f"Publish review results for {archive_subpath}",
+                "tree": new_tree_sha,
+                "parents": [cur_parent],
+            },
+            allow_statuses=(201,),
+        )
+        new_commit_sha = str(new_commit_doc.get("sha") or "").strip().lower()
+        if _COMMIT_SHA_RE.fullmatch(new_commit_sha) is None:
+            raise RuntimeError("results_repository_push commit creation returned an invalid SHA")
+        upd_status, _ = call_json(
+            "PATCH",
+            f"/git/refs/heads/{quoted_branch}",
+            {"sha": new_commit_sha, "force": False},
+            allow_statuses=(200, 422),
+        )
+        if upd_status == 200:
+            return new_commit_sha
+        _, refreshed = call_json("GET", f"/git/ref/heads/{quoted_branch}", allow_statuses=(200,))
+        cur_parent = str(((refreshed.get("object") or {}).get("sha") or "")).strip().lower()
+    raise RuntimeError("results_repository_push failed to advance branch ref after concurrent updates")
 
 
 def _validate_config(context: JobContext, _result: Mapping[str, Any] | None) -> None:
@@ -368,8 +576,12 @@ def _finalize_result(_context: JobContext, raw: Mapping[str, Any]) -> dict[str, 
     }
 
 
-def build_job(*, git_runner: GitRunner | None = None) -> Job:
-    runner = git_runner if git_runner is not None else _default_git_runner
+def build_job(
+    *,
+    git_runner: GitRunner | None = None,
+    http_requester: HttpRequester | None = None,
+) -> Job:
+    requester = http_requester if http_requester is not None else _default_http_requester
 
     def push_results(unit: UnitContext) -> Mapping[str, Any]:
         settings = ResultsRepositoryPushSettings.from_mapping(unit.job.config.settings)
@@ -401,11 +613,13 @@ def build_job(*, git_runner: GitRunner | None = None) -> Job:
             else f"{prefix}/{run_id}"
         )
 
-        staged_pairs, exported_files, total_bytes = _collect_verified_files(
+        staged_payloads, exported_files, omitted_oversize, gap_messages, total_bytes = _collect_verified_files(
             unit.job,
             settings,
             archive_subpath,
         )
+        for gap_msg in gap_messages:
+            unit.job.record_gap(gap_msg, unit_id=unit.unit_id)
 
         raw_token = os.environ.get(settings.token_env, "")
         token = raw_token.strip()
@@ -419,155 +633,144 @@ def build_job(*, git_runner: GitRunner | None = None) -> Job:
             auth_args = ["-c", f"http.https://github.com/.extraheader={auth_header}"]
             secrets_to_redact.extend([auth_header, basic_b64, token])
 
-        git_env = {k: v for k, v in os.environ.items() if k != settings.token_env}
-        git_env["GIT_TERMINAL_PROMPT"] = "0"
+        export_manifest = {
+            "schema": EXPORT_MANIFEST_SCHEMA,
+            "run_id": run_id,
+            "product": product_slug,
+            "repository": repository,
+            "branch": settings.branch,
+            "archive_subpath": archive_subpath,
+            "file_count": len(exported_files),
+            "total_bytes": total_bytes,
+            "files": exported_files,
+            **({"omitted_oversize_files": omitted_oversize} if omitted_oversize else {}),
+        }
+        manifest_bytes = canonical_json(export_manifest)
 
-        def invoke_git(argv: Sequence[str], *, cwd: Path, subcommand: str, allow_fail: bool = False) -> subprocess.CompletedProcess[str]:
-            proc = runner(
-                list(argv),
-                cwd=cwd,
-                env=git_env,
-                timeout=settings.timeout_seconds,
+        if git_runner is None:
+            commit_sha = _publish_via_github_api(
+                repository=repository,
+                branch=settings.branch,
+                archive_subpath=archive_subpath,
+                staged_payloads=staged_payloads,
+                manifest_bytes=manifest_bytes,
+                token=token,
+                timeout_seconds=settings.timeout_seconds,
+                requester=requester,
+                secrets_to_redact=secrets_to_redact,
             )
-            if proc.returncode != 0 and not allow_fail:
-                detail = _redact_secrets(
-                    (proc.stderr or proc.stdout or "").strip(),
-                    secrets_to_redact,
-                )[:512]
-                suffix = f": {detail}" if detail else ""
-                raise RuntimeError(
-                    f"results_repository_push git {subcommand} failed with exit code {proc.returncode}{suffix}"
+        else:
+            git_env = {k: v for k, v in os.environ.items() if k != settings.token_env}
+            git_env["GIT_TERMINAL_PROMPT"] = "0"
+
+            def invoke_git(
+                argv: Sequence[str], *, cwd: Path, subcommand: str, allow_fail: bool = False
+            ) -> subprocess.CompletedProcess[str]:
+                proc = git_runner(
+                    list(argv),
+                    cwd=cwd,
+                    env=git_env,
+                    timeout=settings.timeout_seconds,
                 )
-            return proc
-
-        unit.unit_root.mkdir(parents=True, exist_ok=True)
-        scratch_dir = Path(tempfile.mkdtemp(prefix=".git-push-", dir=unit.unit_root))
-        os.chmod(scratch_dir, 0o700)
-        try:
-            clone_dir = scratch_dir / "repo"
-            clone_proc = invoke_git(
-                [
-                    "git",
-                    *auth_args,
-                    "clone",
-                    "--depth",
-                    "1",
-                    "--branch",
-                    settings.branch,
-                    remote_url,
-                    str(clone_dir),
-                ],
-                cwd=scratch_dir,
-                subcommand="clone",
-                allow_fail=True,
-            )
-            if clone_proc.returncode != 0:
-                if not _is_empty_remote_clone_failure(clone_proc):
+                if proc.returncode != 0 and not allow_fail:
                     detail = _redact_secrets(
-                        (clone_proc.stderr or clone_proc.stdout or "").strip(),
+                        (proc.stderr or proc.stdout or "").strip(),
                         secrets_to_redact,
                     )[:512]
                     suffix = f": {detail}" if detail else ""
                     raise RuntimeError(
-                        f"results_repository_push git clone failed with exit code {clone_proc.returncode}{suffix}"
+                        f"results_repository_push git {subcommand} failed with exit code {proc.returncode}{suffix}"
                     )
-                _cleanup_temp_tree(clone_dir)
-                clone_dir.mkdir(parents=True, exist_ok=True)
-                invoke_git(["git", "init"], cwd=clone_dir, subcommand="init")
+                return proc
+
+            unit.unit_root.mkdir(parents=True, exist_ok=True)
+            scratch_dir = Path(tempfile.mkdtemp(prefix=".git-push-", dir=unit.unit_root))
+            os.chmod(scratch_dir, 0o700)
+            try:
+                clone_dir = scratch_dir / "repo"
+                clone_proc = invoke_git(
+                    [
+                        "git",
+                        *auth_args,
+                        "clone",
+                        "--depth",
+                        "1",
+                        "--branch",
+                        settings.branch,
+                        remote_url,
+                        str(clone_dir),
+                    ],
+                    cwd=scratch_dir,
+                    subcommand="clone",
+                    allow_fail=True,
+                )
+                if clone_proc.returncode != 0:
+                    if not _is_empty_remote_clone_failure(clone_proc):
+                        detail = _redact_secrets(
+                            (clone_proc.stderr or clone_proc.stdout or "").strip(),
+                            secrets_to_redact,
+                        )[:512]
+                        suffix = f": {detail}" if detail else ""
+                        raise RuntimeError(
+                            f"results_repository_push git clone failed with exit code {clone_proc.returncode}{suffix}"
+                        )
+                    _cleanup_temp_tree(clone_dir)
+                    clone_dir.mkdir(parents=True, exist_ok=True)
+                    invoke_git(["git", "init"], cwd=clone_dir, subcommand="init")
+                    invoke_git(
+                        ["git", "checkout", "-b", settings.branch],
+                        cwd=clone_dir,
+                        subcommand="checkout",
+                    )
+                    invoke_git(
+                        ["git", "remote", "add", "origin", remote_url],
+                        cwd=clone_dir,
+                        subcommand="remote-add",
+                    )
+                else:
+                    clone_dir.mkdir(parents=True, exist_ok=True)
+
+                archive_root = clone_dir.joinpath(*archive_subpath.split("/"))
+                archive_root.mkdir(parents=True, exist_ok=True)
+
+                for rel_posix, payload_bytes in staged_payloads:
+                    dst_path = archive_root.joinpath(*rel_posix.split("/"))
+                    dst_path.parent.mkdir(parents=True, exist_ok=True)
+                    atomic_bytes(dst_path, payload_bytes)
+                atomic_bytes(archive_root / EXPORT_MANIFEST_FILENAME, manifest_bytes)
+
+                git_config_file = clone_dir / ".git" / "config"
+                if git_config_file.is_file() and secrets_to_redact:
+                    cfg_text = git_config_file.read_text(encoding="utf-8", errors="replace")
+                    if any(secret and secret in cfg_text for secret in secrets_to_redact):
+                        raise RuntimeError("refusing push: credential leaked into .git/config")
+
+                invoke_git(["git", "config", "user.name", "appsec-review"], cwd=clone_dir, subcommand="config-user-name")
                 invoke_git(
-                    ["git", "checkout", "-b", settings.branch],
+                    ["git", "config", "user.email", "appsec-review@users.noreply.github.com"],
                     cwd=clone_dir,
-                    subcommand="checkout",
+                    subcommand="config-user-email",
                 )
+                invoke_git(["git", "add", "--", archive_subpath], cwd=clone_dir, subcommand="add")
+                status_proc = invoke_git(["git", "status", "--porcelain"], cwd=clone_dir, subcommand="status")
+                if (status_proc.stdout or "").strip():
+                    invoke_git(
+                        ["git", "commit", "-m", f"Publish review results for {archive_subpath}"],
+                        cwd=clone_dir,
+                        subcommand="commit",
+                    )
+                rev_proc = invoke_git(["git", "rev-parse", "HEAD"], cwd=clone_dir, subcommand="rev-parse")
+                commit_sha = (rev_proc.stdout or "").strip().lower()
+                if _COMMIT_SHA_RE.fullmatch(commit_sha) is None:
+                    raise RuntimeError("results_repository_push git rev-parse HEAD returned an invalid commit SHA")
+
                 invoke_git(
-                    ["git", "remote", "add", "origin", remote_url],
+                    ["git", *auth_args, "push", "origin", f"HEAD:refs/heads/{settings.branch}"],
                     cwd=clone_dir,
-                    subcommand="remote-add",
+                    subcommand="push",
                 )
-            else:
-                clone_dir.mkdir(parents=True, exist_ok=True)
-
-            archive_root = clone_dir.joinpath(*archive_subpath.split("/"))
-            archive_root.mkdir(parents=True, exist_ok=True)
-
-            by_rel_meta = {entry["path"]: entry for entry in exported_files}
-            for rel_posix, src_path in staged_pairs:
-                meta = by_rel_meta[rel_posix]
-                dst_path = archive_root.joinpath(*rel_posix.split("/"))
-                _copy_file_verified(
-                    src_path,
-                    dst_path,
-                    expected_size=meta["size_bytes"],
-                    expected_sha256=meta["sha256"],
-                )
-
-            export_manifest = {
-                "schema": EXPORT_MANIFEST_SCHEMA,
-                "run_id": run_id,
-                "product": product_slug,
-                "repository": repository,
-                "branch": settings.branch,
-                "archive_subpath": archive_subpath,
-                "file_count": len(exported_files),
-                "total_bytes": total_bytes,
-                "files": exported_files,
-            }
-            atomic_json(archive_root / EXPORT_MANIFEST_FILENAME, export_manifest)
-
-            git_config_file = clone_dir / ".git" / "config"
-            if git_config_file.is_file() and secrets_to_redact:
-                cfg_text = git_config_file.read_text(encoding="utf-8", errors="replace")
-                if any(secret and secret in cfg_text for secret in secrets_to_redact):
-                    raise RuntimeError("refusing push: credential leaked into .git/config")
-
-            invoke_git(
-                ["git", "config", "user.name", "appsec-review"],
-                cwd=clone_dir,
-                subcommand="config-user-name",
-            )
-            invoke_git(
-                ["git", "config", "user.email", "appsec-review@users.noreply.github.com"],
-                cwd=clone_dir,
-                subcommand="config-user-email",
-            )
-            invoke_git(
-                ["git", "add", "--", archive_subpath],
-                cwd=clone_dir,
-                subcommand="add",
-            )
-            status_proc = invoke_git(
-                ["git", "status", "--porcelain"],
-                cwd=clone_dir,
-                subcommand="status",
-            )
-            if (status_proc.stdout or "").strip():
-                invoke_git(
-                    ["git", "commit", "-m", f"Publish review results for {archive_subpath}"],
-                    cwd=clone_dir,
-                    subcommand="commit",
-                )
-            rev_proc = invoke_git(
-                ["git", "rev-parse", "HEAD"],
-                cwd=clone_dir,
-                subcommand="rev-parse",
-            )
-            commit_sha = (rev_proc.stdout or "").strip().lower()
-            if _COMMIT_SHA_RE.fullmatch(commit_sha) is None:
-                raise RuntimeError("results_repository_push git rev-parse HEAD returned an invalid commit SHA")
-
-            invoke_git(
-                [
-                    "git",
-                    *auth_args,
-                    "push",
-                    "origin",
-                    f"HEAD:refs/heads/{settings.branch}",
-                ],
-                cwd=clone_dir,
-                subcommand="push",
-            )
-        finally:
-            _cleanup_temp_tree(scratch_dir)
+            finally:
+                _cleanup_temp_tree(scratch_dir)
 
         receipt = {
             "schema": SCHEMA,
@@ -580,6 +783,8 @@ def build_job(*, git_runner: GitRunner | None = None) -> Job:
             "file_count": len(exported_files),
             "total_bytes": total_bytes,
             "files": exported_files,
+            **({"omitted_oversize_files": omitted_oversize} if omitted_oversize else {}),
+            **({"gaps": gap_messages} if gap_messages else {}),
         }
         receipt_path = unit.job.write_json(RESULTS_REPOSITORY_PUSH_RECEIPT, RECEIPT_FILENAME, receipt)
         receipt_sha256 = file_sha256(receipt_path)
@@ -595,6 +800,11 @@ def build_job(*, git_runner: GitRunner | None = None) -> Job:
             total_bytes=total_bytes,
         )
         rel_receipt = receipt_path.resolve().relative_to(Path(unit.job.run_root).resolve()).as_posix()
+        term_status = (
+            ProducerStatus.COMPLETED_WITH_GAPS.value
+            if gap_messages
+            else ProducerStatus.SUCCEEDED.value
+        )
         return {
             "schema": SCHEMA,
             "artifact": {
@@ -608,8 +818,8 @@ def build_job(*, git_runner: GitRunner | None = None) -> Job:
             "item_count": len(exported_files),
             "file_count": len(exported_files),
             "total_bytes": total_bytes,
-            "gaps": [],
-            "terminal_status": ProducerStatus.SUCCEEDED.value,
+            "gaps": gap_messages,
+            "terminal_status": term_status,
         }
 
     units = (Unit("publish.push_results", push_results),)

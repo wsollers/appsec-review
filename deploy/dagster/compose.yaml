@@ -214,6 +214,8 @@ services:
       # Source-history GitHub enrichment only. lifecycle.py fills it from the creating shell's `gh`
       # login when unset; never stored in .env, and model workers never see it.
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      # Private results repository push token (william-sollers_xbox/ only); only code-location executes step subprocesses.
+      APPSEC_XBOX_PUSH_TOKEN: ${APPSEC_XBOX_PUSH_TOKEN:-}
       # Result-cache AUTH secret; runs execute in code-location subprocesses, so only this service needs it.
       APPSEC_RESULT_CACHE_PASSWORD: ${APPSEC_RESULT_CACHE_PASSWORD:?Run deploy/dagster/bin/bootstrap.py first}
       HOME: /tmp

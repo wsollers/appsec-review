@@ -1623,6 +1623,12 @@ _WINDOWS_BUILD_SCRIPT_KEYS = frozenset(
         "timeout_seconds",
     }
 )
+_CODEQL_TUNING_INT_KEYS = frozenset(
+    {"query_timeout_seconds", "database_timeout_seconds", "threads", "ram_mb", "concurrency"}
+)
+_CODEQL_EXPORT_TUNING_INT_KEYS = frozenset(
+    {"timeout_seconds", "row_limit", "max_bytes", "compile_timeout_seconds", "compile_threads", "compile_ram_mb"}
+)
 _RESULTS_REPO_PUSH_KEYS = frozenset(
     {
         "enabled",
@@ -1632,6 +1638,7 @@ _RESULTS_REPO_PUSH_KEYS = frozenset(
         "token_env",
         "max_files",
         "max_total_bytes",
+        "max_single_file_bytes",
         "timeout_seconds",
     }
 )
@@ -1749,7 +1756,7 @@ def _validate_results_repository_push_settings(value: object, *, require_non_emp
     for str_key in ("branch", "destination_prefix", "token_env"):
         if str_key in value and not isinstance(value[str_key], str):
             raise ValueError(f"job_results_repository_push.settings.{str_key} must be a string")
-    for int_key in ("max_files", "max_total_bytes", "timeout_seconds"):
+    for int_key in ("max_files", "max_total_bytes", "max_single_file_bytes", "timeout_seconds"):
         if int_key in value and (type(value[int_key]) is not int or value[int_key] <= 0):
             raise ValueError(f"job_results_repository_push.settings.{int_key} must be a positive integer")
 
@@ -1840,12 +1847,30 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                             raise ValueError(f"local exclusions filters.{cat} must be a list of strings")
                         keys.add(f"jobs.job_source_history_analysis.settings.filters.{cat}")
                 elif job_id == "job_codeql_analysis":
-                    if not isinstance(jset, Mapping) or set(jset) != {"external_databases"}:
+                    allowed_cql = {"external_databases", "export_queries", *_CODEQL_TUNING_INT_KEYS}
+                    if not isinstance(jset, Mapping) or not jset or (set(jset) - allowed_cql):
                         raise ValueError(
-                            "local exclusions [jobs.job_codeql_analysis.settings] may set only external_databases"
+                            "local exclusions [jobs.job_codeql_analysis.settings] may set only external_databases, "
+                            "export_queries, and timeout/thread/RAM bounds"
                         )
-                    _validate_codeql_external_databases(jset["external_databases"])
-                    keys.add("jobs.job_codeql_analysis.settings.external_databases")
+                    if "external_databases" in jset:
+                        _validate_codeql_external_databases(jset["external_databases"])
+                        keys.add("jobs.job_codeql_analysis.settings.external_databases")
+                    for tk in sorted(set(jset) & _CODEQL_TUNING_INT_KEYS):
+                        tv = jset[tk]
+                        if type(tv) is not int or tv <= 0:
+                            raise ValueError(f"jobs.job_codeql_analysis.settings.{tk} must be a positive integer")
+                        keys.add(f"jobs.job_codeql_analysis.settings.{tk}")
+                    if "export_queries" in jset:
+                        eq = jset["export_queries"]
+                        if not isinstance(eq, Mapping) or not eq or (set(eq) - _CODEQL_EXPORT_TUNING_INT_KEYS):
+                            raise ValueError(
+                                "local exclusions [jobs.job_codeql_analysis.settings.export_queries] rejected keys"
+                            )
+                        for ek, ev in sorted(eq.items()):
+                            if type(ev) is not int or ev <= 0:
+                                raise ValueError(f"export_queries.{ek} must be a positive integer")
+                            keys.add(f"jobs.job_codeql_analysis.settings.export_queries.{ek}")
                 elif job_id == "job_project_build":
                     if (
                         not isinstance(jset, Mapping)
@@ -1954,9 +1979,18 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                             raise ValueError(f"filters.{cat} must be a list")
                         flt[cat] = _append_unique_strings(list(cur_globs), list(globs))
                 elif job_id == "job_codeql_analysis":
-                    jsettings["external_databases"] = [
-                        copy.deepcopy(dict(item)) for item in job_in["settings"]["external_databases"]
-                    ]
+                    if "external_databases" in job_in["settings"]:
+                        jsettings["external_databases"] = [
+                            copy.deepcopy(dict(item)) for item in job_in["settings"]["external_databases"]
+                        ]
+                    for tk in set(job_in["settings"]) & _CODEQL_TUNING_INT_KEYS:
+                        jsettings[tk] = job_in["settings"][tk]
+                    if "export_queries" in job_in["settings"]:
+                        cur_eq = jsettings.setdefault("export_queries", {})
+                        if not isinstance(cur_eq, dict):
+                            raise ValueError("jobs.job_codeql_analysis.settings.export_queries must be a table")
+                        for ek, ev in job_in["settings"]["export_queries"].items():
+                            cur_eq[ek] = ev
                 elif job_id == "job_project_build":
                     if "windows_build_script" in job_in["settings"]:
                         wbs_in = copy.deepcopy(dict(job_in["settings"]["windows_build_script"]))

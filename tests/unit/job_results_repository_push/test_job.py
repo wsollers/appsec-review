@@ -640,3 +640,141 @@ def test_job_runner_end_to_end_against_empty_and_nonempty_bare_git_repo(tmp_path
         assert receipt2["commit_sha"] == receipt1["commit_sha"]
     finally:
         unseal_tree(run_root)
+
+
+def test_compose_passes_xbox_push_token_only_to_code_location() -> None:
+    import yaml
+
+    repo_root = Path(__file__).resolve().parents[3]
+    compose = yaml.safe_load((repo_root / "deploy" / "dagster" / "compose.yaml").read_text(encoding="utf-8"))
+    shared_env = compose.get("x-dagster-environment") or {}
+    assert "APPSEC_XBOX_PUSH_TOKEN" not in shared_env
+    code_loc_env = compose["services"]["code-location"]["environment"]
+    assert "APPSEC_XBOX_PUSH_TOKEN" in code_loc_env
+    for other_svc in ("webserver", "daemon", "postgres", "result-cache"):
+        svc_env = compose["services"][other_svc].get("environment") or {}
+        if other_svc in ("webserver", "daemon"):
+            # Anchored to shared_env only; must not carry APPSEC_XBOX_PUSH_TOKEN
+            assert "APPSEC_XBOX_PUSH_TOKEN" not in svc_env
+
+
+def test_review_intake_fails_at_start_when_results_push_enabled_without_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+    from appsec_review.config import load_config
+    from appsec_review.jobs.cataloging import source_fingerprint
+    from appsec_review.jobs.job_review_intake import build_job as build_intake
+    from appsec_review.runtime import GraphRunner
+
+    repo_root = Path(__file__).resolve().parents[3]
+    repo_copy = tmp_path / "repo"
+    repo_copy.mkdir()
+    (repo_copy / "appsec-review.toml").write_text((repo_root / "appsec-review.toml").read_text(encoding="utf-8"), encoding="utf-8")
+    (repo_copy / "data").mkdir()
+    (repo_copy / "data" / "reference").symlink_to(repo_root / "data" / "reference")
+    exc = repo_copy / "data" / "local-exclusions.toml"
+    exc.write_text(
+        """
+[jobs.job_results_repository_push.settings]
+enabled = true
+repository = "william-sollers_xbox/appsec-review-run-data"
+token_env = "APPSEC_XBOX_PUSH_TOKEN"
+""".strip() + "\n",
+        encoding="utf-8",
+    )
+    pins = repo_root / "deploy/dagster/host-pins.toml"
+    cfg = load_config(repo_copy / "appsec-review.toml", exclusions="data/local-exclusions.toml", host_pins=pins if pins.is_file() else None)
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "main.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
+
+    monkeypatch.delenv("APPSEC_XBOX_PUSH_TOKEN", raising=False)
+    intake = replace(build_intake(), input_identity=lambda _t: "v1", external_input_identity=None)
+    with pytest.raises(RuntimeError, match="APPSEC_XBOX_PUSH_TOKEN"):
+        GraphRunner(cfg, [intake]).run(target_root=target, source_fingerprint=source_fingerprint(target))
+
+    monkeypatch.setenv("APPSEC_XBOX_PUSH_TOKEN", "ghp_test_token_present_at_start")
+    passed = GraphRunner(cfg, [intake]).run(target_root=target, source_fingerprint=source_fingerprint(target))
+    assert passed["status"] == "SUCCEEDED"
+
+
+def test_github_rest_api_push_without_git_binary_and_single_file_size_handling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from appsec_review.jobs.job_results_repository_push import build_job
+    from appsec_review.runtime import JobRunner
+    from appsec_review.config import load_config
+    from dataclasses import replace
+    from types import MappingProxyType
+
+    repo_root = Path(__file__).resolve().parents[3]
+    cfg = load_config(repo_root / "appsec-review.toml")
+    run_id = "2026-12-25-0009"
+    run_root = tmp_path / "runs" / run_id
+    gate_dir = run_root / "jobs/job_final_publication_gate/default/attempt_0001/out/publication_gate_decisions"
+    rep_dir = run_root / "jobs/job_final_report_publication/default/attempt_0001/out/final_report_publications"
+    gate_dir.mkdir(parents=True)
+    rep_dir.mkdir(parents=True)
+    (gate_dir / "gate.json").write_text('{"status":"PASS"}\n', encoding="utf-8")
+    (rep_dir / "final-report.json").write_text('{"findings":[]}\n', encoding="utf-8")
+    # Compressible >1KB file when max_single_file_bytes=1024 -> compressed to .gz
+    (rep_dir / "big-compressible.sarif").write_text("A" * 4096, encoding="utf-8")
+    # Incompressible >1KB .gz file when max_single_file_bytes=1024 -> omitted with gap
+    (rep_dir / "huge-already.gz").write_bytes(bytes((i * 31) % 251 for i in range(2048)))
+    for job_name in ("job_final_publication_gate", "job_final_report_publication"):
+        inst = run_root / "jobs" / job_name / "default"
+        (inst / "attempt_0001" / "status.json").write_text(
+            json.dumps({"schema": "appsec-review/instance-status/1", "terminal_status": "SUCCEEDED"}),
+            encoding="utf-8",
+        )
+        (inst / "current").symlink_to("attempt_0001")
+
+    calls: list[tuple[str, str]] = []
+    blob_counter = 0
+
+    def fake_http(method: str, url: str, body: bytes | None, headers: Mapping[str, str], timeout: int) -> tuple[int, bytes]:
+        nonlocal blob_counter
+        assert url.startswith("https://api.github.com/repos/william-sollers_xbox/appsec-review-run-data")
+        assert headers.get("Authorization") == "Bearer ghp_unit_secret_xyz"
+        calls.append((method, url))
+        if method == "GET" and url.endswith("/git/ref/heads/main"):
+            return 409, b'{"message":"Git Repository is empty."}'
+        if method == "PUT" and "/contents/" in url:
+            return 201, json.dumps({"commit": {"sha": "1" * 40}}).encode("utf-8")
+        if method == "POST" and url.endswith("/git/blobs"):
+            blob_counter += 1
+            return 201, json.dumps({"sha": f"{blob_counter:040x}"}).encode("utf-8")
+        if method == "GET" and "/git/commits/" in url:
+            return 200, json.dumps({"tree": {"sha": "2" * 40}}).encode("utf-8")
+        if method == "POST" and url.endswith("/git/trees"):
+            return 201, json.dumps({"sha": "3" * 40}).encode("utf-8")
+        if method == "POST" and url.endswith("/git/commits"):
+            return 201, json.dumps({"sha": "4" * 40}).encode("utf-8")
+        if method == "PATCH" and url.endswith("/git/refs/heads/main"):
+            return 200, json.dumps({"object": {"sha": "4" * 40}}).encode("utf-8")
+        raise AssertionError(f"unexpected call: {method} {url}")
+
+    monkeypatch.setenv("APPSEC_XBOX_PUSH_TOKEN", "ghp_unit_secret_xyz")
+    push_cfg = replace(
+        cfg.job("job_results_repository_push"),
+        settings=MappingProxyType({
+            **cfg.job("job_results_repository_push").settings,
+            "enabled": True,
+            "repository": "william-sollers_xbox/appsec-review-run-data",
+            "max_single_file_bytes": 1024,
+        }),
+    )
+    cfg2 = replace(
+        cfg,
+        runtime=replace(cfg.runtime, runs_dir=tmp_path / "runs"),
+        jobs=MappingProxyType({**cfg.jobs, "job_results_repository_push": push_cfg}),
+    )
+    outcome = JobRunner(cfg2).run(build_job(http_requester=fake_http), run_id=run_id)
+    assert outcome["status"]["status"] == "COMPLETED_WITH_GAPS"
+    receipt = json.loads(next(run_root.rglob("results-repository-push.json")).read_text(encoding="utf-8"))
+    assert receipt["commit_sha"] == "4" * 40
+    pushed_paths = [f["path"] for f in receipt["files"]]
+    assert any(p.endswith("big-compressible.sarif.gz") for p in pushed_paths)
+    assert len(receipt["omitted_oversize_files"]) == 1
+    assert receipt["omitted_oversize_files"][0]["path"].endswith("huge-already.gz")

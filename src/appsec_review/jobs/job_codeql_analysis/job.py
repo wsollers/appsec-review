@@ -590,9 +590,21 @@ def _inspect_external_database(
     in_progress = _yaml_top_scalar(yml_text, "inProgress")
     if in_progress is not None and in_progress.lower() == "true":
         raise FrameworkIntegrityError("CodeQL external database is incomplete (inProgress: true)")
-    finalized = _yaml_top_scalar(yml_text, "finalized")
-    if finalized is not None and finalized.lower() == "false":
-        raise FrameworkIntegrityError("CodeQL external database is not finalized (finalized: false)")
+    finalised_val = _yaml_top_scalar(yml_text, "finalised")
+    finalized_val = _yaml_top_scalar(yml_text, "finalized")
+    if (
+        finalised_val is not None
+        and finalized_val is not None
+        and finalised_val.lower() != finalized_val.lower()
+    ):
+        raise FrameworkIntegrityError(
+            "CodeQL external database has conflicting finalised/finalized metadata"
+        )
+    effective_final = finalised_val if finalised_val is not None else finalized_val
+    if effective_final is None or effective_final.lower() != "true":
+        raise FrameworkIntegrityError(
+            f"CodeQL external database is not finalized (finalised/finalized={effective_final!r})"
+        )
     primary_language = _yaml_top_scalar(yml_text, "primaryLanguage")
     if language is not None and primary_language is not None and primary_language != language:
         raise FrameworkIntegrityError(
