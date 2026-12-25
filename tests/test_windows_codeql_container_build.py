@@ -364,3 +364,153 @@ def test_subst_mount_source_location_prefix_maps_back_to_target_root(tmp_path: P
     )
     assert mapped_abs.path == "client/render.cpp"
     assert mapped_abs.confidence == 1.0
+
+
+def test_execute_windows_codeql_container_build_end_to_end_against_real_resources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json as _json
+    import subprocess as _subprocess
+    from appsec_review.container_runtime import windows_codeql_build as wcb
+
+    image_id = "sha256:" + ("e" * 64)
+    cid = "f" * 64
+    yml_bytes = b"primaryLanguage: cpp\nfinalised: true\nsourceLocationPrefix: C:\\mounts\\drive_d\\Builds\\src\n"
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w") as zf:
+        zf.writestr("C_/mounts/drive_d/Builds/src/main.cpp", "int main() { return 0; }\n")
+    zip_bytes = zip_buf.getvalue()
+    exe_bytes = b"MZ" + b"\x00" * 62
+
+    def _tar_bytes(entries: dict[str, bytes]) -> bytes:
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w") as tf:
+            for name, payload in entries.items():
+                ti = tarfile.TarInfo(name)
+                ti.size = len(payload)
+                tf.addfile(ti, io.BytesIO(payload))
+        return out.getvalue()
+
+    def _run_case(*, succeed: bool, out_dir: Path) -> None:
+        removed = {"flag": False}
+        res_doc = {
+            "schema": "appsec-review/windows-script-build/1",
+            "status": "SUCCEEDED" if succeed else "FAILED",
+            "error": "" if succeed else "compiler returned exit 3",
+            "build_id": "e2e",
+            "language": "cpp",
+            "codeql_version": "2.27.0",
+            "archived_source_file_count": 1,
+            "codeql_database_yml_sha256": hashlib.sha256(yml_bytes).hexdigest(),
+            "src_zip_sha256": hashlib.sha256(zip_bytes).hexdigest(),
+            "artifacts": (
+                [
+                    {
+                        "relative_path": "bin/game.exe",
+                        "size_bytes": len(exe_bytes),
+                        "sha256": hashlib.sha256(exe_bytes).hexdigest(),
+                    }
+                ]
+                if succeed
+                else []
+            ),
+        }
+        result_tar = _tar_bytes({"result.json": _json.dumps(res_doc).encode("utf-8")})
+        logs_tar = _tar_bytes({"logs/codeql-create.stderr.log": b"real codeql log line\n"})
+        progress_tar = _tar_bytes({"progress.json": b'{"phase":"done"}'})
+        db_tar = _tar_bytes(
+            {
+                "codeql-db/codeql-database.yml": yml_bytes,
+                "codeql-db/src.zip": zip_bytes,
+            }
+        )
+        art_tar = _tar_bytes({"artifacts/bin/game.exe": exe_bytes})
+
+        def _fake_run(argv: list[str], **kwargs: object) -> _subprocess.CompletedProcess[bytes]:
+            if "context" in argv and "inspect" in argv:
+                body = _json.dumps(
+                    {
+                        "Name": "windows-codeql",
+                        "Endpoints": {"docker": {"Host": "tcp://172.30.32.1:2376", "SkipTLSVerify": False}},
+                        "TLSMaterial": {"docker": ["ca.pem", "cert.pem", "key.pem"]},
+                    }
+                ).encode()
+                return _subprocess.CompletedProcess(argv, 0, body, b"")
+            if "info" in argv:
+                return _subprocess.CompletedProcess(argv, 0, b"windows\n", b"")
+            if "network" in argv and "inspect" in argv:
+                return _subprocess.CompletedProcess(argv, 0, b'{"Driver": "private"}', b"")
+            if "image" in argv and "inspect" in argv:
+                body = _json.dumps({"Id": image_id, "Os": "windows", "Architecture": "amd64"}).encode()
+                return _subprocess.CompletedProcess(argv, 0, body, b"")
+            if "create" in argv:
+                return _subprocess.CompletedProcess(argv, 0, (cid + "\n").encode(), b"")
+            if "cp" in argv or "start" in argv:
+                return _subprocess.CompletedProcess(argv, 0, b"", b"")
+            if "rm" in argv:
+                removed["flag"] = True
+                return _subprocess.CompletedProcess(argv, 0, b"", b"")
+            if "container" in argv and "inspect" in argv:
+                if removed["flag"]:
+                    return _subprocess.CompletedProcess(argv, 1, b"", b"Error: No such container")
+                code = 0 if succeed else 1
+                return _subprocess.CompletedProcess(
+                    argv, 0, _json.dumps({"Running": False, "ExitCode": code}).encode(), b""
+                )
+            raise AssertionError(f"Unexpected docker argv: {argv}")
+
+        class _FakePopen:
+            def __init__(self, argv: list[str], **_kwargs: object) -> None:
+                src = argv[4]
+                if src.endswith("logs"):
+                    payload = logs_tar
+                elif src.endswith("progress.json"):
+                    payload = progress_tar
+                elif src.endswith("result.json"):
+                    payload = result_tar
+                elif src.endswith("codeql-db"):
+                    payload = db_tar
+                elif src.endswith("artifacts"):
+                    payload = art_tar
+                else:
+                    raise AssertionError(f"Unexpected docker cp source: {src}")
+                self.stdout = io.BytesIO(payload)
+                self.returncode = 0
+
+            def communicate(self, timeout: float | None = None) -> tuple[bytes, bytes]:
+                del timeout
+                return b"", b""
+
+            def poll(self) -> int:
+                return 0
+
+        monkeypatch.setattr(wcb.subprocess, "run", _fake_run)
+        monkeypatch.setattr(wcb.subprocess, "Popen", _FakePopen)
+
+        settings = WindowsBuildScriptSettings(
+            enabled=True,
+            id="e2e",
+            language="cpp",
+            shell="cmd",
+            script=r"D:\Builds\src\build.bat",
+            source_root=r"D:\Builds\src",
+            working_directory=r"D:\Builds\src",
+            docker_context="windows-codeql",
+            docker_network="appsec-build-offline",
+            docker_image="audit-codeql-windows:custom-2.27.0",
+            docker_image_id=image_id,
+            allow_host_paths=True,
+        )
+        if succeed:
+            res = wcb.execute_windows_codeql_container_build(settings, out_dir)
+            assert res.archived_source_file_count == 1
+            assert (res.logs_dir / "codeql-create.stderr.log").is_file()
+            assert len(res.artifacts) == 1
+        else:
+            with pytest.raises(RuntimeError, match="compiler returned exit 3"):
+                wcb.execute_windows_codeql_container_build(settings, out_dir)
+            assert (out_dir / "logs" / "codeql-create.stderr.log").is_file()
+        assert removed["flag"] is True
+
+    _run_case(succeed=True, out_dir=tmp_path / "ok")
+    _run_case(succeed=False, out_dir=tmp_path / "fail")

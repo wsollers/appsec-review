@@ -535,14 +535,29 @@ def execute_windows_codeql_container_build(
         )
     finally:
         target_ref = container_id or container_name
-        try:
-            subprocess.run(
-                [*client.prefix, "rm", "--force", "--volumes", target_ref],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=30,
-                check=False,
-            )
-        finally:
-            resources.untrack_container(track_key)
+        with safety.cleanup_scope():
+            try:
+                subprocess.run(
+                    [*client.prefix, "rm", "--force", "--volumes", target_ref],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=30,
+                    check=False,
+                )
+                inspected = subprocess.run(
+                    [*client.prefix, "container", "inspect", "--format", "{{.Id}}", target_ref],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=30,
+                    check=False,
+                )
+                if inspected.returncode == 0:
+                    raise RuntimeError(f"Windows CodeQL container {target_ref} still exists after rm --force")
+            except BaseException as exc:
+                resources.quarantine_resources("windows_codeql_removal_unconfirmed")
+                raise RuntimeError(
+                    f"Windows CodeQL container cleanup unconfirmed: name={container_name} id={container_id or 'unknown'}"
+                ) from exc
+            resources.container_stopped(track_key)
