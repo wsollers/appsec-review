@@ -12,6 +12,7 @@ from appsec_review.jobs.job_source_history_analysis.git import GitRun, HistoryBo
 from appsec_review.jobs.job_source_history_analysis.settings import parse_settings
 from appsec_review.jobs.job_source_history_analysis.sources import GitSource
 from .support import HEAD, PARENT, SOURCE, STAMP, artifact, change, context, document, eligible, handler, header, nodes, resolved
+from .test_sources import metadata
 
 
 def baseline(unit):
@@ -160,6 +161,83 @@ def test_resolve_multi_source_ownership_and_export_integrity(tmp_path, monkeypat
     result = invoke(unit)
     assert result["gaps"] == ["nested:acquired_review_records_unavailable:ValueError"]
     assert result["terminal_status"] == "PARTIAL"
+
+
+def resolve_unit(tmp_path, monkeypatch, repositories, paths, *, acquisition=None, git_enabled=True, repository=""):
+    unit = context(tmp_path, "resolve_sources.resolve_history_source")
+    for root in repositories:
+        metadata(tmp_path / "target" / root)
+    settings = unit.job.config.settings
+    config = replace(unit.job.config, settings={
+        **settings, "git": {**settings["git"], "enabled": git_enabled},
+        "github": {**settings["github"], "repository": repository}})
+    monkeypatch.setattr(job, "_load_inputs", lambda root: {
+        "source_fingerprint": "snapshot", "components": [], "acquisition": acquisition,
+        "files": [{"path": path, "language": "Python", "size_bytes": 1, "sha256": "a" * 64} for path in paths]})
+    monkeypatch.setattr(job, "_run_history_identity", lambda *args: "identity")
+    return replace(unit, job=replace(unit.job, config=config))
+
+
+def owned_paths(result):
+    return {key: [item["path"] for item in value["inputs"]["files"]] for key, value in result["by_source"].items()}
+
+
+def test_resolve_names_and_counts_files_outside_nested_repositories(tmp_path, monkeypatch):
+    unit = resolve_unit(tmp_path, monkeypatch, ["lib"],
+                        ["app.py", "lib/a.py", "lib-extra/b.py", "tools/lib/c.py"], repository="operator/pinned")
+    result = invoke(unit)
+    assert owned_paths(result) == {".": ["app.py", "lib-extra/b.py", "tools/lib/c.py"], "lib": ["lib/a.py"]}
+    unowned, nested = result["by_source"]["."], result["by_source"]["lib"]
+    assert (unowned["source"]["source_id"], unowned["source"]["root"]) == (".", ".")
+    assert (unowned["git"]["decision"], unowned["git"]["reason"]) == ("GAP", "history_paths_unowned")
+    detail = "history_paths_unowned: 3 of 4 inventoried files are outside every history source"
+    assert unowned["git"]["observations"] == [detail]
+    assert result["coverage"] == {"gap": "history_paths_unowned", "unowned_file_count": 3,
+                                  "inventoried_file_count": 4, "detail": detail}
+    assert result["gaps"] == [".:history_paths_unowned"] and result["terminal_status"] == "PARTIAL"
+    # The unowned files are not a second repository, so the single real one keeps its treatment.
+    assert nested["git"]["decision"] == "SUCCEEDED" and nested["source"]["source_count"] == 1
+    assert nested["source"]["github_repository"] == "operator/pinned"
+    assert unowned["source"]["github_repository"] is None
+
+
+@pytest.mark.parametrize("repositories,paths,owned", [
+    (["lib"], ["lib/a.py", "lib/sub/b.py"], {"lib": ["lib/a.py", "lib/sub/b.py"]}),
+    ([".", "lib"], ["app.py", "lib/a.py"], {".": ["app.py"], "lib": ["lib/a.py"]}),
+], ids=["nested-owns-all", "root-and-nested"])
+def test_resolve_adds_no_source_when_every_file_is_owned(tmp_path, monkeypatch, repositories, paths, owned):
+    result = invoke(resolve_unit(tmp_path, monkeypatch, repositories, paths))
+    assert owned_paths(result) == owned
+    assert "coverage" not in result and result["gaps"] == [] and result["terminal_status"] == "SUCCEEDED"
+    assert {value["source"]["source_count"] for value in result["by_source"].values()} == {len(repositories)}
+
+
+@pytest.mark.parametrize("repositories,decision,gaps", [
+    (["."], "SUCCEEDED", []), ([], "GAP", ["no_git_metadata"])], ids=["root-git", "no-git"])
+def test_resolve_single_root_source_is_unchanged(tmp_path, monkeypatch, repositories, decision, gaps):
+    result = invoke(resolve_unit(tmp_path, monkeypatch, repositories, ["app.py", "lib/a.py"]))
+    assert "by_source" not in result and "coverage" not in result
+    assert result["git"]["decision"] == decision and result["gaps"] == gaps
+    assert [item["path"] for item in result["inputs"]["files"]] == ["app.py", "lib/a.py"]
+
+
+def test_resolve_names_files_outside_every_acquired_component(tmp_path, monkeypatch):
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text("{}")
+    acquisition = {"schema": "appsec-review/target-system-acquisition/1",
+                   "components": {"part": {"manifest": str(manifest), "manifest_sha256": "0" * 64}},
+                   "identity": {}}
+    result = invoke(resolve_unit(tmp_path, monkeypatch, ["part"], ["part/a.py", "loose.py"], acquisition=acquisition))
+    assert owned_paths(result) == {".": ["loose.py"], "part": ["part/a.py"]}
+    assert result["by_source"]["."]["git"]["reason"] == "history_paths_unowned"
+    assert (result["coverage"]["unowned_file_count"], result["coverage"]["inventoried_file_count"]) == (1, 2)
+    assert ".:history_paths_unowned" in result["gaps"] and result["terminal_status"] == "PARTIAL"
+
+
+def test_resolve_disabled_git_is_a_policy_skip_not_a_coverage_gap(tmp_path, monkeypatch):
+    result = invoke(resolve_unit(tmp_path, monkeypatch, ["lib"], ["app.py", "lib/a.py"], git_enabled=False))
+    assert {value["git"]["decision"] for value in result["by_source"].values()} == {"SKIPPED_POLICY"}
+    assert "coverage" not in result and result["gaps"] == []
 
 
 @pytest.mark.parametrize("kind", ["exact", "partial", "unrelated", "changed", "failed", "skip"])

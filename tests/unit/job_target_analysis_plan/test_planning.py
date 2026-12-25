@@ -165,6 +165,25 @@ def test_ambiguity_reasons_scanner_scope_and_priority_helpers() -> None:
     assert avail_hist["status"] == "AVAILABLE" and len(avail_hist["components"]) == 1 and len(avail_hist["files"]) == 1
 
 
+def test_plan_reports_history_that_covers_only_part_of_the_tree(tmp_path: Path) -> None:
+    catalog = _cmake_catalog(tmp_path)
+    summary = summarize_catalog(catalog, max_items=50, max_bytes=16384, sample_per_prefix=5)
+    detail = "history_paths_unowned: 3 of 4 inventoried files are outside every history source"
+    complete = {"handoff_sha256": "c" * 64, "history_identity": "d" * 64, "ranking": {
+        "identity": "ranking", "files": [], "components": [
+            {"component_id": "component:0001", "rank": 1, "score": 1, "churn_lines": 1, "change_count": 1}]}}
+    partial = {**complete, "coverage": {
+        "gap": "history_paths_unowned", "unowned_file_count": 3, "inventoried_file_count": 4, "detail": detail}}
+    before, after = (deterministic_plan(catalog, summary, history) for history in (complete, partial))
+    assert before["history_priority"]["status"] == after["history_priority"]["status"] == "AVAILABLE"
+    assert before["history_priority"]["reason"] is None and after["history_priority"]["reason"] == detail
+    assert set(after["coverage_gaps"]) - set(before["coverage_gaps"]) == {f"source history: {detail}"}
+    assert history_priority({**partial, "ranking": {}}, catalog)["reason"] == f"no ranked history; {detail}"
+    stale = deterministic_plan(catalog, summary, {**partial, "stale_reason": "source_mismatch"})
+    assert stale["history_priority"]["reason"] == "source_mismatch"
+    assert not any("history_paths_unowned" in gap for gap in stale["coverage_gaps"])
+
+
 def test_deterministic_plan_handles_no_build_systems_compile_dbs_and_gap_shapes() -> None:
     catalog = {
         "source_fingerprint": "snap",

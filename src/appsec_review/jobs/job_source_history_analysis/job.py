@@ -61,7 +61,7 @@ from .lines import (
 )
 from .settings import HistorySettings, parse_settings
 from .sources import GitSource, blob_id, history_identity
-from .discovery import discover_sources, read_pinned
+from .discovery import discover_sources, read_pinned, unowned_coverage, unowned_source
 from .symbols import COMPLEXITY_IDENTITY, SYMBOL_IDENTITY, extract, tree_sitter_language
 from .window import WINDOW_IDENTITY
 from appsec_review.indexing.store import accepted_handoff
@@ -1012,9 +1012,10 @@ def build_job(*, executor_factory: ExecutorFactory | None = None,
                 unit.job.events.write("SOURCE_HISTORY_DISCOVERY_FAILED", error_type=type(exc).__name__)
                 descriptors = [{"source_id": ".", "root": ".", "git": GitSource("GAP", reason).as_dict()}]
         identity = _run_history_identity(target, unit.job.run_root)
-        descriptor_roots = [descriptor["root"] for descriptor in descriptors]
-        root_set = set(descriptor_roots)
+        repository_count = len(descriptors)
+        root_set = {descriptor["root"] for descriptor in descriptors}
         files_by_root: dict[str, list[Mapping[str, Any]]] = {}
+        unowned: list[Mapping[str, Any]] = []
         if root_set:
             has_dot = "." in root_set
             for item in inputs["files"]:
@@ -1029,18 +1030,24 @@ def build_job(*, executor_factory: ExecutorFactory | None = None,
                     idx = path.rfind("/", 0, idx)
                 if owner_root is None and has_dot:
                     owner_root = "."
-                if owner_root is not None:
-                    files_by_root.setdefault(owner_root, []).append(item)
+                (unowned if owner_root is None else files_by_root.setdefault(owner_root, [])).append(item)
+        coverage = None
+        if unowned:
+            coverage = unowned_coverage(len(unowned), len(inputs["files"]))
+            descriptors = [unowned_source(inputs["components"], coverage), *descriptors]
+            files_by_root["."] = unowned
         results = {}
-        for descriptor, root in zip(descriptors, descriptor_roots, strict=True):
+        for descriptor in descriptors:
+            root = descriptor["root"]
             git = GitSource(**descriptor["git"])
             if swift_count and not inputs["files"] and not unit.job.tools.enable_swift:
                 git = GitSource("SKIPPED_POLICY", "swift_execution_disabled")
             elif not settings.git_enabled:
                 git = GitSource("SKIPPED_POLICY", "git_history_disabled")
             repository = descriptor.get("github_repository")
-            # A singular operator override remains valid only for a single source.
-            if len(descriptors) == 1 and settings.github["repository"]:
+            # A singular operator override remains valid only for a single source. Files outside
+            # every repository are neither a repository nor a reason to drop the override.
+            if repository_count == 1 and not (coverage and root == ".") and settings.github["repository"]:
                 repository = settings.github["repository"]
             github = (("SKIPPED_POLICY", "github_enrichment_disabled") if settings.github["enabled"] is False else
                       ("GAP", "no_git_history") if git.decision == "GAP" else
@@ -1053,7 +1060,7 @@ def build_job(*, executor_factory: ExecutorFactory | None = None,
                 gaps.append(SWIFT_KNOWN_GAP)
             source = {key: value for key, value in descriptor.items() if key != "git"}
             source["github_repository"] = repository
-            source["source_count"] = len(descriptors)
+            source["source_count"] = repository_count
             result = {"identity": identity, "source": source, "git": git.as_dict(),
                       "github": {"decision": github[0], "reason": github[1]},
                       "inputs": {**inputs, "files": owned_files},
@@ -1076,7 +1083,11 @@ def build_job(*, executor_factory: ExecutorFactory | None = None,
         if len(results) == 1 and descriptors[0]["root"] == ".":
             return next(iter(results.values()))
         gaps = sorted({f"{key}:{gap}" for key, value in results.items() for gap in value["gaps"]})
-        return {"identity": identity, "by_source": results, "gaps": gaps, "terminal_status": _status(gaps)}
+        combined = {"identity": identity, "by_source": results, "gaps": gaps, "terminal_status": _status(gaps)}
+        # A policy skip replaces the gap, so incomplete coverage is only claimed while the gap stands.
+        if coverage and results["."]["git"]["decision"] == "GAP":
+            combined["coverage"] = coverage
+        return combined
 
     def bind(unit: UnitContext) -> Mapping[str, Any]:
         resolved = unit.output("resolve_sources.resolve_history_source")
@@ -2274,11 +2285,14 @@ def build_job(*, executor_factory: ExecutorFactory | None = None,
                                  "selection": value["hotspots"]["selection"]}
                                 for key, value in documents.items() if value["hotspots"]["artifact"]]}
         manifest = unit.output("publish.index_history")["manifest"]
+        resolved = unit.output("resolve_sources.resolve_history_source")
+        coverage = resolved.get("coverage")
         document = {
             "schema": SCHEMA, "target_snapshot": unit.job.source_fingerprint,
-            "history_identity": unit.output("resolve_sources.resolve_history_source")["identity"],
-            "authority": AUTHORITY, "decision": "SUCCEEDED" if any(
+            "history_identity": resolved["identity"],
+            "authority": AUTHORITY, "decision": ("PARTIAL" if coverage else "SUCCEEDED") if any(
                 value["sources"]["git"]["decision"] == "SUCCEEDED" for value in documents.values()) else "GAP",
+            **({"coverage": coverage} if coverage else {}),
             "sources": {"repositories": [{"source_id": key, "source": value["source"],
                                          **value["sources"], "artifact": output["by_source"][key]["artifact"]}
                                         for key, value in documents.items()]},

@@ -195,6 +195,11 @@ def test_publish_ranked_and_multi_source_projection(tmp_path, monkeypatch):
     assert combined["changelog"]["scope"] == "per-source"
     assert [item["source_id"] for item in combined["sources"]["repositories"]] == ["left", "right"]
     assert len(document(multiple, combined["hotspots"])["entries"]) == 4
+    assert combined["decision"] == "SUCCEEDED" and "coverage" not in combined
+    coverage = {"gap": "history_paths_unowned", "unowned_file_count": 3, "inventoried_file_count": 4, "detail": "fixture"}
+    outputs["resolve_sources.resolve_history_source"]["coverage"] = coverage
+    partial = document(multiple, invoke(multiple))
+    assert partial["decision"] == "PARTIAL" and partial["coverage"] == coverage
 
 
 def test_rank_wires_sii_with_two_independent_populations(tmp_path, monkeypatch):

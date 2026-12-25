@@ -1224,8 +1224,18 @@ def changelog_priority(history: Mapping[str, Any] | None, hashes: Mapping[str, s
             "files": files}
 
 
+def _history_coverage_detail(history: Mapping[str, Any] | None) -> str | None:
+    """Name the inventoried files that accepted source history does not cover, with counts."""
+    if history is None or history.get("stale_reason") or not history.get("coverage"):
+        return None
+    return str(history["coverage"]["detail"])
+
+
 def history_priority(history: Mapping[str, Any] | None, catalog: Mapping[str, Any]) -> dict[str, Any]:
-    """Project accepted churn-led history ranks onto accepted catalog identities only."""
+    """Project accepted churn-led history ranks onto accepted catalog identities only.
+
+    ``reason`` also qualifies an available ranking that covers only part of the target.
+    """
     if history is None:
         return {"status": "UNAVAILABLE", "reason": "source history job is not in this graph",
                 "handoff_sha256": None, "history_identity": None, "ranking": None, "components": [], "files": [],
@@ -1240,6 +1250,7 @@ def history_priority(history: Mapping[str, Any] | None, catalog: Mapping[str, An
     status = "AVAILABLE" if ranking.get("files") or ranking.get("components") else "UNAVAILABLE"
     reason = None if status == "AVAILABLE" else str(history.get("sources", {}).get("git", {}).get("reason") or
                                                     "no ranked history")
+    reason = "; ".join(part for part in (reason, _history_coverage_detail(history)) if part) or None
     return {
         "status": status, "reason": reason, "handoff_sha256": history.get("handoff_sha256"),
         "history_identity": history.get("history_identity"), "ranking": ranking.get("identity"),
@@ -1312,6 +1323,8 @@ def deterministic_plan(catalog: Mapping[str, Any], summary: Mapping[str, Any],
         gaps.append("build topology: no recognized build system in the accepted catalog")
     if not compile_databases:
         gaps.append("build topology: no accepted compile database; compiled-unit coverage is unavailable")
+    if detail := _history_coverage_detail(history):
+        gaps.append(f"source history: {detail}")
     gaps.append("build topology: logical descriptor targets do not establish compiled link outputs without accepted build artifacts")
     generated = [{"path": item.get("path"), "status": "excluded", "reason": item.get("reason")}
                  for item in catalog.get("gaps", ()) if isinstance(item, Mapping) and
