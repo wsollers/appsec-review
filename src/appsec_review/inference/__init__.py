@@ -22,7 +22,10 @@ from ._copilot_worker import worker_scope
 from .claude_cli import ModelOutputError, parse_model_payload
 from .cyber_filter import is_cyber_refusal_exception, observe_inference_exception
 from .enum_meanings import describe_enum_value, describe_enum_values
-from .errors import CopilotRoutingError, ExecutionContractError, ModelCancelled, ModelTimeout, ProviderError
+from .errors import (
+    CopilotRoutingError, ExecutionContractError, ExecutionLimit, ModelCancelled, ModelTimeout,
+    PromptLimitExceeded, ProviderError,
+)
 from .input_verification import (
     verify_and_remediate_handoff_collections,
     verify_and_remediate_poc_candidates,
@@ -102,13 +105,19 @@ def infer(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) -
             failure = ProviderError("planning inference provider failed", code=exc.code,
                                     retryable=exc.retryable)
         except Exception as exc:
-            evidence = ExecutionContractError("inference application contract failed")
-            safety.retain_failure("inference", evidence, provider=request.provider, model=request.model,
-                                  exception_type=type(exc).__name__, category="contract")
-            if not planning:
-                raise
-            failure = ExecutionContractError(
-                f"planning inference application contract failed ({type(exc).__name__})")
+            if planning and isinstance(exc, ExecutionLimit):
+                # Planning can shrink its request, so the limit and its token counts must reach it.
+                repairable = True
+                failure = (PromptLimitExceeded(tokens=exc.tokens, cap=exc.cap)
+                           if isinstance(exc, PromptLimitExceeded) else ExecutionLimit(exc.code))
+            else:
+                evidence = ExecutionContractError("inference application contract failed")
+                safety.retain_failure("inference", evidence, provider=request.provider, model=request.model,
+                                      exception_type=type(exc).__name__, category="contract")
+                if not planning:
+                    raise
+                failure = ExecutionContractError(
+                    f"planning inference application contract failed ({type(exc).__name__})")
         except BaseException as exc:
             try:
                 safety.retain_failure("inference", ModelCancelled("model call cancelled"),

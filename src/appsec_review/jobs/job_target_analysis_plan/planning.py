@@ -1886,6 +1886,79 @@ def _fit_feedback_remediation_request(request, req_byte_cap: int):
     return best
 
 
+_PROMPT_SHRINK_ATTEMPTS = 3
+
+
+def _fit_feedback_summary(request, max_bytes: int, inventory: Mapping[str, Mapping[str, Any]]):
+    """Return ``request`` with build-unit detail shed until its sanitized bytes fit ``max_bytes``.
+
+    Only the model's copy shrinks. Each shed document is offered back in ``evidence_inventory``, so the
+    model can still ask for it by identity. The result may exceed the bound when the unit identities
+    alone do; the caller checks.
+    """
+    from dataclasses import replace
+
+    def size(summary: Mapping[str, Any]) -> int:
+        return len(prepare_feedback_request(replace(request, summary=summary))[1])
+
+    original = {**request.summary, "bounds": dict(request.summary.get("bounds") or {})}
+    units = list(original.get("build_units") or ())
+    offered = list(original.get("evidence_inventory") or ())
+    hidden = int(original.get("evidence_inventory_omitted") or 0)
+    if size(request.summary) <= max_bytes or not units:
+        return request
+
+    def shed(summary_bytes: int) -> dict[str, Any]:
+        summary = {**original, "build_units": units, "bounds": dict(original["bounds"])}
+        _reduce_build_unit_detail(summary, summary_bytes)
+        returned, reduced_units = [], []
+        for before, after in zip(units, summary["build_units"]):
+            earlier = before.get("detail_omitted")
+            if earlier and after.get("detail_omitted") != earlier:
+                counts = Counter(earlier)
+                counts.update(after["detail_omitted"])
+                if counts["build_points"]:
+                    counts.pop("build_point_details", None)
+                after = {**after, "detail_omitted": dict(counts)}
+            reduced_units.append(after)
+            kept = {item["path"] for item in after.get("descriptor_package", {}).get("documents", ())}
+            returned.extend(item["path"] for item in before.get("descriptor_package", {}).get("documents", ())
+                            if item["path"] not in kept)
+        summary["build_units"] = reduced_units
+        if any("detail_omitted" in unit for unit in reduced_units):
+            totals = Counter({"build_units": sum("detail_omitted" in unit for unit in reduced_units)})
+            for unit in reduced_units:
+                totals.update(unit.get("detail_omitted", {}))
+            summary["bounds"]["build_unit_detail_omitted"] = dict(totals)
+        listed = {item["path"] for item in offered}
+        summary["evidence_inventory"] = [
+            *({key: inventory[path][key] for key in ("path", "sha256", "size_bytes")}
+              for path in sorted(set(returned) - listed) if path in inventory), *offered]
+        return summary
+
+    # Sanitizing and the returned inventory entries change the size, so aim again at the measured excess.
+    target = _json_size(original) - (size(original) - max_bytes)
+    summary = shed(target)
+    for _ in range(4):
+        excess = size(summary) - max_bytes
+        if excess <= 0:
+            break
+        target -= excess
+        summary = shed(target)
+    entries = summary["evidence_inventory"]
+    if size(summary) > max_bytes and entries:
+        low, high = 0, len(entries) - 1
+        while low < high:
+            middle = (low + high + 1) // 2
+            if size({**summary, "evidence_inventory": entries[:middle]}) <= max_bytes:
+                low = middle
+            else:
+                high = middle - 1
+        summary["evidence_inventory"] = entries[:low]
+        summary["evidence_inventory_omitted"] = hidden + len(entries) - low
+    return replace(request, summary=summary)
+
+
 def _feedback_inventory(request, catalog):
     """Source inventory bounded by selected unit roots and their exact accepted descriptors."""
     units = [unit for unit in catalog.get("build_units", ())
@@ -2122,6 +2195,18 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
     rem_used = 0
     last_fault_cause: str | None = None
     exhausted_logged = False
+    prompt_shrinks = 0
+
+    def shrink_request(max_bytes: int) -> bool:
+        nonlocal current, request
+        fitted = _fit_feedback_summary(current, max_bytes, inventory)
+        if len(prepare_feedback_request(fitted)[1]) >= len(prepare_feedback_request(current)[1]):
+            return False
+        current = fitted
+        # Evidence rounds rebuild from `request`, so it keeps the same reduction.
+        request = replace(request, summary={name: value for name, value in fitted.summary.items()
+                                            if name != "evidence"})
+        return True
 
     def _planning_role_id(raw_role: str) -> str:
         cleaned = str(raw_role or "").strip()
@@ -2210,7 +2295,12 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
             errors.append("internal_feedback_deadline")
             break
         current, request_bytes = prepare_feedback_request(current)
-        if len(request_bytes) > min(limits.max_request_bytes, current.max_input_tokens * 4):
+        byte_cap = min(limits.max_request_bytes, current.max_input_tokens * 4)
+        if len(request_bytes) > byte_cap and (rounds or len(current.allowed_build_units) == 1):
+            # The caller splits larger groups. Build scripts tokenize densely, so assume 3 bytes a token here.
+            shrink_request(min(byte_cap, current.max_input_tokens * 3))
+            current, request_bytes = prepare_feedback_request(current)
+        if len(request_bytes) > byte_cap:
             errors.append("feedback_request_byte_bound")
             break
         calls += 1
@@ -2237,6 +2327,23 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
                 errors = ["model_output_invalid", *[r for r in diag.fault_reasons if r != "model_output_invalid"]][:20]
                 if not remediate_output(diag, errors):
                     break
+                continue
+            if (isinstance(exc, ExecutionLimit) and exc.code == "model_token_cap"
+                    and getattr(exc, "dimension", "input") == "input"):
+                tokens, cap = getattr(exc, "tokens", None), getattr(exc, "cap", None)
+                if tokens and cap:
+                    errors = [f"model_token_cap: prompt used {tokens} of {cap} input tokens"]
+                ratio = min(0.9, cap / tokens * 0.9) if tokens and cap else 0.6
+                if (prompt_shrinks >= _PROMPT_SHRINK_ATTEMPTS or safety.active()
+                        or not shrink_request(int(len(request_bytes) * ratio))):
+                    break
+                prompt_shrinks += 1
+                used = engine.calls - engine.fallback_calls
+                if used >= engine.max_calls - engine.fallback_calls:
+                    engine.extend_for_remediation(
+                        extra_calls=1, extra_timeout_seconds=call_timeout_seconds if used >= limits.max_calls else 0.0)
+                call_limit = max(call_limit, used + 1)
+                current = replace(current, repair_errors=(), prior_response=None, remediation_attempt=0)
                 continue
             if not repair_allowed(exc):
                 break

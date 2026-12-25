@@ -2,6 +2,8 @@ services:
   code-location:
     environment:
       DOCKER_CONFIG: /opt/appsec-msvc-docker
+      # The directory above is read-only to the worker; image builds need a writable buildx state.
+      BUILDX_CONFIG: /tmp/.docker/buildx
     volumes:
       - type: bind
         source: ${APPSEC_MSVC_CONTEXTS_DIR:?Supply the dedicated Windows worker contexts directory}

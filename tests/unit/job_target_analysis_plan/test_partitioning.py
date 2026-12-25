@@ -11,6 +11,7 @@ import pytest
 
 from appsec_review.config import PlanningFeedbackSettings
 from appsec_review.inference import ModelResult
+from appsec_review.inference.errors import ExecutionContractError, PromptLimitExceeded
 from appsec_review.jobs.build_discovery import (
     build_recipe_inference_policy, descriptor_package, discover_build_units,
 )
@@ -493,18 +494,70 @@ def test_scope_cap_counts_byte_partitions_without_dropping_unresolved_actions(tm
                for action in actions if action["recipe"] is None)
 
 
-def test_oversized_single_unit_keeps_explicit_gap_and_does_not_block_fitting_neighbors(tmp_path):
+def test_oversized_single_unit_sheds_detail_and_is_planned_with_its_neighbors(tmp_path):
     catalog = _catalog(3, padding=(140000, 0, 0))
+    original = copy.deepcopy(catalog)
     result, requests = _resolve(tmp_path, catalog)
-    assert len(requests) == result["model_calls"] == 1
-    feedback = result["plan"]["feedback"]
-    assert [value["status"] for value in feedback] == ["BUDGET_EXCEEDED", "ACCEPTED"]
-    assert feedback[0]["calls"] == feedback[0]["metrics"]["request_bytes"] == 0
-    assert result["plan"]["contradictions"] == ["feedback_request_byte_bound"]
+    assert len(requests) == result["model_calls"] == 2
+    assert [value["status"] for value in result["plan"]["feedback"]] == ["ACCEPTED", "ACCEPTED"]
+    assert result["plan"]["contradictions"] == [] and result["gaps"] == []
+    trimmed = next(unit for request in requests for unit in request.summary["build_units"]
+                   if unit["root"] == "node-00")
+    assert trimmed["detail_omitted"]["documents"] == 1
+    assert trimmed["detail_omitted"]["document_bytes"] > 140000
+    request = next(request for request in requests if len(request.allowed_build_units) == 1)
+    assert "node-00/package.json" in {item["path"] for item in request.summary["evidence_inventory"]}
     actions = result["plan"]["build_topology"]["build_actions"]
-    assert len(actions) == 3
-    assert [action["root"] for action in actions if action["recipe"] is None] == ["node-00"]
-    assert len(requests[0].allowed_build_units) == 2
+    assert len(actions) == 3 and all(action["recipe"] is not None for action in actions)
+    assert catalog == original
+
+
+def _abstain(request):
+    return ModelResult({"schema": PROPOSAL_SCHEMA, "action": "final", "component_proposals": [],
+                        "build_recipes": [], "hints": [], "abstentions": [
+                            {"build_unit_id": unit_id, "reason": "inert synthetic abstention"}
+                            for unit_id in request.allowed_build_units]})
+
+
+def test_provider_prompt_limit_shrinks_the_request_and_retries(tmp_path):
+    sizes = []
+
+    def infer(request, *, timeout_seconds):
+        sizes.append(len(canonical_json(asdict(request))))
+        if sizes[-1] > 60000:
+            raise PromptLimitExceeded(tokens=sizes[-1] // 2, cap=30000)
+        return _abstain(request)
+
+    result, _ = _resolve(tmp_path, _catalog(1, padding=90000), custom_infer=infer)
+    assert len(sizes) == result["model_calls"] == 2
+    assert sizes[0] > 60000 >= sizes[1]
+    assert not any("model_token_cap" in gap for gap in result["gaps"])
+
+
+def test_provider_prompt_limit_that_never_fits_is_a_bounded_gap(tmp_path):
+    calls = []
+
+    def infer(request, *, timeout_seconds):
+        calls.append(request)
+        raise PromptLimitExceeded(tokens=300000, cap=256000)
+
+    result, _ = _resolve(tmp_path, _catalog(1, padding=90000), custom_infer=infer)
+    assert 1 <= len(calls) <= 4
+    assert result["plan"]["feedback"][0]["status"] == "BUDGET_EXCEEDED"
+    assert any("model_token_cap" in gap and "300000 of 256000" in gap for gap in result["gaps"])
+
+
+def test_one_failed_group_does_not_discard_the_other_groups(tmp_path):
+    def infer(request, *, timeout_seconds):
+        if len(request.allowed_build_units) == 1:
+            raise ExecutionContractError("synthetic contract failure")
+        return _abstain(request)
+
+    result, _ = _resolve(tmp_path, _catalog(3, padding=(140000, 0, 0)), custom_infer=infer)
+    failed, kept = result["plan"]["feedback"]
+    assert failed["status"] == "PARTIAL" and kept["status"] != "BUDGET_EXCEEDED"
+    assert kept["calls"] == 1 and kept["metrics"]["request_bytes"] > 0
+    assert [gap for gap in result["gaps"] if gap.startswith("planning_group_failed: build-unit-")]
 
 
 def test_partition_order_and_guidance_cache_identity_are_repeatable(tmp_path):

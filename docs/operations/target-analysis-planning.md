@@ -102,6 +102,14 @@ final serialized summary. Trimming never mutates the accepted catalog; omitted d
 remain eligible for the existing bounded evidence inventory and request loop, whose omitted count
 still names unavailable visibility.
 
+Each planning request is also bounded by `max_request_bytes` and the model's input limit. A group of
+several units over the bound is split. A single unit over it, or a request that outgrows it after an evidence
+round, sheds the same detail in the same order from the model's copy, and each shed document is offered back
+in `evidence_inventory`. If the provider rejects a prompt as too long, planning sheds more detail using the
+reported token counts and retries, at most three times, before recording a `model_token_cap` gap. Validation always uses the
+complete catalog unit. A group whose call fails outright becomes a `planning_group_failed` gap naming
+its units; the other groups' accepted recipes are still published.
+
 ## Build-topology interpretation
 
 **Source-integrated:** the accepted plan now carries

@@ -25,7 +25,9 @@ just to your interactive shell. Credentials must not enter the build container.
 For Compose, create the context in a dedicated Docker configuration directory
 containing only that worker's context. Set `APPSEC_MSVC_CONTEXTS_DIR` in
 `deploy/dagster/.env` to its absolute `contexts` subdirectory; lifecycle
-start/reload mounts it read-only into **code-location only**. A mutual-TLS
+start/reload mounts it read-only into **code-location only**. The overlay also points
+`BUILDX_CONFIG` at `/tmp/.docker/buildx`, because Linux project image builds in the same
+container need writable buildx state. A mutual-TLS
 context keeps its private client material in that directory. Do not mount
 your personal Docker configuration, SSH agent, home directory or credential
 store. For host-side pinning and signing, point `DOCKER_CONFIG` at the

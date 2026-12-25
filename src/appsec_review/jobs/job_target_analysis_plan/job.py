@@ -532,7 +532,7 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
                 yield from partition_group(key, build_units[:midpoint])
                 yield from partition_group(key, build_units[midpoint:])
             else:
-                # An oversized singleton still reaches feedback's explicit bounded gap.
+                # Feedback trims an oversized singleton, or names the gap when it cannot.
                 yield prepared
 
         partitions, omitted = [], 0
@@ -556,17 +556,32 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
                 with path.open("rb") as stream:
                     return stream.read(bound + 1)
 
+            from appsec_review.inference.errors import CopilotRoutingError, ExecutionContractError
             from appsec_review.inference.execution import CallContext
-            return bounded_feedback(infer, request, catalog=group_catalog, limits=limits,
-                read_document=read_document,
-                cache_root=feedback_cache_root,
-                identity=request_identity,
-                guidance_sha256=guidance_sha,
-                context=CallContext(unit.job.run_root, unit.job.run_id, "job_target_analysis_plan",
-                                    unit.job.attempt_id, "inference", unit.unit_id),
-                call_timeout_seconds=int(model["timeout_seconds"]),
-                proposal_bounds=proposal_bounds,
-                response_remediation_attempts=eff_remediation)
+            from appsec_review.runtime import execution_safety as safety
+            try:
+                return bounded_feedback(infer, request, catalog=group_catalog, limits=limits,
+                    read_document=read_document,
+                    cache_root=feedback_cache_root,
+                    identity=request_identity,
+                    guidance_sha256=guidance_sha,
+                    context=CallContext(unit.job.run_root, unit.job.run_id, "job_target_analysis_plan",
+                                        unit.job.attempt_id, "inference", unit.unit_id),
+                    call_timeout_seconds=int(model["timeout_seconds"]),
+                    proposal_bounds=proposal_bounds,
+                    response_remediation_attempts=eff_remediation)
+            except ExecutionContractError as exc:
+                if isinstance(exc, CopilotRoutingError) or safety.active():
+                    raise
+                # One group's failed call must not discard the groups that were accepted.
+                named = ", ".join(request.allowed_build_units)
+                return {
+                    "status": "PARTIAL", "proposal": None, "documents": [], "calls": 0,
+                    "errors": ["planning_group_failed"], "gap": f"planning_group_failed: {named}: {exc}",
+                    "cache_key": hashlib.sha256(canonical_json(request_identity)).hexdigest(), "cache_hit": False,
+                    "metrics": {"request_bytes": 0, "response_bytes": 0, "evidence_bytes": 0,
+                                "evidence_rounds": 0, "elapsed_seconds": 0.0},
+                }
 
         workers = max(1, min(int(model.get("workers", 4)), len(partitions)))
         with ThreadPoolExecutor(max_workers=workers) as pool:
