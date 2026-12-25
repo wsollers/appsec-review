@@ -21,7 +21,8 @@ from appsec_review.observability import (
     estimate_model_costs,
     render_funnel_markdown_section,
 )
-from appsec_review.observability.funnel import SCHEMA
+from appsec_review.observability import funnel as funnel_module
+from appsec_review.observability.funnel import SCHEMA, run_model_costs
 from appsec_review.observability.monitor import poll_run, render_report
 from appsec_review.observability.monitor_inputs import freeze_run_graph
 from appsec_review.runtime.artifacts import (
@@ -262,6 +263,18 @@ def test_rate_card_pricing_overrides_unpriced_models_and_cost_per_confirmed() ->
     assert costs_overridden["cost_per_confirmed_finding"] == round(3.0625 / 2, 4)
     assert len(costs_overridden["by_model"]) == 2
     assert len(costs_overridden["by_job"]) == 2
+
+
+def test_run_costs_count_calls_logged_after_the_event_line_cap(tmp_path: Path) -> None:
+    log = tmp_path / "data" / "logs" / "pipeline.jsonl"
+    log.parent.mkdir(parents=True)
+    call = {"event_type": "MODEL_CALL_COMPLETED", "run_id": "r", "job_id": "job_a", "attempt_id": "attempt_0001",
+            "details": {"model_invocation_id": "late", "provider": "anthropic", "model": "claude-sonnet-5.5",
+                        "terminal_status": "SUCCEEDED", "input_tokens": 10, "output_tokens": 5, "cache_tokens": 0}}
+    log.write_text("{}\n" * funnel_module._MAX_LOG_LINES + json.dumps(call) + "\n", encoding="utf-8")
+    assert run_model_costs(tmp_path)["dispatched_calls"] == 1
+    assert compute_run_funnel(tmp_path)["costs"]["dispatched_calls"] == 1
+    assert run_model_costs(tmp_path / "no-run") is None
 
 
 def test_empty_or_partial_run_preserves_none_never_fabricates_zero(tmp_path: Path) -> None:

@@ -388,11 +388,18 @@ def _effectiveness_funnel_lines(funnel: Mapping[str, Any]) -> list[str]:
             if unpriced
             else ""
         )
+        missing = costs.get("missing_usage_calls")
+        missing_note = (
+            f"; {_fmt_funnel_int(missing)} calls reported incomplete token counts, so the estimate is low"
+            if isinstance(missing, int) and missing > 0
+            else ""
+        )
         lines.append(
             f"- rate-card model cost estimate ({code(basis)}, rate card {code(rc_ver)} — estimate, not billing): "
             f"{code(usd_txt)} across {_fmt_funnel_int(disp_calls)} dispatched / {_fmt_funnel_int(reused_calls)} reused calls "
             f"({_fmt_funnel_int(in_tok)} input / {_fmt_funnel_int(out_tok)} output / {_fmt_funnel_int(cache_tok)} cache tokens); "
-            f"cost per confirmed finding {code(cpf_txt)}{unpriced_note}"
+            f"cost per confirmed finding {code(cpf_txt)}{unpriced_note}{missing_note}; "
+            "counts the calls logged before this report was assembled"
         )
         for mrow in by_model:
             m_usd = mrow.get("estimated_usd_cost")
@@ -406,7 +413,8 @@ def _effectiveness_funnel_lines(funnel: Mapping[str, Any]) -> list[str]:
     else:
         lines.append(
             f"- rate-card model cost estimate ({code(basis)}, rate card {code(rc_ver)} — estimate, not billing): "
-            "N/A (model invocation token logs are not bound into the gate projection)"
+            + ("no model calls were logged before this report was assembled" if costs.get("pricing_complete") is True
+               else "N/A (this run's model call log could not be read)")
         )
 
     wall_s = timing.get("total_wall_clock_seconds")

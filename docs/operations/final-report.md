@@ -234,6 +234,11 @@ fails the job. No optional producer's latest pointer is read during report assem
   never patches, source or PDF bytes; `capabilities` preserves exact disposition/counts;
 - `verification_backlog`: the supported packages, labelled `not_independently_confirmed`;
 - `withheld`: withheld packages with their reasons;
+- `effectiveness_funnel.costs`: the rate-card estimate (not billing) of every model call the run had
+  logged when `load.accepted_gate` ran. The figures are read from `data/logs/pipeline.jsonl` once and
+  kept in that unit's output, so assembly and publication agree and later calls are not counted. The
+  gate does not certify them. `pricing_complete` is `false` when a model has no rate, a call reported
+  incomplete token counts, or the log could not be read; an unreadable log is shown as N/A, never $0;
 - `limitations`, `gap_ids`, `status` (including `review_complete`, true only for a `COMPLETE`
   review that is not `review_incomplete` and has no `gap` limitation), `provenance` and `notices`.
 
