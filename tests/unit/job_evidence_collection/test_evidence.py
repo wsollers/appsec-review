@@ -278,3 +278,4 @@ def test_build_envelope_enforces_max_records_and_max_total_bytes(tmp_path: Path)
     assert byte_cap["record_count"] == 1
     assert len(byte_cap["records"][0]["common"]["evidence_refs"]) == 1
     assert "normalized total byte bound reached" in byte_cap["exclusions_and_gaps"]
+    assert "1 of 2 normalized records were omitted at the bound (1 unknown)" in byte_cap["exclusions_and_gaps"]

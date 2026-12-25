@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 import hashlib
 from pathlib import Path, PurePosixPath
@@ -524,6 +525,7 @@ def build_envelope(
 
     records: list[dict[str, Any]] = []
     total = 0
+    omitted: Counter[str] = Counter()
 
     for finalized in sorted(finalized_clusters, key=_cluster_priority):
         record = finalized["record"]
@@ -540,11 +542,13 @@ def build_envelope(
                 **common, "evidence_refs": merge_native_references(*ref_batches)}})
         if len(records) >= bounds.max_records:
             bounded_gaps.append("normalized record count bound reached")
+            omitted[str(record.get("severity") or "unrated").lower()] += 1
             continue
         record["common"] = common
         encoded = canonical_json(record)
         if total + len(encoded) > bounds.max_total_bytes:
             bounded_gaps.append("normalized total byte bound reached")
+            omitted[str(record.get("severity") or "unrated").lower()] += 1
             continue
         total += len(encoded)
         for extra_refs in ref_batches[1:]:
@@ -556,6 +560,10 @@ def build_envelope(
             record["common"]["evidence_refs"] = merged
             total += delta
         records.append(record)
+    if omitted:
+        detail = ", ".join(f"{count} {severity}" for severity, count in sorted(omitted.items()))
+        bounded_gaps.append(
+            f"{sum(omitted.values())} of {len(finalized_clusters)} normalized records were omitted at the bound ({detail})")
 
     taint_traces_preserved = sum(1 for item in records if item.get("dataflow_trace") is not None)
     artifacts = [reference(run_root, path) for path in raw_artifacts]

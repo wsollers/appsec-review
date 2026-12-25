@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+import pytest
+
+from appsec_review.jobs.job_evidence_collection import job as ec_job
 from appsec_review.jobs.job_evidence_collection.adapters import Applicability, ScanCatalog, adapter_registry
 from appsec_review.jobs.job_evidence_collection.job import (
     _InvocationOutcome,
     _merge_cppcheck_outputs,
     _plan_invocations,
 )
-from tests.unit.job_evidence_collection.support import make_unit_context
+from tests.unit.job_evidence_collection.support import ROOT, FakeExecutor, attempt_scope, make_unit_context
 
 
 def test_plan_invocations_chunks_cppcheck_source_mode_only_without_compile_database() -> None:
@@ -82,3 +86,57 @@ def test_merge_cppcheck_outputs_combines_valid_xml_v2_chunks(tmp_path: Path) -> 
     assert root.find("cppcheck") is not None
     records = adapter_registry()["tool-cppcheck"].parse(merged.read_bytes())
     assert [r["rule_id"] for r in records] == ["nullPointer", "arrayIndexOutOfBounds"]
+
+
+@pytest.mark.parametrize("tool_id", ["tool-cppcheck", "tool-opengrep"])
+def test_oom_killed_batch_is_halved_until_only_the_oversized_file_is_a_gap(tmp_path: Path, tool_id: str) -> None:
+    files = [f"src/f{index}.c" for index in range(5)]
+    unit, catalog, _events = make_unit_context(
+        tmp_path, unit_id=f"source_sast.{tool_id.removeprefix('tool-')}_scan",
+        target_files={path: f"int f{index}(void) {{ return 0; }}\n" for index, path in enumerate(files)},
+        settings_override={"tool_retries": 1})
+    launches: list[tuple[str, ...]] = []
+
+    class MemoryBoundExecutor(FakeExecutor):
+        def execute(self, request):
+            result = super().execute(request)
+            launched = tuple(path for path in files if any(arg.endswith(path) for arg in request.argv))
+            launches.append(launched)
+            if files[3] in launched:
+                return replace(result, exit_code=137, oom_killed=True)
+            return result
+
+    with attempt_scope(unit):
+        out = ec_job._execute_tool(
+            unit, adapter_registry()[tool_id], catalog,
+            lambda u: MemoryBoundExecutor(ROOT, u.job.run_root, []), None)
+
+    # The killed batch is never repeated; only the single file that cannot be split is retried.
+    assert launches == [
+        tuple(files), tuple(files[:3]), tuple(files[3:]), (files[3],), (files[3],), (files[4],)]
+    assert out["terminal_status"] == "PARTIAL"
+    assert [(row["terminal_status"], row["file_count"]) for row in out["invocations"]] == [
+        ("SPLIT", 5), ("SUCCEEDED", 3), ("SPLIT", 2), ("FAILED", 1), ("SUCCEEDED", 1)]
+    killed = [gap for gap in out["gaps"] if "OOM-killed" in gap]
+    assert killed and all(files[3] in gap for gap in killed)
+
+
+def test_recovered_oom_split_leaves_no_gap(tmp_path: Path) -> None:
+    files = [f"src/f{index}.c" for index in range(4)]
+    unit, catalog, _events = make_unit_context(
+        tmp_path, unit_id="source_sast.cppcheck_scan",
+        target_files={path: "int f(void) { return 0; }\n" for path in files})
+
+    class SmallBatchExecutor(FakeExecutor):
+        def execute(self, request):
+            result = super().execute(request)
+            launched = [path for path in files if any(arg.endswith(path) for arg in request.argv)]
+            return replace(result, exit_code=137, oom_killed=True) if len(launched) > 2 else result
+
+    with attempt_scope(unit):
+        out = ec_job._execute_tool(
+            unit, adapter_registry()["tool-cppcheck"], catalog,
+            lambda u: SmallBatchExecutor(ROOT, u.job.run_root, []), None)
+    assert [row["terminal_status"] for row in out["invocations"]] == ["SPLIT", "SUCCEEDED", "SUCCEEDED"]
+    assert not any("OOM-killed" in gap for gap in out["gaps"])
+    assert out["terminal_status"] == "SUCCEEDED"

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 import os
@@ -112,6 +112,8 @@ SCHEDULE_AFTER = (
     "job_target_analysis_plan",
 )
 DEFAULT_SCANNER_BATCH_SIZE = 500
+# Extra launches one tool scan may spend halving OOM-killed file batches.
+MAX_OOM_SPLITS = 64
 _ARGV_BATCHED_TOOLS = frozenset({
     "tool-semgrep",
     "tool-opengrep",
@@ -708,6 +710,9 @@ class _InvocationOutcome:
     gaps: list[str] = field(default_factory=list)
     not_applicable: list[InputDecision] = field(default_factory=list)
     error_class: str | None = None
+    oom_killed: bool = False
+    # Replaced by two smaller launches after an OOM kill; its files are accounted for by those.
+    split: bool = False
     attempt: int = 0
     native_outputs: list[dict[str, Any]] = field(default_factory=list)
     observation_source: dict[str, Any] | None = None
@@ -852,12 +857,38 @@ def _plan_invocations(adapter: ToolAdapter, catalog: ScanCatalog, selection: App
     return invocations
 
 
+def _oom_splittable(adapter: ToolAdapter, invocation: _Invocation) -> bool:
+    """Whether the launch takes a plain file list that can be halved without changing its meaning."""
+    selection = invocation.selection
+    return len(selection.files) > 1 and (
+        adapter.tool_id in _ARGV_BATCHED_TOOLS
+        or (adapter.tool_id == "tool-cppcheck" and not selection.families.get("compile_database")))
+
+
+def _split_invocation(invocation: _Invocation, next_index: int) -> tuple[_Invocation, _Invocation]:
+    files = invocation.selection.files
+    middle = (len(files) + 1) // 2
+    origin = f"split from {invocation.chunk_index}" if invocation.chunk_index is not None else "split from the full input"
+
+    def part(chunk: tuple[str, ...], index: int) -> _Invocation:
+        contents = chunk[0] if len(chunk) == 1 else f"{len(chunk)} file(s)"
+        return replace(invocation, selection=replace(invocation.selection, files=chunk),
+                       chunk_index=index, subject=f" for source batch {index} ({contents}; {origin})")
+
+    return part(files[:middle], next_index), part(files[middle:], next_index + 1)
+
+
 def _run_invocation(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalog,
                     invocation: _Invocation, index: int, *, executor: ContainerExecutor, tool: Any,
                     image_id: str, fail_tool: str | None, retries: int, swift_present: bool,
                     environment: Mapping[str, str], memory: str | None,
-                    input_identities: Mapping[str, str]) -> _InvocationOutcome:
-    """Launch one invocation with bounded retries; failures become gaps naming the invocation."""
+                    input_identities: Mapping[str, str],
+                    split_on_oom: bool = False) -> _InvocationOutcome:
+    """Launch one invocation with bounded retries; failures become gaps naming the invocation.
+
+    With ``split_on_oom`` an OOM kill is not retried: the same files would need the same memory,
+    so the caller splits them instead.
+    """
     selection, mounts, subject = invocation.selection, invocation.mounts, invocation.subject
     outcome = _InvocationOutcome()
     if invocation.project_root is not None:
@@ -875,6 +906,7 @@ def _run_invocation(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalo
         outcome.attempt = attempt
         outcome.observations = []
         outcome.observation_source = None
+        outcome.oom_killed = False
         io_root = unit.job.output_dir(STATIC_TOOL_IO) / adapter.tool_id
         if not invocation.partitioned:
             scratch = io_root / "scratch" / f"attempt_{attempt + 1:02d}"
@@ -983,6 +1015,7 @@ def _run_invocation(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalo
                 gaps.append(f"stderr was truncated at the configured byte bound{subject}")
             if result.timed_out:
                 raise RuntimeError(f"{adapter.tool_id} timed out{subject}")
+            outcome.oom_killed = result.oom_killed
             if result.oom_killed:
                 raise RuntimeError(f"{adapter.tool_id} was OOM-killed{subject}")
             if (adapter.tool_id == "tool-osv-scanner" and attempt_paths[1].is_file() and
@@ -1137,6 +1170,8 @@ def _run_invocation(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalo
                                   duration_ms=max(0, int((time.monotonic() - invoked) * 1000)),
                                   **project_fields)
             safety.fail(f"{adapter.tool_id} failed: {exc}", action=f"scanner.{adapter.tool_id}")
+            if outcome.oom_killed and split_on_oom:
+                break
     return outcome
 
 
@@ -1315,20 +1350,31 @@ def _execute_tool(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalog,
     )
     input_identities = _extra_identity(mounts)
     memory = settings.osv_memory if adapter.tool_id == "tool-osv-scanner" else None
-    outcomes = [
-        _run_invocation(unit, adapter, catalog, invocation, index, executor=executor, tool=tool,
-                        image_id=image_id, fail_tool=fail_tool, retries=configured_retries,
-                        swift_present=swift_present, environment=environment, memory=memory,
-                        input_identities={target: value for target, value in input_identities.items()
-                                          if target in {mount.target for mount in invocation.mounts}})
-        for index, invocation in enumerate(invocations)]
+    outcomes: list[_InvocationOutcome] = []
+    oom_splits = 0
+    # Halves of an OOM-killed batch are appended, so the list grows while it is walked.
+    for index, invocation in enumerate(invocations):
+        splittable = oom_splits < MAX_OOM_SPLITS and _oom_splittable(adapter, invocation)
+        outcome = _run_invocation(
+            unit, adapter, catalog, invocation, index, executor=executor, tool=tool,
+            image_id=image_id, fail_tool=fail_tool, retries=configured_retries,
+            swift_present=swift_present, environment=environment, memory=memory,
+            input_identities={target: value for target, value in input_identities.items()
+                              if target in {mount.target for mount in invocation.mounts}},
+            split_on_oom=splittable)
+        if splittable and outcome.oom_killed:
+            oom_splits += 1
+            outcome.split, outcome.error_class, outcome.gaps = True, None, []
+            invocations.extend(_split_invocation(invocation, len(invocations) + 1))
+        outcomes.append(outcome)
     raw_paths = tuple(path for outcome in outcomes for path in outcome.raw_paths)
     observations = [record for outcome in outcomes for record in outcome.observations]
     gaps = [gap for outcome in outcomes for gap in outcome.gaps]
     reported_not_applicable = [item for outcome in outcomes for item in outcome.not_applicable]
     failed = [outcome for outcome in outcomes if outcome.error_class is not None]
     # One failed project is a named gap beside the others' evidence; FAILED only when none ran.
-    error_class = failed[-1].error_class if len(failed) == len(outcomes) else None
+    split_count = sum(outcome.split for outcome in outcomes)
+    error_class = failed[-1].error_class if failed and len(failed) == len(outcomes) - split_count else None
     terminal = "FAILED" if error_class is not None else (
         "PARTIAL" if failed or gaps or (
             adapter.tool_id == "tool-cppcheck" and selection.families.get("compile_database") and selection.gaps)
@@ -1353,7 +1399,8 @@ def _execute_tool(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalog,
         "attempt_count": sum(outcome.attempt + 1 for outcome in outcomes),
         "error_class": error_class}
     if partitioned:
-        tool_identity.update({"invocation_count": len(outcomes), "failed_invocation_count": len(failed)})
+        tool_identity.update({"invocation_count": len(outcomes), "failed_invocation_count": len(failed),
+                              "oom_split_count": split_count})
         if osv_partitioned:
             tool_identity["memory"] = memory
     envelope, evidence_path = _write_evidence(
@@ -1386,7 +1433,8 @@ def _execute_tool(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalog,
                 if invocation.project_root is not None else
                 {"chunk_index": invocation.chunk_index,
                  "file_count": len(invocation.selection.files)}),
-             "terminal_status": "FAILED" if outcome.error_class else "SUCCEEDED",
+             "terminal_status": ("SPLIT" if outcome.split else
+                                 "FAILED" if outcome.error_class else "SUCCEEDED"),
              "retry_count": outcome.attempt,
              "scanner_output": (_rel(unit.job.run_root, outcome.output)
                                 if outcome.output is not None else None),
