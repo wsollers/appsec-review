@@ -827,6 +827,46 @@ def test_graph2_and_evidence_bundle_enforce_their_16_mib_byte_bounds(tmp_path):
         topology_evidence_bundle(oversized, source_fingerprint="snapshot", profiles=PROFILE)
 
 
+def test_oversized_graph_omits_counted_fact_groups_but_keeps_relations_and_admission(tmp_path, monkeypatch):
+    import appsec_review.jobs.build_topology as topology
+    units = _units(tmp_path, {
+        "z-library/CMakeLists.txt": "project(library)\nadd_library(A STATIC a.c)\n" + "".join(
+            f"target_compile_definitions(A PRIVATE VALUE_{i}={i})\n" for i in range(200)),
+        "z-library/a.c": "int a(void) { return 1; }\n",
+        "a-consumer/CMakeLists.txt": "project(consumer)\nadd_executable(B b.c)\ntarget_link_libraries(B PRIVATE A)\n",
+        "a-consumer/b.c": "int main(void) { return 0; }\n",
+    })
+    complete = compile_build_topology(units, source_fingerprint="snapshot")
+    size = len(canonical_json(complete))
+    monkeypatch.setattr(topology, "GRAPH_BYTE_LIMIT", size)
+    assert compile_build_topology(units, source_fingerprint="snapshot") == complete
+
+    limit = size * 3 // 4
+    monkeypatch.setattr(topology, "GRAPH_BYTE_LIMIT", limit)
+    graph = compile_build_topology(units, source_fingerprint="snapshot")
+    validate_build_topology(graph)
+    assert len(canonical_json(graph)) <= limit
+    for key in ("nodes", "edges", "relations", "declarations", "bundle_identity"):
+        assert graph[key] == complete[key]
+    gap, = [item for item in graph["coverage_gaps"] if item["code"] == "graph_evidence_reduced"]
+    assert gap["blocking"] is False
+    omitted = {fact["fact_id"] for fact in complete["facts"]} - {fact["fact_id"] for fact in graph["facts"]}
+    assert omitted
+    assert gap["reason"].startswith(
+        f"graph byte bound omitted {len(omitted)} facts and "
+        f"{len(complete['bindings']) - len(graph['bindings'])} bindings;")
+
+    # Refinement decides from the complete facts and references only the published ones.
+    refinement = _refinement(graph, units)
+    published = {fact["fact_id"] for fact in graph["facts"]}
+    operations = [item for unit in refinement["units"] for item in unit["operations"]]
+    assert all(set(item["basis"]) <= published for item in operations)
+    assert any(item.get("basis_omitted", {}).get("count") for item in operations)
+    monkeypatch.setattr(topology, "GRAPH_BYTE_LIMIT", size)
+    unbounded = _refinement(complete, units)
+    assert [unit["blockers"] for unit in refinement["units"]] == [unit["blockers"] for unit in unbounded["units"]]
+
+
 def test_bundle_units_round_trips_and_refuses_unbound_or_noncanonical_bundles(tmp_path):
     units = _pair(tmp_path)
     bundle = topology_evidence_bundle(units, source_fingerprint="snapshot", profiles=PROFILE)

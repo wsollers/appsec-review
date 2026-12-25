@@ -16,6 +16,14 @@ subject and stage remain attached to facts/bindings. Recipe choices and model-pr
 cannot change graph bytes. Conditional, candidate and unresolved relations do not become
 unconditional scheduling edges; active required unknowns block execution before caches.
 
+The published graph has a 16 MiB bound. A larger compiled graph omits whole groups of facts with
+their bindings, largest predicate first, until it fits; if that is not enough it omits every
+binding, and a graph that still does not fit is refused. Nodes, edges, relations, declarations, the
+facts that relations name and the project facts that later build jobs read are never omitted. The
+non-blocking `graph_evidence_reduced` coverage gap counts the omissions, and the evidence bundle
+still reproduces the complete graph. Refinement evaluates the complete facts, references only
+published ones, and counts the others in `basis_omitted` or `fact_ids_omitted`.
+
 Selection intent is a typed policy, not an observation. Its OS, ISA, ABI, SDK, deployment,
 device/simulator and hardware-generation axes are distinct and nullable. With no policy table,
 legacy defaults request Windows x64 only for MSBuild/VCBuild and Linux x64 only for
@@ -36,7 +44,10 @@ Accepted planning with a null recipe records `recipe_missing`, null recipe/opera
 and unknown enforcement. Choosing a deterministic recipe, repairing it or selecting a promotion
 creates a new immutable accepted refinement; the original plan, graph and previous receipts
 are not rewritten. Accepted entries live in `data/build/topology/accepted-refinements.json`
-and resolve immutable artifacts beneath `artifacts/build/topology/`.
+and resolve immutable artifacts beneath `artifacts/build/topology/`. A plan, input set or refinement
+over 32 MiB is stored there as content-addressed 16 MiB parts (at most 256 MiB in total) behind an
+`appsec-review/topology-publication-parts/1` manifest; every part and the whole are verified on read.
+Graphs are never split.
 
 ```mermaid
 flowchart LR

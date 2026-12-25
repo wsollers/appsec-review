@@ -91,11 +91,16 @@ as `catalog-summary.json` beside the accepted plan). Its bounds are integers in
 | `summary_sample_per_prefix` | 20 | sampled files per path prefix; 1 to `summary_max_items` |
 
 `items_emitted` counts all retained summary records (including build units), not only sampled
-files. Descriptor documents within those units are bounded by serialized bytes. Illustrative
-records are trimmed before descriptor evidence; a bound smaller than the required build-unit
-count is rejected explicitly. The byte count describes the final serialized summary. Trimming
-never mutates the accepted catalog; omitted descriptor documents remain eligible for the existing
-bounded evidence inventory and request loop, whose omitted count still names unavailable visibility.
+files. Build-unit detail that the accepted catalog retains is shed before any illustrative record:
+the descriptor package's repeated copy of its unit, then the largest descriptor documents and the
+nested lists of build points (each list becomes a `<key>_count`), then the build points themselves.
+One common per-unit byte ceiling applies, so small units stay whole. A reduced unit carries its counts
+in `detail_omitted`, and `bounds.build_unit_detail_omitted` totals them. If identities alone still
+exceed the bound, illustrative records are trimmed and counted in `bounds.omitted_records`. A bound
+smaller than the required build-unit identities is rejected explicitly. The byte count describes the
+final serialized summary. Trimming never mutates the accepted catalog; omitted descriptor documents
+remain eligible for the existing bounded evidence inventory and request loop, whose omitted count
+still names unavailable visibility.
 
 ## Build-topology interpretation
 
