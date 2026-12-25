@@ -26,6 +26,7 @@ from typing import Any, BinaryIO
 import uuid
 
 from appsec_review.config.build_workspaces import BuildWorkspacePolicy
+from appsec_review.jobs.bitcode_target import BITCODE_MAGIC, PREFIX_BYTES, bitcode_machine
 from appsec_review.storage.atomic import atomic_json, canonical_json, canonical_json_sha256, file_sha256
 from appsec_review.storage.lock import FileLock, LockUnavailable
 from appsec_review.storage.shared import immutable_bytes, put_file, safe_path, verify_reference
@@ -391,7 +392,7 @@ def native_product_axes(
         if not head.startswith(b"!<arch>\n"):
             isa, bits, imported = header(head)
             return {"isa": isa, "bits": bits, "import_library": imported}
-        offset, targets, imports, members = 8, set(), False, 0
+        offset, targets, imports, members, native = 8, set(), False, 0, False
         while offset < size:
             members += 1
             if members > 4096:
@@ -426,10 +427,20 @@ def native_product_axes(
                     raise WorkspaceError("native archive name escapes its member")
                 stream.seek(start)
                 if name not in {"__.SYMDEF", "__.SYMDEF SORTED"}:
-                    isa, bits, imported = header(stream.read(min(64, end - start)), archive_member=True)
+                    head = stream.read(min(64, end - start))
+                    if head.startswith(BITCODE_MAGIC):  # Link-time optimisation defers machine code.
+                        target = bitcode_machine(head + stream.read(min(PREFIX_BYTES, end - start) - len(head)))
+                        if target is None:
+                            raise WorkspaceError("native archive member bitcode target is unresolved")
+                        (isa, bits), imported = target, False
+                    else:
+                        isa, bits, imported = header(head, archive_member=True)
+                        native = True
                     targets.add((isa, bits))
                     imports |= imported
             offset = end + length % 2
+        if targets and not native:
+            raise WorkspaceError("native archive holds only bitcode, so no member proves its machine")
         if offset != size or len(targets) != 1:
             raise WorkspaceError("native archive member targets are absent, mixed or unresolved")
         isa, bits = targets.pop()
