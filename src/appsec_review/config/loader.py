@@ -1608,21 +1608,7 @@ def _path(root: Path, value: object, field: str) -> Path:
 _DISPOSITION_KEYS = frozenset({"vendored", "sdk", "generated", "test"})
 _HISTORY_FILTER_KEYS = frozenset({"generated", "lockfile", "fixture", "documentation", "vendored", "test"})
 _CODEQL_EXTERNAL_DB_KEYS = frozenset({"id", "language", "path", "root", "source_prefix", "min_compiled_files"})
-_WINDOWS_BUILD_SCRIPT_KEYS = frozenset(
-    {
-        "id",
-        "enabled",
-        "script",
-        "arguments",
-        "shell",
-        "source_root",
-        "working_directory",
-        "clean_command",
-        "script_handles_clean",
-        "environment",
-        "timeout_seconds",
-    }
-)
+from .windows_build_script import WINDOWS_BUILD_SCRIPT_KEYS as _WINDOWS_BUILD_SCRIPT_KEYS
 _CODEQL_TUNING_INT_KEYS = frozenset(
     {"query_timeout_seconds", "database_timeout_seconds", "threads", "ram_mb", "concurrency"}
 )
@@ -1702,34 +1688,10 @@ def _validate_windows_build_script(value: object) -> None:
             "local exclusions [jobs.job_project_build.settings.windows_build_script] rejected keys: "
             + ", ".join(sorted(str(k) for k in unknown))
         )
-    if "enabled" in value and type(value["enabled"]) is not bool:
-        raise ValueError("windows_build_script.enabled must be a boolean")
-    for str_key in ("script", "shell"):
-        if str_key in value and (
-            not isinstance(value[str_key], str) or not value[str_key].strip()
-        ):
-            raise ValueError(f"windows_build_script.{str_key} must be a non-empty string")
-    for opt_str in ("id", "source_root", "working_directory"):
-        if opt_str in value and not isinstance(value[opt_str], str):
-            raise ValueError(f"windows_build_script.{opt_str} must be a string")
-    if "script_handles_clean" in value and type(value["script_handles_clean"]) is not bool:
-        raise ValueError("windows_build_script.script_handles_clean must be a boolean")
-    for list_key in ("arguments", "clean_command"):
-        if list_key in value and (
-            not isinstance(value[list_key], list)
-            or not all(isinstance(arg, str) for arg in value[list_key])
-        ):
-            raise ValueError(f"windows_build_script.{list_key} must be a list of strings")
-    if "environment" in value and (
-        not isinstance(value["environment"], Mapping)
-        or not all(isinstance(k, str) and isinstance(v, str) for k, v in value["environment"].items())
-    ):
-        raise ValueError("windows_build_script.environment must be a table of strings")
-    if "timeout_seconds" in value and (
-        type(value["timeout_seconds"]) is not int or value["timeout_seconds"] <= 0
-    ):
-        raise ValueError("windows_build_script.timeout_seconds must be a positive integer")
-
+    from .windows_build_script import parse_windows_build_script
+    candidate = dict(value)
+    candidate.setdefault("enabled", False)
+    parse_windows_build_script(candidate, allow_host_paths=True)
 
 def _validate_results_repository_push_settings(value: object, *, require_non_empty: bool = True) -> None:
     if not isinstance(value, Mapping) or (require_non_empty and not value):

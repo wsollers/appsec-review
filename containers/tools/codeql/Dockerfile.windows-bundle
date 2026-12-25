@@ -1,0 +1,26 @@
+# escape=`
+ARG BASE_IMAGE=mcr.microsoft.com/windows/servercore:ltsc2025
+FROM ${BASE_IMAGE}
+
+ARG CODEQL_WIN64_BUNDLE_SHA256=c472bbd03b0f70a468f5b77b16e26bd8248d5c570fca120605eedcdcc3abd3c0
+USER ContainerAdministrator
+SHELL ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe","-NoLogo","-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-Command"]
+
+COPY codeql-bundle-win64.tar.gz C:/tmp/codeql-bundle-win64.tar.gz
+COPY vc_redist.x64.exe C:/tmp/vc_redist.x64.exe
+
+RUN $ErrorActionPreference = 'Stop'; `
+    $actual = (Get-FileHash -LiteralPath 'C:\tmp\codeql-bundle-win64.tar.gz' -Algorithm SHA256).Hash.ToLowerInvariant(); `
+    if ($actual -ne $env:CODEQL_WIN64_BUNDLE_SHA256.ToLowerInvariant()) { throw \"CodeQL win64 bundle SHA-256 mismatch: $actual\" }; `
+    $sig = Get-AuthenticodeSignature -LiteralPath 'C:\tmp\vc_redist.x64.exe'; `
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(?:^|, )O=Microsoft Corporation(?:,|$)') { throw 'Untrusted Visual C++ redistributable signature' }; `
+    $vcProc = Start-Process -FilePath 'C:\tmp\vc_redist.x64.exe' -ArgumentList @('/install','/quiet','/norestart') -Wait -PassThru; `
+    if ($vcProc.ExitCode -notin @(0, 3010)) { throw \"vc_redist.x64.exe failed with exit $($vcProc.ExitCode)\" }; `
+    & 'C:\Windows\System32\tar.exe' -xzf 'C:\tmp\codeql-bundle-win64.tar.gz' -C 'C:\'; `
+    if ($LASTEXITCODE -ne 0) { throw \"tar extraction failed with exit $LASTEXITCODE\" }; `
+    Remove-Item -LiteralPath 'C:\tmp' -Recurse -Force; `
+    if (-not (Test-Path -LiteralPath 'C:\codeql\codeql.exe')) { throw 'Missing C:\codeql\codeql.exe after extraction' }
+
+ENV CODEQL_ALLOW_INSTALLATION_ANYWHERE="true"
+ENV PATH="C:\codeql;C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0"
+WORKDIR C:\scratch

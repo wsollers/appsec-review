@@ -513,6 +513,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5279 | [Cache review_admission shard population across all cell roles and isolate RetrievalGap as WORKER_GAP](#t-5279-cache-review_admission-shard-population-across-all-cell-roles-and-isolate-retrievalgap-as-worker_gap) | review | done (2026-12-14, fix/retrieval-gap-and-step-salvage) |
 | T-5280 | [Extract and run CodeQL cert-c-coding-standards for C translation units](#t-5280-extract-and-run-codeql-cert-c-coding-standards-for-c-translation-units) | codeql | open |
 | T-5296 | [Complete the source-only judgment after its first reviews](#t-5296-complete-the-source-only-judgment-after-its-first-reviews) | review | open |
+| T-5297 | [Build parallel Windows tool containers to eliminate WSL Plan 9 I/O overhead](#t-5297-build-parallel-windows-tool-containers-to-eliminate-wsl-plan-9-io-overhead) | windows | open |
 
 ## Active entries
 
@@ -6819,6 +6820,14 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** After the merge with the shared refusal helper, check that `test_a_refused_finding_goes_to_the_fallback_models` runs instead of being skipped, and remove its skip; generate the dossier page and PDF with `scripts/generate-job-dossiers.py`; after the first reviews, compare verdicts, gaps, tokens and time with the review's own results, and ask the user whether the verdict may do more than stand beside them; drop `ALLOCATED_ELSEWHERE` from `tests/test_todo_registry.py` once those ids have arrived.
 - **Done when:** The refusal test runs without a skip, the job has its dossier, the user has decided on the future role of the verdict from real runs, and the TODO test has no list of ids from elsewhere.
 - **Refs:** `docs/operations/job_source_only_judgment.md`, `src/appsec_review/jobs/job_source_only_judgment/judge.py`, `src/appsec_review/inference/execution.py`, `scripts/generate-job-dossiers.py`, `tests/test_todo_registry.py`.
+
+### T-5297 — Build parallel Windows tool containers to eliminate WSL Plan 9 I/O overhead
+- **State:** open
+- **Area:** windows
+- **Why:** Reading large Windows checkouts (100k+ source files, multi-hundred-MiB PDBs, and 20+ GiB CodeQL databases) from WSL across `/mnt/*` incurs severe Plan 9 (`9p`) filesystem overhead, while duplicating 100+ GiB trees inside WSL VHDX volumes wastes disk and still cannot trace Windows builds.
+- **Scope:** Extend the Windows Server Core container pattern introduced in `containers/tools/codeql/Dockerfile.windows*` (`--isolation=process`, direct NTFS bind mounts) to the remaining source, SBOM, and binary analysis tool images in `containers/tools/*` so Windows reviews execute natively against NTFS volumes without crossing Plan 9.
+- **Done when:** Enabled scanner, symbol, and SBOM tool images have verified `windows/amd64` Dockerfiles and runtime adapter support with unit and live container smoke coverage.
+- **Refs:** `containers/tools/codeql/Dockerfile.windows-bundle`, `containers/tools/codeql/Dockerfile.windows-custom-source`, `src/appsec_review/container_runtime/windows_codeql_build.py`, `containers/catalog.toml`
 
 ## Legacy backlog
 

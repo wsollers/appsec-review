@@ -1,0 +1,14 @@
+# escape=`
+ARG CODEQL_SOURCE_IMAGE=audit-codeql-windows:custom-2.27.0
+ARG BUILD_IMAGE
+FROM ${CODEQL_SOURCE_IMAGE} AS codeql_source
+
+FROM ${BUILD_IMAGE}
+USER ContainerAdministrator
+SHELL ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe","-NoLogo","-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-Command"]
+COPY --from=codeql_source C:/codeql C:/codeql
+COPY --from=codeql_source C:/appsec C:/appsec
+RUN New-Item -ItemType Directory -Force -Path 'C:\scratch', 'C:\mounts' | Out-Null
+ENV CODEQL_ALLOW_INSTALLATION_ANYWHERE="true"
+ENV PATH="C:\codeql;${PATH}"
+WORKDIR C:\scratch

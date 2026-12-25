@@ -61,7 +61,13 @@ from appsec_review.jobs.build_bookkeeping import (
     BookkeepingExclusions, bookkeeping_reason, cargo_profile_directories,
 )
 from appsec_review.config.build_outputs import BuildOutputPolicy
-from appsec_review.config.windows_build_script import build_windows_script_argv, parse_windows_build_script, parse_windows_build_scripts
+from appsec_review.config.windows_build_script import (
+    WindowsBuildScriptSettings,
+    build_windows_script_argv,
+    configured_windows_build_scripts,
+    parse_windows_build_script,
+    parse_windows_build_scripts,
+)
 from appsec_review.config.windows_msvc import parse_windows_msvc
 from appsec_review.jobs.build_discovery import (
     copied_source_symlink, ensure_declared_build_dir, native_build_capability_gap, validate_build_recipe,
@@ -2019,8 +2025,25 @@ def _control_dispositions(
     return mapped
 
 
+def _matching_windows_script(
+    action: Mapping[str, Any], win_scripts: Sequence[WindowsBuildScriptSettings]
+) -> WindowsBuildScriptSettings | None:
+    if action.get('family') not in {'native', 'dotnet'}:
+        return None
+    if action.get('build_system') in {'unity', 'windows_script'} or 'windows_msvc' in action:
+        return None
+    act_root = str(action.get('root') or '.').replace('\\', '/').strip('/') or '.'
+    for ws in win_scripts:
+        if ws.family != action.get('family'):
+            continue
+        ws_root = ws.target_root.replace('\\', '/').strip('/') or '.'
+        if ws_root == '.' or act_root == ws_root or act_root.startswith(ws_root + '/'):
+            return ws
+    return None
+
+
 def build_job(*, executor_factory=None, image_resolver_factory=None, unity_executor_factory=None,
-              infer: Infer | None = None) -> Job:
+              windows_script_executor_factory=None, infer: Infer | None = None) -> Job:
     def plan(unit: UnitContext) -> Mapping[str, Any]:
         accepted = load_accepted_plan(unit.job.run_root)
         actions = list(accepted["build_topology"]["build_actions"])
@@ -2092,12 +2115,21 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
             for item in resolved_actions
             if item.get("capture_authority") == "primary" and isinstance(item.get("recipe"), Mapping)
         }
+        win_scripts = configured_windows_build_scripts(unit.job.config.settings, allow_host_paths=True)
         decisions = []
         actions = []
         gaps = []
         policy = unit.job.config.build_capture.mode.value
         for action in resolved_actions:
             facts = facts_from_build_unit(action)
+            superseding_ws = _matching_windows_script(action, win_scripts)
+            if superseding_ws is not None and facts.inventory_complete:
+                decision = secondary_capture_authority_decision(
+                    feature=ProcessingFeature.BUILD_CAPTURE, policy=policy, facts=facts,
+                    configuration_sha256=configuration_sha256,
+                    primary_build_unit_id=superseding_ws.build_unit_id)
+                decisions.append(decision.as_dict())
+                continue
             primary_id = primary_units.get((str(action.get("root")), str(action.get("family"))))
             if (action.get("capture_authority") == "secondary" and primary_id is not None and
                     primary_id != str(action.get("build_unit_id")) and facts.inventory_complete):
@@ -2435,6 +2467,18 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
                     if updated_entry is not None:
                         preparations[str(action["build_unit_id"])] = updated_entry
                     receipts.append(receipt)
+            if family in {"native", "dotnet"}:
+                win_scripts = [
+                    ws for ws in configured_windows_build_scripts(unit.job.config.settings, allow_host_paths=True)
+                    if ws.family == family
+                ]
+                if win_scripts:
+                    from appsec_review.jobs.windows_script_build import execute_windows_script_build
+                    for ws in win_scripts:
+                        receipt = execute_windows_script_build(
+                            unit, ws, executor_factory=windows_script_executor_factory
+                        )
+                        receipts.append({**receipt, "probe_disposition": receipt.get("probe_disposition", "COMPUTED")})
             if family == "dotnet":
                 from appsec_review.config.unity import parse_unity_build_settings
                 from appsec_review.jobs.unity_build import execute_unity_build

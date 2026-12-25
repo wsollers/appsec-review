@@ -48,6 +48,24 @@ the supplied runner or installed packs/extractors. Update the relevant
 `review_policy.releases` declarations when platform material changes; missing declarations disable
 reuse rather than restore payload fingerprinting.
 
+## Windows source image (`windows/amd64`)
+
+On a Windows Server container host (with `docker-windows` running in Windows containers mode),
+build `audit-codeql-windows:custom-2.27.0` from the pinned upstream `codeql-bundle-win64.tar.gz`
+and `coding-standards-codeql-packs.zip` archives:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass `
+  -File containers/tools/codeql/build-windows-source-image.ps1
+```
+
+`Dockerfile.windows-bundle` verifies the SHA-256 of `codeql-bundle-win64.tar.gz`, verifies and
+installs the Microsoft Visual C++ Redistributable (`vc_redist.x64.exe`), and unpacks `C:\codeql`.
+`Dockerfile.windows-custom-source` installs `cert-cpp-coding-standards` under
+`C:\codeql\custom-queries\cert-cpp` and adds `C:\appsec\windows_codeql_runner.ps1`.
+`Dockerfile.windows` layers `C:\codeql` and `C:\appsec` onto a Windows build environment image
+such as `audit-buildenv-msvc:local`.
+
 ## Derived analysis images
 
 The CodeQL resolver (`src/appsec_review/codeql/runtime.py`) requests required layering through an

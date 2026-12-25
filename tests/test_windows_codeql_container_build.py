@@ -1,0 +1,215 @@
+"""Focused unit regressions for Windows CodeQL container build configuration, transport, and pipeline wiring."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+from pathlib import Path
+import tarfile
+from types import SimpleNamespace
+import zipfile
+
+import pytest
+
+from appsec_review.config.loader import load_config
+from appsec_review.config.windows_build_script import (
+    WindowsBuildScriptSettings,
+    configured_windows_build_scripts,
+    parse_windows_build_script,
+)
+from appsec_review.container_runtime.windows_codeql_build import (
+    WindowsCodeQLBuildResult,
+    build_container_request_payload,
+    compute_windows_drive_mounts,
+    safe_extract_tar_stream,
+)
+from appsec_review.jobs.job_codeql_analysis.job import FrameworkIntegrityError, _inspect_external_database
+from appsec_review.jobs.windows_script_build import execute_windows_script_build
+
+
+def test_windows_build_script_container_settings_and_mounts() -> None:
+    raw = {
+        "enabled": True,
+        "id": "client-release",
+        "language": "cpp",
+        "target_root": ".",
+        "shell": "cmd",
+        "script": r"D:\Builds\build-client.bat",
+        "source_root": r"D:\Builds\Engine\code",
+        "working_directory": r"D:\Builds\Engine\code\client",
+        "docker_context": "windows-codeql",
+        "docker_image": "audit-codeql-windows:custom-2.27.0",
+        "docker_image_id": "sha256:" + ("a" * 64),
+        "isolation": "process",
+        "vcvars_mode": "none",
+        "artifact_directories": [r"D:\Builds\Engine\code\bin"],
+        "threads": 8,
+        "ram_mb": 32768,
+        "max_parallel_compile_jobs": 8,
+        "min_compiled_files": 25,
+    }
+    parsed = parse_windows_build_script(raw, allow_host_paths=True)
+    assert parsed is not None
+    assert parsed.family == "native"
+    assert parsed.build_unit_id == "windows_script_client_release"
+
+    payload, mounts = build_container_request_payload(parsed)
+    assert payload["schema"] == "appsec-review/windows-codeql-build-request/1"
+    assert payload["drive_mappings"] == {"D": r"C:\mounts\drive_d"}
+    assert mounts == [(r"D:\Builds", r"C:\mounts\drive_d\Builds")]
+
+
+def test_compute_windows_drive_mounts_rejects_system_drive() -> None:
+    settings = WindowsBuildScriptSettings(
+        enabled=True,
+        id="bad-drive",
+        script=r"C:\Projects\build.bat",
+        source_root=r"C:\Projects\src",
+        working_directory=r"C:\Projects\src",
+        allow_host_paths=True,
+    )
+    with pytest.raises(ValueError, match="data drive"):
+        compute_windows_drive_mounts(settings)
+
+
+def test_safe_extract_tar_stream_strips_root_and_blocks_traversal(tmp_path: Path) -> None:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        data = b"finalised: true\nprimaryLanguage: cpp\n"
+        info = tarfile.TarInfo("codeql-db/codeql-database.yml")
+        info.size = len(data)
+        tf.addfile(info, io.BytesIO(data))
+    buf.seek(0)
+    dest = tmp_path / "out-db"
+    safe_extract_tar_stream(buf, dest, strip_first_component="codeql-db")
+    assert (dest / "codeql-database.yml").read_bytes() == b"finalised: true\nprimaryLanguage: cpp\n"
+
+    bad = io.BytesIO()
+    with tarfile.open(fileobj=bad, mode="w") as tf:
+        sym = tarfile.TarInfo("codeql-db/escape")
+        sym.type = tarfile.SYMTYPE
+        sym.linkname = "/etc/passwd"
+        tf.addfile(sym)
+    bad.seek(0)
+    with pytest.raises(ValueError, match="non-regular"):
+        safe_extract_tar_stream(bad, tmp_path / "bad-db", strip_first_component="codeql-db")
+
+
+def test_execute_windows_script_build_and_codeql_run_db_inspection(tmp_path: Path) -> None:
+    run_root = tmp_path / "run"
+    repo_root = tmp_path / "repo"
+    (repo_root / "data").mkdir(parents=True)
+    probe_out = run_root / "jobs" / "job_project_build" / "windows_script_engine" / "attempt_0001" / "out" / "probe_workspaces"
+    current_link = run_root / "jobs" / "job_project_build" / "windows_script_engine" / "current"
+    probe_out.mkdir(parents=True)
+    current_link.symlink_to(probe_out.parent.parent)
+
+    settings = WindowsBuildScriptSettings(
+        enabled=True,
+        id="engine",
+        language="cpp",
+        target_root=".",
+        shell="cmd",
+        script=r"D:\Builds\build.bat",
+        source_root=r"D:\Builds\src",
+        working_directory=r"D:\Builds\src",
+        min_compiled_files=1,
+        allow_host_paths=True,
+    )
+
+    def _fake_executor(ws: WindowsBuildScriptSettings, out_root: Path) -> WindowsCodeQLBuildResult:
+        db_dir = out_root / "codeql-db"
+        ws_dir = out_root / "workspace"
+        (db_dir / "db-cpp").mkdir(parents=True)
+        ws_dir.mkdir(parents=True)
+        (db_dir / "codeql-database.yml").write_text(
+            "primaryLanguage: cpp\nfinalised: true\nsourceLocationPrefix: D:\\Builds\\src\n",
+            encoding="utf-8",
+        )
+        with zipfile.ZipFile(db_dir / "src.zip", "w") as zf:
+            zf.writestr("D_/Builds/src/main.cpp", "int main() { return 0; }\n")
+        pe_bytes = b"MZ" + b"\x00" * 126
+        (ws_dir / "bin").mkdir(parents=True)
+        exe_path = ws_dir / "bin" / "client.exe"
+        exe_path.write_bytes(pe_bytes)
+        return WindowsCodeQLBuildResult(
+            build_id=ws.id,
+            language="cpp",
+            image_tag=ws.docker_image,
+            image_id="sha256:" + ("b" * 64),
+            codeql_version="2.27.0",
+            archived_source_file_count=1,
+            database_dir=db_dir,
+            workspace_dir=ws_dir,
+            artifacts=(
+                {
+                    "relative_path": "bin/client.exe",
+                    "size_bytes": len(pe_bytes),
+                    "sha256": hashlib.sha256(pe_bytes).hexdigest(),
+                },
+            ),
+            elapsed_seconds=1.2,
+            raw_result={"status": "SUCCEEDED"},
+        )
+
+    fake_job = SimpleNamespace(
+        run_root=run_root,
+        attempt_id="attempt_0001",
+        source_fingerprint="c" * 64,
+        produces=(),
+    )
+    fake_unit = SimpleNamespace(job=fake_job)
+    receipt = execute_windows_script_build(fake_unit, settings, executor_factory=_fake_executor)
+    assert receipt["terminal_status"] == "SUCCEEDED"
+    assert receipt["build_system"] == "windows_script"
+    assert receipt["image"]["executor_kind"] == "windows-container"
+    assert len(receipt["artifacts"]) == 1
+    cap = receipt["captured_codeql_database"]
+    assert cap["language"] == "cpp"
+
+    resolved_db, manifest = _inspect_external_database(
+        repo_root,
+        f"run:{cap['run_database_path']}",
+        run_root=run_root,
+        language="cpp",
+    )
+    assert resolved_db.is_dir()
+    assert len(manifest["tree_sha256"]) == 64
+
+    with pytest.raises(FrameworkIntegrityError):
+        _inspect_external_database(repo_root, "run:../escape", run_root=run_root, language="cpp")
+
+
+def test_local_exclusions_accepts_extended_windows_build_script_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    excl = tmp_path / "local-exclusions.toml"
+    excl.write_text(
+        """
+[[jobs.job_project_build.settings.windows_build_scripts]]
+id = "client"
+enabled = true
+language = "cpp"
+target_root = "."
+shell = "cmd"
+script = "D:\\\\Builds\\\\client.bat"
+source_root = "D:\\\\Builds\\\\src"
+working_directory = "D:\\\\Builds\\\\src"
+docker_context = "windows-codeql"
+docker_image = "audit-codeql-windows:custom-2.27.0"
+isolation = "process"
+vcvars_mode = "none"
+threads = 8
+ram_mb = 32768
+max_parallel_compile_jobs = 8
+min_compiled_files = 10
+""".lstrip(),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("APPSEC_REVIEW_EXCLUSIONS_FILE", str(excl))
+    repo_toml = Path(__file__).resolve().parents[1] / "appsec-review.toml"
+    cfg = load_config(repo_toml)
+    scripts = configured_windows_build_scripts(cfg.job("job_project_build").settings)
+    assert len(scripts) == 1
+    assert scripts[0].docker_context == "windows-codeql"
+    assert scripts[0].min_compiled_files == 10

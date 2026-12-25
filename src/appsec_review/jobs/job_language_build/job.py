@@ -2282,9 +2282,13 @@ def build_job(*, executor_factory=None) -> Job:
         gaps = unique_gaps(gaps)
         return {"dispatches": selected, "unavailable": unavailable, "accepted": accepted,
                 "non_run_receipts": [*non_run_receipts, *upstream_failed],
-                "engine_receipts": ([dict(item) for item in accepted.get("probe_receipts", ())
-                                     if item.get("build_system") == "unity"
-                                     and item.get("family") == family] if family == "dotnet" else []),
+                "engine_receipts": [
+                    dict(item) for item in accepted.get("probe_receipts", ())
+                    if (
+                        (item.get("build_system") == "unity" and family == "dotnet" and item.get("family") == family)
+                        or (item.get("build_system") == "windows_script" and item.get("family") == family)
+                    )
+                ],
                 "processing_decisions": decisions, "gaps": gaps,
                 "terminal_status": "COMPLETED_WITH_GAPS" if gaps else
                                    "SUCCEEDED"}

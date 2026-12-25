@@ -1,0 +1,31 @@
+# escape=`
+ARG CODEQL_SOURCE_IMAGE=audit-codeql-windows:local
+FROM ${CODEQL_SOURCE_IMAGE}
+
+ARG CODING_STANDARDS_SHA256=775e34cb36e522c30f3c4381c0758a7fbe29e6c9a5428eb6c9ad67ebd145cb0b
+USER ContainerAdministrator
+SHELL ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe","-NoLogo","-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-Command"]
+
+COPY coding-standards-codeql-packs.zip C:/tmp/coding-standards-codeql-packs.zip
+COPY windows_codeql_runner.ps1 C:/appsec/windows_codeql_runner.ps1
+
+RUN $ErrorActionPreference = 'Stop'; `
+    Add-Type -AssemblyName System.IO.Compression.FileSystem; `
+    $actual = (Get-FileHash -LiteralPath 'C:\tmp\coding-standards-codeql-packs.zip' -Algorithm SHA256).Hash.ToLowerInvariant(); `
+    if ($actual -ne $env:CODING_STANDARDS_SHA256.ToLowerInvariant()) { throw \"Coding standards SHA-256 mismatch: $actual\" }; `
+    $zip = [IO.Compression.ZipFile]::OpenRead('C:\tmp\coding-standards-codeql-packs.zip'); `
+    try { `
+        $entry = $zip.GetEntry('cert-cpp-coding-standards.tgz'); `
+        if ($null -eq $entry) { throw 'Missing cert-cpp-coding-standards.tgz in coding-standards archive' }; `
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, 'C:\tmp\cert-cpp-coding-standards.tgz', $true); `
+    } finally { $zip.Dispose() }; `
+    New-Item -ItemType Directory -Force -Path 'C:\codeql\custom-queries\cert-cpp' | Out-Null; `
+    & 'C:\Windows\System32\tar.exe' -xzf 'C:\tmp\cert-cpp-coding-standards.tgz' -C 'C:\codeql\custom-queries\cert-cpp'; `
+    if ($LASTEXITCODE -ne 0) { throw \"cert-cpp tar extraction failed with exit $LASTEXITCODE\" }; `
+    Remove-Item -LiteralPath 'C:\tmp' -Recurse -Force; `
+    New-Item -ItemType Directory -Force -Path 'C:\scratch', 'C:\mounts' | Out-Null; `
+    $verJson = (& 'C:\codeql\codeql.exe' version --format=json) -join \"`n\" | ConvertFrom-Json; `
+    if ($verJson.version -ne '2.27.0') { throw \"Unexpected bundled CodeQL version: $($verJson.version)\" }
+
+ENV CODEQL_ALLOW_INSTALLATION_ANYWHERE="true"
+WORKDIR C:\scratch

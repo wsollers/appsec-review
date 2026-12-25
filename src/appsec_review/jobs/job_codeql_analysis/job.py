@@ -499,6 +499,7 @@ def _inspect_external_database(
     repository_root: Path,
     external_path: str | None,
     *,
+    run_root: Path | None = None,
     language: str | None = None,
     file_limit: int = 0,
     bytes_limit: int = 0,
@@ -510,32 +511,62 @@ def _inspect_external_database(
         or "\0" in external_path
     ):
         raise FrameworkIntegrityError("CodeQL external database path is invalid")
-    rel = PurePosixPath(external_path)
-    if rel.is_absolute() or ".." in rel.parts or len(rel.parts) < 2 or rel.parts[0] != "data":
-        raise FrameworkIntegrityError(
-            f"CodeQL external database path must stay under data/: {external_path!r}"
-        )
-    repo_root = Path(repository_root)
-    data_dir = repo_root / "data"
-    if data_dir.is_symlink() or not data_dir.is_dir():
-        raise FrameworkIntegrityError("CodeQL repository data/ directory is unavailable or symbolic")
-    resolved_data = data_dir.resolve()
-    cursor = repo_root
-    for part in rel.parts:
-        cursor = cursor / part
-        if cursor.is_symlink():
+    if external_path.startswith("run:"):
+        if run_root is None:
+            raise FrameworkIntegrityError("CodeQL run-captured database requires an active run_root")
+        rel = PurePosixPath(external_path.removeprefix("run:"))
+        if rel.is_absolute() or ".." in rel.parts or len(rel.parts) < 3 or rel.parts[0] != "jobs":
             raise FrameworkIntegrityError(
-                f"CodeQL external database path traverses a symlink: {external_path!r}"
+                f"CodeQL run-captured database path must stay under jobs/: {external_path!r}"
             )
-    if not cursor.exists() or not cursor.is_dir():
-        raise FrameworkIntegrityError(
-            f"CodeQL external database directory is unavailable: {external_path!r}"
-        )
-    resolved_db = cursor.resolve()
-    if resolved_data not in resolved_db.parents or not resolved_db.is_dir() or resolved_db.is_symlink():
-        raise FrameworkIntegrityError(
-            f"CodeQL external database escaped data/: {external_path!r}"
-        )
+        base_root = Path(run_root)
+        jobs_dir = base_root / "jobs"
+        if jobs_dir.is_symlink() or not jobs_dir.is_dir():
+            raise FrameworkIntegrityError("CodeQL run jobs/ directory is unavailable or symbolic")
+        resolved_bound = jobs_dir.resolve()
+        cursor = base_root
+        for part in rel.parts:
+            cursor = cursor / part
+            if cursor.is_symlink() and part != "current":
+                raise FrameworkIntegrityError(
+                    f"CodeQL run-captured database path traverses an unexpected symlink: {external_path!r}"
+                )
+        if not cursor.exists() or not cursor.is_dir():
+            raise FrameworkIntegrityError(
+                f"CodeQL run-captured database directory is unavailable: {external_path!r}"
+            )
+        resolved_db = cursor.resolve()
+        if resolved_bound not in resolved_db.parents or not resolved_db.is_dir() or resolved_db.is_symlink():
+            raise FrameworkIntegrityError(
+                f"CodeQL run-captured database escaped jobs/: {external_path!r}"
+            )
+    else:
+        rel = PurePosixPath(external_path)
+        if rel.is_absolute() or ".." in rel.parts or len(rel.parts) < 2 or rel.parts[0] != "data":
+            raise FrameworkIntegrityError(
+                f"CodeQL external database path must stay under data/: {external_path!r}"
+            )
+        repo_root = Path(repository_root)
+        data_dir = repo_root / "data"
+        if data_dir.is_symlink() or not data_dir.is_dir():
+            raise FrameworkIntegrityError("CodeQL repository data/ directory is unavailable or symbolic")
+        resolved_data = data_dir.resolve()
+        cursor = repo_root
+        for part in rel.parts:
+            cursor = cursor / part
+            if cursor.is_symlink():
+                raise FrameworkIntegrityError(
+                    f"CodeQL external database path traverses a symlink: {external_path!r}"
+                )
+        if not cursor.exists() or not cursor.is_dir():
+            raise FrameworkIntegrityError(
+                f"CodeQL external database directory is unavailable: {external_path!r}"
+            )
+        resolved_db = cursor.resolve()
+        if resolved_data not in resolved_db.parents or not resolved_db.is_dir() or resolved_db.is_symlink():
+            raise FrameworkIntegrityError(
+                f"CodeQL external database escaped data/: {external_path!r}"
+            )
 
     file_count = 0
     total_bytes = 0
@@ -930,6 +961,7 @@ def _database_identity(unit: UnitContext, scope: CodeQLScope, *, image_identity:
             _, ext_manifest = _inspect_external_database(
                 unit.job.repository_root,
                 scope.external_database_path,
+                run_root=unit.job.run_root,
                 language=scope.language,
                 file_limit=settings.database_file_limit,
                 bytes_limit=settings.database_bytes_limit,
@@ -1238,6 +1270,7 @@ def _database_imported_one(
     ext_source, ext_manifest = _inspect_external_database(
         unit.job.repository_root,
         scope.external_database_path,
+        run_root=unit.job.run_root,
         language=scope.language,
         file_limit=settings.database_file_limit,
         bytes_limit=settings.database_bytes_limit,
@@ -2711,9 +2744,10 @@ def build_job() -> Job:
             atomic_json(inventory_path, inventory)
         build_capture_cfg = getattr(unit.job.config, "build_capture", None)
         external_entries: list[dict[str, Any]] = []
+        seen_ext_ids: set[str] = set()
         for ext in settings.external_databases:
             _, ext_manifest = _inspect_external_database(
-                unit.job.repository_root, ext.path, language=ext.language,
+                unit.job.repository_root, ext.path, run_root=unit.job.run_root, language=ext.language,
                 file_limit=settings.database_file_limit, bytes_limit=settings.database_bytes_limit)
             external_entries.append({
                 "id": ext.id, "language": ext.language, "path": ext.path,
@@ -2721,6 +2755,32 @@ def build_job() -> Job:
                 "min_compiled_files": ext.min_compiled_files,
                 "tree_sha256": ext_manifest["tree_sha256"],
             })
+            seen_ext_ids.add(ext.id)
+        for receipt in accepted.get("receipts", ()):
+            if not isinstance(receipt, Mapping) or receipt.get("terminal_status") not in {"SUCCEEDED", "COMPLETED_WITH_GAPS"}:
+                continue
+            cap = receipt.get("captured_codeql_database")
+            if not isinstance(cap, Mapping):
+                continue
+            cap_id = str(cap.get("id") or receipt.get("build_unit_id") or "")
+            cap_lang = str(cap.get("language") or "")
+            cap_rel = str(cap.get("run_database_path") or "")
+            if not cap_id or not cap_lang or not cap_rel or cap_id in seen_ext_ids:
+                continue
+            run_db_ref = f"run:{cap_rel}"
+            _, cap_manifest = _inspect_external_database(
+                unit.job.repository_root, run_db_ref, run_root=unit.job.run_root, language=cap_lang,
+                file_limit=settings.database_file_limit, bytes_limit=settings.database_bytes_limit)
+            external_entries.append({
+                "id": cap_id,
+                "language": cap_lang,
+                "path": run_db_ref,
+                "root": str(cap.get("root") or receipt.get("root") or "."),
+                "source_prefix": str(cap.get("source_prefix") or ""),
+                "min_compiled_files": int(cap.get("min_compiled_files") or 0),
+                "tree_sha256": cap_manifest["tree_sha256"],
+            })
+            seen_ext_ids.add(cap_id)
         planned = build_codeql_plan(source_fingerprint=unit.job.source_fingerprint,
             files=catalog.files, receipts=accepted.get("receipts", ()),
             supported_extractors=inventory["languages"], source_image_id=settings.source_image_id,
