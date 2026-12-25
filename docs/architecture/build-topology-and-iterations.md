@@ -189,6 +189,12 @@ fat/universal native containers, unsupported archive members and absent compiler
 explicit unsupported/unknown inputs. Go's build-facts intake remains ELF-only; Windows PE Go
 build settings are not silently synthesized. CGO needs separately closed C compiler/linker proof.
 
+A static archive can hold LLVM bitcode beside its native members, for example a Rust library built with
+`lto = "thin"`. Bitcode has no machine code, so the member's target is read from the triple the
+compiler recorded (`jobs/bitcode_target.py`) and has to agree with every other member. An unreadable or
+unknown triple, a triple for another machine, and an archive with no native member are all rejected.
+Bitcode in a thin archive or as a standalone object file isn't supported.
+
 ## Status and evidence boundary
 
 **SOURCE INTEGRATED; LIVE ACCEPTANCE UNESTABLISHED:** the initial source publication is
