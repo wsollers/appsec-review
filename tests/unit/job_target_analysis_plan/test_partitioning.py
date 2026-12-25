@@ -11,7 +11,9 @@ import pytest
 
 from appsec_review.config import PlanningFeedbackSettings
 from appsec_review.inference import ModelResult
-from appsec_review.jobs.build_discovery import descriptor_package, discover_build_units
+from appsec_review.jobs.build_discovery import (
+    build_recipe_inference_policy, descriptor_package, discover_build_units,
+)
 from appsec_review.jobs.job_target_analysis_plan import build_job
 from appsec_review.jobs.job_target_analysis_plan.job import _verify_source_topology
 from appsec_review.jobs.job_target_analysis_plan.planning import (
@@ -193,6 +195,16 @@ def test_byte_trimmed_descriptor_is_retrievable_in_real_planning_feedback(tmp_pa
     assert result["model_calls"] == 2
     assert result["plan"]["planning_evidence"] == [document]
     assert catalog == original
+
+
+def test_command_policy_reads_the_catalog_descriptor_that_a_bounded_summary_omits(tmp_path):
+    catalog = _catalog(1, padding=8000)
+    summary = summarize_catalog(catalog, max_items=20, max_bytes=3000, sample_per_prefix=2)
+    assert summary["build_units"][0]["descriptor_package"]["documents"] == []
+    _, requests = _resolve(tmp_path, catalog, summary=summary)
+    policy = requests[0].summary["build_units"][0]["command_policy"]
+    assert "descriptor_build_command" in policy
+    assert policy == build_recipe_inference_policy(catalog["build_units"][0])
 
 
 def test_nested_node_rejection_preserves_descriptor_backed_command_normalization(tmp_path):

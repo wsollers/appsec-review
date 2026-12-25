@@ -381,6 +381,34 @@ def test_oversized_canonical_index_replacement_preserves_prior_bytes(tmp_path):
     assert pointer.read_bytes() == before
 
 
+def test_large_publication_is_stored_in_verified_parts_and_graphs_keep_their_strict_bound(tmp_path, monkeypatch):
+    from appsec_review.jobs import build_topology_artifacts as artifacts
+    from appsec_review.storage import canonical_json
+    monkeypatch.setattr(artifacts, "FILE_BYTE_LIMIT", 8192)
+    monkeypatch.setattr(artifacts, "PART_BYTES", 4096)
+    small = artifacts._retain(tmp_path, "inputs", {"actions": ["small"]})
+    assert (tmp_path / small["path"]).read_bytes() == canonical_json({"actions": ["small"]})
+
+    value = {"actions": [f"action-{index:05d}" for index in range(1000)]}
+    stored = artifacts._retain(tmp_path, "inputs", value)
+    assert stored == artifacts._retain(tmp_path, "inputs", value)
+    assert artifacts._read(tmp_path, stored) == value
+    manifest = json.loads((tmp_path / stored["path"]).read_bytes())
+    assert manifest["schema"] == artifacts.PARTS_SCHEMA
+    assert manifest["size_bytes"] == len(canonical_json(value)) == sum(
+        part["size_bytes"] for part in manifest["parts"])
+
+    reordered = canonical_json({**manifest, "parts": manifest["parts"][::-1]})
+    forged = artifacts.immutable_bytes(tmp_path, "artifacts/build/topology/inputs/forged.json", reordered)
+    with pytest.raises(ValueError, match="do not reproduce"):
+        artifacts._read(tmp_path, forged)
+    monkeypatch.setattr(artifacts, "PARTS_BYTE_LIMIT", 8192)
+    with pytest.raises(ValueError, match="exceeds its category byte bound"):
+        artifacts._retain(tmp_path, "inputs", {**value, "extra": True})
+    with pytest.raises(ValueError, match="exceeds its category byte bound"):
+        artifacts._retain(tmp_path, "graphs", {"padding": "x" * (16 * 1024 * 1024)})
+
+
 def _cmake_unit_with_links(tmp_path: Path, cmake_text: str):
     from appsec_review.jobs.build_discovery import descriptor_package, discover_build_units
     import hashlib

@@ -24,6 +24,7 @@ from appsec_review.jobs.job_target_analysis_plan.planning import (
     validate_plan,
     validate_proposal,
 )
+from appsec_review.storage import canonical_json
 
 
 def _cmake_catalog(tmp_path: Path) -> dict:
@@ -118,6 +119,81 @@ def test_summary_trimming_does_not_mutate_accepted_descriptor_authority_and_enfo
 
     with pytest.raises(ValueError, match="summary byte budget is too small"):
         summarize_catalog(catalog, max_items=5, max_bytes=10, sample_per_prefix=1)
+
+
+def _large_unit_catalog() -> dict:
+    units = []
+    for index in range(12):
+        unit = {
+            "build_unit_id": f"unit-{index:02d}", "root": f"dir-{index}", "family": "native", "build_system": "msbuild",
+            "build_points": [{"name": f"p{point}", "kind": "exe", "configurations": ["c" * 50] * 20,
+                              "sources": ["s" * 40] * 40} for point in range(100 if index == 0 else 2)],
+        }
+        unit["descriptor_package"] = {"bounds": {}, "gaps": [], "build_unit": copy.deepcopy(unit), "documents": [
+            {"path": f"dir-{index}/{item}.vcxproj", "sha256": "e" * 64,
+             "content": "y" * (20000 if index < 3 else 100)} for item in range(10)]}
+        units.append(unit)
+    return {
+        "source_fingerprint": "snapshot", "catalog_handoff_sha256": "a" * 64,
+        "files": [{"path": f"dir-{i}/f.c", "sha256": f"{i:064x}", "size_bytes": 5, "language": "C"} for i in range(12)],
+        "components": [{"component_id": f"c:{i}", "root": f"dir-{i}", "manifest": None} for i in range(12)],
+        "projects": [], "build_files": [], "compile_databases": [], "accepted_artifacts": [],
+        "gaps": [f"gap {i}" for i in range(200)], "build_units": units,
+    }
+
+
+def test_summary_sheds_counted_unit_detail_before_any_identity_record() -> None:
+    catalog = _large_unit_catalog()
+    original = copy.deepcopy(catalog)
+    full = summarize_catalog(catalog, max_items=5000, max_bytes=64 * 1024 * 1024, sample_per_prefix=5)
+    assert full["bounds"]["truncated"] is False
+    assert not {"build_unit_detail_omitted", "omitted_records"} & set(full["bounds"])
+    exact = full["bounds"]["actual_bytes"]
+    fitting = summarize_catalog(catalog, max_items=5000, max_bytes=exact, sample_per_prefix=5)
+    assert fitting["build_units"] == catalog["build_units"]
+    assert fitting["bounds"]["truncated"] is False
+
+    summary = summarize_catalog(catalog, max_items=5000, max_bytes=150_000, sample_per_prefix=5)
+    assert catalog == original
+    assert summary["bounds"]["actual_bytes"] == len(canonical_json(summary)) <= 150_000
+    assert summary["bounds"]["truncated"] is True
+    assert "omitted_records" not in summary["bounds"]
+    for key in ("components", "catalog_gaps", "language_counts", "prefixes"):
+        assert summary[key] == full[key]
+    pairs = list(zip(catalog["build_units"], summary["build_units"], strict=True))
+    assert all(kept[key] == unit[key] for unit, kept in pairs
+               for key in ("build_unit_id", "root", "family", "build_system"))
+    # Units under the common ceiling stay whole; only the bulky ones lose detail.
+    assert all(kept == unit for unit, kept in pairs[3:])
+    omitted = summary["bounds"]["build_unit_detail_omitted"]
+    assert omitted["build_units"] == sum("detail_omitted" in kept for _, kept in pairs) == 3
+    assert omitted["embedded_build_units"] == sum(
+        "build_unit" not in kept["descriptor_package"] for _, kept in pairs)
+    lost = [len(unit["descriptor_package"]["documents"]) - len(kept["descriptor_package"]["documents"])
+            for unit, kept in pairs]
+    assert omitted["documents"] == sum(lost) > 0
+    assert omitted["document_bytes"] == 20000 * sum(lost)
+    assert [point["sources_count"] for point in summary["build_units"][0]["build_points"]] == [40] * 100
+
+
+def test_summary_trimming_many_small_records_counts_each_one_and_serializes_a_bounded_number_of_times(
+        monkeypatch) -> None:
+    import appsec_review.jobs.job_target_analysis_plan.planning as planning
+    catalog = {**_large_unit_catalog(), "build_units": [], "gaps": [f"gap {i} " + "z" * 100 for i in range(4000)]}
+    whole = []
+
+    def counted(value):
+        if isinstance(value, dict) and "summary_sha256" in value:
+            whole.append(1)
+        return canonical_json(value)
+
+    monkeypatch.setattr(planning, "canonical_json", counted)
+    summary = summarize_catalog(catalog, max_items=5000, max_bytes=100_000, sample_per_prefix=5)
+    assert summary["bounds"]["actual_bytes"] == len(canonical_json(summary)) <= 100_000
+    assert summary["bounds"]["omitted_records"] == {"catalog_gaps": 4000 - len(summary["catalog_gaps"])}
+    assert summary["catalog_gaps"] == catalog["gaps"][:len(summary["catalog_gaps"])]
+    assert len(summary["components"]) == 12
+    assert len(whole) < 30
 
 
 def test_ambiguity_reasons_scanner_scope_and_priority_helpers() -> None:

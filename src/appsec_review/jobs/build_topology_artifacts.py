@@ -20,6 +20,11 @@ from appsec_review.storage.shared import immutable_bytes, safe_path, verify_refe
 
 INDEX_SCHEMA = "appsec-review/accepted-topology-refinements/1"
 INDEX_BYTE_LIMIT = 32 * 1024 * 1024
+FILE_BYTE_LIMIT = 32 * 1024 * 1024
+PARTS_SCHEMA = "appsec-review/topology-publication-parts/1"
+PART_BYTES = 16 * 1024 * 1024
+# A plan is itself accepted up to this size, so a publication that repeats one has the same bound.
+PARTS_BYTE_LIMIT = 256 * 1024 * 1024
 
 
 def _read_refinement_index(pointer: Path) -> dict[str, Any]:
@@ -41,18 +46,32 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(canonical_json(value)).hexdigest()
 
 
-def _read(root: Path, ref: Mapping[str, Any]) -> dict[str, Any]:
+def _read_bytes(root: Path, ref: Mapping[str, Any]) -> bytes:
     path = safe_path(root, ref["path"])
     # Whole plans, recipe inputs and sidecars may repeat bounded source evidence.
     # Graph documents retain their separate 16 MiB limit.
-    byte_limit = 16 * 1024 * 1024 if "/graphs/" in ref["path"] else 32 * 1024 * 1024
+    byte_limit = 16 * 1024 * 1024 if "/graphs/" in ref["path"] else FILE_BYTE_LIMIT
     if path.stat().st_size > byte_limit:
         raise ValueError("accepted topology artifact exceeds its byte bound")
     path = verify_reference(root, ref)
     data = path.read_bytes()
     if len(data) > byte_limit or hashlib.sha256(data).hexdigest() != ref["sha256"]:
         raise ValueError("accepted topology artifact changed during its bounded read")
-    value = json.loads(data)
+    return data
+
+
+def _read(root: Path, ref: Mapping[str, Any]) -> dict[str, Any]:
+    value = json.loads(_read_bytes(root, ref))
+    if isinstance(value, dict) and value.get("schema") == PARTS_SCHEMA and "/graphs/" not in ref["path"]:
+        size, parts = value.get("size_bytes"), value.get("parts")
+        if (set(value) != {"schema", "sha256", "size_bytes", "parts"} or type(size) is not int
+                or not 0 < size <= PARTS_BYTE_LIMIT or not isinstance(parts, list)
+                or len(parts) != -(-size // PART_BYTES)):
+            raise ValueError("accepted topology artifact parts are malformed")
+        data = b"".join(_read_bytes(root, part) for part in parts)
+        if len(data) != size or hashlib.sha256(data).hexdigest() != value["sha256"]:
+            raise ValueError("accepted topology artifact parts do not reproduce their artifact")
+        value = json.loads(data)
     if not isinstance(value, dict):
         raise ValueError("accepted topology artifact must be an object")
     return value
@@ -60,9 +79,19 @@ def _read(root: Path, ref: Mapping[str, Any]) -> dict[str, Any]:
 
 def _retain(root: Path, category: str, value: Mapping[str, Any]) -> dict[str, Any]:
     data = canonical_json(value)
-    if len(data) > (16 if category == "graphs" else 32) * 1024 * 1024:
-        raise ValueError("topology publication exceeds its category byte bound")
-    return immutable_bytes(root, f"artifacts/build/topology/{category}/{_digest(value)}.json", data)
+    if len(data) > (16 * 1024 * 1024 if category == "graphs" else FILE_BYTE_LIMIT):
+        if category == "graphs" or len(data) > PARTS_BYTE_LIMIT:
+            raise ValueError("topology publication exceeds its category byte bound")
+        # Large artifacts are content-addressed parts, so each file keeps its own read bound.
+        parts = []
+        for offset in range(0, len(data), PART_BYTES):
+            part = data[offset:offset + PART_BYTES]
+            parts.append(immutable_bytes(
+                root, f"artifacts/build/topology/parts/{hashlib.sha256(part).hexdigest()}.part", part))
+        data = canonical_json({"schema": PARTS_SCHEMA, "sha256": hashlib.sha256(data).hexdigest(),
+                               "size_bytes": len(data), "parts": parts})
+    return immutable_bytes(root, f"artifacts/build/topology/{category}/{hashlib.sha256(data).hexdigest()}.json",
+                           data)
 
 
 def publish_refinement(run_root: Path, actions: Sequence[Mapping[str, Any]], *,

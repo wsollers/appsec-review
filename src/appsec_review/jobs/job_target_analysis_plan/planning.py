@@ -1064,6 +1064,121 @@ def _component_paths(files: tuple[Mapping[str, Any], ...], components: tuple[Map
     return result
 
 
+def _json_size(value: Any) -> int:
+    return len(canonical_json(value)) - 1
+
+
+def _build_point_outline(point: Mapping[str, Any]) -> dict[str, Any]:
+    """Replace every nested list or object by its length; names, kinds and conditions stay."""
+    return {(f"{key}_count" if isinstance(item, (list, dict)) else key):
+            (len(item) if isinstance(item, (list, dict)) else item) for key, item in point.items()}
+
+
+def _reduced_build_unit(unit: Mapping[str, Any], steps: Sequence[tuple[str, int]]) -> dict[str, Any]:
+    """Return a copy of one summary unit without the detail ``steps`` name, and count that detail."""
+    value = dict(unit)
+    if not steps:
+        return value
+    detail = Counter(kind for kind, _ in steps)
+    if detail["embedded_build_units"] or detail["documents"]:
+        package = value["descriptor_package"] = dict(unit["descriptor_package"])
+        if detail["embedded_build_units"]:
+            del package["build_unit"]
+        if removed := {index for kind, index in steps if kind == "documents"}:
+            documents = package["documents"]
+            package["documents"] = [item for index, item in enumerate(documents) if index not in removed]
+            detail["document_bytes"] = sum(len(str(documents[index].get("content", "")).encode())
+                                           for index in removed)
+    if detail.pop("build_points", 0):
+        value["build_points"] = []
+        detail["build_points"] = len(unit["build_points"])
+        del detail["build_point_details"]
+    elif detail["build_point_details"]:
+        value["build_points"] = [_build_point_outline(point) for point in unit["build_points"]]
+        detail["build_point_details"] = len(unit["build_points"])
+    value["detail_omitted"] = {key: count for key, count in detail.items() if count}
+    return value
+
+
+def _build_unit_reductions(unit: Mapping[str, Any]) -> tuple[list[int], list[tuple[str, int]]]:
+    """Return one unit's reduction steps and its size after each prefix of them.
+
+    The descriptor package's embedded copy of the unit goes first because it repeats the unit. Then
+    the largest item goes first: one descriptor document, or the nested lists of all build points.
+    The outlined build points themselves go last.
+    """
+    package = unit.get("descriptor_package")
+    package = package if isinstance(package, Mapping) else {}
+    documents = package.get("documents") or []
+    points = unit.get("build_points") or []
+    size = _json_size(unit)
+    candidates = [(_json_size(item), "documents", index) for index, item in enumerate(documents)]
+    outlined = [_build_point_outline(point) for point in points]
+    if points and (saved := _json_size(points) - _json_size(outlined)) > 0:
+        candidates.append((saved, "build_point_details", 0))
+    candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
+    steps, saved_bytes = [], []
+    if package.get("build_unit") is not None:
+        steps.append(("embedded_build_units", 0))
+        saved_bytes.append(_json_size(package["build_unit"]) + len('"build_unit":,'))
+    steps.extend((kind, index) for _, kind, index in candidates)
+    saved_bytes.extend(saved for saved, _, _ in candidates)
+    if points:
+        steps.append(("build_points", 0))
+        saved_bytes.append(_json_size(outlined) - 2)
+    # A separator per removed document and the exact count record are ignored here; the record is
+    # bounded by this reserve, so every size is an upper bound.
+    record = len(canonical_json({"detail_omitted": {
+        "embedded_build_units": 1, "documents": len(documents), "document_bytes": size,
+        "build_point_details": len(points), "build_points": len(points)}})) if steps else 0
+    sizes = [size]
+    for saved in saved_bytes:
+        size -= saved
+        sizes.append(size + record)
+    return sizes, steps
+
+
+def _reduce_build_unit_detail(summary: dict[str, Any], max_bytes: int) -> None:
+    """Shed bulky unit detail under one common per-unit ceiling, so small units stay whole."""
+    units = summary["build_units"]
+    plans = [_build_unit_reductions(unit) for unit in units]
+    if not any(len(sizes) > 1 for sizes, _ in plans):
+        return
+
+    def levels(ceiling: int) -> list[int]:
+        return [next((level for level, size in enumerate(sizes) if size <= ceiling),
+                     min(range(len(sizes)), key=sizes.__getitem__)) for sizes, _ in plans]
+
+    def total(chosen: Sequence[int]) -> int:
+        return sum(sizes[level] for (sizes, _), level in zip(plans, chosen))
+
+    def omitted(reduced: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+        counts = Counter({"build_units": sum("detail_omitted" in unit for unit in reduced)})
+        for unit in reduced:
+            counts.update(unit.get("detail_omitted", {}))
+        return dict(counts)
+
+    # Reserve the widest counts, so the chosen ceiling never needs a second pass.
+    widest = {key: 10 ** 12 for key in ("build_units", "embedded_build_units", "documents",
+                                        "document_bytes", "build_point_details", "build_points")}
+    fixed = _json_size({**summary, "build_units": [], "bounds": {
+        **summary["bounds"], "truncated": False, "actual_bytes": max_bytes,
+        "build_unit_detail_omitted": widest}}) + 1 + max(0, len(units) - 1)
+    ceilings = sorted({size for sizes, _ in plans for size in sizes})
+    low, high = 0, len(ceilings) - 1
+    while low < high:
+        middle = (low + high + 1) // 2
+        if fixed + total(levels(ceilings[middle])) <= max_bytes:
+            low = middle
+        else:
+            high = middle - 1
+    reduced = [_reduced_build_unit(unit, steps[:level])
+               for unit, level, (_, steps) in zip(units, levels(ceilings[low]), plans)]
+    if counts := omitted(reduced):
+        summary["build_units"] = reduced
+        summary["bounds"].update(truncated=True, build_unit_detail_omitted=counts)
+
+
 def summarize_catalog(catalog: Mapping[str, Any], *, max_items: int, max_bytes: int,
                       sample_per_prefix: int) -> dict[str, Any]:
     files = tuple(sorted(catalog["files"], key=lambda item: str(item["path"])))
@@ -1122,6 +1237,9 @@ def summarize_catalog(catalog: Mapping[str, Any], *, max_items: int, max_bytes: 
         **({"subsumed_source_only_scopes": subsumed_source_scopes} if subsumed_source_scopes else {}),
     }
     summary["summary_sha256"] = "0" * 64
+    bounds = summary["bounds"]
+    omitted: dict[str, int] = {}
+
     def item_count() -> int:
         return (len(summary["language_counts"]) + len(summary["prefixes"]) +
                 sum(len(item["sample"]) for item in summary["prefixes"]) +
@@ -1129,44 +1247,38 @@ def summarize_catalog(catalog: Mapping[str, Any], *, max_items: int, max_bytes: 
                 len(summary["compile_databases"]) + len(summary["accepted_artifacts"]) +
                 len(summary["build_units"]) + len(summary["catalog_gaps"]))
 
-    def trim_illustration() -> bool:
-        for key in ("catalog_gaps", "accepted_artifacts", "recognized_build_files",
-                    "compile_databases", "components"):
-            if summary[key]:
-                summary[key].pop()
-                return True
-        for prefix in reversed(summary["prefixes"]):
-            if prefix["sample"]:
-                prefix["sample"].pop()
-                return True
-        if summary["prefixes"]:
-            summary["prefixes"].pop()
-            return True
-        if summary["language_counts"]:
-            summary["language_counts"].pop()
-            return True
-        return False
+    def trim_illustrations(*, items: int = 0, size: int = 0) -> bool:
+        """Drop whole illustrative records until the named excess is gone; count each one."""
+        removed_items = removed_bytes = 0
+        for name, records in (
+                *((key, summary[key]) for key in ("catalog_gaps", "accepted_artifacts",
+                                                  "recognized_build_files", "compile_databases", "components")),
+                *(("prefix_samples", prefix["sample"]) for prefix in reversed(summary["prefixes"])),
+                ("prefixes", summary["prefixes"]), ("language_counts", summary["language_counts"])):
+            while records and (removed_items < items or removed_bytes < size):
+                record = records.pop()
+                removed_items += 1
+                removed_bytes += _json_size(record) + bool(records) if size else 0
+                omitted[name] = omitted.get(name, 0) + 1
+        if removed_items:
+            bounds.update(truncated=True, omitted_records=omitted)
+        return removed_items >= items and removed_bytes >= size
 
-    while item_count() > max_items:
-        if not trim_illustration():
-            raise ValueError("summary item budget is too small for accepted build-unit identities")
-        summary["bounds"]["truncated"] = True
-    while True:
-        summary["bounds"]["items_emitted"] = item_count()
-        while summary["bounds"]["actual_bytes"] != len(canonical_json(summary)):
-            summary["bounds"]["actual_bytes"] = len(canonical_json(summary))
-        actual = summary["bounds"]["actual_bytes"]
-        if actual <= max_bytes:
-            break
-        if not trim_illustration():
-            for unit in reversed(summary["build_units"]):
-                documents = unit.get("descriptor_package", {}).get("documents", [])
-                if documents:
-                    documents.pop()
-                    break
-            else:
-                raise ValueError("summary byte budget is too small for required identity metadata")
-        summary["bounds"]["truncated"] = True
+    def settle_bytes() -> int:
+        bounds.update(items_emitted=item_count(), actual_bytes=0)
+        while bounds["actual_bytes"] != (actual := len(canonical_json(summary))):
+            bounds["actual_bytes"] = actual
+        return bounds["actual_bytes"]
+
+    if not trim_illustrations(items=item_count() - max_items):
+        raise ValueError("summary item budget is too small for accepted build-unit identities")
+    if (actual := settle_bytes()) > max_bytes:
+        # The accepted catalog retains every shed detail, so it goes before any identity record.
+        _reduce_build_unit_detail(summary, max_bytes)
+        while (actual := settle_bytes()) > max_bytes:
+            if not trim_illustrations(size=actual - max_bytes):
+                if settle_bytes() > max_bytes:
+                    raise ValueError("summary byte budget is too small for required identity metadata")
     hash_payload = dict(summary)
     hash_payload.pop("summary_sha256")
     summary["summary_sha256"] = hashlib.sha256(canonical_json(hash_payload)).hexdigest()

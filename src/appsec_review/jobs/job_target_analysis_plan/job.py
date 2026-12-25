@@ -448,8 +448,10 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
                     and raw_unit.get("build_system") == "msbuild"):
                 continue
             image_profile = required_image_profile(raw_unit)
+            # The policy reads descriptor documents, which a byte-bounded summary can omit.
+            policy_unit = catalog_units.get(str(raw_unit["build_unit_id"]), raw_unit)
             build_unit = {**dict(raw_unit), "required_image_profile": image_profile,
-                          "command_policy": build_recipe_inference_policy(raw_unit)}
+                          "command_policy": build_recipe_inference_policy(policy_unit)}
             grouped.setdefault((str(build_unit["family"]), str(build_unit["build_system"]),
                                 image_profile), []).append(build_unit)
 
