@@ -284,7 +284,11 @@ FAKE_P4 = r'''#!{python}
 import hashlib, json, os, sys
 DEPOT = json.loads(open({depot!r}, encoding="utf-8").read())
 LOG = {log!r}
+GLOBALS = ["-zprog=appsec-review-export", "-zversion=1", "--aliases=no"]
 args = sys.argv[1:]
+if args != ["-V"]:
+    assert args[:3] == GLOBALS, args
+    args = args[3:]
 with open(LOG, "a", encoding="utf-8") as handle:
     handle.write(json.dumps({{"argv": args, "passwd": os.environ.get("P4PASSWD"), "user": os.environ.get("P4USER"),
                              "config": os.environ.get("P4CONFIG")}}) + "\n")
@@ -296,7 +300,10 @@ if args[:1] == ["trust"]:
 assert args[:2] == ["-ztag", "-Mj"] or args[0] == "print", args
 command = args[2] if args[0] == "-ztag" else args[0]
 def emit(record):
-    print(json.dumps(record))
+    if DEPOT.get("ignores_json"):
+        print("".join("... %s %s\n" % item for item in record.items()))
+    else:
+        print(json.dumps(record))
 if command == "info":
     emit({{"serverID": "fake-1", "serverVersion": "P4D/FAKE/2024.1", "caseHandling": "sensitive"}})
 elif command == "describe":
@@ -400,6 +407,8 @@ def test_perforce_acquisition_verifies_digests_and_names_gaps(workspace: Path, t
     ({"changes": {"1234": "submitted"}, "effective": "1234",
       "files": [{"depotFile": "//depot/engine/.git/hooks/post-checkout", "content": "x"}]}, P4_ENV, "FAILED",
      ".git"),
+    ({"changes": {"1234": "submitted"}, "effective": "1234", "files": [], "ignores_json": True}, P4_ENV, "FAILED",
+     "does not support JSON output"),
     ({"changes": {"1234": "submitted"}, "effective": "1234", "files": []}, {"FAKE_P4_USER": "reviewer"},
      "REFUSED", "FAKE_P4_TICKET"),
 ])
