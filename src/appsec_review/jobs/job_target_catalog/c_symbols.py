@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import re
 
@@ -51,7 +52,7 @@ class _Tok:
     end_col: int = 0
 
 
-def _line_table(text: str) -> list[tuple[int, int, str]]:
+def _line_table(text: str, encode: Callable[[str], bytes]) -> list[tuple[int, int, str]]:
     if not text:
         return []
     lines: list[tuple[int, int, str]] = []
@@ -62,12 +63,12 @@ def _line_table(text: str) -> list[tuple[int, int, str]]:
         nl = text.find("\n", start)
         if nl == -1:
             seg = text[start:]
-            encoded = seg.encode("utf-8")
+            encoded = encode(seg)
             clean = seg[:-1] if seg.endswith("\r") else seg
             lines.append((offset, offset + len(encoded), clean))
             break
         seg = text[start:nl + 1]
-        encoded = seg.encode("utf-8")
+        encoded = encode(seg)
         clean = seg[:-2] if seg.endswith("\r\n") else seg[:-1]
         lines.append((offset, offset + len(encoded), clean))
         offset += len(encoded)
@@ -758,9 +759,13 @@ def _strip_extern_linkage_prefix(stmt: list[_Tok]) -> list[_Tok]:
     return stmt
 
 
-def extract_c_family_symbols(text: str, *, limit: int = 50_000) -> list[CSymbolSpan]:
-    """Extract C/C++ type, typedef, and function/method definitions with exact line/byte spans."""
-    lines = _line_table(text)
+def extract_c_family_symbols(text: str, *, limit: int = 50_000,
+                             encode: Callable[[str], bytes] = str.encode) -> list[CSymbolSpan]:
+    """Extract C/C++ type, typedef, and function/method definitions with exact line/byte spans.
+
+    ``encode`` turns text back into the bytes of the original file.
+    """
+    lines = _line_table(text, encode)
     if not lines:
         return []
     tokens = _tokenize(text)

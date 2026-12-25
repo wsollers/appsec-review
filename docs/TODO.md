@@ -514,6 +514,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5280 | [Extract and run CodeQL cert-c-coding-standards for C translation units](#t-5280-extract-and-run-codeql-cert-c-coding-standards-for-c-translation-units) | codeql | open |
 | T-5296 | [Complete the source-only judgment after its first reviews](#t-5296-complete-the-source-only-judgment-after-its-first-reviews) | review | open |
 | T-5297 | [Build parallel Windows tool containers to eliminate WSL Plan 9 I/O overhead](#t-5297-build-parallel-windows-tool-containers-to-eliminate-wsl-plan-9-io-overhead) | windows | open |
+| T-5298 | [Support target text that is not UTF-8 in remediation patches and build descriptors](#t-5298-support-target-text-that-is-not-utf-8-in-remediation-patches-and-build-descriptors) | evidence | open |
 
 ## Active entries
 
@@ -6865,6 +6866,14 @@ explicit context/deferred dispositions rather than silently dropping them or sch
   `src/appsec_review/target_acquisition/perforce.py`,
   [`operations/source-history-analysis.md`](operations/source-history-analysis.md), T-028, T-029,
   T-097.
+
+### T-5298 — Support target text that is not UTF-8 in remediation patches and build descriptors
+- **State:** open
+- **Area:** evidence
+- **Why:** Source review decodes Windows-1252 and marked UTF-16 files, but some target-text readers still require UTF-8. A finding in such a file is reported, yet remediation records `source_encoding_unsupported` and offers no patch. Build descriptors, CI files and dependency manifests in those encodings remain named gaps, or are left out silently by the catalog descriptor readers.
+- **Scope:** Define remediation edit offsets in original file bytes through the proposal, patch, validation workspace, GitHub export and suite reader, and write patched files back in their own encoding. Use `retrieval/source_text.py` in the descriptor, CI, deployment and dependency-manifest readers where the format allows it.
+- **Done when:** a unit test applies a remediation patch to a Windows-1252 file without changing any other byte, and a Windows-1252 build descriptor is parsed or named as a gap.
+- **Refs:** `src/appsec_review/retrieval/source_text.py`, `src/appsec_review/jobs/job_remediation_planning/`, `src/appsec_review/jobs/job_remediation_validation/workspace.py`, `src/appsec_review/reporting/github_export.py`, `src/appsec_review/jobs/build_discovery.py`
 
 ## Legacy backlog
 

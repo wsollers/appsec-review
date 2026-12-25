@@ -55,6 +55,7 @@ from appsec_review.retrieval.router import (
     make_cached_query_entry,
     summarize_shard_coverage_gaps,
 )
+from appsec_review.retrieval.source_text import SourceEncodingError, decode_source_text
 from appsec_review.storage import RunStore, file_sha256
 
 if TYPE_CHECKING:  # pragma: no cover - graph.contract imports retrieval.model, so it is loaded lazily
@@ -2771,9 +2772,9 @@ class RetrievalCore:
             except (OSError, ValueError) as exc:
                 return [], [str(exc)], False, 0
             try:
-                lines = data.decode("utf-8").splitlines()
-            except UnicodeDecodeError:
-                return [], ["source excerpt is not UTF-8 text"], False, 0
+                lines = decode_source_text(data).text.splitlines()
+            except SourceEncodingError:
+                return [], ["source excerpt is not decodable text"], False, 0
             raw_start = int(location["start_line"])
             raw_end = int(location["end_line"])
             if (
@@ -2804,8 +2805,8 @@ class RetrievalCore:
 
         Returns ``({"location": ..., "lines": [...]}, None)`` or ``(None, reason)``. Like
         ``read_excerpt``, this resolves an accepted entity to target bytes or explicit,
-        run-bound generated-source custody. Both paths verify the source digest, UTF-8,
-        and byte bound. Generated paths never fall back to the target tree. Review-package
+        run-bound generated-source custody. Both paths verify the source digest, text encoding
+        (``source_text``), and byte bound. Generated paths never fall back to the target tree. Review-package
         spans are therefore always read through an accepted, resolving entity.
         """
         parsed = LogicalIdentity.parse(identity)
@@ -2825,9 +2826,9 @@ class RetrievalCore:
         except (OSError, ValueError) as exc:
             return None, str(exc)
         try:
-            lines = data.decode("utf-8").splitlines()
-        except UnicodeDecodeError:
-            return None, "source excerpt is not UTF-8 text"
+            lines = decode_source_text(data).text.splitlines()
+        except SourceEncodingError:
+            return None, "source excerpt is not decodable text"
         return {"location": dict(location), "lines": lines}, None
 
     def _source_data(self, location: Mapping[str, Any]) -> bytes:

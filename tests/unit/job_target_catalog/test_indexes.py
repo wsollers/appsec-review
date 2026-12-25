@@ -55,7 +55,7 @@ def test_path_index_preserves_text_locations_scope_and_inventory_gaps(tmp_path, 
 def test_path_index_empty_and_unreadable_sources_have_resolving_locations(tmp_path, monkeypatch, mode):
     builders = capture_indexes(monkeypatch)
     unit = context(tmp_path, INDEX_UNITS[0])
-    entry = source(unit, raw=b"\xff" if mode == "unicode" else b"")
+    entry = source(unit, raw=b"\xff\x00" if mode == "unicode" else b"")
     if mode == "missing":
         (unit.job.target_root / entry["path"]).unlink()
     unit.outputs[PARTITION] = partition([entry])
@@ -67,6 +67,58 @@ def test_path_index_empty_and_unreadable_sources_have_resolving_locations(tmp_pa
     assert builders[0].coverage == [
         ("target-files", "complete" if mode == "empty" else "partial",
          None if mode == "empty" else result["gaps"][0]["gap_id"])]
+
+
+def test_windows_1252_cpp_is_indexed_with_text_symbols_and_original_byte_offsets(tmp_path, monkeypatch):
+    builders = capture_indexes(monkeypatch)
+    raw = (b"// Caf\xe9 \x93quoted\x94 \x81\r\n"
+           b"int parse_frame(const char* data) { /* \xa9 */\r\n"
+           b"    return data[0];\r\n"
+           b"}\r\n"
+           b"struct Widget {\r\n"
+           b"    int size;\r\n"
+           b"};\r\n")
+    for unit_id in INDEX_UNITS[:2]:
+        unit = context(tmp_path, unit_id)
+        entry = source(unit, "src/frame.cpp", raw, "C++")
+        unit.outputs[PARTITION] = partition([entry])
+        result = handler(unit_id)(unit)
+        validate_unit_output(result, unit_id=unit_id, strict_gaps=True)
+        assert result["gaps"] == []
+    files, symbols = (builder.entities for builder in builders)
+    [row] = files
+    assert row.text.startswith("// Caf\u00e9 \u201cquoted\u201d")
+    assert row.payload["encoding"] == "windows-1252"
+    assert (row.location.end_byte, row.location.end_line) == (len(raw), 7)
+    spans = {row.name: raw[row.location.start_byte:row.location.end_byte] for row in symbols}
+    assert spans["parse_frame"] == b"int parse_frame(const char* data) { /* \xa9 */\r\n"
+    assert spans["Widget"] == b"struct Widget {\r\n"
+    assert {row.location.file_sha256 for row in symbols} == {hashlib.sha256(raw).hexdigest()}
+
+
+def test_windows_1252_declaration_pattern_offsets_use_original_bytes(tmp_path, monkeypatch):
+    builders = capture_indexes(monkeypatch)
+    unit = context(tmp_path, INDEX_UNITS[1])
+    raw = b"# caf\xe9 \x85\r\ndef first():\r\n    pass\r\n"
+    unit.outputs[PARTITION] = partition([source(unit, raw=raw)])
+    result = handler(unit.unit_id)(unit)
+    [row] = builders[0].entities
+    assert result["gaps"] == []
+    assert raw[row.location.start_byte:row.location.end_byte] == b"def first():\r\n"
+    assert row.location.start_line == 2
+
+
+def test_binary_files_stay_out_of_the_path_index_text(tmp_path, monkeypatch):
+    builders = capture_indexes(monkeypatch)
+    unit = context(tmp_path, INDEX_UNITS[0])
+    unit.outputs[PARTITION] = partition([
+        source(unit, "src/blob.cpp", b"int x;\xe9\x00\x01", "C++"),
+        source(unit, "nul.bin", b"BIN\x00\xff", None),
+        source(unit, "opaque.dat", b"\x02\x81\xfe\xff", None),
+    ])
+    result = handler(unit.unit_id)(unit)
+    assert [(row.text, row.payload["encoding"]) for row in builders[0].entities] == [("", None)] * 3
+    assert [gap["reason"] for gap in result["gaps"]] == ["src/blob.cpp: text decode failed"]
 
 
 def test_symbol_index_matches_declarations_and_utf8_byte_offsets(tmp_path, monkeypatch):
@@ -168,7 +220,7 @@ def test_symbol_source_integrity_cannot_become_partial_coverage(tmp_path, damage
 def test_symbol_index_records_file_scoped_bounds_and_decode_gaps(tmp_path, monkeypatch, mode):
     builders = capture_indexes(monkeypatch)
     unit = context(tmp_path, INDEX_UNITS[1])
-    entry = source(unit, raw=b"\xff" if mode == "unicode" else b"def value():\n")
+    entry = source(unit, raw=b"\xff\x00" if mode == "unicode" else b"def value():\n")
     if mode == "byte-bound":
         entry["size_bytes"] = 16 * 1024 * 1024 + 1
     if mode == "missing":

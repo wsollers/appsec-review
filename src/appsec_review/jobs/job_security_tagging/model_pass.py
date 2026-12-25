@@ -96,7 +96,7 @@ def _excerpts(paths: Iterable[str], cited: Mapping[str, set[int]], sources: Mapp
         try:
             lines = _lines(data)
         except UnicodeError:
-            gaps.append(f"collation:model_pass_source_unread:{component_id}:{path}: source is not valid UTF-8")
+            gaps.append(f"collation:model_pass_source_unread:{component_id}:{path}: source is not decodable text")
             continue
         lines_by_path[path] = lines
         wanted = sorted({*cited.get(path, set()), *range(1, min(HEAD_LINES, len(lines)) + 1)})

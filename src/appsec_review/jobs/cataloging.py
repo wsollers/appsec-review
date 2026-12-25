@@ -9,6 +9,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from appsec_review.config.exclusions import PathExclusions
 from appsec_review.jobs.build_discovery import is_build_descriptor
+from appsec_review.retrieval.source_text import decode_source_text
 
 
 LANGUAGES = {
@@ -201,7 +202,7 @@ def inventory(root: Path, bounds: Bounds = Bounds(), exclusions: PathExclusions 
                 elif bounds.max_total_bytes is not None and source_metric_bytes + size > bounds.max_total_bytes:
                     source_metric_gaps.append({"path": relative, "reason": "source_total_bytes_bound_reached"})
                 else:
-                    text = path.read_text(encoding="utf-8")
+                    text = decode_source_text(path.read_bytes()).text
                     lowered = {part.lower() for part in parts}
                     source_metrics.append({
                         "path": relative, "sha256": sha256_file(path), "size_bytes": size,

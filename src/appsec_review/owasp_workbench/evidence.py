@@ -12,6 +12,7 @@ from appsec_review.config.owasp import OwaspSettings
 from appsec_review.retrieval.core import RetrievalCore, retrieval_caller
 from appsec_review.retrieval.model import LogicalIdentity, normalize_relative_path
 from appsec_review.retrieval.source_resolution import read_source_bytes
+from appsec_review.retrieval.source_text import decode_source_text
 from appsec_review.review.dispositions import FIRST_PARTY
 from appsec_review.review.scope import AcceptedScope, accept_manifest
 from appsec_review.review.secret_redaction import REDACTION_RULE, placeholder
@@ -467,7 +468,7 @@ class EvidenceResolver:
 
     def _subjects(self, data: bytes, sha: str, language: str) -> tuple[SourceSubject, ...]:
         if sha not in self._subject_cache:
-            self._subject_cache[sha] = parse_subjects(data.decode("utf-8"), language=language)
+            self._subject_cache[sha] = parse_subjects(decode_source_text(data).text, language=language)
         return self._subject_cache[sha]
 
     def materialize(self, identity: str, *, component_id: str,
@@ -486,7 +487,7 @@ class EvidenceResolver:
             gaps.extend(redact(str(item))[0] for item in shard["gaps"])
         if location is not None:
             data = self._source(entity)
-            lines = data.decode("utf-8").splitlines() or ([""] if len(data) == 0 and entity.get("kind") == "source_file" else [])
+            lines = decode_source_text(data).text.splitlines() or ([""] if len(data) == 0 and entity.get("kind") == "source_file" else [])
             first, last = (1, len(lines)) if entity["kind"] == "source_file" else (
                 location["start_line"], location["end_line"])
             start, end = first, min(last, first + max_lines - 1)
@@ -754,7 +755,7 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
         remaining -= len(data)
         language = subject_language(source.path, source.language)
         try:
-            text = data.decode("utf-8")
+            text = decode_source_text(data).text
             parsed = resolver._subjects(data, location["file_sha256"], language)
         except (UnicodeError, SyntaxError, ValueError, RecursionError):
             gaps.append(f"{source.path}: accepted {LANGUAGE_LABELS[language]} source parse failure; "

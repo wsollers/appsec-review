@@ -111,7 +111,7 @@ def test_document_fallback_rejects_changed_accepted_bytes(tmp_path):
 
 @pytest.mark.parametrize("problem", ["malformed", "missing", "undecodable", "oversized", "symlink"])
 def test_document_omissions_are_named_gaps_not_successful_parses(tmp_path, problem):
-    raw = b"openapi: [broken" if problem == "malformed" else b"\xff" if problem == "undecodable" else SPEC
+    raw = b"openapi: [broken" if problem == "malformed" else b"\xff\x00" if problem == "undecodable" else SPEC
     core, target, _ = _catalog_core(tmp_path, documents=[("api/openapi.yaml", "openapi", raw)])
     if problem == "missing":
         (target / "api/openapi.yaml").unlink()
@@ -127,7 +127,7 @@ def test_document_omissions_are_named_gaps_not_successful_parses(tmp_path, probl
 
 
 def test_document_and_failed_source_reads_share_the_file_bound(tmp_path):
-    core, target, _ = _catalog_core(tmp_path, sources=[("a.ts", b"\xff", "TypeScript")])
+    core, target, _ = _catalog_core(tmp_path, sources=[("a.ts", b"\xff\x00", "TypeScript")])
     report = issues.analyze_api_spec_drift(core, max_files=1)
     assert report["specs_parsed"] == 0
     assert any("bound" in gap for gap in report["gaps"])

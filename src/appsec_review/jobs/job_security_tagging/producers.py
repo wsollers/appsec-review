@@ -29,6 +29,7 @@ from appsec_review.retrieval.core import resolve_accepted_manifest
 from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.retrieval.model import LOCATION_SCHEMA, normalize_relative_path
 from appsec_review.retrieval.source_resolution import read_source_bytes, source_native
+from appsec_review.retrieval.source_text import WINDOWS_1252, decode_source_text
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.swift_policy import SWIFT_KNOWN_GAP, is_swift_language, is_swift_path
@@ -393,9 +394,15 @@ def _materialize_line_bytes(row: Row, snapshot: str, source: SourceFile) -> Row:
         if eb > sb and source.data[eb - 1 : eb] == b"\r":
             eb -= 1
         end_line_start = source.line_starts[end_line - 1]
-        end_line_text = source.data[end_line_start:eb].decode("utf-8")
+        end_line_bytes = source.data[end_line_start:eb]
+        try:
+            end_line_text = end_line_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            if decode_source_text(source.data).encoding != WINDOWS_1252:
+                raise
+            end_line_text = end_line_bytes.decode("utf-8", errors="surrogateescape")  # as SourceFile.offset counts
         resolved_start_col = 1
-        resolved_end_col = 1 + len(end_line_text.encode("utf-16-le")) // 2
+        resolved_end_col = 1 + len(end_line_text.encode("utf-16-le", errors="surrogatepass")) // 2
     if eb <= sb:
         raise InexactLocation(method)
     resolved_loc = {
@@ -606,8 +613,8 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
                 } else "inexact mapping"
                 inexact[(str(identity.get("shard_id", "default")), row.kind, method)] += 1
                 continue
-            except UnicodeDecodeError:
-                gap("source_unresolved", "source bytes are not valid UTF-8")
+            except UnicodeError:
+                gap("source_unresolved", "source bytes are not decodable text")
                 continue
             except (ValueError, TypeError, KeyError, AttributeError) as exc:
                 if "accepted lines" in str(exc):

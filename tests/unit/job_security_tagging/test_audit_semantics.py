@@ -328,8 +328,8 @@ def test_lexical_and_model_locations_resolve_raw_utf16_bytes(tmp_path, suffix):
     assert file_sha256(unit.job.target_root / "app.py") == source.sha256
 
 
-def test_invalid_utf8_is_a_gap_not_replacement_character_evidence(tmp_path):
-    unit, indexes, _ = accepted_catalog(tmp_path, {"app.py": b"import jwt # \xff\n"})
+def test_undecodable_source_is_a_gap_not_replacement_character_evidence(tmp_path):
+    unit, indexes, _ = accepted_catalog(tmp_path, {"app.py": b"import jwt # \xff\x00\n"})
     sc, records, gaps, document = collect(indexes)
     assert not any(row["basis"] == "declared" and row["tag"] == "role:auth" for row in records)
     assert any("source_unread" in gap for gap in gaps)
