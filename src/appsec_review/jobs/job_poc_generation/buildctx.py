@@ -23,6 +23,7 @@ from typing import Any
 from appsec_review.container_runtime.project_images import derived_base_image_id
 from appsec_review.config.windows_msvc import uses_windows_container
 from appsec_review.indexing.build_facts import classify_command
+from appsec_review.retrieval.source_text import SourceEncodingError, decode_source_lossy, decode_source_text
 from appsec_review.review.models import IntegrityError
 from appsec_review.storage import canonical_json, file_sha256
 
@@ -565,8 +566,8 @@ def declarations(unit: BuildUnit, headers: Headers, names: Sequence[str], *, sou
         if data is None:
             continue
         try:
-            lines = data.decode("utf-8").splitlines()
-        except UnicodeDecodeError:
+            lines = decode_source_text(data).text.splitlines()
+        except SourceEncodingError:
             continue
         for index, line in enumerate(lines):
             if not pattern.search(line) or line.lstrip().startswith(("//", "*", "/*")):
@@ -625,7 +626,7 @@ def tu_declarations(
     raw = workspace_bytes(unit.workspace, unit.workspace_manifest, unit.command.source, byte_limit=source_bytes)
     if raw is None:
         return [], None
-    lines = raw.decode("utf-8", errors="replace").splitlines()
+    lines = decode_source_lossy(raw).splitlines()
 
     allowed_std = set(allowed_std_headers)
     safe_includes: list[str] = []

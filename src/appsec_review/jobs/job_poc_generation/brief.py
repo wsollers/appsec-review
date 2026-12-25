@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
+from appsec_review.retrieval.source_text import decode_source_lossy
 from appsec_review.review.secret_redaction import redact_source_line
 from appsec_review.storage import canonical_json
 
@@ -655,7 +656,7 @@ def build_non_native_brief(candidate: PocCandidate, *, finding: Mapping[str, Any
     decl_rows: list[dict[str, Any]] = []
     data = workspace_bytes(ws_file.workspace, ws_file.workspace_manifest, ws_file.path, byte_limit=65536)
     if data is not None:
-        lines = data.decode("utf-8", "replace").splitlines()
+        lines = decode_source_lossy(data).splitlines()
         sink_line = int((sink or {}).get("line") or 1)
         start = max(1, sink_line - 30)
         end = min(len(lines), sink_line + 50)

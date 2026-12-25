@@ -47,6 +47,8 @@ from appsec_review.review.capability import (
     TOOL_OBSERVATION_PREFIX,
     tool_has_granted_index,
 )
+from appsec_review.review.evidence import resolve_relation
+from appsec_review.review.models import EvidenceRelation, Predicate
 from appsec_review.runtime import UnitContext
 from appsec_review.storage import file_sha256
 
@@ -235,6 +237,35 @@ def test_m2_18_catalog_language_none_iac_fts_and_legacy_excerpt_resilience(tmp_p
 
     sym_ex = legacy_core.read_excerpt(identity=line1_sym_id.value, context_lines=2)["results"][0]
     assert sym_ex["excerpt_end_line"] == 3
+
+
+def test_citation_in_windows_1252_source_resolves_against_original_bytes(tmp_path: Path) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    first = b"// R\xe9sum\xe9 parser\r\n"
+    body = b"void copy_name(char* out, const char* in) { strcpy(out, in); } // \xa9\r\n"
+    path = target / "names.cpp"
+    path.write_bytes(first + body)
+    location = SourceLocation(
+        SNAPSHOT, "names.cpp", file_sha256(path), len(first), len(first) + len(body), 2, 2, 1, 1,
+        {"line": 2}, "source-line-exact", 1.0,
+    )
+    symbol = LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, {"path": "names.cpp", "name": "copy_name"})
+    runs = tmp_path / "runs"
+    run_root = runs / RUN_ID
+    shard = _build_shard(run_root, name="analysis", shard_id="default",
+                         entities=[EntityRecord(symbol, "copy_name", "copy_name", "copy_name", {}, location)])
+    core = _open_core(runs, run_root, target, [shard])
+
+    excerpt = core.read_excerpt(identity=symbol.value, context_lines=0)
+    assert excerpt["coverage_gaps"] == []
+    assert "strcpy(out, in); } // \u00a9" in excerpt["results"][0]["excerpt"]
+    relation = resolve_relation(
+        core, claim_id="claim-" + "1" * 64, predicate=Predicate.AFFECTED_CONSTRUCT, kind=RelationKind.SUPPORTS,
+        entity_id=symbol.value, producing_cell_id="cell-" + "1" * 64, retrieval_receipt_sha256="a" * 64,
+    )
+    assert isinstance(relation, EvidenceRelation)
+    assert relation.kind is RelationKind.SUPPORTS and relation.complete
 
 
 def test_narrow_read_excerpt_and_batched_resolve_identities_telemetry(tmp_path: Path) -> None:

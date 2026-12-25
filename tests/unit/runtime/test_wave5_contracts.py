@@ -100,7 +100,7 @@ def test_all_fourteen_catalog_units_emit_strict_producer_gaps_and_gap_id_coverag
     (target / ".hg/ignored.py").write_text("x = 1\n", encoding="utf-8")
     (target / "src").mkdir(parents=True)
     (target / "src/orphan.c").write_text("int orphan(void) { return 0; }\n", encoding="utf-8")
-    (target / "src/bad.py").write_bytes(b"def ok():\n    return 1\n\xff\n")
+    (target / "src/bad.py").write_bytes(b"def ok():\n    return 1\n\xff\x00\n")
     (target / "pkg/package.json").parent.mkdir(parents=True)
     (target / "pkg/package.json").write_text(
         json.dumps({"name": "pkg", "dependencies": {"left-pad": "^1.0.0"}, "devDependencies": {"vitest": "^1.0.0"}}),

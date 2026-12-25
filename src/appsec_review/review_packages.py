@@ -22,6 +22,7 @@ from appsec_review.jobs.component_ownership import resolve_root_ownership
 from appsec_review.observability.spans import count_work
 from appsec_review.retrieval import RetrievalCore
 from appsec_review.retrieval.model import LogicalIdentity, canonical_json
+from appsec_review.retrieval.source_text import SourceEncodingError, decode_source_text
 from appsec_review.storage.shared import consume_named, immutable_bytes, publish_named, safe_path
 
 
@@ -796,8 +797,8 @@ def _build_document_subject_resolver(
                 continue
             raw = full_raw
         try:
-            text = raw.decode("utf-8")
-        except UnicodeError:
+            text = decode_source_text(raw).text
+        except SourceEncodingError:
             continue
         masked = _mask_comments(text, lang)
         handlers.extend(_extract_file_routes(masked, lang, row))

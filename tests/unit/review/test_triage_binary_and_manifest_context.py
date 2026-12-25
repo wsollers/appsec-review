@@ -242,7 +242,7 @@ def test_unknown_custom_rules_and_non_binary_scanners_still_route_to_model_and_p
         read_excerpt=lambda lead_obj: (
             (["int check(void) { return 0; }"], None)
             if lead_obj.observation_id == "lead-non-binary"
-            else (None, "source excerpt is not UTF-8 text")
+            else (None, "source excerpt is not decodable text")
         ),
         reference=reference,
         guidance=GUIDANCE,
@@ -281,13 +281,13 @@ def test_non_text_binary_leads_carry_structured_artifact_context_instead_of_blin
     item = finding_input(
         elf_lead,
         settings=cfg,
-        reader=lambda _l: (None, "source excerpt is not UTF-8 text"),
+        reader=lambda _l: (None, "source excerpt is not decodable text"),
         reference=None,
         impact=None,
     )
 
     assert item["excerpt"] is None
-    assert item["excerpt_unavailable"] == "source excerpt is not UTF-8 text"
+    assert item["excerpt_unavailable"] == "source excerpt is not decodable text"
     ctx = item.get("artifact_context")
     assert isinstance(ctx, dict)
     assert ctx["artifact_kind"] == "binary_or_non_text"

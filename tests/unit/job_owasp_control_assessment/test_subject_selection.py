@@ -92,10 +92,10 @@ def test_smaller_nested_subject_survives_oversized_parent(accepted, settings):
 
 @pytest.mark.parametrize("source,reason", [
     ("def broken(:\n", "parse failure"),
-    (b"# \xff\n", "parse failure"),
+    (b"# \xff\x00\n", "parse failure"),
     ("print('SELECT 1')\n", "no recognized subject"),
     ("def f(cursor):\n    return cursor.execute('SELECT " + "x" * 16000 + "')\n", "character cap"),
-], ids=["invalid-python", "non-utf8", "unrecognized", "character-cap"])
+], ids=["invalid-python", "binary", "unrecognized", "character-cap"])
 def test_unusable_subjects_are_named_omissions(accepted, settings, source, reason):
     values, gaps = select(accepted({"app.py": source}), settings)
     assert not values and any(reason in gap for gap in gaps)

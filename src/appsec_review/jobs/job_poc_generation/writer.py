@@ -44,6 +44,7 @@ from appsec_review.inference.response_remediation import (
     resolve_response_remediation_attempts,
 )
 from appsec_review.inference.usage import total_reported
+from appsec_review.retrieval.source_text import SourceEncodingError, decode_source_lossy, decode_source_text
 from appsec_review.storage import atomic_bytes, canonical_json
 
 from .brief import ANSWER_SCHEMA, Brief, BriefTooLarge, check_brief_size
@@ -1118,8 +1119,8 @@ class WorkspaceReader:
         if data is None:
             return None
         try:
-            lines = data.decode("utf-8").splitlines()
-        except UnicodeDecodeError:
+            lines = decode_source_text(data).text.splitlines()
+        except SourceEncodingError:
             return None
         end = min(end_line, len(lines))
         return {"path": logical.as_posix(), "lines": f"{start_line}-{end}",
@@ -1151,7 +1152,7 @@ class NonNativeWorkspaceReader:
         data = workspace_bytes(self.workspace, self.manifest, rel, byte_limit=self.byte_limit)
         if data is None:
             return None
-        lines = data.decode("utf-8", "replace").splitlines()
+        lines = decode_source_lossy(data).splitlines()
         clamped_end = min(len(lines), end_line)
         if start_line > len(lines):
             return {"path": rel, "start_line": start_line, "end_line": start_line, "lines": []}
@@ -1175,7 +1176,7 @@ class NonNativeWorkspaceReader:
             data = workspace_bytes(self.workspace, self.manifest, rel, byte_limit=self.byte_limit)
             if data is None:
                 continue
-            lines = data.decode("utf-8", "replace").splitlines()
+            lines = decode_source_lossy(data).splitlines()
             for idx, ln in enumerate(lines):
                 if pat.search(ln):
                     end = min(len(lines), idx + 20)

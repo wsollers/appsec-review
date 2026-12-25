@@ -22,6 +22,7 @@ from typing import Any
 from appsec_review.config.collation import CollationSettings
 from appsec_review.graph.crosscheck import SourceFile
 from appsec_review.retrieval import EntityKind
+from appsec_review.retrieval.source_text import UTF_8, WINDOWS_1252, SourceEncodingError, decode_source_text
 from appsec_review.review.dispositions import FIRST_PARTY
 from appsec_review.storage import canonical_json
 
@@ -77,7 +78,9 @@ def _any(patterns: Iterable[str], tags: Iterable[str]) -> list[str]:
 
 def _lines(data: bytes) -> list[tuple[int, int, int, str]]:
     """``(line_number, start_byte, end_byte, text)`` per line, bytes exact, text decoded for matching."""
-    data.decode("utf-8")  # Unknown encodings cannot establish exact UTF-16 locations.
+    decoded = decode_source_text(data)
+    if decoded.encoding not in {UTF_8, WINDOWS_1252}:
+        raise SourceEncodingError("UTF-16 source has no byte-exact line table")
     source = SourceFile.from_bytes(data)
     result = []
     for number, start in enumerate(source.line_starts, 1):
@@ -87,7 +90,7 @@ def _lines(data: bytes) -> list[tuple[int, int, int, str]]:
         raw = data[start:end]
         if raw.endswith(b"\n"):
             raw = raw[:-1].removesuffix(b"\r")
-        result.append((number, start, start + len(raw), raw.decode("utf-8")))
+        result.append((number, start, start + len(raw), decoded.decode(raw)))
     return result
 
 
@@ -225,7 +228,7 @@ class _Collector:
             try:
                 lines = _lines(data)
             except UnicodeError:
-                self.gaps.append(f"collation:source_unread:{path}: source is not valid UTF-8")
+                self.gaps.append(f"collation:source_unread:{path}: source is not decodable text")
                 continue
             for rule in applicable:
                 patterns = self.collation.patterns[rule["id"]]

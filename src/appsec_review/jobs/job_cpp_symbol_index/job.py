@@ -336,8 +336,9 @@ class _SourceBytes:
             content = content[:-1]  # the paired LF was split off; neither terminator is a column
         try:
             text = content.decode("utf-8")
-        except UnicodeDecodeError:
-            return None
+        except UnicodeDecodeError as exc:
+            # clangd counts columns in UTF-8, so they are exact only up to the first invalid byte.
+            text = content[:exc.start].decode("utf-8")
         units, offset = 1, self.starts[line - 1]
         for char in text:
             if units == column:

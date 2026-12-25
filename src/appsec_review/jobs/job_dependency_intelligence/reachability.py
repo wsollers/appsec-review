@@ -17,6 +17,7 @@ from urllib.parse import parse_qsl, unquote
 from appsec_review import osv_matching
 from appsec_review.jobs.job_dependency_intelligence.resolution import _ABSENT_VERSION_GRADE, _version_claim
 from appsec_review.jobs.job_dependency_intelligence.native_advisories import purl_parts
+from appsec_review.retrieval.source_text import SourceEncodingError, decode_source_text
 from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import safe_path
 
@@ -501,8 +502,8 @@ def scan_target_reachability_index(
         if len(raw) != size or hashlib.sha256(raw).hexdigest() != sha:
             raise ValueError(f"accepted reachability source bytes changed: {rel_path}")
         try:
-            text = raw.decode("utf-8")
-        except UnicodeDecodeError:
+            text = decode_source_text(raw).text
+        except SourceEncodingError:
             gaps.append(f"reachability_source_encoding_unsupported: {rel_path}")
             continue
         source_hashes[rel_path] = sha

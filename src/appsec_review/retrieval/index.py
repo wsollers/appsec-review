@@ -132,6 +132,7 @@ def index_fingerprint(
 
 
 DEFAULT_WRITE_BATCH_SIZE = 1_000
+MAX_INDEXED_TEXT_CHARS = 131_072
 
 _SORTED_JSON_ENCODER = json.JSONEncoder(sort_keys=True)
 _COMPACT_SORTED_JSON_ENCODER = json.JSONEncoder(
@@ -592,7 +593,7 @@ class IndexBuilder:
                     "INSERT INTO entities VALUES (?, ?, ?, ?, ?, ?)",
                     [(
                         record.identity.value, record.identity.kind.value,
-                        record.native_id[:4096], record.name[:4096], record.text[:131072],
+                        record.native_id[:4096], record.name[:4096], record.text[:MAX_INDEXED_TEXT_CHARS],
                         encode_sorted(sanitize(record.payload)) if record.payload else "{}",
                     ) for record in chunk],
                 )
@@ -882,7 +883,7 @@ class IndexBuilder:
                         break
                     database.executemany(
                         "INSERT INTO entities VALUES (?, ?, ?, ?, ?, ?)",
-                        [(r[0], r[1], r[2], r[3][:4096], r[4][:131072], r[5]) for r in rows],
+                        [(r[0], r[1], r[2], r[3][:4096], r[4][:MAX_INDEXED_TEXT_CHARS], r[5]) for r in rows],
                     )
 
                 cur = stage.execute(

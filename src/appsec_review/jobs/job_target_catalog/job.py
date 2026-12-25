@@ -46,6 +46,9 @@ from appsec_review.retrieval import (
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.retrieval.source_resolution import read_source_bytes
+from appsec_review.retrieval.source_text import (
+    WINDOWS_1252, SourceEncodingError, SourceText, decode_source_text,
+)
 from appsec_review.storage import atomic_bytes, file_sha256
 from appsec_review.storage.shared import safe_path
 
@@ -92,6 +95,8 @@ class TargetCatalogFailed(CatalogError, RuntimeError):
 
 
 MAX_CPP_SYMBOLS = 5_000_000
+# Tab, line breaks, form feed and the DOS end-of-file mark (1A) are normal in text.
+_CONTROL_CHARACTER = re.compile(r"[\x00-\x08\x0e-\x19\x1b-\x1f\x7f-\x9f]")
 
 
 def _file_disposition(path: str, *, generated: bool = False) -> str:
@@ -148,9 +153,23 @@ def _artifact(unit: UnitContext, name: str, value: Mapping[str, Any],
 def _fingerprint(unit: UnitContext, name: str, artifacts: list[Mapping[str, Any]]) -> str:
     return index_fingerprint(
         name=name, target_snapshot=unit.job.source_fingerprint, producer_artifacts=artifacts,
-        tool_identity={"producer": "job_target_catalog"}, parser_identity="catalog-parser/3",
+        tool_identity={"producer": "job_target_catalog"}, parser_identity="catalog-parser/4",
         normalizer_identity="retrieval-normalizer/1+" + POLICY_IDENTITY, mapping_identity="source-map/1",
     )
+
+
+def _index_text(raw: bytes, language: str | None) -> SourceText | None:
+    """The file's text, or None for binary data and unsupported encodings."""
+    try:
+        source = decode_source_text(raw)
+    except SourceEncodingError:
+        return None
+    if "\x00" in source.text:
+        return None
+    # Windows-1252 accepts any bytes, so a file of unknown type must also look like text.
+    if language is None and source.encoding == WINDOWS_1252 and _CONTROL_CHARACTER.search(source.text):
+        return None
+    return source
 
 
 def _gap_text(value: Any) -> str:
@@ -609,7 +628,7 @@ def build_job(*, fail_task: str | None = None) -> Job:
                 source = safe_path(_target(unit), item["path"])
             except ValueError as error:
                 raise CatalogIntegrityError(str(error)) from error
-            text = ""
+            text, encoding = "", None
             line_count = 1
             if item["size_bytes"] <= 16 * 1024 * 1024:
                 try:
@@ -620,16 +639,15 @@ def build_job(*, fail_task: str | None = None) -> Job:
                         unit_id=unit.unit_id, scope_id=str(item["path"]),
                     ))
                 else:
-                    if b"\x00" not in raw_bytes:
-                        try:
-                            text = raw_bytes.decode("utf-8")
-                            line_count = max(1, len(text.splitlines()))
-                        except UnicodeError:
-                            if item["language"] is not None:
-                                gap_records.append(producer_gap(
-                                    GapCode.PARSER_ERROR, f"{item['path']}: text decode failed",
-                                    unit_id=unit.unit_id, scope_id=str(item["path"]),
-                                ))
+                    decoded = _index_text(raw_bytes, item["language"])
+                    if decoded is not None:
+                        text, encoding = decoded.text, decoded.encoding
+                        line_count = max(1, len(text.splitlines()))
+                    elif item["language"] is not None:
+                        gap_records.append(producer_gap(
+                            GapCode.PARSER_ERROR, f"{item['path']}: text decode failed",
+                            unit_id=unit.unit_id, scope_id=str(item["path"]),
+                        ))
             location = SourceLocation(
                 target_snapshot=unit.job.source_fingerprint, path=item["path"], file_sha256=item["sha256"],
                 start_byte=0, end_byte=item["size_bytes"], start_line=1, end_line=line_count,
@@ -641,6 +659,7 @@ def build_job(*, fail_task: str | None = None) -> Job:
             )
             builder.add_entity(EntityRecord(identity, item["path"], item["path"], text,
                                              {"language": item["language"], "size_bytes": item["size_bytes"],
+                                              "encoding": encoding,
                                               "generated": bool(item.get("generated")),
                                               "disposition": disposition,
                                               **scope_fields(item)}, location))
@@ -704,11 +723,12 @@ def build_job(*, fail_task: str | None = None) -> Job:
                     raise CatalogIntegrityError(str(error)) from error
                 if len(raw) != item["size_bytes"]:
                     raise CatalogIntegrityError("symbol source size differs from the accepted catalog")
-                decoded = raw.decode("utf-8", errors="strict")
+                decoded = decode_source_text(raw)
                 if item["language"] in {"C", "C++", "C/C++"}:
                     file_id = LogicalIdentity.derive(EntityKind.SOURCE_FILE, unit.job.source_fingerprint,
                                                      {"path": item["path"], "sha256": item["sha256"]})
-                    for hit in extract_c_family_symbols(decoded, limit=MAX_CPP_SYMBOLS - len(symbols) + 1):
+                    for hit in extract_c_family_symbols(decoded.text, limit=MAX_CPP_SYMBOLS - len(symbols) + 1,
+                                                        encode=decoded.encode):
                         if len(symbols) >= MAX_CPP_SYMBOLS:
                             truncated = True
                             gap_records.append(producer_gap(
@@ -738,7 +758,8 @@ def build_job(*, fail_task: str | None = None) -> Job:
                         symbols.append(symbol_id.value)
                 else:
                     offset = 0
-                    for number, line in enumerate(decoded.splitlines(keepends=True), 1):
+                    for number, line in enumerate(decoded.text.splitlines(keepends=True), 1):
+                        line_size = len(decoded.encode(line))
                         match = pattern.match(line)
                         if match:
                             symbol_id = LogicalIdentity.derive(EntityKind.SYMBOL, unit.job.source_fingerprint,
@@ -747,7 +768,7 @@ def build_job(*, fail_task: str | None = None) -> Job:
                                                              {"path": item["path"], "sha256": item["sha256"]})
                             location = SourceLocation(
                                 target_snapshot=unit.job.source_fingerprint, path=item["path"], file_sha256=item["sha256"],
-                                start_byte=offset, end_byte=offset + len(line.encode()), start_line=number, end_line=number,
+                                start_byte=offset, end_byte=offset + line_size, start_line=number, end_line=number,
                                 start_column=match.start(1) + 1, end_column=match.end(1) + 1,
                                 producer_location={"parser": "bounded-declaration-pattern", "line": number},
                                 mapping_method="source-line-exact", confidence=1.0,
@@ -767,7 +788,7 @@ def build_job(*, fail_task: str | None = None) -> Job:
                             builder.add_relation(RelationRecord(RelationKind.DEFINES, file_id.value,
                                                                 symbol_id.value, True, 1.0))
                             symbols.append(symbol_id.value)
-                        offset += len(line.encode())
+                        offset += line_size
             except (OSError, UnicodeError):
                 gap_records.append(producer_gap(
                     GapCode.PARSER_ERROR, f"{item['path']}: text decode failed",

@@ -168,7 +168,7 @@ pagination/truncation; exhausted bounds are never evidence of absence.
 | --- | --- | --- |
 | `search` | required `query`; `indexes`, `kinds` | FTS over accepted sanitized text; query 1-4096 characters. |
 | `find` | `identity`, `kind`, `name`, `path`, `indexes` | Exact structured lookup of canonical `asr:<kind>:<sha256>` identities and source locations. |
-| `read_excerpt` | required `identity`; `context_lines` 0-20 | Hash-verified UTF-8 excerpt; no `limit`/`cursor`; changed bytes are rejected, long excerpts explicitly truncated. |
+| `read_excerpt` | required `identity`; `context_lines` 0-20 | Hash-verified excerpt, decoded as UTF-8, UTF-16 with a byte order mark, or Windows-1252; no `limit`/`cursor`; changed bytes are rejected, long excerpts explicitly truncated. |
 | `trace` | required `identity`; `relations`, `depth` 1-8 | Typed bounded relationships; no cursor. |
 | `resolve_evidence` | required `identity` | Observation/artifact/finding to supporting identities; no cursor; retain unresolved dependencies and coverage gaps. |
 | `coverage` | `indexes` | Accepted producer, entity/relation counts and scoped coverage/gaps. |
