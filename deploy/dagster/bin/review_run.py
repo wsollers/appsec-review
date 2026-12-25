@@ -87,10 +87,12 @@ def submission_identity(root: Path, *, target: str, profile: str, overlay: str,
     if compiler_target not in ("clang", "msvc"):
         raise ValueError("compiler_target must be clang or msvc")
     def git_identity(path: Path, *, target_checkout: bool = False) -> str:
+        ceiling_env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(path.resolve().parent)}
+
         def git(*arguments: str) -> str:
             result = subprocess.run(
                 ["git", "-C", str(path), *arguments], capture_output=True, text=True,
-                timeout=30, check=False)
+                env=ceiling_env, timeout=30, check=False)
             if result.returncode:
                 raise ValueError(f"cannot establish Git identity for {path}")
             return result.stdout.strip()
@@ -103,6 +105,45 @@ def submission_identity(root: Path, *, target: str, profile: str, overlay: str,
         if git("status", "--porcelain", "--untracked-files=all" if target_checkout else "--untracked-files=no"):
             raise ValueError(f"submission requires unchanged tracked source and a clean target: {path}")
         return head
+
+    def target_tree_sha256(path: Path) -> str:
+        """Deterministic content digest for a non-Git target export (for example Perforce); never invokes Git."""
+        import stat as _stat
+
+        resolved = path.resolve(strict=True)
+        if path.is_symlink() or not resolved.is_dir():
+            raise ValueError(f"submission target must be a real directory: {path}")
+        full_hash_ceiling = 64 * 1024 * 1024
+        edge_window = 4 * 1024 * 1024
+        tree = hashlib.sha256(b"appsec-review/gitless-target-tree/1\0")
+        file_count = 0
+        for root_str, dirnames, filenames in os.walk(resolved, topdown=True, followlinks=False):
+            dirnames.sort()
+            filenames.sort()
+            cur_dir = Path(root_str)
+            for dname in dirnames:
+                if (cur_dir / dname).is_symlink():
+                    raise ValueError(f"submission target contains a symlinked directory: {cur_dir / dname}")
+            for fname in filenames:
+                fpath = cur_dir / fname
+                st = fpath.lstat()
+                if _stat.S_ISLNK(st.st_mode) or not _stat.S_ISREG(st.st_mode):
+                    raise ValueError(f"submission target contains a non-regular entry: {fpath}")
+                rel = fpath.relative_to(resolved).as_posix()
+                size = int(st.st_size)
+                file_count += 1
+                with fpath.open("rb") as stream:
+                    if size <= full_hash_ceiling:
+                        fhash = hashlib.file_digest(stream, "sha256").hexdigest()
+                        tree.update(f"F\0{rel}\0{size}\0{fhash}\n".encode("utf-8"))
+                    else:
+                        head_sha = hashlib.sha256(stream.read(edge_window)).hexdigest()
+                        stream.seek(max(0, size - edge_window))
+                        tail_sha = hashlib.sha256(stream.read(edge_window)).hexdigest()
+                        tree.update(f"L\0{rel}\0{size}\0{head_sha}\0{tail_sha}\n".encode("utf-8"))
+        if file_count == 0:
+            raise ValueError(f"submission target directory is empty: {path}")
+        return tree.hexdigest()
 
     def mounted_path(value: str, prefix: str, local: Path) -> Path:
         if not value.startswith(prefix + "/"):
@@ -120,9 +161,16 @@ def submission_identity(root: Path, *, target: str, profile: str, overlay: str,
     overlay_path = mounted_path(overlay, "/opt/app/test/acceptance", root / "test" / "acceptance") if overlay else None
     if not image_id.startswith("sha256:") or len(image_id) != 71:
         raise ValueError("running code-location immutable image identity is unavailable")
+    dot_git = target_path / ".git"
+    if dot_git.is_symlink():
+        raise ValueError(f"submission target .git symlink is not permitted: {target_path}")
+    has_target_git = dot_git.exists()
+    target_commit = git_identity(target_path, target_checkout=True) if has_target_git else None
+    target_snapshot = None if has_target_git else target_tree_sha256(target_path)
     return {
         "repository_root": str(root.resolve()), "source_commit": git_identity(root),
-        "target_root": str(target_path), "target_commit": git_identity(target_path, target_checkout=True),
+        "target_root": str(target_path), "target_commit": target_commit,
+        **({"target_snapshot_sha256": target_snapshot} if target_snapshot is not None else {}),
         "target": target, "project": project, "url": url, "code_location_image_id": image_id,
         "application_run_id": application_run_id,
         "configuration": {

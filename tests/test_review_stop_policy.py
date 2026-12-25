@@ -373,7 +373,7 @@ def test_expected_dispositions_do_not_trip_latch(tmp_path, disposition):
             no_git.mkdir(parents=True, exist_ok=True)
             (no_git / "main.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
             resolved = resolve_git_source(no_git)
-            assert resolved.decision == "SKIPPED_NA"
+            assert resolved.decision == "GAP" and resolved.reason == "no_git_metadata"
         else:
             from tests.review.test_cells import ScriptedInfer, capability, final, retrieve, run
             infer = ScriptedInfer(final())

@@ -1565,7 +1565,7 @@ def build_job(*, executor_factory: ExecutorFactory | None = None) -> Job:
         unit.job.events.write("CHANGE_CONTEXT_COMPLETED", ranked_file_count=len(top["files"]),
                               ranked_function_count=len(top["functions"]),
                               ranked_component_count=len(top["components"]), gap_count=len(gaps))
-        terminal = "SKIPPED_NA" if not loaded.get("available") else _status(gaps)
+        terminal = _status(gaps) if (loaded.get("available") or loaded.get("gaps")) else "SKIPPED_NA"
         output = {"schema": SCHEMA, "artifact": artifact, "index_manifest": document["index_manifest"],
                   "item_count": sum(len(value) for value in top.values()), "gaps": gaps, "terminal_status": terminal}
         retriable = [{"disposition": "GAP", "reason": gap} for gap in gaps if gap.endswith("_execution_failed")]

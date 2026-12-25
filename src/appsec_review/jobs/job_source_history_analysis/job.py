@@ -1043,6 +1043,7 @@ def build_job(*, executor_factory: ExecutorFactory | None = None,
             if len(descriptors) == 1 and settings.github["repository"]:
                 repository = settings.github["repository"]
             github = (("SKIPPED_POLICY", "github_enrichment_disabled") if settings.github["enabled"] is False else
+                      ("GAP", "no_git_history") if git.decision == "GAP" else
                       ("SKIPPED_NA", "no_git_history") if git.decision != "SUCCEEDED" else
                       ("SKIPPED_NA", "github_repository_unavailable") if not repository else
                       ("PENDING", "awaiting_git_history"))
@@ -1245,9 +1246,15 @@ def build_job(*, executor_factory: ExecutorFactory | None = None,
     def github_enrichment(unit: UnitContext) -> Mapping[str, Any]:
         resolved = unit.output("resolve_sources.resolve_history_source")["github"]
         normalized = unit.output("acquire.normalize_changes")
+        if resolved["decision"] == "GAP":
+            return {"terminal_status": "PARTIAL", "reason": resolved["reason"],
+                    "gaps": [resolved["reason"]], "facts_count": 0}
         if resolved["decision"] in SKIPPED:
             return {"terminal_status": resolved["decision"], "reason": resolved["reason"], "gaps": [], "facts_count": 0}
         if "artifact" not in normalized:
+            if source_of(unit).decision == "GAP":
+                return {"terminal_status": "PARTIAL", "reason": "no_git_history",
+                        "gaps": ["no_git_history"], "facts_count": 0}
             return {"terminal_status": "SKIPPED_NA", "reason": "no_git_history", "gaps": [], "facts_count": 0}
         configured = {**_settings(unit.job).github,
                       "repository": lane_source(unit).get("github_repository") or _settings(unit.job).github["repository"]}

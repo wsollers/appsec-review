@@ -45,11 +45,19 @@ def identity(value: Mapping[str, Any]) -> str:
 def policy(run_id: str, submission: Mapping[str, Any]) -> dict[str, Any]:
     if str(UUID(run_id)) != run_id:
         raise ValueError("safety policy requires a canonical Dagster UUID")
-    for key in ("source_commit", "target_commit"):
-        value = submission.get(key)
-        if (not isinstance(value, str) or len(value) not in {40, 64}
-                or any(char not in "0123456789abcdef" for char in value)):
-            raise ValueError(f"safety policy requires {key}")
+    source_commit = submission.get("source_commit")
+    if (not isinstance(source_commit, str) or len(source_commit) not in {40, 64}
+            or any(char not in "0123456789abcdef" for char in source_commit)):
+        raise ValueError("safety policy requires source_commit")
+    target_commit = submission.get("target_commit")
+    if target_commit is None and "target_snapshot_sha256" in submission:
+        snap = submission.get("target_snapshot_sha256")
+        if (not isinstance(snap, str) or len(snap) != 64
+                or any(char not in "0123456789abcdef" for char in snap)):
+            raise ValueError("safety policy requires target_snapshot_sha256")
+    elif (not isinstance(target_commit, str) or len(target_commit) not in {40, 64}
+            or any(char not in "0123456789abcdef" for char in target_commit)):
+        raise ValueError("safety policy requires target_commit")
     if not isinstance(submission.get("configuration"), dict):
         raise ValueError("safety policy requires frozen configuration identities")
     return {"schema": SCHEMA, "mode": MODE, "dagster_run_id": run_id,

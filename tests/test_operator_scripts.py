@@ -76,7 +76,8 @@ def box(tmp_path: Path, dagster: FakeDagster) -> Sandbox:
             super().save()
 
     sandbox = SubmissionSandbox(tmp_path, dagster)
-    (sandbox.repo / "targets" / "appsec-multi-vuln").mkdir()
+    (sandbox.repo / "targets" / "appsec-multi-vuln" / ".git").mkdir(parents=True)
+    (sandbox.repo / "targets" / "demo" / ".git").mkdir(parents=True, exist_ok=True)
     (sandbox.repo / "profiles").mkdir()
     for profile in ops.PROFILES:
         if profile == "dev":
