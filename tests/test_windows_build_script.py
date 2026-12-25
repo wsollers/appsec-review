@@ -158,8 +158,12 @@ def test_job_project_build_validator_and_recipe_helper(tmp_path: Path) -> None:
         },
     })
     assert recipe == {
+        "id": "default",
+        "configure_commands": [],
         "build_commands": [["cmd.exe", "/d", "/c", "justBuildIt.bat", "/release"]],
+        "source_root": ".",
         "working_directory": ".",
+        "environment": {},
         "timeout_seconds": 7200,
         "provenance": "operator-windows-build-script",
     }

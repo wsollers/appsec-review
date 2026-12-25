@@ -279,6 +279,7 @@ class ExternalCodeQLDatabase:
     path: str
     root: str = "."
     source_prefix: str | None = None
+    min_compiled_files: int = 0
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not _EXTERNAL_DB_ID.fullmatch(self.id):
@@ -319,6 +320,8 @@ class ExternalCodeQLDatabase:
                 or "\0" in self.source_prefix
             ):
                 raise ValueError("CodeQL external database source_prefix must be a non-empty string")
+        if type(self.min_compiled_files) is not int or self.min_compiled_files < 0:
+            raise ValueError("CodeQL external database min_compiled_files must be a non-negative integer")
 
 
 @dataclass(frozen=True, slots=True)
@@ -611,7 +614,7 @@ def _external_databases(value: object) -> tuple[ExternalCodeQLDatabase, ...]:
         return ()
     if not isinstance(value, list) or len(value) > 64:
         raise ValueError("CodeQL external_databases must be an array of at most 64 tables")
-    allowed_fields = {"id", "language", "path", "root", "source_prefix"}
+    allowed_fields = {"id", "language", "path", "root", "source_prefix", "min_compiled_files"}
     parsed: list[ExternalCodeQLDatabase] = []
     seen: set[tuple[str, str]] = set()
     for idx, item in enumerate(value):
@@ -640,12 +643,16 @@ def _external_databases(value: object) -> tuple[ExternalCodeQLDatabase, ...]:
         raw_prefix = item.get("source_prefix")
         if raw_prefix is not None and not isinstance(raw_prefix, str):
             raise ValueError("CodeQL external_databases source_prefix must be a string")
+        raw_min_compiled = item.get("min_compiled_files", 0)
+        if type(raw_min_compiled) is not int or raw_min_compiled < 0:
+            raise ValueError("CodeQL external_databases min_compiled_files must be a non-negative integer")
         entry = ExternalCodeQLDatabase(
             id=db_id,
             language=language,
             path=path,
             root=raw_root,
             source_prefix=raw_prefix,
+            min_compiled_files=raw_min_compiled,
         )
         key = (entry.language, entry.id)
         if key in seen:

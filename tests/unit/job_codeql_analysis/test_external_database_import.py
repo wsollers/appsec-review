@@ -754,3 +754,15 @@ def test_windows_codeql_capture_script_contract_and_push_allowlist() -> None:
     assert "^william-sollers_xbox/[A-Za-z0-9._-]+$" in text
     assert "appsec-review/external-codeql-database/1" in text
     assert "http.https://github.com/.extraheader=" in text
+
+
+def test_external_database_settings_parse_min_compiled_files() -> None:
+    from appsec_review.config.codeql import ExternalCodeQLDatabase
+    import pytest
+
+    db = ExternalCodeQLDatabase(id="client", language="cpp", path="data/codeql-imports/client", min_compiled_files=2000)
+    assert db.min_compiled_files == 2000
+    with pytest.raises(ValueError, match="min_compiled_files"):
+        ExternalCodeQLDatabase(id="client", language="cpp", path="data/codeql-imports/client", min_compiled_files=-1)
+    with pytest.raises(ValueError, match="min_compiled_files"):
+        ExternalCodeQLDatabase(id="client", language="cpp", path="data/codeql-imports/client", min_compiled_files=True)  # type: ignore[arg-type]

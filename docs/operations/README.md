@@ -130,6 +130,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [project_build](job_project_build.md) | target acquisition and build | current |
 | [remediation_planning](job_remediation_planning.md) | review inference and guidance | current |
 | [remediation_validation](job_remediation_validation.md) | review inference and guidance | current |
+| [results_repository_push](job_results_repository_push.md) | reporting and metrics | current |
 | [review_data_indexing](job_review_data_indexing.md) | runtime interchange | current |
 | [review_intake](job_review_intake.md) | target acquisition and build | current |
 | [review_package_assembly](job_review_package_assembly.md) | review inference and guidance | current |

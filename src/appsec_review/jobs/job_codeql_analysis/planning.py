@@ -169,6 +169,7 @@ class CodeQLScope:
     external_database_id: str | None = None
     external_database_path: str | None = None
     external_source_prefix: str | None = None
+    external_min_compiled_files: int = 0
 
     def __post_init__(self) -> None:
         if self.schema != SCOPE_SCHEMA or self.mode not in {"manual", "none", "imported"}:
@@ -184,10 +185,13 @@ class CodeQLScope:
                 raise ValueError("CodeQL imported scopes cannot bind a local build unit")
             if not self.external_database_id or not self.external_database_path:
                 raise ValueError("CodeQL imported scopes require external database id and path")
+            if type(self.external_min_compiled_files) is not int or self.external_min_compiled_files < 0:
+                raise ValueError("CodeQL imported scope external_min_compiled_files must be a non-negative integer")
         elif (
             self.external_database_id is not None
             or self.external_database_path is not None
             or self.external_source_prefix is not None
+            or self.external_min_compiled_files != 0
         ):
             raise ValueError("non-imported CodeQL scopes cannot carry external database bindings")
         if self.language == "java" and "Kotlin" in self.source_languages and "Java" not in self.source_languages:
@@ -272,7 +276,7 @@ _LANGUAGE_TO_FAMILY: Mapping[str, str] = {
 }
 
 
-def _external_db_fields(item: Any, index: int) -> tuple[str, str, str, str, str | None, str | None]:
+def _external_db_fields(item: Any, index: int) -> tuple[str, str, str, str, str | None, str | None, int]:
     if isinstance(item, Mapping):
         raw_lang = item.get("language")
         raw_path = item.get("path")
@@ -280,6 +284,7 @@ def _external_db_fields(item: Any, index: int) -> tuple[str, str, str, str, str 
         raw_root = item.get("root", ".")
         raw_prefix = item.get("source_prefix")
         raw_tree = item.get("tree_sha256")
+        raw_min = item.get("min_compiled_files", 0)
     else:
         raw_lang = getattr(item, "language", None)
         raw_path = getattr(item, "path", None)
@@ -287,6 +292,7 @@ def _external_db_fields(item: Any, index: int) -> tuple[str, str, str, str, str 
         raw_root = getattr(item, "root", ".")
         raw_prefix = getattr(item, "source_prefix", None)
         raw_tree = getattr(item, "tree_sha256", None)
+        raw_min = getattr(item, "min_compiled_files", 0)
     if not isinstance(raw_lang, str) or not raw_lang:
         raise ValueError("CodeQL external database language is invalid")
     if not isinstance(raw_path, str) or not raw_path or "\\" in raw_path:
@@ -298,7 +304,9 @@ def _external_db_fields(item: Any, index: int) -> tuple[str, str, str, str, str 
     ext_root = _path(raw_root if raw_root is not None else ".")
     ext_prefix = str(raw_prefix) if isinstance(raw_prefix, str) and raw_prefix.strip() else None
     ext_tree = str(raw_tree) if isinstance(raw_tree, str) and raw_tree.strip() else None
-    return ext_id, raw_lang, rel_path.as_posix(), ext_root, ext_prefix, ext_tree
+    if type(raw_min) is not int or raw_min < 0:
+        raise ValueError("CodeQL external database min_compiled_files must be a non-negative integer")
+    return ext_id, raw_lang, rel_path.as_posix(), ext_root, ext_prefix, ext_tree, raw_min
 
 
 def _scope(*, language: str, source_languages: Iterable[str], mode: str, root: str,
@@ -306,7 +314,8 @@ def _scope(*, language: str, source_languages: Iterable[str], mode: str, root: s
            environment_identity: str,
            external_database_id: str | None = None,
            external_database_path: str | None = None,
-           external_source_prefix: str | None = None) -> CodeQLScope:
+           external_source_prefix: str | None = None,
+           external_min_compiled_files: int = 0) -> CodeQLScope:
     build_unit_id = str(receipt.get("build_unit_id")) if receipt is not None else None
     receipt_fingerprint = str(receipt.get("fingerprint")) if receipt is not None else None
     native: dict[str, Any] = {
@@ -323,6 +332,7 @@ def _scope(*, language: str, source_languages: Iterable[str], mode: str, root: s
         external_database_id=external_database_id,
         external_database_path=external_database_path,
         external_source_prefix=external_source_prefix,
+        external_min_compiled_files=external_min_compiled_files,
     )
 
 
@@ -577,7 +587,7 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
     external_covered_roots: list[tuple[str, str]] = []
     seen_external_keys: set[tuple[str, str]] = set()
     for ext_index, raw_ext in enumerate(external_databases):
-        ext_id, ext_lang, ext_path, ext_root, ext_prefix, ext_tree = _external_db_fields(raw_ext, ext_index)
+        ext_id, ext_lang, ext_path, ext_root, ext_prefix, ext_tree, ext_min = _external_db_fields(raw_ext, ext_index)
         if (ext_lang, ext_id) in seen_external_keys:
             raise ValueError(f"CodeQL plan contains duplicate external database ({ext_lang}, {ext_id})")
         seen_external_keys.add((ext_lang, ext_id))
@@ -644,6 +654,7 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
             external_database_id=ext_id,
             external_database_path=ext_path,
             external_source_prefix=ext_prefix,
+            external_min_compiled_files=ext_min,
         ))
 
     def _covered_by_external(lang: str, candidate_root: str) -> bool:

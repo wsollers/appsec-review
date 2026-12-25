@@ -1607,9 +1607,21 @@ def _path(root: Path, value: object, field: str) -> Path:
 
 _DISPOSITION_KEYS = frozenset({"vendored", "sdk", "generated", "test"})
 _HISTORY_FILTER_KEYS = frozenset({"generated", "lockfile", "fixture", "documentation", "vendored", "test"})
-_CODEQL_EXTERNAL_DB_KEYS = frozenset({"id", "language", "path", "root", "source_prefix"})
+_CODEQL_EXTERNAL_DB_KEYS = frozenset({"id", "language", "path", "root", "source_prefix", "min_compiled_files"})
 _WINDOWS_BUILD_SCRIPT_KEYS = frozenset(
-    {"enabled", "script", "arguments", "shell", "working_directory", "timeout_seconds"}
+    {
+        "id",
+        "enabled",
+        "script",
+        "arguments",
+        "shell",
+        "source_root",
+        "working_directory",
+        "clean_command",
+        "script_handles_clean",
+        "environment",
+        "timeout_seconds",
+    }
 )
 _RESULTS_REPO_PUSH_KEYS = frozenset(
     {
@@ -1664,6 +1676,12 @@ def _validate_codeql_external_databases(value: object) -> None:
                     raise ValueError(
                         f"local exclusions external_databases[{index}].{opt} must be a valid string"
                     )
+        if "min_compiled_files" in item:
+            mc = item["min_compiled_files"]
+            if type(mc) is not int or mc < 0:
+                raise ValueError(
+                    f"local exclusions external_databases[{index}].min_compiled_files must be a non-negative integer"
+                )
 
 
 def _validate_windows_build_script(value: object) -> None:
@@ -1684,13 +1702,22 @@ def _validate_windows_build_script(value: object) -> None:
             not isinstance(value[str_key], str) or not value[str_key].strip()
         ):
             raise ValueError(f"windows_build_script.{str_key} must be a non-empty string")
-    if "working_directory" in value and not isinstance(value["working_directory"], str):
-        raise ValueError("windows_build_script.working_directory must be a string")
-    if "arguments" in value and (
-        not isinstance(value["arguments"], list)
-        or not all(isinstance(arg, str) for arg in value["arguments"])
+    for opt_str in ("id", "source_root", "working_directory"):
+        if opt_str in value and not isinstance(value[opt_str], str):
+            raise ValueError(f"windows_build_script.{opt_str} must be a string")
+    if "script_handles_clean" in value and type(value["script_handles_clean"]) is not bool:
+        raise ValueError("windows_build_script.script_handles_clean must be a boolean")
+    for list_key in ("arguments", "clean_command"):
+        if list_key in value and (
+            not isinstance(value[list_key], list)
+            or not all(isinstance(arg, str) for arg in value[list_key])
+        ):
+            raise ValueError(f"windows_build_script.{list_key} must be a list of strings")
+    if "environment" in value and (
+        not isinstance(value["environment"], Mapping)
+        or not all(isinstance(k, str) and isinstance(v, str) for k, v in value["environment"].items())
     ):
-        raise ValueError("windows_build_script.arguments must be a list of strings")
+        raise ValueError("windows_build_script.environment must be a table of strings")
     if "timeout_seconds" in value and (
         type(value["timeout_seconds"]) is not int or value["timeout_seconds"] <= 0
     ):
@@ -1820,12 +1847,24 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                     _validate_codeql_external_databases(jset["external_databases"])
                     keys.add("jobs.job_codeql_analysis.settings.external_databases")
                 elif job_id == "job_project_build":
-                    if not isinstance(jset, Mapping) or set(jset) != {"windows_build_script"}:
+                    if (
+                        not isinstance(jset, Mapping)
+                        or not jset
+                        or (set(jset) - {"windows_build_script", "windows_build_scripts"})
+                    ):
                         raise ValueError(
-                            "local exclusions [jobs.job_project_build.settings] may set only windows_build_script"
+                            "local exclusions [jobs.job_project_build.settings] may set only windows_build_script or windows_build_scripts"
                         )
-                    _validate_windows_build_script(jset["windows_build_script"])
-                    keys.add("jobs.job_project_build.settings.windows_build_script")
+                    if "windows_build_script" in jset:
+                        _validate_windows_build_script(jset["windows_build_script"])
+                        keys.add("jobs.job_project_build.settings.windows_build_script")
+                    if "windows_build_scripts" in jset:
+                        wbs_list = jset["windows_build_scripts"]
+                        if not isinstance(wbs_list, list) or not wbs_list:
+                            raise ValueError("windows_build_scripts must be a non-empty list of tables")
+                        for entry in wbs_list:
+                            _validate_windows_build_script(entry)
+                        keys.add("jobs.job_project_build.settings.windows_build_scripts")
                 elif job_id == "job_results_repository_push":
                     _validate_results_repository_push_settings(jset, require_non_empty=True)
                     for k in sorted(jset):
@@ -1919,14 +1958,19 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                         copy.deepcopy(dict(item)) for item in job_in["settings"]["external_databases"]
                     ]
                 elif job_id == "job_project_build":
-                    wbs_in = copy.deepcopy(dict(job_in["settings"]["windows_build_script"]))
-                    cur_wbs = jsettings.get("windows_build_script")
-                    if cur_wbs is None:
-                        jsettings["windows_build_script"] = wbs_in
-                    elif isinstance(cur_wbs, dict):
-                        cur_wbs.update(wbs_in)
-                    else:
-                        raise ValueError("jobs.job_project_build.settings.windows_build_script must be a table")
+                    if "windows_build_script" in job_in["settings"]:
+                        wbs_in = copy.deepcopy(dict(job_in["settings"]["windows_build_script"]))
+                        cur_wbs = jsettings.get("windows_build_script")
+                        if cur_wbs is None:
+                            jsettings["windows_build_script"] = wbs_in
+                        elif isinstance(cur_wbs, dict):
+                            cur_wbs.update(wbs_in)
+                        else:
+                            raise ValueError("jobs.job_project_build.settings.windows_build_script must be a table")
+                    if "windows_build_scripts" in job_in["settings"]:
+                        jsettings["windows_build_scripts"] = [
+                            copy.deepcopy(dict(item)) for item in job_in["settings"]["windows_build_scripts"]
+                        ]
                 elif job_id == "job_results_repository_push":
                     for k, v in job_in["settings"].items():
                         jsettings[k] = copy.deepcopy(v)
@@ -2639,6 +2683,9 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         elif job_id == "job_dossier_publication":
             from appsec_review.jobs.job_dossier_publication.settings import DossierPublicationSettings
             typed_settings = DossierPublicationSettings.from_mapping(settings)
+        elif job_id == "job_results_repository_push":
+            from appsec_review.jobs.job_results_repository_push.settings import ResultsRepositoryPushSettings
+            typed_settings = ResultsRepositoryPushSettings.from_mapping(settings)
         elif job_id == "job_openvex_export":
             from appsec_review.jobs.job_openvex_export.settings import OpenVexExportSettings
             typed_settings = (OpenVexExportSettings.from_frozen_mapping(settings)
@@ -2756,6 +2803,18 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
                     raise
         jobs[scoped_job_id] = _replace_scoped(scoped_job, settings=MappingProxyType(scoped_settings),
                                               typed_settings=scoped_typed)
+    proj_build_job = jobs.get("job_project_build")
+    if proj_build_job is not None:
+        from .windows_build_script import parse_windows_build_script, parse_windows_build_scripts
+        if "windows_build_script" in proj_build_job.settings:
+            parse_windows_build_script(proj_build_job.settings["windows_build_script"], allow_host_paths=True)
+        if "windows_build_scripts" in proj_build_job.settings:
+            parse_windows_build_scripts(proj_build_job.settings["windows_build_scripts"], allow_host_paths=True)
+    results_push_job = jobs.get("job_results_repository_push")
+    if results_push_job is not None and results_push_job.settings.get("enabled", False) is True:
+        for prerequisite in ("job_final_publication_gate", "job_final_report_publication"):
+            if prerequisite not in jobs or jobs[prerequisite].settings.get("enabled", True) is not True:
+                raise ValueError(f"enabled job_results_repository_push requires enabled {prerequisite}")
     openvex_job = jobs.get("job_openvex_export")
     if openvex_job is not None and openvex_job.settings["enabled"]:
         for prerequisite in ("job_final_publication_gate", "job_inference_security_review"):

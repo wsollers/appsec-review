@@ -137,7 +137,7 @@ def test_local_exclusions_codeql_external_databases_validation_and_merge(tmp_pat
 [[jobs.job_codeql_analysis.settings.external_databases]]
 id = "engine_client"
 language = "cpp"
-path = "/mnt/codeql/engine_client"
+path = "data/codeql-imports/engine_client"
 root = "src/client"
 source_prefix = "D:/workspace/engine"
 """.strip()
@@ -157,14 +157,14 @@ source_prefix = "D:/workspace/engine"
 [[jobs.job_codeql_analysis.settings.external_databases]]
 id = "engine_client"
 language = "cpp"
-path = "/mnt/codeql/engine_client"
+path = "data/codeql-imports/engine_client"
 """.strip()
         + "\n",
         encoding="utf-8",
     )
     cfg = load_config(ROOT / "appsec-review.toml", exclusions=exc_file)
     assert cfg.job("job_codeql_analysis").settings["external_databases"] == [
-        {"id": "engine_client", "language": "cpp", "path": "/mnt/codeql/engine_client"}
+        {"id": "engine_client", "language": "cpp", "path": "data/codeql-imports/engine_client"}
     ]
 
     for bad_doc in (
@@ -300,3 +300,136 @@ timeout_seconds = 300
             local_exclusions_keys(
                 {"jobs": {"job_results_repository_push": {"settings": {"repository": forbidden_repo}}}}
             )
+
+
+def test_end_to_end_host_local_file_wires_codeql_imports_windows_script_and_xbox_push(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from appsec_review.config.codeql import CodeQLAnalysisSettings
+    from appsec_review.config.windows_build_script import parse_windows_build_script
+    from appsec_review.jobs.job_results_repository_push.settings import ResultsRepositoryPushSettings
+
+    exc_file = tmp_path / "local-exclusions.toml"
+    exc_file.write_text(
+        """
+[exclusions]
+patterns = ["vendor/third_party_engine/**"]
+
+[[jobs.job_codeql_analysis.settings.external_databases]]
+id = "client"
+language = "cpp"
+path = "data/codeql-imports/client-db"
+root = "."
+
+[[jobs.job_codeql_analysis.settings.external_databases]]
+id = "server"
+language = "cpp"
+path = "data/codeql-imports/server-db"
+root = "."
+
+[jobs.job_project_build.settings.windows_build_script]
+enabled = true
+script = "scripts/justBuildIt.ps1"
+shell = "powershell"
+arguments = ["-Configuration", "Release"]
+working_directory = "."
+timeout_seconds = 14400
+
+[jobs.job_results_repository_push.settings]
+enabled = true
+repository = "william-sollers_xbox/appsec-review-run-data"
+branch = "main"
+destination_prefix = "runs"
+token_env = "APPSEC_XBOX_PUSH_TOKEN"
+""".strip() + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(EXCLUSIONS_ENVIRONMENT, str(exc_file))
+    cfg = load_config(ROOT / "appsec-review.toml", product="sample-game")
+
+    assert cfg.product == "sample-game"
+    assert cfg.runtime.runs_dir == (ROOT / "runs" / "sample-game").resolve()
+    assert cfg.runtime.metadata_dir == (ROOT / "runs" / "metadata").resolve()
+
+    cql_typed = cfg.job("job_codeql_analysis").typed_settings
+    assert isinstance(cql_typed, CodeQLAnalysisSettings)
+    assert [db.id for db in cql_typed.external_databases] == ["client", "server"]
+
+    wbs = parse_windows_build_script(cfg.job("job_project_build").settings["windows_build_script"])
+    assert wbs is not None and wbs.enabled is True and wbs.script == "scripts/justBuildIt.ps1"
+
+    push_typed = cfg.job("job_results_repository_push").typed_settings
+    assert isinstance(push_typed, ResultsRepositoryPushSettings)
+    assert push_typed.enabled is True
+    assert push_typed.repository == "william-sollers_xbox/appsec-review-run-data"
+
+    bad_file = tmp_path / "bad-org.toml"
+    bad_file.write_text(
+        """
+[jobs.job_results_repository_push.settings]
+enabled = true
+repository = "Gaming-Security/appsec-review-run-data"
+""".strip() + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="william-sollers_xbox"):
+        load_config(ROOT / "appsec-review.toml", exclusions=bad_file)
+
+
+def test_multi_build_scripts_env_clean_and_min_compiled_files_in_local_exclusions(tmp_path: Path) -> None:
+    from appsec_review.config.codeql import CodeQLAnalysisSettings
+    from appsec_review.config.windows_build_script import parse_windows_build_scripts
+
+    exc_file = tmp_path / "multi-win.toml"
+    exc_file.write_text(
+        """
+[[jobs.job_codeql_analysis.settings.external_databases]]
+id = "server"
+language = "cpp"
+path = "data/codeql-imports/server-db"
+source_prefix = "D:/workspace/src"
+min_compiled_files = 1500
+
+[[jobs.job_codeql_analysis.settings.external_databases]]
+id = "client"
+language = "cpp"
+path = "data/codeql-imports/client-db"
+source_prefix = "D:/workspace/src"
+min_compiled_files = 2000
+
+[[jobs.job_project_build.settings.windows_build_scripts]]
+id = "server"
+enabled = true
+script = "D:/scripts/build_server.bat"
+shell = "cmd"
+source_root = "D:/workspace/src"
+working_directory = "D:/workspace/src"
+script_handles_clean = false
+clean_command = ["cmd.exe", "/d", "/c", "D:/scripts/clean_server.bat"]
+environment = { "_CL_" = "/WX-" }
+timeout_seconds = 21600
+
+[[jobs.job_project_build.settings.windows_build_scripts]]
+id = "client"
+enabled = true
+script = "D:/scripts/build_client.bat"
+shell = "cmd"
+source_root = "D:/workspace/src"
+working_directory = "D:/workspace/src"
+script_handles_clean = true
+environment = { "_CL_" = "/WX-" }
+timeout_seconds = 21600
+""".strip() + "\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(ROOT / "appsec-review.toml", exclusions=exc_file)
+    cql_typed = cfg.job("job_codeql_analysis").typed_settings
+    assert isinstance(cql_typed, CodeQLAnalysisSettings)
+    assert [(d.id, d.min_compiled_files) for d in cql_typed.external_databases] == [
+        ("server", 1500),
+        ("client", 2000),
+    ]
+    builds = parse_windows_build_scripts(cfg.job("job_project_build").settings["windows_build_scripts"])
+    assert [b.id for b in builds] == ["server", "client"]
+    assert builds[0].environment["_CL_"] == "/WX-"
+    assert builds[0].clean_command == ("cmd.exe", "/d", "/c", "D:/scripts/clean_server.bat")

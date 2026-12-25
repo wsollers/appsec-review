@@ -468,6 +468,7 @@ _EXTERNAL_SCOPE_KEYS = frozenset({
     "external_database_id",
     "external_database_path",
     "external_source_prefix",
+    "external_min_compiled_files",
 })
 _EXTERNAL_YML_MAX_BYTES = 64 * 1024
 
@@ -1316,7 +1317,26 @@ def _database_imported_one(
     db_artifact_root.mkdir(parents=True, exist_ok=True)
     _copy_directory_files(ext_source, db_dir)
     coverage, coverage_gaps = _source_coverage(unit, scope, None, db_dir)
-    missing = coverage["status"] == source_coverage.MISSING
+    manifest_min = 0
+    ext_meta_path = db_dir / "external-codeql-manifest.json"
+    if ext_meta_path.is_file() and not ext_meta_path.is_symlink():
+        try:
+            ext_meta = json.loads(ext_meta_path.read_text(encoding="utf-8"))
+            cand_min = ext_meta.get("expected_compiled_files") if isinstance(ext_meta, Mapping) else None
+            if type(cand_min) is int and cand_min > 0:
+                manifest_min = cand_min
+        except (OSError, ValueError):
+            pass
+    required_min = max(int(scope.external_min_compiled_files or 0), manifest_min)
+    compiled_in_db = int(coverage.get("scope_files_in_database") or 0)
+    below_min = required_min > 0 and compiled_in_db < required_min
+    if below_min:
+        coverage_gaps = [
+            *coverage_gaps,
+            f"CodeQL imported database {scope.external_database_id!r} holds {compiled_in_db} compiled scope files "
+            f"(< min_compiled_files={required_min}); run a clean full build before importing",
+        ]
+    missing = coverage["status"] == source_coverage.MISSING or below_min
     status = "FAILED" if missing else "SUCCEEDED"
     duration_ms = max(0, (time.monotonic_ns() - started_ns) // 1_000_000)
     exec_dir = root / "executions" / "database"
@@ -1342,11 +1362,14 @@ def _database_imported_one(
     )
     if missing:
         _discard(db_dir)
-        safety.failed_result(True, "CodeQL external database import holds no expected source files",
-                             action="codeql.database")
-        raise FrameworkIntegrityError(
-            f"CodeQL imported database {scope.external_database_id!r} holds none of the scope's expected source files"
+        reason = (
+            f"CodeQL imported database {scope.external_database_id!r} holds {compiled_in_db} compiled scope files "
+            f"(< min_compiled_files={required_min}); run a clean full build before importing"
+            if below_min
+            else f"CodeQL imported database {scope.external_database_id!r} holds none of the scope's expected source files"
         )
+        safety.failed_result(True, reason, action="codeql.database")
+        raise FrameworkIntegrityError(reason)
     atomic_json(checkpoint_path, {"schema": DATABASE_CHECKPOINT_SCHEMA, "identity": identity,
                                   "terminal_status": "SUCCEEDED"})
     return {
@@ -2683,6 +2706,7 @@ def build_job() -> Job:
             external_entries.append({
                 "id": ext.id, "language": ext.language, "path": ext.path,
                 "root": ext.root, "source_prefix": ext.source_prefix,
+                "min_compiled_files": ext.min_compiled_files,
                 "tree_sha256": ext_manifest["tree_sha256"],
             })
         planned = build_codeql_plan(source_fingerprint=unit.job.source_fingerprint,

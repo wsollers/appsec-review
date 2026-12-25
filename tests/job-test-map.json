@@ -772,6 +772,14 @@
       ],
       "live": []
     },
+    "job_results_repository_push": {
+      "unit": [
+        "tests/unit/job_results_repository_push/test_job.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": []
+    },
     "job_review_data_indexing": {
       "unit": [
         "tests/unit/test_t172_indexing_and_retrieval.py::test_t172_retrieval_core_all_ten_query_methods_over_immutable_shards",

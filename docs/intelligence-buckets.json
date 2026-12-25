@@ -207,6 +207,7 @@
     "remediation_proposals": "review_products",
     "remediation_validation_receipts": "review_products",
     "remediation_validation_summary": "review_products",
+    "results_repository_push_receipt": "review_products",
     "review_audit_continuations": "review_products",
     "review_audit_metadata": "review_products",
     "review_cells": "review_products",

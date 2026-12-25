@@ -119,3 +119,11 @@ The interactive coding client and the provider executable used by Dagster model 
 separate installations/selections. For a Claude deployment,
 `APPSEC_CLAUDE_BINARY` in `deploy/dagster/.env` identifies the configured host executable;
 upgrading an interactive client does not establish which executable the stack mounts.
+
+On Windows Server hosts where WSL `virtioproxy` stalls large transfers or drops DNS replies (and
+`mirrored` networking is unavailable), keep default `nat` networking in `.wslconfig` and disable
+host Receive Segment Coalescing in an elevated Windows PowerShell session:
+
+```powershell
+Set-NetOffloadGlobalSetting -ReceiveSegmentCoalescing Disabled
+```

@@ -32,6 +32,10 @@ param(
     [switch]$AllowVersionMismatch,
     [int]$Threads = 0,
     [int]$RamMb = 0,
+    [string]$WorkingDirectory = "",
+    [string]$CleanCommand = "",
+    [hashtable]$Environment = @{},
+    [int]$MinCompiledFiles = 0,
     [string]$PushRepository = "",
     [string]$PushBranch = "main",
     [string]$PushTokenEnv = "APPSEC_XBOX_PUSH_TOKEN"
@@ -155,7 +159,32 @@ if ($RamMb -gt 0) {
 $createArgs.Add("--command=$BuildCommand")
 
 Write-Host "[windows-codeql-capture] Capturing '$DatabaseId' ($Language, CodeQL $actualVersion) from $resolvedSourceRoot"
-& $CodeQLExecutable @createArgs
+$savedEnv = @{}
+foreach ($kv in $Environment.GetEnumerator()) {
+    $k = [string]$kv.Key
+    $savedEnv[$k] = [System.Environment]::GetEnvironmentVariable($k, "Process")
+    [System.Environment]::SetEnvironmentVariable($k, [string]$kv.Value, "Process")
+}
+$pushedLocation = $false
+try {
+    if ($WorkingDirectory) {
+        Push-Location -LiteralPath $WorkingDirectory
+        $pushedLocation = $true
+    }
+    if ($CleanCommand) {
+        Write-Host "Running pre-capture clean command..."
+        & cmd.exe /d /c $CleanCommand
+        if ($LASTEXITCODE -ne 0) {
+            throw "CleanCommand exited with code $LASTEXITCODE"
+        }
+    }
+    & $CodeQLExecutable @createArgs
+} finally {
+    if ($pushedLocation) { Pop-Location }
+    foreach ($kv in $savedEnv.GetEnumerator()) {
+        [System.Environment]::SetEnvironmentVariable($kv.Key, $kv.Value, "Process")
+    }
+}
 if ($LASTEXITCODE -ne 0) {
     throw "codeql database create failed with exit code $LASTEXITCODE."
 }

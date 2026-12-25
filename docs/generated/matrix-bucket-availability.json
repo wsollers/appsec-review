@@ -776,6 +776,7 @@
           "remediation_proposals",
           "remediation_validation_receipts",
           "remediation_validation_summary",
+          "results_repository_push_receipt",
           "review_audit_continuations",
           "review_audit_metadata",
           "review_cells",
@@ -840,6 +841,7 @@
           "job_poc_generation",
           "job_remediation_planning",
           "job_remediation_validation",
+          "job_results_repository_push",
           "job_review_package_assembly",
           "job_review_prioritization",
           "job_security_tagging",
@@ -9441,6 +9443,56 @@
       "stage": "artifact_only",
       "store": "retrieval",
       "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "operational",
+      "bucket": "review_products",
+      "dataset": "results_repository_push_receipt",
+      "description": "Immutable receipt of terminal run results pushed to the authorized private results repository.",
+      "family": "inference_review",
+      "gap": [],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_results_repository_push",
+      "producer_languages": {
+        "basis": "job_results_repository_push: typed contract.target_access=none; target-independent job",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/results-repository-push/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_results_repository_push.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "none"
     },
     {
       "access": "sanitized_metadata_only",
@@ -23983,8 +24035,10 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push/results_repository_push_receipt"
+        ]
       },
       "gap": [
         "T-157"
@@ -23992,45 +24046,52 @@
       "language": "C",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_results_repository_push"
+      ],
       "unbound_datasets": [
         "job_detailed_finding_report/detailed_finding_reports",
         "job_document_issue_analysis/document_issue_ledger",
@@ -24128,8 +24189,10 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push/results_repository_push_receipt"
+        ]
       },
       "gap": [
         "T-157"
@@ -24137,45 +24200,52 @@
       "language": "C#",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_results_repository_push"
+      ],
       "unbound_datasets": [
         "job_detailed_finding_report/detailed_finding_reports",
         "job_document_issue_analysis/document_issue_ledger",
@@ -24273,8 +24343,10 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push/results_repository_push_receipt"
+        ]
       },
       "gap": [
         "T-157"
@@ -24282,45 +24354,52 @@
       "language": "C++",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_results_repository_push"
+      ],
       "unbound_datasets": [
         "job_detailed_finding_report/detailed_finding_reports",
         "job_document_issue_analysis/document_issue_ledger",
@@ -24418,8 +24497,10 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push/results_repository_push_receipt"
+        ]
       },
       "gap": [
         "T-157"
@@ -24427,45 +24508,52 @@
       "language": "C/C++",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_results_repository_push"
+      ],
       "unbound_datasets": [
         "job_detailed_finding_report/detailed_finding_reports",
         "job_document_issue_analysis/document_issue_ledger",
@@ -24563,8 +24651,10 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push/results_repository_push_receipt"
+        ]
       },
       "gap": [
         "T-157"
@@ -24572,45 +24662,52 @@
       "language": "GitHub Actions",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_results_repository_push"
+      ],
       "unbound_datasets": [
         "job_detailed_finding_report/detailed_finding_reports",
         "job_document_issue_analysis/document_issue_ledger",
@@ -24708,8 +24805,10 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push/results_repository_push_receipt"
+        ]
       },
       "gap": [
         "T-157"
@@ -24717,45 +24816,52 @@
       "language": "Go",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_results_repository_push"
+      ],
       "unbound_datasets": [
         "job_detailed_finding_report/detailed_finding_reports",
         "job_document_issue_analysis/document_issue_ledger",
@@ -24853,8 +24959,10 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push/results_repository_push_receipt"
+        ]
       },
       "gap": [
         "T-157"
@@ -24862,45 +24970,52 @@
       "language": "Java",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_results_repository_push"
+      ],
       "unbound_datasets": [
         "job_detailed_finding_report/detailed_finding_reports",
         "job_document_issue_analysis/document_issue_ledger",
@@ -24998,8 +25113,10 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push/results_repository_push_receipt"
+        ]
       },
       "gap": [
         "T-157"
@@ -25007,45 +25124,52 @@
       "language": "JavaScript",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_results_repository_push"
+      ],
       "unbound_datasets": [
         "job_detailed_finding_report/detailed_finding_reports",
         "job_document_issue_analysis/document_issue_ledger",
@@ -25143,8 +25267,10 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push/results_repository_push_receipt"
+        ]
       },
       "gap": [
         "T-157"
@@ -25152,45 +25278,52 @@
       "language": "Kotlin",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_results_repository_push"
+      ],
       "unbound_datasets": [
         "job_detailed_finding_report/detailed_finding_reports",
         "job_document_issue_analysis/document_issue_ledger",
@@ -25288,8 +25421,10 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push/results_repository_push_receipt"
+        ]
       },
       "gap": [
         "T-157"
@@ -25297,45 +25432,52 @@
       "language": "PHP",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_results_repository_push"
+      ],
       "unbound_datasets": [
         "job_detailed_finding_report/detailed_finding_reports",
         "job_document_issue_analysis/document_issue_ledger",
@@ -25433,8 +25575,10 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push/results_repository_push_receipt"
+        ]
       },
       "gap": [
         "T-157"
@@ -25442,45 +25586,52 @@
       "language": "PowerShell",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_results_repository_push"
+      ],
       "unbound_datasets": [
         "job_detailed_finding_report/detailed_finding_reports",
         "job_document_issue_analysis/document_issue_ledger",
@@ -25578,8 +25729,10 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push/results_repository_push_receipt"
+        ]
       },
       "gap": [
         "T-157"
@@ -25587,45 +25740,52 @@
       "language": "Python",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_results_repository_push"
+      ],
       "unbound_datasets": [
         "job_detailed_finding_report/detailed_finding_reports",
         "job_document_issue_analysis/document_issue_ledger",
@@ -25723,8 +25883,10 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push/results_repository_push_receipt"
+        ]
       },
       "gap": [
         "T-157"
@@ -25732,45 +25894,52 @@
       "language": "Ruby",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_results_repository_push"
+      ],
       "unbound_datasets": [
         "job_detailed_finding_report/detailed_finding_reports",
         "job_document_issue_analysis/document_issue_ledger",
@@ -25868,8 +26037,10 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push/results_repository_push_receipt"
+        ]
       },
       "gap": [
         "T-157"
@@ -25877,45 +26048,52 @@
       "language": "Rust",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_results_repository_push"
+      ],
       "unbound_datasets": [
         "job_detailed_finding_report/detailed_finding_reports",
         "job_document_issue_analysis/document_issue_ledger",
@@ -26013,8 +26191,10 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push/results_repository_push_receipt"
+        ]
       },
       "gap": [
         "T-157"
@@ -26022,45 +26202,52 @@
       "language": "Shell",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_results_repository_push"
+      ],
       "unbound_datasets": [
         "job_detailed_finding_report/detailed_finding_reports",
         "job_document_issue_analysis/document_issue_ledger",
@@ -26158,8 +26345,10 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push/results_repository_push_receipt"
+        ]
       },
       "gap": [
         "T-157"
@@ -26167,45 +26356,52 @@
       "language": "Swift",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_results_repository_push"
+      ],
       "unbound_datasets": [
         "job_detailed_finding_report/detailed_finding_reports",
         "job_document_issue_analysis/document_issue_ledger",
@@ -26303,8 +26499,10 @@
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push/results_repository_push_receipt"
+        ]
       },
       "gap": [
         "T-157"
@@ -26312,45 +26510,52 @@
       "language": "TypeScript",
       "mcp_tools": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
       },
       "producers": {
         "basis": "producer selectors or target-independent contracts; dataset-language coverage is not asserted",
         "gaps": [
           "T-157"
         ],
-        "state": "gap",
-        "values": []
+        "state": "partial",
+        "values": [
+          "job_results_repository_push"
+        ]
       },
       "retrieval_indexes": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
+        "gaps": [],
+        "state": "not_applicable",
         "values": []
       },
       "review_roles": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
       },
       "stages": {
         "basis": "candidate dataset declarations",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "artifact_only"
+        ]
       },
-      "target_independent_producers": [],
+      "target_independent_producers": [
+        "job_results_repository_push"
+      ],
       "unbound_datasets": [
         "job_detailed_finding_report/detailed_finding_reports",
         "job_document_issue_analysis/document_issue_ledger",
