@@ -61,6 +61,7 @@ from appsec_review.jobs.build_bookkeeping import (
     BookkeepingExclusions, bookkeeping_reason, cargo_profile_directories,
 )
 from appsec_review.config.build_outputs import BuildOutputPolicy
+from appsec_review.config.windows_build_script import build_windows_script_argv, parse_windows_build_script
 from appsec_review.config.windows_msvc import parse_windows_msvc
 from appsec_review.jobs.build_discovery import (
     copied_source_symlink, ensure_declared_build_dir, native_build_capability_gap, validate_build_recipe,
@@ -1691,10 +1692,25 @@ def load_accepted_builds(run_root: Path, *, for_execution: bool = False) -> Mapp
             "project_build_artifact_sha256": artifact_sha}
 
 
+def configured_windows_build_script_recipe(unit_config_settings: Mapping[str, Any]) -> dict[str, Any] | None:
+    if not isinstance(unit_config_settings, Mapping):
+        raise ValueError("unit_config_settings must be a mapping")
+    ws = parse_windows_build_script(unit_config_settings.get("windows_build_script"))
+    if ws is None:
+        return None
+    return {
+        "build_commands": [build_windows_script_argv(ws)],
+        "working_directory": ws.working_directory,
+        "timeout_seconds": ws.timeout_seconds,
+        "provenance": "operator-windows-build-script",
+    }
+
+
 def _validate_config(context, _result) -> None:
     from appsec_review.config.unity import parse_unity_build_settings
     parse_unity_build_settings(context.config.settings.get("unity"))
     parse_windows_msvc(context.config.settings.get("windows_msvc"))
+    parse_windows_build_script(context.config.settings.get("windows_build_script"))
     parse_build_repair_bounds(context.config.settings.get("repair_bounds"))
     expected = ("plan", "image", "static_dispatch", "probe", "build_dispatch", "acceptance")
     if tuple(context.config.steps) != expected:

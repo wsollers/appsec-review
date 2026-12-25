@@ -43,6 +43,7 @@ POST_GATHER_JOBS = frozenset({
     "job_final_report_publication",
     "job_detailed_finding_report",
     "job_openvex_export",
+    "job_results_repository_push",
 })
 _PRE_DOC_NAV_JOBS = frozenset({
     "job_review_package_assembly",
