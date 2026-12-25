@@ -89,8 +89,16 @@ function Invoke-WslBash {
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $out = @($Script | wsl.exe -d $WslDistro -- bash -e 2>$null)
-        return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Lines = $out; Text = ($out -join "`n").Trim() }
+        # Windows PowerShell ends piped text with CRLF; the trailing comment absorbs that CR
+        # so it never becomes part of the last command's final argument.
+        $payload = ($Script -replace "`r", '') + "`n#"
+        $all = @($payload | wsl.exe -d $WslDistro -- bash -e 2>&1)
+        $exitCode = $LASTEXITCODE
+        $err = @($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() })
+        $out = @($all | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] })
+        return [pscustomobject]@{
+            ExitCode = $exitCode; Lines = $out; Text = ($out -join "`n").Trim(); ErrorText = ($err -join "`n").Trim()
+        }
     } finally {
         $ErrorActionPreference = $prev
     }
@@ -297,7 +305,7 @@ bash scripts/review-start.sh --profile '$Profile' --target '$Target' $flagStr
 "@
     $launchOutput = $launchRes.Text
     if ($launchRes.ExitCode -ne 0) {
-        throw "scripts/review-start.sh failed ($($launchRes.ExitCode)): $launchOutput"
+        throw "scripts/review-start.sh failed ($($launchRes.ExitCode)): $launchOutput $($launchRes.ErrorText)"
     }
     Add-StepRecord -Name 'launch_review' -Status 'SUCCEEDED' -Detail $(if ($DryRun.IsPresent) { 'Dry-run completed' } else { 'Review launched' })
 }
