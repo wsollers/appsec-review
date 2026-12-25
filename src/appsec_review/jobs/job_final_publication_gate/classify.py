@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
+from appsec_review.review.accounting import describe_incomplete
 from appsec_review.review.decision_audit import contracts as audit_contracts
 from appsec_review.review.decision_audit.reader import AcceptedAudit
 from appsec_review.review.models import IntegrityError
@@ -93,10 +94,6 @@ def package_counts(packages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return {"total": len(packages), **counts, "exact": True}
 
 
-def _percent(value: float) -> str:
-    return f"{value:.3f}"
-
-
 def limitations(verified: Mapping[str, Any], packages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Every named limitation, in a fixed order; ``gap`` ones make the publication non-clean."""
     review, accounting = verified["review"], verified["accounting"]
@@ -115,9 +112,9 @@ def limitations(verified: Mapping[str, Any], packages: Sequence[Mapping[str, Any
         add("review_empty", "gap", "The inference review produced no claims. An empty result is not evidence that the "
             "target is free of defects.", 0)
     if review["review_incomplete"]:
-        add("review_incomplete", "gap", f"The review gap ratio {_percent(accounting['gap_ratio'])} exceeds the configured "
-            f"threshold {_percent(accounting['incomplete_gap_ratio'])}; no consumer may present this review as complete.",
-            gaps)
+        detail = describe_incomplete({**accounting, "lanes": verified["lanes"]})
+        add("review_incomplete", "gap", f"The review is incomplete: {detail}. No consumer may present this review as "
+            "complete.", gaps)
     degraded = [lane for lane in verified["lanes"] if lane["outcome"] in {"DEGRADED", "FAILED", "CANCELED"}]
     if degraded:
         detail = "; ".join(f"{lane['lane']} {lane['outcome']} ({lane['gapped_cells']} gapped cells, "

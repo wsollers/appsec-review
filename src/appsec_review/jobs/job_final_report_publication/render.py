@@ -672,7 +672,8 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
               *([f"- decision pending: {block['by_status']['decision_pending']} finding(s) have no technical severity "
                  "yet, so they are neither ship-blocking nor cleared; each is marked below with what is missing"]
                 if block["by_status"]["decision_pending"] else []),
-              f"- gap ratio {accounting['gap_ratio']:.3f} (incomplete above {accounting['incomplete_gap_ratio']:.3f}); "
+              f"- gap ratio of the whole review {accounting['gap_ratio']:.3f}; the review is incomplete if this or any "
+              f"one lane is above {accounting['incomplete_gap_ratio']:.3f}; "
               f"gaps by class: {_counts({k: v for k, v in accounting['gaps_by_class'].items() if v})}", ""]
     lines += _dimensions(radar)
     lines += _roadmap(report)

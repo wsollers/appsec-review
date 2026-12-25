@@ -160,6 +160,20 @@ def _combine(outcomes: list[PoolOutcome]) -> PoolOutcome:
     return PoolOutcome.DEGRADED
 
 
+def describe_incomplete(accounting: Mapping[str, Any]) -> str:
+    """Name each gap ratio that made a review incomplete, from the JSON form of its accounting.
+
+    One lane over the threshold is enough, so the ratio of the whole review alone can look acceptable.
+    """
+    limit, overall = accounting["incomplete_gap_ratio"], accounting["gap_ratio"]
+    over = [f"{lane['lane']} lane {lane['gap_ratio']:.3f}" for lane in accounting.get("lanes", ())
+            if lane.get("review_incomplete")]
+    if overall > limit or not over:
+        over.insert(0, f"whole review {overall:.3f}")
+        return f"gap ratio above the threshold {limit:.3f}: {', '.join(over)}"
+    return f"gap ratio above the threshold {limit:.3f}: {', '.join(over)} (whole review {overall:.3f})"
+
+
 def exact_accounting(projection: Projection, expected_cells: Mapping[str, Lane],
                      expected_packages: Mapping[str, Lane], *, incomplete_gap_ratio: float,
                      lead_accounting: Mapping[str, Mapping[str, Any]] | None = None) -> Accounting:

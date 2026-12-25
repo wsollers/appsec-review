@@ -580,6 +580,8 @@ def _load_degraded_accepted_review(
                 "gapped_cells": 0,
                 "gapped_packages": 1,
                 "cells_missing": 0,
+                "gap_ratio": 1.0,
+                "review_incomplete": True,
             }
             for lane_item in Lane
         ],
@@ -807,7 +809,8 @@ def load_accepted_review(run_root: Path, schemas: SchemaSet, *, max_packages: in
         "accounting": {key: accounting[key] for key in (
             "outcome", "review_incomplete", "incomplete_gap_ratio", "gap_ratio", "claims_total",
             "duplicate_proposals", "claims_by_state", "gaps_by_class")},
-        "lanes": [{key: lane[key] for key in ("lane", "outcome", "gapped_cells", "gapped_packages", "cells_missing")}
+        "lanes": [{key: lane[key] for key in ("lane", "outcome", "gapped_cells", "gapped_packages", "cells_missing",
+                                              "gap_ratio", "review_incomplete")}
                   for lane in accounting["lanes"]],
         "ship_block": {"policy": review["ship_block"]["policy"], "policy_sha256": review["ship_block"]["policy_sha256"],
                        "by_status": review["ship_block"]["by_status"], "by_lane": review["ship_block"]["by_lane"]},

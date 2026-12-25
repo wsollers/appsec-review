@@ -181,7 +181,7 @@ disabled-by-policy capability and never change either. `compile_only_nonexecutio
 | --- | --- | --- |
 | `review_degraded` | gap | The review status is `DEGRADED`. |
 | `review_empty` | gap | The review status is `EMPTY`; an empty result is not a clean verdict. |
-| `review_incomplete` | gap | The review's gap ratio exceeded `lanes.incomplete_gap_ratio`; no consumer may present the review as complete. |
+| `review_incomplete` | gap | The gap ratio of the whole review or of one lane exceeded `lanes.incomplete_gap_ratio`; the statement names each one that did. No consumer may present the review as complete. |
 | `lane_degraded` | gap | A lane's outcome is `DEGRADED`, `FAILED` or `CANCELED`. |
 | `gaps_recorded` | gap | The claim ledger holds any gap, with counts by class. |
 | `coverage_incomplete` | gap | Any lane B coverage cell is not `reviewed` (`gap`, `not_launched`). |
