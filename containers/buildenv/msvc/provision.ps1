@@ -28,16 +28,37 @@ foreach ($file in $files) {
 }
 if ($expected.Count -ne 0) { throw 'Incomplete offline layout' }
 
+# Install pinned Microsoft Root CAs from the hash-verified offline layout so offline
+# Authenticode and channel verification succeed inside Server Core without internet access.
+$pinnedMsRoots = @('3B1EFD3A66EA28B16697394703A72CA340A05BD5','8F43288AD272F3103B6FB1428485EA3014C0BCFE')
+if (Test-Path -LiteralPath 'C:\layout\certificates' -PathType Container) {
+    $rootStore = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root','LocalMachine')
+    $rootStore.Open('ReadWrite')
+    try {
+        foreach ($certFile in Get-ChildItem -LiteralPath 'C:\layout\certificates' -Filter '*.cer' -File) {
+            $certObj = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($certFile.FullName)
+            if ($certObj.Thumbprint -notin $pinnedMsRoots) {
+                throw "Refusing unpinned layout certificate thumbprint $($certObj.Thumbprint)"
+            }
+            $rootStore.Add($certObj)
+        }
+    } finally {
+        $rootStore.Close()
+    }
+}
+
 $bootstrap = 'C:\layout\vs_buildtools.exe'
 $sig = Get-AuthenticodeSignature -LiteralPath $bootstrap
 if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(?:^|, )O=Microsoft Corporation(?:,|$)') {
     throw 'Untrusted Visual Studio bootstrapper'
 }
-$proc = Start-Process -FilePath $bootstrap -Wait -PassThru -ArgumentList @('--quiet','--wait','--norestart','--nocache',
+$proc = Start-Process -FilePath $bootstrap -PassThru -ArgumentList @('--quiet','--wait','--norestart','--nocache',
     '--noWeb','--noUpdateInstaller','--installPath','C:\BuildTools',
     '--channelUri','C:\layout\ChannelManifest.json','--installChannelUri','C:\layout\ChannelManifest.json',
     '--add','Microsoft.VisualStudio.Workload.VCTools','--add','Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
     '--add',$env:SDK_COMPONENT)
+$null = $proc.Handle
+$proc.WaitForExit()
 if ($proc.ExitCode -notin @(0,3010)) { throw "Visual Studio setup exit $($proc.ExitCode)" }
 
 $vcs = @(Get-ChildItem -Directory 'C:\BuildTools\VC\Tools\MSVC')
