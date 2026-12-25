@@ -516,6 +516,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5297 | [Build parallel Windows tool containers to eliminate WSL Plan 9 I/O overhead](#t-5297-build-parallel-windows-tool-containers-to-eliminate-wsl-plan-9-io-overhead) | windows | open |
 | T-5298 | [Support target text that is not UTF-8 in remediation patches and build descriptors](#t-5298-support-target-text-that-is-not-utf-8-in-remediation-patches-and-build-descriptors) | evidence | open |
 | T-5300 | [Answer CPG slice and call-path queries from the shard instead of memory](#t-5300-answer-cpg-slice-and-call-path-queries-from-the-shard-instead-of-memory) | graph | open |
+| T-5301 | [Free the leases of a killed step process or stack](#t-5301-free-the-leases-of-a-killed-step-process-or-stack) | pipeline | open |
 
 ## Active entries
 
@@ -6884,6 +6885,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** answer both tools from the shard's own tables: name and path lookup through an indexed column or the shard's search table, neighbours through the relation indexes, precomputed paths by key, with the existing depth, hop, state and deadline bounds. Keep the result ids, ordering, cursors and gaps the same as the in-memory path. Then remove the row bound.
 - **Done when:** a unit test shows both tools returning identical responses from the disk-backed and the in-memory path on one fixture, and a memory check shows that a query's peak does not grow with the number of rows in the shard.
 - **Refs:** `src/appsec_review/retrieval/graph.py` (`_load_accepted_alternate_cpg`, `_MAX_LOADED_CPG_ROWS`, `query_cpg_slice`, `query_call_paths`), `src/appsec_review/jobs/job_code_graph_index/alternate_cpg.py` (`load_cpg_from_sqlite`), `src/appsec_review/retrieval/core.py` (query preload), `docs/jobs/markdown/job_code_graph_index.md`.
+
+### T-5301 — Free the leases of a killed step process or stack
+
+- **State:** open
+- **Area:** pipeline
+- **Why:** a resource lease is freed by the process that took it, or by the step process when that worker dies. If the step process or its container is killed, nothing frees the lease, and it holds CPU and memory until later jobs time out waiting. Another container cannot tell that the owner is dead, because process ids are local to a container.
+- **Scope:** Record which container an owner ran in. Before the first job of a run starts, free leases whose owner's container is confirmed gone and whose tool containers are confirmed stopped. Leave persistent leases and image builds to their own reconcilers.
+- **Done when:** a unit test kills a step process that holds a lease, and the next run frees it before its first job. A second shows that an owner in another, running container keeps its lease.
+- **Refs:** `src/appsec_review/runtime/resources.py`, `src/appsec_review/runtime/runner.py`, `docs/operations/recovery-repair.md`
 
 ## Legacy backlog
 
