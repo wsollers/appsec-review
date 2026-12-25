@@ -1041,8 +1041,8 @@ def _run_invocation(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalo
                     events=unit.job.events, unit_id=unit.unit_id)
                 outcome.native_outputs.append(retained.as_dict())
                 raise RuntimeError(f"{adapter.tool_id} parser incompatibility{subject}") from None
-            assembled_truncated = (adapter.tool_id == "tool-blint"
-                                   and bool(json.loads(payload).get("truncated")))
+            assembled = json.loads(payload) if adapter.tool_id == "tool-blint" else {}
+            assembled_truncated = bool(assembled.get("truncated") or assembled.get("skipped_metadata"))
             retained = retain_native_output(
                 unit.job.run_root, output, parser_identity=adapter.parser_identity,
                 complete=not assembled_truncated and not (

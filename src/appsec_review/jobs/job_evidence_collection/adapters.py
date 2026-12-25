@@ -1839,7 +1839,12 @@ def _blint_parser(payload: bytes) -> list[dict[str, Any]]:
         })
     if document.get("truncated"):
         records.append({"gap_only": True, "coverage_gap": "blint report assembly was truncated"})
-    if not document.get("analyzed"):
+    skipped = document.get("skipped_metadata") or []
+    records.extend({"gap_only": True, "coverage_gap": (
+        f"blint hardening properties were not read for {item['report'].removesuffix(blint_report.METADATA_SUFFIX)}: "
+        f"its {item['size_bytes']}-byte report exceeds the {blint_report.MAX_METADATA_BYTES}-byte limit")}
+        for item in skipped)
+    if not document.get("analyzed") and not skipped:
         records.append({"gap_only": True,
                         "coverage_gap": "blint produced no per-binary analysis report for the selected binaries"})
     return records
