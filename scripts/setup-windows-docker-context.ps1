@@ -21,6 +21,16 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function Ensure-WslKeepalive {
+    param([Parameter(Mandatory = $true)][string]$Distro)
+    $existing = @(Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" -ErrorAction SilentlyContinue | Where-Object {
+        $_.CommandLine -and $_.CommandLine -match [regex]::Escape($Distro) -and $_.CommandLine -match 'sleep\s+infinity'
+    })
+    if ($existing.Count -eq 0) {
+        Start-Process -FilePath 'wsl.exe' -ArgumentList @('-d', $Distro, '--', 'sleep', 'infinity') -WindowStyle Hidden | Out-Null
+    }
+}
+
 function Invoke-NativeCapture {
     param([Parameter(Mandatory = $true)][string]$FilePath, [string[]]$Arguments = @())
     $prev = $ErrorActionPreference
@@ -43,7 +53,7 @@ if ([string]::IsNullOrWhiteSpace($WslOwnerAccount)) {
 
 # Wake the WSL distro and start a background sleep-infinity keepalive so vmIdleTimeout does not stop it.
 $null = Invoke-NativeCapture -FilePath 'wsl.exe' -Arguments @('-d', $WslDistro, '--', 'true')
-Start-Process -FilePath 'wsl.exe' -ArgumentList @('-d', $WslDistro, '--', 'sh', '-c', 'pgrep -f "appsec-wsl-keepalive" >/dev/null || exec -a appsec-wsl-keepalive sleep infinity') -WindowStyle Hidden | Out-Null
+Ensure-WslKeepalive -Distro $WslDistro
 
 $routeRes = Invoke-NativeCapture -FilePath 'wsl.exe' -Arguments @('-d', $WslDistro, '--', 'ip', 'route', 'show', 'default')
 $routeLine = if ($routeRes.Lines.Count -gt 0) { [string]$routeRes.Lines[0] } else { '' }
@@ -167,7 +177,10 @@ function Write-BootLog([string]`$msg) {
 }
 try {
     Write-BootLog "Waking WSL distro '$WslDistro' + starting keepalive as `$([Security.Principal.WindowsIdentity]::GetCurrent().Name)..."
-    Start-Process -FilePath 'wsl.exe' -ArgumentList @('-d', '$WslDistro', '--', 'sh', '-c', 'pgrep -f "appsec-wsl-keepalive" >/dev/null || exec -a appsec-wsl-keepalive sleep infinity') -WindowStyle Hidden | Out-Null
+    `$existing = @(Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" -ErrorAction SilentlyContinue | Where-Object { `$_.CommandLine -and `$_.CommandLine -match [regex]::Escape('$WslDistro') -and `$_.CommandLine -match 'sleep\s+infinity' })
+    if (`$existing.Count -eq 0) {
+        Start-Process -FilePath 'wsl.exe' -ArgumentList @('-d', '$WslDistro', '--', 'sleep', 'infinity') -WindowStyle Hidden | Out-Null
+    }
     Start-Sleep -Seconds 3
     `$prev = `$ErrorActionPreference; `$ErrorActionPreference = 'Continue'
     try { `$routeLines = @(wsl.exe -d '$WslDistro' -- ip route show default 2>`$null) } finally { `$ErrorActionPreference = `$prev }

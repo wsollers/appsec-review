@@ -45,6 +45,16 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function Ensure-WslKeepalive {
+    param([Parameter(Mandatory = $true)][string]$Distro)
+    $existing = @(Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" -ErrorAction SilentlyContinue | Where-Object {
+        $_.CommandLine -and $_.CommandLine -match [regex]::Escape($Distro) -and $_.CommandLine -match 'sleep\s+infinity'
+    })
+    if ($existing.Count -eq 0) {
+        Start-Process -FilePath 'wsl.exe' -ArgumentList @('-d', $Distro, '--', 'sleep', 'infinity') -WindowStyle Hidden | Out-Null
+    }
+}
+
 function Invoke-NativeCapture {
     param([Parameter(Mandatory = $true)][string]$FilePath, [string[]]$Arguments = @())
     $prev = $ErrorActionPreference
@@ -93,24 +103,17 @@ if ($RecycleWsl.IsPresent) {
 
     if ($runningDistros -contains $WslDistro) {
         # Refuse if a Dagster run is STARTED, and require clean lifecycle stop!
+        # scripts/stack-stop.sh runs ops.py stack-stop -> guard_active_runs across all non-terminal states!
         $guardStop = @"
 set -euo pipefail
 cd $WslCheckout
 if docker ps --format '{{.Names}}' 2>/dev/null | grep -q '^appsec-review-dagster-wsl-'; then
-    active=`$(.venv/bin/python deploy/dagster/bin/ops.py status 2>/dev/null | grep -c 'STARTED' || true)
-    if [ "`$active" -gt 0 ]; then
-        echo "ACTIVE_RUNS=`$active"
-        exit 42
-    fi
-    .venv/bin/python deploy/dagster/bin/lifecycle.py stop
+    bash scripts/stack-stop.sh
 fi
 "@
         $stopRes = Invoke-WslBash -Script $guardStop
-        if ($stopRes.ExitCode -eq 42) {
-            throw "Refusing -RecycleWsl: an active STARTED Dagster review run is in progress in '$WslDistro'."
-        }
         if ($stopRes.ExitCode -ne 0) {
-            throw "Failed stopping Dagster stack cleanly before WSL recycle (exit $($stopRes.ExitCode))."
+            throw "Refusing -RecycleWsl: scripts/stack-stop.sh refused or failed (exit $($stopRes.ExitCode)): $($stopRes.Text)"
         }
     }
 
@@ -123,11 +126,11 @@ fi
     }
     Start-Sleep -Seconds 3
     $null = Invoke-NativeCapture -FilePath 'wsl.exe' -Arguments @('-d', $WslDistro, '--', 'true')
-    Start-Process -FilePath 'wsl.exe' -ArgumentList @('-d', $WslDistro, '--', 'sh', '-c', 'pgrep -f "appsec-wsl-keepalive" >/dev/null || exec -a appsec-wsl-keepalive sleep infinity') -WindowStyle Hidden | Out-Null
+    Ensure-WslKeepalive -Distro $WslDistro
     Add-StepRecord -Name 'recycle_wsl' -Status 'SUCCEEDED' -Detail "Recycled via '$recycleMode' and started keepalive for '$WslDistro'"
 } else {
     $null = Invoke-NativeCapture -FilePath 'wsl.exe' -Arguments @('-d', $WslDistro, '--', 'true')
-    Start-Process -FilePath 'wsl.exe' -ArgumentList @('-d', $WslDistro, '--', 'sh', '-c', 'pgrep -f "appsec-wsl-keepalive" >/dev/null || exec -a appsec-wsl-keepalive sleep infinity') -WindowStyle Hidden | Out-Null
+    Ensure-WslKeepalive -Distro $WslDistro
     Add-StepRecord -Name 'wake_wsl' -Status 'SUCCEEDED' -Detail "Confirmed '$WslDistro' is responsive with keepalive active"
 }
 
@@ -217,7 +220,7 @@ if [ "`$non_log_files" -eq 0 ]; then
     exit 2
 fi
 if [ -n '$ExpectedGitHubLogin' ]; then
-    if ! grep -Rqi '$ExpectedGitHubLogin' "`$cop_home" 2>/dev/null; then
+    if ! grep -Rqi --exclude-dir=logs '$ExpectedGitHubLogin' "`$cop_home" 2>/dev/null; then
         echo "ACCOUNT_MISMATCH:`$cop_home"
         exit 3
     fi
