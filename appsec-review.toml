@@ -4324,6 +4324,26 @@ workers = 1
 workers = 1
 [jobs.job_detailed_finding_report.steps.acceptance.tasks.publish_handoff]
 
+# Results repository push: optional terminal export of sealed publication artifacts to an
+# operator-authorized private repository under william-sollers_xbox/. Disabled by default.
+[jobs.job_results_repository_push]
+name = "results_repository_push"
+workers = 1
+
+[jobs.job_results_repository_push.settings]
+enabled = false
+repository = ""
+branch = "main"
+destination_prefix = "runs"
+token_env = "APPSEC_XBOX_PUSH_TOKEN"
+max_files = 10000
+max_total_bytes = 536870912
+timeout_seconds = 600
+
+[jobs.job_results_repository_push.steps.publish]
+workers = 1
+[jobs.job_results_repository_push.steps.publish.tasks.push_results]
+
 # End-of-review telemetry report: one LaTeX/PDF rollup of a run's telemetry, runtimes and metrics, written
 # under runs/<id>/data/telemetry/report/ through the pinned tool-report-latex image (the dossier pin).
 # It reads the run's telemetry read-only; a rendering failure is a receipt gap, never a run failure.

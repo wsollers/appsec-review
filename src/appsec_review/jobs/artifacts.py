@@ -3673,6 +3673,23 @@ OPENVEX_EXPORT_ACCOUNTING = Artifact(
     description='OpenVEX export completeness and reconciliation summary.',
 )
 
+# 52. job_results_repository_push
+RESULTS_REPOSITORY_PUSH_RECEIPT = Artifact(
+    job='job_results_repository_push',
+    name='results_repository_push_receipt',
+    pattern='*.json',
+    kind='json',
+    schema='appsec-review/results-repository-push/1',
+    step='publish',
+    family='inference_review',
+    disposition='artifact_only',
+    authority='operational',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Immutable receipt of terminal run results pushed to the authorized private results repository.',
+)
+
 # ---------------------------------------------------------------------------
 # Canonical per-job produces mapping (all 51 jobs)
 # ---------------------------------------------------------------------------
@@ -3992,4 +4009,5 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         OPENVEX_DOCUMENTS,
         OPENVEX_EXPORT_ACCOUNTING,
     ),
+    "job_results_repository_push": (RESULTS_REPOSITORY_PUSH_RECEIPT,),
 })

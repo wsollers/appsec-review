@@ -111,6 +111,7 @@ def builtin_registry(*, validate: bool = False) -> JobRegistry:
     from appsec_review.jobs.job_project_build import build_job as build_project_build
     from appsec_review.jobs.job_remediation_planning import build_job as build_remediation_planning
     from appsec_review.jobs.job_remediation_validation import build_job as build_remediation_validation
+    from appsec_review.jobs.job_results_repository_push import build_job as build_results_repository_push
     from appsec_review.jobs.job_review_data_indexing import build_job as build_review_data_indexing
     from appsec_review.jobs.job_review_intake import build_job as build_intake
     from appsec_review.jobs.job_review_package_assembly import build_job as build_review_package_assembly
@@ -203,6 +204,7 @@ def builtin_registry(*, validate: bool = False) -> JobRegistry:
     registry.register("job_remediation_validation", lambda: build_remediation_validation(infer=infer))
     registry.register("job_final_report_publication", build_final_report_publication)
     registry.register("job_detailed_finding_report", build_detailed_finding_report)
+    registry.register("job_results_repository_push", build_results_repository_push)
     if validate:
         registry.validate_contracts()
     return registry
