@@ -36,6 +36,7 @@ import re
 import subprocess
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from appsec_review.indexing.history_coverage import NOT_PRODUCED, history_coverage
 from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded, ProviderError,
@@ -158,6 +159,7 @@ class FileFact:
     other_leads: int                    # first-party leads outside the admission policy
     facets: tuple[str, ...] = ()        # closed collation tag ids (exposure:*, trust:*, ...)
     threat_tags: tuple[str, ...] = ()   # closed threat tag ids (capec:*)
+    history_gap: str | None = None      # reason word when no source with history owns the file
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,6 +209,9 @@ class BriefInputs:
     lead_counts_by_family: Mapping[str, int] = field(default_factory=dict)
     unadmitted_lead_counts: Mapping[str, int] = field(default_factory=dict)
     scanner_blind: bool = False
+    # state (available | partial | unavailable) and reason word of the history behind the first-party files
+    history: Mapping[str, str | None] = field(
+        default_factory=lambda: {"state": "unavailable", "reason": NOT_PRODUCED})
 
 
 HuntPlanInputs = BriefInputs
@@ -270,6 +275,7 @@ def gather_inputs(scope: Any, collection: Any, ranked: Sequence[RankedUnit], gra
         for item in getattr(collection, "excluded", ()):
             if item.lead.path:
                 counts[item.lead.path]["excluded"] += 1
+    history = history_coverage(scope.store, scope.producer("source_history").shards)
     files = []
     for source in scope.source_files:
         if source.disposition != FIRST_PARTY:
@@ -279,7 +285,8 @@ def gather_inputs(scope: Any, collection: Any, ranked: Sequence[RankedUnit], gra
             source.path, source.identity, source.language, component.component_id if component else None,
             lps.get(source.path), hotspot.get(source.path), counts[source.path]["admitted"],
             counts[source.path]["excluded"], counts[source.path]["other"],
-            tuple(sorted(facets.get(source.path, ()))), tuple(sorted(threat.get(source.path, ())))))
+            tuple(sorted(facets.get(source.path, ()))), tuple(sorted(threat.get(source.path, ()))),
+            history.gap_for(source.path)))
     first_party = {item.path for item in files}
     by_function: dict[str, Counter] = defaultdict(Counter)
     for fact in graph.facts.values():
@@ -344,6 +351,7 @@ def gather_inputs(scope: Any, collection: Any, ranked: Sequence[RankedUnit], gra
         lead_counts_by_family={} if scanner_blind else dict(sorted(family_counts.items())),
         unadmitted_lead_counts={} if scanner_blind else dict(sorted(unadmitted_counts.items())),
         scanner_blind=scanner_blind,
+        history=history.summary(sorted(first_party)),
     )
 
 
@@ -409,6 +417,7 @@ def build_brief(inputs: BriefInputs, bounds: BriefBounds, *, agents: int, max_ar
                         for item in listed_files if item.admitted_leads + item.excluded_leads + item.other_leads),
                        key=lambda row: (-row["admitted"], -row["other"], -row["excluded"], row["file"])))
     files_per_component = Counter(item.component_id for item in listed_files)
+    history_partial = inputs.history["state"] == "partial"
     document = {
         "schema": BRIEF_SCHEMA, "run_id": inputs.run_id, "manifest_sha256": inputs.manifest_sha256,
         "untrusted": UNTRUSTED_NOTICE,
@@ -419,12 +428,14 @@ def build_brief(inputs: BriefInputs, bounds: BriefBounds, *, agents: int, max_ar
         "stack": {"languages": dict(inputs.languages),
                   "build_units": [{"build_unit_id": unit, "languages": list(languages)}
                                   for unit, languages in inputs.build_units]},
+        "history": {"state": inputs.history["state"], "reason": inputs.history["reason"]},
         "files": [{"id": file_label[item.path], "path": item.path, "language": item.language,
                    "component_id": item.component_id, "complexity_points": item.lps, "hotspot_points": item.hotspot,
                    "leads": {"admitted": item.admitted_leads, "excluded": item.excluded_leads,
                              "other": item.other_leads},
                    "functions": functions_in.get(item.path, 0), "entry_points": entries_in.get(item.path, 0),
-                   "facets": list(item.facets), "threat_tags": list(item.threat_tags)}
+                   "facets": list(item.facets), "threat_tags": list(item.threat_tags),
+                   **({"history_gap": item.history_gap} if history_partial and item.history_gap else {})}
                   for item in sorted(listed_files, key=lambda item: int(file_label[item.path][1:]))],
         "functions": [{"id": function_label[item.identity], "name": _short(item.name, 160),
                        "file": file_label[item.path], "line": item.line, "sinks": item.sinks,

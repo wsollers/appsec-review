@@ -321,7 +321,8 @@ def _load_fixture_config(config: Path | None):
 
 def build_accepted_index_set(base: Path, *, run_id: str = RUN_ID, omit: Iterable[str] = (),
                              runs_dir: Path | None = None,
-                             seed: int | None = None, history_change_count: int = 9,
+                             seed: int | None = None, history_change_count: int = 9, history_score: float = 0.9,
+                             history_sources: dict[str, str | None] | None = None,
                              omit_feeds: Iterable[str] = (), stale_feeds: Iterable[str] = ("osv",),
                              kev_cves: Iterable[str] = KEV_CVES, nvd_records: Iterable[dict] = NVD_RECORDS,
                              mitre_weaknesses: dict[str, tuple] | None = None,
@@ -522,12 +523,18 @@ def build_accepted_index_set(base: Path, *, run_id: str = RUN_ID, omit: Iterable
     ids["history:parse"] = LogicalIdentity.derive(EntityKind.HISTORY_SIGNAL, SNAPSHOT,
                                                   {"scope": "file", "path": "native/src/parse.c"}).value
     ids["hotspot:parse"] = _identity(EntityKind.HOTSPOT, "hotspot:file:native/src/parse.c")
-    shard("history", "history", "git-history", {"job": "job_source_history_analysis", "vcs": "git"}, [
+    history_rows = [
         EntityRecord(LogicalIdentity.parse(ids["history:parse"]), "file:native/src/parse.c", "parse.c", "history",
-                     {"change_count": history_change_count, "sii": {"rank": 1, "tier": 1, "score": 0.9}},
+                     {"change_count": history_change_count, "sii": {"rank": 1, "tier": 1, "score": history_score}},
                      location("native/src/parse.c", 1)),
         EntityRecord(LogicalIdentity.parse(ids["hotspot:parse"]), "hotspot:file:native/src/parse.c", "parse.c",
-                     "hotspot", {"rank": 1, "tier": 1, "score": 0.8}, location("native/src/parse.c", 1))])
+                     "hotspot", {"rank": 1, "tier": 1, "score": 0.8}, location("native/src/parse.c", 1))]
+    # One shard per source root; a root with a reason has no history, as the history job records it.
+    for root, gap in (history_sources or {".": None}).items():
+        producer = {"job": "job_source_history_analysis", "vcs": "git", **({} if root == "." else {"source_id": root})}
+        shard("history", "history", "git-history" if root == "." else f"git-history-{root}", producer,
+              history_rows if gap is None else [],
+              coverage=("git-history", "unavailable" if gap else "complete", gap))
     tags = []
     for number, (path, tag) in enumerate((("svc/api/handler.py", "asvs:v5-input"),
                                           ("svc/api/handler.py", "cwe:89"), ("native/src/parse.c", "cwe:120"))):

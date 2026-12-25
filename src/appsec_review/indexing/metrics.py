@@ -3,14 +3,18 @@
 Each accepted priority item receives one vector joining the accepted history signal for the same
 file (exact path) or function (exact byte span) with the item's complexity features. Every metric
 names its scope, producer, algorithm version, language, window and source hash; a missing metric is
-``unavailable`` with a gap id, never zero. Vectors order review attention; they are never a finding
-severity. Definitions: ``docs/architecture/source-history-analysis.md`` and ``review-prioritization.md``.
+``unavailable`` with a gap id, never zero. ``history_unavailable:<reason>`` means the item's source has no
+history; ``history_scope_unmatched`` means it has history but none for that path or span. Vectors order
+review attention; they are never a finding severity. Definitions:
+``docs/architecture/source-history-analysis.md`` and ``review-prioritization.md``.
 """
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
+from appsec_review.indexing.history_coverage import REASON_PREFIX, history_coverage
 from appsec_review.indexing.products_base import AcceptedShards, Fact, Product
 
 
@@ -79,10 +83,14 @@ def build_metric_vectors(shards: AcceptedShards) -> Product:
             symbols[(row.location["path"], int(row.location["start_byte"]), int(row.location["end_byte"]))] = \
                 dict(row.payload)
     window_days = round(window_months * 30.4375) if window_months else None
-    if history and window_days is None:
+    coverage = history_coverage(shards, history)
+    if history and (reason := coverage.unavailable_reason(())) is not None:
+        product.partial(f"{REASON_PREFIX}{reason}: churn, entropy, fix-on-fix and SII are unknown, not zero")
+    elif history and window_days is None:
         product.partial("history window unavailable: no accepted hotspot entry published its window")
     history_gap = None if history else "history_index_unavailable"
     unmatched = 0
+    without_history: Counter[str] = Counter()
     for row in shards.entities(priority, ("priority_item",)):
         payload = row.payload
         if row.location is None:
@@ -91,15 +99,22 @@ def build_metric_vectors(shards: AcceptedShards) -> Product:
         path, sha, language = row.location["path"], row.location["file_sha256"], payload.get("language")
         source = (symbols.get((path, int(row.location["start_byte"]), int(row.location["end_byte"])))
                   if payload.get("scope") == "function" else files.get(path))
-        unmatched += source is None and bool(history)
+        source_gap = history_gap
+        if source is None and history:
+            if (reason := coverage.gap_for(path)) is not None:
+                without_history[reason] += 1
+                source_gap = REASON_PREFIX + reason
+            else:
+                unmatched += 1
+                source_gap = "history_scope_unmatched"
         metrics = [metric(name, row.identity, (source or {}).get(key), HISTORY_PRODUCER,
                           _HISTORY_ALGORITHMS.get(name, "appsec-review/history-change-rules/2"),
-                          gap=history_gap or ("history_scope_unmatched" if source is None else None),
+                          gap=source_gap,
                           window_days=window_days, language=language, source_sha256=sha)
                    for name, key in _HISTORY_METRICS]
         sii = (source or {}).get("sii") or {}
         metrics.extend(metric(name, row.identity, sii.get(key), HISTORY_PRODUCER, _HISTORY_ALGORITHMS[name],
-                              gap=history_gap or ("sii_not_ranked" if source else "history_scope_unmatched"),
+                              gap=source_gap or "sii_not_ranked",
                               window_days=window_days, language=language, source_sha256=sha)
                        for name, key in (("sii_score", "score"), ("sii_tier", "tier"), ("sii_rank", "rank")))
         features = payload.get("features") or {}
@@ -121,6 +136,8 @@ def build_metric_vectors(shards: AcceptedShards) -> Product:
             "accepted priority item joined to accepted history signal by exact path or byte span",
             row.identity, path, (row.identity,), "partial" if unavailable else "complete",
             row.source_location(shards.snapshot), f"metric vector {path} {payload.get('scope')} rank {payload.get('rank')}"))
+    for reason, count in sorted(without_history.items()):
+        product.partial(f"{count} priority item(s) belong to a source without history: {reason}")
     if unmatched:
         product.partial(f"{unmatched} priority item(s) have no history signal with the same path or byte span")
     product.counts = {"metric_vectors": len(product.facts), "history_files": len(files),

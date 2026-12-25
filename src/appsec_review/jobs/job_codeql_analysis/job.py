@@ -49,7 +49,7 @@ from appsec_review.provenance import (
     artifact_reference, common_metadata, retain_native_output, select_native,
     validate_observation_provenance,
 )
-from appsec_review.jobs.cataloging import source_fingerprint
+from appsec_review.jobs.cataloging import SCM_DIRECTORIES, is_perforce_client_path, source_fingerprint
 from appsec_review.jobs.job_evidence_collection.job import load_target_catalog
 from appsec_review.jobs.job_language_build import load_accepted_language_build
 from appsec_review.retrieval import (
@@ -769,7 +769,7 @@ def _copy_clean_target(unit: UnitContext, workspace: Path) -> None:
     workspace.mkdir(parents=True)
     for path in sorted(target.rglob("*")):
         relative = path.relative_to(target)
-        if any(part in {".git", ".hg", ".svn"} for part in relative.parts):
+        if any(part in SCM_DIRECTORIES for part in relative.parts) or is_perforce_client_path(target, relative):
             continue
         if path.is_symlink():
             raise FrameworkIntegrityError("CodeQL target contains an unsupported symlink")

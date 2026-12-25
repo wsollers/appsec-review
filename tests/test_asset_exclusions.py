@@ -133,6 +133,41 @@ def test_inventory_counts_excluded_assets_by_class_and_keeps_source_and_descript
         "policy": snapshot["excluded_assets"]["policy"], "classes": {}, "files": 0, "bytes": 0}
 
 
+def test_inventory_leaves_out_and_counts_perforce_client_files(tmp_path: Path) -> None:
+    target = tmp_path / "target"
+    kept = {
+        "src/main.c": "int main(void) { return 0; }\n",
+        ".p4ignore": "*.o\n",
+        "dataplane/router.p4": "P4PORT = 1\n",                 # the P4 language, whatever it holds
+        "src/p4_settings.py": "P4PORT = 'x'\nprint(P4PORT)\n",  # code, not only settings
+        "clip.mp4": "P4PORT=fixture\n",
+        "p4notes.txt": "P4PORT=fixture\n" + "# padding\n" * 500,  # above the bounded read
+        "p4config/readme.txt": "a directory name is not a client file\n",
+    }
+    client = {
+        ".p4config": "P4PORT=fixture-server:1666\n", "nested/deep/P4CONFIG.TXT": "P4USER=fixture-user\n",
+        ".p4enviro": "x", ".p4tickets": "x", "p4trust.txt": "x", ".p4aliases": "x", "home/.p4qt/settings.xml": "<x/>",
+        "tools/p4.env": "# local\nexport P4CLIENT=fixture-client\n\nP4PASSWD=fixture-word\n",
+    }
+    for path, text in kept.items():
+        (target / path).parent.mkdir(parents=True, exist_ok=True)
+        (target / path).write_text(text, encoding="utf-8")
+    clean = inventory(target)
+    assert "scm_client_files_excluded" not in clean
+    assert {item["path"] for item in clean["files"]} == set(kept)
+
+    for path, text in client.items():
+        (target / path).parent.mkdir(parents=True, exist_ok=True)
+        (target / path).write_text(text, encoding="utf-8")
+    snapshot = inventory(target)
+    assert snapshot["scm_client_files_excluded"] == len(client)
+    assert snapshot["files"] == clean["files"] and snapshot["source_metrics"] == clean["source_metrics"]
+    recorded = json.dumps(snapshot).lower()
+    assert not [path for path in client if path.lower() in recorded] and "fixture-" not in recorded
+    # Left out of analysis, still bound by the target's identity.
+    assert snapshot["snapshot"]["sha256"] != clean["snapshot"]["sha256"]
+
+
 def test_inventory_file_bound_is_one_central_setting(tmp_path: Path) -> None:
     assert inventory_max_file_bytes({}) == INVENTORY_FILE_BYTES_DEFAULT == 2 * 1024 * 1024
     assert Bounds().max_file_bytes == 16 * 1024 * 1024

@@ -333,15 +333,18 @@ def test_workspace_source_and_symlink_custody_guards(tmp_path: Path) -> None:
     with pytest.raises(FrameworkIntegrityError, match="source identity changed"):
         _verify_scope_sources(unit, _scope(({"path": "app.py", "sha256": "0" * 64},)))
 
-    # _copy_clean_target skips .git and rejects symlinks.
+    # _copy_clean_target skips .git and Perforce client files, and rejects symlinks.
     git_dir = unit.job.target_root / ".git"
     git_dir.mkdir()
     (git_dir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (unit.job.target_root / ".P4CONFIG").write_text("P4USER=fixture-user\n", encoding="utf-8")
+    (unit.job.target_root / ".p4ignore").write_text("*.o\n", encoding="utf-8")
     ws = tmp_path / "clean-ws"
     ws.mkdir()
     (ws / "stale.txt").write_text("old", encoding="utf-8")
     _copy_clean_target(unit, ws)
     assert (ws / "app.py").is_file() and not (ws / ".git").exists() and not (ws / "stale.txt").exists()
+    assert (ws / ".p4ignore").is_file() and not (ws / ".P4CONFIG").exists()
 
     link.symlink_to(src)
     with pytest.raises(FrameworkIntegrityError, match="unsupported symlink"):

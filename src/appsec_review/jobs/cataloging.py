@@ -3,7 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import os
-from pathlib import Path, PurePosixPath
+import re
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from appsec_review.config.exclusions import PathExclusions
@@ -19,6 +20,23 @@ LANGUAGES = {
 }
 SOURCE_METRICS_SEMANTICS = "appsec-review/source-counting/1"
 FILE_DISCOVERY_SEMANTICS = "appsec-review/file-discovery/1"
+SCM_DIRECTORIES = frozenset({".git", ".hg", ".svn"})
+# Perforce client state names a server, user and client and can hold a ticket or password. ``.p4ignore`` is
+# ordinary source configuration and is not listed. Names are compared lower-case.
+PERFORCE_CLIENT_FILES = frozenset({
+    ".p4config", "p4config", ".p4config.txt", "p4config.txt",
+    ".p4enviro", "p4enviro", ".p4enviro.txt", "p4enviro.txt",
+    ".p4tickets", "p4tickets", ".p4tickets.txt", "p4tickets.txt",
+    ".p4trust", "p4trust", ".p4trust.txt", "p4trust.txt",
+    ".p4aliases", "p4aliases", ".p4aliases.txt", "p4aliases.txt",
+})
+PERFORCE_CLIENT_DIRECTORIES = frozenset({".p4qt"})
+# P4CONFIG can name any file, so a small file whose name mentions Perforce is also read for P4 settings.
+MAX_PERFORCE_SETTINGS_BYTES = 4096
+_PERFORCE_NAME_HINT = re.compile(r"(?:^|[^a-z0-9])p4|perforce")
+_PERFORCE_SETTING = re.compile(r"(?:(?:export|set)\s+)?(P4[A-Za-z0-9_.:-]*)\s*=")
+_PERFORCE_CONNECTION = frozenset({
+    "P4PORT", "P4USER", "P4CLIENT", "P4PASSWD", "P4HOST", "P4TICKETS", "P4TRUST", "P4LOGINSSO"})
 PROJECT_FILES = {"pyproject.toml", "package.json", "pom.xml", "build.gradle", "build.gradle.kts",
                  "go.mod", "Cargo.toml", "Gemfile", "composer.json"}
 BUILD_FILES = {"Makefile", "makefile", "GNUmakefile", "CMakeLists.txt", "meson.build",
@@ -80,6 +98,26 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def is_perforce_client_path(root: Path, relative: PurePath) -> bool:
+    """Whether a target path is Perforce client state, by name or because it holds only P4 settings."""
+    parts = [part.lower() for part in relative.parts]
+    name = parts[-1]
+    if name in PERFORCE_CLIENT_FILES or not PERFORCE_CLIENT_DIRECTORIES.isdisjoint(parts):
+        return True
+    if name == ".p4ignore" or name.endswith(".p4") or not _PERFORCE_NAME_HINT.search(name):
+        return False
+    path = root / relative
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_PERFORCE_SETTINGS_BYTES:
+            return False
+        text = path.read_bytes().decode("utf-8-sig", errors="replace")
+    except OSError:
+        return False
+    lines = [line for raw in text.splitlines() if (line := raw.strip()) and not line.startswith("#")]
+    settings = [_PERFORCE_SETTING.match(line) for line in lines]
+    return all(settings) and any(item and item[1] in _PERFORCE_CONNECTION for item in settings)
+
+
 def _walk_files(root: Path, skip_directory: Callable[[Path], bool] | None = None) -> Iterator[Path]:
     """Yield deterministic target paths without retaining a whole-tree filename list."""
     def fail(error: OSError) -> None:
@@ -94,7 +132,7 @@ def _walk_files(root: Path, skip_directory: Callable[[Path], bool] | None = None
                 continue
             if candidate.is_symlink():
                 yield candidate
-            elif name not in {".git", ".hg", ".svn"}:
+            elif name not in SCM_DIRECTORIES:
                 kept.append(name)
         dirnames[:] = kept
         for name in sorted(filenames):
@@ -104,7 +142,8 @@ def _walk_files(root: Path, skip_directory: Callable[[Path], bool] | None = None
 def inventory(root: Path, bounds: Bounds = Bounds(), exclusions: PathExclusions | None = None) -> dict[str, Any]:
     """Catalog the target's files. ``exclusions`` (config/exclusions.py) leaves configured paths out;
     each is listed once under ``configured_exclusions`` with its pattern and scope, not as a gap.
-    Files excluded as a configured asset class are also totalled by class under ``excluded_assets``."""
+    Files excluded as a configured asset class are also totalled by class under ``excluded_assets``.
+    Perforce client files are left out and only counted: ``scm_client_files_excluded``, present when non-zero."""
     root = root.resolve(strict=True)
     exclusions = exclusions or PathExclusions()
     configured: list[dict[str, str]] = []
@@ -121,13 +160,14 @@ def inventory(root: Path, bounds: Bounds = Bounds(), exclusions: PathExclusions 
     source_metrics: list[dict[str, Any]] = []
     source_metric_gaps: list[dict[str, str]] = []
     source_metric_bytes = 0
+    scm_client_files = 0
     def skip_directory(path: Path) -> bool:
         relative = path.relative_to(root).as_posix()
         rule = exclusions.match_directory(relative)
         if rule is not None:
             configured.append({"path": relative + "/", **rule.as_dict()})
             return True
-        if not path.is_symlink() and path.name in {".git", ".hg", ".svn"}:
+        if not path.is_symlink() and path.name in SCM_DIRECTORIES:
             gaps.append({"path": relative, "reason": "excluded_directory"})
             excluded.add(relative)
             return True
@@ -144,6 +184,9 @@ def inventory(root: Path, bounds: Bounds = Bounds(), exclusions: PathExclusions 
                 total = asset_totals.setdefault(rule.asset_class, {"files": 0, "bytes": 0})
                 total["files"] += 1
                 total["bytes"] += path.lstat().st_size if not path.is_symlink() and path.is_file() else 0
+            continue
+        if is_perforce_client_path(root, PurePosixPath(relative)):
+            scm_client_files += 1
             continue
         descriptor = is_build_descriptor(PurePosixPath(relative))
         discovery["descriptors_matched"] += int(descriptor)
@@ -172,7 +215,7 @@ def inventory(root: Path, bounds: Bounds = Bounds(), exclusions: PathExclusions 
                     source_metric_bytes += size
             except (OSError, UnicodeError):
                 source_metric_gaps.append({"path": relative, "reason": "source_decode_failed"})
-        excluded_part = next((part for part in parts if part in {".git", ".hg", ".svn"}), None)
+        excluded_part = next((part for part in parts if part in SCM_DIRECTORIES), None)
         if excluded_part:
             prefix = Path(*parts[:parts.index(excluded_part) + 1]).as_posix()
             if prefix not in excluded:
@@ -235,6 +278,7 @@ def inventory(root: Path, bounds: Bounds = Bounds(), exclusions: PathExclusions 
             "source_metrics_semantics": SOURCE_METRICS_SEMANTICS,
             "source_metrics": source_metrics, "source_metric_gaps": source_metric_gaps,
             "file_discovery": file_discovery,
+            **({"scm_client_files_excluded": scm_client_files} if scm_client_files else {}),
             "configured_exclusions": sorted(configured, key=lambda item: item["path"]),
             "excluded_assets": {
                 "policy": "configured asset classes are excluded by file-name suffix; not a coverage gap",
@@ -245,13 +289,16 @@ def inventory(root: Path, bounds: Bounds = Bounds(), exclusions: PathExclusions 
 
 
 def raw_snapshot(root: Path) -> dict[str, Any]:
-    """Identify all target-owned regular bytes, including excluded/generated content."""
+    """Identify all target-owned regular bytes, including excluded/generated content.
+
+    Perforce client files count too: only a digest leaves this function, and the launch digest covers them.
+    """
     root = root.resolve(strict=True)
     digest = hashlib.sha256()
     count = total = 0
     for path in _walk_files(root):
         relative_path = path.relative_to(root)
-        if any(part in {".git", ".hg", ".svn"} for part in relative_path.parts):
+        if any(part in SCM_DIRECTORIES for part in relative_path.parts):
             continue
         relative = relative_path.as_posix()
         if path.is_symlink():

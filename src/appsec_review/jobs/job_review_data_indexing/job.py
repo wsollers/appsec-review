@@ -26,6 +26,7 @@ from appsec_review.indexing import fts_worker, input_matrix, matrix, products
 from appsec_review.indexing.behavior import PROJECTION_RULE as BEHAVIOR_PROJECTION_RULE
 from appsec_review.indexing.build_facts import build_command_facts, capture_events
 from appsec_review.indexing.derive import Derived, fact, publish_derived
+from appsec_review.indexing.history_coverage import history_coverage
 from appsec_review.indexing.inventory import InventoryInputs, accepted_owasp_publication, build_inventory, dataset_id
 from appsec_review.indexing.links import LINK_RULES, LinkContext, rule_versions
 from appsec_review.indexing.metrics import build_metric_vectors
@@ -1440,6 +1441,11 @@ def build_job(*, providers: Providers = registry_providers,
             elif query_set == "history_context":
                 inputs["metric_shards"] = ShardSet.identities([*view.select("history"), *view.select("priority")])
                 inputs["composition_rule"] = "final-fact-budget/1"
+                # Only a target with missing history enters the reuse identity: its earlier products named
+                # an unmatched record instead of the upstream reason.
+                if (history := view.select("history", shard_prefix="git-history")) \
+                        and history_coverage(view, history).names_gaps:
+                    inputs["history_gap_rule"] = "history-unavailable-reason/1"
 
                 def build() -> Derived:
                     return _bound_composed_product(merge_product(

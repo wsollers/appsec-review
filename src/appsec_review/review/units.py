@@ -26,6 +26,7 @@ from dataclasses import dataclass, replace
 import math
 from typing import Any
 
+from appsec_review.indexing.history_coverage import REASON_PREFIX, HistoryCoverage, history_coverage
 from appsec_review.retrieval.model import LogicalIdentity
 from appsec_review.jobs.job_review_prioritization.composite import COMPOSITE_SCORE_IDENTITY
 from appsec_review.review.dispositions import FIRST_PARTY
@@ -127,7 +128,8 @@ def context_entry(identity: str, role: str, shard_sha256: str | None = None, *,
 class Signal:
     signal: str
     value: int | None                 # integer points in [0, 1000]; None when unknown
-    reason: str | None                # None, "producer_unavailable", "no_record" or "feed_unavailable"
+    # None, "producer_unavailable", "no_record", "feed_unavailable" or "history_unavailable:<reason>"
+    reason: str | None
 
     @property
     def state(self) -> str:
@@ -386,6 +388,7 @@ def build_units(scope: AcceptedScope, collection: LeadCollection, *, unit_max_fi
         if lead.path is not None:
             by_path[lead.path].append(lead)
     rows = _signal_rows(scope, weights)
+    history = history_coverage(scope.store, scope.producer("source_history").shards)
     lead_families_available = any(collection.available.values())
     components = {item.component_id: item for item in scope.components}
     build_units = {item.build_unit_id: item for item in scope.build_units}
@@ -434,7 +437,8 @@ def build_units(scope: AcceptedScope, collection: LeadCollection, *, unit_max_fi
                     signals.append(Signal(signal, value, None if value is not None else "no_record"))
                     continue
                 values = [row["value"] for row in matched if row["value"] is not None]
-                signals.append(Signal(signal, max(values), None) if values else Signal(signal, None, "no_record"))
+                signals.append(Signal(signal, max(values), None) if values
+                               else Signal(signal, None, _no_value_reason(signal, history, members)))
             if lead_families_available:
                 signals.append(lead_hints(leads, weights))
             else:
@@ -447,14 +451,21 @@ def build_units(scope: AcceptedScope, collection: LeadCollection, *, unit_max_fi
                 source_ids=tuple(sources), leads=tuple(leads),
                 context=tuple(unique[key] for key in sorted(unique)), signals=tuple(signals)))
     if operations:
-        units = _operation_units(scope, units, operations, model_context or {}, weights, rows)
+        units = _operation_units(scope, units, operations, model_context or {}, weights, rows, history)
     units.sort(key=lambda item: item.key)
     return tuple(units)
 
 
+def _no_value_reason(signal: str, history: HistoryCoverage, paths: Iterable[str]) -> str:
+    """Name why no history was read when none covers ``paths``; otherwise the producer has no record."""
+    reason = history.unavailable_reason(paths) if _SIGNAL_PRODUCERS[signal] == "source_history" else None
+    return REASON_PREFIX + reason if reason else "no_record"
+
+
 def _operation_units(scope: AcceptedScope, units: list[ReviewUnit], operations: tuple[Operation, ...],
                      model_context: Mapping[str, tuple[Mapping[str, Any], ...]],
-                     weights: RankWeights, signal_rows: Mapping[str, list[dict[str, Any]]]) -> list[ReviewUnit]:
+                     weights: RankWeights, signal_rows: Mapping[str, list[dict[str, Any]]],
+                     history: HistoryCoverage) -> list[ReviewUnit]:
     """Keep whole-file fallback coverage; allocate a located lead to at most one exact operation."""
     assigned: set[str] = set()
     result: list[ReviewUnit] = []
@@ -479,7 +490,9 @@ def _operation_units(scope: AcceptedScope, units: list[ReviewUnit], operations: 
                 values = [row["value"] for row in signal_rows[signal.signal]
                           if row["path"] == operation.path and row["value"] is not None]
                 signals.append(Signal(signal.signal, max(values), None) if values
-                               else Signal(signal.signal, None, signal.reason or "no_record"))
+                               else signal if signal.reason == "producer_unavailable"
+                               else Signal(signal.signal, None,
+                                           _no_value_reason(signal.signal, history, (operation.path,))))
             elif signal.signal == "facets":
                 signals.append(Signal("facets", _facet_points(
                     [row for row in signal_rows["facets"] if row["path"] == operation.path], weights), None)
