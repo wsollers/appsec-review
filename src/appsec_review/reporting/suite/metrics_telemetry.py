@@ -13,6 +13,8 @@ from collections.abc import Mapping, Sequence
 import re
 from typing import Any
 
+from appsec_review.reporting.revision_display import revision_from_fields
+
 from ._common import (
     JOB_TO_STAGE,
     PALETTE,
@@ -3272,7 +3274,8 @@ def render_metrics_telemetry_html(bundle: Mapping[str, Any]) -> str:
     is_live = bool(run.get("is_live_snapshot"))
     profile = str(run.get("profile") or "—")
     target_root = str(run.get("target_root") or "—")
-    target_sha = str(run.get("target_sha") or "")
+    revision = revision_from_fields(run)
+    has_revision = revision.kind != "unknown"
     source_sha = str(run.get("source_sha256") or "")
     dagster_id = str(run.get("dagster_run_id") or "")
     observed_at = _fmt_short_ts(run.get("observed_at"))
@@ -3420,7 +3423,7 @@ def render_metrics_telemetry_html(bundle: Mapping[str, Any]) -> str:
         dag_lbl = f"{dag_lbl} ({disp_cnt} dispatches" + (f", root {root_dag_id[:8]}" if root_dag_id and root_dag_id != dagster_id else "") + ")"
     prov_items = [
         ("Dagster Run", dag_lbl),
-        ("Target SHA", target_sha[:12] if target_sha else "—"),
+        (revision.label, revision.short),
         ("Source SHA", source_sha[:12] if source_sha else "—"),
         ("Observed", observed_at),
         ("Extracted", extracted_at),
@@ -3497,14 +3500,14 @@ def render_metrics_telemetry_html(bundle: Mapping[str, Any]) -> str:
             <div class="hero-meta">
               <span>Profile: <strong class="mono">{esc(profile)}</strong></span>
               <span>Target: <strong class="mono">{esc(target_root)}</strong></span>
-              {f'<span>SHA: <strong class="mono">{esc(target_sha[:12])}</strong></span>' if target_sha else ''}
+              {f'<span>{esc(revision.label)}: <strong class="mono">{esc(revision.short)}</strong></span>' if has_revision else ''}
             </div>
           </div>
           <div class="hero-pills">
             <span class="hpill {status_pill_cls}">{esc(verdict_badge)}</span>
             <span class="hpill">Non-Failed {esc(non_failed_ratio)}</span>
             <span class="hpill mono">{esc(profile)}</span>
-            {f'<span class="hpill mono">{esc(target_sha[:10])}</span>' if target_sha else ''}
+            {f'<span class="hpill mono">{esc(revision.text)}</span>' if has_revision else ''}
           </div>
         </div>
       </div>

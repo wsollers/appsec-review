@@ -13,6 +13,8 @@ import math
 import re
 from typing import Any
 
+from appsec_review.reporting.revision_display import revision_from_fields
+
 from ._common import (
     PALETTE,
     PIPELINE_STAGES,
@@ -841,6 +843,7 @@ def _normalize_bundle(bundle: Mapping[str, Any]) -> dict[str, Any]:
             "source_sha_short": src_sha[:12] if src_sha else "—",
             "target_root": target_root,
             "target_sha": target_sha,
+            **revision_from_fields(s1).report_fields(),
             "dagster_run_id": dagster_id,
             "dagster_short": dagster_id[:8] if dagster_id else "—",
             "created_at": str(s1.get("created_at") or s1.get("start_timestamp") or ""),

@@ -547,6 +547,8 @@ class JobRunner:
         _ensure_nofile_soft_limit()
         self.config = config
         self._oom_guard = oom_guard
+        # Descriptive only: recorded in a new run's run.json, never part of a resume identity.
+        self.target_git_sha: str | None = None
         self.runs = RunStore(config.runtime.runs_dir)
         configure_operation_sampling(
             progress_interval_seconds=getattr(
@@ -596,6 +598,7 @@ class JobRunner:
                 run_root,
                 run_id=run_root.name,
                 target_sha=source_fingerprint,
+                target_git_sha=self.target_git_sha,
                 resolved_config_sha256=self.config.resolved_sha256,
                 profile=self.config.profile,
                 target_root=str(target_root.resolve()) if target_root is not None else None,

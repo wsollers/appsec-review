@@ -38,6 +38,7 @@ _INSTANCE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _STEP_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _ATTEMPT_DIR_RE = re.compile(r"^attempt_([0-9]{4,})$")
 ATTEMPT_DIR_RE = _ATTEMPT_DIR_RE
+_GIT_COMMIT_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _VALID_KINDS = frozenset({"file", "json", "jsonl", "sqlite", "dir"})
 
 
@@ -164,6 +165,11 @@ def run_metadata_path(run_root: Path) -> Path:
     return Path(run_root) / "run.json"
 
 
+def valid_git_commit(value: Any) -> str | None:
+    """``value`` if it is a full lowercase Git object id (SHA-1 or SHA-256), else ``None``."""
+    return value if isinstance(value, str) and _GIT_COMMIT_RE.fullmatch(value) else None
+
+
 def write_run_metadata(
     run_root: Path,
     *,
@@ -180,17 +186,19 @@ def write_run_metadata(
     """Write ``runs/<run_id>/run.json`` once at run initialization.
 
     ``target_sha`` is the digest of the target's files and never stands in for an unknown commit.
+    ``target_git_sha`` is the commit established at launch, and ``null`` when there is none.
     """
     path = run_metadata_path(run_root)
     if path.is_file():
         return path
     effective_fp = source_fingerprint if source_fingerprint != "none" or target_sha is None else target_sha
+    commit = valid_git_commit(target_git_sha)
     payload: dict[str, Any] = {
         "schema": RUN_METADATA_SCHEMA,
         "run_id": run_id,
         "created_at": created_at or datetime.now(UTC).isoformat(),
         "source_fingerprint": effective_fp,
-        "target_git_sha": target_git_sha or "none",
+        "target_git_sha": commit if commit != effective_fp else None,
         "resolved_config_sha256": resolved_config_sha256,
         "image_digests": dict(sorted((image_digests or {}).items())),
     }
@@ -781,6 +789,7 @@ __all__ = [
     "unlink_current_symlink",
     "unlink_job_current_symlinks",
     "unseal_tree",
+    "valid_git_commit",
     "validate_instance_name",
     "validate_job_id",
     "validate_relative_output_filename",
