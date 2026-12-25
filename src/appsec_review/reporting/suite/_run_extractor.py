@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from appsec_review.reporting.revision_display import run_revision
 from appsec_review.reporting.suite._common import (
     connect_sqlite_ro,
     discover_peer_runs,
@@ -207,7 +208,7 @@ def _normalize_gap_reason(raw: str, *, code: str = "", unit_id: str = "") -> str
     return text[:200]
 
 
-def _extract_target_display(target_root: str | None, resolved_cfg: Mapping[str, Any]) -> tuple[str, str]:
+def _extract_target_repo(target_root: str | None, resolved_cfg: Mapping[str, Any]) -> str:
     repo = ""
     tgt = resolved_cfg.get("target") if isinstance(resolved_cfg.get("target"), Mapping) else {}
     for cand in (
@@ -225,18 +226,7 @@ def _extract_target_display(target_root: str | None, resolved_cfg: Mapping[str, 
         norm = str(target_root).replace("\\", "/").rstrip("/")
         parts = [p for p in norm.split("/") if p]
         repo = parts[-1] if parts else norm
-    commit = ""
-    for cand in (
-        tgt.get("sha"),
-        tgt.get("commit"),
-        tgt.get("commit_sha"),
-        tgt.get("target_sha"),
-        resolved_cfg.get("target_sha"),
-    ):
-        if isinstance(cand, str) and cand.strip():
-            commit = cand.strip()[:12]
-            break
-    return repo or "unknown-target", commit
+    return repo or "unknown-target"
 
 
 def _status_duration_s(st_map: Mapping[str, Any]) -> float | None:
@@ -519,18 +509,7 @@ def _extract_resolved_config_facts(
             target_root = cand.strip()
             break
 
-    target_sha: str | None = None
-    for cand in (
-        run_doc.get("target_sha"),
-        tgt.get("sha"),
-        tgt.get("commit"),
-        tgt.get("commit_sha"),
-        tgt.get("target_sha"),
-        resolved_cfg.get("target_sha"),
-    ):
-        if isinstance(cand, str) and cand.strip():
-            target_sha = cand.strip()
-            break
+    revision = run_revision(run_root, run_doc=run_doc, config=resolved_cfg)
 
     manifest_doc = read_json_ro(run_root / "data" / "configuration" / "manifest.json")
     manifest_map = manifest_doc if isinstance(manifest_doc, Mapping) else {}
@@ -619,7 +598,8 @@ def _extract_resolved_config_facts(
         "max_graph_jobs": dispatch_info["max_graph_jobs"],
         "profile": profile_name,
         "target_root": target_root,
-        "target_sha": target_sha,
+        "target_sha": revision.fingerprint,
+        "revision_fields": revision.report_fields(),
         "source_sha256": source_sha256,
         "created_at": created_at,
         "configured_models": configured_models,
@@ -2308,6 +2288,7 @@ def extract_single_run(
         "terminal_confirmed": terminal_confirmed,
         "target_root": cfg_facts["target_root"],
         "target_sha": cfg_facts["target_sha"],
+        **cfg_facts["revision_fields"],
         "profile": cfg_facts["profile"],
         "configured_models": cfg_facts["configured_models"],
         "source_sha256": cfg_facts["source_sha256"],
@@ -4929,14 +4910,12 @@ def extract_findings_bundle(
         for fp, rows in sorted(file_map.items(), key=lambda kv: (-len(kv[1]), kv[0]))
     ]
 
-    target_repo, target_commit = _extract_target_display(cfg_facts["target_root"], cfg_map)
-    if not target_commit and cfg_facts["target_sha"]:
-        target_commit = cfg_facts["target_sha"][:12]
+    target_repo = _extract_target_repo(cfg_facts["target_root"], cfg_map)
 
     summary: dict[str, Any] = {
         "run_id": cfg_facts["run_id"],
         "target_repo": target_repo,
-        "target_commit": target_commit,
+        **cfg_facts["revision_fields"],
         "profile": cfg_facts["profile"] or "unknown",
         "total_unified_records": len(findings),
         "actionable_count": len(actionable),
@@ -5585,12 +5564,7 @@ def extract_lean_bundle(
     run_map = run_doc if isinstance(run_doc, Mapping) else {}
     cfg_facts = _extract_resolved_config_facts(root, cfg_map, run_map)
 
-    target_repo, target_commit = _extract_target_display(cfg_facts["target_root"], cfg_map)
-    if not target_commit and cfg_facts["target_sha"]:
-        target_commit = str(cfg_facts["target_sha"])[:12]
-    target_git_sha = str(run_map.get("target_git_sha") or "").strip()
-    if target_git_sha.lower() in {"", "none", "null", "unknown"}:
-        target_git_sha = ""
+    target_repo = _extract_target_repo(cfg_facts["target_root"], cfg_map)
 
     eff_findings_bundle = (
         findings_bundle
@@ -6911,8 +6885,8 @@ def extract_lean_bundle(
     lean_summary: dict[str, Any] = {
         "run_id": cfg_facts["run_id"],
         "target_repo": target_repo,
-        "target_commit": target_commit,
-        "target_git_sha": target_git_sha,
+        **cfg_facts["revision_fields"],
+        "target_git_sha": cfg_facts["revision_fields"]["target_commit"] or "",
         "target_sha": str(cfg_facts["target_sha"] or ""),
         "profile": cfg_facts["profile"] or "default",
         "toolchain": toolchain_val,

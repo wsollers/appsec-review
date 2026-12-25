@@ -12,6 +12,7 @@ from collections.abc import Mapping, Sequence
 import re
 from typing import Any
 
+from appsec_review.reporting.revision_display import revision_from_fields
 from appsec_review.reporting.suite._common import (
     PALETTE,
     esc,
@@ -864,8 +865,6 @@ def _prepare_model_lane_context(bundle: Mapping[str, Any]) -> dict[str, Any]:
 
     profile = str(primary_s1.get("profile") or primary_m_doc.get("profile") or "unknown").strip() or "unknown"
     target_repo = _derive_target_repo(primary_s1.get("target_root"))
-    target_sha = str(primary_s1.get("target_sha") or "").strip()
-    target_commit = target_sha[:12] if target_sha else "—"
     run_status = str(primary_s1.get("run_status") or ("RUNNING" if primary_s1.get("is_live_snapshot") else "UNKNOWN")).upper()
     terminal_confirmed = bool(primary_s1.get("terminal_confirmed"))
 
@@ -1608,7 +1607,7 @@ def _prepare_model_lane_context(bundle: Mapping[str, Any]) -> dict[str, Any]:
         "run_order": run_order,
         "profile": profile,
         "target_repo": target_repo,
-        "target_commit": target_commit,
+        **revision_from_fields(primary_s1).report_fields(),
         "run_status": run_status,
         "terminal_confirmed": terminal_confirmed,
         "tracker_stage": tracker_stage,
@@ -4215,7 +4214,7 @@ def render_model_lane_html(bundle: Mapping[str, Any]) -> str:
         discovery yield, blind-only lift, dynamic model failover, warm-client reuse, and epistemic custody.
       </p>
       <div class="hero-pills">
-        <span class="hero-pill">{esc(ctx["target_repo"])} @ {esc(ctx["target_commit"])}</span>
+        <span class="hero-pill">{esc(ctx["target_repo"])} · {esc(ctx["target_revision"])}</span>
         <span class="hero-pill hero-pill-teal">PRIMARY · {esc(ctx["primary_run_id"])}</span>
         {baseline_pill}
         <span class="hero-pill">PROFILE · {esc(ctx["profile"])}</span>
