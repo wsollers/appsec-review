@@ -82,12 +82,25 @@ The C++ extractor cannot open a header whose joined path, before `..` is resolve
 characters, although the compiler can. The rest of that source file is then missing from the database.
 `Dockerfile.windows-custom-source` and `Dockerfile.windows` both add `extractor.exe.manifest` beside
 `extractor.exe` and set `LongPathsEnabled` to 1, and the image build fails if either is absent
-afterwards. `extractor.exe` itself is not changed.
+afterwards.
+
+Both also give `extractor.exe` a new timestamp; its contents are unchanged. Once a container has run the
+exe without a manifest, Windows ignores the manifest in every later container on that host whose exe has
+the same path and timestamp. Without a new timestamp, a rebuilt image fails when it runs after an older
+one.
 
 An image built before this change does not have the fix. To get it:
 
-1. Rebuild the source image with the script above, then any `Dockerfile.windows` image.
-2. Prove it in the image that runs the builds:
+1. Keep the old image under its own tag, because the rebuild moves the existing tag. Then rebuild the
+   source image with the script above, and any `Dockerfile.windows` image.
+
+   ```powershell
+   docker -H npipe:////./pipe/docker_windows tag <image> audit-codeql-windows:before-long-path-fix
+   ```
+
+2. Prove it in the image that runs the builds. Run this command on the old image first, which should
+   exit 3, and immediately afterwards on the new image, which must exit 0. Without the first run, the
+   new image can pass by luck if no unfixed image ran just before it.
 
    ```powershell
    docker -H npipe:////./pipe/docker_windows run --rm --isolation=process `

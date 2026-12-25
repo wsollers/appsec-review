@@ -35,7 +35,8 @@ if ($ApplyFix) {
         Set-ItemProperty $fsKey -Name LongPathsEnabled -Value 1 -Type DWord
     }
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'extractor.exe.manifest') -Destination "$extractor.manifest" -Force
-    # Windows caches "no manifest" per executable timestamp once the exe has run.
+    # Once the exe has run without a manifest, here or in another container on this host, Windows
+    # ignores a manifest added later until the exe has a new timestamp.
     $exe = Get-Item -LiteralPath $extractor
     $readOnly = $exe.IsReadOnly
     $exe.IsReadOnly = $false
