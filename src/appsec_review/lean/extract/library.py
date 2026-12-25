@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import IO
 
 from appsec_review.lean.runner import LeanCommandOutcome, LeanContainerRunner
-from appsec_review.runtime.oom_guard import sample_memory_telemetry
 
 from .indirect import Table, Targets, build_table, print_closed
 from .leanprint import LeanModule, Printer, function_name, print_function, unit_name
@@ -28,14 +27,11 @@ from .statics import Storage
 from .translate import Project, Refused, Translated
 
 SUPPORT = Path(__file__).resolve().parent / "support"
-#: Whoever starts a Lean container on this host holds this file or a further one: ``appsec-lean-container-2.lock``.
-LOCK = Path("/tmp/appsec-lean-container.lock")  # noqa: S108
+#: Whoever has a Lean container run on the fleet holds this file or a further one: ``appsec-lean-fleet-2.lock``.
+LOCK = Path("/tmp/appsec-lean-fleet.lock")  # noqa: S108
 CONTAINERS_ENVIRONMENT = "APPSEC_REVIEW_LEAN_CONTAINERS"
-DEFAULT_CONTAINERS = 2
-#: The memory that must be available before a file other than ``LOCK`` is taken. A container may use 4 GB.
-SPARE_BYTES = 6 * 1024**3
-#: On a host set up by ``scripts/configure-wsl-slices.sh``, all tool containers share the memory of this group.
-CONTAINER_GROUP = Path("/sys/fs/cgroup/appsecreview.slice/appsecreview-actions.slice")
+#: The containers run on the servers. This only limits how many runs this machine packs, sends and waits for.
+DEFAULT_CONTAINERS = 8
 POLL_SECONDS = 1.0
 COMMAND_SECONDS = 180
 #: How long commands that share a turn may keep it. A group of native runs has the same limit.
@@ -50,7 +46,7 @@ class LeanBuildError(RuntimeError):
 
 
 def lean_containers() -> int:
-    """How many Lean containers may run at once on this host."""
+    """How many Lean containers this host may have running on the fleet at once."""
     raw = os.environ.get(CONTAINERS_ENVIRONMENT, "").strip()
     if not raw:
         return DEFAULT_CONTAINERS
@@ -61,7 +57,7 @@ def lean_containers() -> int:
 
 @contextmanager
 def lean_lock() -> Iterator[None]:
-    """The right to run one Lean container. It ends with the process at the latest."""
+    """The right to have one Lean container run on the fleet. It ends with the process at the latest."""
     further = [LOCK.with_name(f"{LOCK.stem}-{n}{LOCK.suffix}") for n in range(2, lean_containers() + 1)]
     with ExitStack() as opened:
         take_slot(opened.enter_context(LOCK.open("a")), [opened.enter_context(path.open("a")) for path in further])
@@ -73,7 +69,7 @@ def take_slot(first: IO[str], further: Sequence[IO[str]]) -> None:
     if not further:
         fcntl.flock(first, fcntl.LOCK_EX)
         return
-    if _locked(first) or _locked_with_spare_memory(further):
+    if any(map(_locked, (first, *further))):
         return
     # The kernel gives ``first`` to those that wait for it in turn. Trying again now and then would
     # lose to every script that waits. The child waits on our open file, so the lock it gets is ours.
@@ -81,7 +77,7 @@ def take_slot(first: IO[str], further: Sequence[IO[str]]) -> None:
     queued = subprocess.Popen(["flock", str(first.fileno())], pass_fds=[first.fileno()], stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        while not _locked_with_spare_memory(further):
+        while not any(map(_locked, further)):
             try:
                 code = queued.wait(POLL_SECONDS)
             except subprocess.TimeoutExpired:
@@ -101,28 +97,6 @@ def _locked(file: IO[str]) -> bool:
     except BlockingIOError:
         return False
     return True
-
-
-def _locked_with_spare_memory(files: Iterable[IO[str]]) -> bool:
-    return _has_spare_memory() and any(map(_locked, files))
-
-
-def _has_spare_memory() -> bool:
-    available = sample_memory_telemetry().mem_available_bytes
-    if available is None or available < SPARE_BYTES:
-        return False
-    left = _left_in(CONTAINER_GROUP)
-    return left is None or left >= SPARE_BYTES
-
-
-def _left_in(group: Path) -> int | None:
-    """What the group may still use, where file cache counts as free. None if it has no limit or can't be read."""
-    try:
-        limit, used = (int((group / name).read_text()) for name in ("memory.max", "memory.current"))
-        parts = dict(line.split() for line in (group / "memory.stat").read_text().splitlines())
-        return limit - used + int(parts["inactive_file"]) + int(parts["active_file"])
-    except (OSError, ValueError, KeyError):
-        return None
 
 
 def short_name(translated: Translated, project: Project) -> str:

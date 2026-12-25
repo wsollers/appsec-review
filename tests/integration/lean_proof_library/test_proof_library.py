@@ -2,8 +2,6 @@
 
 A change to ``CxxModel`` that breaks a lemma fails here. Skips, naming the gap, when Docker or the Lean
 image is missing.
-
-``LeanBuild`` takes the lock that keeps Lean to one container per host. Do not hold it around this file.
 """
 from __future__ import annotations
 

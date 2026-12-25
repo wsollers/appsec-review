@@ -16,10 +16,7 @@ from typing import Any
 
 import pytest
 
-from appsec_review.container_runtime.catalog import load_catalog
-from appsec_review.container_runtime.executor import CommandOutcome
-from appsec_review.container_runtime.output_files import write_output
-from appsec_review.lean.contracts import ALLOWED_STANDARD_AXIOMS
+from appsec_review.lean.contracts import ALLOWED_STANDARD_AXIOMS, LEAN_IMAGE_TAG_DEFAULT
 from appsec_review.lean.determination import checker as C
 from appsec_review.lean.determination.dependencies import proposition_dependencies
 from appsec_review.lean.determination.environment_export import Terms, name_of, read_export
@@ -29,7 +26,9 @@ from appsec_review.lean.determination.model import LeanModule, ModelManifest
 from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement, StatementModule
 from appsec_review.lean.determination.result import ProofPart, SatisfiabilityCheck
 from appsec_review.lean.extract.library import LeanBuildError, support_digest
+from appsec_review.lean.fleet import LEAN_FLEET_ENV
 from appsec_review.lean.proof_library import proof_library_digest
+from tests.unit.lean.fake_fleet import Fleet
 
 from .examples import FACT, ROOT, Target, buffered, claim, freeze, function, sha
 from .fake_lean import FROZEN, SOURCE, FakeLean, fake_checker, question
@@ -523,59 +522,16 @@ def test_an_export_that_is_not_a_plain_file_is_refused(case: str, tmp_path: Path
         C._read_output(path)
 
 
-def _executor(root: Path, monkeypatch: pytest.MonkeyPatch,
-              container: Callable[[], CommandOutcome]) -> tuple[C._GuardedExecutor, list[Sequence[str]]]:
-    calls: list[Sequence[str]] = []
+def test_the_code_of_a_proof_runs_on_the_fleet_and_is_cleaned_up_after(tmp_path: Path,
+                                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    """What the clean-up does is tested with the real image."""
+    fleet = Fleet(tmp_path / "fleet")
+    monkeypatch.setenv(LEAN_FLEET_ENV, str(fleet.folder))
+    images = {"images": {LEAN_IMAGE_TAG_DEFAULT: "sha256:" + "4" * 64}}
+    checker = C.ProofChecker(ROOT, tmp_path / "run", {"configuration_host_pins": {"document": images}})
+    command = ["/usr/bin/timeout", "-k", "5", "180", "/opt/lean/bin/lean", "--version"]
 
-    def run(argv: Sequence[str], timeout: int, **_: Any) -> CommandOutcome:
-        calls.append(argv)
-        return container() if argv[1] == "run" else CommandOutcome(0, b"", b"")
+    done = checker._runner.execute(command, target_mount_dir=tmp_path / "target", scratch_dir=tmp_path / "run" / "s")
 
-    monkeypatch.setattr(C, "_default_runner", run)
-    executor = C._GuardedExecutor(load_catalog(ROOT), root)
-    executor._scratch = root / "scratch"
-    executor._scratch.mkdir()
-    return executor, calls
-
-
-ARGV = ("docker", "run", "--name", "lean-1", "image")
-
-
-@pytest.mark.parametrize("raw", ["link", "no_permissions"])
-def test_the_host_can_write_whatever_a_container_did_to_its_folder(raw: str, tmp_path: Path,
-                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
-    victim, scratch = tmp_path / "victim", tmp_path / "scratch"
-    victim.mkdir()
-
-    def container() -> CommandOutcome:
-        if raw == "link":
-            (scratch / "raw").symlink_to(victim)
-        else:
-            (scratch / "raw").mkdir(mode=0)
-        scratch.chmod(0)
-        return CommandOutcome(0, b"", b"")
-
-    executor, calls = _executor(tmp_path, monkeypatch, container)
-    executor._run(ARGV, 60)
-    assert calls == [ARGV]
-    write_output(scratch, "raw/stdout.bin", b"captured")
-    assert (scratch / "raw" / "stdout.bin").read_bytes() == b"captured" and not list(victim.iterdir())
-    for left in scratch.glob("left-*"):
-        if not left.is_symlink():
-            left.chmod(0o700)  # or the next run could not delete this folder
-
-
-@pytest.mark.parametrize("case", ["error", "timeout"])
-def test_a_container_that_did_not_finish_is_killed_before_its_folder_is_read(
-        case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def container() -> CommandOutcome:
-        if case == "error":
-            raise subprocess.TimeoutExpired("docker", 60)
-        return CommandOutcome(None, b"", b"", timed_out=True)
-
-    executor, calls = _executor(tmp_path, monkeypatch, container)
-    try:
-        executor._run(ARGV, 60)
-    except subprocess.TimeoutExpired:
-        assert case == "error"
-    assert calls == [ARGV, ("docker", "kill", "lean-1")]
+    assert (done.status, fleet.call["options"]["file_size_bytes"]) == ("succeeded", C.FILE_LIMIT_BYTES)
+    assert fleet.call["argv"] == ["/usr/bin/bash", "-c", C._TIDY, "tidy", *command]

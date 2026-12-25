@@ -1,9 +1,7 @@
 """Dishonest proofs, compiled and checked by the pinned Lean image.
 
 Unless a case says otherwise the frozen statement is false, so accepting any of them would dismiss a
-real defect. Skips, naming the gap, when Docker or the Lean image is missing.
-
-The checker takes the lock that keeps Lean to one container per host. Do not hold it around this file.
+real defect. Skips, naming the gap, when Docker, the Lean image or the Lean fleet is missing.
 """
 from __future__ import annotations
 

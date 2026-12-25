@@ -58,7 +58,8 @@ class ModelMismatch(ValueError):
 
 
 class ImageNotUsable(RuntimeError):
-    """A container image is missing or is not the one that has to be used. Every other cause has another type."""
+    """A container image is missing or is not the one that has to be used, or the server fleet that runs Lean gave no
+    result. Every other cause has another type."""
 
 
 class Comparisons(Protocol):
@@ -109,7 +110,7 @@ class ComponentRound:
     #: Functions the manifest and the comparison have different models of.
     mismatched: dict[str, str] = field(default_factory=dict)
     not_reached: tuple[str, ...] = ()
-    #: Functions not compared because an image could not be used, whether at the start or later, with the reason.
+    #: Functions not compared because an image or the Lean fleet could not be used, at the start or later, and why.
     without_image: dict[str, str] = field(default_factory=dict)
     #: Why no comparison could start, although some function needed one.
     blocked: str = ""
@@ -536,8 +537,8 @@ def _carry_over(results: _Results, saved: Mapping[str, DescriptionTests]) -> set
 def round_gaps(contract_id: str, out: ComponentRound, unit_id: str) -> list[dict[str, Any]]:
     """What the comparison left open. A disagreement or a contradicted description is a result and not a gap.
 
-    Only an image that could not be used makes a gap retryable: a resume then repeats the whole job and all jobs
-    after it."""
+    Only an image or a fleet that could not be used makes a gap retryable: a resume then repeats the whole job and all
+    jobs after it."""
     def gap(code: GapCode, reason: str, scope: str, retryable: bool = False) -> dict[str, Any]:
         return producer_gap(code, printable(reason, 2000), unit_id=unit_id, scope_id=scope, retryable=retryable)
 
@@ -551,8 +552,8 @@ def round_gaps(contract_id: str, out: ComponentRound, unit_id: str) -> list[dict
         gaps.append(gap(GapCode.PRODUCER_BLOCKED, f"{len(blocked)} functions were not compared: {out.blocked}",
                         contract_id, bool(image)))
     elif image:
-        gaps.append(gap(GapCode.PRODUCER_BLOCKED, f"{len(image)} functions were not compared, because an image could "
-                        f"not be used: {'; '.join(sorted(set(image.values())))}", contract_id, True))
+        gaps.append(gap(GapCode.PRODUCER_BLOCKED, f"{len(image)} functions were not compared, because an image or the "
+                        f"Lean fleet could not be used: {'; '.join(sorted(set(image.values())))}", contract_id, True))
     if unchecked and not out.blocked:
         gaps.append(gap(GapCode.PRODUCER_REPORTED_GAP, "functions with a kept record whose calls were not checked against "
                         f"the descriptions: {len(unchecked)}; each record of these tests says why", contract_id))

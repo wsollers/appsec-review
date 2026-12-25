@@ -34,7 +34,7 @@ writable `/scratch`.
 ## Where Lean runs
 
 [`LeanContainerRunner`](../../../src/appsec_review/lean/runner.py) sends every command to a fleet of
-servers. It never starts a Lean container on the review host, and it does not fall back to local
+servers, also for the proof checker and the comparisons of models with native code. It never starts a Lean container on the review host, and it does not fall back to local
 Docker. The fleet client is a folder outside this repository that holds `fleet.py`; set
 `APPSEC_REVIEW_LEAN_FLEET` to its absolute path. For Dagster, put the setting in
 `deploy/dagster/.env`: `lifecycle.py` then adds
@@ -45,12 +45,17 @@ read-only and its `spool` folder writable in the code location. Existing contain
 - The servers must hold the same image ID as this host's pin (or its local tag when there is no pin).
   The ID is sent with every run, so a server without that image fails the run instead of using another.
 - After each run the server reports the limits Docker applied to the container. A run whose image, user,
-  network, mounts, capabilities, memory, CPU, process or `/tmp` limits differ from the request is an
-  error. The container runs as `1000:1000` on the servers instead of `10001:10001`.
+  network, mounts, capabilities, memory, CPU, process, `/tmp` or file size limits differ from the request is
+  an error. The container runs as `1000:1000` on the servers instead of `10001:10001`.
 - When the setting is missing, the fleet is down, or a run gives no usable result, the outcome is
   `execution_error`. The jobs report that as a check that could not run, never as a failed proof.
+- A run that prints more than the server accepts is stopped there. Its outcome is `oom`, a limit that was
+  reached, and the receipt's fleet status is `output_limit`.
+- The proof checker runs code that a proof brought along. Its containers stop every process that is left and
+  delete links, pipes and unreadable files before their folder is sent back, and no file may exceed 256 MiB.
+- `APPSEC_REVIEW_LEAN_CONTAINERS` limits how many Lean containers one machine has on the fleet at once.
 - Stopping or killing the review cancels its run on the server.
-- `execution.json` receipts gain a `fleet` block with the server, the attempt count, the applied limits
+- `execution.json` receipts gain a `fleet` block with the server, its status, the attempt count, the applied limits
   and the hash of the client.
 
 ## Runtime resource caps vs. central catalog policy

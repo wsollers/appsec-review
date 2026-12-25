@@ -84,7 +84,8 @@ limits are code location 12/14 GiB/3072, PostgreSQL 1/1 GiB/1024, result cache 0
 0.5/1 GiB/512 and daemon 0.5/1 GiB/512 (`APPSEC_REVIEW_MAX_COPILOT_DAEMONS=4` per step subprocess and
 `APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS=10` container-wide). Each container's memory-plus-swap limit
 equals its memory limit.
-`APPSEC_REVIEW_LEAN_CONTAINERS` (default 2) limits the Lean containers that run at once.
+`APPSEC_REVIEW_LEAN_CONTAINERS` (default 8) limits the Lean containers that this stack has on the fleet at once.
+They use no CPU or memory of this host.
 Verify kernel limits and actual process membership, not merely the configuration files.
 
 The unchanged review-action ledger allows 8 CPUs, 10240 MiB, one I/O slot and 512 MiB staging

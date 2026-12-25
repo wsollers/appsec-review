@@ -4,6 +4,7 @@ The unit harness refuses to launch ``docker``, so a run that reached for a local
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import importlib.util
 import json
 import os
@@ -12,63 +13,17 @@ import subprocess
 
 import pytest
 
-from appsec_review.container_runtime.executor import CommandOutcome
+from appsec_review.container_runtime.executor import CommandOutcome, ExecutionRequest, ExecutionResult
 from appsec_review.lean import fleet as fleet_module
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
 from appsec_review.lean.fleet import LEAN_FLEET_ENV, FleetExecutor, LeanFleetError
 from appsec_review.lean.runner import LeanContainerRunner
 from appsec_review.runtime.execution_safety import ReviewStopped
+from tests.unit.lean.fake_fleet import Fleet
 
 ROOT = Path(__file__).resolve().parents[3]
 PIN = "sha256:" + "4" * 64
 LEAN = ("/opt/lean/bin/lean", "/scratch/check.lean")
-
-# Stands in for the real client folder: it records the call and answers as the test asks.
-CLIENT = '''
-import json, pathlib, time
-HERE = pathlib.Path(__file__).parent
-
-class FleetError(RuntimeError):
-    pass
-
-def run(argv, mounts, **options):
-    print("client chatter")
-    (HERE / "call.json").write_text(json.dumps({"argv": argv, "mounts": mounts, "options": options}))
-    plan = json.loads((HERE / "plan.json").read_text())
-    if plan.get("raises"):
-        raise FleetError(plan["raises"])
-    if plan.get("hangs"):
-        try:
-            time.sleep(60)
-        except SystemExit:
-            (HERE / "cancelled").touch()
-            raise
-    applied = {
-        "image_id": options["image"], "user": "1000:1000", "network": "none", "read_only_root": True,
-        "cap_drop": ["ALL"], "security_opt": ["no-new-privileges"], "memory_bytes": options["memory_mb"] * 2 ** 20,
-        "memory_swap_bytes": options["memory_mb"] * 2 ** 20, "cpus": options["cpus"], "pids": options["pids"],
-        "tmpfs": {"/tmp": options["tmp"]},
-        "mounts": [{"dst": target, "writable": mode == "rw"} for _, target, mode in mounts],
-    }
-    applied = None if plan.get("applied", {}) is None else {**applied, **plan.get("applied", {})}
-    return {"id": "run-1", "status": "ok", "exit_code": 0, "stdout": "", "stderr": "", "box": "server", "attempts": 1,
-            "seconds": 1.5, **plan.get("result", {}), "applied": applied}
-'''
-
-
-class Fleet:
-    def __init__(self, folder: Path) -> None:
-        self.folder = folder
-        folder.mkdir()
-        (folder / "fleet.py").write_text(CLIENT, encoding="utf-8")
-        self.plan()
-
-    def plan(self, **plan: object) -> None:
-        (self.folder / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
-
-    @property
-    def call(self) -> dict:
-        return json.loads((self.folder / "call.json").read_text(encoding="utf-8"))
 
 
 @pytest.fixture
@@ -97,7 +52,7 @@ def test_run_asks_for_the_scanner_limits_and_keeps_a_receipt(tmp_path: Path, fle
     options = fleet.call["options"]
     assert options.pop("env")["LEAN_NUM_THREADS"] == "2"
     assert options == {"workdir": "/scratch", "memory_mb": 4096, "cpus": 2.0, "timeout": 600, "image": PIN,
-                       "pids": 256, "tmp": "rw,nosuid,nodev,noexec,size=128m"}
+                       "pids": 256, "tmp": "rw,nosuid,nodev,noexec,size=128m", "file_size_bytes": None}
     receipt = json.loads((tmp_path / "run" / outcome.receipt_path).read_text(encoding="utf-8"))
     assert (receipt["schema"], receipt["image_id"], receipt["terminal_status"]) == (
         "appsec-review/container-execution/1", PIN, "COMPLETED")
@@ -135,6 +90,7 @@ def test_missing_fleet_is_a_clear_error_and_never_a_local_run(
     ({"result": {"status": "exit", "exit_code": 1}}, "nonzero_exit", 1),
     ({"result": {"status": "timeout", "exit_code": None}}, "timeout", None),
     ({"result": {"status": "oom", "exit_code": 137}}, "oom", 137),
+    ({"result": {"status": "output_limit", "exit_code": 137}}, "oom", 137),
 ])
 def test_what_lean_did_is_reported_as_it_was(
     tmp_path: Path, fleet: Fleet, plan: dict, status: str, exit_code: int | None,
@@ -144,11 +100,11 @@ def test_what_lean_did_is_reported_as_it_was(
     outcome = execute(tmp_path)
 
     assert (outcome.ok, outcome.status, outcome.exit_code) == (False, status, exit_code)
+    assert ("memory cap" in outcome.error_detail) == (plan["result"]["status"] == "oom")
 
 
 @pytest.mark.parametrize(("plan", "reason"), [
     ({"raises": "no server is running"}, "no server is running"),
-    ({"result": {"status": "output_limit", "exit_code": 137}}, "output_limit"),
     ({"result": {"status": "cancelled"}}, "cancelled"),
     ({"result": {"exit_code": None}}, "exit code"),
     ({"applied": None}, "could not confirm"),
@@ -158,6 +114,7 @@ def test_what_lean_did_is_reported_as_it_was(
     ({"applied": {"pids": 1024}}, "pids"),
     ({"applied": {"memory_swap_bytes": -1}}, "memory_swap_bytes"),
     ({"applied": {"tmpfs": {"/tmp": "rw"}}}, "tmpfs"),
+    ({"applied": {"file_size_bytes": 1}}, "file_size_bytes"),
     ({"applied": {"mounts": [{"dst": "/scratch", "writable": True}, {"dst": "/target", "writable": True}]}}, "mounts"),
 ])
 def test_a_fleet_problem_is_never_a_lean_result(tmp_path: Path, fleet: Fleet, plan: dict, reason: str) -> None:
@@ -190,7 +147,7 @@ def test_a_fleet_that_never_answers_is_given_up_and_cancelled(tmp_path: Path, fl
     with pytest.raises(LeanFleetError, match="within 1 seconds"):
         executor._run_on_fleet({
             "fleet_root": str(fleet.folder), "argv": [], "mounts": [],
-            "options": {"image": PIN, "memory_mb": 1, "cpus": 1, "pids": 1, "tmp": ""},
+            "options": {"image": PIN, "memory_mb": 1, "cpus": 1, "pids": 1, "tmp": "", "file_size_bytes": None},
         }, wait_seconds=1)
     assert (fleet.folder / "cancelled").is_file()
 
@@ -203,6 +160,32 @@ def test_long_output_is_cut_and_marked(tmp_path: Path, fleet: Fleet) -> None:
     receipt = json.loads((tmp_path / "run" / outcome.receipt_path).read_text(encoding="utf-8"))
     assert (receipt["stdout_truncated"], receipt["stderr_truncated"]) == (True, False)
     assert (tmp_path / "run" / receipt["stdout_path"]).stat().st_size == 16777216
+
+
+class Limited(FleetExecutor):
+    def execute(self, request: ExecutionRequest) -> ExecutionResult:
+        return super().execute(replace(request, file_size_limit_bytes=1000))
+
+
+@pytest.mark.parametrize(("exit_code", "ended"), [(153, "FILE_SIZE_LIMIT"), (1, "COMPLETED")])
+def test_a_file_size_limit_is_passed_on_and_reported(tmp_path: Path, fleet: Fleet, exit_code: int, ended: str) -> None:
+    fleet.plan(result={"status": "exit", "exit_code": exit_code})
+
+    outcome = execute(tmp_path, executor_factory=Limited)
+
+    assert (outcome.status, fleet.call["options"]["file_size_bytes"]) == ("nonzero_exit", 1000)
+    receipt = json.loads((tmp_path / "run" / outcome.receipt_path).read_text(encoding="utf-8"))
+    assert (receipt["limits"]["file_size_bytes"], receipt["file_size_limit_bytes"]) == (1000, 1000)
+    assert receipt["terminal_status"] == ended
+
+
+@pytest.mark.parametrize("applied", [None, 2000])
+def test_a_file_size_limit_that_was_not_applied_is_an_error(tmp_path: Path, fleet: Fleet, applied: int | None) -> None:
+    fleet.plan(applied={"file_size_bytes": applied})
+
+    outcome = execute(tmp_path, executor_factory=Limited)
+
+    assert outcome.status == "execution_error" and "file_size_bytes" in outcome.error_detail
 
 
 def test_a_link_out_of_scratch_is_refused_and_one_inside_is_not(tmp_path: Path, fleet: Fleet) -> None:

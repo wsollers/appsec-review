@@ -22,6 +22,7 @@ from appsec_review.lean.extract.library import Key, LeanBuild, LeanBuildError
 from appsec_review.lean.extract.manifest import (
     component_library, model_digest, scoped_functions, support_tool, translator_tool,
 )
+from appsec_review.lean.fleet import FleetExecutor, LeanFleetError
 from appsec_review.lean.images import NATIVE_TOOL_ID, LeanVersions, native_catalog
 from appsec_review.lean.runner import LeanContainerRunner
 from appsec_review.lean.saved_capture import SavedCapture
@@ -34,7 +35,7 @@ KeepReceipt = Callable[[Path], None]
 
 
 class Images:
-    """Tells work that stopped because of an image from all other failures.
+    """Tells work that stopped because of an image or the Lean fleet from all other failures.
 
     The type of the error is noted where it is raised, because the Lean runner reports every error as text.
     """
@@ -53,7 +54,7 @@ class Images:
             raise
 
 
-class _RecordingExecutor(ContainerExecutor):
+class _Recording(ContainerExecutor):
     """Hands over the receipt of every command, which the next command in the same folder overwrites."""
 
     def __init__(self, catalog: ContainerCatalog, run_root: Path, keep: KeepReceipt, images: Images) -> None:
@@ -68,9 +69,21 @@ class _RecordingExecutor(ContainerExecutor):
             raise
 
     def execute(self, request: ExecutionRequest) -> ExecutionResult:
-        result = super().execute(request)
+        try:
+            result = super().execute(request)
+        except LeanFleetError as error:
+            self._images.fault = str(error)
+            raise
         self._keep(self.run_root / result.receipt_path)
         return result
+
+
+class _RecordingExecutor(_Recording):
+    """For the native code, which is compiled and run in a container on this machine."""
+
+
+class _RecordingFleetExecutor(_Recording, FleetExecutor):
+    """For Lean, which runs on the server fleet."""
 
 
 def copy_compiled(source: Path, folder: Path) -> int:
@@ -141,7 +154,7 @@ def start_comparisons(state: DecisionState, harness: Harness, saved: SavedCaptur
         repository_root=repository_root, run_root=run_root, resolved_config=resolved, tool_id=shared.tool_id,
         memory=shared.memory, memory_swap=shared.memory_swap, lean_num_threads=shared.lean_num_threads,
         lean_memory_mb=shared.lean_memory_mb, lean_max_heartbeats=shared.lean_max_heartbeats,
-        executor_factory=lambda catalog, root: _RecordingExecutor(catalog, root, keep, images))
+        executor_factory=lambda catalog, root: _RecordingFleetExecutor(catalog, root, keep, images))
     with images.watched():
         executor.resolve_image(executor.catalog.tool(NATIVE_TOOL_ID))
         lean = versions.of(runner, work / "version")

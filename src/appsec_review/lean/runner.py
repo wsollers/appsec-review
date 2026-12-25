@@ -206,7 +206,8 @@ class LeanContainerRunner:
                 stdout=stdout_text,
                 stderr=stderr_text,
                 receipt_path=receipt_file if receipt_file.is_file() else None,
-                error_detail=f"tool-lean exceeded memory cap ({self.memory})",
+                error_detail=f"tool-lean exceeded memory cap ({self.memory})" if result.oom_killed else
+                "tool-lean was killed before it finished; the receipt says more",
             )
         if result.exit_code != 0:
             return LeanCommandOutcome(

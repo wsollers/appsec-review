@@ -23,7 +23,9 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from contextvars import copy_context
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 import hashlib
@@ -35,26 +37,17 @@ import shutil
 import tempfile
 import threading
 from typing import Any
-import uuid
 import weakref
 
-from appsec_review.container_runtime.catalog import ContainerCatalog
-from appsec_review.container_runtime.executor import (
-    CommandOutcome,
-    ContainerExecutor,
-    ExecutionRequest,
-    ExecutionResult,
-    Mount,
-    _default_runner,
-    _docker_run_name,
-)
+from appsec_review.container_runtime.executor import ExecutionRequest, ExecutionResult, Mount
 from appsec_review.storage.atomic import atomic_bytes, canonical_json, canonical_json_sha256
 
-from .. import runner as lean_runner
-from ..contracts import ALLOWED_STANDARD_AXIOMS, LEAN_TOOL_ID
+from .. import fleet as lean_fleet, runner as lean_runner
+from ..contracts import ALLOWED_STANDARD_AXIOMS
 from ..extract import compiled_modules, library as lean_library
 from ..extract.compiled_modules import CompiledModules, load_compiled
 from ..extract.library import COMMAND_SECONDS, LeanBuild, LeanBuildError, lean_lock, support_digest, support_modules
+from ..fleet import FleetExecutor
 from ..left_files import UnusableFile, is_regular, read_left_file
 from ..proof_library import PROOF_LIBRARY_ROOT, proof_library_digest, proof_library_modules
 from ..runner import LeanCommandOutcome, LeanContainerRunner
@@ -266,40 +259,32 @@ class ProofCheck:
     module: str | None = None
 
 
-class _GuardedExecutor(ContainerExecutor):
+# The first process of the container. The code it starts cannot kill it, and nothing of that code is left when it
+# tidies the scratch folder: everything there can be read again, and only plain files and folders remain.
+_TIDY = """"$@"; code=$?
+{ kill -KILL -- -1
+  /usr/bin/chmod u+rwx /scratch
+  /usr/bin/chmod -R u+rwX /scratch
+  /usr/bin/rm -rf /scratch/raw /scratch/execution.json
+  /usr/bin/find /scratch -mindepth 1 ! -type f ! -type d -delete
+} >/dev/null 2>&1
+exit $code
+"""
+
+
+class _GuardedExecutor(FleetExecutor):
     """Runs containers whose code may be hostile.
 
-    The executor saves a container's output in ``raw`` inside its scratch folder. A proof that takes
-    the permissions away from either folder would stop the host from writing, and would be reported as
-    a broken checker instead of being refused. So once the container has stopped, the scratch folder is
-    made writable again and whatever is called ``raw`` is moved aside.
+    A proof could take the permissions away from its folders, or leave links or its own ``raw`` where the
+    executor saves the output. The files could then not be copied back, and it would be reported as a broken
+    checker instead of being refused. So the container cleans up after the proof before it stops.
     """
 
-    def __init__(self, catalog: ContainerCatalog, run_root: Path) -> None:
-        super().__init__(catalog, run_root, runner=self._run)
-        self._scratch: Path | None = None
+    def command(self, argv: tuple[str, ...]) -> tuple[str, ...]:
+        return ("/usr/bin/bash", "-c", _TIDY, "tidy", *argv)
 
     def execute(self, request: ExecutionRequest) -> ExecutionResult:
-        self._scratch = request.scratch_root.resolve()
         return super().execute(replace(request, file_size_limit_bytes=FILE_LIMIT_BYTES))
-
-    def _run(self, argv: Sequence[str], timeout: int) -> CommandOutcome:
-        container = _docker_run_name(argv)
-        if container is None:
-            return _default_runner(argv, timeout)
-        stopped = False
-        try:
-            outcome = _default_runner(argv, timeout, output_bytes=self.catalog.tool(LEAN_TOOL_ID).output_bytes,
-                                      cgroup_root=self.cgroup_root, docker_socket=self.docker_socket)
-            stopped = not outcome.timed_out
-        finally:
-            if not stopped:
-                _default_runner(("docker", "kill", container), 60)
-            assert self._scratch is not None
-            self._scratch.chmod(0o700)
-            if os.path.lexists(self._scratch / "raw"):
-                os.rename(self._scratch / "raw", self._scratch / f"left-{uuid.uuid4().hex}")
-        return outcome
 
 
 def examine(reference: bytes, exported: bytes, statement: Name, theorem: Name) -> tuple[bytes, tuple[str, ...]]:
@@ -371,7 +356,7 @@ def controls(reference: bytes, statement: Name, about: Sequence[Name] = ()) -> t
 
 
 class ProofChecker:
-    """Checks proofs in the pinned Lean image, one container at a time.
+    """Checks proofs in the pinned Lean image, which runs on the server fleet.
 
     Compile a model once, prepare each frozen proposition once, then check any number of proofs. Several
     threads may do so at the same time.
@@ -405,7 +390,7 @@ class ProofChecker:
             assert self._image is not None
             self._lean = Tool("lean", outcome.stdout.strip().splitlines()[0][:200], self._image.removeprefix("sha256:"))
             modules = (__file__, compiled_modules.__file__, environment_export.__file__, lean_runner.__file__,
-                       lean_library.__file__)
+                       lean_fleet.__file__, lean_library.__file__)
             self._tool = Tool("lean-proof-checker", outcome.stdout.strip()[:200], canonical_json_sha256({
                 "code": {Path(path).name: _sha256(Path(path).read_bytes()) for path in modules},
                 "image": self._image, "flags": self._limits, "seconds": COMMAND_SECONDS,
@@ -790,8 +775,17 @@ class ProofChecker:
         folder = work.folder("replay")
         (folder / EXPORT_FILE).write_bytes(environment)
         (folder / "nanoda.json").write_bytes(canonical_json(NANODA_SETTINGS))
-        return {kernel: self._run(work, f"replay {kernel}", argv, work.folder("scratch"), target=folder).status
-                for kernel, argv in KERNELS.items()}
+
+        def replay(kernel: str, argv: Sequence[str]) -> tuple[str, _Work]:
+            own = _Work(work.root, [])
+            return self._run(own, f"replay {kernel}", argv, own.folder("scratch"), target=folder).status, own
+
+        with ThreadPoolExecutor(len(KERNELS), thread_name_prefix="lean-kernel") as pool:
+            running = {kernel: pool.submit(copy_context().run, replay, kernel, argv) for kernel, argv in KERNELS.items()}
+            finished = {kernel: run.result() for kernel, run in running.items()}
+        for _, own in finished.values():
+            work.steps.extend(own.steps)
+        return {kernel: status for kernel, (status, _) in finished.items()}
 
 
 def _new_folder(parent: Path, name: str) -> Path:

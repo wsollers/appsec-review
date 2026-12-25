@@ -7,7 +7,7 @@ compares them with what Docker recorded on the server. A run without exactly tho
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import hashlib
 import json
 import os
@@ -20,6 +20,7 @@ from typing import Any
 
 from appsec_review.container_runtime.catalog import ToolImage
 from appsec_review.container_runtime.executor import (
+    FILE_SIZE_SIGNAL_EXIT,
     ContainerExecutor,
     ExecutionRequest,
     ExecutionResult,
@@ -59,7 +60,7 @@ def _megabytes(limit: str) -> int:
 
 
 def _refuse_outside_links(folder: Path) -> None:
-    """The client writes returned files through links that are already there, so none may lead out of the folder."""
+    """The client takes nothing back into a folder with such a link, so say so before anything runs."""
     root = folder.resolve()
     for here, directories, files in os.walk(root):
         for name in (*directories, *files):
@@ -85,6 +86,10 @@ def _check_applied(applied: Any, expected: Mapping[str, Any]) -> None:
 class FleetExecutor(ContainerExecutor):
     """``ContainerExecutor`` whose containers run on the fleet. It keeps the same checks, limits and receipts."""
 
+    def command(self, argv: tuple[str, ...]) -> tuple[str, ...]:
+        """What the container starts for a checked request."""
+        return argv
+
     def resolve_image(self, tool: ToolImage) -> str:
         """Use the host pin as it is; this machine needs its own copy of the image only when there is no pin."""
         if tool.expected_image_id is None:
@@ -100,11 +105,12 @@ class FleetExecutor(ContainerExecutor):
 
     def _execute(self, request: ExecutionRequest) -> ExecutionResult:
         tool = self.catalog.tool(request.tool_id)
-        if request.file_size_limit_bytes is not None or request.measurement is not None:
-            raise ValueError("the fleet has no file size limit and no resource measurement")
+        if request.measurement is not None:
+            raise ValueError("the fleet has no resource measurement")
         root = fleet_root()
         _, mounts = self._validate(request, tool)
         _refuse_outside_links(request.scratch_root)
+        request = replace(request, argv=self.command(request.argv))
         memory = request.memory or tool.memory
         if request.memory_swap not in (None, memory):
             raise ValueError("the fleet sets the swap limit to the memory limit")
@@ -127,17 +133,19 @@ class FleetExecutor(ContainerExecutor):
                     "workdir": request.working_directory, "env": dict(request.environment or {}),
                     "memory_mb": memory_mb, "cpus": float(tool.cpus), "timeout": tool.timeout_seconds,
                     "image": image_id, "pids": tool.pids_limit, "tmp": tmp_options,
+                    "file_size_bytes": request.file_size_limit_bytes,
                 },
             }, wait_seconds=self.catalog.admission_timeout_seconds + FLEET_ATTEMPTS * tool.timeout_seconds)
             status = result.get("status")
-            if status not in {"ok", "exit", "timeout", "oom"}:
+            # At "output_limit" the server killed the container, after more output than is kept here.
+            if status not in {"ok", "exit", "timeout", "oom", "output_limit"}:
                 raise LeanFleetError(f"the run ended without a result ({status})")
             applied = result.get("applied")
             _check_applied(applied, {
                 "image_id": image_id, "network": "none", "read_only_root": True, "cap_drop": ["ALL"],
                 "security_opt": ["no-new-privileges"], "memory_bytes": memory_mb * 1024 ** 2,
                 "memory_swap_bytes": memory_mb * 1024 ** 2, "cpus": float(tool.cpus), "pids": tool.pids_limit,
-                "tmpfs": {tmp_path: tmp_options},
+                "tmpfs": {tmp_path: tmp_options}, "file_size_bytes": request.file_size_limit_bytes,
                 "mounts": sorted([mount.target, not mount.read_only] for mount in mounts),
             })
             exit_code = result.get("exit_code")
@@ -206,7 +214,8 @@ class FleetExecutor(ContainerExecutor):
                 "memory_swap": memory, "pids": tool.pids_limit, "tmpfs": list(self.catalog.policy["tmpfs"]),
                 "timeout_seconds": tool.timeout_seconds,
                 "admission_timeout_seconds": self.catalog.admission_timeout_seconds,
-                "stdout_bytes": tool.output_bytes, "stderr_bytes": tool.output_bytes, "file_size_bytes": None,
+                "stdout_bytes": tool.output_bytes, "stderr_bytes": tool.output_bytes,
+                "file_size_bytes": request.file_size_limit_bytes,
             },
             started_at=started, completed_at=_stamp(), exit_code=result.get("exit_code"),
             timed_out=result["status"] == "timeout", oom_killed=result["status"] == "oom",
@@ -216,13 +225,17 @@ class FleetExecutor(ContainerExecutor):
             receipt_path=receipt_path.relative_to(self.run_root).as_posix(),
             environment_sha256={key: hashlib.sha256(value.encode("utf-8")).hexdigest()
                                 for key, value in sorted((request.environment or {}).items())},
+            file_size_limit_bytes=request.file_size_limit_bytes,
+            # A shell reports its child's signal this way. A command that handles the failed write itself does not.
+            file_size_limit_reached=(request.file_size_limit_bytes is not None
+                                     and result.get("exit_code") == FILE_SIZE_SIGNAL_EXIT),
             argv=tuple(request.argv),
         )
         write_output_json(request.scratch_root, "execution.json", {
             **asdict(execution), "terminal_status": execution.terminal_status,
             "stdout_sha256": output_sha256(kept_stdout), "stderr_sha256": output_sha256(kept_stderr),
-            "fleet": {"run_id": result.get("id"), "server": result.get("box"), "attempts": result.get("attempts"),
-                      "container_seconds": result.get("seconds"), "applied": result["applied"],
+            "fleet": {"run_id": result.get("id"), "server": result.get("box"), "status": result["status"],
+                      "attempts": result.get("attempts"), "container_seconds": result.get("seconds"), "applied": result["applied"],
                       "client_sha256": dict(clients)},
         })
         accepted = execution.exit_code in request.accepted_exit_codes or (

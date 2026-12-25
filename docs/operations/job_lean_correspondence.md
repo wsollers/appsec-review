@@ -472,7 +472,7 @@ flowchart TD
 | --- | --- | --- |
 | `PRODUCER_FAILED` | The comparison of one function failed, also when it was tried alone. | Read the reason and the receipts. The next round tries again. |
 | `TRUNCATED` | Functions were not reached in time. Each function that the contract names goes first, together with everything it calls. Claims about the others cannot be dismissed. | Raise `total_seconds`, or name the saved round of this run in `previous_rounds` of the next one, which then continues with the functions that are left. |
-| `PRODUCER_BLOCKED` | No comparison could start for a component, or its functions could not be compared because an image is missing, is not the pinned one, or has another Lean version than the models were made with. | Restore the image, or rerun `job_lean_model_generation` when the new image is wanted. Then resume the run. |
+| `PRODUCER_BLOCKED` | No comparison could start for a component, or its functions could not be compared because an image is missing, is not the pinned one, or has another Lean version than the models were made with, or because the Lean fleet gave no result. | Restore the image or the [fleet](../../containers/tools/lean/README.md#where-lean-runs), or rerun `job_lean_model_generation` when the new image is wanted. Then resume the run. |
 | `PROVENANCE_UNAVAILABLE` | The model that would be tested is not the one the manifest names. | Rerun `job_lean_model_generation`. |
 | `PRODUCER_REPORTED_GAP` | The library cannot compare some functions, a part of the evidence is missing, such as the memory sanitizer build, or an assumption could not be checked against any call. Also inputs that broke an earlier text of an assumption and don't show whether the text in its place is right. The reason says if nothing is refuted because of them. | Each record says why. |
 | `INPUT_UNAVAILABLE` | The inputs or the earlier round of one component could not be read, or the inputs of any contract's round on which a model and its code differed or that broke a description. | Fix the named input. The other components are not affected. Without those inputs the functions stay undecided. |
@@ -485,7 +485,7 @@ The job fails only when contracts exist and none of them could be handled.
 
 A resume repeats a finished job that has a retryable gap, and every job after it. A gap is retryable in two cases:
 
-- An image was missing or not the one it should be. This has nothing to do with the functions, so the gap is
+- An image was missing or not the one it should be, or the Lean fleet gave no result. This has nothing to do with the functions, so the gap is
   retryable even when other functions have a result. The gap says how many functions it affects and why.
 - No comparison could start for any component.
 

@@ -11,11 +11,14 @@ from appsec_review.container_runtime.executor import CommandOutcome, ImageMismat
 from appsec_review.jobs.job_lean_correspondence import comparing
 from appsec_review.jobs.job_lean_correspondence.comparing import Images, LibraryComparisons, copy_compiled
 from appsec_review.jobs.job_lean_correspondence.correspond import ImageNotUsable, ModelMismatch
+from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
 from appsec_review.lean.determination.identity import OutsideSource
 from appsec_review.lean.extract.library import LeanBuildError
+from appsec_review.lean.fleet import LEAN_FLEET_ENV
 from appsec_review.lean.images import native_catalog
 from appsec_review.lean.runner import LeanContainerRunner
 from tests.unit.job_lean_correspondence.fakes import HARNESS, state_of
+from tests.unit.lean.fake_fleet import Fleet
 from tests.unit.lean_determination.examples import Target
 
 
@@ -76,6 +79,28 @@ def test_an_image_that_cannot_be_used_is_told_from_other_failures(
                                      SimpleNamespace(compare=compare), images)
 
     with pytest.raises(expected, match=reason):
+        comparisons.compare("src/packet.cpp", ["parse"], {})
+
+
+def test_a_fleet_that_gives_no_result_says_nothing_about_the_model(tmp_path: Path,
+                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    fleet, images, work = Fleet(tmp_path / "fleet"), Images(), tmp_path / "work"
+    fleet.plan(raises="no server is running")
+    monkeypatch.setenv(LEAN_FLEET_ENV, str(fleet.folder))
+    (work / "target").mkdir(parents=True)
+    pinned = {"images": {LEAN_IMAGE_TAG_DEFAULT: "sha256:" + "4" * 64}}
+    lean = LeanContainerRunner(
+        repository_root=Path.cwd(), run_root=tmp_path, resolved_config={"configuration_host_pins": {"document": pinned}},
+        executor_factory=lambda catalog, root: comparing._RecordingFleetExecutor(catalog, root, lambda _: None, images))
+
+    def compare(*_: Any) -> Any:
+        done = lean.execute(("/opt/lean/bin/lean", "--version"), target_mount_dir=work / "target", scratch_dir=work)
+        raise LeanBuildError(f"Lean did not run: {done.status}")
+
+    comparisons = LibraryComparisons(state_of(Target()), HARNESS, SimpleNamespace(),  # type: ignore[arg-type]
+                                     SimpleNamespace(compare=compare), images)
+
+    with pytest.raises(ImageNotUsable, match="no server is running"):
         comparisons.compare("src/packet.cpp", ["parse"], {})
 
 

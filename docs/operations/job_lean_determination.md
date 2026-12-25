@@ -375,7 +375,7 @@ only one call writes them to the cache.
 | Setting | Meaning |
 | --- | --- |
 | `enabled` | Off by default. |
-| `workers` | Proof searches that run at the same time. The default is 2, the Copilot profiles set 8. `APPSEC_REVIEW_LEAN_CONTAINERS` limits how many Lean containers run at once on the host. |
+| `workers` | Proof searches that run at the same time. The default is 2, the Copilot profiles set 8. `APPSEC_REVIEW_LEAN_CONTAINERS` limits how many Lean containers it has on the [fleet](../../containers/tools/lean/README.md#where-lean-runs) at once. |
 | `tries_per_function` | Answers of the writer for each function of one statement, and for the statement itself. |
 | `proof_seconds` | Time for one statement, with all the lemmas it needs. No new answer is asked for after it. |
 | `rounds`, `cases`, `seed` | Limits of the search for a failing input. The same seed gives the same inputs. |
