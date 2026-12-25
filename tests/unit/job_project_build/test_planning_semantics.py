@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -83,23 +84,26 @@ def test_cmake_fallback_still_validates_absent_recipe_and_output_custody(tmp_pat
         _validate_expected_outputs(tmp_path, recipe)
 
 
-@pytest.mark.parametrize("selected", [False, True], ids=["marker-fallback", "selected-out"])
-def test_real_project_plan_keeps_cmake_contract_and_admits_planning_output(tmp_path, selected):
+def _planned_control(tmp_path, *, preference="planner", selection=None, marker=True, drop_recipe=False,
+                     blocked=False, **recipe_changes):
+    """Run the real plan handler over an accepted plan whose CMake recipe builds one target."""
     runner, root, graph, _ = accepted_native(tmp_path)
     target = tmp_path / "target"
     target.mkdir()
     action = _native()
-    for document in action["descriptor_package"]["documents"]:
-        (target / document["path"]).write_text(document["content"])
+    if marker:
+        for document in action["descriptor_package"]["documents"]:
+            (target / document["path"]).write_text(document["content"])
     recipe = action["recipe"]
-    recipe.update(
-        build_dir="out",
-        configure_commands=[["cmake", "-S", ".", "-B", "out", "-DCONTROL_FEATURE=ON"]],
-        build_commands=[["cmake", "--build", "out", "--target", "control"]],
-        expected_outputs=["out/control"], environment={"CFLAGS": "-g"},
-    )
+    recipe.update({
+        "build_dir": "out",
+        "configure_commands": [["cmake", "-S", ".", "-B", "out", "-DCONTROL_FEATURE=ON"]],
+        "build_commands": [["cmake", "--build", "out", "--target", "control"]],
+        "expected_outputs": ["out/control"], "environment": {"CFLAGS": "-g"},
+        **recipe_changes,
+    })
     assert validate_build_recipe(recipe, action) == []
-    if not selected:
+    if drop_recipe:
         action["recipe"] = None
     plan = copy.deepcopy(load_accepted_plan(root))
     plan["scanner_selections"] = []
@@ -116,22 +120,79 @@ def test_real_project_plan_keeps_cmake_contract_and_admits_planning_output(tmp_p
                    lambda _: {}, units=(Unit("plan_acceptance.publish_handoff", publish),))
     runner.run(producer, run_id=root.name, source_fingerprint="synthetic-source")
     plan_unit = next(unit for unit in build_job().units if unit.unit_id == "plan.load_recipes")
+    config = runner.config.job("job_project_build")
+    settings = {**config.settings, "cmake_recipe_preference": preference}
+    if selection is not None:
+        settings["build_selection"] = {**settings["build_selection"], **selection}
+    events = []
     context = SimpleNamespace(
         job=SimpleNamespace(run_root=root, target_root=target, source_fingerprint="synthetic-source",
                             attempt_id="attempt_0001", resolved_config_sha256="c" * 64,
-                            config=runner.config.job("job_project_build"),
+                            config=replace(config, settings=settings),
+                            events=SimpleNamespace(write=lambda kind, **fields: events.append((kind, fields))),
                             review_policy=runner.config.review_policy),
         unit_id=plan_unit.unit_id)
     result = plan_unit.handler(context)
-    actual = result["actions"][0]["recipe"]
+    if not blocked:
+        guard_build_cache(root, "job_project_build", result, unit_id=plan_unit.unit_id,
+                          source_fingerprint="synthetic-source",
+                          configuration={"build_selection": settings["build_selection"]},
+                          releases=runner.config.review_policy.releases.view())
+    return SimpleNamespace(root=root, recipe=recipe, result=result, events=events, runner=runner)
+
+
+FULL_BUILD = [["cmake", "--build", "build", "--parallel", "2"]]
+
+
+@pytest.mark.parametrize("selected", [False, True], ids=["marker-fallback", "selected-out"])
+def test_real_project_plan_keeps_cmake_contract_and_admits_planning_output(tmp_path, selected):
+    planned = _planned_control(tmp_path, drop_recipe=not selected)
+    actual = planned.result["actions"][0]["recipe"]
     if selected:
-        assert actual == recipe
+        assert actual == planned.recipe
     else:
         assert actual["expected_outputs"] == [actual["build_dir"]] == ["build"]
-    guard_build_cache(root, "job_project_build", result, unit_id=plan_unit.unit_id,
-                      source_fingerprint="synthetic-source",
-                      configuration={"build_selection": runner.config.job("job_project_build").settings["build_selection"]},
-                      releases=runner.config.review_policy.releases.view())
+    assert "recipe_replacements" not in planned.result
+
+
+def test_refused_planner_recipe_falls_back_to_the_full_offline_build(tmp_path):
+    planned = _planned_control(tmp_path, network_required=True, system_packages=["libpng-dev"])
+    action = planned.result["actions"][0]
+    assert action["recipe"]["build_commands"] == FULL_BUILD
+    assert action["recipe"]["network_required"] is False
+    assert action["recipe_provenance"] == "deterministic-cmake-marker"
+    guard_action(planned.root, action, image_identity="sha256:" + "a" * 64)
+    [record] = planned.result["recipe_replacements"]
+    assert (record["outcome"], record["reason"]) == ("replaced", "planner_recipe_refused")
+    assert record["planner_recipe_blockers"] == ["network_required"]
+    assert record["planner_recipe"] == planned.recipe
+    [(kind, fields)] = planned.events
+    assert kind == "CMAKE_RECIPE_SELECTED" and fields["planner_recipe_blockers"] == ["network_required"]
+
+
+def test_full_build_preference_replaces_an_admitted_partial_recipe(tmp_path):
+    planned = _planned_control(tmp_path, preference="full_build")
+    assert planned.result["actions"][0]["recipe"]["build_commands"] == FULL_BUILD
+    [record] = planned.result["recipe_replacements"]
+    assert (record["outcome"], record["reason"]) == ("replaced", "full_build_preferred")
+    assert record["planner_recipe_blockers"] == []
+    assert record["planner_recipe"] == planned.recipe
+
+
+@pytest.mark.parametrize("case", ["no-marker", "full-build-also-refused"])
+def test_refused_planner_recipe_stays_blocked_without_a_usable_full_build(tmp_path, case):
+    options = {"marker": False} if case == "no-marker" else {"selection": {"rules": []}}
+    planned = _planned_control(tmp_path, network_required=True, blocked=True, **options)
+    action = planned.result["actions"][0]
+    assert action["recipe"]["build_commands"] == planned.recipe["build_commands"]
+    with pytest.raises(ValueError, match="network_required"):
+        guard_action(planned.root, action, image_identity="sha256:" + "a" * 64)
+    records = planned.result.get("recipe_replacements", [])
+    if case == "no-marker":
+        assert records == []
+    else:
+        assert records[0]["outcome"] == "kept"
+        assert records[0]["full_build_blockers"] == ["selection_unbound"]
 
 
 def _planning_job(tmp_path):

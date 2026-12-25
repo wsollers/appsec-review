@@ -2410,6 +2410,8 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
             parse_unity_build_settings(settings.get("unity"))
             from .windows_msvc import parse_windows_msvc
             parse_windows_msvc(settings.get("windows_msvc"))
+            from .cmake_recipes import parse_cmake_recipe_preference
+            parse_cmake_recipe_preference(settings.get("cmake_recipe_preference"))
             from appsec_review.jobs.job_project_build.repair import parse_build_repair_bounds
             parse_build_repair_bounds(settings.get("repair_bounds"))
             if "windows_build_script" in settings:
