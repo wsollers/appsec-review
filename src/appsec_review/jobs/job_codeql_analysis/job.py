@@ -24,6 +24,8 @@ from appsec_review.container_runtime.identity import application_runtime_user, g
 from appsec_review.container_runtime.project_images import derived_base_image_id
 import inspect
 import os
+import stat
+import time
 from appsec_review.codeql import CodeQLExecutor, CodeQLImageResolver, load_sarif
 from appsec_review.codeql import execution_metrics
 from appsec_review.codeql.runtime import (
@@ -462,9 +464,192 @@ def _accepted_index_manifests(run_root: Path, identity: Mapping[str, str], *, jo
     return tuple(values)
 
 
+_EXTERNAL_SCOPE_KEYS = frozenset({
+    "external_database_id",
+    "external_database_path",
+    "external_source_prefix",
+})
+_EXTERNAL_YML_MAX_BYTES = 64 * 1024
+
+
 def _scope_from(value: Mapping[str, Any]) -> CodeQLScope:
-    return CodeQLScope(**{**value, "source_languages": tuple(value["source_languages"]),
+    allowed = set(CodeQLScope.__dataclass_fields__)
+    filtered = {key: val for key, val in value.items() if key in allowed}
+    return CodeQLScope(**{**filtered, "source_languages": tuple(value["source_languages"]),
                           "files": tuple(value["files"])})
+
+
+def _yaml_top_scalar(text: str, key: str) -> str | None:
+    pattern = re.compile(rf"^{re.escape(key)}\s*:\s*(.+?)\s*$")
+    for line in text.splitlines():
+        match = pattern.match(line)
+        if not match:
+            continue
+        raw_val = match.group(1).strip()
+        if len(raw_val) >= 2 and raw_val[0] == "'" and raw_val[-1] == "'":
+            return raw_val[1:-1].replace("''", "'")
+        if len(raw_val) >= 2 and raw_val[0] == '"' and raw_val[-1] == '"':
+            return raw_val[1:-1].replace("\\\\", "\\").replace('\\"', '"')
+        return re.sub(r"\s+#.*$", "", raw_val).strip()
+    return None
+
+
+def _inspect_external_database(
+    repository_root: Path,
+    external_path: str | None,
+    *,
+    language: str | None = None,
+    file_limit: int = 0,
+    bytes_limit: int = 0,
+) -> tuple[Path, dict[str, Any]]:
+    if (
+        not isinstance(external_path, str)
+        or not external_path.strip()
+        or "\\" in external_path
+        or "\0" in external_path
+    ):
+        raise FrameworkIntegrityError("CodeQL external database path is invalid")
+    rel = PurePosixPath(external_path)
+    if rel.is_absolute() or ".." in rel.parts or len(rel.parts) < 2 or rel.parts[0] != "data":
+        raise FrameworkIntegrityError(
+            f"CodeQL external database path must stay under data/: {external_path!r}"
+        )
+    repo_root = Path(repository_root)
+    data_dir = repo_root / "data"
+    if data_dir.is_symlink() or not data_dir.is_dir():
+        raise FrameworkIntegrityError("CodeQL repository data/ directory is unavailable or symbolic")
+    resolved_data = data_dir.resolve()
+    cursor = repo_root
+    for part in rel.parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise FrameworkIntegrityError(
+                f"CodeQL external database path traverses a symlink: {external_path!r}"
+            )
+    if not cursor.exists() or not cursor.is_dir():
+        raise FrameworkIntegrityError(
+            f"CodeQL external database directory is unavailable: {external_path!r}"
+        )
+    resolved_db = cursor.resolve()
+    if resolved_data not in resolved_db.parents or not resolved_db.is_dir() or resolved_db.is_symlink():
+        raise FrameworkIntegrityError(
+            f"CodeQL external database escaped data/: {external_path!r}"
+        )
+
+    file_count = 0
+    total_bytes = 0
+    hashed_files: dict[str, str] = {}
+
+    def _visit(directory: Path, depth: int = 0) -> None:
+        nonlocal file_count, total_bytes
+        if depth > 128:
+            raise FrameworkIntegrityError("CodeQL external database directory nesting exceeds bound")
+        with os.scandir(directory) as entries:
+            for entry in sorted(entries, key=lambda item: item.name):
+                entry_path = Path(entry.path)
+                rel_posix = entry_path.relative_to(resolved_db).as_posix()
+                if entry.is_symlink():
+                    raise FrameworkIntegrityError(
+                        f"CodeQL external database contains an unsupported symlink: {rel_posix!r}"
+                    )
+                st = entry.stat(follow_symlinks=False)
+                if stat.S_ISDIR(st.st_mode):
+                    _visit(entry_path, depth + 1)
+                elif stat.S_ISREG(st.st_mode):
+                    file_count += 1
+                    if file_limit > 0 and file_count > file_limit:
+                        raise FrameworkIntegrityError(
+                            "CodeQL external database exceeds configured database_file_limit"
+                        )
+                    total_bytes += st.st_size
+                    if bytes_limit > 0 and total_bytes > bytes_limit:
+                        raise FrameworkIntegrityError(
+                            "CodeQL external database exceeds configured database_bytes_limit"
+                        )
+                    top_part = PurePosixPath(rel_posix).parts[0]
+                    if (
+                        rel_posix in {"codeql-database.yml", "src.zip", "external-codeql-manifest.json"}
+                        or top_part.startswith("db-")
+                    ):
+                        with entry_path.open("rb") as stream:
+                            hashed_files[rel_posix] = hashlib.file_digest(stream, "sha256").hexdigest()
+                else:
+                    raise FrameworkIntegrityError(
+                        f"CodeQL external database contains a non-regular file: {rel_posix!r}"
+                    )
+
+    _visit(resolved_db)
+    yml_path = resolved_db / "codeql-database.yml"
+    if "codeql-database.yml" not in hashed_files or yml_path.stat().st_size >= _EXTERNAL_YML_MAX_BYTES:
+        raise FrameworkIntegrityError("CodeQL external database is missing a valid codeql-database.yml")
+    try:
+        yml_text = yml_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise FrameworkIntegrityError("CodeQL external database metadata is unreadable") from exc
+    in_progress = _yaml_top_scalar(yml_text, "inProgress")
+    if in_progress is not None and in_progress.lower() == "true":
+        raise FrameworkIntegrityError("CodeQL external database is incomplete (inProgress: true)")
+    finalized = _yaml_top_scalar(yml_text, "finalized")
+    if finalized is not None and finalized.lower() == "false":
+        raise FrameworkIntegrityError("CodeQL external database is not finalized (finalized: false)")
+    primary_language = _yaml_top_scalar(yml_text, "primaryLanguage")
+    if language is not None and primary_language is not None and primary_language != language:
+        raise FrameworkIntegrityError(
+            f"CodeQL external database primaryLanguage {primary_language!r} does not match {language!r}"
+        )
+    if "src.zip" not in hashed_files:
+        raise FrameworkIntegrityError("CodeQL external database is missing src.zip")
+    manifest = {
+        "schema": "appsec-review/external-codeql-database-tree/1",
+        "file_count": file_count,
+        "size_bytes": total_bytes,
+        "hashed_file_count": len(hashed_files),
+        "tree_sha256": hashlib.sha256(canonical_json(hashed_files)).hexdigest(),
+        "source_location_prefix": source_coverage.database_source_location_prefix(resolved_db),
+    }
+    return resolved_db, manifest
+
+
+def external_input_identity(_target: Path | None, run_root: Path, repository_root: Path) -> str:
+    resolved_cfg = Path(run_root) / "data" / "configuration" / "resolved.json"
+    raw_entries: Sequence[Any] = ()
+    if resolved_cfg.is_file() and not resolved_cfg.is_symlink():
+        try:
+            doc = json.loads(resolved_cfg.read_text(encoding="utf-8"))
+            job_settings = ((doc.get("jobs") or {}).get("job_codeql_analysis") or {}).get("settings") or {}
+            ext_list = job_settings.get("external_databases")
+            if isinstance(ext_list, list):
+                raw_entries = ext_list
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            raw_entries = ()
+    records: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_entries):
+        if not isinstance(item, Mapping):
+            continue
+        lang = str(item.get("language") or "")
+        path = str(item.get("path") or "")
+        db_id = str(item.get("id") or f"{lang}-{idx + 1}")
+        try:
+            _, manifest = _inspect_external_database(repository_root, path, language=lang or None)
+            records.append({
+                "id": db_id,
+                "language": lang,
+                "path": path,
+                "status": "available",
+                "tree_sha256": manifest["tree_sha256"],
+            })
+        except FrameworkIntegrityError as exc:
+            records.append({
+                "id": db_id,
+                "language": lang,
+                "path": path,
+                "status": "unavailable",
+                "reason": str(exc),
+            })
+    return hashlib.sha256(canonical_json({
+        "schema": "appsec-review/codeql-external-inputs/1",
+        "external_databases": records,
+    })).hexdigest()
 
 
 def _plan_from(unit: UnitContext) -> CodeQLPlan:
@@ -704,13 +889,17 @@ def _checkpoint(path: Path, identity: str, schema: str) -> Mapping[str, Any] | N
 
 def _database_identity(unit: UnitContext, scope: CodeQLScope, *, image_identity: str,
                        replay: Mapping[str, Any] | None, settings: CodeQLAnalysisSettings,
-                       asset_lock: Mapping[str, Any]) -> str:
+                       asset_lock: Mapping[str, Any],
+                       external_database_tree_sha256: str | None = None) -> str:
     language = settings.languages[scope.language]
-    material_scope = {key: value for key, value in asdict(scope).items()
-                      if key != "build_receipt_fingerprint"}
+    material_scope = {
+        key: value for key, value in asdict(scope).items()
+        if key != "build_receipt_fingerprint"
+        and (scope.mode == "imported" or key not in _EXTERNAL_SCOPE_KEYS)
+    }
     material_replay = ({key: value for key, value in replay.items() if key != "protected_commands"}
                        if replay is not None else None)
-    return hashlib.sha256(canonical_json({
+    payload: dict[str, Any] = {
         "schema": DATABASE_CHECKPOINT_SCHEMA,
         "scope": material_scope, "mode": scope.mode,
         "configured_execution_mode": language.mode.value,
@@ -721,7 +910,20 @@ def _database_identity(unit: UnitContext, scope: CodeQLScope, *, image_identity:
         "assurance": _policy(unit).mode.value,
         "runner_schema": "codeql-runner/2", "database_producer": "codeql-database/3",
         "limits": {"threads": settings.threads, "ram_mb": settings.ram_mb},
-    })).hexdigest()
+    }
+    if scope.mode == "imported":
+        tree_sha = external_database_tree_sha256
+        if tree_sha is None and scope.external_database_path:
+            _, ext_manifest = _inspect_external_database(
+                unit.job.repository_root,
+                scope.external_database_path,
+                language=scope.language,
+                file_limit=settings.database_file_limit,
+                bytes_limit=settings.database_bytes_limit,
+            )
+            tree_sha = ext_manifest["tree_sha256"]
+        payload["external_database_tree_sha256"] = tree_sha
+    return hashlib.sha256(canonical_json(payload)).hexdigest()
 
 
 def _query_profiles(language: Any) -> tuple[Mapping[str, Any], ...]:
@@ -857,6 +1059,12 @@ def _import_predecessor_databases(unit: UnitContext, scopes: Sequence[CodeQLScop
 def _scope_image_value(scope: CodeQLScope, receipts: Mapping[str, Mapping[str, Any]],
                        settings: CodeQLAnalysisSettings) -> Mapping[str, Any]:
     """Return the recorded environment image a scope's database runs in."""
+    if scope.mode == "imported":
+        return {
+            "image_tag": settings.source_image_tag,
+            "image_id": settings.source_image_id,
+            "user": settings.runtime_user,
+        }
     receipt = receipts.get(scope.build_unit_id or "")
     if scope.build_unit_id and receipt is None:
         raise FrameworkIntegrityError("CodeQL planned build unit disappeared")
@@ -981,9 +1189,174 @@ def _source_coverage(unit: UnitContext, scope: CodeQLScope, receipt: Mapping[str
 
     expected = source_coverage.expected_files(
         scope, receipt, lambda identity: _safe_json(unit.job.run_root, identity))
-    record = source_coverage.database_record(
-        scope, expected, source_coverage.archived_files(database), first_party)
+    archived = source_coverage.archived_files(database, source_prefix=scope.external_source_prefix)
+    record = source_coverage.database_record(scope, expected, archived, first_party)
     return record, source_coverage.database_gaps(scope, record)
+
+
+def _scope_source_prefixes(
+    unit: UnitContext,
+    scope: CodeQLScope,
+    database: Mapping[str, Any] | None = None,
+) -> tuple[str, ...]:
+    prefixes: list[str] = []
+    if scope.external_source_prefix:
+        prefixes.append(scope.external_source_prefix)
+    if scope.mode == "imported":
+        try:
+            db_dir = _resolve_scope_database_dir(unit, scope, database)
+        except FrameworkIntegrityError:
+            db_dir = None
+        if db_dir is not None:
+            detected = source_coverage.database_source_location_prefix(db_dir)
+            if detected and detected not in prefixes:
+                prefixes.append(detected)
+    return tuple(prefixes)
+
+
+def _database_imported_one(
+    unit: UnitContext,
+    scope: CodeQLScope,
+    receipts: Mapping[str, Mapping[str, Any]],
+    *,
+    invocation: str,
+    settings: CodeQLAnalysisSettings,
+) -> Mapping[str, Any]:
+    ext_source, ext_manifest = _inspect_external_database(
+        unit.job.repository_root,
+        scope.external_database_path,
+        language=scope.language,
+        file_limit=settings.database_file_limit,
+        bytes_limit=settings.database_bytes_limit,
+    )
+    _verify_scope_sources(unit, scope)
+    build_image_tag, build_image_id, runtime_user = _scope_runtime_environment(scope, receipts, settings)
+    scope_image = _scope_image_value(scope, receipts, settings)
+    image, _stdout, _stderr = _resolve_image(
+        unit,
+        build_image_tag=build_image_tag,
+        build_image_id=build_image_id,
+        runtime_user=runtime_user,
+        scope_id=scope.scope_id,
+        build_image_derived_from=derived_base_image_id(scope_image),
+        build_image_metadata=scope_image,
+    )
+    scope_instance = sanitize_instance_slug(scope.scope_id)
+    root = _scope_scratch_root(unit, scope.scope_id)
+    root.mkdir(parents=True, exist_ok=True)
+    db_artifact_root = _job_output_dir(unit.job, CODEQL_DATABASE, instance=scope_instance)
+    db_dir = db_artifact_root / "database"
+    image_artifact = _json_artifact(unit.job.run_root, root / "image.json", asdict(image))
+    asset_lock = load_asset_lock(unit.job.repository_root)
+    identity = _database_identity(
+        unit,
+        scope,
+        image_identity=image.identity,
+        replay=None,
+        settings=settings,
+        asset_lock=asset_lock,
+        external_database_tree_sha256=ext_manifest["tree_sha256"],
+    )
+    checkpoint_path = root / "database-checkpoint.json"
+    if not db_dir.is_dir():
+        _keep_only(root, _KEPT_BEFORE_DATABASE)
+    pred_root = (
+        unit.job.run_root / "data" / "codeql" / "attempts" / unit.job.attempt_id / "scopes" / scope.scope_id
+    )
+    active_cp = (
+        checkpoint_path
+        if checkpoint_path.is_file() or not (pred_root / "database-checkpoint.json").is_file()
+        else (pred_root / "database-checkpoint.json")
+    )
+    existing = _eligible_checkpoint(
+        unit, active_cp, identity, DATABASE_CHECKPOINT_SCHEMA,
+        "platform", "build_toolchain", "codeql", "codeql_runner", f"extractor_{scope.language}",
+    )
+    if existing is not None:
+        source_db = db_dir if db_dir.is_dir() else (pred_root / "database")
+        if not source_db.is_dir() or source_db.is_symlink():
+            raise FrameworkIntegrityError("accepted CodeQL database checkpoint lost its artifacts")
+        coverage, gaps = _source_coverage(unit, scope, None, source_db)
+        if coverage["status"] == source_coverage.MISSING:
+            raise FrameworkIntegrityError(
+                f"CodeQL imported database {scope.external_database_id!r} holds none of its expected source files"
+            )
+        unit.job.events.write(
+            "TOOL_INVOCATION_STARTED", unit_id=unit.unit_id, tool_id="codeql",
+            tool_invocation_id=invocation, **_metrics_scope(scope), action="database",
+            database_identity=identity, image_id=image.image_id, checkpoint_reused=True,
+        )
+        if source_db != db_dir:
+            _copy_directory_files(source_db, db_dir, hardlink=True)
+        unit.job.events.write(
+            "TOOL_INVOCATION_COMPLETED", unit_id=unit.unit_id, tool_id="codeql",
+            tool_invocation_id=invocation, **_metrics_scope(scope), action="database",
+            database_identity=identity, image_id=image.image_id, disposition="SUCCEEDED",
+            duration_ms=0, result_count=0, gap_count=len(gaps), gaps=gaps,
+            checkpoint_reused=True, truncated=False,
+            metrics_receipt=_artifact(unit.job.run_root, active_cp),
+        )
+        return {
+            "scope": asdict(scope), "scope_instance": scope_instance,
+            "database_dir": db_dir.relative_to(unit.job.run_root).as_posix(),
+            "terminal_status": "SUCCEEDED", "database_identity": identity,
+            "database_tree_sha256": ext_manifest["tree_sha256"], "database_reused": True,
+            "image": image_artifact, "source_coverage": coverage, "gaps": gaps,
+        }
+
+    _keep_only(root, _KEPT_BEFORE_DATABASE)
+    if db_dir.exists() or db_dir.is_symlink():
+        _discard(db_dir)
+    started_ns = time.monotonic_ns()
+    unit.job.events.write(
+        "TOOL_INVOCATION_STARTED", unit_id=unit.unit_id, tool_id="codeql",
+        tool_invocation_id=invocation, **_metrics_scope(scope), action="database",
+        database_identity=identity, image_id=image.image_id,
+    )
+    db_artifact_root.mkdir(parents=True, exist_ok=True)
+    _copy_directory_files(ext_source, db_dir)
+    coverage, coverage_gaps = _source_coverage(unit, scope, None, db_dir)
+    missing = coverage["status"] == source_coverage.MISSING
+    status = "FAILED" if missing else "SUCCEEDED"
+    duration_ms = max(0, (time.monotonic_ns() - started_ns) // 1_000_000)
+    exec_dir = root / "executions" / "database"
+    exec_dir.mkdir(parents=True, exist_ok=True)
+    atomic_json(exec_dir / "receipt.json", {
+        "schema": "appsec-review/codeql-external-database-import/1",
+        "external_database_id": scope.external_database_id,
+        "external_database_path": scope.external_database_path,
+        "tree_sha256": ext_manifest["tree_sha256"],
+        "file_count": ext_manifest["file_count"],
+        "size_bytes": ext_manifest["size_bytes"],
+        "source_location_prefix": ext_manifest["source_location_prefix"],
+        "duration_ms": duration_ms, "timed_out": False, "status": status,
+    })
+    execution = _execution_artifact(unit, root, "database")
+    unit.job.events.write(
+        "TOOL_INVOCATION_COMPLETED", unit_id=unit.unit_id, tool_id="codeql",
+        tool_invocation_id=invocation, **_metrics_scope(scope), action="database",
+        database_identity=identity, image_id=image.image_id, disposition=status,
+        duration_ms=duration_ms, result_count=0, gap_count=len(coverage_gaps),
+        gaps=coverage_gaps, timed_out=False, checkpoint_reused=False,
+        truncated=False, metrics_receipt=execution,
+    )
+    if missing:
+        _discard(db_dir)
+        safety.failed_result(True, "CodeQL external database import holds no expected source files",
+                             action="codeql.database")
+        raise FrameworkIntegrityError(
+            f"CodeQL imported database {scope.external_database_id!r} holds none of the scope's expected source files"
+        )
+    atomic_json(checkpoint_path, {"schema": DATABASE_CHECKPOINT_SCHEMA, "identity": identity,
+                                  "terminal_status": "SUCCEEDED"})
+    return {
+        "scope": asdict(scope), "scope_instance": scope_instance,
+        "database_dir": db_dir.relative_to(unit.job.run_root).as_posix(),
+        "terminal_status": "SUCCEEDED", "database_identity": identity,
+        "database_tree_sha256": ext_manifest["tree_sha256"], "database_reused": False,
+        "database_execution": execution, "image": image_artifact,
+        "source_coverage": coverage, "gaps": coverage_gaps,
+    }
 
 
 def _database_one(unit: UnitContext, scope: CodeQLScope,
@@ -991,6 +1364,8 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
     from uuid import uuid4
     invocation = uuid4().hex
     settings = _settings(unit)
+    if scope.mode == "imported":
+        return _database_imported_one(unit, scope, receipts, invocation=invocation, settings=settings)
     language = settings.languages[scope.language]
     receipt = receipts.get(scope.build_unit_id or "")
     build_image_tag, build_image_id, runtime_user = _scope_runtime_environment(scope, receipts, settings)
@@ -1178,7 +1553,9 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
             original_execution = artifact_reference(unit.job.run_root, original_execution).as_dict()
         provenance_gaps = ([] if original_execution is not None else
                            ["provenance_unavailable: reused CodeQL query has no verified execution receipt"])
-        coverage = source_coverage.results_record(scope, source_coverage.archived_files(db_dir), sarif)
+        coverage = source_coverage.results_record(
+            scope, source_coverage.archived_files(db_dir, source_prefix=scope.external_source_prefix),
+            sarif, source_prefixes=_scope_source_prefixes(unit, scope, database))
         coverage_gaps = source_coverage.results_gaps(scope, coverage)
         status = "FAILED" if coverage["status"] == source_coverage.MISSING else "SUCCEEDED"
         safety.failed_result(status == "FAILED", "CodeQL results cover no source file", action="codeql.query")
@@ -1245,7 +1622,9 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
             safety.fail(f"CodeQL returned invalid SARIF: {type(exc).__name__}", action="codeql.query")
             status, gaps = "FAILED", [f"CodeQL query produced invalid bounded SARIF ({type(exc).__name__})"]
     if sarif is not None:
-        coverage = source_coverage.results_record(scope, source_coverage.archived_files(db_dir), sarif)
+        coverage = source_coverage.results_record(
+            scope, source_coverage.archived_files(db_dir, source_prefix=scope.external_source_prefix),
+            sarif, source_prefixes=_scope_source_prefixes(unit, scope, database))
         gaps = source_coverage.results_gaps(scope, coverage)
         if coverage["status"] == source_coverage.MISSING:
             safety.fail("CodeQL results cover no source file", action="codeql.query")
@@ -2041,8 +2420,10 @@ def _normalize_one(unit: UnitContext, query: Mapping[str, Any]) -> Mapping[str, 
             native_result_count=sum(len(run.get("results", ())) for run in sarif["runs"]),
             execution_reference=query.get("query_execution"), events=getattr(unit.job, "events", None),
             unit_id=unit.unit_id)
-        records, normalization_gaps = normalize_sarif(sarif, files=scope.files, root=scope.root,
-            query_identity=str(query["query_identity"]), result_limit=_settings(unit).result_limit)
+        records, normalization_gaps = normalize_sarif(
+            sarif, files=scope.files, root=scope.root,
+            query_identity=str(query["query_identity"]), result_limit=_settings(unit).result_limit,
+            source_prefixes=_scope_source_prefixes(unit, scope, query))
         all_native_ids = {str(rec.get("native_id")) for rec in records if rec.get("native_id")}
         records, filtered_third_party = filter_first_party_codeql_observations(records)
         dropped_native_ids = all_native_ids - {
@@ -2211,8 +2592,8 @@ def _validate_config(context, _result) -> None:
 def _validate_scope_assets(scope: CodeQLScope, settings: CodeQLAnalysisSettings,
                            lock: Mapping[str, Any]) -> None:
     configured = settings.languages.get(scope.language)
-    if (configured is None or
-            configured.runtime_mode is not None and configured.runtime_mode != scope.mode):
+    if (configured is None or not configured.enabled or
+            (scope.mode != "imported" and configured.runtime_mode is not None and configured.runtime_mode != scope.mode)):
         raise FrameworkIntegrityError(f"CodeQL {scope.language} mode differs from central configuration")
     locked = lock["query_packs"].get(scope.language)
     if not isinstance(locked, Mapping) or any((
@@ -2294,6 +2675,16 @@ def build_job() -> Job:
                          "gap": runtime_gaps[0]}
             atomic_json(inventory_path, inventory)
         build_capture_cfg = getattr(unit.job.config, "build_capture", None)
+        external_entries: list[dict[str, Any]] = []
+        for ext in settings.external_databases:
+            _, ext_manifest = _inspect_external_database(
+                unit.job.repository_root, ext.path, language=ext.language,
+                file_limit=settings.database_file_limit, bytes_limit=settings.database_bytes_limit)
+            external_entries.append({
+                "id": ext.id, "language": ext.language, "path": ext.path,
+                "root": ext.root, "source_prefix": ext.source_prefix,
+                "tree_sha256": ext_manifest["tree_sha256"],
+            })
         planned = build_codeql_plan(source_fingerprint=unit.job.source_fingerprint,
             files=catalog.files, receipts=accepted.get("receipts", ()),
             supported_extractors=inventory["languages"], source_image_id=settings.source_image_id,
@@ -2303,7 +2694,8 @@ def build_job() -> Job:
             enable_swift=unit.job.tools.enable_swift,
             build_capture_disabled=bool(
                 build_capture_cfg is not None and str(build_capture_cfg.mode.value) == "disabled"
-            ))
+            ),
+            external_databases=external_entries)
         if runtime_gaps:
             planned = CodeQLPlan(planned.schema, planned.source_fingerprint,
                 planned.extractor_inventory, planned.scopes,
@@ -2554,6 +2946,8 @@ def build_job() -> Job:
             scopes.append({"scope_id": scope["scope_id"], "language": scope["language"],
                 "source_languages": scope["source_languages"], "root": scope["root"],
                 "build_unit_id": scope["build_unit_id"], "mode": scope["mode"],
+                **({"external_database_id": scope["external_database_id"]}
+                   if scope.get("external_database_id") else {}),
                 "query_profile": profile["query_id"], "query_kind": profile["kind"],
                 "terminal_status": item["terminal_status"],
                 "database_identity": item.get("database_identity"),
@@ -2568,6 +2962,8 @@ def build_job() -> Job:
         scopes_by_key: dict[tuple[Any, Any], list[tuple[int, dict[str, Any]]]] = defaultdict(list)
         for idx, item in enumerate(scopes):
             scopes_by_key[(item["language"], item["build_unit_id"])].append((idx, item))
+            if item.get("external_database_id"):
+                scopes_by_key[(item["language"], f"external:{item['external_database_id']}")].append((idx, item))
         hard_failures = {"FAILED", "BLOCKED", "TIMED_OUT", "TIMEOUT", "OOM_KILLED", "UNAVAILABLE"}
         scope_statuses: dict[tuple[Any, Any], str] = {}
         processing_decisions = []
@@ -2654,4 +3050,5 @@ def build_job() -> Job:
     return Job("job_codeql_analysis", "codeql_analysis", UnitExecutor(units).execute,
                input_validators=(_validate_config,), schema_identity=SCHEMA,
                implementation_identity=implementation, validation_identity=validation, units=units,
+               external_input_identity=external_input_identity,
                produces=PRODUCES, consumes=CONSUMES, schedule_after=SCHEDULE_AFTER)

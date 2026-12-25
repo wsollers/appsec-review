@@ -5,6 +5,7 @@ from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
+import re
 from typing import Any
 from urllib.parse import unquote, urlparse
 
@@ -49,6 +50,49 @@ _CONTAINER_SYSTEM_PREFIXES = (
     "/lib/",
     "/lib64/",
 )
+_WINDOWS_DRIVE_URI_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_WINDOWS_NORMALIZED_PREFIX_RE = re.compile(r"^/?([A-Za-z]):(?:/(.*))?$")
+_WINDOWS_SYSTEM_SEGMENTS = (
+    "/program files/microsoft visual studio/",
+    "/program files (x86)/microsoft visual studio/",
+    "/program files/windows kits/",
+    "/program files (x86)/windows kits/",
+)
+
+
+def _normalized_source_prefixes(source_prefixes: Sequence[str]) -> tuple[str, ...]:
+    normalized: list[str] = []
+    for raw in source_prefixes:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        clean = raw.strip()
+        if clean.lower().startswith("file://"):
+            try:
+                parsed = urlparse(clean)
+            except ValueError:
+                continue
+            if parsed.scheme != "file" or parsed.netloc:
+                continue
+            clean = unquote(parsed.path)
+        clean = clean.replace("\\", "/").rstrip("/")
+        if not clean or ".." in PurePosixPath(clean).parts:
+            continue
+        win_match = _WINDOWS_NORMALIZED_PREFIX_RE.match(clean)
+        if win_match:
+            drive, rest = win_match.group(1), (win_match.group(2) or "").strip("/")
+            suffix = f"/{rest}/" if rest else "/"
+            for letter in (drive, drive.upper(), drive.lower()):
+                for candidate in (f"/{letter}:{suffix}", f"{letter}:{suffix}"):
+                    if candidate not in normalized:
+                        normalized.append(candidate)
+            continue
+        if clean.startswith("/"):
+            stripped = clean.strip("/")
+            if stripped:
+                candidate = f"/{stripped}/"
+                if candidate not in normalized:
+                    normalized.append(candidate)
+    return tuple(normalized)
 
 
 def _decode_sarif_uri(uri: object) -> str | None:
@@ -96,7 +140,16 @@ def _based_path(artifact: Mapping[str, Any], bases: object, *, root: str = ".") 
                 prefix = _implicit_source_root(root)
                 next_base_id = None
             else:
-                prefix = _decode_sarif_uri(base.get("uri", ""))
+                raw_base_uri = base.get("uri", "")
+                if (
+                    base_id in _CODEQL_SOURCE_ROOT_BASE_IDS
+                    and isinstance(raw_base_uri, str)
+                    and _WINDOWS_DRIVE_URI_RE.match(raw_base_uri)
+                ):
+                    norm_base = "/" + unquote(raw_base_uri).replace("\\", "/").lstrip("/")
+                    prefix = None if ".." in PurePosixPath(norm_base).parts else norm_base
+                else:
+                    prefix = _decode_sarif_uri(raw_base_uri)
                 next_base_id = base.get("uriBaseId")
             if prefix is None:
                 return None
@@ -126,36 +179,73 @@ def _is_system_header_location(physical: Mapping[str, Any], mapped: MappedLocati
     if decoded is None or not PurePosixPath(decoded).is_absolute():
         return False
     normalized = PurePosixPath(decoded).as_posix()
-    return any(normalized.startswith(prefix) for prefix in _CONTAINER_SYSTEM_PREFIXES)
+    if any(normalized.startswith(prefix) for prefix in _CONTAINER_SYSTEM_PREFIXES):
+        return True
+    lowered = normalized.lower()
+    if re.match(r"^/[a-z]:/", lowered):
+        after_drive = lowered[3:]
+        return any(after_drive.startswith(seg) for seg in _WINDOWS_SYSTEM_SEGMENTS)
+    return False
 
 
 def map_location(physical: Mapping[str, Any], *, files: Sequence[Mapping[str, Any]],
-                 root: str, uri_bases: object = None) -> MappedLocation:
+                 root: str, uri_bases: object = None,
+                 source_prefixes: Sequence[str] = ()) -> MappedLocation:
     artifact = physical.get("artifactLocation")
     region = _region(physical)
     producer = sanitize_producer_data({"artifactLocation": artifact, "region": physical.get("region", {})})
     if not isinstance(artifact, Mapping) or not isinstance(artifact.get("uri"), str):
         return MappedLocation(None, None, *region, 0.0, False, (), producer)
     uri = str(artifact["uri"])
-    try:
-        parsed = urlparse(uri)
-    except ValueError:
-        return MappedLocation(None, None, *region, 0.0, False, (), producer)
-    if parsed.scheme not in {"", "file"} or parsed.netloc:
-        return MappedLocation(None, None, *region, 0.0, False, (), producer)
-    raw = unquote(parsed.path if parsed.scheme == "file" else uri).replace("\\", "/")
+    configured_prefixes = _normalized_source_prefixes(source_prefixes) if source_prefixes else ()
+    bare_windows_drive = bool(configured_prefixes and _WINDOWS_DRIVE_URI_RE.match(uri))
+    if bare_windows_drive:
+        raw = unquote(uri).replace("\\", "/")
+    else:
+        try:
+            parsed = urlparse(uri)
+        except ValueError:
+            return MappedLocation(None, None, *region, 0.0, False, (), producer)
+        if parsed.scheme not in {"", "file"} or parsed.netloc:
+            return MappedLocation(None, None, *region, 0.0, False, (), producer)
+        raw = unquote(parsed.path if parsed.scheme == "file" else uri).replace("\\", "/")
     if ".." in PurePosixPath(raw).parts or raw.startswith("//"):
         return MappedLocation(None, None, *region, 0.0, False, (), producer)
     accepted = {str(item["path"]): str(item["sha256"]) for item in files}
+    if bare_windows_drive:
+        matched_prefix = next((p for p in configured_prefixes if raw.startswith(p)), None)
+        if matched_prefix is None:
+            return MappedLocation(None, None, *region, 0.0, False, (), producer)
+        raw = raw[len(matched_prefix):]
     if "uriBaseId" in artifact and not PurePosixPath(raw).is_absolute():
-        resolved_path = _based_path(artifact, uri_bases, root=root) or ""
+        resolved_path = _based_path(artifact, uri_bases, root=root)
+        if resolved_path is None:
+            return MappedLocation(None, None, *region, 0.0, False, (), producer)
         for prefix in ("/scratch/workspace/", "/workspace/"):
             if resolved_path.startswith(prefix):
                 candidate = PurePosixPath(resolved_path[len(prefix):]).as_posix()
                 if candidate in accepted:
                     return MappedLocation(candidate, accepted[candidate], *region, 1.0, False,
                                           (candidate,), producer)
+                return MappedLocation(None, None, *region, 0.0, False, (), producer)
+        for prefix in configured_prefixes:
+            if resolved_path.startswith(prefix):
+                rel_after = PurePosixPath(resolved_path[len(prefix):]).as_posix()
+                rooted_after = (PurePosixPath(root) / rel_after).as_posix()
+                for candidate in (rooted_after, rel_after):
+                    if candidate in accepted:
+                        return MappedLocation(candidate, accepted[candidate], *region, 1.0, False,
+                                              (candidate,), producer)
                 break
+        if artifact.get("uriBaseId") in _CODEQL_SOURCE_ROOT_BASE_IDS and (
+            bool(configured_prefixes) or re.match(r"^/[A-Za-z]:(?:/|$)", resolved_path) is not None
+        ):
+            relative = PurePosixPath(raw).as_posix()
+            rooted = (PurePosixPath(root) / relative).as_posix()
+            for candidate in (rooted, relative):
+                if candidate in accepted:
+                    return MappedLocation(candidate, accepted[candidate], *region, 1.0, False,
+                                          (candidate,), producer)
         return MappedLocation(None, None, *region, 0.0, False, (), producer)
     if not PurePosixPath(raw).is_absolute():
         # Literal relative source names outrank compatibility workspace aliases.
@@ -168,7 +258,8 @@ def map_location(physical: Mapping[str, Any], *, files: Sequence[Mapping[str, An
             return MappedLocation(matches[0], accepted[matches[0]], *region, 1.0, False, matches, producer)
     while raw.startswith("./"):
         raw = raw[2:]
-    for prefix in ("/scratch/workspace/", "scratch/workspace/", "/workspace/", "workspace/"):
+    for prefix in ("/scratch/workspace/", "scratch/workspace/", "/workspace/", "workspace/",
+                   *configured_prefixes):
         if raw.startswith(prefix):
             raw = raw[len(prefix):]
             break
@@ -248,7 +339,8 @@ def scope_first_party(records: Sequence[Mapping[str, Any]],
 
 def normalize_sarif(document: Mapping[str, Any], *, files: Sequence[Mapping[str, Any]],
                     root: str, query_identity: str,
-                    result_limit: int) -> tuple[list[dict[str, Any]], list[str]]:
+                    result_limit: int,
+                    source_prefixes: Sequence[str] = ()) -> tuple[list[dict[str, Any]], list[str]]:
     """Normalize bounded SARIF while retaining partial, ambiguous, and unmapped evidence."""
     if document.get("version") != "2.1.0" or not isinstance(document.get("runs"), list):
         raise ValueError("CodeQL SARIF contract is unsupported")
@@ -279,7 +371,8 @@ def normalize_sarif(document: Mapping[str, Any], *, files: Sequence[Mapping[str,
                 physical = location.get("physicalLocation") if isinstance(location, Mapping) else None
                 if isinstance(physical, Mapping):
                     locations.append(map_location(physical, files=files, root=root,
-                                                  uri_bases=run.get("originalUriBaseIds")))
+                                                  uri_bases=run.get("originalUriBaseIds"),
+                                                  source_prefixes=source_prefixes))
             primary = next((item for item in locations if item.path is not None), locations[0] if locations else None)
             flows: list[dict[str, Any]] = []
             flow_ordinal = 0
@@ -298,7 +391,8 @@ def normalize_sarif(document: Mapping[str, Any], *, files: Sequence[Mapping[str,
                             continue
                         flow_ordinal += 1
                         mapped = map_location(physical, files=files, root=root,
-                                              uri_bases=run.get("originalUriBaseIds"))
+                                              uri_bases=run.get("originalUriBaseIds"),
+                                              source_prefixes=source_prefixes)
                         flows.append({
                             # code_flow separates alternative SARIF paths for the same result.
                             "ordinal": flow_ordinal, "code_flow": code_flow_index, "thread_flow": thread_index,
