@@ -412,8 +412,10 @@ The three view bounds live next to the package bounds:
    `advisory_kev` = 250 when any advisory lead in the unit is KEV-listed, and `advisory_epss` =
    250 times the highest EPSS percentile), then the count of known signals, then the unit's lead count,
    distinct scanners, first path and operation line, then unit key. A
-   missing signal is `unknown` with reason `producer_unavailable`, `no_record` or
-   `feed_unavailable`, never zero; a unit without advisory leads scores a true zero for both
+   missing signal is `unknown` with reason `producer_unavailable`, `no_record`,
+   `feed_unavailable` or `history_unavailable:<reason>`, never zero. `no_record` means the file's
+   source has history but none for that file; `history_unavailable:<reason>` means its source has no
+   history at all, with the source's own reason, such as `history_unavailable:no_git_metadata`; a unit without advisory leads scores a true zero for both
    advisory signals. The top `hunt_max_units` units receive hunt
    packages; every other unit is a `skipped` gap with reason `below_hunt_cutoff`. A hunt menu
    lists every lead of its unit by reported severity then identity, and embeds no source or raw

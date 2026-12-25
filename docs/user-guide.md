@@ -210,7 +210,7 @@ atomic instance publication ([`docs/architecture/job-interchange.md`](architectu
 
 ```text
 runs/<run_id>/
-  run.json                            # appsec-review/run-metadata/1: target commit, config & image digests
+  run.json                            # appsec-review/run-metadata/1: target commit (null without one), config & image digests
   data/
     configuration/                    # Frozen resolved TOML config, active profile, and any repair revisions
     guidance/<bundle-sha256>/         # Hash-pinned runtime worker prompts & skill bundles

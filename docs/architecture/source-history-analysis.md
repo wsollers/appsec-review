@@ -12,8 +12,8 @@ Status: automatic local Git source discovery, credential-gated GitHub enrichment
 fix-on-fix matching, Tree-sitter function-level signals and complexity, the Security Instability
 Index (SII), the bounded hotspot index, and change-log files as a second, weaker history source
 (T-097) are implemented in
-`src/appsec_review/jobs/job_source_history_analysis/`. Perforce is designed below but not built;
-see [`../TODO.md`](../TODO.md). Operator guidance is in
+`src/appsec_review/jobs/job_source_history_analysis/`. Perforce history is designed below but not
+built; see T-027 in [`../TODO.md`](../TODO.md). Operator guidance is in
 [`../operations/source-history-analysis.md`](../operations/source-history-analysis.md).
 
 ## Purpose and boundary
@@ -41,8 +41,8 @@ The lane is a prioritization producer, not a vulnerability producer:
 | Local Git (`.git` inside the target, any host) | fixed read-only argv in `tool-git` | none | implemented, enabled |
 | GitHub enrichment | bounded REST reads of PR and review facts for known commits | configured API host, credential required | implemented, automatic identity discovery by default; explicit `false` denies |
 | Change-log files (`ChangeLog`, `CHANGELOG.md`, `NEWS`, …) | bounded in-process parse of accepted inventory files | none | implemented, enabled; see [Change-log history](#change-log-history) |
-| Perforce export bundle | operator-supplied, hash-pinned `p4 -ztag -Mj` export | none | planned |
-| Perforce server | read-only `p4` queries in `tool-p4` | configured `P4PORT` only | planned |
+| Perforce history file | private, hash-pinned export written beforehand on a host with a Perforce login | none in the review | planned |
+| Perforce server | read-only `p4` queries during the review | configured `P4PORT` only | not planned until requested |
 
 GitHub-hosted, GitLab-hosted, and self-hosted Git repositories all use the local Git adapter.
 GitHub only adds review-process facts on top of it.
@@ -130,8 +130,13 @@ never executed. The local Git checks are:
 
 - **Location:** a `.git` directory at the selected source root, or a `.git` file whose `gitdir:`
   resolves inside that source. An escaping gitdir or a symlinked `.git` is
-  `GAP: history_source_outside_target`. No `.git` is `SKIPPED_NA: no_git_metadata`, and
-  `settings.git.enabled = false` is `SKIPPED_POLICY`.
+  `GAP: history_source_outside_target`. No `.git` is `GAP: no_git_metadata`, because history that
+  exists elsewhere was not read. `settings.git.enabled = false` is `SKIPPED_POLICY`.
+- **Files outside every repository:** when the target root is not a repository but directories below
+  it are, the inventoried files outside all of them form one more source, `.`, with
+  `GAP: history_paths_unowned`. Its detail and the published `coverage` record give both counts, and
+  the job's decision is `PARTIAL`. A nested tool or library repository therefore never makes the
+  whole target look covered.
 - **Unsupported layouts:**
   - linked worktrees (`commondir`);
   - non-`files` ref storage;
@@ -983,23 +988,28 @@ Each of the following is a hard failure that blocks publication instead of creat
 
 Perforce will be a second source behind the same signals, ranking, shard, and plan contract:
 
-- **Export mode first.** The job consumes an operator-produced, SHA-256-pinned `p4 -ztag -Mj`
-  bundle, so the review itself needs no network or credentials. A hash mismatch is a hard failure.
-- **Server mode.** Queries run in a pinned `tool-p4` image whose only egress is the configured
-  `P4PORT`:
-  - `ssl:` ports require a configured trust fingerprint;
-  - the ticket comes from an environment-variable secret mounted as a run-owned `P4TICKETS`;
-  - `P4CONFIG` is empty, `P4ENVIRO` is `/dev/null`, and the target's `.p4config` is ignored; and
-  - only read commands run (`info`, `changes`, `describe -s/-ds`, `filelog`, `fstat`, `annotate`,
-    `fixes`), scoped to the configured depot paths at a pinned changelist `@N`.
-- **Binding.** Each inventory file is compared with `p4 fstat -Ol` digests at `@N`, with line
-  endings normalized by file type. `ktext`, purged revisions, and paths hidden by protections are
-  per-path gaps.
+- **History file first.** An exporter runs beforehand on a host that already has a Perforce login and
+  writes a private, hash-pinned history file. The review reads that file and needs no network, `p4`
+  client or credentials. The exporter never logs in and never prompts; an expired login is a named gap.
+- **Read-only.** The exporter uses the closed query runner in
+  `src/appsec_review/source_control/p4_readonly.py`, which target acquisition already uses. Each
+  query is a typed method with a fixed argument list, and a command outside the list is refused
+  before a process starts. Nothing in it can change a server or a workspace.
+- **Output format.** The exporter reads `p4 -G` output with its own strict reader and falls back to
+  `p4 -ztag` text. It does not use `-Mj`: clients older than about 2020.1 accept that option, exit
+  with code 0 and print ordinary tagged text, so neither the exit code nor the option proves the
+  format. The runner checks the format of the output itself.
+- **Bounds.** The window ends at the reviewed revision and is about three months by default. Later
+  exports read only what is new. Reaching a limit on changes, files or bytes is a named gap.
+- **Binding.** Each reviewed file is compared with a recorded revision, by the workspace's own record
+  or by content, with line endings normalized by file type. Keyword-expanded files, purged
+  revisions, and paths hidden by protections are per-path gaps.
+- **Later changes.** Changes submitted after the reviewed revision are kept apart from the reviewed
+  history and are never ranked with it.
 - **Signals.** `describe -ds` supplies churn, `p4 fixes` supplies exact fix classification, and
-  bounded `filelog -i` follows integrations.
-- **Identity probe.** The probe inputs extend to server identity, depot scope, changelist, and
-  bundle hash.
-- **Licensing.** The Helix Core CLI license must be reviewed before the image is cataloged.
+  bounded integration following finds the change that first made an edit.
+- **Identity probe.** The probe inputs extend to the history file's hash.
+- **Server mode.** Querying a server during a review is not planned until it is requested.
 
 ## Implementation status
 
@@ -1014,7 +1024,7 @@ Perforce will be a second source behind the same signals, ranking, shard, and pl
    - the `history` shard, the plan's `history_priority`, the runtime input-identity probe, and
      GitHub enrichment;
    - change-log files as a separately labelled history source (T-097).
-2. **TODO:** Perforce export mode, then server mode.
+2. **TODO (T-027):** Perforce history from an exported file.
 3. **TODO:** submodules as independent sources.
 4. **TODO:**
    - exact OSV fix-commit matching;

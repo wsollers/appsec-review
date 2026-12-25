@@ -303,7 +303,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-024 | [Replace the Python build-capture tool wrapper with a static Go binary](#t-024-replace-the-python-build-capture-tool-wrapper-with-a-static-go-binary) | build | open |
 | T-025 | [Prove and extend the dataflow lane; build the contract and deployment lanes](#t-025-prove-and-extend-the-dataflow-lane-build-the-contract-and-deployment-lanes) | graph | open |
 | T-026 | [Acquire dynamic execution evidence](#t-026-acquire-dynamic-execution-evidence) | evidence | open |
-| T-027 | [Add Perforce history to source history analysis](#t-027-add-perforce-history-to-source-history-analysis) | history | open |
+| T-027 | [Add Perforce history to source history analysis](#t-027-add-perforce-history-to-source-history-analysis) | history | in-progress |
 | T-028 | [Consider following Git submodules in source history analysis](#t-028-consider-following-git-submodules-in-source-history-analysis) | history | open |
 | T-029 | [Finish deferred source history signals](#t-029-finish-deferred-source-history-signals) | history | open |
 | T-030 | [Extend change-context analysis](#t-030-extend-change-context-analysis) | history | open |
@@ -6829,6 +6829,43 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Done when:** Enabled scanner, symbol, and SBOM tool images have verified `windows/amd64` Dockerfiles and runtime adapter support with unit and live container smoke coverage.
 - **Refs:** `containers/tools/codeql/Dockerfile.windows-bundle`, `containers/tools/codeql/Dockerfile.windows-custom-source`, `src/appsec_review/container_runtime/windows_codeql_build.py`, `containers/catalog.toml`
 
+### T-027 — Add Perforce history to source history analysis
+
+- **State:** in-progress
+- **Area:** history
+- **Why:** history analysis reads only local Git and optional GitHub facts. A target from Perforce
+  gets no change history and no changelist identity, so ranking, change context and reports work
+  without them.
+- **Scope:** done so far: honest gaps for files outside every repository, revision labels that never
+  show a fingerprint as a commit, `history_unavailable:<reason>` in ranks and hunt briefs, exclusion
+  of Perforce client files, and one closed read-only `p4` runner. Still to build, as designed in
+  [`architecture/source-history-analysis.md`](architecture/source-history-analysis.md)
+  ("Perforce design"):
+  - one setting that chooses the source-control systems for a run;
+  - one source revision record for Git, Perforce or neither, and a target name that does not depend
+    on the revision, used by reports, resume checks and run comparison;
+  - an exporter for Windows and Linux that writes a private, bounded, hash-pinned history file from
+    an existing login, and reads only new changes when an earlier file exists;
+  - history and change-context analysis from that file, including integrations, with named gaps for
+    files cut by a limit and integrations whose source is unknown;
+  - line history, fix-on-fix and past-fix leads from the same file.
+
+  Known limits of the finished part: a target with Git history switched off reads change logs only;
+  a change log in an excluded nested directory can be listed twice; Perforce client files are not
+  recognised when they are UTF-16, renamed, or mixed into an ordinary `.env` file, and build and
+  proof-of-concept workspace copies can still contain them; command-line and stepwise launches show a
+  fingerprint as the revision; and target identity still falls back from a commit to a fingerprint.
+- **Done when:** a review of a Perforce target reports its changelist, ranks files from exported
+  history with every limit named, resumes only when the history file changes, and runs without a
+  `p4` client or network; and a Git target's output is unchanged.
+- **Refs:** `src/appsec_review/source_control/`,
+  `src/appsec_review/jobs/job_source_history_analysis/`,
+  `src/appsec_review/indexing/history_coverage.py`,
+  `src/appsec_review/reporting/revision_display.py`,
+  `src/appsec_review/target_acquisition/perforce.py`,
+  [`operations/source-history-analysis.md`](operations/source-history-analysis.md), T-028, T-029,
+  T-097.
+
 ## Legacy backlog
 
 Former `docs/TODO.md` sections, verbatim, with ids. State: open unless noted.
@@ -8060,25 +8097,6 @@ artifacts already retained by accepted builds; they do not execute tests or prof
 coverage/profile generation, sanitizer logs, fuzz corpora, and IAST traces are not yet available.
 Define a separately authorized, isolated execution job before producing them. Positive traces may
 support reachability; zero coverage is a gap and never refutes a claim.
-
-### T-027 — Add Perforce history to source history analysis
-
-`job_source_history_analysis` implements local Git and optional GitHub enrichment only. Perforce is
-designed in [`architecture/source-history-analysis.md`](architecture/source-history-analysis.md)
-but not built. Implement it as a second history source behind the same signals, ranking, `history`
-shard, and plan `history_priority` contract:
-
-- export mode first: consume an operator-produced, SHA-256-pinned `p4 -ztag -Mj` bundle with no
-  network or credentials in the review;
-- then server mode in a pinned `tool-p4` image whose only egress is the configured `P4PORT`, with a
-  pinned changelist, configured `ssl:` trust fingerprint, a ticket from an environment-variable
-  secret, and target `P4CONFIG`/`P4ENVIRO`/`.p4config` ignored;
-- bind every inventory file to `@N` with `p4 fstat -Ol` digests, reporting `ktext`, purged, and
-  protections-hidden paths as per-path gaps;
-- use `p4 describe -ds` for churn, `p4 fixes` for exact fix classification, and bounded
-  `filelog -i` integration following;
-- review the Helix Core CLI license before cataloging the image, and add the history identity probe
-  inputs (server identity, depot scope, changelist, bundle hash) so resume reruns on any change.
 
 ### T-028 — Consider following Git submodules in source history analysis
 

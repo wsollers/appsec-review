@@ -207,7 +207,11 @@ Materialization goes through these checks:
   failing never removes or edits another.
 - Perforce runs with these settings:
   - No `P4CONFIG` or `P4ENVIRO` file, a temporary trust and ticket file, and no client.
-  - Reads only: `info`, `describe`, `changes`, `fstat`, and `print`.
+  - Reads only: `info`, `describe`, `changes`, `fstat`, and `print`, plus `trust -i` into the
+    temporary trust file. The argument list of every call is checked against this list before a
+    process starts, and command aliases are disabled.
+  - The client must be 2016.1 or newer and support JSON output (`-Mj`). Older clients accept `-Mj`
+    but ignore it; acquisition then fails with a message that says to install a newer client.
 - Review-API requests use https only. Redirects are refused. Responses are size-bounded
   (`max_http_response_bytes`). Normalized records from every provider, including Gerrit and
   hash-pinned bundles, are capped by `max_review_commits`. Normalization retains the requested

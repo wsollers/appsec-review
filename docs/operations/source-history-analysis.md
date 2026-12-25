@@ -303,12 +303,18 @@ integration reasons include:
 | Reason | Operator interpretation |
 |---|---|
 | `history_backend_unsupported:perforce` | acquisition succeeded, but this history backend is not implemented |
+| `no_git_metadata` | the target has no `.git`, so no change history was read; this is a gap, not evidence that the code is stable |
+| `history_paths_unowned` | the target root is not a repository, and these files are outside the repositories found below it; their change history is unknown |
 | `acquisition_source_unavailable:<type>` | a pinned component record is missing, unreadable, or does not match the accepted acquisition |
 | `acquisition_revision_invalid`, `acquisition_revision_mismatch` | the component cannot be bound to its approved revision; it is not silently replaced by local `main` or a remote |
 | `history_metadata_discovery_bound_reached`, `history_source_count_bound_reached` | direct discovery exceeded a bound; unexamined sources are not covered |
 | `github_repository_unavailable`, `github_credentials_missing` | live review enrichment is unavailable; local history may still be usable |
 | `acquired_review_records_unavailable:<type>` | acquired review metadata could not be verified and retained |
 | `source_failed:<unit>:<type>` | a source-specific execution failed; inspect that source's receipts and gaps |
+
+Ranking and hunt packages carry the same reason. A unit whose source has no history shows
+`history_unavailable:<reason>` instead of `no_record`, and the hunt brief states whether history was
+`available`, `partial` or `unavailable`.
 
 Aggregate gaps are source-qualified. Successful peer sources still publish their available
 results. Accepted-artifact integrity or publication failures still fail closed rather than
