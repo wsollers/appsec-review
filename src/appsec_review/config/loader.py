@@ -813,6 +813,26 @@ PENDING_JOBS: frozenset[str] = frozenset()
 OVERLAY_ENVIRONMENT = "APPSEC_REVIEW_CONFIG_OVERLAY"
 EXCLUSIONS_ENVIRONMENT = "APPSEC_REVIEW_EXCLUSIONS_FILE"
 CBMC_ENVIRONMENT = "APPSEC_REVIEW_CBMC"
+PRODUCT_ENVIRONMENT = "APPSEC_REVIEW_PRODUCT"
+PRODUCT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,62}$")
+RESERVED_PRODUCT_SLUGS = frozenset({"metadata", "run-readiness"})
+
+
+def resolve_product_slug(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ValueError("product slug must be a string")
+    stripped = raw.strip()
+    if not stripped:
+        return None
+    if stripped in RESERVED_PRODUCT_SLUGS:
+        raise ValueError(f"reserved product slug: {stripped!r}")
+    if not PRODUCT_SLUG_RE.fullmatch(stripped):
+        raise ValueError(
+            f"invalid product slug {stripped!r}; expected [a-z0-9][a-z0-9._-]{{0,62}}"
+        )
+    return stripped
 
 
 def _parse_cbmc_env(raw: str | None) -> bool | None:
@@ -920,6 +940,7 @@ class AppConfig:
     compiler_target: CompilerTarget = CompilerTarget.CLANG
     no_build: bool = False
     cbmc_override: bool | None = None
+    product: str | None = None
     telemetry_report: TelemetryReportSettings = TelemetryReportSettings()
     efficacy_report: EfficacyReportSettings = EfficacyReportSettings()
     signing: SigningConfig = SigningConfig()
@@ -1586,6 +1607,124 @@ def _path(root: Path, value: object, field: str) -> Path:
 
 _DISPOSITION_KEYS = frozenset({"vendored", "sdk", "generated", "test"})
 _HISTORY_FILTER_KEYS = frozenset({"generated", "lockfile", "fixture", "documentation", "vendored", "test"})
+_CODEQL_EXTERNAL_DB_KEYS = frozenset({"id", "language", "path", "root", "source_prefix"})
+_WINDOWS_BUILD_SCRIPT_KEYS = frozenset(
+    {"enabled", "script", "arguments", "shell", "working_directory", "timeout_seconds"}
+)
+_RESULTS_REPO_PUSH_KEYS = frozenset(
+    {
+        "enabled",
+        "repository",
+        "branch",
+        "destination_prefix",
+        "token_env",
+        "max_files",
+        "max_total_bytes",
+        "timeout_seconds",
+    }
+)
+_RESULTS_REPO_ALLOWLIST_RE = re.compile(r"^william-sollers_xbox/[A-Za-z0-9._-]+$")
+_LOCAL_EXCLUSIONS_SETTINGS_JOBS = frozenset(
+    {
+        "job_inference_security_review",
+        "job_source_history_analysis",
+        "job_codeql_analysis",
+        "job_project_build",
+        "job_results_repository_push",
+    }
+)
+
+
+def _validate_codeql_external_databases(value: object) -> None:
+    if not isinstance(value, list) or not value or not all(isinstance(item, Mapping) for item in value):
+        raise ValueError(
+            "local exclusions [jobs.job_codeql_analysis.settings].external_databases must be a non-empty list of tables"
+        )
+    for index, item in enumerate(value):
+        if not item:
+            raise ValueError(
+                f"local exclusions external_databases[{index}] must be a non-empty table"
+            )
+        unknown = set(item) - _CODEQL_EXTERNAL_DB_KEYS
+        if unknown:
+            raise ValueError(
+                f"local exclusions external_databases[{index}] rejected keys: "
+                + ", ".join(sorted(str(k) for k in unknown))
+            )
+        for req in ("language", "path"):
+            val = item.get(req)
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError(
+                    f"local exclusions external_databases[{index}].{req} must be a non-empty string"
+                )
+        for opt in ("id", "root", "source_prefix"):
+            if opt in item:
+                val = item[opt]
+                if not isinstance(val, str) or (opt == "id" and not val.strip()):
+                    raise ValueError(
+                        f"local exclusions external_databases[{index}].{opt} must be a valid string"
+                    )
+
+
+def _validate_windows_build_script(value: object) -> None:
+    if not isinstance(value, Mapping) or not value:
+        raise ValueError(
+            "local exclusions [jobs.job_project_build.settings.windows_build_script] must be a non-empty table"
+        )
+    unknown = set(value) - _WINDOWS_BUILD_SCRIPT_KEYS
+    if unknown:
+        raise ValueError(
+            "local exclusions [jobs.job_project_build.settings.windows_build_script] rejected keys: "
+            + ", ".join(sorted(str(k) for k in unknown))
+        )
+    if "enabled" in value and type(value["enabled"]) is not bool:
+        raise ValueError("windows_build_script.enabled must be a boolean")
+    for str_key in ("script", "shell"):
+        if str_key in value and (
+            not isinstance(value[str_key], str) or not value[str_key].strip()
+        ):
+            raise ValueError(f"windows_build_script.{str_key} must be a non-empty string")
+    if "working_directory" in value and not isinstance(value["working_directory"], str):
+        raise ValueError("windows_build_script.working_directory must be a string")
+    if "arguments" in value and (
+        not isinstance(value["arguments"], list)
+        or not all(isinstance(arg, str) for arg in value["arguments"])
+    ):
+        raise ValueError("windows_build_script.arguments must be a list of strings")
+    if "timeout_seconds" in value and (
+        type(value["timeout_seconds"]) is not int or value["timeout_seconds"] <= 0
+    ):
+        raise ValueError("windows_build_script.timeout_seconds must be a positive integer")
+
+
+def _validate_results_repository_push_settings(value: object, *, require_non_empty: bool = True) -> None:
+    if not isinstance(value, Mapping) or (require_non_empty and not value):
+        raise ValueError(
+            "local exclusions [jobs.job_results_repository_push.settings] must be a non-empty table"
+        )
+    unknown = set(value) - _RESULTS_REPO_PUSH_KEYS
+    if unknown:
+        raise ValueError(
+            "local exclusions [jobs.job_results_repository_push.settings] rejected keys: "
+            + ", ".join(sorted(str(k) for k in unknown))
+        )
+    if "enabled" in value and type(value["enabled"]) is not bool:
+        raise ValueError("job_results_repository_push.settings.enabled must be a boolean")
+    if "repository" in value:
+        repo = value["repository"]
+        if not isinstance(repo, str):
+            raise ValueError("job_results_repository_push.settings.repository must be a string")
+        if repo != repo.strip() or (repo and not _RESULTS_REPO_ALLOWLIST_RE.fullmatch(repo)):
+            raise ValueError(
+                "job_results_repository_push.settings.repository must match "
+                f"'william-sollers_xbox/<repo>': {repo!r}"
+            )
+    for str_key in ("branch", "destination_prefix", "token_env"):
+        if str_key in value and not isinstance(value[str_key], str):
+            raise ValueError(f"job_results_repository_push.settings.{str_key} must be a string")
+    for int_key in ("max_files", "max_total_bytes", "timeout_seconds"):
+        if int_key in value and (type(value[int_key]) is not int or value[int_key] <= 0):
+            raise ValueError(f"job_results_repository_push.settings.{int_key} must be a positive integer")
 
 
 def local_exclusions_keys(document: object) -> tuple[str, ...]:
@@ -1630,7 +1769,7 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
             allowed_job_keys = set()
             if job_id in JOB_LEVEL_SUPPORT:
                 allowed_job_keys.add("exclusions")
-            if job_id in {"job_inference_security_review", "job_source_history_analysis"}:
+            if job_id in _LOCAL_EXCLUSIONS_SETTINGS_JOBS:
                 allowed_job_keys.add("settings")
             if not allowed_job_keys or (set(job_table) - allowed_job_keys):
                 bad = sorted(set(job_table) - allowed_job_keys) or [str(job_id)]
@@ -1673,6 +1812,24 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                         if not isinstance(globs, list) or not all(isinstance(item, str) and item.strip() for item in globs):
                             raise ValueError(f"local exclusions filters.{cat} must be a list of strings")
                         keys.add(f"jobs.job_source_history_analysis.settings.filters.{cat}")
+                elif job_id == "job_codeql_analysis":
+                    if not isinstance(jset, Mapping) or set(jset) != {"external_databases"}:
+                        raise ValueError(
+                            "local exclusions [jobs.job_codeql_analysis.settings] may set only external_databases"
+                        )
+                    _validate_codeql_external_databases(jset["external_databases"])
+                    keys.add("jobs.job_codeql_analysis.settings.external_databases")
+                elif job_id == "job_project_build":
+                    if not isinstance(jset, Mapping) or set(jset) != {"windows_build_script"}:
+                        raise ValueError(
+                            "local exclusions [jobs.job_project_build.settings] may set only windows_build_script"
+                        )
+                    _validate_windows_build_script(jset["windows_build_script"])
+                    keys.add("jobs.job_project_build.settings.windows_build_script")
+                elif job_id == "job_results_repository_push":
+                    _validate_results_repository_push_settings(jset, require_non_empty=True)
+                    for k in sorted(jset):
+                        keys.add(f"jobs.job_results_repository_push.settings.{k}")
     if not keys:
         raise ValueError("local exclusions document sets no supported exclusion or disposition keys")
     return tuple(sorted(keys))
@@ -1712,11 +1869,19 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                     cur_classes.append(cloned)
             base_exc["asset_classes"] = cur_classes
     if "jobs" in exclusions_doc:
+        if "jobs" not in document and set(exclusions_doc["jobs"]) <= {"job_results_repository_push"}:
+            document["jobs"] = {}
         jobs_doc = document.get("jobs")
         if not isinstance(jobs_doc, dict):
             raise ValueError("[jobs] must be a table")
         for job_id, job_in in exclusions_doc["jobs"].items():
-            target_job = jobs_doc.get(job_id)
+            if job_id == "job_results_repository_push":
+                target_job = jobs_doc.setdefault(
+                    "job_results_repository_push",
+                    {"name": "results_repository_push", "workers": 1},
+                )
+            else:
+                target_job = jobs_doc.get(job_id)
             if not isinstance(target_job, dict):
                 raise ValueError(f"local exclusions references unconfigured job: {job_id}")
             if "exclusions" in job_in:
@@ -1749,6 +1914,22 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                         if not isinstance(cur_globs, list):
                             raise ValueError(f"filters.{cat} must be a list")
                         flt[cat] = _append_unique_strings(list(cur_globs), list(globs))
+                elif job_id == "job_codeql_analysis":
+                    jsettings["external_databases"] = [
+                        copy.deepcopy(dict(item)) for item in job_in["settings"]["external_databases"]
+                    ]
+                elif job_id == "job_project_build":
+                    wbs_in = copy.deepcopy(dict(job_in["settings"]["windows_build_script"]))
+                    cur_wbs = jsettings.get("windows_build_script")
+                    if cur_wbs is None:
+                        jsettings["windows_build_script"] = wbs_in
+                    elif isinstance(cur_wbs, dict):
+                        cur_wbs.update(wbs_in)
+                    else:
+                        raise ValueError("jobs.job_project_build.settings.windows_build_script must be a table")
+                elif job_id == "job_results_repository_push":
+                    for k, v in job_in["settings"].items():
+                        jsettings[k] = copy.deepcopy(v)
 
 
 def _exclusions_source(path: str | Path, repository_root: Path) -> Path:
@@ -1785,6 +1966,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
                 exclusions: str | Path | None = None,
                 profile: str | None = None, compiler_target: str | None = None, collection_only: bool = False,
                 no_build: bool = False, cbmc: bool | None = None,
+                product: str | None = None,
                 host_pins: str | Path | HostPins | None = None,
                 _snapshot: Any | None = None, _use_cbmc_env: bool = True) -> AppConfig:
     """Load the explicit (or repository default) configuration, a runtime profile and an optional capacity overlay.
@@ -1815,6 +1997,17 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         raise ValueError("no_build selection is determined at launch, not by a base configuration setting")
     if "cbmc_override" in document:
         raise ValueError("cbmc_override selection is determined at launch, not by a base configuration setting")
+    if "product" in document:
+        raise ValueError("product selection is determined at launch, not by a base configuration setting")
+    if _snapshot is None:
+        effective_product = resolve_product_slug(
+            product if product is not None else os.environ.get(PRODUCT_ENVIRONMENT)
+        )
+    else:
+        snap_product = _snapshot.manifest.get("selection", {}).get("product")
+        if snap_product is None or snap_product == "":
+            snap_product = _snapshot.document.get("product")
+        effective_product = resolve_product_slug(snap_product)
     profile_name = resolve_profile_name(profile if _snapshot is None else _snapshot.manifest["selection"]["profile"])
     profile_source: Path | None = None
     profile_sha256: str | None = None
@@ -2042,9 +2235,25 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
     runtime_value = document.get("runtime")
     if not isinstance(runtime_value, dict):
         raise ValueError("[runtime] is required")
+    raw_runs_dir = runtime_value.get("runs_dir")
+    base_runs_dir = _path(repository_root, raw_runs_dir, "runtime.runs_dir")
+    if effective_product is not None:
+        resolved_document["product"] = effective_product
+        if raw_runs_dir == "runs":
+            effective_runs_dir = (repository_root / "runs" / effective_product).resolve()
+            resolved_document["runtime"]["runs_dir"] = f"runs/{effective_product}"
+        elif base_runs_dir.name == effective_product:
+            effective_runs_dir = base_runs_dir
+        else:
+            effective_runs_dir = (base_runs_dir / effective_product).resolve()
+            resolved_document["runtime"]["runs_dir"] = (
+                f"{str(raw_runs_dir).rstrip('/\\')}/{effective_product}"
+            )
+    else:
+        effective_runs_dir = base_runs_dir
     runtime = RuntimeConfig(
         repository_root=repository_root,
-        runs_dir=_path(repository_root, runtime_value.get("runs_dir"), "runtime.runs_dir"),
+        runs_dir=effective_runs_dir,
         data_dir=_path(repository_root, runtime_value.get("data_dir"), "runtime.data_dir"),
         metadata_dir=_path(
             repository_root,
@@ -2058,7 +2267,12 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
             runtime_value.get("operation_sample_interval_seconds"),
             "runtime.operation_sample_interval_seconds", 1.0),
     )
-    if runtime.metadata_dir != runtime.runs_dir / "metadata":
+    allowed_metadata_dirs = (
+        {runtime.runs_dir / "metadata", runtime.runs_dir.parent / "metadata"}
+        if effective_product is not None
+        else {runtime.runs_dir / "metadata"}
+    )
+    if runtime.metadata_dir not in allowed_metadata_dirs:
         raise ValueError("runtime.metadata_dir must be the runs/metadata host metadata area")
 
     jobs_value = document.get("jobs")
@@ -2126,6 +2340,8 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
             parse_windows_msvc(settings.get("windows_msvc"))
             from appsec_review.jobs.job_project_build.repair import parse_build_repair_bounds
             parse_build_repair_bounds(settings.get("repair_bounds"))
+            if "windows_build_script" in settings:
+                _validate_windows_build_script(settings["windows_build_script"])
         capture_override = settings.get("build_capture")
         if capture_override is not None and job_id not in {"job_project_build", "job_language_build"}:
             raise ValueError(f"jobs.{job_id}.settings.build_capture is not a supported override target")
@@ -2377,7 +2593,20 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
             typed_settings = CppSymbolIndexSettings.from_mapping(settings)
         elif job_id == "job_codeql_analysis":
             from .codeql import parse_codeql_settings
-            typed_settings = parse_codeql_settings(settings)
+            if "external_databases" in settings:
+                _validate_codeql_external_databases(settings["external_databases"])
+            try:
+                typed_settings = parse_codeql_settings(settings)
+            except ValueError as exc:
+                if (
+                    "external_databases" in settings
+                    and str(exc) == "jobs.job_codeql_analysis.settings has unknown settings: external_databases"
+                ):
+                    typed_settings = parse_codeql_settings(
+                        {k: v for k, v in settings.items() if k != "external_databases"}
+                    )
+                else:
+                    raise
             settings["execution_mode"] = typed_settings.execution_mode.value
             for language, language_settings in typed_settings.languages.items():
                 settings["languages"][language]["mode"] = language_settings.mode.value
@@ -2458,6 +2687,9 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
             settings["compiler_target"] = selected_compiler.value
             settings = parse_debug_symbol_settings(settings)
             typed_settings = MappingProxyType(settings)
+        elif job_id == "job_results_repository_push":
+            if settings:
+                _validate_results_repository_push_settings(settings, require_non_empty=False)
         development = None
         if "development" in value:
             if profile_name not in DEVELOPMENT_PROFILES:
@@ -2510,7 +2742,18 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         scoped_typed = scoped_job.typed_settings
         if scoped_job_id == "job_codeql_analysis":
             from .codeql import parse_codeql_settings as _parse_codeql_scoped
-            scoped_typed = _parse_codeql_scoped(scoped_settings)
+            try:
+                scoped_typed = _parse_codeql_scoped(scoped_settings)
+            except ValueError as exc:
+                if (
+                    "external_databases" in scoped_settings
+                    and str(exc) == "jobs.job_codeql_analysis.settings has unknown settings: external_databases"
+                ):
+                    scoped_typed = _parse_codeql_scoped(
+                        {k: v for k, v in scoped_settings.items() if k != "external_databases"}
+                    )
+                else:
+                    raise
         jobs[scoped_job_id] = _replace_scoped(scoped_job, settings=MappingProxyType(scoped_settings),
                                               typed_settings=scoped_typed)
     openvex_job = jobs.get("job_openvex_export")
@@ -2604,6 +2847,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         compiler_target=selected_compiler,
         no_build=effective_no_build,
         cbmc_override=effective_cbmc_override,
+        product=effective_product,
         telemetry_report=telemetry_report,
         efficacy_report=efficacy_report,
         signing=signing,

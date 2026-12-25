@@ -840,10 +840,53 @@ def render_report(report: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def resolve_runs_root(
+    runs_root: Path | None,
+    run_id: str,
+    environ: Mapping[str, str] | None = None,
+) -> Path:
+    from appsec_review.config.loader import (
+        PRODUCT_ENVIRONMENT,
+        PRODUCT_SLUG_RE,
+        RESERVED_PRODUCT_SLUGS,
+        resolve_product_slug,
+    )
+
+    explicit = runs_root is not None
+    base = Path("runs") if runs_root is None else Path(runs_root)
+    if explicit and base != Path("runs") and (base / run_id).is_dir():
+        return base
+    env_map = os.environ if environ is None else environ
+    product = resolve_product_slug(env_map.get(PRODUCT_ENVIRONMENT))
+    if not explicit or base == Path("runs") or base.name == "runs":
+        primary = (base / product) if (product is not None and base.name != product) else base
+        if (primary / run_id).is_dir():
+            return primary
+        if product is not None and (base / run_id).is_dir():
+            return base
+        if base.is_dir():
+            matches = [
+                child
+                for child in sorted(base.iterdir())
+                if child.is_dir()
+                and not child.name.startswith(".")
+                and child.name not in RESERVED_PRODUCT_SLUGS
+                and PRODUCT_SLUG_RE.fullmatch(child.name) is not None
+                and child.name != run_id
+                and (child / run_id).is_dir()
+            ]
+            if len(matches) > 1:
+                raise ValueError(f"application run {run_id} is ambiguous across product directories")
+            if len(matches) == 1:
+                return matches[0]
+        return primary
+    return base
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run-id", required=True, help="Exact application run ID; never latest")
-    parser.add_argument("--runs-root", type=Path, default=Path("runs"))
+    parser.add_argument("--runs-root", type=Path, default=None)
     parser.add_argument("--dagster-run-id", help="Optional exact Dagster UUID (not application run ID)")
     parser.add_argument("--save", action="store_true", help="Write only run-owned monitor checkpoint/snapshot")
     parser.add_argument("--json", action="store_true", help="Print the structured snapshot instead of text")
@@ -853,7 +896,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", args.run_id):
         parser.error("application run ID must be one safe path component")
     try:
-        report = poll_run(args.runs_root / args.run_id, dagster_run_id=args.dagster_run_id,
+        effective_runs_root = resolve_runs_root(args.runs_root, args.run_id)
+        report = poll_run(effective_runs_root / args.run_id, dagster_run_id=args.dagster_run_id,
                           save=args.save, pages=args.pages, max_rows=args.rows)
     except (OSError, ValueError) as exc:
         parser.error(f"monitor input unavailable or invalid ({type(exc).__name__})")

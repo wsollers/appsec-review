@@ -8,6 +8,8 @@ x-dagster-environment: &dagster-environment
   # A configured [[target_acquisition.systems]] id that target_acquisition acquires into targets/<id>/
   # before intake; APPSEC_REVIEW_TARGET must then be /opt/app/targets/<id>. Empty reviews the target as is.
   APPSEC_REVIEW_SYSTEM: ${APPSEC_REVIEW_SYSTEM:-}
+  # Optional product slug storing runs under /opt/app/runs/<product>/<run-id>; empty keeps /opt/app/runs/<run-id>.
+  APPSEC_REVIEW_PRODUCT: ${APPSEC_REVIEW_PRODUCT:-}
   # "record" during a stepwise parity walk (docs/processes/local-dagster-parity.md); empty otherwise.
   APPSEC_REVIEW_MODEL_RECORDING: ${APPSEC_REVIEW_MODEL_RECORDING:-}
   # A capacity overlay under /opt/app/test/acceptance (docs/operations/inference-security-review.md); empty otherwise.

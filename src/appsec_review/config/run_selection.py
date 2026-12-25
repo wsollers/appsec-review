@@ -152,6 +152,7 @@ class RunConfigurations:
                                        exclusions=exclusions_arg,
                                        compiler_target=target.value, collection_only=collection_only,
                                        no_build=tag_no_build, cbmc=effective_cbmc,
+                                       product=self.base.product or "",
                                        _use_cbmc_env=False),
                            selection_source=SELECTION_SOURCE)
         if collection_only:

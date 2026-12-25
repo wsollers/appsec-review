@@ -36,9 +36,9 @@ from .loader import (
     BuildEnvironmentSettings, PlanningFeedbackSettings, ProposalBoundsSettings,
     parse_bounded_settings, parse_proposal_bounds,
     AppConfig, BuildCaptureConfig, CppCompiledAnalysisSettings, DagsterConfig, DotnetBuildSettings, GoBuildSettings, JobConfig, JvmBuildSettings, LanguageBuildSettings, NodeBuildSettings, PhpBuildSettings, ProcessingMode, PythonBuildSettings, RuntimeConfig, RustBuildSettings,
-    CBMC_ENVIRONMENT, EXCLUSIONS_ENVIRONMENT, EXCLUSIONS_LAYER, OVERLAY_ENVIRONMENT, PENDING_JOBS, PROFILE_ENVIRONMENT, PROFILES,
+    CBMC_ENVIRONMENT, EXCLUSIONS_ENVIRONMENT, EXCLUSIONS_LAYER, OVERLAY_ENVIRONMENT, PENDING_JOBS, PRODUCT_ENVIRONMENT, PRODUCT_SLUG_RE, PROFILE_ENVIRONMENT, PROFILES, RESERVED_PRODUCT_SLUGS,
     DocumentIssueSettings, ScheduleConfig, StepConfig, TargetDocumentSettings, TaskConfig, ToolCapabilityConfig, WasmBuildSettings, WasmProducerSettings, load_config,
-    local_exclusions_keys, overlay_capacity_keys, profile_override_keys, resolve_profile_name,
+    local_exclusions_keys, overlay_capacity_keys, profile_override_keys, resolve_product_slug, resolve_profile_name,
 )
 
 __all__ = [
@@ -55,8 +55,8 @@ __all__ = [
     "PhpBuildSettings", "ProcessingMode", "PythonBuildSettings", "RustBuildSettings", "ScheduleConfig", "StepConfig", "TargetDocumentSettings", "DocumentIssueSettings", "TaskConfig", "ToolCapabilityConfig",
     "WasmBuildSettings", "WasmProducerSettings", "load_config", "parse_codeql_settings",
     "BudgetSettings", "CAPACITY_KEYS", "InferenceSecurityReviewSettings", "LaneSettings", "ModelProfileSettings",
-    "CBMC_ENVIRONMENT", "EXCLUSIONS_ENVIRONMENT", "EXCLUSIONS_LAYER", "OVERLAY_ENVIRONMENT", "PENDING_JOBS", "PROFILE_ENVIRONMENT", "PROFILES", "local_exclusions_keys", "profile_override_keys",
-    "resolve_profile_name", "PackageAssemblySettings", "PocEligibilityRule", "PocSettings", "RetrySettings",
+    "CBMC_ENVIRONMENT", "EXCLUSIONS_ENVIRONMENT", "EXCLUSIONS_LAYER", "OVERLAY_ENVIRONMENT", "PENDING_JOBS", "PRODUCT_ENVIRONMENT", "PRODUCT_SLUG_RE", "PROFILE_ENVIRONMENT", "PROFILES", "RESERVED_PRODUCT_SLUGS", "local_exclusions_keys", "profile_override_keys",
+    "resolve_product_slug", "resolve_profile_name", "PackageAssemblySettings", "PocEligibilityRule", "PocSettings", "RetrySettings",
     "RoleSettings", "JudgeSettings", "PocCandidateSettings",
     "RoundSettings", "RoutingSettings", "ScoringProviderSettings", "ScoringSettings", "TeamSettings",
     "WarrantPolicySettings", "overlay_capacity_keys", "parse_inference_review_settings", "semantic_settings_sha256",

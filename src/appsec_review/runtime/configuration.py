@@ -155,8 +155,14 @@ def configuration_snapshot(run_root: Path, expected_sha256: str | None = None) -
             if isinstance(cand_src, str) and cand_src:
                 src_path = cand_src
         if not src_path:
-            repo_cand = Path(run_root).resolve().parent.parent / "appsec-review.toml"
-            src_path = str(repo_cand) if repo_cand.is_file() else str(source_path)
+            resolved_run = Path(run_root).resolve()
+            for parent_cand in (resolved_run.parent.parent, resolved_run.parent.parent.parent):
+                repo_cand = parent_cand / "appsec-review.toml"
+                if repo_cand.is_file():
+                    src_path = str(repo_cand)
+                    break
+            if not src_path:
+                src_path = str(source_path)
         sources_list: list[dict[str, Any]] = [
             {"path": src_path, "sha256": str(manifest.get("source_sha256") or "")}
         ]
@@ -315,6 +321,7 @@ def persist_configuration_revision(config: AppConfig, run_root: Path) -> Configu
         "selection": {"profile": config.profile,
                       "overlay": str(config.overlay_path) if config.overlay_path else None,
                       **({"exclusions": str(config.exclusions_path)} if config.exclusions_path else {}),
+                      **({"product": config.product} if config.product else {}),
                       "compiler_target": config.compiler_target.value,
                       "source": config.selection_source,
                       **({"no_build": True} if config.no_build else {}),

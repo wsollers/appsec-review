@@ -655,6 +655,7 @@ class JobRunner:
                     "profile": self.config.profile,
                     "overlay": str(self.config.overlay_path) if self.config.overlay_path else None,
                     **({"exclusions": str(self.config.exclusions_path)} if self.config.exclusions_path else {}),
+                    **({"product": self.config.product} if self.config.product else {}),
                     "compiler_target": self.config.compiler_target.value,
                     "source": self.config.selection_source,
                     **({"collection_only": True} if self.config.collection_only else {}),

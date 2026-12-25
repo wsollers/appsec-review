@@ -12,6 +12,7 @@ Exit codes: 0 success, 1 failed, 2 usage error, 3 refused by a safety rule, 4 no
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 import hashlib
@@ -35,7 +36,8 @@ from host import (CBMC_VARIABLE, COPILOT_PROFILES, EFFECTIVE_MEMORY_MAX_VARIABLE
 from image_signing import IMAGE_ID
 
 
-DEPLOYMENT = Path(__file__).resolve().parents[1]
+_DEFAULT_DEPLOYMENT = Path(__file__).resolve().parents[1]
+DEPLOYMENT = _DEFAULT_DEPLOYMENT
 ROOT = DEPLOYMENT.parents[1]
 BIN = Path(__file__).resolve().parent
 URL_VARIABLE = "APPSEC_DAGSTER_URL"
@@ -50,6 +52,7 @@ COLLECTION_GRAPH = "wave1_collection"
 CONTAINER_TARGETS = "/opt/app/targets"
 CONTAINER_ACCEPTANCE = "/opt/app/test/acceptance"
 TARGET_VARIABLE = "APPSEC_REVIEW_TARGET"
+PRODUCT_VARIABLE = "APPSEC_REVIEW_PRODUCT"
 OVERLAY_VARIABLE = "APPSEC_REVIEW_CONFIG_OVERLAY"
 EXCLUSIONS_VARIABLE = "APPSEC_REVIEW_EXCLUSIONS_FILE"
 RECORDING_VARIABLE = "APPSEC_REVIEW_MODEL_RECORDING"
@@ -65,7 +68,9 @@ COMPILER_TARGET_TAG = "appsec/compiler_target"
 NO_BUILD_TAG = "appsec/no_build"
 CBMC_TAG = "appsec/cbmc"
 NO_OVERLAY = "none"
-DEPLOY_VARIABLES = (TARGET_VARIABLE, OVERLAY_VARIABLE, EXCLUSIONS_VARIABLE, RECORDING_VARIABLE, PROFILE_VARIABLE, CBMC_VARIABLE)
+DEPLOY_VARIABLES = (TARGET_VARIABLE, PRODUCT_VARIABLE, OVERLAY_VARIABLE, EXCLUSIONS_VARIABLE, RECORDING_VARIABLE, PROFILE_VARIABLE, CBMC_VARIABLE)
+RESERVED_RUN_SUBDIRS = frozenset({"metadata", "run-readiness"})
+PRODUCT_SLUG = re.compile(r"^[a-z0-9][a-z0-9._-]{0,62}$")
 PROFILE_NOTICE = ("profile {profile} uses the more capable models ({models}) and larger token limits; "
                   "see docs/operations/model-profiles.md")
 PROFILE_NOTICE_MODELS = {
@@ -835,9 +840,63 @@ def provider_family(profile: str) -> str:
     return "copilot" if profile.startswith("copilot-") else "claude"
 
 
+def _configured_product(environ: Mapping[str, str] | None = None) -> str | None:
+    values = os.environ if environ is None else environ
+    raw = values.get(PRODUCT_VARIABLE)
+    if not (raw and raw.strip()):
+        env_file = DEPLOYMENT / ".env" if DEPLOYMENT != _DEFAULT_DEPLOYMENT else ROOT / "deploy" / "dagster" / ".env"
+        if PRODUCT_VARIABLE not in values and env_file.is_file():
+            raw = read_environment(env_file).get(PRODUCT_VARIABLE)
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if text in RESERVED_RUN_SUBDIRS or not PRODUCT_SLUG.fullmatch(text):
+        raise OpsError(
+            f"{PRODUCT_VARIABLE}={raw!r} is invalid; expected [a-z0-9][a-z0-9._-]{{0,62}} "
+            f"(excluding {', '.join(sorted(RESERVED_RUN_SUBDIRS))})",
+            USAGE,
+        )
+    return text
+
+
+def run_directory(run_id: str, environ: Mapping[str, str] | None = None) -> Path:
+    """Resolve ``runs/<product>/<run_id>`` or ``runs/<run_id>`` without touching ``runs/metadata``."""
+    runs_base = ROOT / "runs"
+    product = _configured_product(environ)
+    primary = (runs_base / product / run_id) if product else (runs_base / run_id)
+    if primary.is_dir():
+        return primary
+    candidates: list[Path] = []
+    if product and (runs_base / run_id).is_dir():
+        candidates.append(runs_base / run_id)
+    if runs_base.is_dir():
+        for child in sorted(runs_base.iterdir()):
+            if (
+                not child.is_dir()
+                or child.name.startswith(".")
+                or child.name in RESERVED_RUN_SUBDIRS
+                or child.name == product
+                or APP_RUN_ID.fullmatch(child.name)
+            ):
+                continue
+            cand = child / run_id
+            if cand.is_dir():
+                candidates.append(cand)
+    if len(candidates) > 1:
+        shown = ", ".join(p.relative_to(ROOT).as_posix() for p in candidates)
+        raise OpsError(
+            f"application run {run_id} is ambiguous across run directories: {shown}; "
+            f"set {PRODUCT_VARIABLE} to disambiguate",
+            REFUSED,
+        )
+    if len(candidates) == 1:
+        return candidates[0]
+    return primary
+
+
 def recorded_selection(run_id: str) -> tuple[str | None, str | None]:
     """The profile and overlay a resumed application run was bound to (its configuration manifest)."""
-    manifest = ROOT / "runs" / run_id / "data" / "configuration" / "manifest.json"
+    manifest = run_directory(run_id) / "data" / "configuration" / "manifest.json"
     try:
         selection = json.loads(manifest.read_text(encoding="utf-8")).get("selection") or {}
     except (OSError, ValueError):
@@ -879,7 +938,7 @@ def run_selection(args: argparse.Namespace, code: Container) -> tuple[tuple[str,
 def run_compiler_target(args: argparse.Namespace) -> str:
     requested = getattr(args, "compiler_target", None)
     if requested is None and args.run_id:
-        manifest = ROOT / "runs" / args.run_id / "data" / "configuration" / "manifest.json"
+        manifest = run_directory(args.run_id) / "data" / "configuration" / "manifest.json"
         if manifest.is_file():
             try:
                 requested = json.loads(manifest.read_text(encoding="utf-8")).get(
@@ -899,7 +958,7 @@ def run_compiler_target(args: argparse.Namespace) -> str:
 def run_no_build(args: argparse.Namespace, profile: str) -> bool:
     requested = bool(getattr(args, "no_build", False))
     if args.run_id:
-        manifest = ROOT / "runs" / args.run_id / "data" / "configuration" / "manifest.json"
+        manifest = run_directory(args.run_id) / "data" / "configuration" / "manifest.json"
         if manifest.is_file():
             try:
                 recorded = bool(json.loads(manifest.read_text(encoding="utf-8")).get(
@@ -943,7 +1002,7 @@ def code_location_has_cbmc(code: Container) -> bool:
 def run_cbmc(args: argparse.Namespace, code: Container, profile: str) -> tuple[bool | None, bool]:
     requested = getattr(args, "cbmc", None)
     if args.run_id:
-        manifest = ROOT / "runs" / args.run_id / "data" / "configuration" / "manifest.json"
+        manifest = run_directory(args.run_id) / "data" / "configuration" / "manifest.json"
         if manifest.is_file():
             try:
                 sel = json.loads(manifest.read_text(encoding="utf-8")).get("selection", {})
@@ -1081,9 +1140,13 @@ def _review_start(args: argparse.Namespace) -> int:
     if args.run_id:
         if not APP_RUN_ID.fullmatch(args.run_id):
             raise OpsError(f"--run-id {args.run_id!r} is not an application run id like 2026-10-21-0007", USAGE)
-        if not (ROOT / "runs" / args.run_id).is_dir():
-            raise OpsError(f"no application run runs/{args.run_id} to resume", NOT_FOUND)
-        manifest = ROOT / "runs" / args.run_id / "data/configuration/manifest.json"
+        resumed_dir = run_directory(args.run_id)
+        if not resumed_dir.is_dir():
+            raise OpsError(
+                f"no application run {resumed_dir.relative_to(ROOT).as_posix()} to resume",
+                NOT_FOUND,
+            )
+        manifest = resumed_dir / "data/configuration/manifest.json"
         if manifest.is_file() and json.loads(manifest.read_bytes()).get("selection", {}).get("collection_only"):
             raise OpsError("a collection-only run cannot be resumed as a review; start a fresh run", REFUSED)
     (profile, profile_source), (overlay, overlay_source) = run_selection(args, code)
@@ -1251,7 +1314,7 @@ def _review_start(args: argparse.Namespace) -> int:
     if reexecution is not None:
         from appsec_review.storage import canonical_json
         from appsec_review.storage.shared import immutable_bytes
-        immutable_bytes(ROOT / "runs" / args.run_id,
+        immutable_bytes(run_directory(args.run_id),
                         f"data/recovery/reexecutions/{reexecution['sha256']}.json",
                         canonical_json(reexecution))
     record = review_run.begin_submission(ROOT, identity, dagster_run_id)
@@ -1396,7 +1459,7 @@ def resolve_runs(url: str, identifier: str) -> list[dict]:
         if matches:
             return matches
         hint = (" (runs/ has it, but no Dagster run carries that tag; a local-CLI run cannot be stopped here)"
-                if (ROOT / "runs" / identifier).is_dir() else "")
+                if run_directory(identifier).is_dir() else "")
         raise OpsError(f"no Dagster run belongs to application run {identifier}{hint}", NOT_FOUND)
     raise OpsError(f"{identifier!r} is neither a Dagster run id (uuid) nor an application run id like 2026-10-21-0007", USAGE)
 
@@ -1465,7 +1528,7 @@ def recorded_dispatches(url: str, run_id: str) -> list[dict]:
     except OpsError as error:
         raise OpsError(f"refusing to recover {run_id}: its dispatches cannot be read from Dagster ({error})",
                        REFUSED) from error
-    for path in sorted((ROOT / "runs" / run_id / "data" / "jobs").glob("*/attempts/*/claim.json")):
+    for path in sorted((run_directory(run_id) / "data" / "jobs").glob("*/attempts/*/claim.json")):
         shown = path.relative_to(ROOT).as_posix()
         try:
             orchestration = json.loads(path.read_text(encoding="utf-8")).get("orchestration") or {}
@@ -1524,7 +1587,7 @@ def verify_dispatch_stops(code: Container, run_id: str, dispatch_ids: list[str])
     import stepwise_rewind
     from appsec_review.storage import FileLock, LockUnavailable
 
-    run_root = ROOT / "runs" / run_id
+    run_root = run_directory(run_id)
     try:
         # The gates admission and worker registration use: no attempt may change while stops are verified.
         with FileLock(run_root / "data/resume.lock"), FileLock(run_root / "data/recovery/admission.lock"):
@@ -1598,9 +1661,12 @@ def cmd_review_recover(args: argparse.Namespace) -> int:
     run_id = args.run_id
     if not APP_RUN_ID.fullmatch(run_id):
         raise OpsError(f"{run_id!r} is not an application run id like 2026-10-21-0007", USAGE)
-    run_root = ROOT / "runs" / run_id
+    run_root = run_directory(run_id)
     if not run_root.is_dir():
-        raise OpsError(f"no application run runs/{run_id} to recover", NOT_FOUND)
+        raise OpsError(
+            f"no application run {run_root.relative_to(ROOT).as_posix()} to recover",
+            NOT_FOUND,
+        )
     if (ROOT / "runs" / "metadata" / "stepwise" / run_id / "state.json").is_file():
         raise OpsError(f"{run_id} is a stepwise walk: recover it serially with "
                        f"deploy/dagster/bin/stepwise.py recover --app-run {run_id} "

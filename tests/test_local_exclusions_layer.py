@@ -125,3 +125,178 @@ def test_large_repository_scale_bounds_loaded() -> None:
     assert cfg.job("job_security_tagging").settings["collation"]["max_files_per_component"] >= 500_000
     assert cfg.job("job_target_catalog").settings["max_document_files"] >= 250_000
     assert cfg.job("job_source_history_analysis").settings["blame_max_files"] >= 250_000
+
+
+def test_local_exclusions_codeql_external_databases_validation_and_merge(tmp_path: Path) -> None:
+    from appsec_review.config.loader import _apply_local_exclusions
+    import copy
+    import tomllib
+
+    exc_doc = tomllib.loads(
+        """
+[[jobs.job_codeql_analysis.settings.external_databases]]
+id = "engine_client"
+language = "cpp"
+path = "/mnt/codeql/engine_client"
+root = "src/client"
+source_prefix = "D:/workspace/engine"
+""".strip()
+    )
+    assert local_exclusions_keys(exc_doc) == ("jobs.job_codeql_analysis.settings.external_databases",)
+
+    base_doc = tomllib.loads((ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    original_entry = exc_doc["jobs"]["job_codeql_analysis"]["settings"]["external_databases"][0]
+    _apply_local_exclusions(base_doc, exc_doc)
+    merged = base_doc["jobs"]["job_codeql_analysis"]["settings"]["external_databases"]
+    assert merged == [original_entry]
+    assert merged[0] is not original_entry
+
+    exc_file = tmp_path / "codeql-ext.toml"
+    exc_file.write_text(
+        """
+[[jobs.job_codeql_analysis.settings.external_databases]]
+id = "engine_client"
+language = "cpp"
+path = "/mnt/codeql/engine_client"
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(ROOT / "appsec-review.toml", exclusions=exc_file)
+    assert cfg.job("job_codeql_analysis").settings["external_databases"] == [
+        {"id": "engine_client", "language": "cpp", "path": "/mnt/codeql/engine_client"}
+    ]
+
+    for bad_doc in (
+        {"jobs": {"job_codeql_analysis": {"settings": {"external_databases": []}}}},
+        {"jobs": {"job_codeql_analysis": {"settings": {"external_databases": [{"language": "cpp"}]}}}},
+        {"jobs": {"job_codeql_analysis": {"settings": {"external_databases": [{"language": "", "path": "/db"}]}}}},
+        {"jobs": {"job_codeql_analysis": {"settings": {"external_databases": [{"language": "cpp", "path": "/db", "unknown": "x"}]}}}},
+        {"jobs": {"job_codeql_analysis": {"settings": {"ram_mb": 4096}}}},
+    ):
+        with pytest.raises(ValueError):
+            local_exclusions_keys(copy.deepcopy(bad_doc))
+
+
+def test_local_exclusions_windows_build_script_validation_and_merge(tmp_path: Path) -> None:
+    exc_file = tmp_path / "win-build.toml"
+    exc_file.write_text(
+        """
+[jobs.job_project_build.settings.windows_build_script]
+enabled = true
+script = "scripts/justBuildIt.ps1"
+arguments = ["-Configuration", "Release"]
+shell = "pwsh"
+working_directory = "engine_client"
+timeout_seconds = 1800
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    import tomllib
+
+    parsed = tomllib.loads(exc_file.read_text(encoding="utf-8"))
+    assert local_exclusions_keys(parsed) == ("jobs.job_project_build.settings.windows_build_script",)
+
+    cfg = load_config(ROOT / "appsec-review.toml", exclusions=exc_file)
+    wbs = cfg.job("job_project_build").settings["windows_build_script"]
+    assert wbs["enabled"] is True
+    assert wbs["script"] == "scripts/justBuildIt.ps1"
+    assert wbs["arguments"] == ["-Configuration", "Release"]
+    assert wbs["timeout_seconds"] == 1800
+
+    exc_file_tuned = tmp_path / "win-build-tuned.toml"
+    exc_file_tuned.write_text(
+        exc_file.read_text(encoding="utf-8").replace("1800", "3600"),
+        encoding="utf-8",
+    )
+    cfg_tuned = load_config(ROOT / "appsec-review.toml", exclusions=exc_file_tuned)
+    deltas = operational_changes(json.loads(cfg.resolved_json), json.loads(cfg_tuned.resolved_json))
+    assert any(
+        d["job_id"] == "job_project_build"
+        and d["path"] == ["settings", "windows_build_script", "timeout_seconds"]
+        for d in deltas
+    )
+
+    for bad_wbs in (
+        {},
+        {"unknown_field": True},
+        {"enabled": "yes"},
+        {"script": "   "},
+        {"arguments": "not-a-list"},
+        {"timeout_seconds": 0},
+    ):
+        with pytest.raises(ValueError):
+            local_exclusions_keys({"jobs": {"job_project_build": {"settings": {"windows_build_script": bad_wbs}}}})
+
+
+def test_local_exclusions_results_repository_push_allowlist_and_merge(tmp_path: Path) -> None:
+    from appsec_review.config.loader import _apply_local_exclusions
+    import tomllib
+
+    exc_text = """
+[jobs.job_results_repository_push.settings]
+enabled = true
+repository = "william-sollers_xbox/appsec-review-run-data"
+branch = "main"
+destination_prefix = "runs/sample-product"
+token_env = "APPSEC_RESULTS_PUSH_TOKEN"
+max_files = 500
+max_total_bytes = 52428800
+timeout_seconds = 300
+""".strip() + "\n"
+    exc_doc = tomllib.loads(exc_text)
+    keys = local_exclusions_keys(exc_doc)
+    assert keys == (
+        "jobs.job_results_repository_push.settings.branch",
+        "jobs.job_results_repository_push.settings.destination_prefix",
+        "jobs.job_results_repository_push.settings.enabled",
+        "jobs.job_results_repository_push.settings.max_files",
+        "jobs.job_results_repository_push.settings.max_total_bytes",
+        "jobs.job_results_repository_push.settings.repository",
+        "jobs.job_results_repository_push.settings.timeout_seconds",
+        "jobs.job_results_repository_push.settings.token_env",
+    )
+
+    minimal_doc: dict = {}
+    _apply_local_exclusions(minimal_doc, exc_doc)
+    assert minimal_doc["jobs"]["job_results_repository_push"]["name"] == "results_repository_push"
+    assert minimal_doc["jobs"]["job_results_repository_push"]["workers"] == 1
+    assert (
+        minimal_doc["jobs"]["job_results_repository_push"]["settings"]["repository"]
+        == "william-sollers_xbox/appsec-review-run-data"
+    )
+
+    preexisting_doc = {
+        "jobs": {
+            "job_results_repository_push": {
+                "name": "results_repository_push",
+                "workers": 1,
+                "settings": {"enabled": False, "branch": "default-branch", "timeout_seconds": 120},
+            }
+        }
+    }
+    _apply_local_exclusions(
+        preexisting_doc,
+        {"jobs": {"job_results_repository_push": {"settings": {"enabled": True, "repository": "william-sollers_xbox/appsec-review-run-data"}}}},
+    )
+    merged_push = preexisting_doc["jobs"]["job_results_repository_push"]["settings"]
+    assert merged_push["enabled"] is True
+    assert merged_push["branch"] == "default-branch"
+    assert merged_push["timeout_seconds"] == 120
+    assert merged_push["repository"] == "william-sollers_xbox/appsec-review-run-data"
+
+    with pytest.raises(ValueError, match="unconfigured job"):
+        _apply_local_exclusions({"jobs": {}}, {"jobs": {"job_codeql_analysis": {"settings": {"external_databases": [{"language": "cpp", "path": "/db"}]}}}})
+
+    for forbidden_repo in (
+        "other-org/appsec-review-run-data",
+        "wsollers/appsec-review",
+        "william-sollers_xbox/",
+        "william-sollers_xbox/nested/repo",
+        " william-sollers_xbox/appsec-review-run-data",
+    ):
+        with pytest.raises(ValueError, match="william-sollers_xbox"):
+            local_exclusions_keys(
+                {"jobs": {"job_results_repository_push": {"settings": {"repository": forbidden_repo}}}}
+            )
