@@ -31,6 +31,11 @@ expansion fills the schema, package echo, role and round, local ids, `source_lea
 re-resolves the identity), and the lead accounting: a lead no claim develops and the answer does not list under
 `no_claim` or `blocked` becomes `blocked` with a named `missing` gap.
 
+Before that gap is recorded, a cell with turns left asks the model once about the leads it left out
+(`review/cells.py`). The first answer is kept unchanged: only claims and entries about the missing leads are
+added (`add_answers`), and a follow-up that fails or is rejected leaves the first answer in place. An
+authority error in the follow-up still ends the cell.
+
 Before compact validation, bounded recovery normalizes unambiguous containers and can remove
 malformed optional investigation fields with recorded feedback. It does not invent required
 claim fields, support, stances or dispositions. Original compact answers and rejected output

@@ -57,6 +57,7 @@ from appsec_review.review.capability import (
 )
 from appsec_review.review.cell_retrieval import adapt_graph_request, corrected_shape, expand_plan, related_identities
 from appsec_review.review import hunter_activity
+from appsec_review.review.compact import add_answers
 from appsec_review.review.fact_summary import summarize_fact
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.labels import LABEL, LabelTable
@@ -68,7 +69,7 @@ from appsec_review.storage import atomic_json, file_sha256
 
 TURN_SCHEMA = "appsec-review/worker-turn/1"
 RECEIPT_SCHEMA = "appsec-review/cell-attempt-receipt/1"
-EXECUTOR_VERSION = "review-cell-executor/3"
+EXECUTOR_VERSION = "review-cell-executor/4"
 MIN_REQUESTS_PER_TURN = 1
 MAX_REQUESTS_PER_TURN = 32
 DEFAULT_MAX_WINDOW_LINES = 240
@@ -279,9 +280,30 @@ class _Attempt:
     failure_code: str | None = None
     seen_coverage_gaps: set[str] = field(default_factory=set)
     remediation_exhausted: bool = False
+    first_answer: _FirstAnswer | None = None
 
     def end(self, status: CellStatus, gap_class: GapClass, reason: str) -> None:
         self.status, self.gap_class, self.reason = status, gap_class, reason[:256]
+
+    def keep_first_answer(self) -> None:
+        """A failed follow-up about left-out leads never costs the cell the valid answer it already had."""
+        if (self.first_answer is None or self.status is CellStatus.SUCCEEDED
+                or self.gap_class is GapClass.AUTHORITY_ERROR):
+            return
+        self.feedback.append(f"the follow-up about left-out leads ended as {self.reason}; the first answer is kept"[:256])
+        self.compact, self.result = self.first_answer.compact, self.first_answer.result
+        self.status, self.gap_class, self.reason = CellStatus.SUCCEEDED, None, ""
+        self.repair_errors, self.failure_code, self.remediation_exhausted = (), None, False
+        self.retry_error = FailureCategory.SCHEMA
+
+
+@dataclass(frozen=True, slots=True)
+class _FirstAnswer:
+    """A valid answer that left out package leads, held while the cell is asked about them once."""
+
+    compact: Mapping[str, Any]
+    result: Mapping[str, Any]
+    unanswered: tuple[str, ...]
 
 
 _GEMINI_HIGH_REASONING = frozenset({"high", "xhigh", "max"})
@@ -853,6 +875,7 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
                 exc.add_note(f"cell failure publication failed: {type(publication_error).__name__}")
                 raise exc from publication_error
             raise
+        attempt.keep_first_answer()
         attempts.append(attempt)
         paths.append(_write_receipt(cell_root, spec, cell_id, capability, attempt))
         if isinstance(attempt.retry_error, CopilotRoutingError):
@@ -1591,7 +1614,11 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                         code="content_filter_json",
                     )
                     return attempt
+                unanswered: tuple[str, ...] = ()
                 if spec.expand is not None:
+                    if attempt.first_answer is not None:
+                        final = add_answers(attempt.first_answer.compact, final, attempt.labels,
+                                            attempt.first_answer.unanswered)
                     # The compact document the model sent is retained whether or not it expands (T-5036; run
                     # 2026-11-16-0005 kept nothing of eight rejected lane A answers), so a rejection can be diagnosed
                     # after the run. It is already bounded by the execution response byte bound.
@@ -1599,10 +1626,13 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                     expansion = spec.expand(final, attempt.labels)
                     attempt.feedback.extend(expansion.feedback)
                     attempt.verifier_metrics = expansion.verifier_metrics
+                    unanswered = expansion.unanswered
                     if expansion.errors or expansion.result is None:
                         attempt.end(CellStatus.INVALID, GapClass.SCHEMA_ERROR, "final_result_rejected")
                         attempt.repair_errors = tuple(expansion.errors[:MAX_REPAIR_ERRORS]) or (
                             "the compact answer could not be expanded",)
+                        if attempt.first_answer is not None:
+                            return attempt
                         if eff_remediation_attempts > 0 and (over_cap is None or over_cap.dimension == "output"):
                             if _remediate_turn_output(
                                 attempt.repair_errors,
@@ -1628,6 +1658,8 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                         attempt.compact = final               # a rejected direct answer is retained the same way
                     attempt.end(CellStatus.INVALID, GapClass.SCHEMA_ERROR, "final_result_rejected")
                     attempt.repair_errors = tuple(errors[:MAX_REPAIR_ERRORS])
+                    if attempt.first_answer is not None:
+                        return attempt
                     if eff_remediation_attempts > 0 and (over_cap is None or over_cap.dimension == "output"):
                         if _remediate_turn_output(
                             attempt.repair_errors,
@@ -1645,6 +1677,50 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                         turn_rejected_output = None
                         continue
                     return attempt
+                if (
+                    unanswered
+                    and attempt.first_answer is None
+                    and over_cap is None
+                    and turn_number < capability.max_turns
+                    and (launch_allowed is None or launch_allowed())
+                ):
+                    attempt.first_answer = _FirstAnswer(attempt.compact, final, unanswered)
+                    attempt.feedback.append(f"turn {turn_number}: asked again about {', '.join(unanswered)}"[:256])
+                    next_final_required = (
+                        turn_number + 1 == capability.max_turns or attempt.queries >= capability.max_queries
+                    )
+                    rem_queries = max(0, capability.max_queries - attempt.queries)
+                    transcript.append({"turn": turn_number, "from": "worker", "content": turn})
+                    transcript.append(
+                        {
+                            "turn": turn_number,
+                            "from": "application",
+                            "responses": [],
+                            "feedback": (
+                                f"Your answer left out these package leads: {', '.join(unanswered)}. Answer for each "
+                                "of them now: a claim, a no_claim entry with what you checked, or a blocked entry "
+                                "naming the gap that stopped you. Your first answer is kept as it is, so send only "
+                                "these leads."
+                                + ("" if next_final_required else " You may retrieve evidence about them first.")
+                            ),
+                            "remaining_queries": rem_queries,
+                            "remaining_turns": capability.max_turns - turn_number,
+                            "min_requests_this_turn": 0,
+                            "max_requests_this_turn": (
+                                0 if next_final_required else min(max_requests_per_turn, rem_queries)
+                            ),
+                            "final_required": next_final_required,
+                        }
+                    )
+                    _note_turn_remediation_succeeded(turn_model)
+                    checkpoint = _capture_turn_checkpoint(
+                        attempt,
+                        transcript=transcript,
+                        previous_catalog_sha256=previous_catalog_sha256,
+                        previous_given=previous_given,
+                        deferred_zero_query_final=deferred_zero_query_final,
+                    )
+                    break
                 has_evidence_requests = isinstance(final, Mapping) and bool(final.get("evidence_requests"))
                 citationless_insufficient = isinstance(final, Mapping) and not _verifier_final_has_citations(final)
                 if (
