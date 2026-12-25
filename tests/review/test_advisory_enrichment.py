@@ -141,7 +141,10 @@ def test_unavailable_feeds_are_per_join_gaps_and_never_complete_empty(fixture) -
     assert {"nvd_feed_unavailable: nvd feed is unavailable: fixture outage",
             "kev_feed_unavailable: kev feed is unavailable: fixture outage"} <= set(high["gaps"])
     assert high["coverage_status"] == "partial"
-    assert any(gap.startswith("kev_feed_unavailable") for gap in derived.gaps)
+    joined = sum(fact["result"]["join_status"]["kev"] == "unavailable" for fact in facts.values())
+    assert joined
+    assert (f"kev_feed_unavailable: {joined} of {len(facts)} dependency advisory fact(s) affected; "
+            "kev feed is unavailable: fixture outage") in derived.gaps
     mismatched = dict(fixture.feed_pins["kev"], files={"index/kev.sqlite": "0" * 64})
     facts, _derived = _facts(fixture, {"kev": mismatched})
     assert "kev_feed_unavailable: kev feed identity mismatch for index/kev.sqlite" in facts[

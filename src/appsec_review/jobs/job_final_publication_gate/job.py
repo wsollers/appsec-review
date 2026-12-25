@@ -37,6 +37,7 @@ from appsec_review.jobs.artifacts import (
     POC_GENERATION_SUMMARY,
     POC_REPRODUCERS,
     POC_WRITER_CELLS,
+    PRECOMPUTED_PRODUCTS,
     PUBLICATION_GATE_DECISIONS,
     REMEDIATION_PLANNING_SUMMARY,
     REMEDIATION_PROPOSALS,
@@ -178,6 +179,8 @@ def build_job(*, repository_root: Path | None = None) -> Job:
         if "job_poc_generation" in upstream:
             enabled["poc_generation"] = True
         document.update(verify_attachments(unit.job.run_root, document, repository_root=repo(unit), enabled=enabled))
+        document["reference_feed_gaps"] = classifier.reference_feed_gaps(
+            gap for _instance, gap in unit.job.iter_upstream_gaps(PRECOMPUTED_PRODUCTS.job))
         configuration_ref = {"path": configuration_path.relative_to(unit.job.run_root).as_posix(),
                              "sha256": configuration_sha}
         bound_configuration = [ref for ref in document["bindings"] if ref["path"] == configuration_ref["path"]]

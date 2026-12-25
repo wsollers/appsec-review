@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.indexing.store import AcceptedHandoff
+from appsec_review.interchange import GapCode, ProducerGap
 from appsec_review.jobs.bound_artifacts import artifact_ref
 from appsec_review.jobs.engineering_contracts import (
     FINAL_PUBLICATION_GATE_HANDOFF_SCHEMA, FINAL_PUBLICATION_GATE_SCHEMA,
@@ -118,6 +119,28 @@ def test_all_degraded_empty_incomplete_and_scoring_limitations_are_named_gaps() 
         row["limitation_id"] == "review_empty" and row["kind"] == "gap"
         for row in empty_classified["limitations"]
     )
+
+
+def test_missing_and_stale_reference_feeds_are_named_limitations() -> None:
+    def gap(product: str, reason: str) -> ProducerGap:
+        return ProducerGap("0" * 64, str(GapCode.PRODUCER_REPORTED_GAP), f"precompute.{product}", None, reason, False)
+
+    doc = verified_document()
+    doc["reference_feed_gaps"] = gate_classify.reference_feed_gaps([
+        gap("dependency_advisories", "nvd_feed_unavailable: 62 of 78 dependency advisory fact(s) affected; no snapshot"),
+        gap("dependency_advisories", "epss_stale_feed: 62 of 78 dependency advisory fact(s) affected; old snapshot"),
+        gap("dependency_advisories", "truncated: 3 package/advisory pair(s) exceeded the fact bound"),
+        gap("reference_intelligence", "feed_unavailable: mitre feed is unavailable"),
+        gap("control_evidence", "feed_unavailable: not a reference feed"),
+    ])
+    classified = gate_classify.classify(doc)
+    by_id = {row["limitation_id"]: row for row in classified["limitations"]}
+    assert classified["status"] == "PUBLISHABLE_WITH_LIMITATIONS"
+    missing, stale = by_id["reference_feed_unavailable"], by_id["reference_feed_stale"]
+    assert (missing["kind"], missing["count"], stale["kind"], stale["count"]) == ("gap", 2, "gap", 1)
+    assert "MITRE feed" in missing["statement"] and "OSV" not in missing["statement"]
+    assert "NVD severity (CVSS)" in missing["statement"] and "62 of 78" in missing["statement"]
+    assert "EPSS feed" in stale["statement"]
 
 
 def test_load_accepted_gate_rejects_corrupt_missing_wrong_job_and_non_object_documents(

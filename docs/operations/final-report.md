@@ -187,6 +187,7 @@ disabled-by-policy capability and never change either. `compile_only_nonexecutio
 | `findings_without_scores` | gap | A package has no score package. |
 | `withheld_packages` | gap | The `withheld` bucket is not empty. |
 | `possible_duplicates` | gap | The handoff nominates possible-duplicate claim pairs, which are not merged. |
+| `reference_feed_unavailable`, `reference_feed_stale` | gap | The review data index recorded an OSV, NVD, KEV, EPSS or MITRE feed as unavailable or stale. The statement names each feed, the details that are missing or may be out of date, and how many dependency advisory facts are affected. The count is feeds. |
 | `remediation_planning_not_run`, `remediation_validation_not_run`, `attack_chain_composition_not_run`, `poc_lane_not_run`, `dossiers_not_run` | not_run | Corresponding capability is `SKIPPED_POLICY`; not unconditional absence text. |
 | `poc_generation_gap`, `attack_chains_gap`, `remediation_planning_gap`, `remediation_validation_gap`, `dossiers_gap` | gap | Corresponding capability is `GAP`, with omitted/gap counts. |
 | `compile_only_nonexecution` | notice | PoC, negative controls and remediation regressions were not executed. Build checks do not resolve findings. |
