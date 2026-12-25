@@ -100,7 +100,7 @@
       ]
     },
     "red_team_analyst": {
-      "responsibility": "Propose evidence-cited claims for one admitted finding lead through one assigned lens.",
+      "responsibility": "Propose evidence-cited claims for the admitted finding leads of one package through one assigned lens.",
       "path": "pipeline/prompt-fragments/roles/red_team_analyst.md",
       "lens": "generative",
       "output_schema": "red-compact",

@@ -63,6 +63,8 @@ class Expansion:
 
     # Receipt metadata only; never included in a closed result document.
     verifier_metrics: dict[str, int | bool] | None = None
+    # Labels of the package leads a red answer left out; the executor asks about them once.
+    unanswered: tuple[str, ...] = ()
 
     def note(self, message: str) -> None:
         if len(self.feedback) < MAX_FEEDBACK:
@@ -775,6 +777,7 @@ def expand_red(compact: Mapping[str, Any], labels: LabelTable, *, invocation: Re
         seeds.append({"local_id": sid, "objective": item["objective"], "steps": steps, "links": links,
                       "gap_ids": seed_gaps})
     accounting = []
+    unanswered: list[str] = []
     noted: dict[str, tuple[str, str]] = {}
     for group, outcome in (("no_claim", "no_proposal"), ("blocked", "blocked")):
         for item in compact.get(group, ()):
@@ -795,6 +798,7 @@ def expand_red(compact: Mapping[str, Any], labels: LabelTable, *, invocation: Re
                 reason = noted[lead][1]
             else:
                 reason = "the answer did not account for this lead"
+                unanswered.extend(filter(None, (labels.label_for(lead),)))
                 expansion.note(f"lead {lead[-12:]} was not accounted for; recorded as blocked with a gap")
             accounting.append({"observation_id": lead, "outcome": "blocked", "proposal_ids": [],
                                "gap_ids": [new_gap("missing" if lead not in noted else "unresolved",
@@ -805,10 +809,46 @@ def expand_red(compact: Mapping[str, Any], labels: LabelTable, *, invocation: Re
         "schema": RED_RESULT_SCHEMA, **echo, "result_status": "partial" if gaps else "completed",
         "lead_accounting": accounting, "proposals": proposals, "proof_obligations": obligations, "taint_paths": paths,
         "chain_seeds": seeds, "evidence_refs": refs, "evidence_requests": requests, "gaps": gaps}
+    expansion.unanswered = tuple(unanswered)
     return expansion
 
 
-__all__ = ["expand_poc_basis", "salvage_position", "salvage_red", "BLUE_SCHEMA", "COMPACT_SCHEMAS", "Expander", "Expansion", "JUDGE_RESULT_SCHEMA",
+def add_answers(first: Mapping[str, Any], later: Mapping[str, Any], labels: LabelTable,
+                unanswered: Iterable[str]) -> dict[str, Any]:
+    """The ``first`` red answer plus what ``later`` says about the leads ``first`` left out.
+
+    Everything in ``first`` stays as it was. From ``later`` only claims and entries about an unanswered lead are
+    added; a claim id already in use is renamed. The caller expands and validates the merged answer."""
+    wanted = {labels.resolve(token) for token in unanswered} - {None}
+    merged = json.loads(json.dumps(first))
+
+    def listed(document: Mapping[str, Any], key: str) -> list[Any]:
+        value = document.get(key)
+        return list(value) if isinstance(value, list) else [value] if isinstance(value, (str, Mapping)) else []
+
+    claims = listed(merged, "claims")
+    used = {claim.get("id") for claim in claims if isinstance(claim, Mapping)}
+    for claim in listed(later, "claims"):
+        if not isinstance(claim, Mapping) or not wanted & {labels.resolve(token) for token in listed(claim, "leads")}:
+            continue
+        name, number = claim.get("id"), 1
+        while name in used:
+            number += 1
+            name = f"c{number}"
+        used.add(name)
+        claims.append({**claim, "id": name})
+    merged["claims"] = claims
+    for group in ("no_claim", "blocked"):
+        added = [item for item in listed(later, group)
+                 if labels.resolve(item if isinstance(item, str) else
+                                   next((item[key] for key in LEAD_KEYS if key in item), None)
+                                   if isinstance(item, Mapping) else None) in wanted]
+        if added:
+            merged[group] = [*listed(merged, group), *added]
+    return merged
+
+
+__all__ = ["add_answers", "expand_poc_basis", "salvage_position", "salvage_red", "BLUE_SCHEMA", "COMPACT_SCHEMAS", "Expander", "Expansion", "JUDGE_RESULT_SCHEMA",
            "PREDICATES", "Position", "VERIFIER_SCHEMA", "citations_of", "deshuffle", "expand_blue", "expand_judge",
            "expand_red", "expand_verifier", "overall_stance", "positions_of",
            "relations_of", "resolve_position", "summary_why", "text"]

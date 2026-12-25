@@ -601,3 +601,77 @@ def test_poc_basis_accepts_intraprocedural_dataflow_path_and_sink_site_hops() ->
     assert proposal["poc_basis"]["path"] == [flow, SINK]
     assert any("1 other identities were dropped" in note for note in expansion.feedback)
     assert not any("no call-site path is cited" in g.get("scope", "") for g in proposal.get("gaps", ()))
+
+
+def answered(**changes) -> dict:
+    return {"action": "final", "result": {"claims": [], **changes}}
+
+
+def run_red(tmp_path, *script, max_turns=4):
+    import json
+    from appsec_review.review.cells import run_cell
+    from tests.review.test_cells import FakeCore, ScriptedInfer, capability, spec, view_for
+
+    leads = (LEAD, OTHER_LEAD)
+    view = view_for(labels={"L1": LEAD, "L2": OTHER_LEAD, "K1": SINK, "E1": ENTRY, "S1": FUNCTION, "G1": GUARD},
+                    packaged_refs=frozenset({*leads, SINK, ENTRY, FUNCTION, GUARD}))
+    role = Role.RED_TEAM_ANALYST
+    infer = ScriptedInfer(*script)
+    outcome = run_cell(
+        spec(role=role, view=view, evidence_set=leads,
+             expand=lambda answer, labels: expand_red(answer, labels, invocation=invocation(*leads),
+                                                      schema_errors=SCHEMAS.errors)),
+        core=FakeCore(), infer=infer, receipts_root=tmp_path, capability=capability(role=role, max_turns=max_turns),
+        validate_final=lambda result: SCHEMAS.errors("red-discovery-result", result))
+    return outcome, infer, json.loads(outcome.receipt_paths[-1].read_text())
+
+
+def outcomes(receipt) -> dict:
+    return {row["observation_id"]: row["outcome"] for row in receipt["result"]["lead_accounting"]}
+
+
+FIRST = claim(missing=[])
+
+
+def test_a_left_out_lead_is_asked_about_once_and_the_first_answer_is_kept(tmp_path):
+    """Smoke run 2026-12-25-0003: four grouped packages answered one lead and lost 42 others as blocked."""
+    outcome, infer, receipt = run_red(
+        tmp_path, answered(claims=[FIRST]),
+        # The model reuses the claim id and repeats a different view of the lead it had already answered.
+        answered(claims=[claim(leads=["L2"], missing=[], statement="The second site has the same defect.")],
+                 no_claim=[{"lead": "L1", "why": "changed my mind"}]))
+    assert receipt["status"] == "succeeded", receipt["repair_errors"]
+    assert outcomes(receipt) == {LEAD: "proposal", OTHER_LEAD: "proposal"}
+    assert [item["id"] for item in receipt["compact_result"]["claims"]] == ["c1", "c2"]
+    assert receipt["compact_result"]["claims"][0] == FIRST and "no_claim" not in receipt["compact_result"]
+    assert len(infer.requests) == 2 and len(outcome.receipt_paths) == 1
+    question = infer.requests[1].transcript[-1]
+    assert "left out these package leads: L2." in question["feedback"] and question["min_requests_this_turn"] == 0
+
+
+def test_a_complete_answer_is_not_asked_again(tmp_path):
+    _, infer, receipt = run_red(tmp_path, answered(claims=[FIRST], no_claim=["L2"]))
+    assert outcomes(receipt) == {LEAD: "proposal", OTHER_LEAD: "no_proposal"} and len(infer.requests) == 1
+
+
+@pytest.mark.parametrize("second", [
+    answered(claims=[]), {"action": "final"}, answered(claims=[{"id": "c9", "leads": ["L2"], "support": 7}]),
+], ids=["omitted_again", "malformed", "rejected"])
+def test_a_failed_follow_up_keeps_the_first_answer_and_the_gap(tmp_path, second):
+    """The lead stays blocked with a named gap, never silently clean, and the valid claim survives."""
+    outcome, infer, receipt = run_red(tmp_path, answered(claims=[FIRST]), second)
+    assert outcome.result is not None and receipt["status"] == "succeeded"
+    assert outcomes(receipt) == {LEAD: "proposal", OTHER_LEAD: "blocked"}
+    assert any(gap["kind"] == "missing" for gap in receipt["result"]["gaps"]) and len(infer.requests) == 2
+
+
+def test_no_follow_up_after_the_last_turn(tmp_path):
+    _, infer, receipt = run_red(tmp_path, answered(claims=[FIRST]), max_turns=1)
+    assert outcomes(receipt)[OTHER_LEAD] == "blocked" and len(infer.requests) == 1
+
+
+def test_an_authority_error_in_the_follow_up_is_not_masked(tmp_path):
+    from appsec_review.review.models import CellStatus
+    denied = {"action": "retrieve", "requests": [{"tool": "run_shell", "parameters": {}}]}
+    outcome, _, receipt = run_red(tmp_path, answered(claims=[FIRST]), denied, denied, denied)
+    assert receipt["gap_class"] == "authority_error" and outcome.record.status is not CellStatus.SUCCEEDED

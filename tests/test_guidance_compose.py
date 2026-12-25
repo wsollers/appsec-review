@@ -286,6 +286,15 @@ def test_every_task_prompt_parses_and_fits_its_roles() -> None:
             assert set(task.requests_tools) <= set(registry["roles"][role]["tools"])
 
 
+@pytest.mark.parametrize("task", ["lead_red_failure_modes", "lead_red_preconditions", "lead_red_stack"])
+def test_a_lead_lens_prompt_asks_for_every_lead_of_a_grouped_package(repo: Path, taxonomy, task: str) -> None:
+    """A package can hold many leads. Saying it holds one made a model answer one and drop the rest."""
+    prompt = " ".join(render_prompt(_compose(repo, taxonomy, role="red_team_analyst", task=task)).split())
+    assert "Account for every lead on the package menu exactly once" in prompt
+    assert "one admitted finding lead" not in prompt and "the package lead" not in prompt
+    assert "is `no_claim`, not `blocked`" in prompt
+
+
 def test_previous_registry_needs_no_comparison_role_or_task() -> None:
     registry = load_registry(ROOT)
     del registry["roles"]["bounded_comparator"]
