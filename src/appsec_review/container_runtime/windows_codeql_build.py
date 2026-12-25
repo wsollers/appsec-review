@@ -426,6 +426,7 @@ def execute_windows_codeql_container_build(
     track_key = f"{settings.docker_context or settings.docker_host or 'windows'}:{container_name}"
     resources.track_container(track_key)
     container_id: str | None = None
+    verified_build_result: WindowsCodeQLBuildResult | None = None
 
     create_args: list[str] = [
         "create",
@@ -519,7 +520,7 @@ def execute_windows_codeql_container_build(
                 }
             )
 
-        return WindowsCodeQLBuildResult(
+        verified_build_result = WindowsCodeQLBuildResult(
             build_id=settings.id,
             language=settings.language,
             image_tag=settings.docker_image,
@@ -533,6 +534,7 @@ def execute_windows_codeql_container_build(
             elapsed_seconds=round(time.monotonic() - started, 2),
             raw_result=result_doc,
         )
+        return verified_build_result
     finally:
         target_ref = container_id or container_name
         with safety.cleanup_scope():
@@ -542,7 +544,7 @@ def execute_windows_codeql_container_build(
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
-                    timeout=30,
+                    timeout=600,
                     check=False,
                 )
                 inspected = subprocess.run(
@@ -550,14 +552,23 @@ def execute_windows_codeql_container_build(
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
-                    timeout=30,
+                    timeout=60,
                     check=False,
                 )
-                if inspected.returncode == 0:
-                    raise RuntimeError(f"Windows CodeQL container {target_ref} still exists after rm --force")
+                err_text = inspected.stderr.decode("utf-8", errors="replace").strip()
+                confirmed_absent = inspected.returncode != 0 and (
+                    "No such container" in err_text or "No such object" in err_text
+                )
+                if not confirmed_absent:
+                    raise RuntimeError(
+                        f"Windows CodeQL container absence unconfirmed for {target_ref} "
+                        f"(rc={inspected.returncode}, stderr={err_text!r})"
+                    )
             except BaseException as exc:
                 resources.quarantine_resources("windows_codeql_removal_unconfirmed")
-                raise RuntimeError(
-                    f"Windows CodeQL container cleanup unconfirmed: name={container_name} id={container_id or 'unknown'}"
-                ) from exc
-            resources.container_stopped(track_key)
+                if verified_build_result is None:
+                    raise RuntimeError(
+                        f"Windows CodeQL container cleanup unconfirmed: name={container_name} id={container_id or 'unknown'}"
+                    ) from exc
+            else:
+                resources.container_stopped(track_key)

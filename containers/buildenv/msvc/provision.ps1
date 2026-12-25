@@ -3,7 +3,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . 'C:\msvc-worker\toolchain.ps1'
 
-if ($env:SERVERCORE_BASE -cnotmatch '\Amcr\.microsoft\.com/windows/servercore:ltsc2022@sha256:[a-f0-9]{64}\z' -or
+if ($env:SERVERCORE_BASE -cnotmatch '\Amcr\.microsoft\.com/windows/servercore:ltsc(2022|2025)@sha256:[a-f0-9]{64}\z' -or
     $env:SDK_COMPONENT -cnotmatch '\AMicrosoft\.VisualStudio\.Component\.Windows(10|11)SDK\.([0-9]{5})\z' -or
     $env:LAYOUT_MANIFEST_SHA256 -cnotmatch '\A[a-f0-9]{64}\z') { throw 'Private build requires exact operator inputs' }
 $sdkBuild = $env:SDK_COMPONENT.Split('.')[-1]

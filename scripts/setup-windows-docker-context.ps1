@@ -3,11 +3,14 @@
 .SYNOPSIS
 Configure mutual-TLS access from a local WSL2 Dagster checkout to the host's
 docker-windows container engine and provision the offline private network.
-Binds strictly to 127.0.0.1 and the local WSL host gateway IP (never 0.0.0.0).
+Binds strictly to 127.0.0.1 and the local WSL host gateway IP (never 0.0.0.0),
+and registers an S4U startup task under the distro owner account so WSL wakes
+before docker-windows binds its listener after a reboot.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$WslDistro,
+    [string]$WslOwnerAccount = '',
     [string]$ContextName = 'windows-codeql',
     [string]$OfflineNetwork = 'appsec-build-offline',
     [string]$OfflineSubnet = '172.29.11.0/24',
@@ -22,7 +25,10 @@ $dockerd = 'C:\Program Files\Docker\Docker\resources\dockerd.exe'
 $docker  = 'C:\Program Files\Docker\Docker\resources\bin\docker.exe'
 if (-not (Test-Path -LiteralPath $dockerd)) { throw "dockerd.exe not found at $dockerd" }
 
-# Wake the WSL distro first so vEthernet (WSL) has its active IPv4 address.
+if ([string]::IsNullOrWhiteSpace($WslOwnerAccount)) {
+    $WslOwnerAccount = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+}
+
 & wsl.exe -d $WslDistro -- true *> $null
 $routeLine = [string](wsl.exe -d $WslDistro -- ip route show default 2>$null | Select-Object -First 1)
 $wslGatewayIp = if ($routeLine -match 'via\s+(\d+\.\d+\.\d+\.\d+)') { $Matches[1] } else { '' }
@@ -30,9 +36,10 @@ if ($wslGatewayIp -notmatch '^\d+\.\d+\.\d+\.\d+$') {
     throw "Could not determine WSL host gateway IP from distro '$WslDistro' (got '$routeLine')."
 }
 
-$tlsDir = Join-Path $DataRoot 'tls'
-$cfgDir = Join-Path $DataRoot 'config'
-New-Item -ItemType Directory -Force -Path $tlsDir, $cfgDir | Out-Null
+$tlsDir  = Join-Path $DataRoot 'tls'
+$cfgDir  = Join-Path $DataRoot 'config'
+$logsDir = Join-Path $DataRoot 'logs'
+New-Item -ItemType Directory -Force -Path $tlsDir, $cfgDir, $logsDir | Out-Null
 
 $genScript = @"
 set -euo pipefail
@@ -88,7 +95,6 @@ if ($wslCreator) {
         -VMCreatorId $wslCreator.VMCreatorId -Protocol TCP -LocalPorts $TlsPort -Action Allow | Out-Null
 }
 
-# Bind STRICTLY to loopback and the WSL vEthernet gateway IP ? NEVER 0.0.0.0 or ::
 $pipe = 'npipe:////./pipe/docker_windows'
 $allowedBindIps = @('127.0.0.1', $wslGatewayIp)
 $daemonCfg = [ordered]@{
@@ -97,15 +103,17 @@ $daemonCfg = [ordered]@{
     tlsverify = $true
     tlscacert = (Join-Path $tlsDir 'ca.pem')
     tlscert = (Join-Path $tlsDir 'server-cert.pem')
+    tlscert_wsl_ip = $wslGatewayIp
     tlskey = (Join-Path $tlsDir 'server-key.pem')
     'data-root' = $DataRoot
     pidfile = (Join-Path $DataRoot 'docker.pid')
     'exec-opts' = @('isolation=process')
 }
+# Note: dockerd rejects unknown keys in daemon.json; remove our tracking comment key before writing!
+$daemonCfg.Remove('tlscert_wsl_ip')
 $daemonCfgPath = Join-Path $cfgDir 'daemon.json'
 [System.IO.File]::WriteAllText($daemonCfgPath, ($daemonCfg | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
 
-# Use Manual service startup + boot-ordered scheduled task so WSL brings up its vEthernet IP before docker-windows starts.
 $svc = Get-Service -Name 'docker-windows' -ErrorAction SilentlyContinue
 if ($svc -and $svc.Status -ne 'Stopped') {
     Stop-Service -Name 'docker-windows' -Force
@@ -120,19 +128,57 @@ if ($svc) {
     New-Service -Name 'docker-windows' -BinaryPathName $binPath -DisplayName 'AppSec Review Windows Docker Engine' -StartupType Manual | Out-Null
 }
 
+# Register S4U AtStartup scheduled task under $WslOwnerAccount (WSL cannot run as LocalSystem!).
+$bootLogPath = Join-Path $logsDir 'boot-startup.log'
+$setupScriptSelf = Join-Path $DataRoot 'scripts\setup-windows-docker-context.ps1'
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $setupScriptSelf) | Out-Null
+if ($PSCommandPath -and ($PSCommandPath -ne $setupScriptSelf)) {
+    Copy-Item -LiteralPath $PSCommandPath -Destination $setupScriptSelf -Force
+}
+
 $bootScriptPath = Join-Path $cfgDir 'start-docker-windows-after-wsl.ps1'
 $bootScriptBody = @"
-`$ErrorActionPreference = 'Continue'
-& wsl.exe -d '$WslDistro' -- true *> `$null
-Start-Service -Name 'docker-windows' -ErrorAction SilentlyContinue
+Set-StrictMode -Version Latest
+`$ErrorActionPreference = 'Stop'
+`$logFile = '$bootLogPath'
+function Write-BootLog([string]`$msg) {
+    `$line = "[{0}] {1}" -f ([DateTime]::UtcNow.ToString('o')), `$msg
+    Add-Content -LiteralPath `$logFile -Value `$line -Encoding UTF8
+}
+try {
+    Write-BootLog "Waking WSL distro '$WslDistro' as `$([Security.Principal.WindowsIdentity]::GetCurrent().Name)..."
+    & wsl.exe -d '$WslDistro' -- true *> `$null
+    `$route = [string](wsl.exe -d '$WslDistro' -- ip route show default 2>`$null | Select-Object -First 1)
+    `$gw = if (`$route -match 'via\s+(\d+\.\d+\.\d+\.\d+)') { `$Matches[1] } else { '' }
+    if (`$gw -notmatch '^\d+\.\d+\.\d+\.\d+$') {
+        throw "WSL gateway IP missing after wake (route='`$route')"
+    }
+    `$cfgRaw = Get-Content -LiteralPath '$daemonCfgPath' -Raw | ConvertFrom-Json
+    `$expectedHost = "tcp://`${gw}:$TlsPort"
+    if (`$cfgRaw.hosts -notcontains `$expectedHost) {
+        Write-BootLog "WSL gateway IP changed to `$gw; regenerating TLS cert and context via $setupScriptSelf..."
+        & powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '$setupScriptSelf' `
+            -WslDistro '$WslDistro' -WslOwnerAccount '$WslOwnerAccount' -ContextName '$ContextName' `
+            -OfflineNetwork '$OfflineNetwork' -OfflineSubnet '$OfflineSubnet' -DataRoot '$DataRoot' -TlsPort $TlsPort
+        Write-BootLog "Re-provisioned docker-windows for new WSL gateway `$gw."
+        exit 0
+    }
+    Start-Service -Name 'docker-windows'
+    Write-BootLog "Started docker-windows cleanly on 127.0.0.1:$TlsPort and `${gw}:$TlsPort."
+} catch {
+    Write-BootLog "ERROR: `$(`$_.Exception.Message)"
+    exit 1
+}
 "@
 [System.IO.File]::WriteAllText($bootScriptPath, $bootScriptBody, [System.Text.UTF8Encoding]::new($false))
+
 $bootTaskName = 'AppSec-Review-Docker-Windows-Boot'
 Unregister-ScheduledTask -TaskName $bootTaskName -Confirm:$false -ErrorAction SilentlyContinue
 $bootAction = New-ScheduledTaskAction -Execute 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' `
     -Argument "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$bootScriptPath`""
 $bootTrigger = New-ScheduledTaskTrigger -AtStartup
-Register-ScheduledTask -TaskName $bootTaskName -Action $bootAction -Trigger $bootTrigger -User 'SYSTEM' -RunLevel Highest -Force | Out-Null
+$bootPrincipal = New-ScheduledTaskPrincipal -UserId $WslOwnerAccount -LogonType S4U -RunLevel Highest
+Register-ScheduledTask -TaskName $bootTaskName -Action $bootAction -Trigger $bootTrigger -Principal $bootPrincipal -Force | Out-Null
 
 Start-Service -Name 'docker-windows'
 for ($i = 0; $i -lt 20; $i++) {
@@ -141,7 +187,6 @@ for ($i = 0; $i -lt 20; $i++) {
     Start-Sleep -Seconds 1
 }
 
-# Hard verification: refuse any wildcard (0.0.0.0 / ::) or unexpected TCP listener on $TlsPort!
 $listeners = @(Get-NetTCPConnection -LocalPort $TlsPort -State Listen -ErrorAction Stop)
 if ($listeners.Count -eq 0) {
     Stop-Service -Name 'docker-windows' -Force -ErrorAction SilentlyContinue
@@ -175,6 +220,6 @@ DOCKER_CONFIG="`$CFG" docker context create $ContextName --docker "host=tcp://${
 chmod -R a+rX "`$CFG"
 os_type=`$(DOCKER_CONFIG="`$CFG" docker --context $ContextName info --format '{{.OSType}}')
 net_drv=`$(DOCKER_CONFIG="`$CFG" docker --context $ContextName network inspect $OfflineNetwork --format '{{.Driver}}')
-echo "Verified WSL mTLS context '$ContextName': OSType=`$os_type Network=$OfflineNetwork(`$net_drv) BoundIPs=$($allowedBindIps -join ',')"
+echo "Verified WSL mTLS context '$ContextName': OSType=`$os_type Network=$OfflineNetwork(`$net_drv) BoundIPs=$($allowedBindIps -join ',') BootTask=S4U($WslOwnerAccount)"
 "@
 $ctxScript | wsl.exe -d $WslDistro -- bash -e

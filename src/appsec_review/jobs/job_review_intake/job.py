@@ -463,6 +463,18 @@ def build_job(*, check_models: ModelCheck | None = None) -> Job:
                         f"enabled job_results_repository_push requires non-empty environment variable "
                         f"{push_settings.token_env} at run start"
                     )
+        proj_build_doc = (resolved.get("jobs") or {}).get("job_project_build")
+        if (
+            check_models is not None
+            and isinstance(proj_build_doc, Mapping)
+            and isinstance(proj_build_doc.get("settings"), Mapping)
+        ):
+            from appsec_review.config.windows_build_script import configured_windows_build_scripts
+            from appsec_review.container_runtime.windows_codeql_build import _WindowsDockerClient
+            import time as _time
+
+            for ws in configured_windows_build_scripts(proj_build_doc["settings"], allow_host_paths=True):
+                _WindowsDockerClient(ws, deadline=_time.monotonic() + 30.0).verify_daemon_and_image()
         profiled, overlaid = "profile_keys" in result, "capacity_keys" in result
         excluded = "exclusions_keys" in result
         strategy = ("explicit-or-repository-default" + ("-with-profile" if profiled else "") +
