@@ -4,7 +4,7 @@
 Configure mutual-TLS access from a local WSL2 Dagster checkout to the host's
 docker-windows container engine and provision the offline private network.
 Binds strictly to 127.0.0.1 and the local WSL host gateway IP (never 0.0.0.0),
-keeps the WSL distro awake via a background keepalive process, and registers an
+keeps the WSL distro awake via a persistent keepalive task, and registers an
 S4U startup task under the distro owner account.
 #>
 [CmdletBinding()]
@@ -22,13 +22,30 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 function Ensure-WslKeepalive {
-    param([Parameter(Mandatory = $true)][string]$Distro)
-    $existing = @(Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" -ErrorAction SilentlyContinue | Where-Object {
-        $_.CommandLine -and $_.CommandLine -match [regex]::Escape($Distro) -and $_.CommandLine -match 'sleep\s+infinity'
-    })
-    if ($existing.Count -eq 0) {
-        Start-Process -FilePath 'wsl.exe' -ArgumentList @('-d', $Distro, '--', 'sleep', 'infinity') -WindowStyle Hidden | Out-Null
+    param(
+        [Parameter(Mandatory = $true)][string]$Distro,
+        [string]$OwnerAccount = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    )
+    # Task Scheduler owns wsl.exe so its lifetime never depends on the session that ran this script.
+    $taskName = 'AppSec-Review-WSL-Keepalive'
+    $keepaliveArgs = "-d $Distro -- sleep infinity"
+    $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+    if (-not $task -or $task.Actions[0].Arguments -ne $keepaliveArgs) {
+        $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\wsl.exe" -Argument $keepaliveArgs
+        $principal = New-ScheduledTaskPrincipal -UserId $OwnerAccount -LogonType S4U -RunLevel Highest
+        $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 `
+            -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew -StartWhenAvailable `
+            -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger (New-ScheduledTaskTrigger -AtStartup) `
+            -Principal $principal -Settings $settings -Force | Out-Null
     }
+    Start-ScheduledTask -TaskName $taskName
+    for ($i = 0; $i -lt 15; $i++) {
+        if ((Get-ScheduledTask -TaskName $taskName).State -eq 'Running') { return }
+        Start-Sleep -Seconds 1
+    }
+    $result = (Get-ScheduledTaskInfo -TaskName $taskName).LastTaskResult
+    throw "WSL keepalive task '$taskName' is not running (LastTaskResult=$result)"
 }
 
 function Invoke-NativeCapture {
@@ -51,9 +68,9 @@ if ([string]::IsNullOrWhiteSpace($WslOwnerAccount)) {
     $WslOwnerAccount = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 }
 
-# Wake the WSL distro and start a background sleep-infinity keepalive so vmIdleTimeout does not stop it.
+# Wake the WSL distro and hold it open so vmIdleTimeout does not stop it.
 $null = Invoke-NativeCapture -FilePath 'wsl.exe' -Arguments @('-d', $WslDistro, '--', 'true')
-Ensure-WslKeepalive -Distro $WslDistro
+Ensure-WslKeepalive -Distro $WslDistro -OwnerAccount $WslOwnerAccount
 
 $routeRes = Invoke-NativeCapture -FilePath 'wsl.exe' -Arguments @('-d', $WslDistro, '--', 'ip', 'route', 'show', 'default')
 $routeLine = if ($routeRes.Lines.Count -gt 0) { [string]$routeRes.Lines[0] } else { '' }
@@ -143,6 +160,13 @@ $daemonCfg = [ordered]@{
     'exec-opts' = @('isolation=process')
 }
 $daemonCfgPath = Join-Path $cfgDir 'daemon.json'
+# Rerunning setup must not discard the operator's container disk size.
+if (Test-Path -LiteralPath $daemonCfgPath) {
+    $previous = Get-Content -LiteralPath $daemonCfgPath -Raw | ConvertFrom-Json
+    if ($previous.PSObject.Properties['storage-opts']) {
+        $daemonCfg['storage-opts'] = @($previous.'storage-opts')
+    }
+}
 [System.IO.File]::WriteAllText($daemonCfgPath, ($daemonCfg | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
 
 $svc = Get-Service -Name 'docker-windows' -ErrorAction SilentlyContinue
@@ -177,10 +201,7 @@ function Write-BootLog([string]`$msg) {
 }
 try {
     Write-BootLog "Waking WSL distro '$WslDistro' + starting keepalive as `$([Security.Principal.WindowsIdentity]::GetCurrent().Name)..."
-    `$existing = @(Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" -ErrorAction SilentlyContinue | Where-Object { `$_.CommandLine -and `$_.CommandLine -match [regex]::Escape('$WslDistro') -and `$_.CommandLine -match 'sleep\s+infinity' })
-    if (`$existing.Count -eq 0) {
-        Start-Process -FilePath 'wsl.exe' -ArgumentList @('-d', '$WslDistro', '--', 'sleep', 'infinity') -WindowStyle Hidden | Out-Null
-    }
+    Start-ScheduledTask -TaskName 'AppSec-Review-WSL-Keepalive'
     Start-Sleep -Seconds 3
     `$prev = `$ErrorActionPreference; `$ErrorActionPreference = 'Continue'
     try { `$routeLines = @(wsl.exe -d '$WslDistro' -- ip route show default 2>`$null) } finally { `$ErrorActionPreference = `$prev }

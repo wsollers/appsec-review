@@ -46,13 +46,30 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 function Ensure-WslKeepalive {
-    param([Parameter(Mandatory = $true)][string]$Distro)
-    $existing = @(Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" -ErrorAction SilentlyContinue | Where-Object {
-        $_.CommandLine -and $_.CommandLine -match [regex]::Escape($Distro) -and $_.CommandLine -match 'sleep\s+infinity'
-    })
-    if ($existing.Count -eq 0) {
-        Start-Process -FilePath 'wsl.exe' -ArgumentList @('-d', $Distro, '--', 'sleep', 'infinity') -WindowStyle Hidden | Out-Null
+    param(
+        [Parameter(Mandatory = $true)][string]$Distro,
+        [string]$OwnerAccount = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    )
+    # Task Scheduler owns wsl.exe so its lifetime never depends on the session that ran this script.
+    $taskName = 'AppSec-Review-WSL-Keepalive'
+    $keepaliveArgs = "-d $Distro -- sleep infinity"
+    $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+    if (-not $task -or $task.Actions[0].Arguments -ne $keepaliveArgs) {
+        $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\wsl.exe" -Argument $keepaliveArgs
+        $principal = New-ScheduledTaskPrincipal -UserId $OwnerAccount -LogonType S4U -RunLevel Highest
+        $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 `
+            -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew -StartWhenAvailable `
+            -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger (New-ScheduledTaskTrigger -AtStartup) `
+            -Principal $principal -Settings $settings -Force | Out-Null
     }
+    Start-ScheduledTask -TaskName $taskName
+    for ($i = 0; $i -lt 15; $i++) {
+        if ((Get-ScheduledTask -TaskName $taskName).State -eq 'Running') { return }
+        Start-Sleep -Seconds 1
+    }
+    $result = (Get-ScheduledTaskInfo -TaskName $taskName).LastTaskResult
+    throw "WSL keepalive task '$taskName' is not running (LastTaskResult=$result)"
 }
 
 function Invoke-NativeCapture {
