@@ -3556,11 +3556,28 @@ test = ["**/test/**", "**/tests/**", "**/spec/**", "**/__tests__/**", "**/testda
 # style, readability or maintainability check, not a security lead: it stays in the observations index and in
 # scanner coverage, and lead collection records it as not_admitted with reason "stylistic". Each entry names
 # native_severities or rule_ids (or both). Semgrep and OpenGrep rule metadata (category) is not indexed, so a
-# Semgrep class names rule ids. Semantic.
+# Semgrep class names rule ids. The rows after cppcheck's own severities name two more kinds that a scanner reports
+# as errors although no reviewer can act on them as a security lead: the scanner's own parse failures and
+# coding-standard rules whose "error" is a compliance level. Semantic.
 [[jobs.job_inference_security_review.settings.lead_filters.stylistic]]
 scanner = "tool-cppcheck"
 native_severities = ["style", "performance", "portability", "information"]
 reason = "cppcheck style, performance, portability and information checks (unusedStructMember, variableScope, constVariablePointer, constParameterPointer, unreadVariable, ...) are readability and maintainability findings"
+[[jobs.job_inference_security_review.settings.lead_filters.stylistic]]
+scanner = "tool-cppcheck"
+rule_ids = ["unknownMacro", "internalAstError", "syntaxError", "internalError", "cppcheckError"]
+reason = "cppcheck could not parse the file: a coverage limit of the scanner, not a finding about the code"
+[[jobs.job_inference_security_review.settings.lead_filters.stylistic]]
+scanner = "codeql"
+rule_ids = ["cpp/cert/one-definition-rule-not-obeyed", "cpp/cert/guarantee-exception-safety",
+            "cpp/cert/explicit-abrupt-termination-cert", "cpp/cert/predicate-function-objects-should-not-be-mutable",
+            "cpp/cert/do-not-define-ac-style-variadic-function",
+            "cpp/cert/do-not-use-rand-for-generating-pseudorandom-numbers"]
+reason = "CERT C++ coding-standard rules whose error level is a compliance level without a security severity: programs that share one database each define main, plain new expressions, abort and exit calls, mutable predicates, variadic declarations; weak random numbers stay leads through the semgrep and opengrep rules"
+[[jobs.job_inference_security_review.settings.lead_filters.stylistic]]
+scanner = "infer"
+rule_ids = ["PULSE_UNNECESSARY_COPY*"]
+reason = "Infer unnecessary-copy checks are performance findings"
 
 [jobs.job_inference_security_review.settings.budgets]
 budget_team_packages = 200

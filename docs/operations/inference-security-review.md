@@ -555,7 +555,13 @@ the native severities and/or rule-id globs of its style, readability, performanc
 a first-party observation matching a class is recorded as `not_admitted` with reason `stylistic`. The
 shipped default names cppcheck `style`, `performance`, `portability` and `information` (the
 `unusedStructMember`, `variableScope`, `constVariablePointer`, `constParameterPointer` and
-`unreadVariable` family). The observation stays in the observations index and in scanner coverage. The
+`unreadVariable` family), cppcheck's own parse failures (`unknownMacro`, `internalAstError`), Infer's
+unnecessary-copy checks and six CodeQL CERT C++ rules (`one-definition-rule-not-obeyed`,
+`guarantee-exception-safety`, `explicit-abrupt-termination-cert`,
+`predicate-function-objects-should-not-be-mutable`, `do-not-define-ac-style-variadic-function` and
+`do-not-use-rand-for-generating-pseudorandom-numbers`). The CERT pack reports those rules at level `error`,
+which is a compliance level: it carries no security severity, but reads as `high`. The other CERT rules
+stay leads. The observation stays in the observations index and in scanner coverage. The
 `appsec-review.review-signal.sink.*` Semgrep rules are sink nominations, kept as `info` hunt hints and
 not stylistic; Semgrep rule metadata is not indexed, so a Semgrep class names rule ids.
 

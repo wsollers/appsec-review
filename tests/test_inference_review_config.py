@@ -446,12 +446,18 @@ def test_source_dispositions_and_stylistic_classes_load_from_the_repository_defa
     assert dispositions.classify("proto/api_pb2.py") == "generated"
     assert dispositions.classify("svc/tests/test_api.py") == "test"
     assert dispositions.classify("svc/api/handler.py") == "first_party" and dispositions.classify(None) == "first_party"
-    [cppcheck] = settings.lead_filters.stylistic
+    cppcheck = settings.lead_filters.stylistic[0]
     assert cppcheck.scanner == "tool-cppcheck"
     assert cppcheck.native_severities == ("style", "performance", "portability", "information")
     assert settings.lead_filters.stylistic_class("tool-cppcheck:2.14", "style", "unusedStructMember") is cppcheck
     assert settings.lead_filters.stylistic_class("tool-cppcheck", "error", "nullPointer") is None
     assert settings.lead_filters.stylistic_class("tool-semgrep", "INFO", "appsec-review.review-signal.sink.x") is None
+    for scanner, rule, excluded in (
+            ("tool-cppcheck", "unknownMacro", True), ("tool-cppcheck", "uninitvar", False),
+            ("codeql", "cpp/cert/one-definition-rule-not-obeyed", True),
+            ("codeql", "cpp/cert/do-not-read-uninitialized-memory", False), ("codeql", "cpp/path-injection", False),
+            ("infer", "PULSE_UNNECESSARY_COPY_OPTIONAL", True), ("infer", "PULSE_UNINITIALIZED_VALUE", False)):
+        assert (settings.lead_filters.stylistic_class(scanner, "error", rule) is not None) is excluded, rule
     document = settings.as_document()
     assert document["source_dispositions"]["vendored"] == list(dispositions.vendored)
     assert document["lead_filters"]["stylistic"][0]["native_severities"] == ["style", "performance",
