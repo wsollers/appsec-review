@@ -53,6 +53,7 @@ from appsec_review.storage.atomic import timed_fsync
 from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import observed_digest, remember_digest, validation_scope
 from appsec_review.retrieval import INDEX_SCHEMA, IndexBuilder, IndexIdentity
+from appsec_review.retrieval._query_work import read_packed
 from appsec_review.retrieval.model import (
     EntityKind,
     EntityRecord,
@@ -3636,6 +3637,9 @@ class _MappingCpgView:
     def rank(self, node_id: str) -> int:
         return self._rank[node_id]
 
+    def load_nodes(self, node_ids: Iterable[str]) -> None:
+        """Announce nodes the walk is about to read. They are all in memory here."""
+
     def guard_dominators(self, node_ids: Sequence[str]) -> Iterator[tuple[str, Sequence[Any]]]:
         return ((nid, self.nodes[nid].get("guard_dominators", ())) for nid in node_ids)
 
@@ -3683,7 +3687,9 @@ class _MappingCpgView:
             found.append((nid, str(node["node_kind"]), enclosing if enclosing in self.nodes else None))
         return found
 
-    def slice_edges(self, direction: str, kinds: Collection[str]) -> Callable[[str], Sequence[Mapping[str, Any]]]:
+    def slice_edges(self, direction: str, kinds: Collection[str]) -> Callable[
+            [Sequence[str]], Iterator[tuple[str, Sequence[Mapping[str, Any]]]]]:
+        """A function that yields ``(node ID, its edges)`` for each node of one breadth layer in turn."""
         adjacent: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
         for source, target, edge in self._edges(kinds):
             adjacent[source if direction == "forward" else target].append(edge)
@@ -3694,7 +3700,8 @@ class _MappingCpgView:
                         and function_id in self.nodes and function_id != nid):
                     adjacent[function_id if direction == "forward" else nid].append(
                         function_entry_bridge(function_id, nid, self.nodes[function_id].get("resolution_tier")))
-        return lambda nid: sorted(adjacent.get(nid, ()), key=slice_edge_order)
+        return lambda node_ids: (
+            (nid, sorted(adjacent.get(nid, ()), key=slice_edge_order)) for nid in node_ids)
 
     def _interprocedural_edges(self) -> dict[str, dict[str, list[Mapping[str, Any]]]]:
         if self._interprocedural is None:
@@ -3714,7 +3721,9 @@ class _MappingCpgView:
         self._interprocedural_edges()
         return self._cross_language
 
-    def interprocedural_edges(self, node_id: str, direction: str) -> Sequence[Mapping[str, Any]]:
+    def interprocedural_edges(self, node_id: str, direction: str,
+                              upcoming: Iterable[str] = ()) -> Sequence[Mapping[str, Any]]:
+        """This node's edges. ``upcoming`` are nodes the search asks for next, to be read with it."""
         return self._interprocedural_edges()[direction].get(node_id, ())
 
     def has_interprocedural(self, node_id: str, direction: str) -> bool:
@@ -3730,7 +3739,7 @@ def _guard_signature(edge: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
 
 
 def _path_steps(view: Any, node_id: str, direction: str, *, starts: Collection[str], targets: Collection[str],
-                dispositions: SourceDispositions | None) -> list[Mapping[str, Any]]:
+                dispositions: SourceDispositions | None, upcoming: Iterable[str]) -> list[Mapping[str, Any]]:
     """One node's interprocedural edges in search order, without steps that add no new path."""
     forward = direction == "forward"
     end, goals = ("target_id", targets) if forward else ("source_id", starts)
@@ -3752,7 +3761,7 @@ def _path_steps(view: Any, node_id: str, direction: str, *, starts: Collection[s
 
     steps: list[Mapping[str, Any]] = []
     seen: set[tuple[Any, ...]] = set()
-    for edge in sorted(view.interprocedural_edges(node_id, direction), key=order):
+    for edge in sorted(view.interprocedural_edges(node_id, direction, upcoming), key=order):
         nid = str(edge[end])
         if (nid if forward else node_id) not in targets:
             if view.has_interprocedural(nid, direction) or (not forward and nid in starts):
@@ -3873,7 +3882,7 @@ def interprocedural_path_chains(
 
         if curr_id not in steps:
             steps[curr_id] = _path_steps(view, curr_id, direction, starts=starts, targets=targets,
-                                         dispositions=dispositions)
+                                         dispositions=dispositions, upcoming=(entry[0] for entry in queue))
         for edge in steps[curr_id]:
             if check_deadline:
                 check_deadline()
@@ -4053,6 +4062,7 @@ def walk_cpg_slice(
     if len(seeds) > max_nodes:
         cuts["seed_limit"] = len(seeds) - max_nodes
     seeds = seeds[:max_nodes]
+    view.load_nodes(seeds)
     for sid in seeds:
         distances[sid] = 0
         via_edge_kind[sid] = "criterion"
@@ -4067,10 +4077,10 @@ def walk_cpg_slice(
         candidate_heap: list[tuple[int, str]] = []
         # Complete a breadth layer before admitting its location-ordered prefix.
         # The bounded heap keeps later pages from inserting earlier results.
-        for curr in frontier:
+        for _curr, edges in edges_of(frontier):
             if check_deadline:
                 check_deadline()
-            for edge in edges_of(curr):
+            for edge in edges:
                 if check_deadline:
                     check_deadline()
                 if inspected_edges >= MAX_TRAVERSAL_EDGES:
@@ -5276,16 +5286,17 @@ def read_cpg_settings(database: sqlite3.Connection) -> dict[str, int]:
 def _cpg_rows(database: sqlite3.Connection, table: str, key: str, select: str, only: Iterable[str] | None,
               check_deadline: Callable[[], None] | None) -> Iterator[Any]:
     if only is None:
-        batches: list[tuple[str, tuple[str, ...]]] = [("", ())]
-    else:
-        chosen = sorted(set(only))
-        batches = [(f" WHERE {key} IN ({','.join('?' * len(part))})", tuple(part))
-                   for part in (chosen[at:at + 500] for at in range(0, len(chosen), 500))]
-    for where, values in batches:
-        for idx, row in enumerate(database.execute(f"SELECT {key}, {select} FROM {table}{where}", values)):
+        for idx, row in enumerate(database.execute(f"SELECT {key}, {select} FROM {table}")):
             if check_deadline and (idx & 511) == 0:
                 check_deadline()
             yield row
+        return
+    chosen = sorted(set(only))
+    for at in range(0, len(chosen), 500):
+        if check_deadline:
+            check_deadline()
+        yield from read_packed(database, f"{key}, {select}", f"{table} WHERE {key} IN (SELECT value FROM json_each(?))",
+                               (json.dumps(chosen[at:at + 500]),))
 
 
 def iter_cpg_records(database: sqlite3.Connection, settings: dict[str, int], *,
@@ -5293,8 +5304,8 @@ def iter_cpg_records(database: sqlite3.Connection, settings: dict[str, int], *,
                      check_deadline: Callable[[], None] | None = None) -> Iterator[tuple[str, str, dict[str, Any]]]:
     """``(entity ID, "cpg_node" or "cpg_path", record)`` from a published shard, one at a time."""
     select = (
-        "json_extract(payload_json, '$.cpg_node_json'), "
-        "json_extract(payload_json, '$.cpg_path_json'), "
+        "json_extract(payload_json, '$.cpg_node_json') || '', "
+        "json_extract(payload_json, '$.cpg_path_json') || '', "
         "CASE WHEN json_type(payload_json, '$.cpg_node')='object' "
         "OR json_type(payload_json, '$.cpg_path')='object' "
         "THEN payload_json ELSE NULL END"
@@ -5326,7 +5337,7 @@ def iter_cpg_edges(database: sqlite3.Connection, *, only: Iterable[str] | None =
     select = (
         "COALESCE("
         "json_extract(payload_json, '$.cpg_edges_json'), "
-        "json_extract(payload_json, '$.cpg_edges'))"
+        "json_extract(payload_json, '$.cpg_edges')) || ''"
     )
     for row in _cpg_rows(database, "relations", "relation_id", select, only, check_deadline):
         records = json.loads(row[1]) if row[1] else None

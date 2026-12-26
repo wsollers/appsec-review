@@ -23,7 +23,7 @@ import sqlite3
 import time
 from typing import TYPE_CHECKING, Any, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 
-from ._query_work import connect_shard
+from ._query_work import connect_shard, read_packed
 
 if TYPE_CHECKING:  # pragma: no cover
     from .core import RetrievalCore
@@ -32,6 +32,9 @@ FORMAT = "appsec-review/graph-lookup/1"
 PREPARE_SECONDS = 3600
 _DIRECTORY = "data/indexing/graph-lookup"
 _BATCH = 2000
+# Nodes whose edges a walk reads together, and SQLite instructions between two deadline checks.
+_WALK_BATCH = 128
+_DEADLINE_STEPS = 1_000_000
 
 _SCHEMA = """
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
@@ -63,7 +66,7 @@ _NODE_FIELDS = ("rank", "node_id", "node_kind", "block_kind", "language", "path"
                 "function_id", "name", "is_entrypoint", "sink_class", "resolution_tier", "has_out", "has_in")
 _NODE_COLUMNS = ", ".join(f"n.{name}" for name in _NODE_FIELDS)
 _EDGE_COLUMNS = "e.edge_id, e.edge_kind, e.resolution_tier, e.line, e.guard_set, e.relation, e.position"
-_EDGE_WIDTH = 7
+_LISTED = "IN (SELECT value FROM json_each(?))"
 
 
 class GraphLookupUnavailable(RuntimeError):
@@ -103,7 +106,7 @@ def _connect(path: Path) -> sqlite3.Connection:
 
 
 def _read_meta(database: sqlite3.Connection, shards: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    meta = {key: json.loads(value) for key, value in database.execute("SELECT key, value FROM meta")}
+    meta = {key: json.loads(value) for key, value in read_packed(database, "key, value", "meta")}
     if meta.get("format") != FORMAT or meta.get("shards") != [str(shard["sha256"]) for shard in shards]:
         raise GraphLookupUnavailable("graph lookup index does not match the accepted analysis/alternate-cpg shard")
     return meta
@@ -159,7 +162,7 @@ def _open_shard(core: "RetrievalCore", shard: Mapping[str, Any], deadline: float
     path = safe_path(core.run_root, shard["relative_path"])
     with closing(connect_shard(f"{path.as_uri()}?mode=ro&immutable=1", timeout=0.1)) as database:
         database.execute("PRAGMA query_only=ON")
-        database.set_progress_handler(lambda: 1 if core.clock() > deadline else 0, 10_000)
+        database.set_progress_handler(lambda: 1 if core.clock() > deadline else 0, _DEADLINE_STEPS)
         yield database
 
 
@@ -351,43 +354,51 @@ def open_graph_lookup(core: "RetrievalCore", shards: Sequence[Mapping[str, Any]]
             meta = _read_meta(database, shards)
         except (sqlite3.DatabaseError, ValueError) as exc:
             raise GraphLookupUnavailable(f"graph lookup index is unreadable: {type(exc).__name__}") from exc
-        database.set_progress_handler(lambda: 1 if core.clock() > deadline else 0, 10_000)
+        database.set_progress_handler(lambda: 1 if core.clock() > deadline else 0, _DEADLINE_STEPS)
         yield DiskCpgView(database, meta,
                           lambda number: stack.enter_context(_open_shard(core, shards[number], deadline)))
 
 
 class _Nodes(Mapping[str, Mapping[str, Any]]):
-    """Compact node records, read as they are first asked for and kept for one lookup."""
+    """Compact node records, read in batches as a walk reaches them and kept for one lookup."""
 
     def __init__(self, database: sqlite3.Connection) -> None:
         self._database = database
         self._known: dict[str, dict[str, Any]] = {}
+        self._by_rank: dict[int, dict[str, Any]] = {}
 
-    def keep(self, row: Sequence[Any]) -> dict[str, Any]:
-        node = self._known.get(row[1])
-        if node is None:
-            node = self._known[row[1]] = dict(zip(_NODE_FIELDS, row))
-        return node
+    def _read(self, condition: str, wanted: Collection[Any]) -> None:
+        if wanted:
+            for row in read_packed(self._database, _NODE_COLUMNS, f"nodes n WHERE {condition} {_LISTED}",
+                                   (json.dumps(list(wanted)),)):
+                self._known[row[1]] = self._by_rank[row[0]] = dict(zip(_NODE_FIELDS, row))
+
+    def load(self, node_ids: Iterable[str]) -> None:
+        self._read("n.node_id", {node_id for node_id in node_ids if node_id not in self._known})
+
+    def load_ranks(self, ranks: Iterable[int]) -> None:
+        self._read("n.rank", {rank for rank in ranks if rank not in self._by_rank})
+
+    def at(self, rank: int) -> Mapping[str, Any]:
+        return self._by_rank[rank]
 
     def __getitem__(self, node_id: str) -> Mapping[str, Any]:
-        node = self._known.get(node_id)
-        if node is None:
-            row = self._database.execute(f"SELECT {_NODE_COLUMNS} FROM nodes n WHERE n.node_id=?",
-                                         (node_id,)).fetchone()
-            if row is None:
-                raise KeyError(node_id)
-            node = self.keep(row)
-        return node
+        if node_id not in self._known:
+            self.load((node_id,))
+        return self._known[node_id]
 
     def __iter__(self) -> Iterator[str]:
-        return (row[0] for row in self._database.execute("SELECT node_id FROM nodes ORDER BY node_id"))
+        return iter(sorted(row[0] for row in read_packed(self._database, "node_id", "nodes")))
 
     def __len__(self) -> int:
         return int(self._database.execute("SELECT count(*) FROM nodes").fetchone()[0])
 
 
 class DiskCpgView:
-    """``alternate_cpg._MappingCpgView`` over the lookup index, plus the shard's full records."""
+    """``alternate_cpg._MappingCpgView`` over the lookup index, plus the shard's full records.
+
+    Every read is one ``read_packed`` query for a whole batch of nodes or edges, never one per node.
+    """
 
     def __init__(self, database: sqlite3.Connection, meta: Mapping[str, Any],
                  open_shard: Callable[[int], sqlite3.Connection]) -> None:
@@ -396,6 +407,8 @@ class DiskCpgView:
         self._shards: dict[int, sqlite3.Connection] = {}
         self._full: dict[str, dict[str, Any]] = {}
         self._guards: dict[int, list[Any]] = {}
+        self._seed_ranks: dict[str, int] = {}
+        self._interprocedural: dict[str, dict[str, list[dict[str, Any]]]] = {"forward": {}, "backward": {}}
         self.nodes = _Nodes(database)
         self.max_slice_depth = int(meta["max_slice_depth"])
         self.cross_language_edge = bool(meta["cross_language_edge"])
@@ -406,36 +419,41 @@ class DiskCpgView:
         return self._shards[number]
 
     def rank(self, node_id: str) -> int:
-        return self.nodes[node_id]["rank"]
+        rank = self._seed_ranks.get(node_id)
+        return self.nodes[node_id]["rank"] if rank is None else rank
 
-    def _matching_ranks(self, query: str) -> set[int]:
-        keys = _query_keys(query)
-        return {row[0] for row in self._database.execute(
-            f"SELECT rank FROM node_keys WHERE key IN ({','.join('?' * len(keys))})", keys)}
+    def load_nodes(self, node_ids: Iterable[str]) -> None:
+        self.nodes.load(node_ids)
 
     def candidates(self, query: str | None, kinds: Collection[str], *, entrypoint_only: bool = False,
                    sink_class: str | None = None) -> list[tuple[str, str]]:
-        where, values = [f"node_kind IN ({','.join('?' * len(kinds))})"], list(sorted(kinds))
+        # With a query the matching ranks decide which rows are read; "+" keeps the kind index out of it.
+        where = [f"{'' if query is None else '+'}n.node_kind IN ({','.join('?' * len(kinds))})"]
+        values: list[Any] = sorted(kinds)
         if entrypoint_only:
-            where.append("is_entrypoint")
+            where.append("n.is_entrypoint")
         if sink_class is not None:
-            where.append("sink_class=?")
+            where.append("n.sink_class=?")
             values.append(sink_class)
         if query is not None:
-            where.append("rank IN (SELECT value FROM json_each(?))")
-            values.append(json.dumps(sorted(self._matching_ranks(query))))
-        return [(node_id, str(language or "unknown")) for node_id, language in self._database.execute(
-            f"SELECT node_id, language FROM nodes WHERE {' AND '.join(where)} ORDER BY rank", values)]
+            keys = _query_keys(query)
+            where.append(f"n.rank IN (SELECT rank FROM node_keys WHERE key IN ({','.join('?' * len(keys))}))")
+            values.extend(keys)
+        rows = read_packed(self._database, "n.rank, n.node_id, n.language", f"nodes n WHERE {' AND '.join(where)}", values)
+        return [(node_id, str(language or "unknown")) for _rank, node_id, language in sorted(rows)]
 
     def slice_seeds(self, *, criterion_node_id: str | None, path: str | None, line: int | None,
                     function_name: str | None) -> list[tuple[str, str, str | None]]:
         where: list[str] = []
         values: list[Any] = []
-        matched: set[int] | None = None
+
+        def matching(query: str) -> str:
+            keys = _query_keys(query)
+            values.extend(keys)
+            return f"SELECT rank FROM node_keys WHERE key IN ({','.join('?' * len(keys))})"
+
         if criterion_node_id is not None:
-            matched = self._matching_ranks(criterion_node_id)
-            where.append("n.rank IN (SELECT value FROM json_each(?))")
-            values.append(json.dumps(sorted(matched)))
+            where.append(f"n.rank IN ({matching(criterion_node_id)})")
         elif not (path or function_name or line is not None):
             return []
         else:
@@ -446,67 +464,98 @@ class DiskCpgView:
                 where.append("COALESCE(n.start_line, 0) <= ? AND ? <= COALESCE(n.end_line, 0)")
                 values.extend((line, line))
             if function_name:
-                matched = self._matching_ranks(function_name)
-                where.append("n.rank IN (SELECT value FROM json_each(?1) "
-                             "UNION SELECT m.rank FROM json_each(?1) JOIN nodes m ON m.function_rank = value)")
-                values.append(json.dumps(sorted(matched)))
-        condition = " AND ".join(where).replace("?1", f"?{len(values)}") if where else "1"
-        return [(node_id, str(kind), enclosing) for node_id, kind, enclosing in self._database.execute(
-            "SELECT n.node_id, n.node_kind, f.node_id FROM nodes n LEFT JOIN nodes f ON f.rank = n.function_rank "
-            f"WHERE {condition} ORDER BY n.rank", values)]
+                where.append(f"n.rank IN ({matching(function_name)} UNION SELECT m.rank FROM nodes m "
+                             f"WHERE m.function_rank IN ({matching(function_name)}))")
+        rows = read_packed(self._database, "n.rank, n.node_id, n.node_kind, f.rank, f.node_id",
+                           "nodes n LEFT JOIN nodes f ON f.rank = n.function_rank "
+                           f"WHERE {' AND '.join(where) or '1'}", values)
+        rows.sort()
+        for rank, node_id, _kind, function_rank, function_id in rows:
+            self._seed_ranks[node_id] = rank
+            if function_id is not None:
+                self._seed_ranks[function_id] = function_rank
+        return [(node_id, str(kind), function_id) for _rank, node_id, kind, _function_rank, function_id in rows]
 
-    def _edges(self, node_id: str, direction: str, kinds: Sequence[str]) -> list[dict[str, Any]]:
-        """This node's edges in ``edge_id`` order. The nodes they lead to are kept for the walk."""
+    def _edges(self, node_ids: Sequence[str], direction: str, kinds: Sequence[str]) -> dict[str, list[dict[str, Any]]]:
+        """Each node's edges in ``edge_id`` order. The nodes they lead to are kept for the walk."""
         near, far = ("source", "target") if direction == "forward" else ("target", "source")
-        found = []
-        for row in self._database.execute(
-                f"SELECT {_EDGE_COLUMNS}, {_NODE_COLUMNS} FROM edges e CROSS JOIN nodes n ON n.rank = e.{far} "
-                f"WHERE e.{near}=? AND e.edge_kind IN ({','.join('?' * len(kinds))}) ORDER BY e.seq",
-                (self.rank(node_id), *kinds)):
-            neighbor = self.nodes.keep(row[_EDGE_WIDTH:])["node_id"]
-            source, target = (node_id, neighbor) if direction == "forward" else (neighbor, node_id)
-            found.append({"edge_id": row[0], "edge_kind": row[1], "source_id": source, "target_id": target,
-                          "resolution_tier": row[2], "line": row[3], "guard_dominators": self._guard_set(row[4]),
-                          "relation": row[5], "position": row[6]})
+        self.nodes.load(node_ids)
+        rows = read_packed(
+            self._database, f"e.seq, e.source, e.target, {_EDGE_COLUMNS}",
+            f"edges e WHERE e.{near} {_LISTED} AND e.edge_kind IN ({','.join('?' * len(kinds))})",
+            (json.dumps([self.nodes[node_id]["rank"] for node_id in node_ids]), *kinds))
+        rows.sort()
+        self.nodes.load_ranks(rank for row in rows for rank in row[1:3])
+        found: dict[str, list[dict[str, Any]]] = {node_id: [] for node_id in node_ids}
+        for _seq, source, target, edge_id, kind, tier, line, guard_set, relation, position in rows:
+            edge = {"edge_id": edge_id, "edge_kind": kind, "source_id": self.nodes.at(source)["node_id"],
+                    "target_id": self.nodes.at(target)["node_id"], "resolution_tier": tier, "line": line,
+                    "guard_set": guard_set, "relation": relation, "position": position}
+            found[edge[f"{near}_id"]].append(edge)
         return found
 
-    def _guard_set(self, number: int | None) -> list[Any]:
-        if number is None:
-            return []
-        if number not in self._guards:
-            self._guards[number] = json.loads(self._database.execute(
-                "SELECT guards FROM guard_sets WHERE id=?", (number,)).fetchone()[0])
-        return self._guards[number]
+    def _entry_bridges(self, node_ids: Sequence[str], direction: str) -> dict[str, list[dict[str, Any]]]:
+        """The implied steps between these nodes' functions and entry blocks. Call it after ``_edges``."""
+        from appsec_review.jobs.job_code_graph_index.alternate_cpg import function_entry_bridge
 
-    def slice_edges(self, direction: str, kinds: Collection[str]) -> Callable[[str], Sequence[Mapping[str, Any]]]:
-        from appsec_review.jobs.job_code_graph_index.alternate_cpg import (
-            CPG_EDGE_KINDS, function_entry_bridge, slice_edge_order,
-        )
+        near = "n.function_rank" if direction == "forward" else "n.rank"
+        rows = read_packed(
+            self._database, "n.rank, n.function_rank",
+            f"nodes n WHERE {near} {_LISTED} AND +n.node_kind='cfg_block' AND n.block_kind='entry' "
+            "AND n.function_rank <> n.rank", (json.dumps([self.nodes[node_id]["rank"] for node_id in node_ids]),))
+        self.nodes.load_ranks(rank for row in rows for rank in row)
+        found: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for block_id, function_rank in sorted((self.nodes.at(block)["node_id"], function) for block, function in rows):
+            function = self.nodes.at(function_rank)
+            found[function["node_id"] if direction == "forward" else block_id].append(
+                function_entry_bridge(function["node_id"], block_id, function["resolution_tier"]))
+        return found
+
+    def slice_edges(self, direction: str, kinds: Collection[str]) -> Callable[
+            [Sequence[str]], Iterator[tuple[str, Sequence[Mapping[str, Any]]]]]:
+        from appsec_review.jobs.job_code_graph_index.alternate_cpg import CPG_EDGE_KINDS, slice_edge_order
 
         chosen = sorted(kinds)
         bridges_first = set(chosen) == set(CPG_EDGE_KINDS)
 
-        def bridges(node_id: str) -> list[dict[str, Any]]:
-            node = self.nodes[node_id]
-            near = "n.function_rank" if direction == "forward" else "n.rank"
-            return [function_entry_bridge(function_id, block_id, tier)
-                    for function_id, block_id, tier in self._database.execute(
-                        "SELECT f.node_id, n.node_id, f.resolution_tier FROM nodes n "
-                        f"JOIN nodes f ON f.rank = n.function_rank WHERE {near}=? AND n.node_kind='cfg_block' "
-                        "AND n.block_kind='entry' AND n.function_rank <> n.rank ORDER BY n.node_id", (node["rank"],))]
-
-        def edges_of(node_id: str) -> list[Mapping[str, Any]]:
-            edges = self._edges(node_id, direction, chosen)
-            if "CALLS" in kinds:
-                edges = [*bridges(node_id), *edges] if bridges_first else [*edges, *bridges(node_id)]
-            return sorted(edges, key=slice_edge_order)
+        def edges_of(node_ids: Sequence[str]) -> Iterator[tuple[str, Sequence[Mapping[str, Any]]]]:
+            for at in range(0, len(node_ids), _WALK_BATCH):
+                batch = node_ids[at:at + _WALK_BATCH]
+                edges = self._edges(batch, direction, chosen)
+                bridges = self._entry_bridges(batch, direction) if "CALLS" in kinds else {}
+                for node_id in batch:
+                    parts = (bridges.get(node_id, []), edges[node_id])
+                    first, second = parts if bridges_first else parts[::-1]
+                    yield node_id, sorted([*first, *second], key=slice_edge_order)
 
         return edges_of
 
-    def interprocedural_edges(self, node_id: str, direction: str) -> Sequence[Mapping[str, Any]]:
+    def interprocedural_edges(self, node_id: str, direction: str,
+                              upcoming: Iterable[str] = ()) -> Sequence[Mapping[str, Any]]:
         from appsec_review.jobs.job_code_graph_index.alternate_cpg import INTERPROCEDURAL_EDGE_KINDS
 
-        return self._edges(node_id, direction, sorted(INTERPROCEDURAL_EDGE_KINDS))
+        known = self._interprocedural[direction]
+        if node_id not in known:
+            batch = {node_id: None}
+            for other in upcoming:
+                if len(batch) >= _WALK_BATCH:
+                    break
+                if other not in known:
+                    batch[other] = None
+            found = self._edges(list(batch), direction, sorted(INTERPROCEDURAL_EDGE_KINDS))
+            edges = [edge for part in found.values() for edge in part]
+            self._load_guard_sets(edge["guard_set"] for edge in edges)
+            for edge in edges:
+                edge["guard_dominators"] = [] if edge["guard_set"] is None else self._guards[edge["guard_set"]]
+            known.update(found)
+        return known[node_id]
+
+    def _load_guard_sets(self, numbers: Iterable[int | None]) -> None:
+        missing = {number for number in numbers if number is not None and number not in self._guards}
+        if missing:
+            for number, guards in read_packed(self._database, "g.id, g.guards", f"guard_sets g WHERE g.id {_LISTED}",
+                                              (json.dumps(list(missing)),)):
+                self._guards[number] = json.loads(guards)
 
     def has_interprocedural(self, node_id: str, direction: str) -> bool:
         return bool(self.nodes[node_id]["has_out" if direction == "forward" else "has_in"])
@@ -519,11 +568,13 @@ class DiskCpgView:
         """The published records of these nodes, from the shard."""
         from appsec_review.jobs.job_code_graph_index.alternate_cpg import iter_cpg_records
 
-        missing = json.dumps(sorted({node_id for node_id in node_ids if node_id not in self._full}))
+        missing = {node_id for node_id in node_ids if node_id not in self._full}
+        if not missing:
+            return self._full
         wanted: dict[int, dict[str, str]] = defaultdict(dict)
-        for shard, identity, node_id in self._database.execute(
-                "SELECT shard, identity, node_id FROM nodes WHERE node_id IN (SELECT value FROM json_each(?))",
-                (missing,)):
+        for shard, identity, node_id in read_packed(
+                self._database, "n.shard, n.identity, n.node_id", f"nodes n WHERE n.node_id {_LISTED}",
+                (json.dumps(list(missing)),)):
             wanted[shard][identity] = node_id
         for shard, identities in wanted.items():
             for identity, record_type, record in iter_cpg_records(self._shard(shard), {}, only=identities):
@@ -535,11 +586,12 @@ class DiskCpgView:
         """The published records of these edges, in the same order, from the shard."""
         from appsec_review.jobs.job_code_graph_index.alternate_cpg import iter_cpg_edges
 
-        numbers = sorted({edge["relation"] for edge in edges})
+        if not edges:
+            return []
         wanted: dict[int, dict[str, int]] = defaultdict(dict)
-        for number, shard, relation_id in self._database.execute(
-                "SELECT id, shard, relation_id FROM relations WHERE id IN (SELECT value FROM json_each(?))",
-                (json.dumps(numbers),)):
+        for number, shard, relation_id in read_packed(
+                self._database, "r.id, r.shard, r.relation_id", f"relations r WHERE r.id {_LISTED}",
+                (json.dumps(sorted({edge["relation"] for edge in edges})),)):
             wanted[shard][relation_id] = number
         found = {(relations[relation_id], position): edge
                  for shard, relations in wanted.items()
