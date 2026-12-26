@@ -609,6 +609,7 @@ def bring_up(args: argparse.Namespace, project: str, containers: list[Container]
     eff_mem_bytes, mem_warning = resolve_effective_memory_max_bytes(
         compose_path=DEPLOYMENT / "compose.yaml",
         environ=os.environ,
+        environment_file=DEPLOYMENT / ".env",
     )
     if mem_warning is not None:
         say(mem_warning)
@@ -672,6 +673,7 @@ def cmd_stack_restart(args: argparse.Namespace) -> int:
         eff_mem_bytes, mem_warning = resolve_effective_memory_max_bytes(
             compose_path=DEPLOYMENT / "compose.yaml",
             environ=os.environ,
+            environment_file=DEPLOYMENT / ".env",
         )
         if mem_warning is not None:
             say(mem_warning)
@@ -796,6 +798,7 @@ def cmd_stack_status(args: argparse.Namespace) -> int:
     eff_mem_bytes, mem_warning = resolve_effective_memory_max_bytes(
         compose_path=DEPLOYMENT / "compose.yaml",
         environ=os.environ,
+        environment_file=DEPLOYMENT / ".env",
     )
     if eff_mem_bytes is not None:
         say(f"memory: {EFFECTIVE_MEMORY_MAX_VARIABLE}={eff_mem_bytes} ({eff_mem_bytes / 2**30:.2f} GiB)")

@@ -100,6 +100,7 @@ _MEM_UNIT_FACTORS = {
     "tib": 1024**4,
 }
 _MEM_LIMIT_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([A-Za-z]{0,3})\s*$")
+_COMPOSE_DEFAULT_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*):-([^}]*)\}$")
 
 
 def parse_mem_limit_bytes(raw: str | int | None) -> int | None:
@@ -122,7 +123,8 @@ def parse_mem_limit_bytes(raw: str | int | None) -> int | None:
     return val if 0 < val < (1 << 60) else None
 
 
-def compose_code_location_mem_limit_bytes(compose_path: Path) -> int | None:
+def compose_code_location_mem_limit_bytes(compose_path: Path, values: Mapping[str, str] | None = None) -> int | None:
+    """The code-location ``mem_limit``, resolving a ``${NAME:-default}`` reference against ``values``."""
     try:
         lines = Path(compose_path).read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -144,6 +146,9 @@ def compose_code_location_mem_limit_bytes(compose_path: Path) -> int | None:
         if stripped.startswith("mem_limit:"):
             _, _, raw_val = stripped.partition(":")
             raw_val = raw_val.split("#", 1)[0].strip().strip("'\"")
+            reference = _COMPOSE_DEFAULT_RE.match(raw_val)
+            if reference is not None:
+                raw_val = (values or {}).get(reference.group(1)) or reference.group(2)
             return parse_mem_limit_bytes(raw_val)
     return None
 
@@ -153,8 +158,12 @@ def resolve_effective_memory_max_bytes(
     slice_paths: Sequence[Path] = DEFAULT_SLICE_MEMORY_MAX_PATHS,
     compose_path: Path | None = None,
     environ: Mapping[str, str] | None = None,
+    environment_file: Path | None = None,
 ) -> tuple[int | None, str | None]:
-    """Read live host systemd slice ``memory.max`` and warn when lower than ``compose.yaml`` ``mem_limit``."""
+    """Read live host systemd slice ``memory.max`` and warn when lower than ``compose.yaml`` ``mem_limit``.
+
+    A per-host ``mem_limit`` follows Compose's precedence: ``environ``, then ``environment_file``.
+    """
     slice_candidates: list[tuple[Path, int]] = []
     for spath in slice_paths:
         try:
@@ -168,7 +177,11 @@ def resolve_effective_memory_max_bytes(
     live_slice_bytes = min((val for _, val in slice_candidates), default=None)
     live_slice_path = next((p for p, val in slice_candidates if val == live_slice_bytes), None)
     compose_mem_bytes = (
-        compose_code_location_mem_limit_bytes(compose_path)
+        compose_code_location_mem_limit_bytes(compose_path, {
+            **(read_environment(environment_file)
+               if environment_file is not None and environment_file.is_file() else {}),
+            **(environ or {}),
+        })
         if compose_path is not None
         else None
     )

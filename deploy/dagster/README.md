@@ -86,6 +86,14 @@ limits are code location 12/14 GiB/3072, PostgreSQL 1/1 GiB/1024, result cache 0
 equals its memory limit.
 Verify kernel limits and actual process membership, not merely the configuration files.
 
+These RAM ceilings are defaults. A host with more memory, or one reviewing a large native target, sets
+`APPSEC_REVIEW_SLICE_MEMORY`, `APPSEC_REVIEW_SERVICES_SLICE_MEMORY` and `APPSEC_REVIEW_ACTIONS_SLICE_MEMORY`
+in `deploy/dagster/.env` and runs `scripts/configure-wsl-slices.sh`, which writes them to the systemd units so
+they survive a WSL restart. `APPSEC_REVIEW_CODE_LOCATION_MEMORY` in the same file sets the code-location
+container limit at every `lifecycle.py start` or `reload`. Keep the container below the services slice, and
+the services slice within the root slice; do not change limits with `docker update` or
+`systemctl set-property`, because the next reload or WSL restart discards them.
+
 The unchanged review-action ledger allows 8 CPUs, 10240 MiB, one I/O slot and 512 MiB staging
 per reservation. The largest configured CodeQL compile reserves 8 CPUs and 9728 MiB
 (8192 MiB tool RAM, 1024 MiB container overhead and 512 MiB staging), within that budget.

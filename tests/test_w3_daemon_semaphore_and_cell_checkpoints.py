@@ -910,21 +910,21 @@ def test_wsl_slices_compose_and_readme_20g_services_partition_consistency(tmp_pa
     unit_dir = tmp_path / "systemd-slices"
     script = REPO_ROOT / "scripts" / "configure-wsl-slices.sh"
     res1 = subprocess.run(
-        ["bash", str(script), "--unit-dir", str(unit_dir), "--no-reload"],
+        ["bash", str(script), "--env-file", "/dev/null", "--unit-dir", str(unit_dir), "--no-reload"],
         capture_output=True,
         text=True,
         check=True,
     )
     assert "updated:" in res1.stdout
     res2 = subprocess.run(
-        ["bash", str(script), "--unit-dir", str(unit_dir), "--no-reload"],
+        ["bash", str(script), "--env-file", "/dev/null", "--unit-dir", str(unit_dir), "--no-reload"],
         capture_output=True,
         text=True,
         check=True,
     )
     assert "unchanged:" in res2.stdout and "updated:" not in res2.stdout
     subprocess.run(
-        ["bash", str(script), "--unit-dir", str(unit_dir), "--check"],
+        ["bash", str(script), "--env-file", "/dev/null", "--unit-dir", str(unit_dir), "--check"],
         capture_output=True,
         text=True,
         check=True,
@@ -944,7 +944,7 @@ def test_wsl_slices_compose_and_readme_20g_services_partition_consistency(tmp_pa
         svc_slice.replace("MemoryMax=20G", "MemoryMax=8G"), encoding="utf-8"
     )
     drift = subprocess.run(
-        ["bash", str(script), "--unit-dir", str(unit_dir), "--check"],
+        ["bash", str(script), "--env-file", "/dev/null", "--unit-dir", str(unit_dir), "--check"],
         capture_output=True,
         text=True,
     )
@@ -954,8 +954,8 @@ def test_wsl_slices_compose_and_readme_20g_services_partition_consistency(tmp_pa
     compose = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
     code_loc = compose["services"]["code-location"]
     assert code_loc["cgroup_parent"] == "appsecreview-services.slice"
-    assert code_loc["mem_limit"] == "14g"
-    assert code_loc["memswap_limit"] == "14g"
+    assert code_loc["mem_limit"] == "${APPSEC_REVIEW_CODE_LOCATION_MEMORY:-14g}"
+    assert code_loc["memswap_limit"] == "${APPSEC_REVIEW_CODE_LOCATION_MEMORY:-14g}"
     assert code_loc["environment"]["APPSEC_REVIEW_MAX_COPILOT_DAEMONS"] == "${APPSEC_REVIEW_MAX_COPILOT_DAEMONS:-10}"
     assert (
         code_loc["environment"]["APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS"]
@@ -979,7 +979,44 @@ def test_wsl_slices_compose_and_readme_20g_services_partition_consistency(tmp_pa
     assert eff_8g == 8 * 1024**3
     assert warn_8g is not None and "14.00 GiB" in warn_8g
 
+    env_file = tmp_path / "host.env"
+    env_file.write_text("APPSEC_REVIEW_CODE_LOCATION_MEMORY=18g\n", encoding="utf-8")
+    svc_max.write_text(str(24 * 1024**3) + "\n", encoding="utf-8")
+    paths = (svc_max, root_max)
+    assert resolve_fn(slice_paths=paths, compose_path=compose_path, environ={}, environment_file=env_file) == (
+        18 * 1024**3, None)
+    from_shell, _ = resolve_fn(slice_paths=paths, compose_path=compose_path, environment_file=env_file,
+                               environ={"APPSEC_REVIEW_CODE_LOCATION_MEMORY": "16g"})
+    assert from_shell == 16 * 1024**3
+
     readme = (REPO_ROOT / "deploy" / "dagster" / "README.md").read_text(encoding="utf-8")
     assert "| `appsecreview.slice` | 24 | 28 GiB | 12288 |" in readme
     assert "| `appsecreview-services.slice` | 16 | 20 GiB | 6400 |" in readme
     assert "code location 12/14 GiB/3072" in readme
+
+
+def test_wsl_slice_memory_follows_the_per_host_settings_file(tmp_path: Path) -> None:
+    script = REPO_ROOT / "scripts" / "configure-wsl-slices.sh"
+    unit_dir, env_file = tmp_path / "units", tmp_path / "host.env"
+
+    def run(*extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["bash", str(script), "--env-file", str(env_file), "--unit-dir", str(unit_dir), *extra],
+                              capture_output=True, text=True)
+
+    env_file.write_text("APPSEC_REVIEW_SLICE_MEMORY=42G\nAPPSEC_REVIEW_SERVICES_SLICE_MEMORY=32g\n", encoding="utf-8")
+    assert run("--no-reload").returncode == 0
+    limits = {path.name: next(line for line in path.read_text(encoding="utf-8").splitlines()
+                              if line.startswith("MemoryMax=")) for path in unit_dir.iterdir()}
+    assert limits == {
+        "appsecreview.slice": "MemoryMax=42G",
+        "appsecreview-services.slice": "MemoryMax=32G",
+        "appsecreview-actions.slice": "MemoryMax=10G",
+        "appsecreview-engine.slice": "MemoryMax=2G",
+    }
+    assert run("--check").returncode == 0
+
+    env_file.write_text("APPSEC_REVIEW_SERVICES_SLICE_MEMORY=32G\n", encoding="utf-8")
+    assert "exceeds the root slice" in run("--no-reload").stderr
+    env_file.write_text("APPSEC_REVIEW_SLICE_MEMORY=lots\n", encoding="utf-8")
+    assert run("--no-reload").returncode != 0
+    assert "MemoryMax=42G" in (unit_dir / "appsecreview.slice").read_text(encoding="utf-8")

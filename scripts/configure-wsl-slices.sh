@@ -6,12 +6,13 @@ set -euo pipefail
 UNIT_DIR="/etc/systemd/system"
 NO_RELOAD=0
 CHECK_ONLY=0
+ENV_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/deploy/dagster/.env"
 
 usage() {
   cat <<'EOF'
-usage: scripts/configure-wsl-slices.sh [--unit-dir DIR] [--no-reload] [--check]
+usage: scripts/configure-wsl-slices.sh [--unit-dir DIR] [--env-file FILE] [--no-reload] [--check]
 
-Provision or verify the appsecreview systemd slice hierarchy:
+Provision or verify the appsecreview systemd slice hierarchy (defaults shown):
   appsecreview.slice           CPUQuota=2400%  MemoryMax=28G  MemorySwapMax=0  TasksMax=12288
   appsecreview-services.slice  CPUQuota=1600%  MemoryMax=20G  MemorySwapMax=0  TasksMax=6400
   appsecreview-actions.slice   CPUQuota=800%   MemoryMax=10G  MemorySwapMax=0  TasksMax=2048
@@ -19,6 +20,9 @@ Provision or verify the appsecreview systemd slice hierarchy:
 
 Options:
   --unit-dir DIR  Target directory for .slice files (default: /etc/systemd/system)
+  --env-file FILE Per-host settings file (default: deploy/dagster/.env of this checkout). It may set
+                  APPSEC_REVIEW_SLICE_MEMORY (root), APPSEC_REVIEW_SERVICES_SLICE_MEMORY and
+                  APPSEC_REVIEW_ACTIONS_SLICE_MEMORY as whole gibibytes, for example 42G
   --no-reload     Skip 'systemctl daemon-reload' even when targeting /etc/systemd/system
   --check         Dry-run check only: exit 0 if all slice units match, 1 if any are missing or differ
   -h, --help      Show this help message and exit
@@ -43,6 +47,14 @@ while [[ $# -gt 0 ]]; do
       fi
       shift
       ;;
+    --env-file)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "error: --env-file requires a file argument" >&2
+        exit 2
+      fi
+      ENV_FILE="$2"
+      shift 2
+      ;;
     --no-reload)
       NO_RELOAD=1
       shift
@@ -63,41 +75,64 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+slice_memory() {
+  local key="$1" default="$2" value=""
+  if [[ -f "${ENV_FILE}" ]]; then
+    value="$(sed -n "s/^${key}=//p" "${ENV_FILE}" | tail -n 1 | tr -d '[:space:]')"
+  fi
+  value="${value:-${default}}"
+  if [[ ! "${value}" =~ ^[1-9][0-9]*[Gg]$ ]]; then
+    echo "error: ${key} must be whole gibibytes such as ${default}, not '${value}'" >&2
+    return 2
+  fi
+  echo "${value^^}"
+}
+
+ROOT_MEMORY="$(slice_memory APPSEC_REVIEW_SLICE_MEMORY 28G)"
+SERVICES_MEMORY="$(slice_memory APPSEC_REVIEW_SERVICES_SLICE_MEMORY 20G)"
+ACTIONS_MEMORY="$(slice_memory APPSEC_REVIEW_ACTIONS_SLICE_MEMORY 10G)"
+for value in "${SERVICES_MEMORY}" "${ACTIONS_MEMORY}"; do
+  if (( ${value%G} > ${ROOT_MEMORY%G} )); then
+    echo "error: a child slice of ${value} exceeds the root slice of ${ROOT_MEMORY}" >&2
+    exit 2
+  fi
+done
+
 slice_content() {
   local name="$1"
   case "${name}" in
     appsecreview.slice)
-      cat <<'EOF'
+      cat <<EOF
 [Unit]
 Description=Aggregate application security review budget
 
 [Slice]
 CPUQuota=2400%
-MemoryMax=28G
+MemoryMax=${ROOT_MEMORY}
 MemorySwapMax=0
 TasksMax=12288
 EOF
       ;;
     appsecreview-services.slice)
-      cat <<'EOF'
+      cat <<EOF
 [Unit]
 Description=Application security review service budget
 
 [Slice]
 CPUQuota=1600%
-MemoryMax=20G
+MemoryMax=${SERVICES_MEMORY}
 MemorySwapMax=0
 TasksMax=6400
 EOF
       ;;
     appsecreview-actions.slice)
-      cat <<'EOF'
+      cat <<EOF
 [Unit]
 Description=Application security review action budget
 
 [Slice]
 CPUQuota=800%
-MemoryMax=10G
+MemoryMax=${ACTIONS_MEMORY}
 MemorySwapMax=0
 TasksMax=2048
 EOF

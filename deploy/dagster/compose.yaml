@@ -171,8 +171,9 @@ services:
   code-location:
     <<: *dagster-service
     cpus: 12.0
-    mem_limit: 14g
-    memswap_limit: 14g
+    # Per-host tunable; keep it below the services slice (scripts/configure-wsl-slices.sh).
+    mem_limit: ${APPSEC_REVIEW_CODE_LOCATION_MEMORY:-14g}
+    memswap_limit: ${APPSEC_REVIEW_CODE_LOCATION_MEMORY:-14g}
     pids_limit: 3072
     group_add:
       - "${APPSEC_DOCKER_GID:-0}"

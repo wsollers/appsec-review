@@ -229,6 +229,7 @@ def run_action(action: str, platform: str, profile: str, environ: Mapping[str, s
         eff_mem_bytes, mem_warning = resolve_effective_memory_max_bytes(
             compose_path=deployment / "compose.yaml",
             environ=environ,
+            environment_file=environment_file,
         )
         if mem_warning is not None:
             print(mem_warning, file=sys.stderr, flush=True)
