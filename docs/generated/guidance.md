@@ -954,7 +954,7 @@ Jobs: `job_inference_security_review`.
     "set_claim_state",
     "widen_scope"
   ],
-  "responsibility": "Propose evidence-cited claims for one admitted finding lead through one assigned lens.",
+  "responsibility": "Propose evidence-cited claims for the admitted finding leads of one package through one assigned lens.",
   "tools": [
     "find",
     "list_codeql_databases",
