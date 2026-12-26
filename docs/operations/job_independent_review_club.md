@@ -664,7 +664,7 @@ Source: [job handler](../../src/appsec_review/jobs/job_independent_review_club/j
    `job_clang_static_analysis`, `job_cbmc_analysis`, `job_esbmc_analysis`,
    `job_artifact_security_analysis`),
    `observations` SQLite shards, SAST-derived priority scores, or scanner query projections.
-2. Open the shared SAST-blind `RetrievalCore` via `open_club_retrieval_core`
+2. Open the shared SAST-blind `RetrievalCore` via `open_club_retrieval_core`, its lookups in worker processes
    (`is_club_retrieval_shard_admissible`) over `job_review_data_indexing`, `job_target_catalog`
    (`source_files`, `declaration_symbols`, `components`, `target_documents`, `build_units`,
    `catalog_documents`), `job_target_analysis_plan` (`analysis_plan`), `job_code_graph_index`

@@ -560,3 +560,11 @@ def test_merge_and_adjudication_rehome_a_claim_instead_of_discarding_it(tmp_path
     assert stages.locate_entity_path(SimpleNamespace(find=lambda **_: {"results": [{"location": {"path": "src/a.c"}}]}),
                                      SYMBOL) == "src/a.c"
     assert stages.locate_entity_path(SimpleNamespace(find=lambda **_: {"results": []}), SYMBOL) is None
+
+
+def test_a_cut_off_entity_lookup_is_asked_again_and_never_read_as_unlocated() -> None:
+    cut_off = {"results": [], "status": "timeout"}
+    answers = iter([cut_off, {"results": [{"location": {"path": "src/a.c"}}], "status": "ok"}])
+    assert stages.locate_entity_path(SimpleNamespace(find=lambda **_: next(answers)), SYMBOL) == "src/a.c"
+    with pytest.raises(stages.EntityLookupUnanswered):
+        stages.locate_entity_path(SimpleNamespace(find=lambda **_: cut_off), SYMBOL)

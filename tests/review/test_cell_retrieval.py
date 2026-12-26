@@ -1,12 +1,16 @@
 """Locator, ``expand`` authorization, denial shapes and the forgiving ``query_code_graph`` interface."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
+from appsec_review.retrieval.core import RetrievalGap
 from appsec_review.review.capability import (
     FORBIDDEN_PARAMETERS, AuthorityDenied, Authorized, CellCapability,
 )
 from appsec_review.review.cell_retrieval import adapt_graph_request, corrected_shape, expand_plan
+from appsec_review.review.cells import MAX_IDENTICAL_DENIALS, _Attempt, _retrieve
 
 SYMBOL = "asr:symbol:" + "1" * 64
 CALLEE = "asr:symbol:" + "2" * 64
@@ -119,6 +123,68 @@ def test_query_code_graph_repairs_only_what_is_deterministic() -> None:
     assert "depth" not in request["parameters"] and "depth applies only" in notes[0]
     assert adapted("callers", SYMBOL, depth=2)[1] == []                                    # already well formed
     assert adapt_graph_request(GraphCore(), {"tool": "find", "parameters": {}}) == ({"tool": "find", "parameters": {}}, [])
+
+
+class PagedCore(GraphCore):
+    """Answers the search for the sinks of a line with ``pages``, one per call; an exception is raised."""
+
+    def __init__(self, *pages) -> None:
+        super().__init__()
+        self.pages, self.cursors = iter(pages), []
+
+    def find(self, **parameters):
+        if parameters.get("identity"):
+            return super().find(**parameters)
+        self.cursors.append(parameters.get("cursor"))
+        page = next(self.pages)
+        if isinstance(page, Exception):
+            raise page
+        return page
+
+
+def _page(*sinks: int, cursor: str | None = None, truncated: bool = False, status: str = "ok"):
+    rows = [{"identity": f"asr:sink_site:{index:064x}", "location": {"start_line": 16}} for index in sinks]
+    return {"status": status, "results": rows, "truncated": truncated, "pagination": {"next_cursor": cursor}}
+
+
+def _guards_of_observation(*pages):
+    core, gaps = PagedCore(*pages), []
+    request, notes = adapt_graph_request(
+        core, {"tool": "query_code_graph", "parameters": {"mode": "guards", "subject": OBSERVATION}}, gaps_out=gaps)
+    return core, request["parameters"]["subject"], bool(notes), gaps
+
+
+def test_a_subject_is_mapped_from_the_rows_of_every_page() -> None:
+    first = _page(cursor="next", truncated=True)
+    core, subject, changed, gaps = _guards_of_observation(first, _page(7))
+    assert (subject, changed, gaps) == (f"asr:sink_site:{7:064x}", True, []) and core.cursors == [None, "next"]
+    assert _guards_of_observation(_page(7, cursor="next", truncated=True), _page(8))[1:] == (OBSERVATION, False, [])
+
+
+@pytest.mark.parametrize(("pages", "reason"), [
+    ((RetrievalGap("lookup unanswered: worker lost"),), "RetrievalGap"),
+    ((_page(status="timeout", truncated=True),), "timeout"),
+    ((_page(7, cursor="next", truncated=True), _page(status="timeout", truncated=True)), "timeout"),
+    ((_page(7, truncated=True),), "not every row was returned"),
+], ids=["lost", "timeout", "timeout-on-page-two", "cut"])
+def test_a_subject_lookup_without_a_complete_answer_is_unanswered(pages, reason) -> None:
+    _, subject, changed, gaps = _guards_of_observation(*pages)
+    assert (subject, changed) == (OBSERVATION, False)
+    assert gaps == ["lookup unanswered: which subject of mode guards this tool_observation stands for "
+                    f"could not be looked up ({reason})"]
+
+
+def test_an_unanswered_subject_lookup_is_a_gap_and_not_a_denial_of_the_request() -> None:
+    attempt, entry = _Attempt(1), {"retrievals": []}
+    lost = [RetrievalGap("lookup unanswered: worker lost")] * MAX_IDENTICAL_DENIALS
+    core = PagedCore(*lost, _page(7), _page(7))
+    spec = SimpleNamespace(view=None, round=1)
+    request = {"tool": "query_code_graph", "parameters": {"mode": "guards", "subject": OBSERVATION}}
+    for number in range(1, len(lost) + 1):
+        answer = _retrieve(spec, "cell", attempt, capability(), core, number, 1, request, entry)
+        assert answer["status"] == "tool_error" and answer["coverage_gaps"][0].startswith("lookup unanswered: ")
+        assert (len(attempt.gaps), attempt.denials, attempt.repeated) == (number, 0, None)
+    assert [call["status"] for call in entry["retrievals"]] == ["tool_error"] * len(lost)
 
 
 def test_expand_runs_typed_queries_for_the_kind_of_item() -> None:

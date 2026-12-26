@@ -20,6 +20,7 @@ from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind, RelationRecord,
     RetrievalCore, RetrievalLimits, SourceLocation, index_fingerprint, write_manifest,
 )
+from appsec_review.retrieval import graph
 from appsec_review.review.capability import TOOL_INDEXES, AuthorityDenied, Authorized, CellCapability
 from appsec_review.review.models import Role
 from appsec_review.storage import atomic_json, file_sha256
@@ -365,6 +366,18 @@ def test_callers_closure_is_ordered_by_depth_and_lists_unresolved_frontier_rows(
     assert any("coverage graph:cpp-main:call_site: partial: unresolved indirect calls present" in gap
                for gap in response["coverage_gaps"])
     assert not response["truncated"]
+
+
+def test_call_sites_with_an_unknown_target_are_not_searched_for_every_page(graph_run, monkeypatch) -> None:
+    core, ids = graph_run
+    core.prepare_routes()
+    read = []
+    packed = graph.read_packed
+    monkeypatch.setattr(graph, "read_packed", lambda database, columns, source, values=():
+                        read.append(source) or packed(database, columns, source, values))
+    response = core.query_code_graph(mode="callers", subject=ids["sym_helper"], depth=3)
+    assert ids["call_main_indirect"] in _identities(response)
+    assert read and not any("dispatch" in source for source in read)
 
 
 def test_callers_closure_stops_at_limit_and_depth_with_named_gaps(graph_run) -> None:

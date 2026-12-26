@@ -129,15 +129,26 @@ def merge_verified(paths: Sequence[Path]) -> MergedLedger:
 SCOPE_RESOLUTION_RULE = "claim-scope-resolution/1"
 
 
+class EntityLookupUnanswered(RuntimeError):
+    """The index did not answer in time, which says nothing about where the entity is."""
+
+
 def locate_entity_path(core: Any, identity: str) -> str | None:
     """The accepted source path of an entity (``find`` on the accepted index set), or ``None``.
 
-    An entity the index does not locate is simply unlocated; an integrity error of the index propagates.
+    An entity the index does not locate is simply unlocated; an integrity error of the index propagates. A
+    lookup that was cut off is asked once more and then raises :class:`EntityLookupUnanswered`.
     """
-    try:
-        rows = core.find(identity=identity, limit=1)["results"]
-    except (ValueError, LookupError):
-        return None
+    for _ in range(2):
+        try:
+            response = core.find(identity=identity, limit=1)
+        except (ValueError, LookupError):
+            return None
+        rows = response["results"]
+        if rows or response.get("status", "ok") == "ok":
+            break
+    else:
+        raise EntityLookupUnanswered(f"{identity}: the lookup ended with status {response['status']}")
     row = rows[0] if rows else None
     location = row.get("location") if isinstance(row, Mapping) and isinstance(row.get("location"), Mapping) else {}
     path = location.get("path")

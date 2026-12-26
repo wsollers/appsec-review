@@ -7,7 +7,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping
 
 from appsec_review.config.remediation import RemediationBounds
-from appsec_review.jobs.bound_artifacts import read_bound_json
+from appsec_review.jobs.bound_artifacts import read_bound_json, source_context_core
 from appsec_review.jobs.completion_contracts import FindingBinding
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
 from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds
@@ -19,6 +19,7 @@ from appsec_review.jobs.job_remediation_planning.prioritization import (
     rank_findings_risk_first,
 )
 from appsec_review.retrieval.core import RetrievalGap, retrieval_caller
+from appsec_review.retrieval.workers import open_worker_core
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.secret_redaction import redact_source_line
 from .patches import safe_file
@@ -336,10 +337,12 @@ def evidence_relations(run_root: Path, review: Mapping[str, Any], finding: Mappi
 
 
 def retrieval_core(run_root: Path, review: Mapping[str, Any]) -> Any:
-    from appsec_review.jobs.accepted_review import open_source_context_core, read_job_outputs
+    from appsec_review.jobs.accepted_review import read_job_outputs
     outputs = read_job_outputs(run_root, review["inputs"]["job_handoff"])
     scope = read_bound_json(run_root, outputs["scope.accept_manifest"]["artifact"])
-    return open_source_context_core(run_root, {"path": scope["manifest_path"], "sha256": scope["manifest_sha256"]})
+    return open_worker_core(
+        run_root, opener=f"{source_context_core.__module__}:{source_context_core.__name__}",
+        manifest={"path": scope["manifest_path"], "sha256": scope["manifest_sha256"]})
 
 
 def optional_builds(run_root: Path) -> AcceptedBuilds:

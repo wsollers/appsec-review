@@ -1965,7 +1965,9 @@ def _aggregate_run_metrics(run_root: Path) -> Mapping[str, Any]:
         if record["event_type"] in {"TOOL_INVOCATION_COMPLETED", "MCP_TOOL_COMPLETED"}:
             tool_calls[str(details.get("tool_id") or details.get("mcp_tool") or "unknown")] += 1
         if record["event_type"] in {"RETRIEVAL_QUERY", "RETRIEVAL_SUBOP_COMPLETED"}:
-            for failed, reason in ((details.get("status") == "timeout", "timeout"),
+            unanswered = "lookup_unanswered" in details
+            for failed, reason in ((unanswered, "unanswered"),
+                                   (details.get("status") == "timeout" and not unanswered, "timeout"),
                                    (details.get("graph_lookup") == "unavailable", "graph_lookup_unavailable")):
                 if failed:
                     retrieval_failures[f"{details.get('mcp_tool') or 'unknown'}:{reason}"] += 1

@@ -527,9 +527,26 @@ to log arbitrary content under a different key. Metrics are operational accounti
 security evidence or a public dossier payload. See [metrics operations](../operations/metrics.md)
 and the [dossier input inventory](dossier-data-inventory.md).
 
+### Lookup records from worker processes
+
+[Lookup worker processes](retrieval-surfaces.md#lookup-worker-processes) write their own
+`RETRIEVAL_QUERY` and `RETRIEVAL_SUBOP_COMPLETED` records, in the name of the calling job. A worker
+holds these two kinds and appends them together, under one acquisition of the log's file lock: once
+the oldest is a second old and the worker is between lookups, before any other record it writes, and
+when it exits. Every other record, and every record of an ordinary process, is written at once.
+
+- `sequence` and `event_id` are given when the record is written. `timestamp` is when the lookup
+  ended, so it can be earlier than that of the record before it, by about a second plus the length of the
+  worker's next lookup. Order records by `sequence`; take the lowest and highest `timestamp` for a span
+  of time.
+- `worker_wait_ms` is how long the lookup waited for a worker. `duration_ms` does not include it.
+- `RETRIEVAL_WORKER_LOST` (level `ERROR`) reports a worker that ended or was ended during a lookup:
+  `worker_pid`, `worker_exit_status`, `outcome`, `attempt` and `lookup_records_possibly_missing`, the number of
+  records it still held (`-1` when unknown).
+
 ### Measuring retrieval and model overhead
 
-For in-process lookups, use `RETRIEVAL_QUERY` for counts and inclusive `duration_ms`.
+For lookups, use `RETRIEVAL_QUERY` for counts and inclusive `duration_ms`.
 `RETRIEVAL_SUBOP_COMPLETED` explains where that time went. `shards_candidate` describes
 the size of each queried index set (inclusive across nested lookups); `shards_opened`
 counts SQLite opens, including custody checks, not distinct shards.
@@ -540,8 +557,9 @@ the field are not zeroes. Use the caller's `job_id` and `caller_kind` to separat
 admission, evidence fulfillment, identity resolution, OWASP, and cell queries.
 
 The aggregate `retrieval_failures` counts lookups that gave no answer, per tool:
-`<tool>:timeout` for an exceeded deadline and `<tool>:graph_lookup_unavailable` for a missing
-or different graph or CFG lookup index. An empty result of such a lookup is a coverage gap.
+`<tool>:timeout` for an exceeded deadline, `<tool>:unanswered` when no worker process answered it and
+`<tool>:graph_lookup_unavailable` for a missing or different graph or CFG lookup index. An empty
+result of such a lookup is a coverage gap.
 
 Read prompt size from the turn receipt or model invocation, not both. `catalog_deduped`
 means the rendered prompt actually used typed signatures in place of repeated full schemas.
