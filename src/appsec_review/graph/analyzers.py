@@ -21,7 +21,7 @@ neighborhood; the count per check is a named gap, never silently dropped and nev
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -122,19 +122,22 @@ def _point(row: Mapping[str, Any]) -> dict[str, Any] | None:
         return None
 
 
-def apply_analyzer_sinks(facts: Sequence[GraphFact], rows: Sequence[Mapping[str, Any]],
+def apply_analyzer_sinks(facts: Sequence[GraphFact], rows: Iterable[Mapping[str, Any]],
                          upstream: Sequence[Mapping[str, str]], *, target_snapshot: str, scope: Mapping[str, Any],
                          tool_version: str = "unknown") -> AnalyzerSinks:
     """Corroborate CodeQL sinks with, and add analyzer-only sinks from, Clang diagnostics.
 
-    ``rows`` are ``tool_observation`` rows of accepted ``clang-static`` shards (``ShardSet.entities`` shape);
+    ``rows`` are ``tool_observation`` rows of accepted ``clang-static`` shards (``ShardSet.entities`` shape),
+    read once; only the check, scanner and point of each is held, never its trace.
     ``upstream`` is the ``{index, shard_id, sha256}`` of every shard they came from. Returns every input fact
     (corroborated ones with a recomputed ``cross_check``) plus the analyzer-only facts, sorted by identity.
     """
     if not str(scope.get("scope_id") or ""):
         raise ValueError("analyzer sink scope requires a scope_id")
-    diagnostics = sorted((row for row in rows if (row.get("payload") or {}).get("scanner") in SCANNERS),
-                         key=lambda row: str(row["identity"]))
+    diagnostics = sorted(
+        ((str(row["identity"]), str(payload["scanner"]), str(payload.get("native_rule_id") or row.get("name") or ""),
+          _point(row)) for row in rows if (payload := row.get("payload") or {}).get("scanner") in SCANNERS),
+        key=lambda item: item[0])
     sinks: dict[str, list[GraphFact]] = {}
     for fact in facts:
         location = fact.location
@@ -145,19 +148,16 @@ def apply_analyzer_sinks(facts: Sequence[GraphFact], rows: Sequence[Mapping[str,
     pending: dict[tuple[str, int, str], dict[str, Any]] = {}
     unmapped: dict[str, int] = {}
     unlocated = 0
-    for row in diagnostics:
-        payload = row.get("payload") or {}
-        check = str(payload.get("native_rule_id") or row.get("name") or "")
+    for evidence, scanner, check, point in diagnostics:
         klass = sink_class_of(check)
         if klass is None:
             unmapped[check or "(unnamed)"] = unmapped.get(check or "(unnamed)", 0) + 1
             continue
-        point = _point(row)
         if point is None:
             unlocated += 1
             continue
-        entry = {"check": check, "scanner": str(payload.get("scanner")), "line": point["line"], "column": point["column"],
-                 "evidence": str(row["identity"])}
+        entry = {"check": check, "scanner": scanner, "line": point["line"], "column": point["column"],
+                 "evidence": evidence}
         matched = [fact for fact in sinks.get(point["path"], ())
                    if fact.payload["result"].get("sink_class") == klass.value and fact.location is not None
                    and fact.location.start_line <= point["line"] <= fact.location.end_line]
