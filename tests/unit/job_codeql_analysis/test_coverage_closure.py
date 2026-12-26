@@ -40,7 +40,7 @@ def attempt_artifacts(run_root: Path, attempt_root: Path) -> list[dict[str, Any]
         for p in sorted(attempt_root.rglob('*'))
         if p.is_file() and p.name != 'claim.json'
     ]
-from tests.codeql_database_support import archive_workspace
+from tests.codeql_database_support import archive_workspace, record_query_selection
 from tests.handoff_fixture import write_fixture_handoff
 from .test_handlers import REPO_ROOT, _make_unit
 
@@ -251,6 +251,7 @@ def _engine(unit, monkeypatch):
                         "locations": [{"physicalLocation": {
                             "artifactLocation": {"uri": "app.py"}, "region": {"startLine": 3}}}],
                     }]}]})
+                record_query_selection(scratch_root)
             else:
                 raise AssertionError(f"unexpected engine action: {action}")
             atomic_json(scratch_root / f"executions/{action}/receipt.json", {
@@ -481,6 +482,7 @@ def test_zero_observation_scope_and_non_fatal_export_gaps_preserve_succeeded_exe
             elif action == "query":
                 atomic_json(scratch_root / "sarif/results.sarif", {
                     "version": "2.1.0", "runs": [{"tool": {"driver": {"name": "CodeQL"}}, "results": []}]})
+                record_query_selection(scratch_root)
             else:
                 raise AssertionError(f"unexpected engine action: {action}")
             atomic_json(scratch_root / f"executions/{action}/receipt.json", {
@@ -697,6 +699,7 @@ def test_cross_language_and_non_export_outside_seeds_do_not_poison_clean_scopes_
             elif action == "query":
                 atomic_json(scratch_root / "sarif/results.sarif", {
                     "version": "2.1.0", "runs": [{"tool": {"driver": {"name": "CodeQL"}}, "results": []}]})
+                record_query_selection(scratch_root)
             else:
                 raise AssertionError(f"unexpected engine action: {action}")
             atomic_json(scratch_root / f"executions/{action}/receipt.json", {

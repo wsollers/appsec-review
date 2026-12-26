@@ -170,6 +170,7 @@ Specialized operator procedures (canonical job contracts are in the entrypoints 
 - [`operations/post-build-security-assessment.md`](operations/post-build-security-assessment.md) — build-hardening assessment.
 - [`operations/static-analysis.md`](operations/static-analysis.md) — deterministic static evidence collection.
 - [`operations/codeql-analysis.md`](operations/codeql-analysis.md) — cross-language CodeQL.
+- [`operations/codeql-rule-triage.md`](operations/codeql-rule-triage.md) — which CodeQL rules run: the minimum level and the rules left out by name.
 - [`operations/owasp-control-assessment.md`](operations/owasp-control-assessment.md) — default-enabled assessment
   versus synthetic qualification, pre-hunt ordering, typed bounds, receipts and unresolved coverage;
   [architecture and flow diagram](architecture/owasp-control-workbench.md).

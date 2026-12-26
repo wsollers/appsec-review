@@ -58,6 +58,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_codeql_analysis', ('settings', 'inventory_timeout_seconds'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_codeql_analysis', ('settings', 'database_timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_codeql_analysis', ('settings', 'query_timeout_seconds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_codeql_analysis', ('settings', 'minimum_codeql_query_level'), category='coverage', value_type='codeql_query_level'),
     OperationalSetting('job_codeql_analysis', ('settings', 'export_queries', 'compile_threads'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_codeql_analysis', ('settings', 'export_queries', 'compile_ram_mb'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_codeql_analysis', ('settings', 'export_queries', 'compile_timeout_seconds'), category='execution', value_type='positive_integer'),
@@ -765,6 +766,7 @@ RETIRED_OPERATIONAL_SETTINGS: tuple[OperationalSetting, ...] = (
 
 # Existing operational settings whose default values were newly materialized in resolved_document.
 _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str] = {
+    ('jobs', 'job_codeql_analysis', 'settings', 'minimum_codeql_query_level'): "HIGH",
     ('jobs', 'job_artifact_security_analysis', 'settings', 'blint_memory'): "4g",
     ('jobs', 'job_debug_symbol_indexing', 'settings', 'reader', 'memory'): "4g",
     ('runtime', 'operation_progress_interval_seconds'): 60.0,
@@ -902,6 +904,9 @@ def _valid_operational_value(setting: OperationalSetting, value: Any) -> bool:
         return isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*[mg]", value) is not None
     if setting.value_type == "boolean":
         return type(value) is bool
+    if setting.value_type == "codeql_query_level":
+        from appsec_review.codeql.query_policy import LEVELS
+        return isinstance(value, str) and value.upper() in LEVELS
     if setting.value_type == "model_list":
         from .inference_settings import valid_model_list
         return valid_model_list(value)

@@ -228,7 +228,10 @@ flowchart LR
    the finalized `CODEQL_DATABASE` directory clump (`db_dir`) read-only into the per-action
    scratch container via `database_source=db_dir` (`database_storage="readonly-clump-bind"`, zero
    `shutil.copytree` duplication), select the exact pack/suite, and retain execution plus bounded
-   SARIF. SARIF over the size or result limit is reduced by an equal share per rule, with exact
+   SARIF. Only rules at or above `minimum_codeql_query_level` (`HIGH` when the key is absent) and not on
+   the curated list run; `query_selection` names the others as a policy, not a gap
+   ([CodeQL rule triage](../../operations/codeql-rule-triage.md)).
+   SARIF over the size or result limit is reduced by an equal share per rule, with exact
    dropped counts in `sarif_reduction` and a `sarif_reduced` gap; CodeQL's own file is kept. A set
    stopped by a stuck query keeps its finished queries, with a `queries_unfinished` gap naming the rest.
    Invalid/missing SARIF is failure; failed bounded SARIF may be retained as incomplete native

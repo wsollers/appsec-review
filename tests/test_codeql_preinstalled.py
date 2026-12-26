@@ -13,6 +13,7 @@ from appsec_review.config.codeql import parse_codeql_settings
 from appsec_review.container_runtime.identity import application_runtime_user
 from appsec_review.runtime import resources
 from appsec_review.storage import atomic_json
+from tests.codeql_database_support import record_query_selection
 from tests.test_codeql_analysis import _settings_value
 
 
@@ -113,6 +114,7 @@ class FakeDocker:
             elif action == "query":
                 assert (scratch / "query-database/data.bin").read_bytes() == b"new database"
                 atomic_json(scratch / "sarif/results.sarif", {"version": "2.1.0", "runs": []})
+                record_query_selection(scratch)
             else:
                 pytest.fail(f"unexpected action {action}")
             return 0, b"fixture", b"", False

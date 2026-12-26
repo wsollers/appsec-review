@@ -17,7 +17,7 @@ from appsec_review.config.assurance import ComponentReleases, ReviewPolicy
 from appsec_review.container_runtime.output_files import write_output_json
 from appsec_review.jobs.job_codeql_analysis import job as mod
 from appsec_review.jobs.job_codeql_analysis.planning import SCOPE_SCHEMA, CodeQLScope
-from tests.codeql_database_support import write_source_archive
+from tests.codeql_database_support import record_query_selection, write_source_archive
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="creates POSIX links")
 
@@ -102,6 +102,7 @@ def steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 (scratch_root / "sarif").mkdir()
                 (scratch_root / "sarif" / "results.sarif").write_text(json.dumps({
                     "version": "2.1.0", "runs": [{**results(listed), "results": list(found)}]}))
+                record_query_selection(scratch_root)
             if action == dies_in:
                 raise WorkerDied
             write_output_json(scratch_root, f"executions/{action}/receipt.json", {"action": action})
@@ -332,4 +333,4 @@ def test_unusable_oversized_results_fail_with_their_reason_and_stay_on_disk(step
     assert result.query["terminal_status"] == "FAILED"
     assert result.query["gaps"][0].startswith("CodeQL query results were not accepted: ")
     folder = result.scope_root / QUERY / "sarif"
-    assert [path.name for path in folder.iterdir()] == ["results.sarif"]
+    assert sorted(path.name for path in folder.iterdir()) == ["query-selection.json", "results.sarif"]

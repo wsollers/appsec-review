@@ -1809,11 +1809,13 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                             raise ValueError(f"local exclusions filters.{cat} must be a list of strings")
                         keys.add(f"jobs.job_source_history_analysis.settings.filters.{cat}")
                 elif job_id == "job_codeql_analysis":
-                    allowed_cql = {"external_databases", "export_queries", "windows_analysis", *_CODEQL_TUNING_INT_KEYS}
+                    allowed_cql = {"external_databases", "export_queries", "windows_analysis",
+                                   "minimum_codeql_query_level", *_CODEQL_TUNING_INT_KEYS}
                     if not isinstance(jset, Mapping) or not jset or (set(jset) - allowed_cql):
                         raise ValueError(
                             "local exclusions [jobs.job_codeql_analysis.settings] may set only external_databases, "
-                            "export_queries, windows_analysis, and timeout/thread/RAM bounds"
+                            "export_queries, windows_analysis, minimum_codeql_query_level, and "
+                            "timeout/thread/RAM bounds"
                         )
                     if "external_databases" in jset:
                         _validate_codeql_external_databases(jset["external_databases"])
@@ -1822,6 +1824,10 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                         from .codeql import parse_windows_analysis
                         parse_windows_analysis(jset["windows_analysis"])
                         keys.add("jobs.job_codeql_analysis.settings.windows_analysis")
+                    if "minimum_codeql_query_level" in jset:
+                        from appsec_review.codeql.query_policy import parse_level
+                        parse_level(jset["minimum_codeql_query_level"])
+                        keys.add("jobs.job_codeql_analysis.settings.minimum_codeql_query_level")
                     for tk in sorted(set(jset) & _CODEQL_TUNING_INT_KEYS):
                         tv = jset[tk]
                         if type(tv) is not int or tv <= 0:
@@ -1951,6 +1957,8 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                         ]
                     if "windows_analysis" in job_in["settings"]:
                         jsettings["windows_analysis"] = copy.deepcopy(dict(job_in["settings"]["windows_analysis"]))
+                    if "minimum_codeql_query_level" in job_in["settings"]:
+                        jsettings["minimum_codeql_query_level"] = job_in["settings"]["minimum_codeql_query_level"]
                     for tk in set(job_in["settings"]) & _CODEQL_TUNING_INT_KEYS:
                         jsettings[tk] = job_in["settings"][tk]
                     if "export_queries" in job_in["settings"]:

@@ -1,0 +1,68 @@
+# CodeQL rules left out by name. docs/operations/codeql-rule-triage.md gives the test for adding one
+# and shows this list as tables; tests/unit/job_codeql_analysis/test_query_policy.py keeps them equal.
+#
+# id        exact @id of the rule
+# standard  id in the coding standard the rule implements, when there is one
+# severity  how the rule's author rates it
+# category  stylistic, design_tradeoff or duplicate
+# reason    one plain line, without "|"
+schema = "appsec-review/codeql-rule-triage/1"
+
+[languages]
+actions = []
+csharp = []
+go = []
+java = []
+javascript = []
+python = []
+ruby = []
+rust = []
+
+[[languages.cpp]]
+id = "cpp/cert/do-not-throw-an-exception-across-execution-boundaries"
+standard = "ERR59-CPP"
+severity = "HIGH"
+category = "design_tradeoff"
+reason = "Every module is built by the same compiler, with the same settings, and shipped together, so exceptions crossing modules is a portability concern, not a defect."
+
+[[languages.cpp]]
+id = "cpp/cert/do-not-pass-a-nonstandard-object-across-boundaries"
+standard = "EXP60-CPP"
+severity = "HIGH"
+category = "design_tradeoff"
+reason = "Every module is built by the same compiler and shipped together; class layout is a concern only when modules are built by different compilers."
+
+[[languages.cpp]]
+id = "cpp/cert/guarantee-exception-safety"
+standard = "ERR56-CPP"
+severity = "HIGH"
+category = "design_tradeoff"
+reason = "Reports where an exception could leave an object half updated; games treat such exceptions as fatal rather than paying to recover."
+
+[[languages.cpp]]
+id = "cpp/cert/missing-constructor-call-for-manually-managed-object"
+standard = "MEM53-CPP"
+severity = "HIGH"
+category = "design_tradeoff"
+reason = "Reports custom tagged allocators as missing a constructor even where the constructor call is on the flagged line. The matching missing-destructor rule stays on."
+
+[[languages.cpp]]
+id = "cpp/cert/do-not-define-ac-style-variadic-function"
+standard = "DCL50-CPP"
+severity = "HIGH"
+category = "stylistic"
+reason = "Objects to printf-style functions existing. Misuse is covered by the format-string and variadic-call security rules, which stay on."
+
+[[languages.cpp]]
+id = "cpp/cert/modification-of-the-standard-namespaces"
+standard = "DCL58-CPP"
+severity = "HIGH"
+category = "stylistic"
+reason = "Additions to namespace std, reported in library headers."
+
+[[languages.cpp]]
+id = "cpp/cert/object-accessed-after-lifetime-cert"
+standard = "EXP54-CPP"
+severity = "HIGH"
+category = "duplicate"
+reason = "Reports the same locations as cpp/cert/use-after-free (MEM50-CPP), which stays on."

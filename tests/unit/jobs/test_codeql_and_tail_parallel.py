@@ -48,6 +48,7 @@ from appsec_review.runtime.registry import builtin_registry
 from appsec_review.runtime.resources import Reservation, reserve_execution
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.storage.shared import reference
+from tests.codeql_database_support import record_query_selection
 from tests.dossier_fixture import seed as dossier_seed, settings as dossier_settings
 from tests.openvex_input_support import AcceptedInputDisk
 from tests.test_openvex_job_units import ExportUnits
@@ -286,6 +287,7 @@ def test_codeql_export_admits_three_concurrent_exports_under_shipped_resource_bu
                         scratch_root / "sarif/results.sarif",
                         {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "CodeQL"}}, "results": []}]},
                     )
+                    record_query_selection(scratch_root)
                     atomic_json(scratch_root / "executions/query/receipt.json", {"schema": "appsec-review/codeql-execution/2", "action": "query"})
                     return SimpleNamespace(exit_code=0, timed_out=False, duration_ms=1, stdout_truncated=False, stderr_truncated=False)
                 if action == "compile":

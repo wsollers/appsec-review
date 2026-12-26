@@ -77,6 +77,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [Operating Clang static analysis](clang-static-analysis.md) | scanners and evidence collection | current |
 | [Code-graph index](code-graph-index.md) | code intelligence | current |
 | [Cross-language CodeQL analysis](codeql-analysis.md) | code intelligence | current |
+| [CodeQL rule triage](codeql-rule-triage.md) | code intelligence | current |
 | [C/C++ compiled-analysis operations](cpp-compiled-analysis.md) | code intelligence | current |
 | [C/C++ index jobs: clangd symbol index and Joern CPG](cpp-index-jobs.md) | code intelligence | current |
 | [Debug-symbol indexing](debug-symbol-indexing.md) | code intelligence | current |
