@@ -1179,14 +1179,15 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
 
 BUILTIN_STYLISTIC_CLASSES: tuple[StylisticRuleClass, ...] = (
     StylisticRuleClass(
+        "tool-cppcheck",
+        rule_ids=("unknownMacro", "internalAstError", "syntaxError", "internalError", "cppcheckError"),
+        reason="cppcheck could not parse the file: a coverage limit of the scanner, not a finding about the code",
+    ),
+    StylisticRuleClass(
         "infer",
         rule_ids=(
             "PULSE_CONST_REFABLE",
-            "PULSE_UNNECESSARY_COPY",
-            "PULSE_UNNECESSARY_COPY_ASSIGNMENT",
-            "PULSE_UNNECESSARY_COPY_INTERMEDIATE",
-            "PULSE_UNNECESSARY_COPY_MOVABLE",
-            "PULSE_UNNECESSARY_COPY_RETURN",
+            "PULSE_UNNECESSARY_COPY*",
             "PULSE_READONLY_SHARED_PTR_PARAM",
             "DEAD_STORE",
             "INEFFICIENT_KEYSET_ITERATOR",
@@ -1211,6 +1212,19 @@ BUILTIN_STYLISTIC_CLASSES: tuple[StylisticRuleClass, ...] = (
             "cpp/unused-static-function",
         ),
         reason="CodeQL C++ language-lawyer/dead-code style rules carry no security signal",
+    ),
+    # Rules in rules/codeql-triage/excluded-rules.toml run only at level ALL, so they are not repeated here.
+    StylisticRuleClass(
+        "codeql",
+        rule_ids=(
+            "cpp/cert/one-definition-rule-not-obeyed",
+            "cpp/cert/explicit-abrupt-termination-cert",
+            "cpp/cert/predicate-function-objects-should-not-be-mutable",
+            "cpp/cert/do-not-use-rand-for-generating-pseudorandom-numbers",
+        ),
+        reason="CERT C++ rules whose error level is a compliance level: programs that share one database each "
+               "define main; abort and exit calls; mutable predicates; weak random numbers stay leads through "
+               "the semgrep and opengrep rules",
     ),
     StylisticRuleClass(
         "*clang*",
