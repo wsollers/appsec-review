@@ -738,7 +738,20 @@ One rule that matches most of a large code base can push a query set over `sarif
   results CodeQL wrote and how many were left out, kept and dropped. Query metrics report the counts
   CodeQL wrote. If any first-party result was dropped, a `sarif_reduced` gap names the rules and counts.
 
-A file within both limits is used unchanged. A damaged file, or one that cannot be reduced, fails the
+CodeQL writes SARIF only after every query of a set has finished, so one endless query would lose the
+whole set. Each query action therefore runs `codeql/query_runner.py`, staged into its scratch folder,
+which loads the image's own runner and replaces only the analyze step (Linux and Windows alike, with no
+image rebuild):
+
+- It stops the set when no other query has finished for an hour, or when the set is close to
+  `query_timeout_seconds` (a quarter of the limit, at most an hour, is left for writing results).
+- It then writes SARIF for the finished queries with `codeql database interpret-results`, which never
+  evaluates a query.
+- The set succeeds with a `queries_unfinished` gap that names the queries that did not finish.
+  `unfinished_queries` in the query checkpoint and the published scope records them and the reason.
+- A set in which no query finished fails as before. No query is named in the code or configuration.
+
+A SARIF file within both limits is used unchanged. A damaged file, or one that cannot be reduced, fails the
 query set with the reason, and CodeQL's file is kept.
 
 When a failed action left bounded SARIF, it is retained as incomplete diagnostic evidence with no

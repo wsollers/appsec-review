@@ -29,7 +29,7 @@ import stat
 import time
 from appsec_review.codeql import (
     CodeQLExecutor, CodeQLImageResolver, SarifBoundsError, load_sarif, reduce_sarif, reduction_gap)
-from appsec_review.codeql import execution_metrics
+from appsec_review.codeql import execution_metrics, query_runner
 from appsec_review.codeql.windows_runtime import windows_image
 from appsec_review.codeql.runtime import (
     CodeQLExecutor as _RuntimeCodeQLExecutor,
@@ -1725,7 +1725,9 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
             scope, source_coverage.archived_files(db_dir, source_prefix=scope.external_source_prefix),
             sarif, source_prefixes=_scope_source_prefixes(unit, scope, database))
         coverage_gaps = source_coverage.results_gaps(scope, coverage)
-        reduction = existing.get("sarif_reduction")
+        reduction, unfinished = existing.get("sarif_reduction"), existing.get("unfinished_queries")
+        if unfinished is not None and (missing := query_runner.unfinished_gap(unfinished)):
+            coverage_gaps.append(missing)
         if reduction is not None and (reduced := reduction_gap(reduction)):
             coverage_gaps.append(reduced)
         status = "FAILED" if coverage["status"] == source_coverage.MISSING else "SUCCEEDED"
@@ -1746,6 +1748,7 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
                 "query_execution": original_execution,
                 "sarif_result_count": result_count,
                 **({"sarif_reduction": reduction} if reduction is not None else {}),
+                **({"unfinished_queries": unfinished} if unfinished is not None else {}),
                 "gaps": [*database_gaps, *provenance_gaps, *coverage_gaps]}
     query_database = root / "query-database"
     if query_database.exists():
@@ -1771,6 +1774,7 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
                  ["--suite-path", f"{str(query_profile['root']).rstrip('/')}/{query_profile['query_suite']}"])
     timings_path = root / execution_metrics.QUERY_TIMINGS_NAME
     timings_path.unlink(missing_ok=True)
+    staged_runner = _stage_query_runner(root, _runtime_user(unit))
     result = executor.execute("query", (
         "--database", "query-database", "--output", "sarif/results.sarif",
         *selection, "--threads", str(settings.threads), "--ram", str(settings.ram_mb),
@@ -1779,13 +1783,15 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
     safety.failed_result(result.timed_out or result.exit_code != 0,
                          "CodeQL query execution failed", action="codeql.query")
     shutil.rmtree(query_database, ignore_errors=True)
+    shutil.rmtree(staged_runner, ignore_errors=True)
     status = "FAILED" if result.timed_out or result.exit_code != 0 else "SUCCEEDED"
     gaps = (["CodeQL query execution timed out"] if result.timed_out else
             [f"CodeQL query execution exited {result.exit_code}"] if result.exit_code != 0 else [])
     result_count = 0
-    sarif = coverage = reduction = None
+    sarif = coverage = reduction = unfinished = None
     if status == "SUCCEEDED":
         try:
+            unfinished = query_runner.load_unfinished(sarif_path.parent / query_runner.UNFINISHED_NAME)
             sarif, reduction = _load_query_sarif(unit, scope, database, sarif_path)
             result_count = sum(len(run.get("results", ())) for run in sarif["runs"])
         except (OSError, ValueError, UnicodeError, json.JSONDecodeError) as exc:
@@ -1798,6 +1804,8 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
             scope, source_coverage.archived_files(db_dir, source_prefix=scope.external_source_prefix),
             sarif, source_prefixes=_scope_source_prefixes(unit, scope, database))
         gaps = source_coverage.results_gaps(scope, coverage)
+        if unfinished is not None and (missing := query_runner.unfinished_gap(unfinished)):
+            gaps.append(missing)
         if reduction is not None and (reduced := reduction_gap(reduction)):
             gaps.append(reduced)
         if coverage["status"] == source_coverage.MISSING:
@@ -1822,12 +1830,14 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
              "query_reused": False, "query_execution": execution, "results_coverage": coverage,
              "sarif_result_count": result_count,
              **({"sarif_reduction": reduction} if reduction is not None else {}),
+             **({"unfinished_queries": unfinished} if unfinished is not None else {}),
              "gaps": [*database_gaps, *gaps]}
     if status == "SUCCEEDED":
         atomic_json(checkpoint_path, {"schema": QUERY_CHECKPOINT_SCHEMA, "identity": identity,
                     "terminal_status": "SUCCEEDED", "sarif_sha256": file_sha256(sarif_path),
                     "query_execution": execution,
-                    **({"sarif_reduction": reduction} if reduction is not None else {})})
+                    **({"sarif_reduction": reduction} if reduction is not None else {}),
+                    **({"unfinished_queries": unfinished} if unfinished is not None else {})})
         value["sarif"] = _artifact(unit.job.run_root, sarif_path)
     elif sarif_path.is_file():
         if sarif_path.stat().st_size <= settings.sarif_bytes_limit:
@@ -2002,6 +2012,19 @@ def _stage_batch_export_runner(staging: Path, runtime_user: str) -> Path:
     destination.chmod(0o444)
     grant_runtime_user(destination, runtime_user)
     return destination
+
+
+def _stage_query_runner(root: Path, runtime_user: str) -> Path:
+    """Stage the stdlib-only query runner, and the process control it shares with graph export."""
+    directory = root / query_runner.STAGED_DIRECTORY
+    if directory.exists():
+        shutil.rmtree(directory)
+    directory.mkdir()
+    for module, name in ((query_runner, query_runner.STAGED_NAME), (batch_export, "batch_export.py")):
+        shutil.copyfile(Path(module.__file__), directory / name)
+        (directory / name).chmod(0o444)
+    grant_runtime_user(directory, runtime_user, recursive=True)
+    return directory
 
 
 def _default_export_executor(
@@ -3186,6 +3209,7 @@ def build_job() -> Job:
                 "query_suite": profile["query_suite"],
                 "sarif_results": item.get("sarif_result_count", 0),
                 **({"sarif_reduction": item["sarif_reduction"]} if item.get("sarif_reduction") else {}),
+                **({"unfinished_queries": item["unfinished_queries"]} if item.get("unfinished_queries") else {}),
                 "normalized_observations": item.get("observation_count", 0),
                 "source_coverage": item.get("source_coverage"), "results_coverage": item.get("results_coverage"),
                 "gaps": scope_gaps})

@@ -20,6 +20,7 @@ from typing import Any
 from uuid import uuid4
 
 from appsec_review.application_paths import application_asset
+from appsec_review.codeql import query_runner
 from appsec_review.container_runtime.windows_codeql_build import (
     _SHA_HEX_RE, _wait_for_container_exit, _WindowsDockerClient,
 )
@@ -156,6 +157,8 @@ def _inputs(action: str, argv: Sequence[str], scratch: Path, database_source: Pa
         result.append((scratch / name, name))
     elif action in {"compile", "export"}:
         result.append((scratch / "export", "export"))
+    elif action == "query" and query_runner.is_staged(scratch):
+        result.append((scratch / query_runner.STAGED_DIRECTORY, query_runner.STAGED_DIRECTORY))
     if action in {"query", "export"}:
         if database_source is None:
             raise ValueError("Windows CodeQL analysis requires a database source")
@@ -251,6 +254,7 @@ def _execute(executor: Any, action: str, argv: list[str], scratch: Path, databas
     timeout = action_timeout(settings, action)
     threads, ram_mb = action_resources(settings, action)
     cpu_count, memory_mb = windows.cpu_count or threads, ram_mb + windows.memory_overhead_mb
+    staged_query = action == "query" and query_runner.is_staged(scratch)
     if action == "export" and (scratch / _BATCH_RUNNER).is_file():
         command = [GUEST_BATCH_RUNNER, "export", "--precompiled"]
         if "--batch-timeout-seconds" not in argv:
@@ -258,6 +262,9 @@ def _execute(executor: Any, action: str, argv: list[str], scratch: Path, databas
         if "--export-timeout-seconds" not in argv:
             command += ["--export-timeout-seconds", str(timeout)]
         command += argv
+    elif staged_query:
+        command = [_guest(f"{query_runner.STAGED_DIRECTORY}/{query_runner.STAGED_NAME}"),
+                   *query_runner.limit_arguments(timeout), action, *argv]
     else:
         command = [GUEST_RUNNER, action, *argv]
     logs = f"executions/{action}"
@@ -327,6 +334,7 @@ def _execute(executor: Any, action: str, argv: list[str], scratch: Path, databas
          "no_new_privileges": False, "threads": threads, "ram_mb": ram_mb, "memory_mb": memory_mb,
          "cpu_count": cpu_count, "timeout_seconds": timeout,
          **({"batch_timeout_seconds": batch_export_timeout_seconds(timeout)} if action == "export" else {}),
+         **(query_runner.limit_record(timeout) if staged_query else {}),
          "runner_source": image.runner_source, "runner_release_id": image.runner_release_id,
          "output_bytes": settings.output_bytes, "capture_mode": "head-tail",
          "database_storage": "container-copy",

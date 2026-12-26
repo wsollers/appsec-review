@@ -229,7 +229,8 @@ flowchart LR
    scratch container via `database_source=db_dir` (`database_storage="readonly-clump-bind"`, zero
    `shutil.copytree` duplication), select the exact pack/suite, and retain execution plus bounded
    SARIF. SARIF over the size or result limit is reduced by an equal share per rule, with exact
-   dropped counts in `sarif_reduction` and a `sarif_reduced` gap; CodeQL's own file is kept.
+   dropped counts in `sarif_reduction` and a `sarif_reduced` gap; CodeQL's own file is kept. A set
+   stopped by a stuck query keeps its finished queries, with a `queries_unfinished` gap naming the rest.
    Invalid/missing SARIF is failure; failed bounded SARIF may be retained as incomplete native
    output, never successful observations.
 4. Normalize successful SARIF into observations, exact native-result selectors, source entities and

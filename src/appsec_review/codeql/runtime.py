@@ -16,6 +16,7 @@ from typing import Any, Protocol
 from uuid import uuid4
 
 from appsec_review.application_paths import application_asset
+from appsec_review.codeql import query_runner
 from appsec_review.codeql.sarif_bounds import SarifBoundsError
 from appsec_review.container_runtime.build_executor import Runner, _run, resolve_host_bind_path
 from appsec_review.container_runtime.identity import application_runtime_user
@@ -798,6 +799,7 @@ class CodeQLExecutor:
             mounts.extend(("--mount", f"{database_mount},dst=/scratch/{database_name}"))
             if action == "query":
                 mounts.extend(("--mount", f"type=bind,src={effective},dst=/source,readonly"))
+        staged_query = action == "query" and query_runner.is_staged(scratch)
         cache_volume = None
         if action in {"query", "export", "compile"}:
             cache_volume = self._compile_cache(runtime_user)
@@ -814,7 +816,8 @@ class CodeQLExecutor:
             *mounts, "--workdir", "/scratch",
             "--env", "HOME=/tmp/codeql-home", "--env", "LANG=C.UTF-8", "--env", "LC_ALL=C.UTF-8",
             "--env", "TZ=UTC", "--entrypoint", "python3", self.image.image_id,
-            RUNNER_CONTAINER_PATH, action,
+            *((f"/scratch/{query_runner.STAGED_DIRECTORY}/{query_runner.STAGED_NAME}",
+               *query_runner.limit_arguments(timeout)) if staged_query else (RUNNER_CONTAINER_PATH,)), action,
             *(("--staged-database",) if staged_database else ()), *argv,
         ]
         started, monotonic = _stamp(), time.monotonic()
@@ -884,6 +887,7 @@ class CodeQLExecutor:
              "cap_drop": ["ALL"], "no_new_privileges": True, "threads": threads,
              "ram_mb": ram_mb, "timeout_seconds": timeout,
              **({"batch_timeout_seconds": batch_export_timeout_seconds(timeout)} if action == "export" else {}),
+             **(query_runner.limit_record(timeout) if staged_query else {}),
              "runner_source": self.image.runner_source, "runner_release_id": self.image.runner_release_id,
              "output_bytes": self.settings.output_bytes, "capture_mode": "head-tail",
              "database_storage": ("readonly-clump-bind" if database_source is not None else
