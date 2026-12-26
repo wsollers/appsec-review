@@ -7,12 +7,13 @@ the process however it ends, frees its space.
 """
 from __future__ import annotations
 
+import multiprocessing
 import os
 import pickle
 import struct
 import tempfile
 from array import array
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ _LENGTH_BITS = 28
 _LENGTH_MASK = (1 << _LENGTH_BITS) - 1
 _OFFSET_LIMIT = 1 << (64 - _LENGTH_BITS)
 _FRAME = struct.Struct("<HI")
+_VALUE_LENGTH = struct.Struct("<Q")
 _WRITE_BUFFER_BYTES = 4 * 1024 * 1024
 _BUCKET_BUFFER_BYTES = 32 * 1024 * 1024
 _LIVE_RECORD_LIMIT = 16_384
@@ -32,9 +34,14 @@ def _dumps(value: Any) -> bytes:
     return pickle.dumps(value, protocol=5)
 
 
+def encode_record(value: Any) -> bytes:
+    """Encode a value as :meth:`LoggedList.append` does."""
+    return _dumps(value)
+
+
 def decode_record(raw: bytes) -> Any:
     """Decode a record this module encoded."""
-    return pickle.loads(raw)  # noqa: S301 - only bytes this process wrote to a private file
+    return pickle.loads(raw)  # noqa: S301 - only bytes this build wrote to a private file
 
 
 class SpillFile:
@@ -119,6 +126,10 @@ class LoggedList(Sequence[Any]):
 
     def append(self, value: Any) -> None:
         self._handles.append(self._file.append(_dumps(value)))
+
+    def append_raw(self, raw: bytes) -> None:
+        """Append a value that :func:`encode_record` encoded."""
+        self._handles.append(self._file.append(raw))
 
     def extend(self, values: Iterable[Any]) -> None:
         for value in values:
@@ -329,3 +340,82 @@ class SpillArea:
 
     def __exit__(self, *_exc: object) -> None:
         self.close()
+
+
+def _write_values(fd: int, sender: Any, read: Callable[[Any], Iterable[Any]], item: Any) -> None:
+    count = 0
+    try:
+        with open(fd, "wb", buffering=_WRITE_BUFFER_BYTES, closefd=False) as out:
+            for value in read(item):
+                raw = _dumps(value)
+                out.write(_VALUE_LENGTH.pack(len(raw)))
+                out.write(raw)
+                count += 1
+        answer: tuple[int, Exception | None] = (count, None)
+    except Exception as exc:  # noqa: BLE001 - raised again in the calling process
+        answer = (count, exc)
+    sender.send(answer)
+    sender.close()
+
+
+def _values_of(process: Any, receiver: Any, file: SpillFile) -> Iterator[Any]:
+    try:
+        count, error = receiver.recv()
+    except EOFError:
+        process.join()
+        raise RuntimeError(f"index reading process ended without a result (exit code {process.exitcode})") from None
+    process.join()
+    # The file position is shared with the process that wrote the file.
+    os.lseek(file._fd, 0, os.SEEK_SET)
+    with open(file._fd, "rb", buffering=_WRITE_BUFFER_BYTES, closefd=False) as source:
+        for _ in range(count):
+            # A length before each value: unpickling from the file itself copies its whole buffer every time.
+            length = _VALUE_LENGTH.unpack(source.read(_VALUE_LENGTH.size))[0]
+            yield decode_record(source.read(length))
+    if error is not None:
+        raise error
+
+
+def can_read_in_processes() -> bool:
+    return ("fork" in multiprocessing.get_all_start_methods()
+            and not multiprocessing.current_process().daemon)
+
+
+def read_in_processes(read: Callable[[Any], Iterable[Any]], items: Iterable[Any], area: SpillArea,
+                      *, workers: int) -> Iterator[Any]:
+    """Every value of ``read(item)`` for each item, in the order a plain loop would give them.
+
+    Up to ``workers`` processes read ahead, one item each, and leave their values in a private file,
+    so memory does not grow with an item. An exception of ``read`` is raised here in its place.
+    """
+    context = multiprocessing.get_context("fork")
+    running: deque[tuple[Any, Any, SpillFile]] = deque()
+    remaining = iter(items)
+
+    def start_next() -> None:
+        for item in remaining:
+            file = area.file()
+            receiver, sender = context.Pipe(duplex=False)
+            process = context.Process(target=_write_values, args=(file._fd, sender, read, item), daemon=True)
+            with sender:
+                process.start()
+            running.append((process, receiver, file))
+            return
+
+    try:
+        for _ in range(workers):
+            start_next()
+        while running:
+            process, receiver, file = running[0]
+            yield from _values_of(process, receiver, file)
+            running.popleft()
+            receiver.close()
+            file.close()
+            start_next()
+    finally:
+        for process, receiver, file in running:
+            if process.is_alive():
+                process.kill()
+            process.join()
+            receiver.close()
+            file.close()
