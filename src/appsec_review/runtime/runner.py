@@ -5,6 +5,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from collections.abc import Mapping as _MappingBase
 from contextlib import suppress
 from datetime import datetime, timezone
+from functools import wraps
 import hashlib
 import json
 import os
@@ -21,6 +22,7 @@ from appsec_review.interchange import GapCode, ProducerStatus, TASK_RECEIPT_SCHE
 from appsec_review.observability import EventLog, PipelineLog
 from appsec_review.observability.diagnostics import inventory_error_fields
 from appsec_review.observability.spans import configure_operation_sampling, operation_span
+from appsec_review.runtime import capacity
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.runtime import oom_guard as oom_guard_mod
 from appsec_review.runtime.artifacts import (
@@ -542,6 +544,15 @@ def _materialize_retrieval_manifest_slow(
     )
     manifest_sha = file_sha256(manifest_path)
     return manifest_path, manifest_sha, target_snapshot
+
+
+def _with_capacity(method: Callable[..., Any]) -> Callable[..., Any]:
+    """Let one dispatcher per process decide how many model calls and workers a job may run."""
+    @wraps(method)
+    def run(self: "JobRunner", *args: Any, **kwargs: Any) -> Any:
+        with capacity.active(getattr(self.config, "capacity", None)):
+            return method(self, *args, **kwargs)
+    return run
 
 
 class JobRunner:
@@ -1261,6 +1272,7 @@ class JobRunner:
                 traceback_text=traceback_text + "\n" + "".join(traceback.format_exception(exc)),
             )
 
+    @_with_capacity
     def _execute_unit_core(
         self,
         job: Job,
@@ -1584,6 +1596,7 @@ class JobRunner:
         )
         return outcome
 
+    @_with_capacity
     def _execute_handler_attempt_core(
         self, job: Job, claim: Mapping[str, Any]
     ) -> Mapping[str, Any]:

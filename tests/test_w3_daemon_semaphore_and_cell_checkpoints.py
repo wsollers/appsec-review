@@ -956,10 +956,10 @@ def test_wsl_slices_compose_and_readme_20g_services_partition_consistency(tmp_pa
     assert code_loc["cgroup_parent"] == "appsecreview-services.slice"
     assert code_loc["mem_limit"] == "${APPSEC_REVIEW_CODE_LOCATION_MEMORY:-14g}"
     assert code_loc["memswap_limit"] == "${APPSEC_REVIEW_CODE_LOCATION_MEMORY:-14g}"
-    assert code_loc["environment"]["APPSEC_REVIEW_MAX_COPILOT_DAEMONS"] == "${APPSEC_REVIEW_MAX_COPILOT_DAEMONS:-10}"
+    assert code_loc["environment"]["APPSEC_REVIEW_MAX_COPILOT_DAEMONS"] == "${APPSEC_REVIEW_MAX_COPILOT_DAEMONS:-auto}"
     assert (
         code_loc["environment"]["APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS"]
-        == "${APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS:-10}"
+        == "${APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS:-auto}"
     )
 
     host_ns = runpy.run_path(str(REPO_ROOT / "deploy" / "dagster" / "bin" / "host.py"))

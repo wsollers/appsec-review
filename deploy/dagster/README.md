@@ -81,9 +81,11 @@ units). The native daemon's `cgroup-parent` defaults to the actions
 slice; Docker and containerd service drop-ins place their processes in the engine slice.
 Compose places all five services in the services slice (`MemoryMax=20G`). Their individual CPU/RAM/PID
 limits are code location 12/14 GiB/3072, PostgreSQL 1/1 GiB/1024, result cache 0.5/512 MiB/256, webserver
-0.5/1 GiB/512 and daemon 0.5/1 GiB/512 (`APPSEC_REVIEW_MAX_COPILOT_DAEMONS=4` per step subprocess and
-`APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS=10` container-wide). Each container's memory-plus-swap limit
-equals its memory limit.
+0.5/1 GiB/512 and daemon 0.5/1 GiB/512. Each container's memory-plus-swap limit equals its memory limit.
+`APPSEC_REVIEW_MAX_COPILOT_DAEMONS` (per step process) and `APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS`
+(whole container) default to `auto`: the number of Copilot worker processes follows free memory and the
+provider, see `[capacity]` in [job tuning](../../docs/operations/job-tuning.md#how-many-calls-and-workers-run-at-once).
+A number there sets a fixed upper limit.
 Verify kernel limits and actual process membership, not merely the configuration files.
 
 These RAM ceilings are defaults. A host with more memory, or one reviewing a large native target, sets

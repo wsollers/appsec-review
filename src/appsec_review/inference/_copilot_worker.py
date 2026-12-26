@@ -28,6 +28,8 @@ import threading
 import time
 from typing import Any
 
+from appsec_review.config.limits import AUTO
+
 from .errors import ExecutionContractError, ExecutionLimit, FailureCategory, ModelTimeout, ProviderError, failure_category
 
 
@@ -434,11 +436,30 @@ def _can_borrow_in_reduced_mode() -> bool:
     return True
 
 
+def reduced_daemon_cap() -> int:
+    """How many daemons a retry after a memory fault starts with."""
+    return (
+        REDUCED_BORROWED_MAX_COPILOT_DAEMONS
+        if _can_borrow_in_reduced_mode()
+        else REDUCED_MAX_COPILOT_DAEMONS
+    )
+
+
+def _daemons_by_capacity(raw: str) -> int | None:
+    """The pool size from the shared dispatcher, unless a number is configured or none is running."""
+    from appsec_review.runtime import capacity
+
+    active = capacity.dispatcher() if raw in ("", AUTO) else None
+    return active.daemons() if active is not None else None
+
+
 def max_copilot_daemons() -> int:
     reduced = os.environ.get(REDUCED_CONCURRENCY_ENV, "").strip() == "1"
     raw = os.environ.get(MAX_COPILOT_DAEMONS_ENV, "").strip()
     configured: int | None = None
-    if raw:
+    if (sized := _daemons_by_capacity(raw)) is not None:
+        return sized
+    if raw and raw != AUTO:
         try:
             configured = int(raw)
         except ValueError as exc:
@@ -451,11 +472,7 @@ def max_copilot_daemons() -> int:
             )
     if not reduced:
         return DEFAULT_MAX_COPILOT_DAEMONS if configured is None else configured
-    reduced_cap = (
-        REDUCED_BORROWED_MAX_COPILOT_DAEMONS
-        if _can_borrow_in_reduced_mode()
-        else REDUCED_MAX_COPILOT_DAEMONS
-    )
+    reduced_cap = reduced_daemon_cap()
     if configured is None:
         return reduced_cap
     return min(configured, reduced_cap)
@@ -480,8 +497,11 @@ def _idle_ttl_seconds() -> float:
 
 def global_max_copilot_daemons() -> int:
     raw = os.environ.get(GLOBAL_MAX_COPILOT_DAEMONS_ENV, "").strip()
-    if not raw:
-        if os.name != "posix" or _fcntl is None:
+    if raw in ("", AUTO):
+        from appsec_review.runtime import capacity
+
+        # Every process sees the others' daemons in the shared memory reading; no slot is needed.
+        if os.name != "posix" or _fcntl is None or capacity.dispatcher() is not None:
             return 0
         return DEFAULT_GLOBAL_MAX_COPILOT_DAEMONS
     try:
@@ -1297,7 +1317,10 @@ class _CopilotWorkerPool:
         try:
             while True:
                 safety.check_running()
-                if os.environ.get(REDUCED_CONCURRENCY_ENV, "").strip() == "1" and not self._closed:
+                if not self._closed and (
+                    os.environ.get(REDUCED_CONCURRENCY_ENV, "").strip() == "1"
+                    or os.environ.get(MAX_COPILOT_DAEMONS_ENV, "").strip() in ("", AUTO)
+                ):
                     try:
                         refreshed = max_copilot_daemons()
                     except ExecutionContractError:
@@ -1615,6 +1638,11 @@ def last_queue_delay_ms() -> int | None:
 
 def reset_last_queue_delay_ms() -> None:
     _local.last_queue_delay_ms = None
+
+
+def add_queue_delay_ms(milliseconds: int) -> None:
+    """Count another wait before this thread's call as queueing, not as response time."""
+    _local.last_queue_delay_ms = (last_queue_delay_ms() or 0) + milliseconds
 
 
 def _run(operation, timeout_seconds: int | float):
