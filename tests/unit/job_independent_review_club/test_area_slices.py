@@ -1,0 +1,398 @@
+"""Every line of a reviewed file is on the club's board and in the turns, however long the file is."""
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, replace
+import hashlib
+import json
+from pathlib import Path
+import tomllib
+from typing import Any
+
+import pytest
+
+from appsec_review.config.independent_club import IndependentClubSettings, parse_independent_club_settings
+from appsec_review.inference import ModelResult, ReviewModelRequest
+from appsec_review.jobs.job_independent_review_club import manager as club_manager
+from appsec_review.jobs.job_independent_review_club.area_slices import (
+    SLICE_FILE_CHARS,
+    SLICE_ITEM_CHARS,
+    is_data_table,
+    split_file,
+)
+from appsec_review.jobs.job_independent_review_club.coordination import ClubCoordinationStore
+from appsec_review.jobs.job_independent_review_club.dissection_scope import (
+    DissectionBoardScope,
+    assemble_dissection_board,
+)
+from appsec_review.jobs.job_independent_review_club.job import open_club_retrieval_core
+from appsec_review.retrieval import (
+    EntityKind,
+    EntityRecord,
+    IndexBuilder,
+    IndexIdentity,
+    LogicalIdentity,
+    RetrievalCore,
+    SourceLocation,
+    index_fingerprint,
+    write_manifest,
+)
+from appsec_review.review.independent_club import ComponentBoardItem, SourceRange
+from appsec_review.storage import canonical_json, file_sha256
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SNAPSHOT = "5" * 64
+RUN_ID = "2026-12-26-8101"
+LONG = "engine/src/long.cpp"
+TABLE = "engine/src/table_data.cpp"
+SMALL = "engine/src/small.cpp"
+NOTES = "engine/docs/notes.txt"
+RULES = "engine/docs/rules.txt"
+
+
+def _location(path: str, raw: bytes, start: int, end: int) -> SourceLocation:
+    return SourceLocation(
+        target_snapshot=SNAPSHOT, path=path, file_sha256=hashlib.sha256(raw).hexdigest(),
+        start_byte=0, end_byte=len(raw), start_line=start, end_line=end, start_column=1, end_column=1,
+        producer_location={"path": path, "line": start}, mapping_method="source-line-exact", confidence=1.0,
+    )
+
+
+def _shard(run_root: Path, name: str, job: str, entities: list[EntityRecord]) -> IndexIdentity:
+    fingerprint = index_fingerprint(
+        name=name, target_snapshot=SNAPSHOT, producer_artifacts=[{"shard": name}], tool_identity={"job": job},
+        parser_identity="test/1", normalizer_identity="test/1", mapping_identity="test/1",
+    )
+    path = run_root / "data/indices" / name / f"{fingerprint}.sqlite"
+    builder = IndexBuilder(path, name=name, fingerprint=fingerprint, target_snapshot=SNAPSHOT, shard_id=name)
+    for entity in entities:
+        builder.add_entity(entity)
+    builder.add_coverage(name, "complete", None)
+    return IndexIdentity(
+        name, "appsec-review/retrieval-index/2", builder.build(), fingerprint,
+        path.relative_to(run_root).as_posix(), {"job": job}, (), name,
+    )
+
+
+@dataclass
+class _Target:
+    run_root: Path
+    lines: dict[str, list[str]]
+    functions: dict[str, tuple[int, int]]
+    facts: dict[str, int]
+    scope: DissectionBoardScope
+    core: RetrievalCore
+
+
+def _long_file() -> tuple[list[str], list[tuple[str, int, int]]]:
+    """More than 3,000 lines of small functions around one function that no slice can hold."""
+    lines = ["#include <cstdio>", "static int s_Frames;", ""]
+    functions: list[tuple[str, int, int]] = []
+
+    def function(name: str, body: list[str]) -> None:
+        functions.append((name, len(lines) + 1, len(lines) + len(body) + 2))
+        lines.extend([f"int {name}(int Value) {{", *body, "}", ""])
+
+    for number in range(300):
+        function(f"Step{number}", [f"    Value += {number} * s_Frames + {row};" for row in range(6)])
+    function("HandleEverything", [f"    if(Value == {row}) Value = Decode(Value, {row});" for row in range(900)])
+    for number in range(300, 450):
+        function(f"Step{number}", [f"    Value -= {number} * s_Frames + {row};" for row in range(6)])
+    return lines, functions
+
+
+@pytest.fixture
+def target(tmp_path: Path) -> _Target:
+    run_root = tmp_path / "runs" / RUN_ID
+    long_lines, functions = _long_file()
+    assert len(long_lines) > 3_900
+    lines = {
+        LONG: long_lines,
+        TABLE: ["const int gs_aTable[] = {", *(f"    {{0x{n:04x}, {n}, 'a'}}," for n in range(1_500)), "};"],
+        SMALL: ["int Small(int Value) {", "    return Value; // gr\u00f6\u00dfer", "}"],
+        NOTES: ["Some notes."],
+        RULES: ["allow *"],
+        "engine/CMakeLists.txt": ["project(engine)"],
+    }
+    texts = {path: ("\n".join(rows) + "\n").encode("latin-1" if path == SMALL else "utf-8")
+             for path, rows in lines.items()}
+    target_root = tmp_path / "target"
+    for path, text in texts.items():
+        (target_root / path).parent.mkdir(parents=True, exist_ok=True)
+        (target_root / path).write_bytes(text)
+
+    def record(kind: EntityKind, path: str, name: str, start: int, end: int, payload: dict[str, Any]) -> EntityRecord:
+        return EntityRecord(
+            LogicalIdentity.derive(kind, SNAPSHOT, {"path": path, "name": name, "line": start}),
+            name, name, lines[path][start - 1], payload, _location(path, texts[path], start, end),
+        )
+
+    direct = {"admissibility": {"direct_eligible": True}, "scope": {"scope_id": "cpp:engine"}}
+    graph, named_functions, facts = [], {}, {}
+    for name, start, end in [*((name, start, end) for name, start, end in functions), ("Small", 1, 3)]:
+        path = SMALL if name == "Small" else LONG
+        symbol = record(EntityKind.SYMBOL, path, name, start, end, {"kind": "function", "scope": direct["scope"]})
+        sink = record(EntityKind.SINK_SITE, path, f"{name}:sink", end - 1, end - 1,
+                      {**direct, "result": {"sink_class": "memory_copy"}})
+        named_functions[symbol.identity.value] = (start, end)
+        facts[sink.identity.value] = end - 1
+        graph += [symbol, sink, record(EntityKind.SOURCE_SPAN, path, f"{name}:span", start, end, {})]
+    graph.append(record(EntityKind.SINK_SITE, RULES, "rules:sink", 1, 1, direct))
+    component = record(EntityKind.COMPONENT, SMALL, "engine", 1, 1, {
+        "component_id": "engine", "name": "engine", "root": "engine",
+        "manifest": "engine/CMakeLists.txt", "ecosystem": "cpp",
+    })
+    sources = [
+        EntityRecord(
+            LogicalIdentity.derive(EntityKind.SOURCE_FILE, SNAPSHOT, {"path": path}), path, path,
+            text[:2_000].decode("latin-1"), {"path": path}, _location(path, text, 1, len(lines[path])),
+        )
+        for path, text in texts.items()
+    ]
+    manifest = run_root / "data/indices/manifests/accepted.json"
+    write_manifest(manifest, run_id=RUN_ID, target_snapshot=SNAPSHOT, target_root=target_root, indexes=(
+        _shard(run_root, "source", "job_target_catalog", sources),
+        _shard(run_root, "graph", "job_code_graph_index", graph),
+        _shard(run_root, "components", "job_target_catalog", [component]),
+    ))
+    sha = file_sha256(manifest)
+    scope = assemble_dissection_board(run_root=run_root, manifest_path=manifest, manifest_sha256=sha)
+    core = open_club_retrieval_core(
+        run_root, manifest_path=manifest, manifest_sha256=sha,
+        selection=scope.index_selection, read_view_sha256=scope.read_view_sha256,
+    )
+    return _Target(run_root, lines, named_functions, facts, scope, core)
+
+
+def _excerpts(target: _Target, area: ComponentBoardItem, **limits: int) -> tuple[list[dict[str, Any]], list[str]]:
+    meta = club_manager.lookup_sast_blind_entity_meta(target.core, area.entity_ids)
+    _view, labelled = club_manager._build_area_view(area.entity_ids, area.source_paths, entity_meta=meta)
+    excerpts = club_manager.build_inline_module_excerpts(
+        target.core, labelled, area_paths=area.source_paths, own_paths=area.source_paths,
+        source_ranges=area.source_ranges, **limits,
+    )
+    return excerpts, club_manager.unshown_source(target.core, area, labelled, excerpts)
+
+
+def test_turns_show_every_line_of_a_long_file_and_name_every_function_and_fact(target: _Target) -> None:
+    board = target.scope.board_items
+    big_start, big_end = max(target.functions.values(), key=lambda span: span[1] - span[0])
+    for limits in ({}, {
+        "max_file_chars": club_manager._RECONCILE_EXCERPT_MAX_FILE_CHARS,
+        "max_total_chars": club_manager._RECONCILE_EXCERPT_MAX_TOTAL_CHARS,
+    }):
+        shown: Counter[int] = Counter()
+        for area in board:
+            excerpts, missing = _excerpts(target, area, **limits)
+            assert not missing
+            for excerpt in excerpts:
+                assert not excerpt["truncated"]
+                if excerpt["path"] != LONG:
+                    continue
+                first, last = excerpt["start_line"], excerpt["end_line"]
+                assert excerpt["excerpt"].split("\n") == target.lines[LONG][first - 1:last]
+                shown.update(range(first, last + 1))
+        assert set(range(1, len(target.lines[LONG]) + 1)) <= set(shown)
+        repeated = [line for line, count in shown.items() if count > 1]
+        assert repeated and all(big_start < line <= big_end for line in repeated)
+
+    long_areas = [area for area in board if LONG in area.source_paths]
+    assert len(long_areas) > 2
+    for eid, (start, end) in target.functions.items():
+        for area in board:
+            parts = area.ranges_for(LONG)
+            if parts and (start, end) != (1, 3):
+                assert (eid in area.entity_ids) is any(part.touches(start, end) for part in parts)
+    assert set(target.functions) | set(target.facts) <= {eid for area in board for eid in area.entity_ids}
+    # Functions that fit are not divided.
+    cuts = {part.start_line for area in long_areas for part in area.ranges_for(LONG)} - {1}
+    assert not [span for span in target.functions.values() if span != (big_start, big_end)
+                and any(span[0] < cut <= span[1] for cut in cuts)]
+
+
+def test_slices_of_one_file_are_separate_areas_and_keep_their_lines_in_the_store(
+    target: _Target, tmp_path: Path,
+) -> None:
+    board = target.scope.board_items
+    assert len({area.area_id for area in board}) == len(board)
+    assert len({area.name for area in board}) == len(board)
+    store = ClubCoordinationStore(tmp_path / "club.sqlite", run_id=RUN_ID, attempt_id="attempt_0001")
+    store.seed_board(board)
+    stored = {row["area_id"]: row for row in store.list_board()}
+    published = {row["area_id"]: row for row in json.loads(json.dumps(target.scope.to_dict()))["board_items"]}
+    for area in board:
+        ranges = [part.to_dict() | {"path": part.path} for part in area.source_ranges]
+        assert [dict(row) for row in stored[area.area_id].get("source_ranges", ())] == ranges
+        assert [dict(row) for row in published[area.area_id].get("source_ranges", ())] == ranges
+
+
+def test_a_data_table_is_skipped_with_a_record_and_a_table_with_code_is_not(target: _Target) -> None:
+    assert not any(TABLE in area.source_paths for area in target.scope.board_items)
+    rows = {row["path"]: row for row in target.scope.to_dict()["skipped_sources"]}
+    assert rows[TABLE]["lines"] in {len(target.lines[TABLE]), len(target.lines[TABLE]) + 1}
+    assert "data table" in rows[TABLE]["reason"]
+    assert any(gap["scope_id"] == TABLE for gap in target.scope.producer_gaps)
+
+    assert is_data_table(target.lines[TABLE], has_function=False)
+    assert not is_data_table([*target.lines[TABLE], "int Get(int i) { return gs_aTable[i]; }"], has_function=False)
+    assert not is_data_table(target.lines[TABLE], has_function=True)
+
+
+def test_documentation_is_skipped_with_a_record_unless_it_holds_a_direct_fact(target: _Target) -> None:
+    on_board = {path for area in target.scope.board_items for path in area.source_paths}
+    skipped = {row["path"] for row in target.scope.to_dict()["skipped_sources"]}
+    assert NOTES in skipped and NOTES not in on_board
+    assert RULES in on_board and RULES not in skipped
+
+
+def test_text_in_another_encoding_is_shown(target: _Target) -> None:
+    area = next(area for area in target.scope.board_items if SMALL in area.source_paths)
+    excerpts, missing = _excerpts(target, area)
+    assert not missing
+    text = next(excerpt["excerpt"] for excerpt in excerpts if excerpt["path"] == SMALL)
+    assert text.split("\n")[:3] == ["int Small(int Value) {", "    return Value; // gr\ufffd\ufffder", "}"]
+
+
+def test_source_spans_of_a_slice_lie_in_its_lines(target: _Target) -> None:
+    for area in target.scope.board_items:
+        parts = area.ranges_for(LONG)
+        if not parts:
+            continue
+        found: dict[str, dict[str, Any]] = {}
+        spans = club_manager.lookup_sast_blind_area_source_spans(
+            target.core, [LONG], area_id=area.area_id, meta_out=found, source_ranges=parts,
+        )
+        assert spans
+        for eid in spans:
+            first, _dash, last = found[eid]["lines"].partition("-")
+            assert any(part.touches(int(first), int(last)) for part in parts)
+
+
+def test_the_excerpt_cache_drops_what_was_used_longest_ago() -> None:
+    size = club_manager._held_bytes([{"excerpt": "x" * 1_000}])
+    cache = club_manager._ExcerptCache(budget=2 * size)
+    for key in ("a", "b"):
+        cache.put(key, [{"excerpt": key * 1_000}])
+    assert cache.get("a")
+    cache.put("c", [{"excerpt": "c" * 1_000}])
+    assert cache.get("a") and cache.get("c") and cache.get("b") is None
+    assert cache.used == 2 * size
+    cache.put("huge", [{"excerpt": "x" * 10_000}])
+    assert cache.get("huge") is None and cache.used == 0
+
+
+def test_a_line_longer_than_a_slice_is_split_by_characters() -> None:
+    lines = ["int a;", "x" * (3 * SLICE_FILE_CHARS), "int b;"]
+    ranges = split_file("min.js", lines)
+    covered = "".join(lines[1][part.start_char:part.end_char] for part in ranges if part.end_char)
+    assert covered == lines[1]
+    assert {part.start_line for part in ranges} == {1, 2, 3}
+    assert all(part.end_char - part.start_char <= SLICE_FILE_CHARS for part in ranges)
+    assert SLICE_ITEM_CHARS <= club_manager._RECONCILE_EXCERPT_MAX_TOTAL_CHARS
+
+
+def test_a_followup_reads_lines_outside_all_parts_of_the_area() -> None:
+    lines = [f"int g_Line{number};" for number in range(1, 1_001)]
+    parts = (SourceRange("a.cpp", 201, 400), SourceRange("a.cpp", 401, 600))
+    wanted = club_manager._wanted_outside_parts
+    assert wanted(lines, parts, [(150, 700)], "", search=False) == [(150, 200), (601, 700)]
+    assert wanted(lines, parts, [(300, 500)], "", search=False) == []
+    assert wanted(lines, parts, [], "What does g_Line900 hold?", search=True) == [(888, 912)]
+    assert wanted(lines, parts, [], "what comes next?", search=True) == [(1, 200), (601, 800)]
+
+
+def test_a_file_that_a_turn_could_not_read_counts_as_unshown(
+    target: _Target, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    area = next(area for area in target.scope.board_items if SMALL in area.whole_paths)
+    others = set(area.source_paths) - {SMALL}
+    meta = club_manager.lookup_sast_blind_entity_meta(target.core, area.entity_ids)
+    _view, labelled = club_manager._build_area_view(area.entity_ids, area.source_paths, entity_meta=meta)
+    assert any(row["kind"] == "source_file" and row["path"] == SMALL for row in labelled)
+
+    def unshown(recorded: set[str]) -> list[str]:
+        return club_manager.unshown_source(target.core, area, labelled, [], recorded=recorded)
+
+    monkeypatch.setattr(RetrievalCore, "read_source_lines", lambda _self, **_: (None, "source file unavailable"))
+    assert unshown(others) == [SMALL]
+    assert unshown({*others, SMALL}) == []
+    monkeypatch.setattr(RetrievalCore, "read_source_lines", lambda _self, **_: ({"lines": [""]}, None))
+    assert unshown(others) == []
+
+
+def _settings() -> IndependentClubSettings:
+    raw = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    parsed = parse_independent_club_settings(raw["jobs"]["job_independent_review_club"]["settings"])
+    return replace(parsed, teams=1, max_concurrent_inflight_calls=2, max_areas_per_run=1, max_reanalysis_bounces=0)
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["complete", "cut"])
+def test_an_area_is_reviewed_only_if_its_turns_showed_all_of_its_source(
+    target: _Target, monkeypatch: pytest.MonkeyPatch, cut: bool,
+) -> None:
+    import appsec_review.review.cells as cells
+
+    monkeypatch.setattr(cells.time, "sleep", lambda _seconds: None)
+    if cut:
+        monkeypatch.setattr(club_manager, "_RECONCILE_EXCERPT_MAX_TOTAL_CHARS", 20_000)
+    configuration = target.run_root / "data/configuration"
+    configuration.mkdir(parents=True)
+    resolved = canonical_json({"jobs": {"job_inference_security_review": {"settings": {"source_dispositions": {}}}}})
+    digest = hashlib.sha256(resolved).hexdigest()
+    (configuration / "resolved.json").write_bytes(resolved)
+    (configuration / "manifest.json").write_bytes(canonical_json({
+        "schema": "appsec-review/run-configuration/2", "resolved_sha256": digest,
+        "resolved": {"path": "resolved.json", "sha256": digest},
+    }))
+    area = next(item for item in target.scope.board_items if len(item.ranges_for(LONG)) == 2)
+    scope = replace(target.scope, board_items=(area,))
+
+    tasks: list[str] = []
+
+    def infer(request: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        task = request.task_input.get("task")
+        tasks.append(str(task))
+        if task == "select_and_frame_area":
+            result: dict[str, Any] = {
+                "schema": "appsec-review/club-lead-selection/1", "area_id": area.area_id,
+                "selection_reason": "Only area.", "outside_in_question": "Contract?",
+                "inside_out_question": "Callers?", "shared_boundaries_noted": [],
+            }
+        elif task == "reconcile_readings":
+            result = {
+                "schema": "appsec-review/club-lead-reconciliation/1", "outcome": "no_claim",
+                "reconciliation_summary": "Nothing found.", "propositions": [], "cross_team_questions": [],
+                "followup_requests": [],
+            }
+        elif request.role in {"club_outside_in_reviewer", "club_inside_out_reviewer"}:
+            result = {
+                "schema": "appsec-review/club-reviewer-observation/1",
+                "direction": "outside_in" if request.role == "club_outside_in_reviewer" else "inside_out",
+                "prediction": "Values are bounded.", "observation_summary": "They are.", "citations": ["A1"],
+                "strongest_counterevidence": "None.", "counterevidence_citations": [],
+                "uncertainty_and_limits": "None.", "missing_fact": None, "missing_supplier": None,
+            }
+        else:
+            result = {"schema": "appsec-review/club-blue-challenge/1", "challenges": []}
+        raw = json.dumps({"schema": request.schema, "action": "final", "result": result})
+        return ModelResult(proposal=json.loads(raw), input_tokens=40, output_tokens=20, raw_response=raw)
+
+    attempt = target.run_root / "jobs/job_independent_review_club/default/attempt_0001"
+    attempt.mkdir(parents=True)
+    manager = club_manager.ClubManager(
+        run_root=target.run_root, attempt_root=attempt, repository_root=REPO_ROOT, run_id=RUN_ID,
+        attempt_id="attempt_0001", settings=_settings(), scope=scope, core=target.core, infer=infer,
+        retry_backoff_seconds=(),
+    )
+    named = {eid for eid in area.entity_ids if eid.startswith(("asr:symbol:", "asr:sink_site:"))}
+    assert named and named <= set(manager._cached_area_constructs(area))
+    result = manager.run()
+
+    unshown = [gap for gap in result.producer_gaps if "did not show all of the area's source" in str(gap["reason"])]
+    states = {row["area_id"]: row["state"] for row in result.board_document["board_items"]}
+    assert bool(unshown) is cut
+    assert (states[area.area_id] == "closed") is not cut
+    # An area that stays open is not tried again and again.
+    assert Counter(tasks) == Counter({
+        "select_and_frame_area": 1, "outside_in_reading": 1, "inside_out_reading": 1, "reconcile_readings": 1,
+    })

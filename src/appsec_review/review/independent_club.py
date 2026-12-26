@@ -173,6 +173,41 @@ class PiiMetadataRef:
         return asdict(self)
 
 
+@dataclass(frozen=True, slots=True, order=True)
+class SourceRange:
+    """The 1-based, inclusive lines of one file that a board area is assigned.
+
+    ``start_char``/``end_char`` are set only when a single line is longer than a slice: the range is
+    then that one line's characters ``[start_char:end_char]``.
+    """
+
+    path: str
+    start_line: int
+    end_line: int
+    start_char: int = 0
+    end_char: int = 0
+
+    def __post_init__(self) -> None:
+        if not self.path or not 1 <= self.start_line <= self.end_line:
+            raise ValueError("invalid source range")
+        if self.end_char and (self.start_line != self.end_line or not 0 <= self.start_char < self.end_char):
+            raise ValueError("a character range needs exactly one line")
+
+    def touches(self, start_line: int, end_line: int | None = None) -> bool:
+        return start_line <= self.end_line and (end_line or start_line) >= self.start_line
+
+    def to_dict(self) -> dict[str, Any]:
+        body: dict[str, Any] = {"path": self.path, "start_line": self.start_line, "end_line": self.end_line}
+        if self.end_char:
+            body.update(start_char=self.start_char, end_char=self.end_char)
+        return body
+
+
+def source_ranges_from(rows: Any) -> tuple[SourceRange, ...]:
+    """Read ``source_ranges`` of a serialized board item; boards written before slicing have none."""
+    return tuple(SourceRange(**row) for row in rows or ())
+
+
 @dataclass(frozen=True, slots=True)
 class ComponentBoardItem:
     area_id: str
@@ -191,9 +226,23 @@ class ComponentBoardItem:
     source_paths: tuple[str, ...]
     state: AreaState = AreaState.AVAILABLE
     claimed_by_team: str | None = None
+    # Files of ``source_paths`` this area reviews only in part. A path without a range is assigned whole.
+    source_ranges: tuple[SourceRange, ...] = ()
+
+    def ranges_for(self, path: str) -> tuple[SourceRange, ...]:
+        return tuple(item for item in self.source_ranges if item.path == path)
+
+    @property
+    def whole_paths(self) -> tuple[str, ...]:
+        """The files of the area that are not split."""
+        return tuple(sorted(set(self.source_paths) - {item.path for item in self.source_ranges}))
 
     def to_dict(self) -> dict[str, Any]:
         body = asdict(self)
+        if self.source_ranges:
+            body["source_ranges"] = [item.to_dict() for item in self.source_ranges]
+        else:
+            del body["source_ranges"]
         body["selection_provenance"] = self.selection_provenance.value
         body["state"] = self.state.value
         for key in ("behavior_tags", "available_sources", "missing_sources", "shared_boundaries",

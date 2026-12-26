@@ -95,10 +95,11 @@ delivered evidence to a worker. Always verify
 In both Dagster's `wave1_review` job (`scripts/review-start.sh --profile <profile> --target <name>`)
 and direct `appsec-review start --target <path>`, `job_independent_review_club` runs after
 `job_review_data_indexing`, `job_document_issue_analysis`, and non-SAST producers and before
-`job_inference_security_review` (see [`wave1-review.md`](wave1-review.md)). Board assembly coalesces
-`:m01..` slice partitions, excludes zero-code scaffolding areas, builds a `128`-symbol callable-first
-area view (`MAX_AREA_SYMBOLS = 128`, `MAX_AREA_NON_CALLABLE_SYMBOLS = 16`), and attaches DFD
-`/api/...` route peer summaries. Turn-0
+`job_inference_security_review` (see [`wave1-review.md`](wave1-review.md)). Board assembly packs the
+files of a component into `:m01..` areas and divides large files at function boundaries, so that the
+turns show every line of an area (`area_slices.py`), names every function, direct graph fact and guard
+of those lines, excludes zero-code scaffolding areas with a record, and attaches DFD `/api/...` route
+peer summaries. The number of areas therefore grows with the size of the target. Turn-0
 `select_and_frame_area` routes to `models.astra` when configured, Turn-1 area packages inject
 SAST-blind `module_dfd_threat_boundaries`, the pinned `asvs-5.0.0-r2` ASVS -> `FM-*` -> MITRE
 CWE/CAPEC/ATT&CK `asvs_mitre_crosswalk`, and first-party `module_binary_dissection`

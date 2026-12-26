@@ -551,7 +551,7 @@ def test_board_excludes_zero_code_scaffolding_coalesces_stems_and_surfaces_dfd_r
         "docs/overview.md": "# Service docs\n",
         "postman/platform.postman_collection.json": '{"info": {"name": "Platform API"}, "item": []}\n',
         "records/sample_event_01.json": '{"event": "login", "sample": true}\n',
-        # Multi-stem C++ service (6 small stems -> must coalesce into 2 multi-stem slices, NOT 6 islands!)
+        # Multi-stem C++ service (6 small stems -> must coalesce into one area, NOT 6 islands!)
         "services/engine/economy.cpp": (
             "int award_player_coins(const char* player_id, int delta) {\n"
             '    return http_post_json("http://storage.internal/api/economy/grant", player_id, delta);\n'
@@ -648,9 +648,9 @@ def test_board_excludes_zero_code_scaffolding_coalesces_stems_and_surfaces_dfd_r
     ):
         assert excluded_p not in all_board_paths, f"scaffolding path leaked onto board: {excluded_p}"
 
-    # Real code and deployable areas are preserved, and 6 engine stems coalesce into 2 multi-stem slices!
-    engine_slices = [item for item in scope.board_items if item.area_id.startswith("area:partition:services:engine:m")]
-    assert len(engine_slices) == 2
+    # Real code and deployable areas are preserved, and the 6 small engine stems share one area!
+    engine_slices = [item for item in scope.board_items if item.area_id.startswith("area:partition:services:engine")]
+    assert len(engine_slices) == 1
     assert sum(len(item.source_paths) for item in engine_slices) == 6
     assert any("storage/catalog.py" in item.source_paths for item in scope.board_items)
     assert any("deploy/Dockerfile" in item.source_paths for item in scope.board_items)

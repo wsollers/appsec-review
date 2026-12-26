@@ -2923,7 +2923,9 @@ class RetrievalCore:
             return [result], [], False, 0
         return self._execute("read_excerpt", parameters, operation)
 
-    def read_source_lines(self, *, identity: str) -> tuple[dict[str, Any] | None, str | None]:
+    def read_source_lines(
+        self, *, identity: str, replace_invalid: bool = False,
+    ) -> tuple[dict[str, Any] | None, str | None]:
         """Every line of the verified source file that holds ``identity``'s accepted location.
 
         Returns ``({"location": ..., "lines": [...]}, None)`` or ``(None, reason)``. Like
@@ -2931,7 +2933,9 @@ class RetrievalCore:
         run-bound generated-source custody. Both paths verify the source digest, UTF-8,
         and byte bound. Generated paths never fall back to the target tree. Review-package
         spans are therefore always read through an accepted, resolving entity.
+        ``replace_invalid`` returns text that is not UTF-8 with U+FFFD for each unknown byte.
         """
+        from .source_resolution import source_lines
         parsed = LogicalIdentity.parse(identity)
         found = self._find_for_excerpt(identity, parsed)
         if found["status"] == "timeout":
@@ -2949,7 +2953,7 @@ class RetrievalCore:
         except (OSError, ValueError) as exc:
             return None, str(exc)
         try:
-            lines = data.decode("utf-8").splitlines()
+            lines = source_lines(data, replace_invalid=replace_invalid)
         except UnicodeDecodeError:
             return None, "source excerpt is not UTF-8 text"
         return {"location": dict(location), "lines": lines}, None

@@ -676,9 +676,19 @@ Source: [job handler](../../src/appsec_review/jobs/job_independent_review_club/j
    (`dissection_scope.py`) using structural topology, entrypoints, sinks, and change/environment
    signals without scanner findings. `coordination.max_areas_per_run` is `"all"` by default: every
    eligible area goes on the board, most exposed first ([T-5275](../TODO.md)). A number caps the board
-   and records what it leaves out. Per-area bounds limit one item only: an area whose symbol, debug,
-   graph and build facts exceed 192 names is still reviewed, and a gap says how many areas are in
-   that state.
+   and records what it leaves out.
+   - **Slices.** An area holds what one turn can show in full, so a large file is divided at function
+     boundaries over several areas (`area:<component>:m01`, `:m02`, ..., `area_slices.py`). The board
+     item records the lines of each part in `source_ranges`; a file without an entry there belongs to
+     the area as a whole. Every line of a file is in one area. A function longer than a part is divided
+     with a short overlap, and a part that does not begin at line 1 also shows the first lines of its
+     file, marked as context (`file_header_context`).
+   - **Names.** An area names every function, direct graph fact, guard and located build fact of its
+     lines. Constants, types, fields, debug records and build actions without a file are named as
+     examples, and a gap counts the others.
+   - **Skipped files.** Pure data tables and long static text without code are not reviewed. The board
+     lists each of them with its number of lines and the reason (`skipped_sources`), and a gap names it.
+     A file with a function or a direct graph fact is never skipped.
 4. Write `dissection-board.json` (`appsec-review/independent-club-board/1`) under
    `out/club_board_and_coverage/` with scope IDs, file manifests, source SHA-256 digests, and
    coverage dispositions. Zero eligible first-party areas yields `NOT_APPLICABLE`.
@@ -776,8 +786,12 @@ in `O(1)` memory:
 
 - Coverage bounds and optional inputs: unavailable optional non-SAST structural/context shards
   (C/C++ symbols, debug/binary indices, CPG, change context, build/CI/document analysis),
-  an explicit `max_areas_per_run` number or per-area name bounds on large corpora, and exhausted
+  an explicit `max_areas_per_run` number, skipped data tables and static text, and exhausted
   follow-up, cross-team question, or total model-call budgets (`COMPLETED_WITH_GAPS`).
+- Source that was not shown: before each turn the club compares the excerpts with the lines the area
+  is responsible for. If a line is missing, or a file could not be read, a gap names it and the area
+  stays unfinished instead of being closed as reviewed. A file the board itself could not read has its
+  own gap from the start and does not keep the area open.
 - Unfinished work: every board area ends as done, failed or waiting, and the three counts must add
   up to the board (`work_accounting` in the board document, `areas_unfinished` and `work_complete`
   in `accounting.json`). An area left by the deadline, a used-up budget or a failed reading is
