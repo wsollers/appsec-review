@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from appsec_review.container_runtime.executor import CommandOutcome, ContainerExecutor
 from appsec_review.jobs.job_post_build_security_assessment.peelf_dissection import (
     PEELF_DISSECTION_SCHEMA,
@@ -14,6 +16,7 @@ from appsec_review.jobs.job_post_build_security_assessment.peelf_dissection impo
     _MAX_DISSECT_FUNCTIONS,
     extract_indexable_dissected_functions,
     harvest_peelf_binary_dissection,
+    summarize_case_peelf_dissection,
     is_boilerplate_or_stl_symbol,
     is_system_header_location,
     select_dangerous_imports,
@@ -450,3 +453,101 @@ def test_harvest_peelf_binary_dissection_forwards_record_to_trace_and_dissect(tm
     assert extracted[0]["matched_source_path"] == "src/udp_server.cpp"
     assert extracted[0]["matched_line"] == 84
     assert extracted[0]["dominating_guards"][0]["source_location"] == "src/udp_server.cpp:84"
+
+
+def _run_viewer(
+        tmp_path: Path, fmt: str, outcome: Any, *, imports: tuple[str, ...] = ("memcpy",),
+) -> tuple[list[Any], list[list[str]], list[tuple[str, ...]]]:
+    """Dissect one binary that has symbols, once per recorded import.
+
+    ``outcome(pass, has_symbols)`` is the viewer's exit code.
+    """
+    run_root = tmp_path / "run"
+    run_root.mkdir()
+    binary = run_root / "app.bin"
+    binary.write_bytes(b"\x7fELF" if fmt == "ELF" else b"MZ")
+    (run_root / ("app.debug" if fmt == "ELF" else "app.pdb")).write_bytes(b"symbols")
+    record = {"artifact_id": "app", "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "format": fmt,
+              "kind": "executable", "symbols": {"defined_names": ["parse_frame"]}}
+    calls: list[tuple[str, ...]] = []
+
+    class FakeExec(ContainerExecutor):
+        def _docker_bind_source(self, path: Path) -> Path:
+            return path
+
+    def runner(argv: tuple[str, ...], timeout: float) -> CommandOutcome:
+        if argv[1:3] == ("image", "inspect"):
+            return CommandOutcome(0, b"sha256:" + b"12" * 32, b"")
+        if "run" not in argv:
+            return CommandOutcome(0, b"", b"")
+        calls.append(tuple(argv))
+        name = Path(argv[argv.index("--output") + 1]).stem
+        code = outcome(name, "--debug-file" in argv)
+        if code == 0:
+            spec = next(argv[i + 1] for i, v in enumerate(argv) if v == "--mount" and "dst=/scratch" in argv[i + 1])
+            document = {"binary": {"arch": "x86-64"}, "runs": [{"results": []}]} if name == "audit" else {}
+            (Path(spec.split("src=", 1)[1].split(",dst=")[0]) / f"{name}.json").write_text(json.dumps(document))
+        return CommandOutcome(code, b"", b"", oom_killed=code == 137)
+
+    cache: dict[Any, Any] = {}
+    summaries, failures = [], []
+    for imported in imports:
+        messages: list[str] = []
+        summaries.append(harvest_peelf_binary_dissection(
+            binary, record={**record, "imports": [imported]}, run_root=run_root, repository_root=ROOT,
+            scratch_parent=run_root / "scratch",
+            executor_factory=lambda catalog, root: FakeExec(catalog, root, runner=runner),
+            dissection_cache=cache, failures=messages))
+        failures.append(messages)
+    return summaries, failures, calls
+
+
+def _passes(calls: list[tuple[str, ...]]) -> list[tuple[str, bool]]:
+    return [(Path(argv[argv.index("--output") + 1]).stem, "--debug-file" in argv) for argv in calls]
+
+
+@pytest.mark.parametrize("fmt", ["ELF", "PE"])
+def test_a_killed_trace_and_dissect_pass_are_named_gaps_that_a_duplicate_binary_repeats(tmp_path: Path, fmt: str) -> None:
+    summaries, failures, calls = _run_viewer(
+        tmp_path, fmt, lambda name, symbols: 0 if name == "audit" else 137, imports=("memcpy", "memcpy"))
+
+    assert _passes(calls) == [("audit", True), ("trace", True), ("trace", False), ("dissect", False)]
+    assert all(argv[argv.index("--memory") + 1] == "4g" for argv in calls)
+    assert failures[0] == failures[1]
+    missing = [message for message in failures[0] if "gave no result" in message]
+    assert len(missing) == 2
+    assert "sink-trace pass" in missing[0] and "function pass" in missing[1]
+    assert all("memory limit" in message and "must not be read as an absence of findings" in message
+               for message in missing)
+    for summary in summaries:
+        assert summary["functions"] == summary["sink_traces"] == []
+        assert summary["architecture"] == "x86-64"
+        assert summary["gaps"] == failures[0]
+    case = summarize_case_peelf_dissection([{"artifact_id": "app", "peelf_binary_dissection": summaries[0]}])
+    assert case["binaries"][0]["gaps"] == failures[0]
+
+
+@pytest.mark.parametrize(("code", "expected", "message"), [
+    (137, [("audit", True), ("trace", True), ("trace", False), ("dissect", False)],
+     "without the companion symbol file"),
+    # Exit code 1 answers the query, so the symbols stay in use for the next pass.
+    (1, [("audit", True), ("trace", True), ("dissect", True)], "no requested symbol resolves"),
+])
+def test_only_a_viewer_that_could_not_finish_drops_the_symbols(
+        tmp_path: Path, code: int, expected: list[tuple[str, bool]], message: str) -> None:
+    (summary,), (failures,), calls = _run_viewer(
+        tmp_path, "PE", lambda name, symbols: code if name == "trace" and symbols else 0)
+    assert _passes(calls) == expected
+    assert len(failures) == 1 and message in failures[0]
+    assert summary["gaps"] == failures
+
+
+def test_a_complete_dissection_has_no_gaps_field(tmp_path: Path) -> None:
+    (summary,), (failures,), _ = _run_viewer(tmp_path, "PE", lambda name, symbols: 0)
+    assert failures == [] and "gaps" not in summary
+
+
+def test_a_result_is_not_reused_for_a_record_that_asks_for_other_functions(tmp_path: Path) -> None:
+    _, _, calls = _run_viewer(tmp_path, "ELF", lambda name, symbols: 0, imports=("memcpy", "system"))
+    sinks = [argv[argv.index("--trace-to") + 1] for argv in calls if "--trace-to" in argv]
+    assert sinks == ["memcpy", "system"]

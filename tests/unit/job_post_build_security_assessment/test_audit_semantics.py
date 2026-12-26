@@ -10,6 +10,7 @@ import pytest
 
 from appsec_review.inference import ModelResult
 from appsec_review.jobs.job_post_build_security_assessment import assessment, build_job
+from appsec_review.jobs.job_post_build_security_assessment.build_configuration import recorded_build_configuration
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_json, file_sha256
 from tests.unit.job_post_build_security_assessment.test_handlers import (
@@ -62,6 +63,7 @@ def test_family_load_and_provenance_use_admitted_build_products(tmp_path, state)
         return
     case = next(iter(loaded["cases"].values()))
     assert case["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert case["build_configuration"] == "unknown"
     unit_id = "provenance.native_units"
     assert unit_id in handlers
     result = handlers[unit_id](UnitContext(
@@ -240,6 +242,60 @@ def _through_index(ctx, state, *, infer=None):
     for stage in ("provenance", "inspection", "deterministic", "inference", "index"):
         result = _stage(ctx, state, stage, infer=infer)
     return result
+
+
+@pytest.mark.parametrize(("receipt", "expected"), [
+    ({"recipe": {"configure_commands": [["cmake", "-S", ".", "-DCMAKE_BUILD_TYPE=Debug"]],
+                 "build_commands": [["cmake", "--build", "build"]]}}, "Debug"),
+    ({"recipe": {"build_commands": [["sh", "-c", "cmake -D CMAKE_BUILD_TYPE:STRING='Release' . && make"]]}}, "Release"),
+    ({"recipe": {"configure_commands": [["cmake", "-G", "Ninja Multi-Config", "."]],
+                 "build_commands": [["cmake", "--build", ".", "--config", "Debug"]]}}, "Debug"),
+    ({"recipe": {"build_commands": [["dotnet", "publish", "-c", "Release", "-p:Configuration=Release"]]}}, "Release"),
+    ({"windows_msvc": {"configuration": "Debug"}}, "Debug"),
+    ({"build_system": "windows_script", "commands": [{"argv": [
+        "powershell.exe", "-NoProfile", "-File", "C:\\src\\build.ps1", "-Configuration", "Debug"]}]}, "Debug"),
+    ({"build_system": "windows_script", "commands": [{"argv": [
+        "cmd.exe", "/d", "/c", "C:\\src\\build.bat", "x64", "debug"]}]}, "debug"),
+    # The script's name is not a statement of what it built.
+    ({"build_system": "windows_script", "commands": [{"argv": [
+        "cmd.exe", "/d", "/c", "C:\\src\\build-release.bat"]}]}, "unknown"),
+    ({"recipe": {"build_commands": [["msbuild", "a.sln", "/p:Configuration=Debug"],
+                                    ["msbuild", "b.sln", "/p:Configuration=Release"]]}}, "unknown"),
+    ({"recipe": {"build_commands": [["make", "-C", "src"]]}}, "unknown"),
+    ({"recipe": None}, "unknown"),
+    (None, "unknown"),
+])
+def test_recorded_build_configuration_never_guesses(receipt, expected):
+    assert recorded_build_configuration(receipt) == expected
+
+
+@pytest.mark.parametrize(("case", "expected"), [
+    ({"build_receipt": {"recipe": {"configure_commands": [["cmake", ".", "-DCMAKE_BUILD_TYPE=Debug"]]}}}, "Debug"),
+    ({"build_configuration": "Release"}, "Release"),
+    ({}, "unknown"),
+])
+def test_every_indexed_record_carries_the_accepted_build_configuration(tmp_path, case, expected):
+    ctx, _, state = _fixture(tmp_path)
+    state["load.accepted_cpp_build"]["cases"]["case"].update(case)
+    _through_index(ctx, state)
+    value = state["inference.native_units"]["projects"]["case"]
+    document = json.loads((ctx.run_root / value["artifact"]["path"]).read_text())
+    document["observations"] = [{"observation_id": "observation", "claim": "claim", "check_id": "elf.pie",
+                                 "scope": "link", "evidence_ids": [], "validation": "UNVALIDATED"}]
+    path = ctx.attempt_root / "inference.json"
+    atomic_json(path, document)
+    value.update(document, artifact={"path": path.relative_to(ctx.run_root).as_posix(),
+                                     "sha256": file_sha256(path), "size_bytes": path.stat().st_size})
+    result = _stage(ctx, state, "index")
+    with sqlite3.connect(ctx.run_root / result["artifact"]["path"]) as db:
+        labels = {}
+        for producer, label in db.execute("""
+                SELECT json_extract(payload_json, '$.producer'), json_extract(payload_json, '$.configuration')
+                FROM entities WHERE json_extract(payload_json, '$.configuration') IS NOT NULL"""):
+            labels.setdefault(producer, set()).add(label)
+    assert {"job_cpp_compiled_analysis", "deterministic-build-security-rules", "bounded_inference",
+            "job_post_build_security_assessment"} <= set(labels)
+    assert set().union(*labels.values()) == {expected}
 
 
 @pytest.mark.parametrize("ambiguous", [False, True])

@@ -15,6 +15,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
 import copy
 from dataclasses import replace
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -33,6 +34,7 @@ from appsec_review.container_runtime.executor import (
     ImageUnavailableError,
 )
 from appsec_review.runtime.configuration import configuration_snapshot
+from appsec_review.storage import canonical_json
 
 TOOL_ID = "tool-exe-viewer"
 PEELF_DISSECTION_SCHEMA = "peelf_dissection/1"
@@ -184,6 +186,9 @@ _SECURITY_SYMBOL_RE = re.compile(
 
 # A 169 MB symbol file produced a 105 MiB audit; the published summary stays bounded.
 _MAX_JSON_OUTPUT_BYTES = 128 * 1024 * 1024
+# The catalog's uniform scanner limit is too small for a binary of a few hundred MB: the viewer's
+# memory use follows the size of the binary and its symbols, not the number of queries in a pass.
+_VIEWER_MEMORY = "4g"
 _MAX_DISSECT_FUNCTIONS = 16
 _MAX_TRACE_SINKS = 8
 _MAX_LOCALS_PER_FUNCTION = 10
@@ -830,11 +835,14 @@ def summarize_peelf_dissection_bundle(
 ) -> dict[str, Any]:
     """Construct a bounded, deterministic ``peelf_binary_dissection`` summary record."""
     binary_meta = audit_doc.get("binary") if isinstance(audit_doc.get("binary"), Mapping) else {}
+    target_profile = audit_doc.get("target_profile") if isinstance(audit_doc.get("target_profile"), Mapping) else {}
     arch = str(
         (dissect_doc or {}).get("architecture")
         or (trace_doc or {}).get("architecture")
         or binary_meta.get("architecture")
+        or binary_meta.get("arch")
         or audit_doc.get("architecture")
+        or target_profile.get("architecture")
         or "unknown"
     )[:64]
 
@@ -1727,6 +1735,7 @@ def summarize_case_peelf_dissection(records: Sequence[Mapping[str, Any]]) -> dic
             "sink_traces": list(dissection.get("sink_traces") or ())[:6],
             "clr": dissection.get("clr"),
             "rtti": dissection.get("rtti"),
+            **({"gaps": list(dissection["gaps"])} if dissection.get("gaps") else {}),
         })
     if not entries:
         return None
@@ -1783,7 +1792,7 @@ def has_companion_debug_file(binary_path: Path) -> bool:
     return any(cand.is_file() and not cand.is_symlink() for cand in _companion_debug_candidates(binary_path))
 
 
-# The largest symbol file the viewer has processed within the tool's 1 GiB limit is 161 MiB.
+# The largest symbol file the viewer has processed within 1 GiB of memory is 161 MiB.
 _MAX_COMPANION_DEBUG_BYTES = 170 * 1024 * 1024
 
 
@@ -1809,6 +1818,7 @@ def _find_companion_debug_files(
     return found[:2]
 
 
+_QUERY_FAILURE = "the viewer exited with code 1, as it does when no requested symbol resolves"
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 _DISSECTION_CACHE_MAX = 128
 _DISSECTION_CACHE_LOCK = threading.RLock()
@@ -1839,7 +1849,9 @@ def harvest_peelf_binary_dissection(
 ) -> dict[str, Any] | None:
     """Run ``tool-exe-viewer`` on ``binary_path`` when available, returning a bounded summary.
 
-    ``failures`` receives a message when the tool ran but its result could not be used. An
+    ``failures`` receives a message when the tool ran but its result could not be used, or could be
+    used only without symbols. When a summary is still returned its ``gaps`` lists the same
+    messages, so an empty ``functions`` or ``sink_traces`` is never mistaken for a clean result. An
     unavailable tool or an ineligible binary adds nothing.
     """
     failures = [] if failures is None else failures
@@ -1892,16 +1904,21 @@ def harvest_peelf_binary_dissection(
             tool.tag,
             tool.version,
             str(tool.expected_image_id or ""),
+            # These choose the sinks and functions to ask for, and can differ for identical bytes.
+            hashlib.sha256(canonical_json({field: record.get(field) for field in (
+                "imports", "exports", "symbols", "entry_to_sink_traces")})).hexdigest(),
         )
         if dissection_cache is not None:
             cached_summary = dissection_cache.get(cache_key)
             if cached_summary is not None:
+                failures.extend(cached_summary.get("gaps", ()))
                 return copy.deepcopy(cached_summary)
         else:
             with _DISSECTION_CACHE_LOCK:
                 cached_summary = _DISSECTION_CACHE.get(cache_key)
                 if cached_summary is not None:
                     _DISSECTION_CACHE.move_to_end(cache_key)
+                    failures.extend(cached_summary.get("gaps", ()))
                     return copy.deepcopy(cached_summary)
 
     work_dir = scratch_parent / f"peelf-{str(record.get('artifact_id') or binary_path.name)[:16]}"
@@ -1920,7 +1937,14 @@ def harvest_peelf_binary_dissection(
             _stage_readonly_input(dbg, stage_in / dbg_name)
             debug_argv.extend(["--debug-file", f"/target/{dbg_name}"])
 
-        def _run_json(extra_args: Sequence[str], out_name: str) -> Mapping[str, Any] | None:
+        gaps: list[str] = []
+
+        def _record_gap(message: str) -> None:
+            gaps.append(message)
+            failures.append(message)
+
+        def _run_json(extra_args: Sequence[str], out_name: str) -> tuple[Mapping[str, Any] | None, str]:
+            """The pass's document, or None and why there is none."""
             out_file = scratch / out_name
             out_file.unlink(missing_ok=True)
             argv = (
@@ -1942,28 +1966,50 @@ def harvest_peelf_binary_dissection(
                     scratch_root=scratch,
                     working_directory="/scratch",
                     file_size_limit_bytes=_MAX_JSON_OUTPUT_BYTES,
+                    memory=_VIEWER_MEMORY,
                     accepted_exit_codes=frozenset({0, 1}),
                 )
             )
-            if (
-                res.exit_code != 0
-                or res.timed_out
-                or res.oom_killed
-                or res.file_size_limit_reached
-                or not out_file.is_file()
-                or out_file.is_symlink()
-                or out_file.stat().st_size > _MAX_JSON_OUTPUT_BYTES
-            ):
-                return None
-            loaded = json.loads(out_file.read_text(encoding="utf-8"))
-            return loaded if isinstance(loaded, Mapping) else None
+            if res.oom_killed:
+                return None, f"it reached the {_VIEWER_MEMORY} memory limit"
+            if res.timed_out:
+                return None, "it reached the time limit"
+            if res.file_size_limit_reached:
+                return None, "it reached the output size limit"
+            if res.exit_code == 1:
+                return None, _QUERY_FAILURE
+            if res.exit_code != 0:
+                return None, f"the viewer exited with code {res.exit_code}"
+            if not out_file.is_file() or out_file.is_symlink():
+                return None, "the viewer wrote no output"
+            if out_file.stat().st_size > _MAX_JSON_OUTPUT_BYTES:
+                return None, "it reached the output size limit"
+            try:
+                loaded = json.loads(out_file.read_text(encoding="utf-8"))
+            except ValueError:
+                loaded = None
+            return (loaded, "") if isinstance(loaded, Mapping) else (None, "its output was not a JSON object")
 
-        audit_doc = _run_json(("--clr", "--rtti", "--no-builtin-rules"), "audit.json")
+        def _run_query_pass(name: str, results: str, extra_args: Sequence[str], out_name: str) -> Mapping[str, Any] | None:
+            doc, reason = _run_json(extra_args, out_name)
+            # The audit already read these symbols, so an unanswered query is no reason to drop them.
+            if doc is None and debug_argv and reason != _QUERY_FAILURE:
+                debug_argv.clear()
+                first_reason = reason
+                doc, reason = _run_json(extra_args, out_name)
+                _record_gap(f"binary dissection {name} pass was repeated without the companion symbol file because "
+                            f"{first_reason}; symbols were not used from this pass on")
+            if doc is None:
+                _record_gap(f"binary dissection {name} pass gave no result because {reason}; {results} are missing "
+                            "for this binary and must not be read as an absence of findings")
+            return doc
+
+        audit_doc, _ = _run_json(("--clr", "--rtti", "--no-builtin-rules"), "audit.json")
         if audit_doc is None and debug_argv:
             debug_argv.clear()
-            audit_doc = _run_json(("--clr", "--rtti", "--no-builtin-rules"), "audit.json")
+            audit_doc, _ = _run_json(("--clr", "--rtti", "--no-builtin-rules"), "audit.json")
             if audit_doc is not None:
-                failures.append("binary dissection ran without the companion symbol file, which the viewer could not process")
+                _record_gap("binary dissection ran without the companion symbol file, which the viewer could not process")
         if audit_doc is None:
             failures.append("binary dissection failed or exceeded its limits")
             return None
@@ -1979,7 +2025,7 @@ def harvest_peelf_binary_dissection(
             for sink in sink_imports:
                 trace_args.extend(["--trace-to", sink])
             trace_args.extend(["--max-depth", "8"])
-            trace_doc = _run_json(trace_args, "trace.json")
+            trace_doc = _run_query_pass("sink-trace", "call chains to dangerous functions", trace_args, "trace.json")
 
         dissect_doc: Mapping[str, Any] | None = None
         dissect_fns = select_dissection_functions(
@@ -1993,7 +2039,7 @@ def harvest_peelf_binary_dissection(
             for fn_sym in dissect_fns:
                 dissect_args.extend(["--dissect", fn_sym])
             dissect_args.extend(["--max-instructions", "128", "--max-xrefs", "32"])
-            dissect_doc = _run_json(dissect_args, "dissect.json")
+            dissect_doc = _run_query_pass("function", "function details", dissect_args, "dissect.json")
 
         summary = summarize_peelf_dissection_bundle(
             audit_doc,
@@ -2001,6 +2047,8 @@ def harvest_peelf_binary_dissection(
             trace_doc=trace_doc,
             tool_version=tool.version,
         )
+        if gaps:
+            summary["gaps"] = gaps
         if cache_key is not None:
             if dissection_cache is not None:
                 dissection_cache[cache_key] = copy.deepcopy(summary)
