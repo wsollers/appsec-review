@@ -35,7 +35,7 @@ from appsec_review.osv_offline import (
     snapshot_ecosystems,
 )
 from appsec_review.tool_inputs import osv_ecosystem, osv_missing_ecosystem_gap, osv_reported_no_package_sources
-from appsec_review.storage import file_sha256
+from appsec_review.storage import atomic_bytes, file_sha256
 from appsec_review.storage.validation import observed_digest, remember_digest
 from appsec_review.provenance import xml_selector
 from appsec_review.runtime import execution_safety as safety
@@ -83,6 +83,11 @@ FEED_NAMES = {"grype": "grype", "osv": "osv", "cve_bin_tool": "cve-bin-tool"}
 
 
 PARSER_BYTE_LIMIT = 64 * 1024 * 1024
+# blint writes one metadata document per binary, far larger than its findings (461 MB for a 212 MB
+# DLL). This is only the kernel's per-file write ceiling; what is read stays bounded separately.
+BLINT_REPORT_FILE_LIMIT = 1024 * 1024 * 1024
+_BINARY_STRINGS = Path(__file__).with_name("_binary_strings.py")
+_BINARY_STRINGS_TARGET = "/opt/tool/bin/strings"
 
 
 def _report_object(value: Any, location: str) -> Mapping[str, Any]:
@@ -294,17 +299,21 @@ def _prepare_blint_report(scratch: Path, output: Path, limit: int) -> tuple[byte
     if len(metadata) > blint_report.MAX_ITEMS:
         return b"", True
     total = 0
-    for path in [*paths, *sorted(metadata)]:
+    for path in paths:
         payload, truncated = read_bounded(path, limit - total)
         total += len(payload)
         if truncated:
             return payload, True
+        key = path.stem
         document = _report_object(json.loads(payload), f"blint {path.name}")
-        if path.name in {"findings.json", "reviews.json"}:
-            key = path.stem
-            for item in _report_list(document.get(key), f"blint {key}"):
-                _report_id(_report_object(item, f"blint {key} record"), "id", f"blint {key} record")
-        elif not any(key in document for key in blint_report.METADATA_FIELDS):
+        for item in _report_list(document.get(key), f"blint {key}"):
+            _report_id(_report_object(item, f"blint {key} record"), "id", f"blint {key} record")
+    for path in sorted(metadata):
+        payload, truncated = read_bounded(path, blint_report.MAX_METADATA_BYTES)
+        if truncated:
+            continue  # The assembler names this report in skipped_metadata; the job records the gap.
+        document = _report_object(json.loads(payload), f"blint {path.name}")
+        if not any(key in document for key in blint_report.METADATA_FIELDS):
             raise ValueError("blint metadata report lacks binary analysis fields")
     blint_report.write(scratch, output)
     return read_bounded(output, limit)
@@ -399,9 +408,11 @@ class ContainerScannerRunner:
     """Run pinned scanners with one produced artifact mounted read-only as data."""
 
     def __init__(self, repository_root: Path, run_root: Path, scratch_root: Path, *,
-                 osv_memory: str | None = None, parser_input_limit_bytes: int = PARSER_BYTE_LIMIT):
+                 osv_memory: str | None = None, blint_memory: str | None = None,
+                 parser_input_limit_bytes: int = PARSER_BYTE_LIMIT):
         self.repository_root = repository_root
         self.osv_memory = osv_memory
+        self.blint_memory = blint_memory
         self.run_root = run_root
         self.scratch_root = scratch_root
         if type(parser_input_limit_bytes) is not int or parser_input_limit_bytes < 1:
@@ -415,6 +426,15 @@ class ContainerScannerRunner:
         self._osv_ecosystems: Mapping[str, Path] = {}
         self._staged_cve_mounts: dict[tuple[Path, str], tuple[Mount, ...]] = {}
         self._dedup_cache: dict[tuple[Any, ...], _CachedScannerRun] = {}
+
+    def _binary_strings_mount(self) -> Mount:
+        staged = self.scratch_root / "provisioning" / "strings"
+        payload = _BINARY_STRINGS.read_bytes()
+        with self._lock:
+            if staged.is_symlink() or not staged.is_file() or staged.read_bytes() != payload:
+                atomic_bytes(staged, payload)
+                staged.chmod(0o555)
+        return Mount(staged, _BINARY_STRINGS_TARGET, True, supplied_platform=True)
 
     def _cve_bin_tool_mounts(
         self,
@@ -538,7 +558,7 @@ class ContainerScannerRunner:
                 input_name,
                 presented["presentation"] if presented is not None else None,
                 tuple(sorted((presented["environment"] if presented is not None else {}).items())),
-                self.osv_memory if capability == "osv" else None,
+                {"osv": self.osv_memory, "blint": self.blint_memory}.get(capability),
                 effective_timeout,
                 effective_output_bytes,
                 parser_limit,
@@ -621,6 +641,7 @@ class ContainerScannerRunner:
                     runtime_user=application_runtime_user(tool.user),
                 )
             )
+            mounts.append(self._binary_strings_mount())
             environment[CVE_BIN_TOOL_DATABASE_ENVIRONMENT] = CVE_BIN_TOOL_DATABASE_MOUNT
         elif capability == "osv":
             ecosystem = osv_ecosystem(input_name)
@@ -629,6 +650,8 @@ class ContainerScannerRunner:
                 self._osv_ecosystems, () if ecosystem is None else (ecosystem,)))
             environment[OSV_DB_ENVIRONMENT] = OSV_DATABASE_ROOT
             memory = self.osv_memory
+        elif capability == "blint":
+            memory = self.blint_memory
         tool = replace(tool, timeout_seconds=effective_timeout, output_bytes=effective_output_bytes)
         # Invocation-local policy: concurrent scans never mutate the shared catalog or widen it.
         executor = copy(self.executor)
@@ -636,7 +659,7 @@ class ContainerScannerRunner:
         result = executor.execute(ExecutionRequest(adapter.tool_id,
             adapter.argv(tool.executable, input_name), target_root, scratch,
             extra_mounts=tuple(mounts), environment=environment, memory=memory,
-            file_size_limit_bytes=parser_limit,
+            file_size_limit_bytes=BLINT_REPORT_FILE_LIMIT if capability == "blint" else parser_limit,
             accepted_exit_codes=frozenset(adapter.accepted_exit_codes),
             expected_nonzero=lambda code, stdout, stderr: (
                 capability == "osv" and osv_reported_no_package_sources(code, stdout + b"\n" + stderr))))

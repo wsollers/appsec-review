@@ -96,7 +96,9 @@ records are not silently reinterpreted as supported native evidence.
 Default limits are 128 catalog candidates **including debug companions**, 512 MiB per input file, 16 MiB per
 export/normalized output, 100,000 records, nesting depth 128 and 120 seconds per
 reader. These live under the job's central `settings` / `settings.reader`;
-invalid types and unknown settings are rejected. Raw inputs, source names and
+invalid types and unknown settings are rejected. `settings.reader.memory` (default `4g`) is the
+container memory for one reader; two can run at once. The reader's launcher stops it three seconds
+before the container deadline, so a slow file is a `tool_timeout` gap, not a stopped review. Raw inputs, source names and
 reader records remain protected run-owned evidence. Public index rows retain
 verified artifact identities and approved normalized facts.
 

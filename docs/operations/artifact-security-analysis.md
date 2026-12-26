@@ -47,6 +47,11 @@ CURL,EPSS,GAD,OSV,PURL2CPE,REDHAT,RSD --disable-version-check --disable-validati
 snapshot's rows all carry that source and the offline flags already prevent any fetch. Exit 1 means
 a CVE matched and is accepted.
 
+The image has no `strings` command, and cve-bin-tool's built-in replacement slows down with the
+square of the file size: a 187 MB DLL ran past the 600-second limit. The runner mounts
+`_binary_strings.py` read-only as `/opt/tool/bin/strings`, which cve-bin-tool then uses; the same
+DLL finishes in about 65 seconds.
+
 The native JSON array is retained byte-for-byte; findings select `/0`, `/1`, and so on in that
 array. The in-memory `records` wrapper is not a native document and never appears in those selectors.
 
@@ -182,9 +187,15 @@ BLint 3.4.0 has no JSON stdout: with `--reports /scratch` it writes `findings.js
 are findings), `reviews.json`, and one `<name>-metadata.json` per binary it analyzed.
 `appsec_review.blint_report` assembles those into `blint-report.json`; a supported binary with no
 metadata report is a gap ("blint produced no per-binary analysis report"), never a clean result.
-Before assembly, this job bounds the combined bytes of the native JSON reports and validates their
-containers and record identifiers. Error-shaped reports and malformed records cannot disappear
-into an apparently empty assembled report.
+Before assembly, this job bounds the combined bytes of `findings.json` and `reviews.json` by
+`parser_input_limit_bytes` and validates their containers and record identifiers. Error-shaped
+reports and malformed records cannot disappear into an apparently empty assembled report.
+
+The metadata report grows with the binary: a 212 MB DLL produced a 461 MB report and needed about
+2.4 GB of memory. BLint therefore runs under `jobs.job_artifact_security_analysis.settings.blint_memory`
+(default `4g`) and may write files up to 1 GiB. A metadata report over 128 MiB is not read: its
+findings are kept and the artifact gets the gap "blint hardening properties were not read for
+<name>", instead of a failure that stops the review.
 
 osv-scanner 1.9.2 is invoked as `scan --experimental-offline --lockfile /target/<name>`: it selects
 an extractor by file name and has no extractor for jars, wheels, Go/Rust binaries, objects, or
@@ -478,6 +489,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
+| `settings.blint_memory` | `"4g"` | execution | 512m..64g; positive integer m/g |
 | `settings.diagnostic_tail_bytes` | `32768` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.osv_memory` | `"3g"` | execution | 512m..64g; positive integer m/g |
 | `settings.parser_input_limit_bytes` | `67108864` | coverage | positive integer; exact parser/cross-field bounds† |

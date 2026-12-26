@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -118,7 +120,7 @@ def test_runner_bounds_reads_before_materializing_scanner_output(tmp_path, monke
         (tmp_path / "stderr").write_bytes(b"diagnostic" * 100)
         (tmp_path / "receipt").write_bytes(b"{}")
         if source != "stdout":
-            name = "app-metadata.json" if source == "blint" else "output.json"
+            name = "findings.json" if source == "blint" else "output.json"
             (request.scratch_root / name).write_bytes(raw)
         return SimpleNamespace(stdout_path="stdout", stderr_path="stderr", receipt_path="receipt",
                                exit_code=0, timed_out=False, stdout_truncated=False,
@@ -145,7 +147,7 @@ def test_runner_bounds_reads_before_materializing_scanner_output(tmp_path, monke
 
     def guarded_open(path, mode="r", *args, **kwargs):
         stream = original_open(path, mode, *args, **kwargs)
-        if "r" in mode and path.name in {"stdout", "stderr", "output.json", "app-metadata.json"}:
+        if "r" in mode and path.name in {"stdout", "stderr", "output.json", "findings.json"}:
             return BoundedReader(stream)
         return stream
 
@@ -547,8 +549,13 @@ def test_cve_bin_tool_adapter_is_offline_and_mounts_the_verified_snapshot(tmp_pa
     [request] = requests
     assert request.tool_id == "tool-cve-bin-tool" and request.argv[0] == tool.executable
     assert request.argv[-1] == "/target/smoke_server" and request.target_root == binary.parent
-    assert len(request.extra_mounts) == 2
-    cve_mount, version_map_mount = request.extra_mounts
+    cve_mount, version_map_mount, strings_mount = request.extra_mounts
+    assert (strings_mount.target, strings_mount.read_only) == ("/opt/tool/bin/strings", True)
+    assert strings_mount.source.stat().st_mode & 0o777 == 0o555
+    (tmp_path / "blob").write_bytes(b"\x00ab\x00OpenSSL 3.0.1\x00\ttab\n\xffxyz")
+    printed = subprocess.run([sys.executable, str(strings_mount.source), "-n", "3", str(tmp_path / "blob")],
+                             check=True, capture_output=True).stdout
+    assert printed == b"OpenSSL 3.0.1\n\ttab\nxyz\n"
     assert (cve_mount.source, cve_mount.target, cve_mount.read_only) == (
         source_cve_db, "/database/cve.db", True
     )

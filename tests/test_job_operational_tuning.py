@@ -758,6 +758,8 @@ def test_analyzer_effective_workers_reach_real_pool(tmp_path, shipped, monkeypat
 
 @pytest.mark.parametrize("job,path,before_value,after_value", [
     ("job_evidence_collection", ("settings", "osv_memory"), "512m", "3g"),
+    ("job_artifact_security_analysis", ("settings", "blint_memory"), "2g", "8g"),
+    ("job_debug_symbol_indexing", ("settings", "reader", "memory"), "2g", "8g"),
     ("job_inference_security_review", ("settings", "retry", "backoff_seconds"), [], [0, 2, 10]),
     ("job_poc_generation", ("settings", "retry", "retry_on_timeout"), False, True),
 ])
@@ -774,6 +776,19 @@ def test_reviewed_memory_backoff_and_retry_value_kinds(job, path, before_value, 
     _set(after, ("jobs", job, *path), {"untyped": after_value})
     with pytest.raises(MaterialConfigurationChange):
         operational_changes(before, after)
+
+
+@pytest.mark.parametrize("path", [
+    ("job_artifact_security_analysis", "settings", "blint_memory"),
+    ("job_debug_symbol_indexing", "settings", "reader", "memory"),
+])
+def test_a_run_frozen_before_a_memory_setting_existed_can_still_restart(path):
+    before = {"jobs": {path[0]: {"settings": {"reader": {}}}}}
+    after = deepcopy(before)
+    _set(after, ("jobs", *path), "4g")
+    assert operational_changes(before, after) == []
+    _set(after, ("jobs", *path), "8g")
+    assert [change["after"] for change in operational_changes(before, after)] == ["8g"]
 
 
 def test_source_layer_tuning_records_provenance_but_rejects_model_changes():

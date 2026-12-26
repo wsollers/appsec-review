@@ -32,7 +32,8 @@ def test_settings_defaults_match_the_shipped_reader_bounds() -> None:
     settings = parse_debug_symbol_settings({})
     assert settings == {"enabled": True, "max_artifacts": 50_000, "compiler_target": "clang",
                         "reader": {"max_input_bytes": 536870912, "max_output_bytes": 268435456,
-                                   "max_records": 750000, "max_depth": 128, "timeout_seconds": 300}}
+                                   "max_records": 750000, "max_depth": 128, "timeout_seconds": 300,
+                                   "memory": "4g"}}
     assert parse_debug_symbol_settings({"compiler_target": "msvc", "reader": {"timeout_seconds": 2.5}})["reader"][
         "timeout_seconds"] == 2.5
     assert parse_debug_symbol_settings({"enabled": False})["enabled"] is False

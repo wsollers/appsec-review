@@ -194,9 +194,10 @@ def test_configured_scan_bounds_flow_through_real_runner_and_provenance(tmp_path
             assert any("file size limit was reached" in gap for gap in scan["gaps"])
 
 
-@pytest.mark.parametrize("mode", ["finding", "empty", "error", "bad-record", "malformed"])
+@pytest.mark.parametrize("mode", ["finding", "empty", "error", "bad-record", "malformed", "oversized"])
 def test_blint_native_directory_contract_is_validated_before_assembly(tmp_path, monkeypatch, mode):
     from fnmatch import fnmatch
+    from appsec_review import blint_report
     from appsec_review.container_runtime import ContainerExecutor
     from appsec_review.jobs.job_artifact_security_analysis.findings import scan_records
     from appsec_review.provenance import validate_observation_provenance
@@ -211,8 +212,12 @@ def test_blint_native_directory_contract_is_validated_before_assembly(tmp_path, 
         "bad-record": b'{"findings":[null]}',
         "malformed": b'{"findings":[',
     }
+    reports["oversized"] = reports["finding"]
+    if mode == "oversized":
+        monkeypatch.setattr(blint_report, "MAX_METADATA_BYTES", 8)
 
     def execute(executor, request):
+        assert request.memory == "4g" and request.file_size_limit_bytes == 1024 ** 3
         scratch = request.scratch_root
         (scratch / "app-metadata.json").write_bytes(b'{"file_path":"/target/app","has_nx":false}')
         if mode != "empty":
@@ -242,6 +247,10 @@ def test_blint_native_directory_contract_is_validated_before_assembly(tmp_path, 
             native = ctx.job.run_root / ref["artifact"]["path"]
             assert native.read_bytes() == reports["finding"]
             assert file_sha256(native) == ref["artifact"]["sha256"]
+    elif mode == "oversized":
+        assert scan["terminal_status"] == "COMPLETED_WITH_GAPS" and len(findings) == 1
+        [gap] = scan["gaps"]
+        assert "blint hardening properties were not read for app" in gap and "8-byte limit" in gap
     else:
         assert scan["terminal_status"] == "COMPLETED_WITH_GAPS"
         assert any("parse or execution failure" in gap for gap in scan["gaps"])

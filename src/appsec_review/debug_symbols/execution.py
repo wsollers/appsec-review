@@ -73,6 +73,7 @@ def execution_plan(repository_root: Path, run_root: Path) -> dict[str, Any]:
     if tool.expected_image_id is None or "/usr/bin/python3" not in (
             tool.executable, *tool.additional_executables):
         raise SymbolIntegrityError("managed debug-symbol reader image is not pinned or approved")
+    settings = resolved.get("jobs", {}).get("job_debug_symbol_indexing", {}).get("settings", {})
     releases = ComponentReleases(resolved.get("review_policy", {}).get("releases", {}))
     release = releases.values.get("job_debug_symbol_indexing", releases.values.get("platform"))
     return {"schema": "appsec-review/debug-symbol-execution-plan/2",
@@ -82,7 +83,8 @@ def execution_plan(repository_root: Path, run_root: Path) -> dict[str, Any]:
             "runtime_policy": dict(catalog.policy),
             "reader_policy": {"executable": tool.executable,
                               "additional_executables": list(tool.additional_executables),
-                              "cpus": tool.cpus, "memory": tool.memory,
+                              "cpus": tool.cpus,
+                              "memory": settings.get("reader", {}).get("memory", "4g"),
                               "pids_limit": tool.pids_limit, "timeout_seconds": tool.timeout_seconds,
                               "output_bytes": tool.output_bytes},
             "fallback": {"image_id": tool.expected_image_id, "user": tool.user}}
@@ -175,19 +177,22 @@ class ContainerExporter:
             if remaining <= 0:
                 raise ReaderFailure("tool_timeout")
             template = self.catalog.tool(_TOOL_ID)
+            # The launcher must stop the reader before the container's own deadline: its timeout is a
+            # named gap for this file, while the executor's timeout stops the whole review.
+            budget = min(remaining, template.timeout_seconds - 3)
             tool = replace(template, tag=image["image_id"], expected_image_id=image["image_id"],
-                           user=image["user"], timeout_seconds=min(
-                               template.timeout_seconds, math.ceil(remaining) + 3),
+                           user=image["user"], timeout_seconds=math.ceil(budget) + 3,
                            output_bytes=min(template.output_bytes, 4096))
             catalog = replace(self.catalog, tools={**self.catalog.tools, tool.tool_id: tool})
             scratch = self.scratch / environment
             request = ExecutionRequest(
                 tool_id=tool.tool_id,
                 argv=("/usr/bin/python3", "-I", "-S", "-B", _DRIVER, name,
-                      str(max_output_bytes), str(remaining)),
+                      str(max_output_bytes), str(budget)),
                 target_root=source, scratch_root=scratch,
                 extra_mounts=(Mount(self.launcher, _DRIVER, True, supplied_platform=True),),
                 working_directory="/scratch", file_size_limit_bytes=max_output_bytes + 1,
+                memory=self.plan["reader_policy"]["memory"],
                 environment={"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "HOME": "/tmp"},
                 accepted_exit_codes=frozenset({0, *_GAPS}),
             )

@@ -98,6 +98,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting(None, ('binary_decompilation', 'pids_limit'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('binary_decompilation', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting(None, ('inventory', 'max_file_bytes'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_artifact_security_analysis', ('settings', 'blint_memory'), category='execution', value_type='memory'),
     OperationalSetting('job_artifact_security_analysis', ('settings', 'diagnostic_tail_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_artifact_security_analysis', ('settings', 'osv_memory'), category='execution', value_type='memory'),
     OperationalSetting('job_artifact_security_analysis', ('settings', 'parser_input_limit_bytes'), category='coverage', value_type='positive_integer'),
@@ -167,6 +168,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_debug_symbol_indexing', ('settings', 'reader', 'max_input_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_debug_symbol_indexing', ('settings', 'reader', 'max_output_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_debug_symbol_indexing', ('settings', 'reader', 'max_records'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_debug_symbol_indexing', ('settings', 'reader', 'memory'), category='execution', value_type='memory'),
     OperationalSetting('job_dependency_intelligence', ('settings', 'command_token_limit'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_dependency_intelligence', ('settings', 'dependency_limit'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_dependency_intelligence', ('settings', 'inference_candidate_bytes'), category='coverage', value_type='positive_integer'),
@@ -762,7 +764,9 @@ RETIRED_OPERATIONAL_SETTINGS: tuple[OperationalSetting, ...] = (
 )
 
 # Existing operational settings whose default values were newly materialized in resolved_document.
-_IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float] = {
+_IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str] = {
+    ('jobs', 'job_artifact_security_analysis', 'settings', 'blint_memory'): "4g",
+    ('jobs', 'job_debug_symbol_indexing', 'settings', 'reader', 'memory'): "4g",
     ('runtime', 'operation_progress_interval_seconds'): 60.0,
     ('runtime', 'operation_sample_interval_seconds'): 1.0,
     ('jobs', 'job_owasp_control_assessment', 'settings', 'min_requests_per_turn'): 1,

@@ -1696,6 +1696,8 @@ max_output_bytes = 268435456
 max_records = 1000000
 max_depth = 128
 timeout_seconds = 900
+# Container memory for one reader: llvm-pdbutil needs about 1.3 GB for a 630 MB PDB.
+memory = "4g"
 # Readers run in the accepted compiler image, with the pinned native analysis image
 # as the offline compatibility environment. Host executable paths are not settings.
 
@@ -1793,6 +1795,8 @@ archive_ratio_limit = 1000
 archive_depth_limit = 4
 # Container memory for osv-scanner on produced lockfiles (see job_evidence_collection osv_memory).
 osv_memory = "3g"
+# Container memory for blint: about 2.4 GB for a 212 MB DLL.
+blint_memory = "4g"
 
 [jobs.job_artifact_security_analysis.settings.scanner_identities]
 blint = "tool-blint:3.4.0:adapter-2"
