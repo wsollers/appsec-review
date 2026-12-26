@@ -28,7 +28,10 @@ from types import MappingProxyType
 from typing import Any
 from uuid import uuid4
 
-from appsec_review.config.independent_club import IndependentClubModelSettings, IndependentClubSettings
+from appsec_review.config.independent_club import (
+    IndependentClubBudgetSettings, IndependentClubModelSettings, IndependentClubSettings,
+)
+from appsec_review.config.limits import ALL
 from appsec_review.debug_symbols.inlining import (
     MAX_COMPILED_DEBUG_BYTES,
     MAX_COMPILED_DEBUG_RECORDS,
@@ -155,6 +158,7 @@ from appsec_review.review.streaming_pipeline import (
     sanitize_reanalysis_questions,
 )
 from appsec_review.runtime.execution_safety import ReviewStopped
+from appsec_review.runtime.work_accounting import account, unfinished_gap
 from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
@@ -3054,6 +3058,49 @@ def _clone_caller_edges(edges: Sequence[Mapping[str, Any]]) -> list[dict[str, An
     return [copy.deepcopy(dict(edge)) for edge in edges]
 
 
+CALLER_LIST_NOTE = (
+    "This caller list is not complete. A caller that is missing here is unknown, not absent; "
+    "never conclude from this list that no other caller exists."
+)
+_MAX_CALLER_LIST_REASONS = 8
+# The index build counts the branches it left out of its stored source-to-sink paths. Every lookup in the shard
+# repeats that count, and it says nothing about call edges.
+_STORED_PATH_GAP_RE = re.compile(r"coverage .*alternate_cpg_\w+_limit: \d+ unexamined traversal branches")
+
+
+def _partial_caller_list(reasons: Sequence[str]) -> dict[str, Any]:
+    distinct = list(dict.fromkeys(reasons))
+    shown = distinct[:_MAX_CALLER_LIST_REASONS]
+    if len(distinct) > len(shown):
+        shown.append(f"{len(distinct) - len(shown)} further reason(s)")
+    return {"caller_list": "partial", "note": CALLER_LIST_NOTE, "reasons": shown}
+
+
+def merge_partial_caller_lists(edges: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Return the caller edges with every "this list is partial" entry merged into one last entry."""
+    callers = [edge for edge in edges if edge.get("caller_list") != "partial"]
+    reasons = [str(r) for edge in edges if edge.get("caller_list") == "partial" for r in edge.get("reasons", ())]
+    return [*callers, _partial_caller_list(reasons)] if len(callers) < len(edges) else callers
+
+
+def _caller_answer_reasons(answer: Any, subject: str) -> list[str]:
+    """Say why a caller lookup's answer may not name every caller of ``subject``."""
+    if not isinstance(answer, Mapping):
+        return [f"the caller lookup for {subject} failed; its callers are unknown"]
+    status = answer.get("status")
+    if status not in (None, "ok"):
+        return [f"the caller lookup for {subject} did not finish ({status}); its callers are unknown"]
+    reasons: list[str] = []
+    rows = answer.get("results") or answer.get("paths") or ()
+    if any(isinstance(row, Mapping) and row.get("closure_role") for row in rows):
+        reasons.append(f"indirect calls the code graph could not resolve may also reach {subject}")
+    elif answer.get("truncated") or answer.get("next_cursor"):
+        reasons.append(f"{subject} has more callers than are listed")
+    gaps = [str(gap) for gap in answer.get("coverage_gaps") or ()]
+    reasons.extend(f"{subject}: {gap[:200]}" for gap in [g for g in gaps if not _STORED_PATH_GAP_RE.search(g)][:2])
+    return reasons
+
+
 def lookup_sast_blind_caller_entities(
     raw_core: Any,
     affected_entities: Sequence[str],
@@ -3063,7 +3110,11 @@ def lookup_sast_blind_caller_entities(
     cache: dict[Any, Any] | None = None,
     lock: threading.RLock | threading.Lock | None = None,
 ) -> tuple[tuple[str, ...], list[dict[str, Any]]]:
-    """Deterministically look up SAST-blind 1-hop callers and 2nd-order field/member writers."""
+    """Deterministically look up SAST-blind 1-hop callers and 2nd-order field/member writers.
+
+    When the callers may not all be listed, or a lookup went unanswered, the last edge is a
+    ``{"caller_list": "partial", ...}`` entry that says why.
+    """
     if raw_core is None:
         return (), []
     clean_targets: list[str] = []
@@ -3074,6 +3125,14 @@ def lookup_sast_blind_caller_entities(
             clean_targets.append(eid)
     if not clean_targets:
         return (), []
+    unasked = len(affected_entities) - len(affected_entities[:8])
+
+    def _edges(found: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        edges = _clone_caller_edges(found)
+        if not unasked:
+            return edges
+        note = _partial_caller_list([f"callers of {unasked} further affected entities were not looked up"])
+        return [dict(edge) for edge in merge_partial_caller_lists([*edges, note])]
 
     norm_prop_tokens = _extract_second_order_field_tokens(proposition_texts)
     sorted_targets_key = tuple(sorted(clean_targets))
@@ -3085,7 +3144,7 @@ def lookup_sast_blind_caller_entities(
             with lock:
                 hit = cache.get(cache_key)
         if hit is not None:
-            return hit[0], _clone_caller_edges(hit[1])
+            return hit[0], _edges(hit[1])
 
     core_dict = getattr(raw_core, "__dict__", {}) if hasattr(raw_core, "__dict__") else {}
     memo_key = (
@@ -3114,7 +3173,7 @@ def lookup_sast_blind_caller_entities(
                 cache.setdefault(cache_key, (cached_ids, cached_edges))
         else:
             cache.setdefault(cache_key, (cached_ids, cached_edges))
-    return cached_ids, _clone_caller_edges(cached_edges)
+    return cached_ids, _edges(cached_edges)
 
 
 def _lookup_sast_blind_caller_entities_uncached(
@@ -3127,6 +3186,8 @@ def _lookup_sast_blind_caller_entities_uncached(
     blind = bind_cell_core(raw_core, scanner_blind=True)
     caller_ids: list[str] = []
     caller_edges: list[dict[str, Any]] = []
+    partial: list[str] = []
+    list_full = f"the list stops at {max_callers} entries; more were found"
 
     def _add_caller_id(cand: Any) -> None:
         if (
@@ -3134,9 +3195,11 @@ def _lookup_sast_blind_caller_entities_uncached(
             and LOGICAL_ID_RE.fullmatch(cand)
             and not cand.startswith(TOOL_OBSERVATION_PREFIX)
             and cand not in caller_ids
-            and len(caller_ids) < max_callers
         ):
-            caller_ids.append(cand)
+            if len(caller_ids) < max_callers:
+                caller_ids.append(cand)
+            else:
+                partial.append(list_full)
 
     resolved_rows: dict[str, Mapping[str, Any]] = {}
     with contextlib.suppress(Exception):
@@ -3152,6 +3215,11 @@ def _lookup_sast_blind_caller_entities_uncached(
                     r_list = blind.find(identity=eid, limit=1).get("results", ()) or ()
                     if r_list and isinstance(r_list[0], Mapping):
                         resolved_rows[eid] = r_list[0]
+
+    def _symbol_name(subject: str) -> str:
+        if not subject.startswith("asr:"):
+            return subject
+        return str(resolved_rows.get(subject, {}).get("name") or "a matched symbol")
 
     symbol_targets: list[str] = []
     cpg_sink_queries: list[tuple[str, str]] = []
@@ -3343,10 +3411,15 @@ def _lookup_sast_blind_caller_entities_uncached(
                     if norm:
                         _add_cpg_query(norm, seid)
 
+    if len(symbol_targets) > 4:
+        partial.append(f"callers of {len(symbol_targets) - 4} further matched symbols were not looked up")
     for sym_eid in symbol_targets[:4]:
+        cg_resp: Any = None
         with contextlib.suppress(Exception):
             with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
                 cg_resp = blind.query_code_graph(mode="callers", subject=sym_eid, depth=1, limit=6)
+        partial.extend(_caller_answer_reasons(cg_resp, _symbol_name(sym_eid)))
+        with contextlib.suppress(Exception):
             for row in (cg_resp.get("results") or ()) if isinstance(cg_resp, Mapping) else ():
                 # An unresolved indirect call site may call anything; it is not evidence of a caller.
                 if not isinstance(row, Mapping) or row.get("closure_role"):
@@ -3368,6 +3441,8 @@ def _lookup_sast_blind_caller_entities_uncached(
                     if isinstance(matched, Mapping) and not matched.get("exact"):
                         edge_doc["target_matched_by"] = str(matched.get("method"))
                     caller_edges.append(edge_doc)
+                else:
+                    partial.append(list_full)
 
     resolved_caller_sym_cache: dict[tuple[str, str], str | None] = {}
 
@@ -3414,6 +3489,8 @@ def _lookup_sast_blind_caller_entities_uncached(
         resolved_caller_sym_cache[cache_key] = found_id
         return found_id
 
+    if len(cpg_sink_queries) > 6:
+        partial.append(f"call paths to {len(cpg_sink_queries) - 6} further matched functions were not looked up")
     for sink_query, origin_eid in cpg_sink_queries[:6]:
         resp: Any = None
         with contextlib.suppress(Exception):
@@ -3423,6 +3500,7 @@ def _lookup_sast_blind_caller_entities_uncached(
             with contextlib.suppress(Exception):
                 with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
                     resp = blind.query_call_paths(target=sink_query, max_hops=2, limit=6)
+        partial.extend(_caller_answer_reasons(resp, _symbol_name(sink_query)))
         for row in (resp.get("results") or resp.get("paths") or ()) if isinstance(resp, Mapping) else ():
             if not isinstance(row, Mapping):
                 continue
@@ -3475,6 +3553,12 @@ def _lookup_sast_blind_caller_entities_uncached(
                 elif "hops" in row:
                     edge_entry["hops"] = row["hops"]
                 caller_edges.append(edge_entry)
+            else:
+                partial.append(list_full)
+
+    looked_up = list(dict.fromkeys(_symbol_name(q) for q in (*symbol_targets[:4], *(q for q, _ in cpg_sink_queries[:6]))))
+    if looked_up and not caller_edges:
+        partial.append(f"no caller was found for {', '.join(looked_up[:3])}; this does not show that there is none")
 
     # 2nd-order struct-field / member / state-variable writer lookup (strictly SAST-blind).
     callable_names = {q.rsplit("::", 1)[-1] for q, _ in cpg_sink_queries if not q.startswith("asr:")}
@@ -3633,6 +3717,8 @@ def _lookup_sast_blind_caller_entities_uncached(
                                 if len(caller_ids) >= max_callers:
                                     break
 
+    if partial:
+        caller_edges.append(_partial_caller_list(partial))
     return tuple(caller_ids), tuple(caller_edges)
 
 
@@ -3791,12 +3877,30 @@ def _extract_response_identities(response: Any) -> tuple[str, ...]:
     return tuple(found)
 
 
+AREAS_PER_CONFIGURED_BUDGET = 64
+
+
+def budgets_for_board(budgets: IndependentClubBudgetSettings, areas: int) -> IndependentClubBudgetSettings:
+    """Scale the whole-job totals with the board: the configured amounts cover 64 areas."""
+    def scaled(amount: int) -> int:
+        return max(amount, -(-amount * areas // AREAS_PER_CONFIGURED_BUDGET))
+
+    return replace(
+        budgets,
+        max_model_turns=scaled(budgets.max_model_turns),
+        max_input_tokens=scaled(budgets.max_input_tokens),
+        max_output_tokens=scaled(budgets.max_output_tokens),
+        max_retrieval_queries=scaled(budgets.max_retrieval_queries),
+    )
+
+
 class ClubBudgetAndMetrics:
     """Thread-safe tracker enforcing club-wide turn/token/query budgets and recording role/team metrics."""
 
-    def __init__(self, settings: IndependentClubSettings) -> None:
-        self._budgets = settings.budgets
+    def __init__(self, settings: IndependentClubSettings, *, areas: int = 0) -> None:
+        self._budgets = budgets_for_board(settings.budgets, areas)
         self._lock = threading.Lock()
+        self._denied_budget: str | None = None
         self._reserved_turns = 0
         self._reserved_input = 0
         self._reserved_output = 0
@@ -3833,14 +3937,24 @@ class ClubBudgetAndMetrics:
                 return False, "max_output_tokens"
             return True, None
 
+    def exhausted_budget(self) -> str | None:
+        """The budget that stops the club now, or the last one that refused a call."""
+        stopped = self.can_reserve_turn()[1]
+        with self._lock:
+            return stopped or self._denied_budget
+
     def reserve_call(self, *, max_input_tokens: int, max_output_tokens: int) -> str:
         with self._lock:
+            denied: str | None = None
             if self._settled_turns + self._reserved_turns >= self._budgets.max_model_turns:
-                raise CellBudgetExceeded("max_model_turns")
-            if self._settled_input + self._reserved_input + max_input_tokens > self._budgets.max_input_tokens:
-                raise CellBudgetExceeded("max_input_tokens")
-            if self._settled_output + self._reserved_output + max_output_tokens > self._budgets.max_output_tokens:
-                raise CellBudgetExceeded("max_output_tokens")
+                denied = "max_model_turns"
+            elif self._settled_input + self._reserved_input + max_input_tokens > self._budgets.max_input_tokens:
+                denied = "max_input_tokens"
+            elif self._settled_output + self._reserved_output + max_output_tokens > self._budgets.max_output_tokens:
+                denied = "max_output_tokens"
+            if denied is not None:
+                self._denied_budget = denied
+                raise CellBudgetExceeded(denied)
             rid = uuid4().hex
             self._reservations[rid] = (max_input_tokens, max_output_tokens)
             self._reserved_turns += 1
@@ -4007,6 +4121,12 @@ class ClubBudgetAndMetrics:
             "max_concurrent_inflight_calls": settings.max_concurrent_inflight_calls,
             "max_concurrent_inflight_observed": peak_inflight,
             "club_manager_model_calls": 0,
+            "budgets_for_board": {
+                "model_turns": self._budgets.max_model_turns,
+                "input_tokens": self._budgets.max_input_tokens,
+                "output_tokens": self._budgets.max_output_tokens,
+                "retrieval_queries": self._budgets.max_retrieval_queries,
+            },
             "totals": {
                 "model_turns": settled_turns,
                 "input_tokens": settled_in,
@@ -5111,7 +5231,7 @@ class ClubManager:
         self._model_inflight_semaphores: dict[str, threading.BoundedSemaphore] = {
             m_name: threading.BoundedSemaphore(cap) for m_name, cap in derived_model_caps.items()
         }
-        self._budget = ClubBudgetAndMetrics(settings)
+        self._budget = ClubBudgetAndMetrics(settings, areas=len(scope.board_items))
         self._owns_store = store is None
         db_path = self._attempt_root / "coordination" / "club_board.sqlite3"
         self._store = store if store is not None else ClubCoordinationStore(
@@ -5158,7 +5278,8 @@ class ClubManager:
         self._disputed_prop_ids: set[str] = set()
         self._blue_dispositions: Counter[str] = Counter()
         self._claimed_areas_count = 0
-        self._team_questions_sent: Counter[str] = Counter()
+        self._team_questions_sent: Counter[tuple[str, str]] = Counter()
+        self._area_failures: dict[str, str] = {}
         self._team_followups_used: Counter[tuple[str, str]] = Counter()
         self._team_claimed_areas: dict[str, list[ComponentBoardItem]] = {}
         self._spool: AtomicMaildirSpool | None = None
@@ -6543,6 +6664,52 @@ class ClubManager:
                     and is_cyber_refusal_exception(root_exc)),
             )
 
+    def _area_limit_reached(self) -> bool:
+        """Whether an explicitly configured area count is used up. Call with ``self._lock`` held."""
+        limit = self._settings.max_areas_per_run
+        return limit != ALL and self._claimed_areas_count >= limit
+
+    def _claim_area(self, team: TeamRegistration, area_id: str, reason: str) -> bool | None:
+        """Claim one area for a team; ``None`` means the configured area count is used up."""
+        with self._lock:
+            if self._area_limit_reached():
+                return None
+            self._claimed_areas_count += 1
+        claimed = False
+        try:
+            claimed, _state = self._store.claim_primary_area(team.lead, area_id, reason)
+        finally:
+            if not claimed:
+                with self._lock:
+                    self._claimed_areas_count = max(0, self._claimed_areas_count - 1)
+        if claimed:
+            claimed_item = self._store.get_board_item(area_id)
+            if claimed_item is not None:
+                with self._lock:
+                    self._team_claimed_areas.setdefault(team.team_id, []).append(claimed_item)
+        return claimed
+
+    def _claim_next_free_area(
+        self, team: TeamRegistration,
+    ) -> tuple[ComponentBoardItem | None, Mapping[str, Any] | None]:
+        """Claim the next open area in board order, without asking the model which one to take."""
+        open_ids = self._store.available_area_ids()
+        with self._lock:
+            selecting = set(self._selecting_areas)
+        for area_id in sorted(open_ids, key=selecting.__contains__):
+            if self._store.is_expired():
+                break
+            item = self._store.get_board_item(area_id)
+            if item is None:
+                continue
+            payload = _deterministic_area_selection_payload(item)
+            claimed = self._claim_area(team, area_id, str(payload["selection_reason"]))
+            if claimed is None:
+                break
+            if claimed:
+                return self._store.get_board_item(area_id) or item, payload
+        return None, None
+
     def _select_and_claim_area(
         self,
         team: TeamRegistration,
@@ -6553,31 +6720,30 @@ class ClubManager:
             if self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
                 return None, None, None
             with self._lock:
-                if self._claimed_areas_count >= self._settings.max_areas_per_run:
+                if self._area_limit_reached():
                     return None, None, None
-            board_snapshot = self._store.list_board()
-            available = [entry for entry in board_snapshot if entry.get("state") == AreaState.AVAILABLE.value]
+            available = self._store.available_area_ids()
             if not available:
                 return None, None, None
             with self._lock:
-                if self._claimed_areas_count >= self._settings.max_areas_per_run:
+                if self._area_limit_reached():
                     return None, None, None
-                unreserved = [entry for entry in available if str(entry["area_id"]) not in self._selecting_areas]
+                unreserved = [area_id for area_id in available if area_id not in self._selecting_areas]
                 if not unreserved:
                     unreserved = available
                 slice_len = max(1, len(unreserved) // max(1, self._settings.teams))
-                candidate_entries = list(unreserved[:slice_len])
-                reserved_ids = {str(entry["area_id"]) for entry in candidate_entries}
+                reserved_ids = set(unreserved[:min(8, slice_len)])
                 self._selecting_areas.update(reserved_ids)
 
             try:
+                candidate_entries = self._store.list_board(sorted(reserved_ids))
                 first_area = self._store.get_board_item(str(candidate_entries[0]["area_id"]))
                 if first_area is None:
                     return None, None, None
                 union_entities: list[str] = []
                 union_paths: list[str] = []
                 compact_candidates: list[dict[str, Any]] = []
-                for entry in candidate_entries[:8]:
+                for entry in candidate_entries:
                     for eid in entry.get("entity_ids", ())[:48]:
                         if len(union_entities) < 128:
                             union_entities.append(str(eid))
@@ -6620,9 +6786,9 @@ class ClubManager:
                     expander=_make_selection_expander(
                         self._schemas,
                         allowed_area_ids=(
-                            [str(entry["area_id"]) for entry in candidate_entries[:8]]
+                            [str(entry["area_id"]) for entry in candidate_entries]
                             if attempt_idx == 0 and candidate_entries
-                            else [str(entry["area_id"]) for entry in available]
+                            else available
                         ),
                     ),
                     extra_entities=union_entities,
@@ -6661,25 +6827,11 @@ class ClubManager:
                 chosen_area_id = fallback_item.area_id
                 target_item = fallback_item
 
-            with self._lock:
-                if self._claimed_areas_count >= self._settings.max_areas_per_run:
-                    return None, None, sel_outcome
-                self._claimed_areas_count += 1
-            claimed = False
-            try:
-                claimed, _state = self._store.claim_primary_area(
-                    team.lead,
-                    chosen_area_id,
-                    str(effective_payload["selection_reason"]),
-                )
-            finally:
-                if not claimed:
-                    with self._lock:
-                        self._claimed_areas_count = max(0, self._claimed_areas_count - 1)
+            claimed = self._claim_area(team, chosen_area_id, str(effective_payload["selection_reason"]))
+            if claimed is None:
+                return None, None, sel_outcome
             if claimed:
                 claimed_item = self._store.get_board_item(chosen_area_id) or target_item
-                with self._lock:
-                    self._team_claimed_areas.setdefault(team.team_id, []).append(claimed_item)
                 for boundary in effective_payload.get("shared_boundaries_noted", ()):
                     b_str = str(boundary).strip()
                     if b_str and b_str != chosen_area_id:
@@ -7952,6 +8104,8 @@ class ClubManager:
                 scope_id=area.area_id,
                 retryable=cascade_retryable,
             ))
+            with self._lock:
+                self._area_failures[area.area_id] = "a directional reading failed"
             dur_ms = max(0, (self._clock_ns() - area_started_ns) // 1_000_000)
             self._budget.record_area_turnaround(
                 team_id=team.team_id,
@@ -8072,6 +8226,9 @@ class ClubManager:
             lead_outcomes=lead_rec_outcomes,
         )
         if not rec_outcome.succeeded or rec_outcome.payload is None or rec_outcome.returned_before_cutoff:
+            if not rec_outcome.returned_before_cutoff:
+                with self._lock:
+                    self._area_failures[area.area_id] = "the team lead's reconciliation failed"
             dur_ms = max(0, (self._clock_ns() - area_started_ns) // 1_000_000)
             self._budget.record_area_turnaround(
                 team_id=team.team_id,
@@ -8109,7 +8266,7 @@ class ClubManager:
         narrative_summaries: list[str] = [r0_ans_summary] if r0_ans_summary else []
         seen_followup_keys: set[tuple[str, str]] = set()
 
-        # Enqueue non-blocking cross_team_questions (capped by max_cross_team_questions_per_team).
+        # Enqueue non-blocking cross_team_questions; the cap applies to each area a team reviews.
         enqueued_question_ids: list[str] = []
         for q_idx, q_item in enumerate(current_rec.get("cross_team_questions", ())):
             raw_target_aid = str(q_item["target_area_id"]).strip()
@@ -8122,10 +8279,10 @@ class ClubManager:
                 continue
             target_aid = target_board.area_id
             with self._lock:
-                sent_cnt = self._team_questions_sent[team.team_id]
+                sent_cnt = self._team_questions_sent[(team.team_id, area.area_id)]
                 if sent_cnt >= self._settings.max_cross_team_questions_per_team:
                     break
-                self._team_questions_sent[team.team_id] = sent_cnt + 1
+                self._team_questions_sent[(team.team_id, area.area_id)] = sent_cnt + 1
             with contextlib.suppress(IntegrityError):
                 q_msg_id, _dedup = self._store.enqueue_cross_team_question(
                     team.lead,
@@ -8398,11 +8555,10 @@ class ClubManager:
             return
         can_claim_more = True
         with self._lock:
-            if self._claimed_areas_count >= self._settings.max_areas_per_run:
+            if self._area_limit_reached():
                 can_claim_more = False
         if can_claim_more:
-            board_now = self._store.list_board()
-            if any(entry.get("state") == AreaState.AVAILABLE.value for entry in board_now):
+            if self._store.available_area_ids():
                 handle.submit_discovery(
                     _TeamDiscoveryTurn(team=team, iteration=next_iteration, empty_retries=empty_retries),
                     spool_payload={
@@ -8616,13 +8772,12 @@ class ClubManager:
             return
         can_claim_more = True
         with self._lock:
-            if self._claimed_areas_count >= self._settings.max_areas_per_run:
+            if self._area_limit_reached():
                 can_claim_more = False
         if not can_claim_more:
             self._drain_stealable_assignments_for_team(team, allow_cross_team=True)
             return
-        board_now = self._store.list_board()
-        if not any(entry.get("state") == AreaState.AVAILABLE.value for entry in board_now):
+        if not self._store.available_area_ids():
             self._drain_stealable_assignments_for_team(team, allow_cross_team=True)
             return
         claimed_area, sel_payload, sel_outcome = self._select_and_claim_area(team, iteration)
@@ -8634,9 +8789,13 @@ class ClubManager:
                     handle,
                     empty_retries=turn.empty_retries + 1,
                 )
-            else:
+                return
+            sel_outcome = None
+            if not self._store.is_expired() and self._budget.can_reserve_turn()[0]:
+                claimed_area, sel_payload = self._claim_next_free_area(team)
+            if claimed_area is None or sel_payload is None:
                 self._drain_stealable_assignments_for_team(team, allow_cross_team=True)
-            return
+                return
 
         handle.record_transition(
             "discovery_started",
@@ -9828,6 +9987,31 @@ class ClubManager:
             with self._lock:
                 self._answering_message_ids.difference_update(claimed_msg_ids)
 
+    def _work_record(self, board: Sequence[Mapping[str, Any]], *, deadline_expired: bool) -> dict[str, Any]:
+        """Account for every board area as closed, started but not closed, or never started."""
+        budget = self._budget.exhausted_budget()
+        with self._lock:
+            limit_reached = self._area_limit_reached()
+            failures = dict(self._area_failures)
+        reason = (
+            "club deadline reached" if deadline_expired
+            else f"club budget {budget} used up" if budget
+            else "configured area count reached" if limit_reached
+            else "the club ended before the area was finished"
+        )
+        by_state: dict[str, list[str]] = {}
+        for entry in board:
+            by_state.setdefault(str(entry["state"]), []).append(str(entry["area_id"]))
+        done = by_state.pop(AreaState.CLOSED.value, [])
+        waiting = by_state.pop(AreaState.AVAILABLE.value, [])
+        return account(
+            "independent_review_club",
+            [str(entry["area_id"]) for entry in board],
+            done=done,
+            failed={area_id: failures.get(area_id, reason) for ids in by_state.values() for area_id in ids},
+            waiting={area_id: reason for area_id in waiting},
+        )
+
     def run(self) -> ClubRunResult:
         """Execute cooperating discovery, challenge, and bounded re-analysis pools over the SAST-blind board."""
         try:
@@ -9881,6 +10065,25 @@ class ClubManager:
                 ))
 
             final_board_entries = self._store.list_board()
+            work = self._work_record(final_board_entries, deadline_expired=bool(summary["deadline_expired"]))
+            unfinished = unfinished_gap(work)
+            if unfinished is not None:
+                self._add_gap(producer_gap(
+                    GapCode.TRUNCATED,
+                    unfinished,
+                    unit_id=self._unit_id,
+                    scope_id="component_board",
+                    retryable=False,
+                ))
+            for entry in work["unfinished"]:
+                if entry["state"] == "failed":
+                    self._add_gap(producer_gap(
+                        GapCode.PRODUCER_REPORTED_GAP,
+                        f"component board area {entry['id']} was started but not finished: {entry['reason']}",
+                        unit_id=self._unit_id,
+                        scope_id=str(entry["id"]),
+                        retryable=False,
+                    ))
             sealed_obs = tuple(
                 sorted(
                     self._store.list_sealed_observations(),
@@ -9963,6 +10166,8 @@ class ClubManager:
                 autonomous_followups_by_resolution=followup_counts,
                 verifier_handoffs_emitted=len(ordered_props),
                 missing_sources_by_kind=dict(self._scope.missing_sources_by_kind),
+                areas_unfinished=int(work["failed"]) + int(work["waiting"]),
+                work_complete=bool(work["complete"]),
             )
 
             board_doc = {
@@ -9974,6 +10179,7 @@ class ClubManager:
                 "areas_closed": int(summary["areas_closed"]),
                 "areas_uncovered": int(summary["areas_uncovered"]),
                 "uncovered_area_ids": list(summary["uncovered_area_ids"]),
+                "work_accounting": work,
             }
             metrics_doc = self._budget.to_metrics_document(
                 run_id=self._run_id,

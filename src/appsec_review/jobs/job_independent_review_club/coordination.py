@@ -258,6 +258,8 @@ CREATE TABLE IF NOT EXISTS inbox_access_events (
     recorded_at_ns INTEGER NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_component_board_state
+    ON component_board(state);
 CREATE INDEX IF NOT EXISTS idx_assignments_team_lifecycle
     ON assignments (team_id, lifecycle);
 CREATE INDEX IF NOT EXISTS idx_attempts_assignment
@@ -849,10 +851,22 @@ class ClubCoordinationStore:
             row = conn.execute("SELECT * FROM component_board WHERE area_id = ?", (area_id,)).fetchone()
             return None if row is None else self._row_to_board_item(row)
 
-    def list_board(self) -> list[dict[str, Any]]:
-        """Return board entries with ownership, state, deadlines, shared boundaries, and coverage."""
+    def available_area_ids(self) -> list[str]:
+        """Return the open areas in work order without reading their contents; every claim asks for them."""
         with self._read_tx() as conn:
-            rows = conn.execute("SELECT * FROM component_board ORDER BY area_id ASC").fetchall()
+            return [row[0] for row in conn.execute(
+                "SELECT area_id FROM component_board WHERE state = ? ORDER BY rowid", (AreaState.AVAILABLE.value,))]
+
+    def list_board(self, area_ids: Sequence[str] | None = None) -> list[dict[str, Any]]:
+        """Return board entries in work order (as seeded) with ownership, state, deadlines, boundaries and coverage."""
+        with self._read_tx() as conn:
+            if area_ids is None:
+                rows = conn.execute("SELECT * FROM component_board ORDER BY rowid").fetchall()
+            else:
+                marks = ",".join("?" for _ in area_ids)
+                rows = conn.execute(
+                    f"SELECT * FROM component_board WHERE area_id IN ({marks}) ORDER BY rowid", tuple(area_ids)
+                ).fetchall()
             rem_seconds = self.remaining_seconds()
             result: list[dict[str, Any]] = []
             for row in rows:
@@ -2950,7 +2964,7 @@ class ClubCoordinationStore:
         participants_count = int(conn.execute("SELECT COUNT(*) FROM participants").fetchone()[0])
 
         board_rows = conn.execute(
-            "SELECT area_id, state, claimed_by_team, untagged_first_party FROM component_board ORDER BY area_id ASC"
+            "SELECT area_id, state, claimed_by_team, untagged_first_party FROM component_board ORDER BY rowid"
         ).fetchall()
         board_counts = {state.value: 0 for state in AreaState}
         uncovered_area_ids: list[str] = []

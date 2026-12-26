@@ -241,7 +241,7 @@ _REQUIRED_UPSTREAM: tuple[str, ...] = (
     "job_target_catalog",
     "job_target_analysis_plan",
 )
-_CLUB_RETRIEVAL_LIMITS = RetrievalLimits(timeout_ms=10_000)
+_CLUB_RETRIEVAL_LIMITS = RetrievalLimits(timeout_ms=60_000)
 
 
 def is_club_retrieval_shard_admissible(
@@ -521,6 +521,8 @@ def build_job(
             areas_claimed=acct.areas_claimed,
             areas_closed=acct.areas_closed,
             areas_uncovered=acct.areas_uncovered,
+            areas_on_board=acct.areas_available,
+            areas_unfinished=acct.areas_unfinished,
             sealed_outside_in=acct.sealed_outside_in_count,
             sealed_inside_out=acct.sealed_inside_out_count,
             propositions_emitted=acct.propositions_emitted,
