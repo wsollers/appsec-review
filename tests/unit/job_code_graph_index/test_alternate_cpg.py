@@ -1746,3 +1746,116 @@ def test_accepted_cfg_extracts_producer_gap_reason_and_filters_third_party(tmp_p
     assert "tree_sitter_cfg_partial: app/src/parser.cpp: cfg_unmodeled_construct:try_statement" in cpg["gaps"]
     assert not any("third_party/zlib/inflate.c" in g for g in cpg["gaps"])
     assert not any("{'code':" in g for g in cpg["gaps"])
+
+
+def _accepted_scopes(root: Path, count: int, *, functions: int) -> list[dict[str, Any]]:
+    """Accepted tree-sitter scopes of equal size: one file each, calling into the next one."""
+    shards, dispositions, artifacts = [], [], []
+    for index in range(count):
+        scope_id, digest, path = f"python-m{index}", f"{index:064x}", f"pkg/mod_{index}.py"
+        files = [
+            synthesize_file_cfg(_make_two_fn_ast(
+                fn_type="function_definition", body_type="block", if_type="if_statement",
+                ret_type="return_statement", call_type="call", entry_name=f"handle_{index}_{number}",
+                helper_name=f"handle_{(index + 1) % count}_{number}", guard_expr="input_val is not None",
+                sink_call="eval",
+            ), language="python", path=path if not number else f"pkg/mod_{index}_{number}.py")
+            for number in range(functions)
+        ]
+        refs, _ = write_scope_cfg_artifacts(
+            run_root=root,
+            cfg_dir=root / "jobs/job_tree_sitter_ast/default/attempt_0001/out/tree_sitter_cfg" / digest,
+            scope_id=scope_id, language="python", grammar="python", target_snapshot=SNAPSHOT, file_results=files,
+        )
+        database = root / f"jobs/job_tree_sitter_ast/default/attempt_0001/out/tree_sitter_ast/{digest}.sqlite"
+        sha = IndexBuilder(database, name="analysis", fingerprint=digest, target_snapshot=SNAPSHOT,
+                           shard_id=scope_id).build()
+        shard = json.loads(json.dumps(asdict(IndexIdentity(
+            "analysis", "appsec-review/retrieval-index/2", sha, digest, database.relative_to(root).as_posix(),
+            {"job": "job_tree_sitter_ast"}, (), scope_id,
+        ))))
+        shards.append(shard)
+        dispositions.append({"scope_id": scope_id, "index_identity": shard, "cfg_artifacts": refs})
+        artifacts += [*refs.values(), {"path": shard["relative_path"], "sha256": sha}]
+    _accepted_tree_sitter(
+        root,
+        amend_summary=lambda summary: summary["dispositions"].extend(dispositions),
+        amend_handoff=lambda handoff: handoff["artifacts"].extend(artifacts),
+    )
+    return shards
+
+
+def _extraction_peak(root: Path, count: int) -> int:
+    import tracemalloc
+
+    from appsec_review.jobs.job_code_graph_index.cpg_spill import SpillArea
+
+    shards = _accepted_scopes(root, count, functions=30)
+    _extract_tree_sitter_files(root, shards[:1], target_snapshot=SNAPSHOT, gaps=[])
+    with SpillArea(root) as spill:
+        tracemalloc.start()
+        try:
+            files = _extract_tree_sitter_files(root, shards, target_snapshot=SNAPSHOT, gaps=[], spill=spill)
+            assert sum(1 for file in files if file["cfg_nodes"]) == 30 * count
+            return tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+
+def test_extraction_memory_does_not_grow_with_the_number_of_scopes(tmp_path: Path) -> None:
+    few = _extraction_peak(tmp_path / "few", 2)
+    many = _extraction_peak(tmp_path / "many", 10)
+    assert many < 2 * few, (few, many)
+
+
+def test_spilled_build_publishes_the_same_bytes_as_the_in_memory_build(tmp_path: Path, monkeypatch) -> None:
+    from appsec_review.jobs.job_code_graph_index import cpg_spill
+
+    shards = _accepted_scopes(tmp_path, 4, functions=3)
+    settings = {"run_id": tmp_path.name, "target_snapshot": SNAPSHOT,
+                "upstream_shards": shards, "graph_shards": []}
+    published = []
+    for spilled in (False, True):
+        if spilled:
+            monkeypatch.setattr(cpg_spill, "_LIVE_RECORD_LIMIT", 0)
+            monkeypatch.setattr(cpg_spill, "_BUCKET_BUFFER_BYTES", 300)
+            monkeypatch.setattr(cpg_spill, "_WRITE_BUFFER_BYTES", 64)
+        root = tmp_path / f"out-{spilled}"
+        unit = root / "data/unit"
+        unit.mkdir(parents=True)
+        with cpg_spill.SpillArea(unit) as spill:
+            cpg, shas = build_run_alternate_cpg(tmp_path, **settings, **({"spill": spill} if spilled else {}))
+            assert cpg["counts"]["alternate_cpg_edges"] > 0 and cpg["paths"]
+            publish_alternate_cpg(root, unit, cpg, job_id="job_code_graph_index", unit_id="u",
+                                  file_shas=shas, consume_cpg=True)
+        assert not list(unit.glob(".scratch-*"))
+        published.append({path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()})
+    assert len(published[0]) >= 5
+    assert published[0] == published[1]
+
+
+def test_oversized_alternate_cpg_is_refused_with_a_gap(tmp_path: Path, monkeypatch) -> None:
+    from appsec_review.retrieval import graph
+
+    root = tmp_path / "runs" / "2026-07-20-0001"
+    _, shard, _ = _accepted_tree_sitter(root)
+    cpg, shas = build_run_alternate_cpg(root, run_id=root.name, target_snapshot=SNAPSHOT,
+                                        upstream_shards=[shard], graph_shards=[])
+    unit = root / "data/unit"
+    _, identity = publish_alternate_cpg(root, unit, cpg, job_id="job_code_graph_index", unit_id="u",
+                                        file_shas=shas)
+    manifest = root / "data/manifest.json"
+    write_manifest(manifest, run_id=root.name, target_snapshot=SNAPSHOT, target_root=tmp_path,
+                   indexes=[identity])
+
+    def core() -> RetrievalCore:
+        return RetrievalCore(tmp_path / "runs", root.name, manifest_path=manifest,
+                             manifest_sha256=file_sha256(manifest))
+
+    bound = cpg["counts"]["alternate_cpg_nodes"]
+    assert query_cpg_slice(core(), path="app.py")["results"]
+    monkeypatch.setattr(graph, "_MAX_LOADED_CPG_ROWS", bound)
+    for response in (query_cpg_slice(core(), path="app.py"),
+                     query_call_paths(core())):
+        assert response["results"] == []
+        assert any("alternate_cpg_query_memory_bound" in gap for gap in response["coverage_gaps"])

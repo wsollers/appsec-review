@@ -861,6 +861,11 @@ class IndexBuilder:
                 database.isolation_level = None
                 for pragma in _SQLITE_WRITE_PRAGMAS:
                     database.execute(pragma)
+                # An index sort needs memory in proportion to the shard; sort beside the shard instead.
+                # The directory pragma is process-wide, so it is reset below.
+                database.execute("PRAGMA temp_store=FILE")
+                temp_directory = str(temporary.parent.resolve()).replace("'", "''")
+                database.execute(f"PRAGMA temp_store_directory='{temp_directory}'")
                 database.execute("BEGIN")
                 for statement in _SHARD_TABLES:
                     database.execute(statement)
@@ -957,6 +962,7 @@ class IndexBuilder:
             finally:
                 writing.__exit__(None, None, None)
                 database.close()
+                sqlite3.connect(":memory:").execute("PRAGMA temp_store_directory=''").connection.close()
         finally:
             stage.close()
             stage_path.unlink(missing_ok=True)
@@ -1429,26 +1435,20 @@ def _validate_payload_database(run_root: Path, database: sqlite3.Connection, ide
                 "OR instr(lower(payload_json), 'swift') > 0 OR instr(payload_json, '\\u') > 0"):
             reject_swift_derived(json.loads(str(payload_json)), enabled=False,
                                  context=f"index {identity.name}/{identity.shard_id}")
-    local_entities = {str(row[0]) for row in database.execute("SELECT identity FROM entities")}
-    entity_count = len(local_entities)
+    # The database resolves the endpoints; a set of every identity grows with the shard.
+    entity_count = int(database.execute("SELECT COUNT(DISTINCT identity) FROM entities").fetchone()[0])
     relation_count = 0
     external_relations: list[tuple[str, tuple[str, ...], str]] = []
-    for row in database.execute("SELECT relation_id, source_id, target_id FROM relations"):
+    for relation_id, source_id, target_id, source_known, target_known in database.execute(
+            "SELECT relation_id, source_id, target_id, "
+            "EXISTS (SELECT 1 FROM entities WHERE identity = relations.source_id), "
+            "EXISTS (SELECT 1 FROM entities WHERE identity = relations.target_id) FROM relations"):
         relation_count += 1
-        source_id = str(row[1])
-        target_id = str(row[2])
-        source_missing = source_id not in local_entities
-        target_missing = target_id not in local_entities
-        if source_missing or target_missing:
-            if source_missing and target_missing and source_id != target_id:
-                missing: tuple[str, ...] = (source_id, target_id)
-            elif source_missing:
-                missing = (source_id,)
-            else:
-                missing = (target_id,)
-            external_relations.append((str(row[0]), missing, identity.shard_id))
-    local_entities.clear()
-    del local_entities
+        if source_known and target_known:
+            continue
+        missing = tuple(dict.fromkeys(
+            str(endpoint) for endpoint, known in ((source_id, source_known), (target_id, target_known)) if not known))
+        external_relations.append((str(relation_id), missing, identity.shard_id))
     if selection is not None and (entity_count, relation_count) != (
             sum(json.loads(metadata.get("entity_kind_counts", "{}")).values()),
             sum(json.loads(metadata.get("relation_kind_counts", "{}")).values())):

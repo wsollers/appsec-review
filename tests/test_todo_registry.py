@@ -44,7 +44,7 @@ def test_the_registry_is_the_only_todo_file() -> None:
 # two machines never allocate the same number while their work is in flight.
 SECOND_RANGE_START = 5000
 # Ids that a branch still to be merged has taken. They may be missing here; no other id may (T-5296).
-ALLOCATED_ELSEWHERE = frozenset(range(5281, 5296))
+ALLOCATED_ELSEWHERE = frozenset({*range(5281, 5296), 5299})
 
 
 def test_ids_are_unique_sequential_and_indexed() -> None:

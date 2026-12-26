@@ -515,6 +515,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5296 | [Complete the source-only judgment after its first reviews](#t-5296-complete-the-source-only-judgment-after-its-first-reviews) | review | open |
 | T-5297 | [Build parallel Windows tool containers to eliminate WSL Plan 9 I/O overhead](#t-5297-build-parallel-windows-tool-containers-to-eliminate-wsl-plan-9-io-overhead) | windows | open |
 | T-5298 | [Support target text that is not UTF-8 in remediation patches and build descriptors](#t-5298-support-target-text-that-is-not-utf-8-in-remediation-patches-and-build-descriptors) | evidence | open |
+| T-5300 | [Answer CPG slice and call-path queries from the shard instead of memory](#t-5300-answer-cpg-slice-and-call-path-queries-from-the-shard-instead-of-memory) | graph | open |
 
 ## Active entries
 
@@ -6874,6 +6875,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Define remediation edit offsets in original file bytes through the proposal, patch, validation workspace, GitHub export and suite reader, and write patched files back in their own encoding. Use `retrieval/source_text.py` in the descriptor, CI, deployment and dependency-manifest readers where the format allows it.
 - **Done when:** a unit test applies a remediation patch to a Windows-1252 file without changing any other byte, and a Windows-1252 build descriptor is parsed or named as a gap.
 - **Refs:** `src/appsec_review/retrieval/source_text.py`, `src/appsec_review/jobs/job_remediation_planning/`, `src/appsec_review/jobs/job_remediation_validation/workspace.py`, `src/appsec_review/reporting/github_export.py`, `src/appsec_review/jobs/build_discovery.py`
+
+### T-5300 — Answer CPG slice and call-path queries from the shard instead of memory
+
+- **State:** open
+- **Area:** graph
+- **Why:** `query_cpg_slice` and `query_call_paths` load the whole published Alternate CPG into Python objects, about 5 KB per node or edge (812 MB measured for 154,000 rows). A very large C++ target publishes millions of rows, which no worker can hold, so the loader refuses more than `_MAX_LOADED_CPG_ROWS` (800,000) and both tools answer with no results and the gap `alternate_cpg_query_memory_bound`. The published graph is complete; only these two queries are lost for such a target.
+- **Scope:** answer both tools from the shard's own tables: name and path lookup through an indexed column or the shard's search table, neighbours through the relation indexes, precomputed paths by key, with the existing depth, hop, state and deadline bounds. Keep the result ids, ordering, cursors and gaps the same as the in-memory path. Then remove the row bound.
+- **Done when:** a unit test shows both tools returning identical responses from the disk-backed and the in-memory path on one fixture, and a memory check shows that a query's peak does not grow with the number of rows in the shard.
+- **Refs:** `src/appsec_review/retrieval/graph.py` (`_load_accepted_alternate_cpg`, `_MAX_LOADED_CPG_ROWS`, `query_cpg_slice`, `query_call_paths`), `src/appsec_review/jobs/job_code_graph_index/alternate_cpg.py` (`load_cpg_from_sqlite`), `src/appsec_review/retrieval/core.py` (query preload), `docs/jobs/markdown/job_code_graph_index.md`.
 
 ## Legacy backlog
 
