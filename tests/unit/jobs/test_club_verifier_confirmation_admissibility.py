@@ -1378,6 +1378,8 @@ def test_tool_confirms_zero_bounds_guard_checks_cfg_guards_and_range_facts() -> 
         for failure in (timeout, {"raises": RuntimeError("shard unavailable")}, {"truncated": True}):
             assert _tool_confirms_zero_bounds_guard(broken(tool, **failure), rel, claim) is False, (tool, failure)
     for tool in ("query_cfg_function", "query_guard_dominators"):
+        unindexed = {"results": [], "truncated": True, "coverage_gaps": ["CFG lookup index is missing"]}
+        assert _tool_confirms_zero_bounds_guard(broken(tool, **unindexed), rel, claim) is False, tool
         gap = {"coverage_gaps": ["app/src/cfg_only_target.cpp: cfgfn:write_payload: cfg_node_limit_reached"]}
         assert _tool_confirms_zero_bounds_guard(broken(tool, **gap), rel, claim) is False, tool
 

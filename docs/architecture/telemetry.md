@@ -540,7 +540,7 @@ admission, evidence fulfillment, identity resolution, OWASP, and cell queries.
 
 The aggregate `retrieval_failures` counts lookups that gave no answer, per tool:
 `<tool>:timeout` for an exceeded deadline and `<tool>:graph_lookup_unavailable` for a missing
-or different graph lookup index. An empty result of such a lookup is a coverage gap.
+or different graph or CFG lookup index. An empty result of such a lookup is a coverage gap.
 
 Read prompt size from the turn receipt or model invocation, not both. `catalog_deduped`
 means the rendered prompt actually used typed signatures in place of repeated full schemas.

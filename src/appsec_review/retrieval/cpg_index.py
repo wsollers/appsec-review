@@ -10,11 +10,15 @@ SHA-256 and this format's version. A lookup reaches it through ``RetrievalCore._
 shard, so the caller's shard filter, index selection and digest checks still decide, and it reads every
 node and edge record it returns from the shard itself. A lookup never builds the file: a missing or
 different file is a named gap.
+
+``LookupKind`` and the functions that take one are shared with ``cfg_index``, whose files are made,
+named, checked and opened in the same way.
 """
 from __future__ import annotations
 
 from collections import Counter, defaultdict
 from contextlib import ExitStack, closing, contextmanager
+from dataclasses import dataclass
 import hashlib
 from itertools import chain, islice
 import json
@@ -33,7 +37,6 @@ if TYPE_CHECKING:  # pragma: no cover
 FORMAT = "appsec-review/graph-lookup/1"
 # Only ends a build that hangs. The time a build needs grows with the graph and must never refuse one.
 PREPARE_SECONDS = 7 * 24 * 3600
-_DIRECTORY = "data/indexing/graph-lookup"
 # Rows per statement, and the most parameters SQLite accepts in one.
 _BATCH = 2000
 _MAX_PARAMETERS = 32_766
@@ -41,8 +44,8 @@ _MAX_PARAMETERS = 32_766
 _WALK_BATCH = 128
 _DEADLINE_STEPS = 1_000_000
 
+_META_SCHEMA = "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;"
 _SCHEMA = """
-CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE guard_sets(id INTEGER PRIMARY KEY, guards TEXT NOT NULL);
 CREATE TABLE nodes(rank INTEGER PRIMARY KEY, node_id TEXT NOT NULL, shard INTEGER NOT NULL,
   identity TEXT NOT NULL, node_kind TEXT, block_kind TEXT, language TEXT, path TEXT, start_line INTEGER,
@@ -93,6 +96,25 @@ class GraphLookupBuildError(RuntimeError):
     """The lookup index could not be built. ``runtime.oom_guard`` never turns this into a stand-in."""
 
 
+@dataclass(frozen=True, slots=True)
+class LookupKind:
+    """One kind of lookup index: where its files are, which shards they repeat and what fills them.
+
+    ``fill`` gets the core, the shards, the open draft with ``schema`` in it and ``staging_schema`` in an
+    attached scratch file, and the deadline. It returns further ``meta`` entries; those named ``*_count``
+    are also logged.
+    """
+
+    name: str
+    source: str
+    format: str
+    directory: str
+    event: str
+    schema: str
+    staging_schema: str
+    fill: Callable[["RetrievalCore", Sequence[Mapping[str, Any]], sqlite3.Connection, float], dict[str, Any]]
+
+
 def alternate_cpg_shards(core: "RetrievalCore") -> list[Mapping[str, Any]]:
     from appsec_review.jobs.job_code_graph_index.alternate_cpg import ALTERNATE_CPG_SHARD_ID
 
@@ -101,12 +123,13 @@ def alternate_cpg_shards(core: "RetrievalCore") -> list[Mapping[str, Any]]:
             or (shard.get("producer") or {}).get("kind") == "alternate_cpg"]
 
 
-def lookup_path(run_root: Path, shards: Sequence[Mapping[str, Any]]) -> Path:
+def lookup_path(run_root: Path, shards: Sequence[Mapping[str, Any]], kind: LookupKind | None = None) -> Path:
     from appsec_review.storage.shared import safe_path
 
+    kind = kind or GRAPH_LOOKUP
     hashes = [str(shard["sha256"]) for shard in shards]
     name = hashes[0] if len(hashes) == 1 else hashlib.sha256("\n".join(hashes).encode()).hexdigest()
-    return safe_path(run_root, f"{_DIRECTORY}/{name}.v{FORMAT.rsplit('/', 1)[1]}.sqlite")
+    return safe_path(run_root, f"{kind.directory}/{name}.v{kind.format.rsplit('/', 1)[1]}.sqlite")
 
 
 def _key(kind: str, text: str) -> bytes:
@@ -121,19 +144,20 @@ def _connect(path: Path) -> sqlite3.Connection:
     return database
 
 
-def _read_meta(database: sqlite3.Connection, shards: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def _read_meta(database: sqlite3.Connection, shards: Sequence[Mapping[str, Any]],
+               kind: LookupKind) -> dict[str, Any]:
     meta = {key: json.loads(value) for key, value in read_packed(database, "key, value", "meta")}
-    if meta.get("format") != FORMAT or meta.get("shards") != [str(shard["sha256"]) for shard in shards]:
-        raise GraphLookupUnavailable("graph lookup index does not match the accepted analysis/alternate-cpg shard")
+    if meta.get("format") != kind.format or meta.get("shards") != [str(shard["sha256"]) for shard in shards]:
+        raise GraphLookupUnavailable(f"{kind.name} does not match the accepted {kind.source}")
     return meta
 
 
-def _is_ready(path: Path, shards: Sequence[Mapping[str, Any]]) -> bool:
+def _is_ready(path: Path, shards: Sequence[Mapping[str, Any]], kind: LookupKind) -> bool:
     if not path.is_file():
         return False
     try:
         with closing(_connect(path)) as database:
-            _read_meta(database, shards)
+            _read_meta(database, shards, kind)
     except (GraphLookupUnavailable, sqlite3.DatabaseError, ValueError):
         return False
     return True
@@ -141,34 +165,37 @@ def _is_ready(path: Path, shards: Sequence[Mapping[str, Any]]) -> bool:
 
 def prepare_graph_lookup(core: "RetrievalCore") -> None:
     """Make the lookup index of this run's graph available, building it if no process has yet."""
+    shards = alternate_cpg_shards(core)
+    if shards:
+        prepare_lookup(core, shards, GRAPH_LOOKUP)
+
+
+def prepare_lookup(core: "RetrievalCore", shards: Sequence[Mapping[str, Any]], kind: LookupKind) -> None:
+    """Make the index file of ``shards`` available, building it if no process has yet."""
     from appsec_review.storage.lock import bounded_file_lock
 
-    shards = alternate_cpg_shards(core)
-    if not shards:
-        return
     deadline = core.clock() + PREPARE_SECONDS
     for shard in shards:
         # Reading the shard's digest takes longer than a lookup may. See ``reuse_verified_digest``.
         with core._routed_read(shard, deadline) as (facts, _database):
-            core.graph_shard_stamps[str(shard["sha256"])] = facts.stamp
+            core.lookup_shard_stamps[str(shard["sha256"])] = facts.stamp
     try:
-        path = lookup_path(core.run_root, shards)
-        if _is_ready(path, shards):
+        path = lookup_path(core.run_root, shards, kind)
+        if _is_ready(path, shards, kind):
             return
         with bounded_file_lock(path.with_name(path.name + ".lock"), PREPARE_SECONDS):
-            if not _is_ready(path, shards):
+            if not _is_ready(path, shards, kind):
                 started = time.monotonic()
-                counts = _build(core, shards, path, core.clock() + PREPARE_SECONDS)
-                core.log.write("GRAPH_LOOKUP_INDEX_BUILT", run_id=core.run_id, job_id="retrieval", details={
+                counts = _build(core, shards, path, core.clock() + PREPARE_SECONDS, kind)
+                core.log.write(kind.event, run_id=core.run_id, job_id="retrieval", details={
                     **counts, "size_bytes": path.stat().st_size,
                     "duration_ms": int((time.monotonic() - started) * 1000)})
     except Exception as exc:
-        raise GraphLookupBuildError(
-            f"graph lookup index could not be built: {type(exc).__name__}: {exc}") from exc
+        raise GraphLookupBuildError(f"{kind.name} could not be built: {type(exc).__name__}: {exc}") from exc
 
 
 def reuse_verified_digest(core: "RetrievalCore", shard: Mapping[str, Any]) -> None:
-    """Let the active validation scope accept the shard ``prepare_graph_lookup`` verified, if it is unchanged.
+    """Let the active validation scope accept the shard ``prepare_lookup`` verified, if it is unchanged.
 
     A lookup often runs without the scope that hashed the shard and would hash all of it again.
     ``core._routed_read`` still compares the file's stamp with the verified one before and after the read.
@@ -179,7 +206,7 @@ def reuse_verified_digest(core: "RetrievalCore", shard: Mapping[str, Any]) -> No
 
     digest = str(shard["sha256"])
     path = safe_path(core.run_root, shard["relative_path"])
-    stamp = core.graph_shard_stamps.get(digest)
+    stamp = core.lookup_shard_stamps.get(digest)
     if stamp is not None and path.is_file() and _file_stamp(path) == stamp:
         remember_digest(core.run_root, path, digest)
 
@@ -214,7 +241,7 @@ def _insert(database: sqlite3.Connection, table: str, columns: int, rows: Iterab
 
 
 def _build(core: "RetrievalCore", shards: Sequence[Mapping[str, Any]], path: Path,
-           deadline: float) -> dict[str, int]:
+           deadline: float, kind: LookupKind) -> dict[str, int]:
     """Write the index beside its final name and rename it when it is complete. Hold the lock."""
     drafts = f".tmp-{path.stem}-"
     for leftover in path.parent.glob(f"{drafts}*"):
@@ -224,13 +251,15 @@ def _build(core: "RetrievalCore", shards: Sequence[Mapping[str, Any]], path: Pat
         with closing(sqlite3.connect(draft)) as database:
             # Sorting in memory would need memory in proportion to the graph; see ``IndexBuilder.build``.
             database.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=FILE;"
-                                   "PRAGMA cache_size=-65536;" + _SCHEMA)
+                                   "PRAGMA cache_size=-65536;" + _META_SCHEMA + kind.schema)
             database.execute("ATTACH DATABASE ? AS staging", (str(staging),))
             database.executescript("PRAGMA staging.journal_mode=OFF; PRAGMA staging.synchronous=OFF;"
                                    "PRAGMA staging.cache_size=-262144;"
-                                   + _STAGING_SCHEMA)
+                                   + kind.staging_schema)
             database.set_progress_handler(lambda: 1 if core.clock() > deadline else 0, _DEADLINE_STEPS)
-            counts = _fill(core, shards, database, deadline)
+            meta = kind.fill(core, shards, database, deadline)
+            _insert(database, "meta", 2, ((key, json.dumps(value)) for key, value in {
+                "format": kind.format, "shards": [str(shard["sha256"]) for shard in shards], **meta}.items()))
             database.commit()
             database.execute("DETACH DATABASE staging")
         with draft.open("rb") as stream:
@@ -243,7 +272,7 @@ def _build(core: "RetrievalCore", shards: Sequence[Mapping[str, Any]], path: Pat
                 os.fsync(folder)
             finally:
                 os.close(folder)
-        return counts
+        return {key: value for key, value in meta.items() if key.endswith("_count")}
     finally:
         draft.unlink(missing_ok=True)
         staging.unlink(missing_ok=True)
@@ -270,7 +299,7 @@ def _query_keys(query: str) -> list[bytes]:
 
 
 def _fill(core: "RetrievalCore", shards: Sequence[Mapping[str, Any]], database: sqlite3.Connection,
-          deadline: float) -> dict[str, int]:
+          deadline: float) -> dict[str, Any]:
     """Fill the index. The graph is staged and sorted on disk: a target may have millions of edges."""
     from appsec_review.jobs.job_code_graph_index.alternate_cpg import (
         CPG_EDGE_KINDS, INTERPROCEDURAL_EDGE_KINDS, iter_cpg_edges, iter_cpg_records, read_cpg_settings,
@@ -395,28 +424,39 @@ def _fill(core: "RetrievalCore", shards: Sequence[Mapping[str, Any]], database: 
     for statement in _INDEXES.split(";"):
         check_deadline()
         database.execute(statement)
-    counts = {"node_count": node_count,
-              "edge_count": database.execute("SELECT count(*) FROM edges").fetchone()[0]}
-    _insert(database, "meta", 2, ((key, json.dumps(value)) for key, value in {
-        "format": FORMAT, "shards": [str(shard["sha256"]) for shard in shards],
-        "max_slice_depth": min(slice_depths, default=16), "cross_language_edge": cross_language, **counts}.items()))
-    return counts
+    return {"max_slice_depth": min(slice_depths, default=16), "cross_language_edge": cross_language,
+            "node_count": node_count, "edge_count": database.execute("SELECT count(*) FROM edges").fetchone()[0]}
+
+
+GRAPH_LOOKUP = LookupKind(
+    name="graph lookup index", source="analysis/alternate-cpg shard", format=FORMAT,
+    directory="data/indexing/graph-lookup", event="GRAPH_LOOKUP_INDEX_BUILT", schema=_SCHEMA,
+    staging_schema=_STAGING_SCHEMA, fill=_fill)
+
+
+@contextmanager
+def open_lookup(core: "RetrievalCore", shards: Sequence[Mapping[str, Any]], kind: LookupKind,
+                deadline: float) -> Iterator[tuple[sqlite3.Connection, dict[str, Any]]]:
+    """The checked index file of ``shards``, open for one lookup inside ``core._routed_read`` of each."""
+    path = lookup_path(core.run_root, shards, kind)
+    if not path.is_file():
+        raise GraphLookupUnavailable(f"{kind.name} is missing")
+    with ExitStack() as stack:
+        try:
+            database = stack.enter_context(closing(_connect(path)))
+            meta = _read_meta(database, shards, kind)
+        except (sqlite3.DatabaseError, ValueError) as exc:
+            raise GraphLookupUnavailable(f"{kind.name} is unreadable: {type(exc).__name__}") from exc
+        database.set_progress_handler(lambda: 1 if core.clock() > deadline else 0, _DEADLINE_STEPS)
+        yield database, meta
 
 
 @contextmanager
 def open_graph_lookup(core: "RetrievalCore", shards: Sequence[Mapping[str, Any]],
                       deadline: float) -> Iterator["DiskCpgView"]:
     """The graph of ``shards`` for one lookup. Call it inside ``core._routed_read`` of each shard."""
-    path = lookup_path(core.run_root, shards)
-    if not path.is_file():
-        raise GraphLookupUnavailable("graph lookup index is missing")
     with ExitStack() as stack:
-        try:
-            database = stack.enter_context(closing(_connect(path)))
-            meta = _read_meta(database, shards)
-        except (sqlite3.DatabaseError, ValueError) as exc:
-            raise GraphLookupUnavailable(f"graph lookup index is unreadable: {type(exc).__name__}") from exc
-        database.set_progress_handler(lambda: 1 if core.clock() > deadline else 0, _DEADLINE_STEPS)
+        database, meta = stack.enter_context(open_lookup(core, shards, GRAPH_LOOKUP, deadline))
         yield DiskCpgView(database, meta,
                           lambda number: stack.enter_context(_open_shard(core, shards[number], deadline)))
 

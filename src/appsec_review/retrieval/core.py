@@ -1048,8 +1048,8 @@ class RetrievalCore:
         self._shard_cache = shard_cache
         # Graph shard sha256 -> how far its call sites were searched for unresolved indirect calls.
         self.unresolved_call_sites: dict[str, tuple[str, tuple[str, ...], bool]] = {}
-        # SHA-256 of each graph shard ``prepare_graph_lookup`` verified, and the file's stamp at that time.
-        self.graph_shard_stamps: dict[str, tuple[int, ...]] = {}
+        # SHA-256 of each shard ``prepare_graph_lookup`` verified, and the file's stamp at that time.
+        self.lookup_shard_stamps: dict[str, tuple[int, ...]] = {}
         self._router = ShardRouter()
         self._query_cache = BoundedQueryCache()
         self._thread_local = threading.local()
@@ -1183,10 +1183,12 @@ class RetrievalCore:
         self.close()
 
     def prepare_graph_lookup(self) -> None:
-        """Build the run's graph lookup index if it is missing, outside every query deadline."""
+        """Build the run's graph and CFG lookup indexes if they are missing, outside every query deadline."""
+        from appsec_review.retrieval.cfg_index import prepare_cfg_lookup
         from appsec_review.retrieval.cpg_index import prepare_graph_lookup
 
         prepare_graph_lookup(self)
+        prepare_cfg_lookup(self)
 
     def warm_shard_digests(self, *, max_workers: int = 4) -> None:
         """Pre-verify shard digests and snapshot counts in an active ``validation_scope`` outside per-query deadlines."""
