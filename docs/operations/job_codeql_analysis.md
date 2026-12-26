@@ -32,9 +32,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3070) |
-| `execution` | `execution.scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2891) |
-| `plan` | `plan.inventory` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2761) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3085) |
+| `execution` | `execution.scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2906) |
+| `plan` | `plan.inventory` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2776) |
 
 ### Accepted input declarations
 
@@ -458,7 +458,10 @@ Source: [handler graph](../../src/appsec_review/jobs/job_codeql_analysis/job.py)
    located supporting flow spans. The database builds the whole unit so calls into vendored code
    resolve, while query results located in non-`first_party` files under the frozen disposition
    table (`config/first_party.py`, [T-5016](../TODO.md)) are counted per query (`excluded_results`)
-   instead of published. Preserve unresolved locations and normalization gaps. Retain
+   instead of published. A location the scope's language file list cannot place (a C++ `.inl` file,
+   a script inside HTML) is looked up by exact path in the whole accepted source catalog; a result in
+   a file the accepted source does not contain is not published and is named with its file types in an
+   `outside_target` gap. Preserve unresolved locations and normalization gaps. Retain
    execution/native provenance; zero normalized observations gets an explicit not-clean reason.
    Publish a scope/profile observations SQLite shard under `out/codeql_observations/`, including
    unavailable coverage for failed queries.

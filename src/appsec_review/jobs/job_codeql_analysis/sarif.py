@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 import re
@@ -13,7 +13,7 @@ from appsec_review.retrieval.model import sanitize_producer_data
 from appsec_review.provenance import json_selector
 
 
-NORMALIZER_IDENTITY = "appsec-review/codeql-sarif-normalizer/3"
+NORMALIZER_IDENTITY = "appsec-review/codeql-sarif-normalizer/4"
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,9 +188,54 @@ def _is_system_header_location(physical: Mapping[str, Any], mapped: MappedLocati
     return False
 
 
-def map_location(physical: Mapping[str, Any], *, files: Sequence[Mapping[str, Any]],
+@dataclass(frozen=True, slots=True)
+class AcceptedSources:
+    """Accepted source hashes by exact path, with a case-insensitive lookup for Windows builds."""
+    accepted: Mapping[str, str]
+    casefold: Mapping[str, tuple[str, ...]]
+
+    @classmethod
+    def of(cls, files: "Sequence[Mapping[str, Any]] | AcceptedSources") -> "AcceptedSources":
+        if isinstance(files, cls):
+            return files
+        accepted = {str(item["path"]): str(item["sha256"]) for item in files}
+        buckets: dict[str, list[str]] = {}
+        for path in accepted:
+            buckets.setdefault(path.casefold(), []).append(path)
+        return cls(accepted, {key: tuple(sorted(paths)) for key, paths in buckets.items()})
+
+
+def is_outside_target(location: Mapping[str, Any] | None) -> bool:
+    producer = location.get("producer_location") if isinstance(location, Mapping) else None
+    return (isinstance(producer, Mapping) and not location.get("path")
+            and producer.get("outside_target") is True)
+
+
+def map_location(physical: Mapping[str, Any], *,
+                 files: Sequence[Mapping[str, Any]] | AcceptedSources,
                  root: str, uri_bases: object = None,
-                 source_prefixes: Sequence[str] = ()) -> MappedLocation:
+                 source_prefixes: Sequence[str] = (),
+                 catalog: Callable[[], AcceptedSources] | None = None) -> MappedLocation:
+    """Map a producer location to an accepted source file.
+
+    ``files`` holds only the scope's own language suffixes. A compiler or extractor also reports
+    locations in files outside that list (C++ inline files, scripts inside HTML), so a location
+    ``files`` cannot place is looked up by exact path in the whole accepted ``catalog`` before it
+    counts as outside the target.
+    """
+    mapped = _map_location(physical, files=files, root=root, uri_bases=uri_bases,
+                           source_prefixes=source_prefixes)
+    if catalog is None or mapped.path is not None or mapped.producer_location.get("outside_target") is not True:
+        return mapped
+    wider = _map_location(physical, files=catalog(), root=root, uri_bases=uri_bases,
+                          source_prefixes=source_prefixes, exact_only=True)
+    return wider if wider.path is not None or wider.ambiguous else mapped
+
+
+def _map_location(physical: Mapping[str, Any], *,
+                  files: Sequence[Mapping[str, Any]] | AcceptedSources,
+                  root: str, uri_bases: object = None,
+                  source_prefixes: Sequence[str] = (), exact_only: bool = False) -> MappedLocation:
     artifact = physical.get("artifactLocation")
     region = _region(physical)
     producer = sanitize_producer_data({"artifactLocation": artifact, "region": physical.get("region", {})})
@@ -211,10 +256,8 @@ def map_location(physical: Mapping[str, Any], *, files: Sequence[Mapping[str, An
         raw = unquote(parsed.path if parsed.scheme == "file" else uri).replace("\\", "/")
     if ".." in PurePosixPath(raw).parts or raw.startswith("//"):
         return MappedLocation(None, None, *region, 0.0, False, (), producer)
-    accepted = {str(item["path"]): str(item["sha256"]) for item in files}
-    casefold_buckets: dict[str, list[str]] = {}
-    for acc_path in accepted:
-        casefold_buckets.setdefault(acc_path.casefold(), []).append(acc_path)
+    sources = AcceptedSources.of(files)
+    accepted, casefold_buckets = sources.accepted, sources.casefold
 
     def _resolve_candidate(cand: str) -> MappedLocation | None:
         if cand in accepted:
@@ -224,8 +267,7 @@ def map_location(physical: Mapping[str, Any], *, files: Sequence[Mapping[str, An
             if len(ci_matches) == 1:
                 canon = ci_matches[0]
                 return MappedLocation(canon, accepted[canon], *region, 1.0, False, (canon,), producer)
-            ordered = tuple(sorted(ci_matches))
-            return MappedLocation(None, None, *region, 0.5, True, ordered, producer)
+            return MappedLocation(None, None, *region, 0.5, True, ci_matches, producer)
         return None
 
     def _outside_target(rel_cand: str) -> MappedLocation:
@@ -305,7 +347,7 @@ def map_location(physical: Mapping[str, Any], *, files: Sequence[Mapping[str, An
             ci_hit = _resolve_candidate(rooted) or _resolve_candidate(raw)
             if ci_hit is not None:
                 return ci_hit
-            if raw:
+            if raw and not exact_only:
                 raw_cf = raw.casefold()
                 candidates = sorted(
                     path for path in accepted
@@ -370,9 +412,8 @@ def scope_first_party(records: Sequence[Mapping[str, Any]],
     for record in records:
         location = record.get("location") if isinstance(record.get("location"), Mapping) else None
         resolved_path = str(location.get("path")) if location and location.get("path") else None
-        prod_loc = location.get("producer_location") if isinstance(location, Mapping) else None
-        if resolved_path is None and isinstance(prod_loc, Mapping) and prod_loc.get("outside_target") is True:
-            outside_path = str(prod_loc.get("outside_target_path") or "") or None
+        if is_outside_target(location):
+            outside_path = str(location["producer_location"].get("outside_target_path") or "") or None
             outside_kind = dispositions.classify(outside_path)
             bucket = outside_kind if outside_kind != FIRST_PARTY else "outside_target"
             excluded[bucket] = excluded.get(bucket, 0) + 1
@@ -385,11 +426,37 @@ def scope_first_party(records: Sequence[Mapping[str, Any]],
     return kept, dict(sorted(excluded.items()))
 
 
+def outside_target_gap(records: Sequence[Mapping[str, Any]],
+                       dispositions: "SourceDispositions") -> str | None:
+    """Name the results that are not published because their file is not an accepted source file."""
+    kinds: dict[str, int] = {}
+    for record in records:
+        location = record.get("location")
+        if not is_outside_target(location):
+            continue
+        path = str(location["producer_location"].get("outside_target_path") or "")
+        if dispositions.classify(path or None) != FIRST_PARTY:
+            continue
+        suffix = PurePosixPath(path).suffix.lower()[:16] or "no extension"
+        kinds[suffix] = kinds.get(suffix, 0) + 1
+    if not kinds:
+        return None
+    ordered = sorted(kinds.items(), key=lambda item: (-item[1], item[0]))
+    listed = ", ".join(f"{suffix} {count}" for suffix, count in ordered[:10])
+    if len(ordered) > 10:
+        listed += f", other {sum(count for _suffix, count in ordered[10:])}"
+    return (f"outside_target: {sum(kinds.values())} CodeQL results are in files the accepted "
+            f"source does not contain and are not published ({listed})")
+
+
 def normalize_sarif(document: Mapping[str, Any], *, files: Sequence[Mapping[str, Any]],
                     root: str, query_identity: str,
                     result_limit: int,
-                    source_prefixes: Sequence[str] = ()) -> tuple[list[dict[str, Any]], list[str]]:
+                    source_prefixes: Sequence[str] = (),
+                    catalog: Callable[[], AcceptedSources] | None = None,
+                    ) -> tuple[list[dict[str, Any]], list[str]]:
     """Normalize bounded SARIF while retaining partial, ambiguous, and unmapped evidence."""
+    sources = AcceptedSources.of(files)
     if document.get("version") != "2.1.0" or not isinstance(document.get("runs"), list):
         raise ValueError("CodeQL SARIF contract is unsupported")
     observations: list[dict[str, Any]] = []
@@ -418,9 +485,9 @@ def normalize_sarif(document: Mapping[str, Any], *, files: Sequence[Mapping[str,
             for location in result.get("locations", ()) if isinstance(result.get("locations", ()), list) else ():
                 physical = location.get("physicalLocation") if isinstance(location, Mapping) else None
                 if isinstance(physical, Mapping):
-                    locations.append(map_location(physical, files=files, root=root,
+                    locations.append(map_location(physical, files=sources, root=root,
                                                   uri_bases=run.get("originalUriBaseIds"),
-                                                  source_prefixes=source_prefixes))
+                                                  source_prefixes=source_prefixes, catalog=catalog))
             primary = next((item for item in locations if item.path is not None), locations[0] if locations else None)
             flows: list[dict[str, Any]] = []
             flow_ordinal = 0
@@ -438,9 +505,9 @@ def normalize_sarif(document: Mapping[str, Any], *, files: Sequence[Mapping[str,
                             gaps.append(f"CodeQL flow step for {run_index}:{result_index} had no physical location")
                             continue
                         flow_ordinal += 1
-                        mapped = map_location(physical, files=files, root=root,
+                        mapped = map_location(physical, files=sources, root=root,
                                               uri_bases=run.get("originalUriBaseIds"),
-                                              source_prefixes=source_prefixes)
+                                              source_prefixes=source_prefixes, catalog=catalog)
                         flows.append({
                             # code_flow separates alternative SARIF paths for the same result.
                             "ordinal": flow_ordinal, "code_flow": code_flow_index, "thread_flow": thread_index,

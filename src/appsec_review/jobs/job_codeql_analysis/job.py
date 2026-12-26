@@ -6,6 +6,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import asdict, replace
+import functools
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -73,7 +74,8 @@ from .planning import (
     plan_graph_exports, replay_commands,
 )
 from appsec_review import seeding
-from .sarif import NORMALIZER_IDENTITY, normalize_sarif, scope_first_party
+from .sarif import (
+    NORMALIZER_IDENTITY, AcceptedSources, normalize_sarif, outside_target_gap, scope_first_party)
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 PRODUCES: tuple[Artifact, ...] = (
     CODEQL_DATABASE, CODEQL_PREDECESSOR_IMPORT, CODEQL_GRAPH_EXPORT,
@@ -2515,6 +2517,14 @@ def _location(unit: UnitContext, value: Mapping[str, Any]) -> SourceLocation | N
         float(value.get("confidence", 0)), bool(value.get("ambiguous", False)))
 
 
+@functools.lru_cache(maxsize=1)
+def _accepted_sources(run_root: Path, source_identity: str) -> AcceptedSources:
+    catalog = load_target_catalog(run_root)
+    if catalog.source_fingerprint != source_identity:
+        raise FrameworkIntegrityError("CodeQL accepted target snapshot changed")
+    return AcceptedSources.of(catalog.files)
+
+
 def _normalize_one(unit: UnitContext, query: Mapping[str, Any]) -> Mapping[str, Any]:
     scope = _scope_from(query["scope"])
     profile = query.get("query_profile") if isinstance(query.get("query_profile"), Mapping) else {
@@ -2541,7 +2551,8 @@ def _normalize_one(unit: UnitContext, query: Mapping[str, Any]) -> Mapping[str, 
         records, normalization_gaps = normalize_sarif(
             sarif, files=scope.files, root=scope.root,
             query_identity=str(query["query_identity"]), result_limit=_settings(unit).result_limit,
-            source_prefixes=_scope_source_prefixes(unit, scope, query))
+            source_prefixes=_scope_source_prefixes(unit, scope, query),
+            catalog=lambda: _accepted_sources(unit.job.run_root, unit.job.source_fingerprint))
         all_native_ids = {str(rec.get("native_id")) for rec in records if rec.get("native_id")}
         records, filtered_third_party = filter_first_party_codeql_observations(records)
         dropped_native_ids = all_native_ids - {
@@ -2554,9 +2565,13 @@ def _normalize_one(unit: UnitContext, query: Mapping[str, Any]) -> Mapping[str, 
             ]
         gaps.extend(normalization_gaps)
         # First-party scoping (T-5016): results located in vendored, SDK, generated or test files are counted,
-        # never published and never a gap; the database itself covered the whole unit.
-        records, excluded_results = scope_first_party(
-            records, getattr(_settings(unit), "source_dispositions", None) or SourceDispositions())
+        # never published and never a gap; the database itself covered the whole unit. A result in a file
+        # the accepted source does not contain is a gap: nothing says that file is not first-party.
+        dispositions = getattr(_settings(unit), "source_dispositions", None) or SourceDispositions()
+        missing = outside_target_gap(records, dispositions)
+        if missing:
+            gaps.append(missing)
+        records, excluded_results = scope_first_party(records, dispositions)
         if filtered_third_party:
             excluded_results = dict(
                 sorted({
