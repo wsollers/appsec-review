@@ -408,6 +408,8 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                                                          tree_sitter=secondary[Producer.TREE_SITTER]),
                                  target_snapshot=unit.job.source_fingerprint, scope=_scope_block(scope),
                                  sources=sources, graph_symbols=symbols)
+            syntax_upstream = [shard.upstream for shard in secondary[Producer.TREE_SITTER]]
+            del facts, secondary
             summary = dict(result.summary)
             facts_out = result.facts
             analyzer_shards = scope["inputs"]["analyzers"].get(Producer.CLANG_STATIC.value) or []
@@ -469,7 +471,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                         "shard_id": f"{scope['scope_id']}:export-manifest",
                         "sha256": str(scope["export_manifest"]["sha256"]),
                     },
-                    *(sh.upstream for sh in secondary[Producer.TREE_SITTER]),
+                    *syntax_upstream,
                 ],
                 dispositions=dispositions,
             )

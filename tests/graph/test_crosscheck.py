@@ -4,8 +4,8 @@ import pytest
 
 from appsec_review.graph import contract as c
 from appsec_review.graph.crosscheck import (
-    METHOD_AST_NAME, METHOD_CLANGD_SPAN, METHOD_IR_NAME, METHOD_TREE_SITTER_SPAN, CrossCheckInputs, SourceFile,
-    cross_check, link_symbols,
+    METHOD_AST_NAME, METHOD_CLANGD_SPAN, METHOD_IR_NAME, METHOD_TREE_SITTER_SPAN, SECONDARY_KINDS, CrossCheckInputs,
+    SecondaryShard, SourceFile, cross_check, link_symbols,
 )
 from appsec_review.retrieval import IndexBuilder
 from appsec_review.retrieval.model import RelationKind
@@ -344,3 +344,45 @@ def test_tree_sitter_shard_for_other_files_leaves_every_fact_not_covered_with_th
             assert fact.payload["cross_check"]["state"] == "not_covered"
             assert _producer(fact, "tree-sitter")["detail"] == "no syntax call expression at this span"
     assert result.summary["secondary_only"] == {}
+
+
+# --------------------------------------------------------------------------- compact secondary rows
+
+_SECONDARY_KEYS = {"clangd": "clangd", "llvm_ir": "ir", "clang_ast": "ast", "tree_sitter": "tree_sitter"}
+
+
+def _full_rows(fixture, key):
+    """The same shard with every stored entity field, as the index returns it."""
+    compact = fixture.read(key)
+    entities = tuple(fixture.rows(key, (SECONDARY_KINDS[compact.producer],)))
+    return SecondaryShard(compact.producer, compact.index, compact.shard_id, compact.sha256, entities,
+                          compact.relations, compact.tool_version)
+
+
+@pytest.mark.parametrize("options", [
+    {},
+    {"ast_calls": (("helper", 5), (None, 6))},
+    {"tree_sitter_calls": ()},
+    {"tree_sitter_calls": (("process", "OTHER_MACRO", "other(a)", 0),)},
+], ids=["default", "unnamed-ast-callee", "no-syntax-calls", "other-written-name"])
+def test_compact_secondary_rows_give_the_same_cross_check_as_full_rows(tmp_path, options) -> None:
+    fixture = build_secondary(tmp_path, **options)
+    facts = _facts(fixture)
+    for names in (*((name,) for name in _SECONDARY_KEYS), tuple(_SECONDARY_KEYS)):
+        compact = {name: (fixture.read(_SECONDARY_KEYS[name]),) for name in names}
+        full = {name: (_full_rows(fixture, _SECONDARY_KEYS[name]),) for name in names}
+        assert any(len(shard.entities) for (shard,) in full.values())
+        assert _run(fixture, facts, **compact) == _run(fixture, facts, **full)
+
+
+def test_a_syntax_shard_keeps_call_expressions_and_one_row_per_parsed_path(tmp_path) -> None:
+    fixture = build_secondary(tmp_path)
+    rows = fixture.read("tree_sitter").entities
+    assert len(rows) < len(_full_rows(fixture, "tree_sitter").entities)
+    assert all("text" not in row for row in rows)
+    calls = [row for row in rows if (row["payload"].get("syntax") or {}).get("category") == "call_expression"]
+    assert len(calls) == 4
+
+    without_calls = build_secondary(tmp_path / "none", tree_sitter_calls=())
+    (row,) = without_calls.read("tree_sitter").entities
+    assert row["location"] == {"path": "src/net.c"} and row["payload"] == {}

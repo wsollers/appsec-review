@@ -28,7 +28,7 @@ prerequisite. Disagreement is published, never merged or dropped.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 import hashlib
 from typing import Any
@@ -59,6 +59,7 @@ SECONDARY_KINDS: Mapping[Producer, str] = {
 }
 _DYNAMIC = frozenset({Dispatch.VIRTUAL_RESOLVED.value, Dispatch.FUNCTION_POINTER_RESOLVED.value,
                       Dispatch.TEMPLATE_INSTANTIATION.value})
+_SYNTAX_SPAN = ("start_byte", "end_byte", "ambiguous", "start_line", "end_line", "start_column", "end_column")
 _STATE_RANK = {CrossCheckState.DISAGREE: 0, CrossCheckState.PARTIAL: 1, CrossCheckState.AGREE: 2,
                CrossCheckState.NOT_COVERED: 3}
 
@@ -115,7 +116,10 @@ class SourceFile:
 
 @dataclass(frozen=True, slots=True)
 class SecondaryShard:
-    """Accepted rows of one secondary shard (``ShardSet.entities``/``relations`` row shapes)."""
+    """Accepted rows of one secondary shard (``ShardSet.entities``/``relations`` row shapes).
+
+    ``read_secondary`` keeps only the entity fields the cross-check reads (:func:`_checked_rows`).
+    """
 
     producer: Producer
     index: str
@@ -130,13 +134,56 @@ class SecondaryShard:
         return {"index": self.index, "shard_id": self.shard_id, "sha256": self.sha256}
 
 
+def _checked_rows(rows: Iterable[Mapping[str, Any]], producer: Producer) -> Iterator[dict[str, Any]]:
+    """Reduce full entity rows to the fields :func:`cross_check` and :func:`link_symbols` read.
+
+    A large C++ scope has millions of AST rows whose decoded payloads and text need far more memory than
+    the graph itself, while the cross-check uses only their call expressions and, for tree-sitter, which
+    paths were parsed. Row order is kept, and a parsed path without a call expression keeps one row.
+    """
+    shared: dict[Any, Any] = {}
+    parsed: set[Any] = set()
+
+    def share(value: Any) -> Any:
+        return shared.setdefault(value, value) if isinstance(value, str) else value
+
+    for row in rows:
+        payload = row.get("payload") or {}
+        location = row.get("location") or {}
+        path = share(location.get("path"))
+        if producer is Producer.CLANGD:
+            yield {"identity": row["identity"], "kind": share(row.get("kind")), "name": row.get("name"),
+                   "payload": {"definition": payload.get("definition")}}
+        elif producer is Producer.LLVM_IR:
+            yield {"identity": row["identity"], "name": row.get("name"), "location": {"path": path}}
+        elif producer is Producer.CLANG_AST:
+            if payload.get("kind") != "CallExpr" or not path:
+                continue
+            referenced = payload.get("referenced_decl")
+            name = referenced.get("name") if isinstance(referenced, Mapping) else None
+            yield {"identity": row["identity"], "location": {"path": path},
+                   "payload": {"kind": "CallExpr", "referenced_decl": {"name": share(name)}}}
+        elif path:
+            syntax = payload.get("syntax")
+            if isinstance(syntax, Mapping) and syntax.get("category") == "call_expression":
+                parsed.add(path)
+                yield {"identity": row["identity"],
+                       "location": {"path": path, **{name: location.get(name) for name in _SYNTAX_SPAN}},
+                       "payload": {"syntax": {"category": "call_expression",
+                                              "written_name": share(syntax.get("written_name")),
+                                              "enclosing_definition": share(syntax.get("enclosing_definition"))}}}
+            elif path not in parsed:
+                parsed.add(path)
+                yield {"identity": row["identity"], "location": {"path": path}, "payload": {}}
+
+
 def read_secondary(shard_set: ShardSet, shard: Mapping[str, Any], producer: Producer | str, *,
                    tool_version: str = "unknown") -> SecondaryShard:
     """Read one accepted secondary shard's producer entities and ``CALLS`` relations."""
     producer = Producer(producer)
     if producer is Producer.CODEQL_EXPORT:
         raise ValueError("codeql-export is the primary producer, not a cross-check input")
-    entities = tuple(shard_set.entities([shard], kinds=(SECONDARY_KINDS[producer],)))
+    entities = tuple(_checked_rows(shard_set.entities([shard], kinds=(SECONDARY_KINDS[producer],)), producer))
     relations = tuple(shard_set.relations([shard], kinds=(RelationKind.CALLS.value,)))
     return SecondaryShard(producer, str(shard["name"]), str(shard.get("shard_id", "default")), str(shard["sha256"]),
                           entities, relations, tool_version)
@@ -458,12 +505,12 @@ def cross_check(facts: Sequence[GraphFact], inputs: CrossCheckInputs, *, target_
 
     # LLVM IR: callee and caller name within the same translation unit; confirm or not cover only.
     if inputs.llvm_ir:
-        ir_entities: dict[str, tuple[str, str, SecondaryShard, Mapping[str, Any]]] = {}
+        ir_entities: dict[str, tuple[str, str]] = {}
         for shard in inputs.llvm_ir:
             for row in shard.entities:
                 location = row.get("location") or {}
                 if location.get("path"):
-                    ir_entities[str(row["identity"])] = (str(row.get("name") or ""), str(location["path"]), shard, row)
+                    ir_entities[str(row["identity"])] = (str(row.get("name") or ""), str(location["path"]))
         ir_paths = {value[1] for value in ir_entities.values()}
         edges: dict[str, list[tuple[str, str, str, str, SecondaryShard]]] = {}
         for shard in inputs.llvm_ir:
@@ -482,15 +529,15 @@ def cross_check(facts: Sequence[GraphFact], inputs: CrossCheckInputs, *, target_
             caller, callee = _call_parts(fact)
             location = fact.location
             path = location.path if location is not None else ""
+            caller_names, callee_names = _names(caller.get("display")), _names(callee.get("display"))
             if path:
-                codeql_callers.setdefault(path, set()).update(_names(caller.get("display")))
+                codeql_callers.setdefault(path, set()).update(caller_names)
             if path not in ir_paths:
                 verdicts[fact.identity.value][Producer.LLVM_IR] = _Verdict(
                     CrossCheckState.NOT_COVERED, METHOD_IR_NAME, "no LLVM IR translation unit for this path")
                 continue
             match = next((edge for edge in edges.get(path, ())
-                          if edge[0] in _names(caller.get("display")) and edge[1] in _names(callee.get("display"))),
-                         None)
+                          if edge[0] in caller_names and edge[1] in callee_names), None)
             if match is None:
                 verdicts[fact.identity.value][Producer.LLVM_IR] = _Verdict(
                     CrossCheckState.NOT_COVERED, METHOD_IR_NAME, "no IR call with this caller and callee name")
@@ -572,7 +619,8 @@ def cross_check(facts: Sequence[GraphFact], inputs: CrossCheckInputs, *, target_
                 verdicts[fact.identity.value][Producer.CLANG_AST] = _Verdict(
                     CrossCheckState.NOT_COVERED, METHOD_AST_NAME, reason)
                 continue
-            match = next((node for node in nodes[path] if node[0] in _names(callee.get("display"))), None)
+            callee_names = _names(callee.get("display"))
+            match = next((node for node in nodes[path] if node[0] in callee_names), None)
             if match is None:
                 verdicts[fact.identity.value][Producer.CLANG_AST] = _Verdict(
                     CrossCheckState.NOT_COVERED, METHOD_AST_NAME, "no CallExpr names this callee")

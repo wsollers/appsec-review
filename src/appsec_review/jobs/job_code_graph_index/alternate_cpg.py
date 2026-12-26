@@ -1225,6 +1225,7 @@ def synthesize_alternate_cpg(
             yield from seq
 
     fns_by_path_name: dict[tuple[str, str], list[str]] = defaultdict(list)
+    symbols_by_kind_path_name: dict[tuple[str, str, str], list[str]] = defaultdict(list)
     fns_by_lang_qname: dict[tuple[str, str], list[str]] = defaultdict(list)
     fns_by_lang_name: dict[tuple[str, str], list[str]] = defaultdict(list)
     fns_by_name: dict[str, list[str]] = defaultdict(list)
@@ -1329,10 +1330,7 @@ def synthesize_alternate_cpg(
         candidates_for_merge = (
             fns_by_path_name.get((norm_path, simple), ())
             if node_kind == "function"
-            else [
-                nid for nid, n in nodes_by_id.items()
-                if n["node_kind"] == node_kind and n["path"] == norm_path and n["name"] == simple
-            ]
+            else symbols_by_kind_path_name.get((node_kind, norm_path, simple), ())
         )
         for existing_id in candidates_for_merge:
             existing = nodes_by_id[existing_id]
@@ -1439,6 +1437,8 @@ def synthesize_alternate_cpg(
                 fns_by_lang_qname[(lang, qname)].append(fn_id)
                 fns_by_lang_name[(lang, simple)].append(fn_id)
                 fns_by_name[simple].append(fn_id)
+        else:
+            symbols_by_kind_path_name[(node_kind, norm_path, simple)].append(fn_id)
         if external_id:
             external_id_to_fn[external_id] = fn_id
         return fn_id
@@ -2874,6 +2874,11 @@ def synthesize_alternate_cpg(
                             {*(ev_entry.get("conflicting_targets") or ()), *conflicting_targets}
                         )
 
+    calls_by_target: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    if contradict_rels:
+        for eobj in edges_by_id.values():
+            if eobj["edge_kind"] == "CALLS":
+                calls_by_target[eobj["target_id"]].append(eobj)
     for crel_item in contradict_rels:
         c_src = str(crel_item.get("source_id") or "")
         c_dst = str(crel_item.get("target_id") or "")
@@ -2900,9 +2905,7 @@ def synthesize_alternate_cpg(
             primary_srcs = [
                 edges_by_id[peid]["source_id"] for peid in primary_edge_ids if peid in edges_by_id
             ]
-            for eobj in edges_by_id.values():
-                if eobj["edge_kind"] != "CALLS" or eobj["target_id"] != contra_fn:
-                    continue
+            for eobj in calls_by_target.get(contra_fn, ()):
                 if primary_srcs and not any(
                     eobj["source_id"] == psrc or _same_function_projections([eobj["source_id"], psrc])
                     for psrc in primary_srcs
@@ -2997,6 +3000,7 @@ def synthesize_alternate_cpg(
 
     sem_calls_by_path_line.clear()
     contradict_rels.clear()
+    calls_by_target.clear()
     fact_to_call_edges.clear()
     codeql_entity_by_id.clear()
     boundary_sink_ids.clear()
@@ -3495,6 +3499,7 @@ def synthesize_alternate_cpg(
     calls_edge_index.clear()
     edge_block_id.clear()
     fns_by_path_name.clear()
+    symbols_by_kind_path_name.clear()
     fns_by_lang_qname.clear()
     fns_by_lang_name.clear()
     fns_by_name.clear()
