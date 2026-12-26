@@ -14,10 +14,12 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from functools import cached_property, lru_cache
 import hashlib
+from io import BufferedRandom
 from itertools import islice
 import json
 import os
 from pathlib import Path
+import pickle
 import re
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -407,6 +409,7 @@ class IndexBuilder:
         self.relations: list[RelationRecord] = []
         self._entity_streams: list[Iterable[EntityRecord]] = []
         self._relation_streams: list[Iterable[RelationRecord]] = []
+        self._sorted_records: tuple[Iterable[EntityRecord], Iterable[RelationRecord]] | None = None
         self.coverage: list[tuple[str, str, str | None]] = []
         # Set by build(): identical records a producer emitted more than once, and the entities written.
         self.collapsed_identical_records = 0
@@ -426,6 +429,15 @@ class IndexBuilder:
 
     def add_relations(self, values: Iterable[RelationRecord]) -> None:
         self._relation_streams.append(values)
+
+    def add_sorted_records(self, entities: Iterable[EntityRecord], relations: Iterable[RelationRecord]) -> None:
+        """Every record of a shard, each stream in strictly rising identity or relation id order.
+
+        Such records need no staging copy to sort and deduplicate them. ``build`` refuses any other order.
+        """
+        if self._sorted_records is not None or self._control_rows is not None or self.name == "debug_symbols":
+            raise ValueError(f"index shard {self.name}/{self.shard_id} cannot be written from sorted streams")
+        self._sorted_records = entities, relations
 
     def add_coverage(self, area: str, status: str, gap: str | None = None) -> None:
         if status not in {"complete", "partial", "unavailable", "stale"}:
@@ -482,18 +494,24 @@ class IndexBuilder:
         self.max_live_relation_batch = 0
         self._prepared_relations = {}
         has_streams = bool(self._entity_streams or self._relation_streams)
+        if self._sorted_records is not None and (has_streams or self.entities or self.relations):
+            raise ValueError(f"index shard {self.name}/{self.shard_id} mixes sorted streams with other records")
         entities: list[EntityRecord] = []
         relations: list[RelationRecord] = []
         merged_relations = 0
         try:
-            if not has_streams:
+            if not has_streams and self._sorted_records is None:
                 with operation_phase("index.prepare"):
                     entities = self._unique_entities()
                     relations, merged_relations = self._unique_relations()
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with TemporaryDirectory(prefix=".building-", dir=self.path.parent) as directory:
                 temporary = Path(directory) / "shard.sqlite"
-                if has_streams:
+                if self._sorted_records is not None:
+                    entities_written, relations_written = self._write_sorted_database(
+                        Path(directory) / "rows.spool", temporary
+                    )
+                elif has_streams:
                     entities_written, relations_written = self._write_streaming_database(
                         Path(directory) / "stage.sqlite", temporary
                     )
@@ -666,6 +684,112 @@ class IndexBuilder:
         finally:
             writing.__exit__(None, None, None)
             database.close()
+
+    def _write_sorted_database(self, spool_path: Path, temporary: Path) -> tuple[int, int]:
+        """Write ``add_sorted_records`` streams in one pass, giving the bytes the staged writer gives.
+
+        Tables are filled one after another, so location and search rows wait in a private spool while
+        the entities are written. The counts are known last; their page was allocated with its table.
+        """
+        from appsec_review.observability.spans import operation_phase
+
+        assert self._sorted_records is not None
+        entity_stream, relation_stream = self._sorted_records
+        self._sorted_records = None
+        step = self.batch_size
+        encode_sorted = _SORTED_JSON_ENCODER.encode
+        loc_header_memo: dict[tuple[Any, ...], tuple[str, str, str]] = {}
+        entity_kind_counts: Counter[str] = Counter()
+        relation_kind_counts: Counter[str] = Counter()
+
+        def in_order(previous: str, key: str) -> str:
+            if key <= previous:
+                raise ValueError(f"index shard {self.name}/{self.shard_id} records are not in unique key order: {key}")
+            return key
+
+        def spooled(spool: BufferedRandom) -> Iterable[tuple[list[tuple[Any, ...]], list[tuple[Any, ...]]]]:
+            spool.seek(0)
+            while spool.peek(1):
+                yield pickle.load(spool)
+
+        with (operation_phase("index.sqlite_write"), closing(sqlite3.connect(temporary)) as database,
+              open(spool_path, "w+b") as spool):
+            database.isolation_level = None
+            for pragma in _SQLITE_WRITE_PRAGMAS:
+                database.execute(pragma)
+            # See _write_streaming_database: index sorts go to disk.
+            database.execute("PRAGMA temp_store=FILE")
+            database.execute("BEGIN")
+            for statement in _SHARD_TABLES:
+                database.execute(statement)
+
+            last = ""
+            entities = iter(entity_stream)
+            while batch := list(islice(entities, step)):
+                self.max_live_entity_batch = max(self.max_live_entity_batch, len(batch))
+                sanitize = _make_fast_sanitizer(cache_containers=True)
+                rows: list[tuple[Any, ...]] = []
+                location_rows: list[tuple[Any, ...]] = []
+                search_rows: list[tuple[Any, ...]] = []
+                for record in batch:
+                    last = in_order(last, record.identity.value)
+                    kind = record.identity.kind.value
+                    entity_kind_counts[kind] += 1
+                    payload = record.payload if type(record.payload) is dict else dict(record.payload)
+                    rows.append((last, kind, record.native_id[:4096], record.name[:4096],
+                                 record.text[:MAX_INDEXED_TEXT_CHARS],
+                                 encode_sorted(sanitize(payload)) if payload else "{}"))
+                    location = record.location
+                    if location is not None:
+                        if not isinstance(location.producer_location, ABCMapping):
+                            raise ValueError("producer_location must be a mapping")
+                        location_rows.append((
+                            _fast_location_id(location, loc_header_memo), last, location.target_snapshot,
+                            location.path, location.file_sha256, location.start_byte, location.end_byte,
+                            location.start_line, location.end_line, location.start_column, location.end_column,
+                            encode_sorted(sanitize(location.producer_location))
+                            if location.producer_location else "{}",
+                            location.mapping_method, location.confidence, int(location.ambiguous)))
+                    search_rows.append((last, record.name, "" if location is None else location.path, record.text))
+                database.executemany("INSERT INTO entities VALUES (?, ?, ?, ?, ?, ?)", rows)
+                pickle.dump((location_rows, search_rows), spool, pickle.HIGHEST_PROTOCOL)
+            for location_rows, _search_rows in spooled(spool):
+                database.executemany(
+                    "INSERT INTO locations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", location_rows)
+            for _location_rows, search_rows in spooled(spool):
+                database.executemany(
+                    "INSERT INTO search_fts(identity, name, path, text) VALUES (?, ?, ?, ?)", search_rows)
+
+            last = ""
+            relations = iter(relation_stream)
+            while rel_batch := list(islice(relations, step)):
+                self.max_live_relation_batch = max(self.max_live_relation_batch, len(rel_batch))
+                sanitize = _make_fast_sanitizer(cache_containers=True)
+                rows = []
+                for rel in rel_batch:
+                    last = in_order(last, _fast_relation_id(rel))
+                    relation_kind_counts[rel.kind.value] += 1
+                    rows.append((last, rel.kind.value, rel.source_id, rel.target_id, int(rel.exact), rel.confidence,
+                                 rel.ambiguity, encode_sorted(sanitize(rel.payload)) if rel.payload else "{}"))
+                database.executemany("INSERT INTO relations VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+
+            metadata = {
+                "schema": INDEX_SCHEMA, "name": self.name, "fingerprint": self.fingerprint,
+                "target_snapshot": self.target_snapshot, "shard_id": self.shard_id,
+                "entity_kind_counts": json.dumps(dict(sorted(entity_kind_counts.items()))),
+                "relation_kind_counts": json.dumps(dict(sorted(relation_kind_counts.items()))),
+                "relation_duplicates_merged": "0",
+            }
+            database.executemany("INSERT INTO metadata VALUES (?, ?)", sorted(metadata.items()))
+            database.executemany("INSERT INTO coverage VALUES (?, ?, ?)", sorted(set(self.coverage)))
+            for statement in _SHARD_INDEXES:
+                database.execute(statement)
+            if self.name == "analysis":
+                database.execute(_SYNTAX_LOOKUP)
+            database.execute("COMMIT")
+        self.collapsed_identical_records = 0
+        self.entity_count = sum(entity_kind_counts.values())
+        return self.entity_count, sum(relation_kind_counts.values())
 
     def _write_streaming_database(self, stage_path: Path, temporary: Path) -> tuple[int, int]:
         from appsec_review.observability.spans import operation_phase

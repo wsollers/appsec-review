@@ -5662,8 +5662,7 @@ def publish_alternate_cpg(
         target_snapshot=snapshot,
         shard_id=ALTERNATE_CPG_SHARD_ID,
     )
-    builder.add_entities(_first_per_key(entities, entity_file))
-    builder.add_relations(_first_per_key(relations, relation_file))
+    builder.add_sorted_records(_first_per_key(entities, entity_file), _first_per_key(relations, relation_file))
     builder.add_coverage("alternate_cpg", "partial" if gaps_tuple else "complete", "; ".join(gaps_tuple) or None)
     shard_sha = builder.build()
     scratch.close()

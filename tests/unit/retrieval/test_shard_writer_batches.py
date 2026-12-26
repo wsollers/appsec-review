@@ -355,3 +355,61 @@ def test_default_public_interface_bounds_executemany_batches(
     builder.build()
     assert batch_lengths
     assert max(batch_lengths) <= 1_000
+
+
+def _sorted_shard(path: Path, entities: list[EntityRecord], relations: list[RelationRecord], *,
+                  batch_size: int = 4) -> tuple[IndexBuilder, str]:
+    builder = IndexBuilder(path, name="analysis", fingerprint="1" * 64, target_snapshot=SNAPSHOT,
+                           shard_id="unit", batch_size=batch_size)
+    builder.add_sorted_records(SinglePassStream(entities), SinglePassStream(relations))
+    builder.add_coverage("cpg", "partial", "one gap")
+    return builder, builder.build()
+
+
+@pytest.mark.parametrize("count", (0, 1, 25, 400))
+def test_sorted_records_give_the_staged_writer_bytes(tmp_path: Path, count: int) -> None:
+    entities, relations = _make_dataset(count)
+    staged = IndexBuilder(tmp_path / "staged" / "shard.sqlite", name="analysis", fingerprint="1" * 64,
+                          target_snapshot=SNAPSHOT, shard_id="unit", batch_size=4)
+    staged.add_entities(entities)
+    staged.add_relations(relations)
+    staged.add_coverage("cpg", "partial", "one gap")
+    expected = staged.build()
+
+    path = tmp_path / "sorted" / "shard.sqlite"
+    builder, digest = _sorted_shard(
+        path, sorted(entities, key=lambda item: item.identity.value),
+        sorted(relations, key=lambda item: item.relation_id))
+
+    assert digest == expected == file_sha256(path)
+    assert builder.entity_count == staged.entity_count == count
+    assert builder.max_live_entity_batch <= 4 and builder.max_live_relation_batch <= 4
+    assert [item.name for item in path.parent.iterdir()] == [path.name]
+
+
+@pytest.mark.parametrize("fault", ("entity order", "entity repeat", "relation order", "relation repeat"))
+def test_sorted_records_refuse_any_other_order(tmp_path: Path, fault: str) -> None:
+    entities, relations = _make_dataset(9)
+    entities.sort(key=lambda item: item.identity.value)
+    relations.sort(key=lambda item: item.relation_id)
+    records: list[EntityRecord] | list[RelationRecord] = entities if fault.startswith("entity") else relations
+    if fault.endswith("order"):
+        records.reverse()
+    else:
+        records.insert(4, records[3])  # type: ignore[arg-type]
+    path = tmp_path / "shard" / "shard.sqlite"
+
+    with pytest.raises(ValueError, match="not in unique key order"):
+        _sorted_shard(path, entities, relations)
+
+    assert not path.exists()
+
+
+def test_sorted_records_do_not_mix_with_other_records(tmp_path: Path) -> None:
+    entities, relations = _make_dataset(3)
+    builder = IndexBuilder(tmp_path / "shard.sqlite", name="analysis", fingerprint="1" * 64,
+                           target_snapshot=SNAPSHOT)
+    builder.add_sorted_records(entities[:1], ())
+    builder.add_entity(entities[1])
+    with pytest.raises(ValueError, match="mixes sorted streams"):
+        builder.build()
