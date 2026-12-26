@@ -498,6 +498,26 @@ QUERY_CPG_SLICE = "query_cpg_slice"
 QUERY_CALL_PATHS = "query_call_paths"
 
 
+# These queries hold the graph as Python objects, measured at about 5 KB for each stored row.
+_MAX_LOADED_CPG_ROWS = 800_000
+
+
+def _loadable_cpg_rows(database: sqlite3.Connection, loaded: int = 0) -> int | None:
+    """Rows held once this shard joins the ``loaded`` ones, or ``None`` past the memory bound."""
+    for table in ("entities", "relations"):
+        loaded += int(database.execute(
+            f"SELECT COUNT(*) FROM (SELECT 1 FROM {table} LIMIT ?)",  # noqa: S608 - fixed names
+            (_MAX_LOADED_CPG_ROWS - loaded + 1,)).fetchone()[0])
+        if loaded > _MAX_LOADED_CPG_ROWS:
+            return None
+    return loaded
+
+
+def _oversized_cpg_gap(shard_id: str) -> str:
+    return (f"analysis/{shard_id}: alternate_cpg_query_memory_bound: the graph has more than "
+            f"{_MAX_LOADED_CPG_ROWS} rows; slices and call paths were not computed")
+
+
 def _load_accepted_alternate_cpg(
     core: "RetrievalCore",
     deadline: float,
@@ -540,6 +560,8 @@ def _load_accepted_alternate_cpg(
             for gap in summarize_shard_coverage_gaps(list(shard.get("gaps", ()))):
                 shard_gaps.append(f"analysis/{shard_id}: {gap}")
             with closing(core._database(shard, deadline)) as database:
+                if _loadable_cpg_rows(database) is None:
+                    return None, None, [*shard_gaps, _oversized_cpg_gap(shard_id)]
                 loaded = load_cpg_from_sqlite(database, check_deadline=lambda: core._check_deadline(deadline))
             cpg_doc = {
                 "nodes": loaded["nodes"],
@@ -555,6 +577,7 @@ def _load_accepted_alternate_cpg(
     merged_edges: dict[str, dict[str, Any]] = {}
     merged_paths: dict[str, dict[str, Any]] = {}
     slice_depth: int | None = None
+    loaded_rows: int | None = 0
     with ExitStack() as stack:
         for shard in shards:
             core._check_deadline(deadline)
@@ -569,6 +592,9 @@ def _load_accepted_alternate_cpg(
                         gaps.append(f"analysis/{shard_id}: coverage {row['area']}: {row['status']}")
             for gap in summarize_shard_coverage_gaps(list(shard.get("gaps", ()))):
                 gaps.append(f"analysis/{shard_id}: {gap}")
+            loaded_rows = _loadable_cpg_rows(database, loaded_rows)
+            if loaded_rows is None:
+                return None, None, [*gaps, _oversized_cpg_gap(shard_id)]
             loaded = load_cpg_from_sqlite(database, check_deadline=lambda: core._check_deadline(deadline))
             if "max_slice_depth" in loaded:
                 depth = int(loaded["max_slice_depth"])

@@ -68,6 +68,7 @@ from appsec_review.storage.validation import current_validation, validation_scop
 from appsec_review.swift_policy import swift_enabled_from_run
 
 from . import scopes as s
+from .cpg_spill import SpillArea
 from .syntactic_models import supplement_scope_graph_facts
 from .alternate_cpg import (
     ALTERNATE_CPG_SCHEMA,
@@ -617,29 +618,31 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
             indexes = [IndexIdentity(**{**shard, "gaps": tuple(shard.get("gaps", ()))})
                        for shard in raw_graph_shards]
             dispositions = job_dispositions(unit.job.config.settings)
-            alt_cpg, alt_file_shas = build_run_alternate_cpg(
-                run_root,
-                run_id=unit.job.run_id,
-                target_snapshot=unit.job.source_fingerprint,
-                upstream_shards=upstream_indexes,
-                graph_shards=raw_graph_shards,
-                settings=alternate_cpg_settings(unit),
-                dispositions=dispositions,
-            )
-            alt_summary, alt_shard = publish_alternate_cpg(
-                run_root,
-                unit.unit_root,
-                alt_cpg,
-                job_id=JOB_ID,
-                unit_id=unit.unit_id,
-                file_shas=alt_file_shas,
-                attempt_id=unit.job.attempt_id,
-                consume_cpg=True,
-                cpg_dir=unit.job.output_dir(ALTERNATE_CPG),
-                shard_dir=unit.job.output_dir(ALTERNATE_CPG_INDEX),
-                summary_path=unit.job.output_file(CODE_GRAPH_SUMMARY, "alternate-cpg-summary.json"),
-            )
-            del alt_cpg, alt_file_shas
+            with SpillArea(unit.unit_root) as spill:
+                alt_cpg, alt_file_shas = build_run_alternate_cpg(
+                    run_root,
+                    run_id=unit.job.run_id,
+                    target_snapshot=unit.job.source_fingerprint,
+                    upstream_shards=upstream_indexes,
+                    graph_shards=raw_graph_shards,
+                    settings=alternate_cpg_settings(unit),
+                    dispositions=dispositions,
+                    spill=spill,
+                )
+                alt_summary, alt_shard = publish_alternate_cpg(
+                    run_root,
+                    unit.unit_root,
+                    alt_cpg,
+                    job_id=JOB_ID,
+                    unit_id=unit.unit_id,
+                    file_shas=alt_file_shas,
+                    attempt_id=unit.job.attempt_id,
+                    consume_cpg=True,
+                    cpg_dir=unit.job.output_dir(ALTERNATE_CPG),
+                    shard_dir=unit.job.output_dir(ALTERNATE_CPG_INDEX),
+                    summary_path=unit.job.output_file(CODE_GRAPH_SUMMARY, "alternate-cpg-summary.json"),
+                )
+                del alt_cpg, alt_file_shas
             manifest_path = unit.job.output_file(CODE_GRAPH_SUMMARY, f"code-graph-{unit.job.attempt_id}.json")
             write_manifest(manifest_path, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
                            target_root=unit.job.target_root or Path(), indexes=[*base, *indexes, alt_shard],

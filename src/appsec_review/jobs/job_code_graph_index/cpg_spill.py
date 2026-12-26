@@ -1,0 +1,328 @@
+"""Disk-backed containers that keep the alternate CPG build independent of target size.
+
+Everything here is private scratch state of one build. Records are pickled rather than encoded as
+JSON so a record read back compares equal to the one written, tuples included. Nothing in this
+module is published: a scratch file is unlinked as soon as it is open, so closing it, or the end of
+the process however it ends, frees its space.
+"""
+from __future__ import annotations
+
+import os
+import pickle
+import struct
+import tempfile
+from array import array
+from collections import OrderedDict
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from pathlib import Path
+from typing import Any
+
+# A handle fits an unsigned 64-bit array slot: 64 GiB per file, 256 MiB per value.
+_LENGTH_BITS = 28
+_LENGTH_MASK = (1 << _LENGTH_BITS) - 1
+_OFFSET_LIMIT = 1 << (64 - _LENGTH_BITS)
+_FRAME = struct.Struct("<HI")
+_WRITE_BUFFER_BYTES = 4 * 1024 * 1024
+_BUCKET_BUFFER_BYTES = 32 * 1024 * 1024
+_LIVE_RECORD_LIMIT = 16_384
+_LIVE_BYTE_LIMIT = 32 * 1024 * 1024
+
+
+def _dumps(value: Any) -> bytes:
+    return pickle.dumps(value, protocol=5)
+
+
+def decode_record(raw: bytes) -> Any:
+    """Decode a record this module encoded."""
+    return pickle.loads(raw)  # noqa: S301 - only bytes this process wrote to a private file
+
+
+class SpillFile:
+    """Append-only private file; a handle packs the offset and length of one value."""
+
+    def __init__(self, directory: Path):
+        self._fd, path = tempfile.mkstemp(prefix=".scratch-", dir=directory)
+        os.unlink(path)
+        self._flushed = 0
+        self._pending = bytearray()
+
+    def append(self, data: bytes | bytearray) -> int:
+        offset = self._flushed + len(self._pending)
+        if len(data) > _LENGTH_MASK or offset >= _OFFSET_LIMIT:
+            raise ValueError("alternate CPG scratch file limit exceeded")
+        self._pending += data
+        if len(self._pending) >= _WRITE_BUFFER_BYTES:
+            self.flush()
+        return (offset << _LENGTH_BITS) | len(data)
+
+    def flush(self) -> None:
+        view = memoryview(self._pending)
+        while view:
+            view = view[os.write(self._fd, view):]
+        self._flushed += len(self._pending)
+        self._pending = bytearray()
+
+    def read(self, handle: int) -> bytes:
+        offset, length = handle >> _LENGTH_BITS, handle & _LENGTH_MASK
+        if offset >= self._flushed:
+            start = offset - self._flushed
+            return bytes(self._pending[start:start + length])
+        parts: list[bytes] = []
+        while length:
+            part = os.pread(self._fd, length, offset)
+            if not part:
+                raise OSError("alternate CPG scratch file is truncated")
+            parts.append(part)
+            offset += len(part)
+            length -= len(part)
+        return parts[0] if len(parts) == 1 else b"".join(parts)
+
+    def close(self) -> None:
+        if self._fd >= 0:
+            os.close(self._fd)
+            self._fd = -1
+
+    def __del__(self) -> None:
+        if getattr(self, "_fd", -1) >= 0:
+            self.close()
+
+
+class ValueLog:
+    """Immutable values addressed by handle, with a small cache of decoded ones."""
+
+    def __init__(self, file: SpillFile, *, cached: int = 4096):
+        self._file = file
+        self._cached = cached
+        self._cache: OrderedDict[int, Any] = OrderedDict()
+
+    def append(self, value: Any) -> int:
+        return self._file.append(_dumps(value))
+
+    def get(self, handle: int) -> Any:
+        if handle in self._cache:
+            self._cache.move_to_end(handle)
+            return self._cache[handle]
+        value = decode_record(self._file.read(handle))
+        self._cache[handle] = value
+        if len(self._cache) > self._cached:
+            self._cache.popitem(last=False)
+        return value
+
+
+class LoggedList(Sequence[Any]):
+    """An append-only list whose items live in the scratch file."""
+
+    def __init__(self, file: SpillFile, values: Iterable[Any] = ()):
+        self._file = file
+        self._handles = array("Q")
+        for value in values:
+            self.append(value)
+
+    def append(self, value: Any) -> None:
+        self._handles.append(self._file.append(_dumps(value)))
+
+    def __len__(self) -> int:
+        return len(self._handles)
+
+    def __getitem__(self, index: Any) -> Any:
+        if isinstance(index, slice):
+            return [self[position] for position in range(*index.indices(len(self)))]
+        return decode_record(self._file.read(self._handles[index]))
+
+    def __iter__(self) -> Iterator[Any]:
+        for handle in self._handles:
+            yield decode_record(self._file.read(handle))
+
+
+class RecordStore:
+    """Insertion-ordered ``id -> record`` mapping whose records may live on disk.
+
+    A returned record is the live object, so callers may mutate it as they would with a dict.
+    Records leave memory only inside :meth:`checkpoint`; a caller must not keep a reference to a
+    record across a checkpoint and then mutate it.
+    """
+
+    def __init__(self, file: SpillFile):
+        self._file = file
+        self._handles: dict[str, int] = {}
+        self._live: dict[str, Any] = {}
+        self._loaded: dict[str, bytes] = {}
+        self._loaded_bytes = 0
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._handles
+
+    def __len__(self) -> int:
+        return len(self._handles)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._handles)
+
+    def __getitem__(self, key: str) -> Any:
+        record = self._live.get(key)
+        if record is None:
+            raw = self._file.read(self._handles[key])
+            record = decode_record(raw)
+            self._live[key] = record
+            self._loaded[key] = raw
+            self._loaded_bytes += len(raw)
+        return record
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self[key] if key in self._handles else default
+
+    def __setitem__(self, key: str, record: Any) -> None:
+        self._handles.setdefault(key, -1)
+        self._live[key] = record
+
+    def checkpoint(self) -> None:
+        """Write the older half of the live records out when the cache is over its bound."""
+        if len(self._live) > _LIVE_RECORD_LIMIT or self._loaded_bytes > _LIVE_BYTE_LIMIT:
+            self._evict((len(self._live) + 1) // 2)
+
+    def _evict(self, count: int) -> None:
+        for key in list(self._live)[:count]:
+            raw = _dumps(self._live.pop(key))
+            previous = self._loaded.pop(key, None)
+            if previous is not None:
+                self._loaded_bytes -= len(previous)
+            if raw != previous:
+                self._handles[key] = self._file.append(raw)
+
+    def raw_items(self) -> Iterator[tuple[str, bytes]]:
+        """Every record in insertion order, still encoded. The store must not change meanwhile."""
+        self._evict(len(self._live))
+        for key, handle in self._handles.items():
+            yield key, self._file.read(handle)
+
+
+def id_bucket(key: str) -> str:
+    """Prefix of a digest identity; bucket order agrees with identity order."""
+    return key[:key.rindex(":") + 3]
+
+
+class BucketSpill:
+    """Keyed records written in any order and read back in key order, one bucket at a time.
+
+    ``bucket`` must return a prefix of the key, and no returned prefix may start another one.
+    Repeated keys come back in the order they were added.
+    """
+
+    def __init__(self, file: SpillFile, bucket: Callable[[str], str] = id_bucket):
+        self._file = file
+        self._bucket = bucket
+        self._buffers: dict[str, bytearray] = {}
+        self._buffered = 0
+        self._extents: dict[str, list[int]] = {}
+
+    def add(self, key: str, record: Any) -> None:
+        self.add_raw(key, _dumps(record))
+
+    def add_raw(self, key: str, raw: bytes) -> None:
+        name = key.encode("utf-8")
+        buffer = self._buffers.setdefault(self._bucket(key), bytearray())
+        buffer += _FRAME.pack(len(name), len(raw))
+        buffer += name
+        buffer += raw
+        self._buffered += _FRAME.size + len(name) + len(raw)
+        if self._buffered >= _BUCKET_BUFFER_BYTES:
+            self._flush()
+
+    def _flush(self) -> None:
+        for bucket, buffer in self._buffers.items():
+            self._extents.setdefault(bucket, []).append(self._file.append(buffer))
+        self._buffers.clear()
+        self._buffered = 0
+
+    def items(self) -> Iterator[tuple[str, int, bytes]]:
+        """Yield ``(key, handle, encoded record)`` in key order."""
+        self._flush()
+        for bucket in sorted(self._extents):
+            entries: list[tuple[str, int, bytes]] = []
+            for extent in self._extents[bucket]:
+                base = extent >> _LENGTH_BITS
+                data = self._file.read(extent)
+                position = 0
+                while position < len(data):
+                    key_length, value_length = _FRAME.unpack_from(data, position)
+                    start = position + _FRAME.size
+                    middle = start + key_length
+                    position = middle + value_length
+                    entries.append((
+                        data[start:middle].decode("utf-8"),
+                        ((base + middle) << _LENGTH_BITS) | value_length,
+                        data[middle:position],
+                    ))
+            entries.sort(key=lambda entry: entry[0])
+            yield from entries
+
+
+class SortedRecords(Sequence[Any]):
+    """Read-only identity-ordered records of a finished graph.
+
+    Iteration decodes one record at a time. Indexing exists for diagnostics and small graphs only;
+    it walks from the start.
+    """
+
+    def __init__(self, file: SpillFile, spill: BucketSpill):
+        self._file = file
+        self._spill = spill
+        self._count: int | None = None
+
+    def raw_items(self) -> Iterator[tuple[str, int, bytes]]:
+        count = 0
+        previous: str | None = None
+        for key, handle, raw in self._spill.items():
+            if previous is not None and key <= previous:
+                raise ValueError("alternate CPG scratch records repeat or are out of order")
+            previous = key
+            count += 1
+            yield key, handle, raw
+        self._count = count
+
+    def read(self, handle: int) -> Any:
+        return decode_record(self._file.read(handle))
+
+    def __iter__(self) -> Iterator[Any]:
+        for _key, _handle, raw in self.raw_items():
+            yield decode_record(raw)
+
+    def __len__(self) -> int:
+        if self._count is None:
+            for _ in self.raw_items():
+                pass
+        assert self._count is not None
+        return self._count
+
+    def __getitem__(self, index: Any) -> Any:
+        if isinstance(index, slice):
+            return list(self)[index]
+        position = index + len(self) if index < 0 else index
+        for offset, record in enumerate(self):
+            if offset == position:
+                return record
+        raise IndexError(index)
+
+
+class SpillArea:
+    """The scratch files of one build, kept in the file system of ``directory``."""
+
+    def __init__(self, directory: Path):
+        self.directory = Path(directory)
+        self._files: list[SpillFile] = []
+
+    def file(self) -> SpillFile:
+        opened = SpillFile(self.directory)
+        self._files.append(opened)
+        return opened
+
+    def close(self) -> None:
+        for opened in self._files:
+            opened.close()
+        self._files.clear()
+
+    def __enter__(self) -> SpillArea:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()

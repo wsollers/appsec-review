@@ -243,6 +243,9 @@ identities are not merged by nearby line numbers.
 The job precomputes bounded entry-to-sink paths (default 10 call hops; maximum 16) and exposes
 on-demand backward/forward program slices. Traversals bound states, frontier and edge inspections
 separately from output limits; cut branches are gaps, not evidence that no path exists.
+The build streams one source file at a time through scratch files, so its memory does not follow the
+size of the target; the two query tools refuse a published graph above their in-memory row bound with
+a named gap (T-5300).
 Content-derived paths keep alternate JSONL and SQLite publications immutable across equal-count
 rebuilds. See [the operating contract](../operations/code-graph-index.md#alternate-graph-context).
 The syntax and graph producers expose

@@ -298,10 +298,21 @@ flowchart LR
    nodes, semantic edges, syntactic fallback edges, linked entry points and precomputed sink paths
    from the original graph-family fact count.
 
+   The build verifies every accepted CFG artifact first, then assembles one source file at a time.
+   Nodes, edges and the sort runs behind the published order are kept in unlinked scratch files
+   under the unit directory and the temporary directory, so memory follows the compact symbol and call
+   indexes rather than the total CFG size. Scratch space is released when the step ends, including
+   after a kill. Plan disk for it: scratch, the JSONL and the shard exist at the same time.
+
 `query_cpg_slice` and `query_call_paths` read the published Alternate CPG shard through the
 authenticated database boundary. They retain producer gaps, deadlines, bounded depth/hops and
 cursor identity. Failure to find a path within a bound does not prove nonreachability; neither a
 slice nor a syntactic fallback supplies an independent semantic security verdict.
+
+Both tools load the published graph into memory, about 5 KB per node or edge. A graph above
+800,000 nodes and edges is not loaded: the tools return no results and the coverage gap
+`alternate_cpg_query_memory_bound` with that limit (T-5300). The published shard and JSONL stay
+complete, and the reporting consumers that stream them are not affected.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
