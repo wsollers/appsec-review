@@ -172,7 +172,8 @@ remain syntax-only and cannot substitute for semantic paths or resolved call tar
 
 `query_cfg_function` and `query_guard_dominators` separately page the accepted syntax CFG;
 partial/unmodeled control flow withholds positive dominance conclusions. `query_cpg_slice`
-and `query_call_paths` query `analysis/alternate-cpg`, not the CodeQL `graph` shard. Their
+and `query_call_paths` query `analysis/alternate-cpg`, not the CodeQL `graph` shard, through a
+lookup index that the consuming job builds first (`data/indexing/graph-lookup/`). Their
 provenance tiers, depth limits, omitted frontiers and unresolved dispatch remain qualifications.
 The added context queries distinguish routing-only `query_threat_boundaries`, scoped assessed
 `query_owasp_gaps`, provisional `query_doc_drift`, `query_engineering_signals`, static

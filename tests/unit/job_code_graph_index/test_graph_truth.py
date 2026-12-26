@@ -487,8 +487,10 @@ def _query_core(tmp_path, cpg, **kwargs):
     manifest = root / "manifest.json"
     write_manifest(manifest, run_id=root.name, target_snapshot=cpg["target_snapshot"],
                    target_root=tmp_path, indexes=[identity])
-    return RetrievalCore(tmp_path, root.name, manifest_path=manifest,
+    core = RetrievalCore(tmp_path, root.name, manifest_path=manifest,
                          manifest_sha256=file_sha256(manifest), **kwargs)
+    core.prepare_graph_lookup()
+    return core
 
 
 def _chain():
@@ -518,7 +520,7 @@ def test_query_adapter_checks_deadline_inside_python_traversal(tmp_path, query):
         frame = inspect.currentframe()
         try:
             while frame:
-                if frame.f_code.co_name in {"find_interprocedural_paths", "compute_cpg_slice"}:
+                if frame.f_code.co_name in {"interprocedural_path_chains", "walk_cpg_slice"}:
                     return 3.0
                 frame = frame.f_back
             return 0.0
@@ -573,6 +575,7 @@ def test_legacy_alternate_shard_reads_do_not_infer_exactness(tmp_path):
     write_manifest(manifest, run_id=root.name, target_snapshot=cpg["target_snapshot"],
                    target_root=tmp_path, indexes=[IndexIdentity(**identity)])
     core = RetrievalCore(tmp_path, root.name, manifest_path=manifest, manifest_sha256=file_sha256(manifest))
+    core.prepare_graph_lookup()
     paths = core.query_call_paths(source="a", sink="c")
     assert len(paths["results"]) == 1
     assert not paths["results"][0]["exact"]

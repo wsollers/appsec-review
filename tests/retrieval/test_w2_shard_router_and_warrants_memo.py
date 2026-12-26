@@ -468,6 +468,7 @@ def test_shard_router_routes_only_matching_shards_with_exact_result_parity(tmp_p
     try:
         total_shards = sum(len(g) for g in core.indexes.values())
         assert total_shards >= 13
+        core.prepare_graph_lookup()
 
         _ = core.find(kind="sink_site", path="app/src/economy.cpp", limit=10)
         _ = core.trace(identity=ids["sink_memcpy"], relations=("GUARDS",), depth=1)
@@ -495,14 +496,14 @@ def test_shard_router_routes_only_matching_shards_with_exact_result_parity(tmp_p
         routed_slice = core.query_cpg_slice(path="app/src/economy.cpp", line=2)
         base_slice = unrouted.query_cpg_slice(path="app/src/economy.cpp", line=2)
         assert routed_slice["results"] == base_slice["results"]
-        assert _audit_events(core)[before_len]["details"]["shards_opened"] == 0
+        assert _audit_events(core)[before_len]["details"]["shards_opened"] <= 1
 
         before_len = len(_audit_events(core))
         routed_paths = core.query_call_paths(max_hops=4, limit=10)
         base_paths = unrouted.query_call_paths(max_hops=4, limit=10)
         assert routed_paths["results"] == base_paths["results"]
         assert len(routed_paths["results"]) == 1
-        assert _audit_events(core)[before_len]["details"]["shards_opened"] == 0
+        assert _audit_events(core)[before_len]["details"]["shards_opened"] <= 1
 
         routed_bs = core.query_build_security(project="proj-game", limit=5)
         base_bs = unrouted.query_build_security(project="proj-game", limit=5)

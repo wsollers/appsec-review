@@ -366,6 +366,7 @@ def test_alternate_cpg_is_admitted_and_read_without_sticky_violation(tmp_path, c
     resolved = resolve_artifact_inputs(context.run_root, ALTERNATE_CPG_INDEX)
     assert len(resolved) == 1
     assert file_sha256(resolved[0].path) == shard["sha256"]
+    core.prepare_graph_lookup()
     with validation_scope(context.run_root) as state:
         result = core.query_call_paths()
         assert result["results"], "the admitted graph must be usable, not just declared"

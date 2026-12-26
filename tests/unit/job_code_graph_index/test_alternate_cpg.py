@@ -1027,6 +1027,7 @@ def test_sqlite_publication_and_retrieval_queries_cpg_slice_and_call_paths(tmp_p
         manifest_path=manifest_path,
         manifest_sha256=file_sha256(manifest_path),
     )
+    core.prepare_graph_lookup()
 
     # 1. query_call_paths
     paths_res = query_call_paths(
@@ -1103,6 +1104,7 @@ def test_sqlite_publication_and_retrieval_queries_cpg_slice_and_call_paths(tmp_p
         manifest_path=empty_manifest,
         manifest_sha256=file_sha256(empty_manifest),
     )
+    empty_core.prepare_graph_lookup()
     unavail = query_call_paths(empty_core)
     assert unavail["results"] == []
     assert any("alternate-cpg shard is unavailable" in g for g in unavail["coverage_gaps"])

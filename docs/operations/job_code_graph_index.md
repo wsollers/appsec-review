@@ -490,6 +490,13 @@ authenticated database boundary. They retain producer gaps, deadlines, bounded d
 cursor identity. Failure to find a path within a bound does not prove nonreachability; neither a
 slice nor a syntactic fallback supplies an independent semantic security verdict.
 
+A large graph can't be read within one lookup's deadline. The review club and the inference review
+therefore build a compact lookup index once, before their first lookup, at
+`data/indexing/graph-lookup/<shard sha256>.v1.sqlite`; every process of the run shares it read-only.
+It says only how nodes and edges connect: returned records still come from the published shard, and
+the same shard filters and index selection apply. A failed build fails the job. A missing or
+different index makes a lookup answer with a named gap, never with "no path".
+
 ## Dataflow
 
 ```mermaid

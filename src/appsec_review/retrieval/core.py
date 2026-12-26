@@ -1182,6 +1182,12 @@ class RetrievalCore:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
+    def prepare_graph_lookup(self) -> None:
+        """Build the run's graph lookup index if it is missing, outside every query deadline."""
+        from appsec_review.retrieval.cpg_index import prepare_graph_lookup
+
+        prepare_graph_lookup(self)
+
     def warm_shard_digests(self, *, max_workers: int = 4) -> None:
         """Pre-verify shard digests and snapshot counts in an active ``validation_scope`` outside per-query deadlines."""
         from appsec_review.storage.shared import PublicationThreadPoolExecutor, safe_path
@@ -1206,12 +1212,6 @@ class RetrievalCore:
                     if _file_stamp(path) != cache.snapshot.stamp:
                         self._evict_pooled_shard(key)
                         raise RetrievalIntegrityError(f"index integrity mismatch: {shard['name']}")
-            if self._can_use_router_cache() and any(
-                s.get("shard_id") == "alternate-cpg" or (s.get("producer") or {}).get("kind") == "alternate_cpg"
-                for s in dict.get(self.indexes, "analysis", ())
-            ):
-                from appsec_review.retrieval.graph import _load_accepted_alternate_cpg
-                _load_accepted_alternate_cpg(self, self.clock() + 3600.0)
             return
 
         workers = max(1, min(int(max_workers), len(shards)))
