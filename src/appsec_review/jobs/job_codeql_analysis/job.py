@@ -2281,7 +2281,7 @@ def _control_dispositions(
 def _seed_plan(unit: UnitContext, scopes: Sequence[CodeQLScope], *,
                extra_observation_shards: Sequence[Mapping[str, Any]] = (),
                prepared: seeding.PreparedSeeds | None = None) -> seeding.SeedPlan:
-    """Seeds of every scope from accepted upstream shards, CodeQL's own findings, and structural fallbacks."""
+    """Seeds of every scope: accepted upstream shards, CodeQL's own findings and flows, structural fallbacks."""
     manifests = unit.output("plan.inventory").get("upstream_manifests", ())
     seed_limit = _effective_seed_limit(_settings(unit).export_queries)
     scan_limit = max(seed_limit, _SEED_CANDIDATE_SCAN_CEILING)
@@ -2293,6 +2293,7 @@ def _seed_plan(unit: UnitContext, scopes: Sequence[CodeQLScope], *,
             include_structural_fallbacks=True,
             prepared=prepared,
         )
+        flows = seeding.reported_flows(unit.job.run_root, extra_observation_shards, scopes)
     except seeding.SeedIntegrityError as exc:
         raise FrameworkIntegrityError(str(exc)) from exc
 
@@ -2303,8 +2304,21 @@ def _seed_plan(unit: UnitContext, scopes: Sequence[CodeQLScope], *,
             seed for seed in raw_scope.seeds
             if not seed.sources or any(src.origin != "structural" for src in seed.sources)
         ]
-        kept_obs, dropped_obs = select_codeql_seeds(obs_seeds, seed_limit=seed_limit)
-        chosen: dict[tuple[str, int, int], seeding.Seed] = {seed.key: seed for seed in kept_obs}
+        # Whole reported flows first, in at most half the places; every other finding shares the rest.
+        scope_flows = flows.get(scope_id, ())
+        flow_seeds = {seed.key: seed for seed in seeding.select_flow_seeds(
+            scope_flows, limit=seed_limit // 2, path_tier=codeql_seed_path_tier)}
+        for seed in obs_seeds:
+            if seed.key in flow_seeds:
+                flow_seeds[seed.key] = seeding.merge_sources(seed, flow_seeds[seed.key])
+        kept_obs, _ = select_codeql_seeds((seed for seed in obs_seeds if seed.key not in flow_seeds),
+                                          seed_limit=seed_limit - len(flow_seeds))
+        chosen: dict[tuple[str, int, int], seeding.Seed] = {
+            **flow_seeds, **{seed.key: seed for seed in kept_obs}}
+        candidates = {seed.key for seed in obs_seeds} | {step for flow in scope_flows for step in flow.steps}
+        dropped = len(candidates) - len(chosen)
+        folders = (seeding.folder_counts((key[0] for key in candidates), (key[0] for key in chosen))
+                   if dropped else ())
         if len(chosen) < seed_limit:
             if scope_id in prepared_structural:
                 ordered_fallbacks = sorted(
@@ -2331,10 +2345,9 @@ def _seed_plan(unit: UnitContext, scopes: Sequence[CodeQLScope], *,
         reranked_scopes[scope_id] = seeding.ScopeSeeds(
             scope_id,
             final_seeds,
-            max(len(obs_seeds), len(final_seeds)),
-            dropped_obs,
-            seeding.folder_counts((seed.path for seed in obs_seeds), (seed.path for seed in kept_obs))
-            if dropped_obs else (),
+            max(len(candidates), len(final_seeds)),
+            dropped,
+            folders,
         )
     return replace(raw_plan, scopes=reranked_scopes)
 

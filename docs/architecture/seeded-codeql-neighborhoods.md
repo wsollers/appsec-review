@@ -83,6 +83,13 @@ programs keep the configured depth and the two measured results.
   Each source also records `origin` (`upstream_observation`, `current_observation` or `structural`),
   `tier` and `entity_kind`. The legacy `observation_id` field holds that entity's resolving identity;
   structural sources are not tool observations merely because that field keeps its old name.
+* Reported flows: a path finding's own location is where the data ends up, so seeding only that
+  location can leave the functions where outside data enters beyond the exported depth, and the
+  export then lists no sources and no paths. For critical and high path findings in this scope's own
+  CodeQL shards, every step of the first reported flow that lies in the scope is therefore a seed
+  too, with tier `flow_step`. Whole flows are taken or left, first-party flows first, then by
+  severity, then taking turns between rules, in at most half of `seed_limit`. All other findings
+  share the remaining places. Only the CodeQL export does this; other seeded producers are unchanged.
 * Structural fallback: CodeQL explicitly enables the shared extractor's structural candidates.
   After observation seeds, remaining slots up to the configured `seed_limit` are filled from
   admitted priority hotspots, Tree-sitter CFG functions and catalog symbols, in that order.
