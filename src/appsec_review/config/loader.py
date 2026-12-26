@@ -22,6 +22,7 @@ from .efficacy_report import EfficacyReportSettings, parse_efficacy_report
 from .telemetry_report import TelemetryReportSettings, parse_telemetry_report
 from .inference_settings import InferenceSettings, parse_inference_settings
 from .turn_limits import TurnLimitSettings, parse_turn_limits
+from .limits import parse_count_limit
 from .exclusions import (
     INVENTORY_FILE_BYTES_DEFAULT, PathExclusions, asset_class_rules, global_exclusions,
     inventory_max_file_bytes, job_exclusions,
@@ -992,9 +993,12 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                              ", ".join(sorted(f"{field}.{key}" if field else str(key) for key in unknown)))
         return value
 
-    def typed(values: Mapping[str, Any], field: str, kinds: Mapping[str, type]) -> list[str]:
-        table(values, field, set(kinds))
+    def typed(values: Mapping[str, Any], field: str, kinds: Mapping[str, type], counts: tuple[str, ...] = ()) -> list[str]:
+        table(values, field, {*kinds, *counts})
         for key, value in values.items():
+            if key in counts:
+                parse_count_limit(value, f"configuration profile {field}.{key}")
+                continue
             kind = kinds[key]
             if type(value) is not kind or (kind is str and not value.strip()) or (kind is int and value < 0):
                 raise ValueError(f"configuration profile {field}.{key} must be a "
@@ -1145,13 +1149,13 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                     settings["coordination"],
                     f"{field}.settings.coordination",
                     {
-                        "max_areas_per_run": int,
                         "max_peer_exchanges_per_area": int,
                         "max_cross_team_questions_per_team": int,
                         "max_autonomous_followups_per_team": int,
                         "max_followup_depth": int,
                         "max_reanalysis_bounces": int,
                     },
+                    counts=("max_areas_per_run",),
                 )
             if "models" in settings:
                 models = table(settings["models"], f"{field}.settings.models")
@@ -1649,6 +1653,7 @@ _LOCAL_EXCLUSIONS_SETTINGS_JOBS = frozenset(
         "job_code_graph_index",
         "job_project_build",
         "job_results_repository_push",
+        "job_independent_review_club",
         *_LATE_JOB_LIMIT_KEYS,
     }
 )
@@ -1868,6 +1873,14 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                         if type(gv) is not int or gv <= 0:
                             raise ValueError(f"jobs.job_code_graph_index.settings.graph.{gk} must be a positive integer")
                         keys.add(f"jobs.job_code_graph_index.settings.graph.{gk}")
+                elif job_id == "job_independent_review_club":
+                    club = jset.get("coordination") if isinstance(jset, Mapping) and set(jset) == {"coordination"} else None
+                    if not isinstance(club, Mapping) or set(club) != {"max_areas_per_run"}:
+                        raise ValueError("local exclusions [jobs.job_independent_review_club.settings.coordination] "
+                                         "may set only max_areas_per_run")
+                    parse_count_limit(club["max_areas_per_run"],
+                                      "jobs.job_independent_review_club.settings.coordination.max_areas_per_run")
+                    keys.add("jobs.job_independent_review_club.settings.coordination.max_areas_per_run")
                 elif job_id in _LATE_JOB_LIMIT_KEYS:
                     allowed_limits = _LATE_JOB_LIMIT_KEYS[job_id]
                     if not isinstance(jset, Mapping) or not jset or (set(jset) - allowed_limits):
@@ -2007,6 +2020,11 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                     if not isinstance(cur_graph, dict):
                         raise ValueError("jobs.job_code_graph_index.settings.graph must be a table")
                     cur_graph.update(job_in["settings"]["graph"])
+                elif job_id == "job_independent_review_club":
+                    cur_coord = jsettings.setdefault("coordination", {})
+                    if not isinstance(cur_coord, dict):
+                        raise ValueError("jobs.job_independent_review_club.settings.coordination must be a table")
+                    cur_coord.update(job_in["settings"]["coordination"])
                 elif job_id in _LATE_JOB_LIMIT_KEYS:
                     jsettings.update(job_in["settings"])
                 elif job_id == "job_project_build":

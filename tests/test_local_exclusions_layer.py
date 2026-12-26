@@ -479,6 +479,34 @@ def test_local_exclusions_raise_late_job_limits_as_a_same_run_change(tmp_path: P
             load_config(ROOT / "appsec-review.toml", exclusions=layer)
 
 
+def test_local_exclusions_set_the_club_area_limit_as_a_same_run_change(tmp_path: Path) -> None:
+    def frozen(path: Path, layer: Path | None = None) -> dict:
+        return json.loads(load_config(path, exclusions=layer).resolved_json)
+
+    shipped = ROOT / "appsec-review.toml"
+    earlier = tmp_path / "appsec-review.toml"
+    text = shipped.read_text(encoding="utf-8")
+    assert text.count('max_areas_per_run = "all"') == 1
+    earlier.write_text(text.replace('max_areas_per_run = "all"', "max_areas_per_run = 64"), encoding="utf-8")
+    header = "[jobs.job_independent_review_club.settings.coordination]\n"
+    layer = tmp_path / "club.toml"
+
+    # A run frozen with the number continues on the shipped "all", and on a number set by the host.
+    before = frozen(earlier)
+    assert [(change["job_id"], *change["path"]) for change in operational_changes(before, frozen(shipped))] == [
+        ("job_independent_review_club", "settings", "coordination", "max_areas_per_run")]
+    layer.write_text(header + "max_areas_per_run = 200\n", encoding="utf-8")
+    capped = frozen(shipped, layer)
+    assert capped["jobs"]["job_independent_review_club"]["settings"]["coordination"]["max_areas_per_run"] == 200
+    assert operational_changes(before, capped)
+
+    for body in ("max_areas_per_run = 0", "max_areas_per_run = true", 'max_areas_per_run = "most"',
+                 "max_followup_depth = 0"):
+        layer.write_text(header + body + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="job_independent_review_club"):
+            load_config(shipped, exclusions=layer)
+
+
 def test_local_exclusions_raise_code_graph_and_export_limits(tmp_path: Path) -> None:
     layer = tmp_path / "graph.toml"
     layer.write_text(

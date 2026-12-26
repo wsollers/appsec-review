@@ -452,6 +452,8 @@ class ClubCohortAccounting:
     verifier_handoffs_emitted: int
     missing_sources_by_kind: Mapping[str, int]
     propositions_deduplicated: int = 0
+    areas_unfinished: int = 0
+    work_complete: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -477,6 +479,8 @@ class ClubCohortAccounting:
             "areas_claimed": self.areas_claimed,
             "areas_closed": self.areas_closed,
             "areas_uncovered": self.areas_uncovered,
+            "areas_unfinished": self.areas_unfinished,
+            "work_complete": self.work_complete,
             "area_claim_collisions": self.area_claim_collisions,
             "assignments_by_lifecycle": dict(sorted(self.assignments_by_lifecycle.items())),
             "failures_by_layer": dict(sorted(self.failures_by_layer.items())),

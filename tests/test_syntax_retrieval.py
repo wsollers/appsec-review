@@ -280,7 +280,9 @@ def _compact_cfg_index(tmp_path, *, oversized_middle=False):
                           {"job": "job_tree_sitter_ast"})
     manifest = root / "manifest.json"
     write_manifest(manifest, run_id=RUN_ID, target_snapshot="snapshot", target_root=root, indexes=[index])
-    return RetrievalCore(tmp_path, RUN_ID, manifest_path=manifest), source
+    core = RetrievalCore(tmp_path, RUN_ID, manifest_path=manifest)
+    core.prepare_graph_lookup()
+    return core, source
 
 
 def test_compact_cfg_pages_preserve_blocks_edges_and_function_boundaries(tmp_path):

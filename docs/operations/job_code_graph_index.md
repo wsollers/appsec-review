@@ -506,6 +506,13 @@ The index is staged and sorted on disk, so neither its build nor a lookup needs 
 the graph, and no graph size is refused. SQLite sorts in the temporary directory: plan space there and
 beside the index.
 
+The same step builds one file per syntax shard of `job_tree_sitter_ast`, at
+`data/indexing/cfg-lookup/<shard sha256>.v1.sqlite`, for `query_cfg_function` and
+`query_guard_dominators`. It holds the path, lines, names and node IDs that these lookups select
+functions by; the CFG still comes from the shard. A shard without a CFG has an empty file, so "no
+function" and "not indexed" stay apart. The rules above apply: here the gap means "not known", never
+"no guard".
+
 ## Dataflow
 
 ```mermaid

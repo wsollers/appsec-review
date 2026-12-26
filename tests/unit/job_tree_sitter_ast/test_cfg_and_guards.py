@@ -507,6 +507,7 @@ def test_normalize_scope_and_retrieval_cfg_and_guard_dominator_queries(tmp_path:
         indexes=[identity],
     )
     core = RetrievalCore(tmp_path, run_id, manifest_path=manifest_path, manifest_sha256=file_sha256(manifest_path))
+    core.prepare_graph_lookup()
 
     fn_resp = query_cfg_function(core, function_name="update_account", path="app/account.py")
     assert len(fn_resp["results"]) == 1
@@ -634,8 +635,9 @@ def _public_finally_cfg(tmp_path: Path, *, legacy: bool = False, parse_partial: 
         identity = replace(identity, sha256=file_sha256(run_root / "ast.sqlite"))
     manifest = run_root / "manifest.json"
     write_manifest(manifest, run_id=run_id, target_snapshot="a" * 64, target_root=run_root, indexes=[identity])
-    return (RetrievalCore(tmp_path, run_id, manifest_path=manifest, manifest_sha256=file_sha256(manifest)),
-            raw_cfg, cleanup)
+    core = RetrievalCore(tmp_path, run_id, manifest_path=manifest, manifest_sha256=file_sha256(manifest))
+    core.prepare_graph_lookup()
+    return core, raw_cfg, cleanup
 
 
 @pytest.mark.parametrize("reason", ["node_cap", "legacy", "parse_partial", "unmodeled"])

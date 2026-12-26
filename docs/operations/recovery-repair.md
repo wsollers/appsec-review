@@ -69,7 +69,7 @@ fingerprint changes cause whole-job recomputation, never partial or fallback out
 ## Operational configuration revisions
 
 `config.operational.OPERATIONAL_SETTINGS` explicitly declares exact execution, coverage, and
-`-dev`-only development leaves across 45 of the 48 configured jobs (the remaining three jobs have
+`-dev`-only development leaves across 52 of the 55 configured jobs (the remaining three jobs have
 no independent mutable job-local setting and are explicitly accounted for in
 [job tuning](job-tuning.md)), while analyzer retries isolate per-attempt working directories as
 documented in [analyzer attempt scopes](analyzer-attempt-scopes.md). Names or suffixes such as

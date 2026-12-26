@@ -23,6 +23,7 @@ import threading
 from types import MappingProxyType
 from typing import Any
 
+from appsec_review.config.limits import ALL, CountLimit, limit_count, parse_count_limit
 from appsec_review.debug_symbols.filtering import (
     is_stdlib_or_compiler_symbol,
     is_system_or_builtin_path,
@@ -634,6 +635,75 @@ def _classify_symbol_tier(name: Any, decl_text: Any, payload: Mapping[str, Any] 
     return 1
 
 
+class _FirstInOrder:
+    """The ``limit`` smallest items it was given, holding at most twice that many."""
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._items: list[Any] = []
+
+    def add(self, item: Any) -> None:
+        self._items.append(item)
+        if len(self._items) > 2 * self._limit:
+            self._items = self.items()
+
+    def items(self) -> list[Any]:
+        return sorted(set(self._items))[:self._limit]
+
+
+class _FirstPerFile:
+    """The items a round-robin over files reaches first: the first of each file, then the second of each, and so on.
+
+    It holds at most twice ``limit`` items. An item dropped here can never be reached later: more input only fills
+    more of the places before it.
+    """
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._count = 0
+        self._by_file: dict[str, list[Any]] = {}
+
+    def add(self, path: str, item: Any) -> None:
+        self._by_file.setdefault(path, []).append(item)
+        self._count += 1
+        if self._count > 2 * self._limit:
+            self._by_file = self.by_file()
+            self._count = sum(map(len, self._by_file.values()))
+
+    def by_file(self) -> dict[str, list[Any]]:
+        places = sorted(
+            (place, path, item)
+            for path, items in self._by_file.items()
+            for place, item in enumerate(sorted(set(items)))
+        )
+        kept: dict[str, list[Any]] = {}
+        for _place, path, item in places[:self._limit]:
+            kept.setdefault(path, []).append(item)
+        return kept
+
+
+class _AreaSymbols:
+    """What ``_select_area_symbols_round_robin`` can still choose for one area, read one row at a time."""
+
+    def __init__(self) -> None:
+        self._symbols = {group: _FirstPerFile(MAX_AREA_SYMBOLS) for group in (1, 2, 3)}
+        # A node on the line of a known function is passed over, so twice as many are kept.
+        self._callable_nodes = _FirstPerFile(2 * MAX_AREA_SYMBOLS)
+
+    def add_symbol(self, path: str, tier: int, line: int, identity: str) -> None:
+        self._symbols[min(max(tier, 1), 3)].add(path, (line, tier, identity))
+
+    def add_callable_node(self, path: str, line: int, identity: str) -> None:
+        self._callable_nodes.add(path, (line, identity))
+
+    def selected(self) -> list[str]:
+        symbols: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
+        for group in self._symbols.values():
+            for path, items in group.by_file().items():
+                symbols[path].extend((tier, line, identity) for line, tier, identity in items)
+        return _select_area_symbols_round_robin(symbols, self._callable_nodes.by_file())
+
+
 def _select_area_symbols_round_robin(
     symbol_by_file: Mapping[str, Sequence[tuple[int, int, str]]],
     callable_ast_by_file: Mapping[str, Sequence[tuple[int, str]]],
@@ -1188,17 +1258,27 @@ def audit_board_sast_leakage(
     return tuple(sorted(leaks))
 
 
+def _review_order(item: ComponentBoardItem, direct_facts: int) -> tuple[Any, ...]:
+    """Work order of the board: an area with more kinds of exposure comes first, then the one with more of each.
+
+    A deadline or budget can end the club before the board is empty, so the areas left over must be the least
+    exposed ones. SAST results may not decide it: the club works without them. Boundaries count last because their
+    number mostly shows how finely a folder was split into areas.
+    """
+    signals = (direct_facts, len(item.behavior_tags), len(item.pii_metadata), len(item.shared_boundaries))
+    return (-sum(map(bool, signals)), *(-count for count in signals), item.component_id, item.area_id)
+
+
 def assemble_dissection_board(
     run_root: Path,
     *,
     manifest_path: Path,
     manifest_sha256: str,
-    max_areas: int = 64,
+    max_areas: CountLimit = ALL,
     source_dispositions: SourceDispositions | None = None,
 ) -> DissectionBoardScope:
     """Verify ``manifest_path`` and assemble the deterministic SAST-blind dissection board."""
-    if isinstance(max_areas, bool) or not isinstance(max_areas, int) or max_areas < 1:
-        raise ValueError("max_areas must be a positive integer")
+    parse_count_limit(max_areas, "max_areas")
     from appsec_review.storage.validation import current_validation, validation_scope
 
     resolved_run_root = Path(run_root).resolve()
@@ -1225,7 +1305,7 @@ def _assemble_dissection_board_impl(
     *,
     manifest_path: Path,
     manifest_sha256: str,
-    max_areas: int = 64,
+    max_areas: CountLimit = ALL,
     source_dispositions: SourceDispositions | None = None,
 ) -> DissectionBoardScope:
     resolved_manifest_path = Path(manifest_path).resolve()
@@ -1790,7 +1870,16 @@ def _assemble_dissection_board_impl(
                         expanded.append(sc)
                 root_subareas_by_comp[parent_root_cid] = tuple(expanded)
 
+    # Millions of rows name the same few files, so each file is placed once.
+    placed: dict[tuple[str | None, str | None], tuple[str, ...]] = {}
+
     def _resolve_target_components(comp_hint: Any, path_hint: Any) -> tuple[str, ...]:
+        key = (comp_hint if isinstance(comp_hint, str) else None, path_hint if isinstance(path_hint, str) else None)
+        if key not in placed:
+            placed[key] = _place(*key)
+        return placed[key]
+
+    def _place(comp_hint: str | None, path_hint: str | None) -> tuple[str, ...]:
         norm_p = _normalize_rel_path(path_hint)
         if norm_p is not None:
             if _is_excluded_target_path(norm_p):
@@ -1835,10 +1924,7 @@ def _assemble_dissection_board_impl(
     area_graph_direct: dict[str, list[str]] = defaultdict(list)
     area_graph_guards: dict[str, list[str]] = defaultdict(list)
     area_symbols: dict[str, list[str]] = defaultdict(list)
-    area_symbol_candidates: dict[str, dict[str, list[tuple[int, int, str]]]] = defaultdict(lambda: defaultdict(list))
-    area_seen_symbols: dict[str, set[str]] = defaultdict(set)
-    area_callable_ast: dict[str, dict[str, list[tuple[int, str]]]] = defaultdict(lambda: defaultdict(list))
-    area_seen_ast: dict[str, set[str]] = defaultdict(set)
+    area_symbol_candidates: dict[str, _AreaSymbols] = defaultdict(_AreaSymbols)
     area_build_facts: dict[str, list[str]] = defaultdict(list)
     area_debug_symbols: dict[str, list[str]] = defaultdict(list)
     cids_by_source_eid: dict[str, list[str]] = defaultdict(list)
@@ -1848,6 +1934,8 @@ def _assemble_dissection_board_impl(
                 if _eid_v.startswith("asr:source_file:"):
                     cids_by_source_eid[_eid_v].append(_cid_k)
 
+    # A shard can hold tens of gigabytes. Its rows are read once, in the order they are stored, and never sorted or
+    # collected; only the first few of each area are kept.
     for shard in admitted_shards:
         name = str(shard.get("name") or "")
         shard_id = str(shard.get("shard_id", "default"))
@@ -1878,8 +1966,10 @@ def _assemble_dissection_board_impl(
                 g_rows = db.execute(
                     "SELECT e.identity, e.kind, e.name, e.text, e.payload_json, l.path, l.start_line "
                     "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                    "WHERE e.kind != 'tool_observation' ORDER BY l.path, l.start_line, e.identity LIMIT 20000"
-                ).fetchall()
+                    "WHERE e.kind != 'tool_observation' ORDER BY e.identity"
+                )
+                shard_direct: dict[str, _FirstInOrder] = defaultdict(lambda: _FirstInOrder(MAX_AREA_GRAPH_DIRECT))
+                shard_guards: dict[str, _FirstInOrder] = defaultdict(lambda: _FirstInOrder(MAX_AREA_GRAPH_GUARDS))
                 for grow in g_rows:
                     gid = _safe_logical_id(grow["identity"])
                     if gid is None:
@@ -1899,35 +1989,37 @@ def _assemble_dissection_board_impl(
                     adm_block = gpayload.get("admissibility") if isinstance(gpayload.get("admissibility"), Mapping) else {}
                     is_direct_graph = adm_block.get("direct_eligible") is True
                     gkind = str(grow["kind"] or "")
+                    gs_line = int(grow["start_line"]) if isinstance(grow["start_line"], int) else 0
+                    place = (grow["path"] or "", gs_line, gid)
                     for cid in targets:
                         if isinstance(scope_id, str) and _SCOPE_ID_RE.fullmatch(scope_id):
                             areas[cid].graph_scopes.add(scope_id)
                         areas[cid].local_sources.add("code_graph")
                         if is_direct_graph:
                             if gkind in {"dataflow_path", "entry_point", "sink_site", "range_fact"}:
-                                if len(area_graph_direct[cid]) < MAX_AREA_GRAPH_DIRECT and gid not in area_graph_direct[cid]:
-                                    area_graph_direct[cid].append(gid)
+                                if gid not in area_graph_direct[cid]:
+                                    shard_direct[cid].add(place)
                             elif gkind == "guard_fact":
-                                if len(area_graph_guards[cid]) < MAX_AREA_GRAPH_GUARDS and gid not in area_graph_guards[cid]:
-                                    area_graph_guards[cid].append(gid)
-                        if gkind == "symbol" and gid not in area_seen_symbols[cid]:
-                            area_seen_symbols[cid].add(gid)
+                                if gid not in area_graph_guards[cid]:
+                                    shard_guards[cid].add(place)
+                        if gkind == "symbol":
                             gtier = _classify_symbol_tier(grow["name"], grow["text"], gpayload)
-                            gnorm_p = _normalize_rel_path(grow["path"]) or ""
-                            gs_line = int(grow["start_line"]) if isinstance(grow["start_line"], int) else 0
-                            area_symbol_candidates[cid][gnorm_p].append((gtier, gs_line, gid))
-                        elif gkind == "ast_node" and str(grow["name"] or "") in _CALLABLE_AST_NODE_TYPES and gid not in area_seen_ast[cid]:
-                            area_seen_ast[cid].add(gid)
-                            gnorm_p = _normalize_rel_path(grow["path"]) or ""
-                            gs_line = int(grow["start_line"]) if isinstance(grow["start_line"], int) else 0
-                            area_callable_ast[cid][gnorm_p].append((gs_line, gid))
+                            area_symbol_candidates[cid].add_symbol(
+                                _normalize_rel_path(grow["path"]) or "", gtier, gs_line, gid)
+                        elif gkind == "ast_node" and str(grow["name"] or "") in _CALLABLE_AST_NODE_TYPES:
+                            area_symbol_candidates[cid].add_callable_node(
+                                _normalize_rel_path(grow["path"]) or "", gs_line, gid)
+                for found, kept, most in ((shard_direct, area_graph_direct, MAX_AREA_GRAPH_DIRECT),
+                                          (shard_guards, area_graph_guards, MAX_AREA_GRAPH_GUARDS)):
+                    for cid, first in found.items():
+                        kept[cid].extend([gid for _path, _line, gid in first.items()][:most - len(kept[cid])])
 
             elif name == "binary" and "binary_decompilation" in shard_families:
                 b_rows = db.execute(
                     "SELECT e.identity, e.kind, e.name, e.payload_json, l.path "
                     "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                    "WHERE e.kind != 'tool_observation' ORDER BY e.identity LIMIT 1000"
-                ).fetchall()
+                    "WHERE e.kind != 'tool_observation' ORDER BY e.identity"
+                )
                 binary_id = str(producer.get("binary_id") or shard_id)
                 for brow in b_rows:
                     bid = _safe_logical_id(brow["identity"])
@@ -1950,6 +2042,7 @@ def _assemble_dissection_board_impl(
                                 explicit_provenance=SelectionProvenance.BLIND_INVENTORY,
                             )
                             areas[bin_cid] = acc
+                            placed.clear()
                         targets = (bin_cid,)
                     elif not targets and len(areas) == 1:
                         targets = tuple(areas.keys())
@@ -1962,8 +2055,8 @@ def _assemble_dissection_board_impl(
                 a_rows = db.execute(
                     "SELECT e.identity, e.kind, e.payload_json, l.path "
                     "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                    "WHERE e.kind != 'tool_observation' ORDER BY e.identity LIMIT 1000"
-                ).fetchall()
+                    "WHERE e.kind != 'tool_observation' ORDER BY e.identity"
+                )
                 for arow in a_rows:
                     aid = _safe_logical_id(arow["identity"])
                     if aid is None:
@@ -1986,8 +2079,8 @@ def _assemble_dissection_board_impl(
                 p_rows = db.execute(
                     "SELECT e.identity, e.payload_json, l.path "
                     "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                    "WHERE e.kind != 'tool_observation' ORDER BY e.identity LIMIT 2000"
-                ).fetchall()
+                    "WHERE e.kind != 'tool_observation' ORDER BY e.identity"
+                )
                 for prow in p_rows:
                     if _safe_logical_id(prow["identity"]) is None:
                         continue
@@ -2018,22 +2111,28 @@ def _assemble_dissection_board_impl(
             elif name == "analysis":
                 if int(kind_counts.get("entry_point", 0)) + int(kind_counts.get("sink_site", 0)) > 0:
                     ac_rows = db.execute(
-                        "SELECT e.identity, e.kind, l.path FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                        "WHERE e.kind IN ('entry_point', 'sink_site') ORDER BY l.path, l.start_line, e.identity LIMIT 100000"
-                    ).fetchall()
+                        "SELECT e.identity, l.path, l.start_line "
+                        "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
+                        "WHERE e.kind IN ('entry_point', 'sink_site')"
+                    )
+                    sites: dict[str, _FirstInOrder] = defaultdict(lambda: _FirstInOrder(MAX_AREA_GRAPH_DIRECT))
                     for acrow in ac_rows:
                         acid = _safe_logical_id(acrow["identity"])
                         if acid is None:
                             continue
                         for cid in _resolve_target_components(None, acrow["path"]):
-                            if len(area_graph_direct[cid]) < MAX_AREA_GRAPH_DIRECT and acid not in area_graph_direct[cid]:
-                                area_graph_direct[cid].append(acid)
+                            if acid not in area_graph_direct[cid]:
+                                sites[cid].add((acrow["path"] or "", acrow["start_line"] or 0, acid))
+                    for cid, first in sites.items():
+                        kept_direct = area_graph_direct[cid]
+                        kept_direct.extend(
+                            [acid for _path, _line, acid in first.items()][:MAX_AREA_GRAPH_DIRECT - len(kept_direct)])
                 if int(kind_counts.get("symbol", 0)) > 0:
                     s_rows = db.execute(
                         "SELECT e.identity, e.name, e.text, e.payload_json, l.path, l.start_line "
                         "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                        "WHERE e.kind = 'symbol' ORDER BY l.path, l.start_line, e.identity LIMIT 500000"
-                    ).fetchall()
+                        "WHERE e.kind = 'symbol' ORDER BY e.identity"
+                    )
                     for srow in s_rows:
                         sid = _safe_logical_id(srow["identity"])
                         if sid is None:
@@ -2047,16 +2146,14 @@ def _assemble_dissection_board_impl(
                         s_line = int(srow["start_line"]) if isinstance(srow["start_line"], int) else 0
                         comp_hint = spayload.get("component_id") if isinstance(spayload, Mapping) else None
                         for cid in _resolve_target_components(comp_hint, srow["path"]):
-                            if sid not in area_seen_symbols[cid]:
-                                area_seen_symbols[cid].add(sid)
-                                area_symbol_candidates[cid][norm_sp].append((tier, s_line, sid))
+                            area_symbol_candidates[cid].add_symbol(norm_sp, tier, s_line, sid)
                 if int(kind_counts.get("ast_node", 0)) > 0:
                     ast_ph = ",".join("?" for _ in _CALLABLE_AST_NODE_TYPES)
                     ast_rows = db.execute(
                         f"SELECT e.identity, l.path, l.start_line FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                        f"WHERE e.kind = 'ast_node' AND e.name IN ({ast_ph}) ORDER BY l.path, l.start_line, e.identity LIMIT 250000",
+                        f"WHERE e.kind = 'ast_node' AND e.name IN ({ast_ph})",
                         _CALLABLE_AST_NODE_TYPES,
-                    ).fetchall()
+                    )
                     for ast_row in ast_rows:
                         aid = _safe_logical_id(ast_row["identity"])
                         if aid is None:
@@ -2064,16 +2161,14 @@ def _assemble_dissection_board_impl(
                         norm_ap = _normalize_rel_path(ast_row["path"]) or ""
                         a_line = int(ast_row["start_line"]) if isinstance(ast_row["start_line"], int) else 0
                         for cid in _resolve_target_components(None, ast_row["path"]):
-                            if aid not in area_seen_ast[cid]:
-                                area_seen_ast[cid].add(aid)
-                                area_callable_ast[cid][norm_ap].append((a_line, aid))
+                            area_symbol_candidates[cid].add_callable_node(norm_ap, a_line, aid)
 
             elif name in {"build", "build_security"} and "build_receipts" in shard_families:
                 bf_rows = db.execute(
                     "SELECT e.identity, e.kind, e.payload_json, l.path "
                     "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                    "WHERE e.kind IN ('build_action', 'compile_unit') ORDER BY e.identity LIMIT 500"
-                ).fetchall()
+                    "WHERE e.kind IN ('build_action', 'compile_unit') ORDER BY e.identity"
+                )
                 for bfrow in bf_rows:
                     bfid = _safe_logical_id(bfrow["identity"])
                     if bfid is None:
@@ -2103,13 +2198,6 @@ def _assemble_dissection_board_impl(
                             area_build_facts[cid].append(bfid)
 
             elif name == "debug_symbols" and "debug_symbols" in shard_families:
-                dbg_rows = db.execute(
-                    "SELECT e.identity, e.kind, e.name, e.payload_json, l.path "
-                    "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                    "WHERE e.kind IN ('compile_unit', 'ir_entity', 'symbol') "
-                    "ORDER BY e.identity LIMIT 5000"
-                ).fetchall()
-                parsed_dbg: list[tuple[str, str, str, dict[str, Any], str | None, tuple[str, ...]]] = []
                 cu_cids: dict[tuple[str, str], set[str]] = defaultdict(set)
 
                 def _resolve_dbg_targets(
@@ -2135,80 +2223,83 @@ def _assemble_dissection_board_impl(
                         return _resolve_target_components(comp_hint, None)
                     return ()
 
-                for drow in dbg_rows:
-                    did = _safe_logical_id(drow["identity"])
-                    if did is None:
-                        continue
-                    try:
-                        dpayload = json.loads(drow["payload_json"]) if drow["payload_json"] else {}
-                    except (TypeError, ValueError):
-                        dpayload = {}
-                    if not isinstance(dpayload, Mapping) or _payload_is_sast_only(dpayload):
-                        continue
-                    if dpayload.get("inlinee_is_system") is True or dpayload.get("inlinee_is_third_party") is True:
-                        continue
-                    eff_dpath = drow["path"] or dpayload.get("source_path")
-                    if isinstance(eff_dpath, str) and eff_dpath.strip():
-                        if is_system_or_builtin_path(eff_dpath) or is_third_party_path(eff_dpath):
-                            continue
-                    dname = str(drow["name"] or "")
-                    src_eid = _safe_logical_id(dpayload.get("source_identity"))
-                    if not eff_dpath and not src_eid and is_stdlib_or_compiler_symbol(
-                        dname,
-                        linkage_name=str(dpayload.get("linkage_name") or ""),
-                        qualified_name=str(dpayload.get("qualified_name") or ""),
+                def _debug_records() -> Iterable[tuple[str, str, str, str, str, str, tuple[str, ...]]]:
+                    for drow in db.execute(
+                        "SELECT e.identity, e.kind, e.name, e.payload_json, l.path "
+                        "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
+                        "WHERE e.kind IN ('compile_unit', 'ir_entity', 'symbol')"
                     ):
-                        continue
-                    comp_hint = dpayload.get("component_id")
-                    targets = _resolve_dbg_targets(comp_hint, eff_dpath, src_eid)
-                    art_id = _safe_logical_id(dpayload.get("artifact_identity")) or ""
-                    dkind = str(drow["kind"] or "")
-                    rkind = str(dpayload.get("record_kind") or "")
-                    nkey = str(dpayload.get("native_key") or "")
-                    pkey = str(dpayload.get("parent_key") or "")
+                        did = _safe_logical_id(drow["identity"])
+                        if did is None:
+                            continue
+                        try:
+                            dpayload = json.loads(drow["payload_json"]) if drow["payload_json"] else {}
+                        except (TypeError, ValueError):
+                            dpayload = {}
+                        if not isinstance(dpayload, Mapping) or _payload_is_sast_only(dpayload):
+                            continue
+                        if dpayload.get("inlinee_is_system") is True or dpayload.get("inlinee_is_third_party") is True:
+                            continue
+                        eff_dpath = drow["path"] or dpayload.get("source_path")
+                        if isinstance(eff_dpath, str) and eff_dpath.strip():
+                            if is_system_or_builtin_path(eff_dpath) or is_third_party_path(eff_dpath):
+                                continue
+                        dname = str(drow["name"] or "")
+                        src_eid = _safe_logical_id(dpayload.get("source_identity"))
+                        if not eff_dpath and not src_eid and is_stdlib_or_compiler_symbol(
+                            dname,
+                            linkage_name=str(dpayload.get("linkage_name") or ""),
+                            qualified_name=str(dpayload.get("qualified_name") or ""),
+                        ):
+                            continue
+                        comp_hint = dpayload.get("component_id")
+                        targets = _resolve_dbg_targets(comp_hint, eff_dpath, src_eid)
+                        art_id = _safe_logical_id(dpayload.get("artifact_identity")) or ""
+                        dkind = str(drow["kind"] or "")
+                        rkind = str(dpayload.get("record_kind") or "")
+                        nkey = str(dpayload.get("native_key") or "")
+                        pkey = str(dpayload.get("parent_key") or "")
+                        yield did, dkind, rkind, art_id, nkey, pkey, targets
+
+                for _did, dkind, rkind, art_id, nkey, pkey, targets in _debug_records():
                     if targets and art_id:
                         if dkind == "compile_unit" or rkind == "compilation_unit":
                             if nkey:
                                 cu_cids[(art_id, nkey)].update(targets)
                         elif pkey and rkind == "symbol":
                             cu_cids[(art_id, pkey)].update(targets)
-                    parsed_dbg.append((did, dkind, rkind, dict(dpayload), art_id or None, targets))
 
+                # A record can belong to an area only through its compile unit, and that can be stored after it.
                 rkind_rank = {"type_layout": 0, "inline_frame": 1, "symbol": 2, "compilation_unit": 3}
-                parsed_dbg.sort(key=lambda item: (rkind_rank.get(item[2], 4), item[0]))
-                for did, dkind, rkind, dpayload, art_id, direct_targets in parsed_dbg:
-                    targets = direct_targets
+                images: dict[str, dict[str, tuple[int, str]]] = defaultdict(dict)
+                records: dict[str, _FirstInOrder] = defaultdict(lambda: _FirstInOrder(MAX_AREA_DEBUG_SYMBOLS))
+                for did, dkind, rkind, art_id, _nkey, pkey, targets in _debug_records():
                     if not targets and art_id:
-                        pkey = str(dpayload.get("parent_key") or "")
-                        if pkey and (art_id, pkey) in cu_cids:
-                            targets = tuple(sorted(cu_cids[(art_id, pkey)]))
-                    if not targets:
-                        continue
+                        targets = tuple(sorted(cu_cids.get((art_id, pkey), ()))) if pkey else ()
+                    place = (rkind_rank.get(rkind, 4), did)
                     for cid in targets:
                         areas[cid].local_sources.add("debug_symbols")
-                        bucket = area_debug_symbols[cid]
-                        if (
-                            art_id
-                            and art_id.startswith(_DEBUG_ARTIFACT_PREFIXES)
-                            and art_id not in bucket
-                            and art_id not in areas[cid].entity_ids
-                            and len(bucket) < MAX_AREA_DEBUG_SYMBOLS
-                        ):
-                            bucket.append(art_id)
+                        known = areas[cid].entity_ids
+                        if art_id.startswith(_DEBUG_ARTIFACT_PREFIXES) and art_id not in known:
+                            images[cid][art_id] = min(place, images[cid].get(art_id, place))
                         if (
                             dkind in {"ir_entity", "symbol"}
                             and rkind in {"type_layout", "inline_frame", "symbol", ""}
-                            and did not in bucket
-                            and did not in areas[cid].entity_ids
-                            and len(bucket) < MAX_AREA_DEBUG_SYMBOLS
+                            and did not in known
                         ):
-                            bucket.append(did)
+                            records[cid].add(place)
+                for cid in sorted(set(images) | set(records)):
+                    in_order = sorted([
+                        *((*place, 0, art_id) for art_id, place in images[cid].items()),
+                        *((*place, 1, place[1]) for place in records[cid].items()),
+                    ])
+                    bucket = area_debug_symbols[cid]
+                    for *_place, identity in in_order:
+                        if len(bucket) < MAX_AREA_DEBUG_SYMBOLS and identity not in bucket:
+                            bucket.append(identity)
 
-    for cid in sorted(set(area_symbol_candidates) | set(area_callable_ast)):
-        area_symbols[cid] = _select_area_symbols_round_robin(
-            area_symbol_candidates.get(cid, {}),
-            area_callable_ast.get(cid, {}),
-        )
+    for cid, candidates in sorted(area_symbol_candidates.items()):
+        area_symbols[cid] = candidates.selected()
 
     # 4. Read ``tags`` shards for SAST-blind behavior tags, tag cloud, PII metadata, and SAST-only nominations.
     tag_cloud_counts: Counter[str] = Counter()
@@ -2389,8 +2480,9 @@ def _assemble_dissection_board_impl(
                 retryable=False,
             ))
 
-    # 5. Materialize ComponentBoardItems in neutral structural/lexical order (zero SAST lead_hints!).
+    # 5. Materialize ComponentBoardItems, most exposed area first, by signals that are not SAST (zero SAST lead_hints!).
     assembled_items: list[ComponentBoardItem] = []
+    partial_areas = 0
     first_party_areas = {cid: acc for cid, acc in areas.items() if acc.ownership == FIRST_PARTY}
     has_scoped_graph = any(acc.graph_scopes for acc in first_party_areas.values())
 
@@ -2430,6 +2522,7 @@ def _assemble_dissection_board_impl(
             )
         )
         prioritized_constructs: list[str] = []
+        left_out = False
         for bucket in (
             area_debug_symbols.get(cid, ()),
             area_symbols.get(cid, ()),
@@ -2439,9 +2532,11 @@ def _assemble_dissection_board_impl(
         ):
             for cand_id in bucket:
                 if len(acc.entity_ids) + len(prioritized_constructs) >= MAX_AREA_CONSTRUCT_ENTITIES:
+                    left_out = True
                     break
                 if _safe_logical_id(cand_id) is not None and cand_id not in acc.entity_ids and cand_id not in prioritized_constructs:
                     prioritized_constructs.append(cand_id)
+        partial_areas += left_out
         clean_entities = tuple(sorted(
             eid for eid in (*acc.entity_ids, *prioritized_constructs)
             if _safe_logical_id(eid) is not None
@@ -2478,17 +2573,21 @@ def _assemble_dissection_board_impl(
             claimed_by_team=None,
         ))
 
-    assembled_items.sort(
-        key=lambda item: (
-            not (item.untagged_first_party or item.ownership == FIRST_PARTY),
-            item.component_id,
-            item.area_id,
-        )
-    )
+    assembled_items.sort(key=lambda item: _review_order(item, len(area_graph_direct.get(item.component_id, ()))))
 
-    if len(assembled_items) > max_areas:
-        omitted = len(assembled_items) - max_areas
-        assembled_items = assembled_items[:max_areas]
+    if partial_areas:
+        gaps.append(producer_gap(
+            GapCode.TRUNCATED,
+            f"{partial_areas} board area(s) name only the first {MAX_AREA_CONSTRUCT_ENTITIES} of their symbols, debug "
+            "records, graph facts and build facts; the rest is reachable through retrieval",
+            unit_id=BOARD_UNIT_ID,
+            scope_id="board_items",
+            retryable=False,
+        ))
+
+    if len(assembled_items) > (admitted := limit_count(max_areas, len(assembled_items))):
+        omitted = len(assembled_items) - admitted
+        assembled_items = assembled_items[:admitted]
         gaps.append(producer_gap(
             GapCode.TRUNCATED,
             f"dissection board capped at {max_areas} areas; {omitted} eligible area(s) omitted",
