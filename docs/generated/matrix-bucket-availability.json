@@ -11489,7 +11489,7 @@
           "red_team_analyst"
         ]
       },
-      "schema": "appsec-review/codeql-sarif-normalizer/3",
+      "schema": "appsec-review/codeql-sarif-normalizer/4",
       "sensitivity": "internal",
       "source": "docs/generated/inventory.json: jobs.job_codeql_analysis.datasets",
       "stage": "indexed",

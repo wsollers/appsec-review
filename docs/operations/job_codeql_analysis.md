@@ -32,9 +32,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3084) |
-| `execution` | `execution.scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2905) |
-| `plan` | `plan.inventory` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2776) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3144) |
+| `execution` | `execution.scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2965) |
+| `plan` | `plan.inventory` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2836) |
 
 ### Accepted input declarations
 
@@ -98,7 +98,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `codeql_cache_initialization` | `execution` | `appsec-review/codeql-cache-initialization/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `codeql_database` | `analyze` | `appsec-review/codeql-database-dir/1` | protected | Not indexed | `query_dataset_inventory` |
 | `codeql_graph_export` | `execution` | `appsec-review/codeql-graph-export/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
-| `codeql_observations` | `execution` | `appsec-review/codeql-sarif-normalizer/3` | indexed | `observations` | `query_codeql`, `query_hotspots` |
+| `codeql_observations` | `execution` | `appsec-review/codeql-sarif-normalizer/4` | indexed | `observations` | `query_codeql`, `query_hotspots` |
 | `codeql_plan_and_summary` | `acceptance` | `appsec-review/codeql-analysis-handoff/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `codeql_predecessor_import` | `execution` | `appsec-review/codeql-predecessor-import/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 
@@ -391,7 +391,7 @@ flowchart LR
   job --> output2
   output2 -. schema .-> output_schema2
   output3["codeql_observations"]
-  output_schema3["appsec-review/codeql-sarif-normalizer/3"]
+  output_schema3["appsec-review/codeql-sarif-normalizer/4"]
   job --> output3
   output3 -. schema .-> output_schema3
   output4["codeql_plan_and_summary"]
@@ -452,8 +452,10 @@ Source: [handler graph](../../src/appsec_review/jobs/job_codeql_analysis/job.py)
    the finalized `CODEQL_DATABASE` directory clump (`db_dir`) read-only into the per-action
    scratch container via `database_source=db_dir` (`database_storage="readonly-clump-bind"`, zero
    `shutil.copytree` duplication), select the exact pack/suite, and retain execution plus bounded
-   SARIF. Invalid/missing/oversized SARIF is failure; failed bounded SARIF may be retained as
-   incomplete native output, never successful observations.
+   SARIF. SARIF over the size or result limit is reduced by an equal share per rule, with exact
+   dropped counts in `sarif_reduction` and a `sarif_reduced` gap; CodeQL's own file is kept.
+   Invalid/missing SARIF is failure; failed bounded SARIF may be retained as incomplete native
+   output, never successful observations.
 4. Normalize successful SARIF into observations, exact native-result selectors, source entities and
    located supporting flow spans. The database builds the whole unit so calls into vendored code
    resolve, while query results located in non-`first_party` files under the frozen disposition
@@ -524,7 +526,7 @@ normally non-retryable, not advisory classification.
   SARIF/export output. Query/export skips retain the failed database cause. Arbitrary
   `database_file_limit` and `database_bytes_limit` caps are retired under [T-5275](../TODO.md).
 - Coverage missing: zero observations, missing verified query execution receipt, unresolved source
-  locations/flow spans, SARIF normalization bounds, export row/byte truncation and unresolved or
+  locations/flow spans, `sarif_reduced` results, SARIF normalization bounds, export row/byte truncation and unresolved or
   bounded seeds. Disabled/no-pack export has a reason but no source gap array; downstream graph
   indexing still treats it as unavailable.
 - Accepted snapshot, asset lock, or exact replay/workspace hash mismatch raises

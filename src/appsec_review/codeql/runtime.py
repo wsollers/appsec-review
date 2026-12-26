@@ -16,6 +16,7 @@ from typing import Any, Protocol
 from uuid import uuid4
 
 from appsec_review.application_paths import application_asset
+from appsec_review.codeql.sarif_bounds import SarifBoundsError
 from appsec_review.container_runtime.build_executor import Runner, _run, resolve_host_bind_path
 from appsec_review.container_runtime.identity import application_runtime_user
 from appsec_review.container_runtime.output_files import output_sha256, write_output, write_output_json
@@ -916,8 +917,11 @@ def _close_write_window(root: Path) -> None:
 
 
 def load_sarif(path: Path, *, bytes_limit: int, result_limit: int) -> Mapping[str, Any]:
-    if not path.is_file() or path.is_symlink() or path.stat().st_size > bytes_limit:
-        raise ValueError("CodeQL SARIF is missing, linked, or exceeds its configured bound")
+    if not path.is_file() or path.is_symlink():
+        raise ValueError("CodeQL SARIF is missing or linked")
+    size = path.stat().st_size
+    if size > bytes_limit:
+        raise SarifBoundsError(f"CodeQL SARIF has {size} bytes, over the limit of {bytes_limit}")
     document = json.loads(path.read_text(encoding="utf-8"))
     if document.get("version") != "2.1.0" or not isinstance(document.get("runs"), list):
         raise ValueError("CodeQL SARIF contract is unsupported")
@@ -927,7 +931,7 @@ def load_sarif(path: Path, *, bytes_limit: int, result_limit: int) -> Mapping[st
             raise ValueError("CodeQL SARIF run is invalid")
         count += len(run.get("results", []))
     if count > result_limit:
-        raise ValueError("CodeQL SARIF result count exceeds its configured bound")
+        raise SarifBoundsError(f"CodeQL SARIF has {count} results, over the limit of {result_limit}")
     return document
 
 

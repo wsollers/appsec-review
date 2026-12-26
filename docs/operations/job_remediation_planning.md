@@ -82,7 +82,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_code_graph_index` | `alternate_cpg_index` | `appsec-review/alternate-cpg/1` | current_out | optional | gap |
 | `job_codeql_analysis` | `codeql_predecessor_import` | `appsec-review/codeql-predecessor-import/1` | current_out | optional | gap |
 | `job_codeql_analysis` | `codeql_graph_export` | `appsec-review/codeql-graph-export/1` | current_out | optional | gap |
-| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/3` | current_out | required | reject |
+| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/4` | current_out | required | reject |
 | `job_codeql_analysis` | `codeql_plan_and_summary` | `appsec-review/codeql-analysis-handoff/1` | current_out | required | reject |
 | `job_cpg_analysis` | `cpg_graph_coverage` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_cpg_analysis` | `cpg_scope_coverage` | `appsec-review/cpp-index-coverage/1` | current_out | optional | gap |
@@ -323,7 +323,7 @@ flowchart LR
   input24 -. schema .-> input_schema24
   producer25["job_codeql_analysis"]
   input25["codeql_observations"]
-  input_schema25["appsec-review/codeql-sarif-normalizer/3"]
+  input_schema25["appsec-review/codeql-sarif-normalizer/4"]
   producer25 --> input25 --> job
   input25 -. schema .-> input_schema25
   producer26["job_codeql_analysis"]

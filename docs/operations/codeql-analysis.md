@@ -672,7 +672,7 @@ twice.
 
 SARIF 2.1 results, rule metadata, severities, fingerprints, suppressions, baseline state, locations,
 and code-flow steps are normalized into immutable `observations` shards. Each step records its
-SARIF `code_flow` index (normalizer `appsec-review/codeql-sarif-normalizer/3`), so alternative paths
+SARIF `code_flow` index (normalizer `appsec-review/codeql-sarif-normalizer/4`), so alternative paths
 for one result stay separable; `job_review_prioritization` keeps the shortest flow per source and
 sink as a verified semantic path. Exact path matches are
 distinguished from suffix matches; ambiguity and unmapped locations remain gaps. Exact admitted
@@ -716,10 +716,30 @@ The [interchange provenance upgrade](../architecture/job-interchange.md) retains
 file and resolves each normalized observation to its original RFC 6901 result pointer, parser,
 execution receipt, and retained byte identity. Common metadata supplements SARIF rules, flows,
 suppressions, fingerprints, and source locations rather than replacing them. The normalizer upgrade
-uses `appsec-review/codeql-sarif-normalizer/3`; historical results retain their recorded version.
+uses `appsec-review/codeql-sarif-normalizer/4`; historical results retain their recorded version.
 Database and query checkpoint schema/identity are unchanged. A normalizer/provenance-only
 change invalidates derived observations, not an otherwise valid CodeQL database checkpoint.
 SARIF ingestion is not a new external exporter, and raw SARIF bodies are not added to inference.
+
+#### Results over the size limits
+
+One rule that matches most of a large code base can push a query set over `sarif_bytes_limit` or
+`result_limit`. The set then still succeeds, with fewer results from its largest rules:
+
+- `src/appsec_review/codeql/sarif_bounds.py` reads the file in small pieces, so memory use does not
+  grow with its size. Files up to 64 times each limit are accepted.
+- Results in code that is not first-party are counted and left out first, as normalization would do.
+- If that is not enough, every rule gets the same maximum share, starting at 1/20 of each limit and
+  halved until the results fit. A rule within its share keeps everything; a larger one keeps an
+  evenly spread sample. No rule is named in the code or configuration.
+- The bounded file is `sarif/results.sarif`. CodeQL's own file stays beside it as
+  `results.unbounded.sarif`, bound by hash and size.
+- `sarif_reduction` in the query checkpoint and the published scope lists, for each rule, how many
+  results CodeQL wrote and how many were left out, kept and dropped. Query metrics report the counts
+  CodeQL wrote. If any first-party result was dropped, a `sarif_reduced` gap names the rules and counts.
+
+A file within both limits is used unchanged. A damaged file, or one that cannot be reduced, fails the
+query set with the reason, and CodeQL's file is kept.
 
 When a failed action left bounded SARIF, it is retained as incomplete diagnostic evidence with no
 normalized finding observations; an oversized failed report is an explicit native-output gap.

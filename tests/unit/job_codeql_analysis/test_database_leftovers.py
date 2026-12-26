@@ -63,7 +63,7 @@ def steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     ``run(leave)`` calls ``leave`` with the scope folder while the database container would run.
     ``archived`` names the files in the new database, and ``listed`` those the query results list as
-    extracted. Each call is one try of the same job attempt, so a second call works in the first
+    extracted; ``found`` holds its findings. Each call is one try of the same job attempt, so a second call works in the first
     one's folders.
     """
     run_root = tmp_path / "run"
@@ -88,7 +88,7 @@ def steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     def run(leave: Callable[[Path], None] = lambda _scratch: None, *, exit_code: int = 0,
             dies_in: str | None = None, archived: tuple[str, ...] = SOURCES,
-            listed: tuple[str, ...] | None = None):
+            listed: tuple[str, ...] | None = None, found: tuple[dict, ...] = ()):
         started: list[str] = []
         events.clear()
 
@@ -101,7 +101,7 @@ def steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             if action == "query":
                 (scratch_root / "sarif").mkdir()
                 (scratch_root / "sarif" / "results.sarif").write_text(json.dumps({
-                    "version": "2.1.0", "runs": [results(listed)]}))
+                    "version": "2.1.0", "runs": [{**results(listed), "results": list(found)}]}))
             if action == dies_in:
                 raise WorkerDied
             write_output_json(scratch_root, f"executions/{action}/receipt.json", {"action": action})
@@ -296,3 +296,40 @@ def test_results_are_compared_with_the_database_archive(steps, listed, status, g
     assert (first.query["terminal_status"], first.query["gaps"]) == (status, gaps)
     assert (resumed.query["terminal_status"], resumed.query["gaps"]) == (status, gaps)
     assert resumed.query["query_reused"] is (status == "SUCCEEDED")
+
+
+def test_oversized_results_are_reduced_and_reported_on_reuse(steps, monkeypatch) -> None:
+    limited = replace(SETTINGS, result_limit=40)
+    monkeypatch.setattr(mod, "_settings", lambda _unit: limited)
+    monkeypatch.setattr(mod, "_accepted_sources", lambda *_a: mod.AcceptedSources.of(()))
+
+    def finding(rule: str, path: str) -> dict:
+        return {"ruleId": rule, "message": {"text": rule}, "locations": [{"physicalLocation": {
+            "artifactLocation": {"uri": path, "uriBaseId": "%SRCROOT%"}, "region": {"startLine": 1}}}]}
+
+    found = (*[finding("noisy", "main.py")] * 100, *[finding("noisy", "node_modules/x.py")] * 9,
+             finding("quiet", "lib.py"))
+    first, resumed = steps(found=found), steps(found=found)
+    assert (first.query["query_reused"], resumed.query["query_reused"]) == (False, True)
+    sarif = steps.run_root / first.query["sarif"]["path"]
+    assert [item["ruleId"] for item in json.loads(sarif.read_text())["runs"][0]["results"]] == [
+        "noisy", "noisy", "quiet"]
+    native = steps.run_root / first.query["sarif_reduction"]["native"]["path"]
+    assert len(json.loads(native.read_text())["runs"][0]["results"]) == 110
+    for result in (first, resumed):
+        assert (result.query["terminal_status"], result.query["sarif_result_count"]) == ("SUCCEEDED", 3)
+        assert result.query["sarif_reduction"]["excluded_results"] == {"vendored": 9}
+        assert [gap.split(":")[0] for gap in result.query["gaps"]] == ["sarif_reduced"]
+    completed = [fields for kind, fields in first.events if kind == "TOOL_INVOCATION_COMPLETED"
+                 and fields["action"] == "analyze"]
+    assert len(completed) == 1
+
+
+def test_unusable_oversized_results_fail_with_their_reason_and_stay_on_disk(steps, monkeypatch) -> None:
+    limited = replace(SETTINGS, sarif_bytes_limit=50)
+    monkeypatch.setattr(mod, "_settings", lambda _unit: limited)
+    result = steps()
+    assert result.query["terminal_status"] == "FAILED"
+    assert result.query["gaps"][0].startswith("CodeQL query results were not accepted: ")
+    folder = result.scope_root / QUERY / "sarif"
+    assert [path.name for path in folder.iterdir()] == ["results.sarif"]

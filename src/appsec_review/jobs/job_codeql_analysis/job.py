@@ -27,7 +27,8 @@ import inspect
 import os
 import stat
 import time
-from appsec_review.codeql import CodeQLExecutor, CodeQLImageResolver, load_sarif
+from appsec_review.codeql import (
+    CodeQLExecutor, CodeQLImageResolver, SarifBoundsError, load_sarif, reduce_sarif, reduction_gap)
 from appsec_review.codeql import execution_metrics
 from appsec_review.codeql.windows_runtime import windows_image
 from appsec_review.codeql.runtime import (
@@ -75,7 +76,8 @@ from .planning import (
 )
 from appsec_review import seeding
 from .sarif import (
-    NORMALIZER_IDENTITY, AcceptedSources, normalize_sarif, outside_target_gap, scope_first_party)
+    NORMALIZER_IDENTITY, AcceptedSources, is_outside_target, map_location, normalize_sarif, outside_target_gap,
+    scope_first_party)
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 PRODUCES: tuple[Artifact, ...] = (
     CODEQL_DATABASE, CODEQL_PREDECESSOR_IMPORT, CODEQL_GRAPH_EXPORT,
@@ -98,6 +100,7 @@ SCHEDULE_AFTER = (
 SCHEMA = "appsec-review/codeql-analysis-handoff/1"
 DATABASE_CHECKPOINT_SCHEMA = "appsec-review/codeql-database-checkpoint/4"
 QUERY_CHECKPOINT_SCHEMA = "appsec-review/codeql-query-checkpoint/3"
+UNBOUNDED_SARIF_NAME = "results.unbounded.sarif"
 EXPORT_CHECKPOINT_SCHEMA = "appsec-review/codeql-export-checkpoint/2"
 GRAPH_EXPORTS_SCHEMA = "appsec-review/codeql-graph-exports/1"
 _RUNNER = ("containers", "tools", "codeql", "codeql_runner.py")
@@ -1624,6 +1627,51 @@ def _database_isolated(unit: UnitContext, scope: CodeQLScope,
                 "database_identity": None, "gaps": [gap]}
 
 
+def _sarif_excluder(unit: UnitContext, scope: CodeQLScope, database: Mapping[str, Any]):
+    """Classify a result's file exactly as normalization would, or return ``None`` to keep the result."""
+    sources = AcceptedSources.of(scope.files)
+    prefixes = _scope_source_prefixes(unit, scope, database)
+    dispositions = getattr(_settings(unit), "source_dispositions", None) or SourceDispositions()
+
+    def exclude(artifact: Mapping[str, Any], uri_bases: Any) -> str | None:
+        location = asdict(map_location(
+            {"artifactLocation": artifact}, files=sources, root=scope.root, uri_bases=uri_bases,
+            source_prefixes=prefixes,
+            catalog=lambda: _accepted_sources(unit.job.run_root, unit.job.source_fingerprint)))
+        if is_third_party_codeql_path(location["path"] or artifact.get("uri")):
+            return "vendored"
+        path = (location["producer_location"].get("outside_target_path") if is_outside_target(location)
+                else location["path"])
+        kind = dispositions.classify(path or None)
+        return None if kind == FIRST_PARTY else kind
+
+    return exclude
+
+
+def _load_query_sarif(unit: UnitContext, scope: CodeQLScope, database: Mapping[str, Any],
+                      path: Path) -> tuple[Mapping[str, Any], Mapping[str, Any] | None]:
+    """Load the query results, first reducing a file over the limits instead of losing every finding.
+
+    The file CodeQL wrote stays next to the reduced one. The returned reduction record is ``None`` when
+    the file was within its limits.
+    """
+    settings = _settings(unit)
+    limits = {"bytes_limit": settings.sarif_bytes_limit, "result_limit": settings.result_limit}
+    try:
+        return load_sarif(path, **limits), None
+    except SarifBoundsError:
+        native = path.with_name(UNBOUNDED_SARIF_NAME)
+        os.replace(path, native)
+        try:
+            reduction = reduce_sarif(native, path, exclude=_sarif_excluder(unit, scope, database), **limits)
+            sarif = load_sarif(path, **limits)
+        except BaseException:
+            os.replace(native, path)
+            raise
+    reduction["native"]["path"] = native.relative_to(unit.job.run_root).as_posix()
+    return sarif, reduction
+
+
 def _query_one(unit: UnitContext, database: Mapping[str, Any],
                query_profile: Mapping[str, Any]) -> Mapping[str, Any]:
     from uuid import uuid4
@@ -1676,6 +1724,9 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
             scope, source_coverage.archived_files(db_dir, source_prefix=scope.external_source_prefix),
             sarif, source_prefixes=_scope_source_prefixes(unit, scope, database))
         coverage_gaps = source_coverage.results_gaps(scope, coverage)
+        reduction = existing.get("sarif_reduction")
+        if reduction is not None and (reduced := reduction_gap(reduction)):
+            coverage_gaps.append(reduced)
         status = "FAILED" if coverage["status"] == source_coverage.MISSING else "SUCCEEDED"
         safety.failed_result(status == "FAILED", "CodeQL results cover no source file", action="codeql.query")
         result_count = sum(len(run.get("results", ())) for run in sarif["runs"])
@@ -1693,6 +1744,7 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
                 "sarif": _artifact(unit.job.run_root, sarif_path),
                 "query_execution": original_execution,
                 "sarif_result_count": result_count,
+                **({"sarif_reduction": reduction} if reduction is not None else {}),
                 "gaps": [*database_gaps, *provenance_gaps, *coverage_gaps]}
     query_database = root / "query-database"
     if query_database.exists():
@@ -1730,27 +1782,29 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
     gaps = (["CodeQL query execution timed out"] if result.timed_out else
             [f"CodeQL query execution exited {result.exit_code}"] if result.exit_code != 0 else [])
     result_count = 0
-    sarif = coverage = None
+    sarif = coverage = reduction = None
     if status == "SUCCEEDED":
         try:
-            sarif = load_sarif(sarif_path, bytes_limit=settings.sarif_bytes_limit,
-                               result_limit=settings.result_limit)
+            sarif, reduction = _load_query_sarif(unit, scope, database, sarif_path)
             result_count = sum(len(run.get("results", ())) for run in sarif["runs"])
         except (OSError, ValueError, UnicodeError, json.JSONDecodeError) as exc:
             sarif = None
             safety.fail(f"CodeQL returned invalid SARIF: {type(exc).__name__}", action="codeql.query")
-            status, gaps = "FAILED", [f"CodeQL query produced invalid bounded SARIF ({type(exc).__name__})"]
+            detail = str(exc)[:200] if isinstance(exc, ValueError) else type(exc).__name__
+            status, gaps = "FAILED", [f"CodeQL query results were not accepted: {detail}"]
     if sarif is not None:
         coverage = source_coverage.results_record(
             scope, source_coverage.archived_files(db_dir, source_prefix=scope.external_source_prefix),
             sarif, source_prefixes=_scope_source_prefixes(unit, scope, database))
         gaps = source_coverage.results_gaps(scope, coverage)
+        if reduction is not None and (reduced := reduction_gap(reduction)):
+            gaps.append(reduced)
         if coverage["status"] == source_coverage.MISSING:
             safety.fail("CodeQL results cover no source file", action="codeql.query")
             status = "FAILED"
     execution = _execution_artifact(unit, root, "query")
     per_query = _query_metrics(unit.job.run_root, root / "executions" / "query",
-                               execution_metrics.analyze_query_metrics(timings_path, sarif))
+                               execution_metrics.analyze_query_metrics(timings_path, sarif, reduction))
     unit.job.events.write("TOOL_INVOCATION_COMPLETED", unit_id=unit.unit_id, tool_id="codeql", tool_invocation_id=invocation,
                           **_metrics_scope(scope), action="analyze",
                           database_identity=database["database_identity"], query_identity=identity,
@@ -1765,11 +1819,14 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
     value = {**database, "terminal_status": status, "query_profile": dict(query_profile),
              "query_identity": identity,
              "query_reused": False, "query_execution": execution, "results_coverage": coverage,
-             "sarif_result_count": result_count, "gaps": [*database_gaps, *gaps]}
+             "sarif_result_count": result_count,
+             **({"sarif_reduction": reduction} if reduction is not None else {}),
+             "gaps": [*database_gaps, *gaps]}
     if status == "SUCCEEDED":
         atomic_json(checkpoint_path, {"schema": QUERY_CHECKPOINT_SCHEMA, "identity": identity,
                     "terminal_status": "SUCCEEDED", "sarif_sha256": file_sha256(sarif_path),
-                    "query_execution": execution})
+                    "query_execution": execution,
+                    **({"sarif_reduction": reduction} if reduction is not None else {})})
         value["sarif"] = _artifact(unit.job.run_root, sarif_path)
     elif sarif_path.is_file():
         if sarif_path.stat().st_size <= settings.sarif_bytes_limit:
@@ -2535,6 +2592,7 @@ def _normalize_one(unit: UnitContext, query: Mapping[str, Any]) -> Mapping[str, 
     records: list[dict[str, Any]] = []
     excluded_results: dict[str, int] = {}
     provenance_receipt = None
+    reduction = query.get("sarif_reduction")
     if isinstance(query.get("sarif"), Mapping) and query.get("query_execution") is None:
         gaps.append("provenance_unavailable: CodeQL execution receipt is unavailable")
     if query.get("terminal_status") == "SUCCEEDED":
@@ -2544,7 +2602,7 @@ def _normalize_one(unit: UnitContext, query: Mapping[str, Any]) -> Mapping[str, 
                            result_limit=_settings(unit).result_limit)
         retained = retain_native_output(
             unit.job.run_root, sarif_path, expected=pinned_sarif.as_dict(),
-            parser_identity=NORMALIZER_IDENTITY, complete=True,
+            parser_identity=NORMALIZER_IDENTITY, complete=reduction is None,
             native_result_count=sum(len(run.get("results", ())) for run in sarif["runs"]),
             execution_reference=query.get("query_execution"), events=getattr(unit.job, "events", None),
             unit_id=unit.unit_id)
@@ -2579,6 +2637,8 @@ def _normalize_one(unit: UnitContext, query: Mapping[str, Any]) -> Mapping[str, 
                     "vendored": excluded_results.get("vendored", 0) + filtered_third_party,
                 }.items())
             )
+        for kind, count in (reduction["excluded_results"] if reduction is not None else {}).items():
+            excluded_results[kind] = excluded_results.get(kind, 0) + count
     elif isinstance(query.get("sarif"), Mapping):
         pinned_sarif = artifact_reference(unit.job.run_root, query["sarif"])
         if pinned_sarif.size_bytes > _settings(unit).sarif_bytes_limit:
@@ -3122,6 +3182,7 @@ def build_job() -> Job:
                 "query_identity": item.get("query_identity"), "query_reused": bool(item.get("query_reused")),
                 "query_suite": profile["query_suite"],
                 "sarif_results": item.get("sarif_result_count", 0),
+                **({"sarif_reduction": item["sarif_reduction"]} if item.get("sarif_reduction") else {}),
                 "normalized_observations": item.get("observation_count", 0),
                 "source_coverage": item.get("source_coverage"), "results_coverage": item.get("results_coverage"),
                 "gaps": scope_gaps})

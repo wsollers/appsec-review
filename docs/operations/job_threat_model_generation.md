@@ -74,7 +74,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_ci_configuration_analysis` | `ci_observations` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_ci_configuration_analysis` | `ci_findings` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_evidence_collection` | `static_tool_observations` | `appsec-review/retrieval-index/2` | current_out | required | reject |
-| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/3` | current_out | required | reject |
+| `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/4` | current_out | required | reject |
 | `job_clang_static_analysis` | `clang_static_observations` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_owasp_control_assessment` | `owasp_workbench` | `appsec-review/owasp-index-shard/1` | current_out | required | reject |
 | `job_owasp_control_assessment` | `owasp_control_gaps` | `appsec-review/owasp-control-gap/1` | current_out | optional | gap |
@@ -231,7 +231,7 @@ flowchart LR
   input21 -. schema .-> input_schema21
   producer22["job_codeql_analysis"]
   input22["codeql_observations"]
-  input_schema22["appsec-review/codeql-sarif-normalizer/3"]
+  input_schema22["appsec-review/codeql-sarif-normalizer/4"]
   producer22 --> input22 --> job
   input22 -. schema .-> input_schema22
   producer23["job_clang_static_analysis"]

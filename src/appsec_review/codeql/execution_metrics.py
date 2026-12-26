@@ -76,11 +76,13 @@ def sarif_rule_counts(sarif: Mapping[str, Any]) -> list[dict[str, Any]]:
     return [{"rule_id": key, "result_count": counts[key]} for key in sorted(counts)]
 
 
-def analyze_query_metrics(timings_path: Path, sarif: Mapping[str, Any] | None) -> dict[str, Any]:
+def analyze_query_metrics(timings_path: Path, sarif: Mapping[str, Any] | None,
+                          reduction: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Per-query evaluation time from the runner's progress record, per-rule results from SARIF.
 
     `database analyze` SARIF carries rule ids, not query paths, so runtimes are keyed by query path
     and result counts by rule id; the two are reported side by side and never joined by guesswork.
+    ``reduction`` supplies the counts CodeQL wrote when ``sarif`` holds only part of its results.
     """
     gaps: list[str] = []
     queries: list[dict[str, Any]] = []
@@ -113,6 +115,12 @@ def analyze_query_metrics(timings_path: Path, sarif: Mapping[str, Any] | None) -
         gaps.append("per-rule result counts unavailable: no accepted SARIF")
     else:
         rules = sarif_rule_counts(sarif)
+        if reduction is not None:
+            written = {item["rule_id"]: item["result_count"] for item in reduction["rules"]}
+            rules = [{**item, "result_count": written.get(item["rule_id"], item["result_count"])} for item in rules]
+            known = {item["rule_id"] for item in rules}
+            rules = sorted([*rules, *({"rule_id": rule, "result_count": count} for rule, count in written.items()
+                                      if rule not in known)], key=lambda item: item["rule_id"])
     return _document("analyze", "codeql-analyze-progress+sarif", queries, gaps=gaps,
                      expected=expected, rules=rules)
 
