@@ -6,8 +6,8 @@ import re
 from typing import Mapping
 
 from appsec_review.graph.contract import GRAPH_FACT_SCHEMA
-from appsec_review.retrieval.core import retrieval_caller
-from appsec_review.retrieval.graph import ALT_PATH_SHARD, ALT_SCHEMA, alternate_path_shard, cited_cpg_nodes, cited_path
+from appsec_review.retrieval.core import RetrievalGap, retrieval_caller
+from appsec_review.retrieval.graph import ALT_PATH_SHARD, ALT_SCHEMA, alternate_path_shard
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 from appsec_review.retrieval.model import normalize_relative_path
 from appsec_review.review.evidence import _content_record, satisfies
@@ -121,7 +121,10 @@ def assess(ctx, record, claim, relation, *, counted, counter_ids, cache=None):
         raise IntegrityError("finding path content differs from the adjudicated citation")
     if not charge():
         return unavailable("Path detail verification query budget exhausted.")
-    payload = cited_path(core, identity=relation.entity_id, shard=shard)
+    try:
+        payload = core.run_read("appsec_review.retrieval.graph:cited_path", identity=relation.entity_id, shard=shard)
+    except RetrievalGap as gap:
+        return unavailable(f"Cited ordered path payload unavailable: {gap}.")
     if not payload:
         return unavailable("Cited ordered path payload unavailable.")
     if core._safe_payload(payload) != entity["payload"]:
@@ -243,7 +246,11 @@ def _alternate(core, shard, entity, payload, claim, row, charge):
     if not charge():
         gaps.append("Stored path endpoint validation budget exhausted.")
         return row
-    nodes = cited_cpg_nodes(core, shard, ids)
+    try:
+        nodes = core.run_read("appsec_review.retrieval.graph:cited_cpg_nodes", shard=shard, ids=ids)
+    except RetrievalGap as gap:
+        gaps.append(f"Stored path endpoints unavailable: {gap}.")
+        return row
     sink = nodes.get(ids[-1], {})
     if not {entity["identity"], sink.get("identity")} & set(claim.affected_entities):
         gaps.append("Stored alternate path sink not bound to this finding.")

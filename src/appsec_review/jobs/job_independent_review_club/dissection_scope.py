@@ -956,7 +956,9 @@ def _detect_shard_custody_pairs(run_root: Path, shards: Sequence[Mapping[str, An
         if name not in {"binary", "analysis"}:
             continue
         with closing(_open_readonly_shard(run_root, shard)) as db:
-            for (raw_loc,) in db.execute("SELECT producer_location_json FROM locations"):
+            # source_native accepts only rows with a source backing; decoding all of them is slow on a large index.
+            for (raw_loc,) in db.execute("SELECT producer_location_json FROM locations "
+                                         "WHERE instr(producer_location_json, '\"source_backing\"')"):
                 if not isinstance(raw_loc, str):
                     continue
                 try:

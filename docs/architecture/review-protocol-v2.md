@@ -183,10 +183,11 @@ few inline.
 
 ## 5. Retrieval
 
-### 5.1 In-process, not MCP
+### 5.1 Application lookups, not MCP
 
 Review cells have **no MCP and no tools of their own**. The model emits `retrieve` requests; the
-application authorizes each against the cell capability and runs it in-process on `RetrievalCore`;
+application authorizes each against the cell capability and runs it on its retrieval core, in a
+[lookup worker process](retrieval-surfaces.md#lookup-worker-processes);
 the next turn carries the bounded rows. The tool names and parameter schemas are the ones published
 in `docs/schemas/retrieval-mcp-tools.json`, and the authority checks are the ones the MCP adapter
 enforces, but the transport is the application loop. The MCP stdio adapter (`appsec_review.mcp`) is a

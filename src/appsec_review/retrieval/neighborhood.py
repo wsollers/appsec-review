@@ -365,10 +365,11 @@ class _Neighborhood:
             for mode in _DIRECTION_MODES[self.direction]:
                 query = _GraphQuery(self.core, self.settings, mode=mode, subject=identity, depth=depth,
                                     sink_class=None, source_class=None)
-                found, truncated = query._closure(databases, deadline, self.bound)
+                sites, truncated = query._closure(databases, deadline, self.bound)
+                found = query._site_rows(databases, sites, deadline)
                 self.truncated = self.truncated or truncated
                 self.adopt(query)
-                neighbors = query._neighbors(databases, {row["identity"]: row["payload"] for row in found})
+                neighbors = query._neighbors(databases, {site: position for site, position, _ in sites}, deadline)
                 for row in found:
                     key = (row["identity"], mode.value)
                     next_symbols = sorted(neighbors[row["identity"]])
@@ -419,7 +420,7 @@ class _Neighborhood:
             for identity in subjects:
                 query = _GraphQuery(self.core, self.settings, mode=mode, subject=identity, depth=None,
                                     sink_class=None, source_class=None)
-                for row in query._select(databases, deadline, self.bound):
+                for row in (query._row(*found) for found in query._select(databases, deadline, self.bound)):
                     row.update(fact=name, **{label: identity})
                     key = (name, row["identity"])
                     if key not in found:

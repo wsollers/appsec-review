@@ -225,12 +225,13 @@ def _prepared_template(tmp_path_factory):
             manifest_sha256=manifest_sha256, packages_doc=docs["lead"], scope_out=ready["scope_out"],
         )
         base_contexts = {"lead": base_ctx, "hunt": base_ctx}
-    return SimpleNamespace(
+    yield SimpleNamespace(
         fixture=fixture, settings=settings, docs=docs,
         manifest_sha256=manifest_sha256, base_contexts=base_contexts,
         bundles={}, symbols={}, path_symbols={}, views={}, resolves={}, names={}, locations={},
         cache_lock=threading.Lock(),
     )
+    base_ctx.core.close()
 
 
 @pytest.fixture()

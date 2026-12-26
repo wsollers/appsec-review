@@ -144,7 +144,7 @@ from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.scoring.application_matrix import LEGACY_CWE_IMPACT_CLASSES
 from appsec_review.review.scoring.factors import predicate_fallback_impact
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
-from appsec_review.jobs.job_independent_review_club.job import open_club_retrieval_core
+from appsec_review.jobs.job_independent_review_club.job import open_club_worker_core
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.review.warrants import PredicateWarrant, WarrantScope, warrant_from_json, warrant_json
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
@@ -2432,8 +2432,12 @@ def preverify_independent_club_propositions(
     repository_root: Path,
     infer: Callable[..., ModelResult],
     schemas: SchemaSet,
+    lookup_workers: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """Run cooperating SAST-blind ``independent_verifier`` verification and persist ``preverified-propositions.json``."""
+    """Run cooperating SAST-blind ``independent_verifier`` verification and persist ``preverified-propositions.json``.
+
+    ``lookup_workers``: ``workers_allowed``, ``on_lookup`` and ``stopping`` for ``open_worker_core``.
+    """
     run_root = Path(unit.job.run_root).resolve()
     binding = accepted_handoff_binding(run_root, CLUB_JOB_ID)
     if binding is None:
@@ -2493,7 +2497,7 @@ def preverify_independent_club_propositions(
     if selection.view_identity(scope.manifest_sha256) != expected_read_view:
         raise IntegrityError("club board read_view_sha256 does not match reconstructed IndexSelection")
 
-    blind_raw_core = open_club_retrieval_core(
+    blind_raw_core = open_club_worker_core(
         run_root,
         manifest_path=scope.manifest_path,
         manifest_sha256=scope.manifest_sha256,
@@ -2501,6 +2505,7 @@ def preverify_independent_club_propositions(
         read_view_sha256=expected_read_view,
         run_id=unit.job.run_id,
         limits=_RETRIEVAL_LIMITS,
+        **(lookup_workers or {}),
     )
     try:
         area_by_id: dict[str, Mapping[str, Any]] = {
@@ -2574,7 +2579,6 @@ def preverify_independent_club_propositions(
         )
         warrants_enabled = bool(getattr(getattr(settings, "warrant_policy", None), "enabled", False))
         verifier_workers = _verifier_workers(settings)
-        blind_raw_core.warm_shard_digests(max_workers=max(1, min(4, verifier_workers)))
 
         bundle_lock = threading.Lock()
         pinned_bundles: set[str] = set()

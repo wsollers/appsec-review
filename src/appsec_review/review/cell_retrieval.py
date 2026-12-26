@@ -756,13 +756,17 @@ def _core_has_index(core: Any, index_name: str, capability: CellCapability | Non
     return isinstance(raw_indexes, Mapping) and index_name in raw_indexes
 
 
-def _safe_find_response(
+class _Unanswered(Exception):
+    """A ``find`` the subject adaptation needs gave no complete answer, for the reason in ``str()``."""
+
+
+def _find_or_raise(
     core: Any,
     *,
     scanner_blind: bool,
     capability: CellCapability | None,
     **kwargs: Any,
-) -> Mapping[str, Any] | None:
+) -> Mapping[str, Any]:
     call_kwargs = dict(kwargs)
     if (
         scanner_blind
@@ -772,15 +776,19 @@ def _safe_find_response(
     ):
         allowed = [idx for idx in core.indexes if idx not in SCANNER_BLIND_FORBIDDEN_INDEXES]
         if not allowed:
-            return None
+            return {"results": []}
         call_kwargs["indexes"] = allowed
     try:
         resp = core.find(**call_kwargs)
     except (IntegrityError, RetrievalIntegrityError):
         raise
-    except (RetrievalGap, ValueError, LookupError, PermissionError):
-        return None
-    return resp if isinstance(resp, Mapping) else None
+    except (LookupError, PermissionError):  # Not there, or not for this cell to read.
+        return {"results": []}
+    except (RetrievalGap, ValueError) as exc:
+        raise _Unanswered(type(exc).__name__) from exc
+    if resp.get("status", "ok") != "ok":
+        raise _Unanswered(str(resp["status"]))
+    return resp
 
 
 def _filter_candidate_rows(
@@ -809,26 +817,32 @@ def _filter_candidate_rows(
     return kept
 
 
-def _find_rows_untruncated(
+def _find_all_rows(
     core: Any,
     *,
     scanner_blind: bool,
     capability: CellCapability | None,
     **kwargs: Any,
 ) -> list[Mapping[str, Any]]:
-    resp = _safe_find_response(
-        core,
-        scanner_blind=scanner_blind,
-        capability=capability,
-        limit=_find_limit(core),
-        **kwargs,
-    )
-    if resp is None or resp.get("truncated"):
-        return []
-    raw_results = resp.get("results")
-    if not isinstance(raw_results, (list, tuple)):
-        return []
-    return _filter_candidate_rows(raw_results, scanner_blind=scanner_blind, capability=capability)
+    """The rows of every page: which symbol or sink is meant can only be told from all of them."""
+    rows: list[Mapping[str, Any]] = []
+    page: dict[str, Any] = {}
+    while True:
+        resp = _find_or_raise(
+            core,
+            scanner_blind=scanner_blind,
+            capability=capability,
+            limit=_find_limit(core),
+            **kwargs,
+            **page,
+        )
+        rows += _filter_candidate_rows(resp["results"], scanner_blind=scanner_blind, capability=capability)
+        cursor = (resp.get("pagination") or {}).get("next_cursor")
+        if cursor is None or cursor == page.get("cursor"):
+            if resp.get("truncated"):
+                raise _Unanswered("not every row was returned")
+            return rows
+        page = {"cursor": cursor}
 
 
 def _is_codeql_export_symbol(row: Mapping[str, Any]) -> bool:
@@ -863,7 +877,7 @@ def _find_symbol_rows(
     capability: CellCapability | None,
 ) -> list[Mapping[str, Any]]:
     if _core_has_index(core, GRAPH_INDEX, capability):
-        graph_syms = _find_rows_untruncated(
+        graph_syms = _find_all_rows(
             core,
             scanner_blind=scanner_blind,
             capability=capability,
@@ -873,7 +887,7 @@ def _find_symbol_rows(
         )
         if graph_syms:
             return _canonical_symbols(graph_syms)
-    all_syms = _find_rows_untruncated(
+    all_syms = _find_all_rows(
         core,
         scanner_blind=scanner_blind,
         capability=capability,
@@ -893,7 +907,7 @@ def _find_sink_rows(
     extra: dict[str, Any] = (
         {"indexes": (GRAPH_INDEX,)} if _core_has_index(core, GRAPH_INDEX, capability) else {}
     )
-    return _find_rows_untruncated(
+    return _find_all_rows(
         core,
         scanner_blind=scanner_blind,
         capability=capability,
@@ -929,7 +943,7 @@ def _enclosing_ast_function_start(
     candidates: list[tuple[int, int]] = []
     exact_cfg_starts: set[int] = set()
     for fn_name in fn_names:
-        rows = _find_rows_untruncated(
+        rows = _find_all_rows(
             core,
             scanner_blind=scanner_blind,
             capability=capability,
@@ -1087,8 +1101,12 @@ def adapt_graph_request(
     capability: CellCapability | None = None,
     labels: Mapping[str, str] | None = None,
     seen: set[str] | frozenset[str] | None = None,
+    gaps_out: list[str] | None = None,
 ) -> tuple[Any, list[str]]:
-    """``(request, notes)``: the request with deterministic mode/subject repairs applied, and what changed."""
+    """``(request, notes)``: the request with deterministic mode/subject repairs applied, and what changed.
+
+    A subject whose lookup went unanswered stays as it is and is named in ``gaps_out``.
+    """
     eff_cap = _resolve_capability(core, capability)
     blind = _is_blind(scanner_blind, eff_cap, core)
     normalized = normalize_request(request)
@@ -1144,7 +1162,13 @@ def adapt_graph_request(
     ):
         return ({"tool": QUERY_CODE_GRAPH, "parameters": params}, notes) if notes else (request, [])
     if kind not in MODE_SUBJECT_KINDS[mode]:
-        mapped = _map_subject(core, mode, subject, kind, scanner_blind=blind, capability=eff_cap)
+        mapped = None
+        try:
+            mapped = _map_subject(core, mode, subject, kind, scanner_blind=blind, capability=eff_cap)
+        except _Unanswered as gap:
+            if gaps_out is not None:
+                gaps_out.append(f"lookup unanswered: which subject of mode {mode.value} this {kind.value} stands for "
+                                f"could not be looked up ({gap})")
         if mapped is not None:
             params["subject"] = mapped[0]
             notes.append(mapped[1])
@@ -1162,15 +1186,14 @@ def _map_subject(
 ) -> tuple[str, str] | None:
     if scanner_blind and (kind is EntityKind.TOOL_OBSERVATION or subject.startswith(TOOL_OBSERVATION_PREFIX)):
         return None
-    resp = _safe_find_response(
+    found = _find_or_raise(
         core,
         scanner_blind=scanner_blind,
         capability=capability,
         identity=subject,
         limit=1,
-    )
-    found = resp.get("results") if resp is not None else None
-    if not isinstance(found, (list, tuple)) or not found or not isinstance(found[0], Mapping):
+    )["results"]
+    if not found or not isinstance(found[0], Mapping):
         return None
     entity = found[0]
     if scanner_blind and is_scanner_observation_row(entity):

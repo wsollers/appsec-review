@@ -17,6 +17,7 @@ from appsec_review.debug_symbols.filtering import (
     strip_type_decorators,
 )
 from appsec_review.retrieval.model import LogicalIdentity
+from appsec_review.retrieval.workers import LookupUnanswered, WorkerRetrievalCore
 
 MAX_COMPILED_DEBUG_RECORDS = 16
 MAX_COMPILED_DEBUG_BYTES = 2_048
@@ -243,14 +244,14 @@ class _LookupBudgetExceeded(Exception):
 
 
 @contextmanager
-def _lookup_budget(gaps: list[str]) -> Iterator[None]:
+def _lookup_budget(gaps: list[str], seconds: float) -> Iterator[None]:
     """Leave the shard loop when its time budget runs out, naming the gap; other errors pass through."""
     try:
         yield
     except (_LookupBudgetExceeded, sqlite3.OperationalError) as exc:
         if isinstance(exc, sqlite3.OperationalError) and str(exc) != "interrupted":
             raise
-        gaps.append(f"debug symbol layout lookup stopped at its {COMPILED_DEBUG_LOOKUP_SECONDS:g} s time budget; "
+        gaps.append(f"debug symbol layout lookup stopped at its {seconds:g} s time budget; "
                     "layouts and inline frames of the remaining shards are missing")
 
 
@@ -306,6 +307,11 @@ def _matching_records(
     return f"d.record_kind IN {_in(kinds)} AND d.identity IN ({' UNION '.join(selects)})", args
 
 
+def _layouts_and_gaps(core: Any, **query: Any) -> tuple[list[dict[str, Any]], tuple[str, ...], list[str]]:
+    gaps: list[str] = []
+    return *build_compiled_debug_layouts(core, **query, gaps_out=gaps), gaps
+
+
 def build_compiled_debug_layouts(
     core: Any,
     *,
@@ -316,10 +322,12 @@ def build_compiled_debug_layouts(
     max_records: int = MAX_COMPILED_DEBUG_RECORDS,
     max_bytes: int = MAX_COMPILED_DEBUG_BYTES,
     gaps_out: list[str] | None = None,
+    seconds: float | None = None,
 ) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
     """Query accepted ``debug_symbols`` shards for compact first-party ``TYPE_LAYOUT`` and ``INLINE_FRAME`` facts.
 
-    Enforces ``<= max_records`` (default 16) and ``<= max_bytes`` (default 2,048 UTF-8 JSON bytes).
+    Enforces ``<= max_records`` (default 16) and ``<= max_bytes`` (default 2,048 UTF-8 JSON bytes) and takes
+    at most ``seconds`` (default ``COMPILED_DEBUG_LOOKUP_SECONDS``).
     A shard that cannot be opened, or a time budget that runs out, is named in ``gaps_out``; the facts found
     in the other shards are still returned.
     """
@@ -332,6 +340,18 @@ def build_compiled_debug_layouts(
     shards = indexes.get(INDEX_NAME, ())
     if not shards or not hasattr(raw_core, "_database"):
         return [], ()
+    gaps = gaps_out if gaps_out is not None else []
+    seconds = COMPILED_DEBUG_LOOKUP_SECONDS if seconds is None else seconds
+    if isinstance(raw_core, WorkerRetrievalCore):
+        try:
+            records, identities, found_gaps = raw_core.run_read(
+                f"{__name__}:_layouts_and_gaps", source_paths=tuple(source_paths), source_ids=tuple(source_ids),
+                function_names=tuple(function_names), type_candidates=tuple(type_candidates),
+                max_records=max_records, max_bytes=max_bytes, seconds=seconds, limit_s=seconds)
+        except LookupUnanswered as gap:
+            records, identities, found_gaps = [], (), [f"debug symbol layout {gap}"]
+        gaps.extend(found_gaps)
+        return records, identities
 
     path_variants = _candidate_path_variants(source_paths)
     valid_source_ids = tuple(
@@ -356,14 +376,13 @@ def build_compiled_debug_layouts(
     if not path_variants and not valid_source_ids and not fn_set and not type_cand_set:
         return [], ()
 
-    deadline = time.monotonic() + COMPILED_DEBUG_LOOKUP_SECONDS
-    gaps = gaps_out if gaps_out is not None else []
+    deadline = time.monotonic() + seconds
     layout_candidates: list[tuple[tuple[int, int, str, str], str, dict[str, Any]]] = []
     inline_candidates: list[tuple[tuple[int, str, int, str], str, dict[str, Any]]] = []
     seen_layouts: set[tuple[str, int]] = set()
     seen_inlines: set[tuple[str, str, str, int]] = set()
 
-    with _lookup_budget(gaps), ExitStack() as stack:
+    with _lookup_budget(gaps, seconds), ExitStack() as stack:
         for shard in shards:
             if time.monotonic() > deadline:
                 raise _LookupBudgetExceeded

@@ -43,10 +43,10 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `board` | `board.assemble_board` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L451) |
-| `club` | `club.run_teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L478) |
-| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L560) |
-| `publication` | `publication.publish_ledger_and_timeline` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L544) |
+| `board` | `board.assemble_board` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L460) |
+| `club` | `club.run_teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L487) |
+| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L569) |
+| `publication` | `publication.publish_ledger_and_timeline` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L553) |
 
 ### Accepted input declarations
 
@@ -662,7 +662,7 @@ Source: [job handler](../../src/appsec_review/jobs/job_independent_review_club/j
    `SAST_PRODUCER_JOBS` (`job_evidence_collection`, `job_codeql_analysis`,
    `job_clang_static_analysis`, `job_cbmc_analysis`, `job_artifact_security_analysis`),
    `observations` SQLite shards, SAST-derived priority scores, or scanner query projections.
-2. Open the shared SAST-blind `RetrievalCore` via `open_club_retrieval_core`
+2. Open the shared SAST-blind `RetrievalCore` via `open_club_retrieval_core`, its lookups in worker processes
    (`is_club_retrieval_shard_admissible`) over `job_review_data_indexing`, `job_target_catalog`
    (`source_files`, `declaration_symbols`, `components`, `target_documents`, `build_units`,
    `catalog_documents`), `job_target_analysis_plan` (`analysis_plan`), `job_code_graph_index`

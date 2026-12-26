@@ -440,7 +440,8 @@ def open_lookup(core: "RetrievalCore", shards: Sequence[Mapping[str, Any]], kind
     """The checked index file of ``shards``, open for one lookup inside ``core._routed_read`` of each."""
     path = lookup_path(core.run_root, shards, kind)
     if not path.is_file():
-        raise GraphLookupUnavailable(f"{kind.name} is missing")
+        raise GraphLookupUnavailable(
+            f"{kind.name} is missing; the first review stage that opens this run builds it")
     with ExitStack() as stack:
         try:
             database = stack.enter_context(closing(_connect(path)))

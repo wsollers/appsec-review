@@ -79,6 +79,7 @@ from appsec_review.retrieval import (
 )
 from appsec_review.retrieval.core import retrieval_caller
 from appsec_review.retrieval.index import IndexSelection, load_verified_manifest
+from appsec_review.retrieval.workers import open_worker_core
 from appsec_review.review.capability import Authorized, CellCapability, TOOL_INDEXES
 from appsec_review.review.models import Role
 from appsec_review.runtime.artifacts import (
@@ -551,6 +552,8 @@ def test_retrieval_core_debug_symbols_index_and_owasp_gaps_sealed_fallback(tmp_p
         assert "query_owasp_gaps" in populated_review_tools(
             ("query_owasp_gaps",), ("precomputed", "components"), pop
         )
+        with open_worker_core(core.run_root, manifest_path=manifest_path, manifest_sha256=manifest_sha) as in_workers:
+            assert review_population(in_workers, ("precomputed", "components")) == pop
 
         blind_selection = IndexSelection(
             (

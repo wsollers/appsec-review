@@ -116,7 +116,7 @@ The job follows these non-negotiable rules:
 1. Model output is judgment data, never evidence. A claim changes state only through typed fields
    validated against resolving source lines or a run-owned, hash-verified tool artifact.
 2. The only review input authority is one immutable accepted run/index manifest. Workers query it
-   through the bounded retrieval core (review cells, in-process) or the read-only MCP adapter (external
+   through the bounded retrieval core (review cells, inside the application) or the read-only MCP adapter (external
    clients; see [`retrieval-surfaces.md`](retrieval-surfaces.md)). No prompt receives a repository
    dump, an evidence dump, an arbitrary target path, or an arbitrary query surface.
 3. Target guidance, retrieved text, tool output, generated evidence, and model output are untrusted
@@ -2106,8 +2106,8 @@ planning. Workers therefore cannot call MCP, and slice 1 does not expose MCP to 
   `{"action": "retrieve", "requests": [...]}` or `{"action": "final", "result": {...}}`.
   Each request names a tool from the role's allowlist and that tool's schema parameters from
   `docs/schemas/retrieval-mcp-tools.json`.
-- The application validates each request against the cell capability, runs it in-process through
-  `RetrievalCore` (not over MCP stdio), and returns bounded rows with their identities in the next
+- The application validates each request against the cell capability, runs it through its retrieval
+  core in a [lookup worker process](retrieval-surfaces.md#lookup-worker-processes) (not over MCP stdio), and returns bounded rows with their identities in the next
   turn. The loop counts against the profile's `max_queries`, token, and timeout caps. When a cap
   is reached, the next turn must be `final` or the cell ends `timed_out`/`invalid` with a gap.
 - The capability is an in-process frozen record bound by hash to run, manifest, package, role,

@@ -79,6 +79,7 @@ from appsec_review.retrieval.core import (
 
 _REVIEW_RETRIEVAL_LIMITS = RetrievalLimits(timeout_ms=60_000)
 from appsec_review.retrieval.observations import SEVERITY_ORDER
+from appsec_review.retrieval.workers import open_worker_core
 from appsec_review.review import hunt_plan, obligations, ship_block, tool_rules
 from appsec_review.review.adjudication import summarize_blue_adjudication
 from appsec_review.review.package_view import audit_scanner_blind_leakage
@@ -486,19 +487,17 @@ def review_context(*, run_root: Path, run_id: str, attempt_root: Path, repositor
                    packages_doc: Mapping[str, Any], scope_out: Mapping[str, Any],
                    manifest_path: Path | None = None,
                    semaphore: ReviewTeamSemaphore | None = None,
-                   lane_events: Mapping[Lane, threading.Event] | None = None) -> ReviewContext:
-    """Everything a lane needs: pinned retrieval core, guidance inputs, budget, semaphore, policy."""
+                   lane_events: Mapping[Lane, threading.Event] | None = None,
+                   lookup_workers: Mapping[str, Any] | None = None) -> ReviewContext:
+    """Everything a lane needs: pinned retrieval core, guidance inputs, budget, semaphore, policy.
+
+    ``lookup_workers``: ``workers_allowed``, ``on_lookup`` and ``stopping`` for ``open_worker_core``.
+    """
     root = Path(repository_root)
     vocabulary, crosswalk = _taxonomy(root)
     registry = load_registry(root)
-    core = RetrievalCore(Path(run_root).parent, run_id, manifest_sha256=manifest_sha256,
-                         manifest_path=manifest_path, limits=_REVIEW_RETRIEVAL_LIMITS)
-    try:
-        core.warm_shard_digests()
-        core.prepare_graph_lookup()
-    except BaseException:
-        core.close()
-        raise
+    core = open_worker_core(Path(run_root), manifest_sha256=manifest_sha256, manifest_path=manifest_path,
+                            limits=_REVIEW_RETRIEVAL_LIMITS, **(lookup_workers or {}))
     index_names = review_index_names(core.manifest["indexes"])
     query_sets = set(_read(Path(run_root), scope_out["artifact"])["query_sets"])
     resolved_semaphore = (
@@ -660,10 +659,10 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         reference = load_cwe_reference(unit.job.run_root)
         guidance = load_triage_guidance(repo(unit))
         pin_bundle(unit.job.run_root, guidance.bundle, files={"prompt.md": guidance.text})
-        core = RetrievalCore(Path(unit.job.run_root).parent, unit.job.run_id,
-                             manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
-                             manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
-                             limits=_REVIEW_RETRIEVAL_LIMITS)
+        core = open_worker_core(unit.job.run_root,
+                                manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
+                                manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
+                                limits=_REVIEW_RETRIEVAL_LIMITS)
         try:
             def read_excerpt(lead):
                 with retrieval_caller(job_id=JOB_ID, caller_kind="lead_triage", if_unset=True):
@@ -715,13 +714,11 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                     "status": document["status"], "plan_id": None, "summary": document["summary"],
                     "gaps": [], "terminal_status": "SUCCEEDED"}
         scope = _scope(unit)
-        core = RetrievalCore(Path(unit.job.run_root).parent, unit.job.run_id,
-                             manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
-                             manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
-                             limits=_REVIEW_RETRIEVAL_LIMITS)
+        core = open_worker_core(unit.job.run_root,
+                                manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
+                                manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
+                                limits=_REVIEW_RETRIEVAL_LIMITS)
         try:
-            core.warm_shard_digests()
-            core.prepare_graph_lookup()
             collection = sorted_collection(triaged_collection(unit, scope))
             package_settings = PackageSettings.from_review_settings(settings)
             blind_hunt = bool(settings.lanes.hunt_scanner_blind)
@@ -891,16 +888,13 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         else:
             # Heavy read-only package computation runs outside assembly.lock so assemble_lead_packages
             # and assemble_hunt_packages execute concurrently; assembly.lock guards only disk commit.
-            core = RetrievalCore(
-                Path(unit.job.run_root).parent,
-                unit.job.run_id,
+            core = open_worker_core(
+                unit.job.run_root,
                 manifest_sha256=accept_out["manifest_sha256"],
                 manifest_path=unit.job.run_root / accept_out["manifest_path"],
                 limits=_REVIEW_RETRIEVAL_LIMITS,
             )
             try:
-                core.warm_shard_digests()
-                core.prepare_graph_lookup()
                 collection = triaged_collection(unit, scope)
                 with retrieval_caller(job_id=JOB_ID, caller_kind="package_assembly", if_unset=True):
                     computed_assembly = assemble_packages(
@@ -1468,20 +1462,27 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         projection = project(stages.merge_verified(shards).events)
         affected = sorted({entity for view in projection.claims.values() for entity in view.claim.affected_entities})
         entity_paths: dict[str, str | None] = {}
+        unanswered: list[str] = []
         if affected:
             with RetrievalCore(Path(unit.job.run_root).parent, unit.job.run_id,
                                manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
                                manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
                                limits=_REVIEW_RETRIEVAL_LIMITS) as core:
                 with retrieval_caller(job_id=JOB_ID, caller_kind="claim_merge", if_unset=True):
-                    entity_paths = {entity: stages.locate_entity_path(core, entity) for entity in affected}
+                    for entity in affected:
+                        try:
+                            entity_paths[entity] = stages.locate_entity_path(core, entity)
+                        except stages.EntityLookupUnanswered:
+                            unanswered.append(entity)
         merged = stages.merge_claims(lanes, shards, entities, unit.output("scope.assemble_scope")["components"],
                                      entity_paths=entity_paths, package_paths=package_paths)
+        gaps = [f"claim scope: the index did not answer where {len(unanswered)} affected entities are, so their "
+                f"claims may be judged in too small a scope: {', '.join(unanswered)}"] if unanswered else []
         return {"artifact": _write(unit, "merge.json", merged, artifact=CLAIM_LEDGER),
                 "claim_count": len(merged["claims"]),
                 "duplicate_proposal_count": sum(sum(item.values()) for item in merged["duplicate_proposals"].values()),
                 "rehomed_claim_count": len(merged["rehoming"]),
-                "gaps": [], "terminal_status": "SUCCEEDED"}
+                "gaps": gaps, "terminal_status": _status(gaps)}
 
     def adjudicate_unit(unit: UnitContext) -> Mapping[str, Any]:
         settings = _settings(unit)

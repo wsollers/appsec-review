@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import threading
 import time
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from appsec_review.storage import FileLock, LockUnavailable
 
@@ -342,17 +342,74 @@ def _pipeline_thread_lock(lock_path: Path) -> threading.Lock:
         return found
 
 
+# The only records a lookup worker may hold back for a moment; see ``PipelineLog.hold_lookups``.
+LOOKUP_EVENTS = frozenset({"RETRIEVAL_QUERY", "RETRIEVAL_SUBOP_COMPLETED"})
+
+
+@dataclass(slots=True)
+class _Entry:
+    """One record waiting for its ``sequence``, with its line cut at the two places that depend on it."""
+
+    record: dict[str, Any]
+    parts: tuple[bytes, bytes, bytes] | None
+    needs_fsync: bool
+
+    def numbered(self, sequence: int) -> bytes:
+        record = self.record
+        event_type = record["event_type"]
+        event_id = hashlib.sha256(f"{record['run_id']}:{sequence}:{event_type}".encode()).hexdigest()
+        record["sequence"] = sequence
+        record["event_id"] = event_id
+        if self.parts is not None:
+            before, middle, end = self.parts
+            line = (before + b'"event_id":"' + event_id.encode("ascii") + b'"' + middle
+                    + b'"schema":"appsec-review/telemetry-event/1","sequence":' + str(sequence).encode("ascii")
+                    + b"," + end)
+        else:
+            line = (
+                json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n"
+            ).encode("utf-8")
+        if len(line) > MAX_RECORD_BYTES:
+            if event_type != "OPERATION_PROGRESS":
+                raise ValueError("critical pipeline event exceeds the record bound")
+            record["details"] = {
+                **{key: record["details"].get(key) for key in ("span_id", "progress_sequence")},
+                "truncated": True,
+                "original_size": len(line),
+            }
+            line = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        return line
+
+
 class PipelineLog:
     """One crash-recovering, process-safe JSONL stream for an application run.
 
     Every record is appended under the kernel lock and written through at once; the file is fsynced for
     error, failure and stop records and once at interpreter exit (``sync_all``), so a killed worker loses
     nothing and a machine crash loses at most the records since the last synced one.
+
+    A lookup worker process asks for the one exception with ``hold_lookups``: its lookup records are kept
+    for a moment and appended together under one lock. The lock is there because every process of the run
+    takes its record's ``sequence`` from the same count. All other records are still written at once, after
+    the lookups held before them.
     """
 
     def __init__(self, run_root: Path):
         self.path = Path(run_root) / "data" / "logs" / "pipeline.jsonl"
         self.lock_path = self.path.with_suffix(".lock")
+        self._held: list[_Entry] | None = None
+        self._held_since = 0.0
+
+    def hold_lookups(self) -> None:
+        """Keep lookup records until ``flush_lookups``. Only for a process with one thread."""
+        self._held = []
+
+    def flush_lookups(self, older_than_s: float = 0.0) -> int:
+        """Append the held lookup records if the oldest is ``older_than_s`` old; return how many stay held."""
+        if self._held and time.monotonic() - self._held_since >= older_than_s:
+            self._append(self._held)
+            self._held = []
+        return len(self._held or ())
 
     def write(
         self,
@@ -369,11 +426,8 @@ class PipelineLog:
         message: str = "",
         details: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        from appsec_review.observability.spans import operation_phase
-
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        """Append one record and return it. A held lookup record has no ``sequence`` or ``event_id`` yet."""
         norm_level = level.upper()
-        needs_fsync = _needs_sync(norm_level, event_type)
         record: dict[str, Any] = {
             "schema": "appsec-review/telemetry-event/1",
             "sequence": _SEQ_SLOT,
@@ -397,8 +451,27 @@ class PipelineLog:
         ).encode("utf-8")
         p_before_eid, sep_eid, p_after_eid = template_bytes.partition(_EID_NEEDLE)
         p_mid, sep_seq, p_end = p_after_eid.rpartition(_SEQ_NEEDLE)
-        can_splice = bool(sep_eid and sep_seq)
+        entry = _Entry(record, (p_before_eid, p_mid, p_end) if sep_eid and sep_seq else None,
+                       _needs_sync(norm_level, event_type))
+        held = self._held
+        if held is None:
+            self._append([entry])
+        elif event_type in LOOKUP_EVENTS and not entry.needs_fsync:
+            if len(template_bytes) + 80 > MAX_RECORD_BYTES:  # Its number and event id take that much more.
+                raise ValueError("critical pipeline event exceeds the record bound")
+            if not held:
+                self._held_since = time.monotonic()
+            held.append(entry)
+        else:
+            self._append([*held, entry])
+            self._held = []
+        return record
 
+    def _append(self, entries: Sequence[_Entry]) -> None:
+        """Number the entries and append them in one piece under the run's log lock."""
+        from appsec_review.observability.spans import operation_phase
+
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         cache_key = self.path.absolute()
         proc_lock = _pipeline_thread_lock(self.lock_path)
         lock = FileLock(self.lock_path)
@@ -449,41 +522,15 @@ class PipelineLog:
                 os.ftruncate(fd, valid_length)
                 with operation_phase("telemetry.fsync"):
                     os.fsync(fd)
-                record["details"]["log_recovery"] = {"incomplete_tail_bytes": recovered_bytes}
+                entries[0].record["details"]["log_recovery"] = {"incomplete_tail_bytes": recovered_bytes}
+                entries[0].parts = None
 
-            event_id = hashlib.sha256(f"{run_id}:{sequence}:{event_type}".encode()).hexdigest()
-            record["sequence"] = sequence
-            record["event_id"] = event_id
-            if can_splice and not recovered_bytes:
-                line = (
-                    p_before_eid
-                    + b'"event_id":"'
-                    + event_id.encode("ascii")
-                    + b'"'
-                    + p_mid
-                    + b'"schema":"appsec-review/telemetry-event/1","sequence":'
-                    + str(sequence).encode("ascii")
-                    + b","
-                    + p_end
-                )
-            else:
-                line = (
-                    json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n"
-                ).encode("utf-8")
-
-            if len(line) > MAX_RECORD_BYTES:
-                if event_type != "OPERATION_PROGRESS":
-                    raise ValueError("critical pipeline event exceeds the record bound")
-                record["details"] = {
-                    **{key: record["details"].get(key) for key in ("span_id", "progress_sequence")},
-                    "truncated": True,
-                    "original_size": len(line),
-                }
-                line = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
-
+            lines = [entry.numbered(sequence + place) for place, entry in enumerate(entries)]
+            sequence += len(entries) - 1
+            line = lines[-1]
             if fd is None:
                 fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o666)
-            view = memoryview(line)
+            view = memoryview(b"".join(lines))
             written = 0
             while written < len(view):
                 written += os.write(fd, view[written:])
@@ -493,7 +540,7 @@ class PipelineLog:
                 fine_ns += 1
             os.utime(fd, ns=(fine_ns, fine_ns))
             after = os.fstat(fd)
-            if needs_fsync:
+            if any(entry.needs_fsync for entry in entries):
                 with operation_phase("telemetry.fsync"):
                     os.fsync(fd)
             else:
@@ -507,7 +554,6 @@ class PipelineLog:
                 sequence + 1,
                 line[:-1],
             )
-            return record
         finally:
             if fd is not None:
                 try:
@@ -620,9 +666,10 @@ _EVENT_LOG_LOCK = threading.Lock()
 
 
 def _reset_event_log_lock() -> None:
-    global _EVENT_LOG_LOCK, _PIPELINE_LOCKS_GUARD
+    global _EVENT_LOG_LOCK, _PIPELINE_LOCKS_GUARD, _TOUCHED_LOCK
     _EVENT_LOG_LOCK = threading.Lock()
     _PIPELINE_LOCKS_GUARD = threading.Lock()
+    _TOUCHED_LOCK = threading.Lock()
     _PIPELINE_LOCKS.clear()
     _TAIL_CACHE.clear()
 

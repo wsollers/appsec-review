@@ -142,6 +142,10 @@ def _restore_paths(raw: Any, safe: Any) -> Any:
     return safe
 
 
+# A call site to return: its identity, the position of the shard it is read from, and the row's extra fields.
+_Site = tuple[str, int, dict[str, Any]]
+
+
 class _GraphQuery:
     def __init__(self, core: "RetrievalCore", settings: GraphSettings, *, mode: Mode, subject: str,
                  depth: int | None, sink_class: str | None, source_class: str | None):
@@ -305,7 +309,7 @@ class _GraphQuery:
             opened_by_key: dict[tuple[str, str, str], sqlite3.Connection] = {}
 
             def ensure_open(shard: Mapping[str, Any]) -> sqlite3.Connection:
-                skey = (str(shard["name"]), str(shard.get("shard_id", "default")), str(shard["sha256"]))
+                skey = _shard_key(shard)
                 conn = opened_by_key.get(skey)
                 if conn is None:
                     conn = stack.enter_context(closing(self.core._database(shard, deadline)))
@@ -342,14 +346,16 @@ class _GraphQuery:
             family_dbs: list[tuple[Mapping[str, Any], sqlite3.Connection]] = []
             for shard in family_shards:
                 self.core._check_deadline(deadline)
-                skey = (str(shard["name"]), str(shard.get("shard_id", "default")), str(shard["sha256"]))
+                skey = _shard_key(shard)
                 facts, prof = prof_by_key[skey]
                 coverage.extend(self._coverage_from_facts(shard, facts))
                 if not use_router_cache or bool(prof.entity_kinds) or bool(prof.edge_relations):
                     family_dbs.append((shard, ensure_open(shard)))
             truncated = False
+            wanted = slice(offset, offset + limit)  # Only the rows of the requested page are built.
             if self.mode in DEPTH_MODES:
                 rows, truncated = self._closure(family_dbs, deadline, bound)
+                page = self._site_rows(family_dbs, rows[wanted], deadline)
             elif self.mode is Mode.SARIF_PATH:
                 # Broken correlations hang on the sink_site (no path joins the flow's endpoints).
                 sink_dbs = [
@@ -360,9 +366,10 @@ class _GraphQuery:
                     and (not use_router_cache or bool(prof.entity_kinds) or bool(prof.edge_relations))
                 ]
                 rows = self._sarif(family_dbs + sink_dbs, deadline, bound)
+                page = rows[wanted]
             else:
                 rows = self._select(family_dbs, deadline, bound)
-        page = rows[offset:offset + limit]
+                page = [self._row(row, shard) for row, shard in rows[wanted]]
         has_more = len(rows) > offset + limit
         if has_more:
             truncated = True
@@ -440,7 +447,7 @@ class _GraphQuery:
             return None
         return str(location["path"])
 
-    def _select(self, databases, deadline: float, bound: int) -> list[dict[str, Any]]:
+    def _select(self, databases, deadline: float, bound: int) -> list[tuple[sqlite3.Row, Mapping[str, Any]]]:
         clause = self._subject_clause()
         if clause is None:
             return []
@@ -456,14 +463,14 @@ class _GraphQuery:
                 values.extend((field[self.mode], value))
         sql = (_BASE.format(sort=_SORT.get(self.mode, "0")) + " AND ".join(conditions)
                + " ORDER BY sort_key, e.identity LIMIT ?")
-        found: list[tuple[int, str, str, dict[str, Any]]] = []
+        found: list[tuple[int, str, str, sqlite3.Row, Mapping[str, Any]]] = []
         for shard, database in databases:
             self.core._check_deadline(deadline)
-            for row in database.execute(sql, [*values, bound]):
-                item = self._row(row, shard)
-                found.append((int(row["sort_key"]), row["identity"], item["shard_id"], item))
+            shard_id = str(shard.get("shard_id", "default"))
+            found.extend((int(row["sort_key"]), row["identity"], shard_id, row, shard)
+                         for row in database.execute(sql, [*values, bound]))
         found.sort(key=lambda item: item[:3])
-        return [item[3] for item in found[:bound]]
+        return [item[3:] for item in found[:bound]]
 
     # -- SARIF correlation ----------------------------------------------------------------------
     def _sarif(self, databases, deadline: float, bound: int) -> list[dict[str, Any]]:
@@ -529,11 +536,11 @@ class _GraphQuery:
         return [item[4] for item in found[:bound]]
 
     # -- callers / callees closure --------------------------------------------------------------
-    def _closure(self, databases, deadline: float, bound: int) -> tuple[list[dict[str, Any]], bool]:
-        """Rows in order: proven call sites by depth, exact before inexact, then unresolved candidates."""
+    def _closure(self, databases, deadline: float, bound: int) -> tuple[list[_Site], bool]:
+        """Call sites in order: proven ones by depth, exact before inexact, then unresolved candidates."""
         rows, truncated, touched = self._proven_sites(databases, deadline, bound)
         candidates: dict[str, tuple[int, int]] = {}
-        listed = {row["identity"] for row in rows}
+        listed = {site for site, _, _ in rows}
         for position, level in touched.items():
             self.core._check_deadline(deadline)
             shard, database = databases[position]
@@ -551,9 +558,8 @@ class _GraphQuery:
                     f"{GRAPH_INDEX}/{shard.get('shard_id', 'default')}: callers closure is unsound: unresolved indirect "
                     "call sites in this scope may call the frontier and are returned as candidate rows")
         kept = sorted(candidates, key=lambda site: (candidates[site][0], site))[:bound - len(rows)]
-        stored = self._rows_of(databases, {site: candidates[site][1] for site in kept}, deadline)
-        rows += [self._row(stored[site], databases[candidates[site][1]][0], depth=candidates[site][0],
-                           closure_role=UNRESOLVED_CANDIDATE) for site in kept]
+        rows += [(site, candidates[site][1], {"depth": candidates[site][0], "closure_role": UNRESOLVED_CANDIDATE})
+                 for site in kept]
         if len(kept) < len(candidates) and not truncated:
             self.gaps.append(f"{self.mode.value} closure stopped at the result bound; not every unresolved indirect "
                              "call site is listed")
@@ -590,15 +596,15 @@ class _GraphQuery:
         return sites[:wanted], True
 
     def _proven_sites(self, databases, deadline: float, bound: int
-                      ) -> tuple[list[dict[str, Any]], bool, dict[int, int]]:
-        """``(rows, truncated, touched)``: ``touched`` is the depth at which each shard first knew the frontier."""
+                      ) -> tuple[list[_Site], bool, dict[int, int]]:
+        """``(sites, truncated, touched)``: ``touched`` is the depth at which each shard first knew the frontier."""
         callers = self.mode is Mode.CALLERS
         subject_side, site_side = ("target_id", "source_id") if callers else ("source_id", "target_id")
         site_source = (f"relations r CROSS JOIN entities e ON e.identity=r.{site_side} WHERE r.kind="
                        f"'{'CALLS' if callers else 'CONTAINS'}' AND r.{subject_side} {_LISTED} AND e.kind='call_site'")
         touch_sql = (f"SELECT 1 FROM relations WHERE (kind='CALLS' AND target_id {_LISTED}) OR "
                      f"(kind='CONTAINS' AND source_id {_LISTED}) LIMIT 1")
-        rows: list[dict[str, Any]] = []
+        rows: list[_Site] = []
         touched: dict[int, int] = {}
         seen: set[str] = set()
         matches = dict(self.symbols)
@@ -627,19 +633,18 @@ class _GraphQuery:
                          key=lambda site: (level_sites[site][0], site))
             kept = new[:bound - len(rows)]
             seen.update(kept)
-            stored = self._rows_of(databases, {site: level_sites[site][1] for site in kept}, deadline)
             for site in kept:
                 _, position, symbol = level_sites[site]
                 extra: dict[str, Any] = {"depth": level}
                 if matches[symbol]:
                     extra["matched_symbol"] = {"identity": symbol, **matches[symbol]}
-                rows.append(self._row(stored[site], databases[position][0], **extra))
+                rows.append((site, position, extra))
             if len(kept) < len(new):
                 self.gaps.append(f"{self.mode.value} closure stopped at the result bound at depth {level}")
                 return rows, True, touched
             next_frontier: set[str] = set()
-            payloads = {site: json.loads(stored[site]["payload_json"]) for site in kept}
-            for site, neighbors in self._neighbors(databases, payloads).items():
+            for site, neighbors in self._neighbors(databases, {site: level_sites[site][1] for site in kept},
+                                                   deadline).items():
                 match = matches[level_sites[site][2]]
                 for symbol in neighbors:
                     next_frontier.add(symbol)
@@ -662,26 +667,29 @@ class _GraphQuery:
                 return rows, True, touched
         return rows, False, touched
 
-    def _rows_of(self, databases, sites: Mapping[str, int], deadline: float) -> dict[str, sqlite3.Row]:
-        """The stored row of each call site, read from the shard at the given position."""
-        rows: dict[str, sqlite3.Row] = {}
+    def _site_rows(self, databases, sites: list[_Site], deadline: float) -> list[dict[str, Any]]:
+        stored: dict[str, sqlite3.Row] = {}
+        for position, (_, database) in enumerate(databases):
+            wanted = [site for site, at, _ in sites if at == position]
+            if wanted:
+                self.core._check_deadline(deadline)
+                for row in database.execute(_BASE.format(sort="0") + f"e.identity {_LISTED}", (json.dumps(wanted),)):
+                    stored[row["identity"]] = row
+        return [self._row(stored[site], databases[position][0], **extra) for site, position, extra in sites]
+
+    def _neighbors(self, databases, sites: Mapping[str, int], deadline: float) -> dict[str, set[str]]:
+        """The next frontier symbol(s) of each call site: its caller (callers) or callee (callees)."""
+        callers = self.mode is Mode.CALLERS
+        found: dict[str, set[str]] = {site: set() for site in sites}
+        named = f"json_extract(e.payload_json, '$.result.{'caller' if callers else 'callee'}.symbol') || ''"
         for position, (_, database) in enumerate(databases):
             wanted = [site for site, at in sites.items() if at == position]
             if wanted:
                 self.core._check_deadline(deadline)
-                for row in database.execute(_BASE.format(sort="0") + f"e.identity {_LISTED}", (json.dumps(wanted),)):
-                    rows[row["identity"]] = row
-        return rows
-
-    def _neighbors(self, databases, payloads: Mapping[str, Mapping[str, Any]]) -> dict[str, set[str]]:
-        """The next frontier symbol(s) of each call site: its caller (callers) or callee (callees)."""
-        callers = self.mode is Mode.CALLERS
-        found: dict[str, set[str]] = {}
-        for site, payload in payloads.items():
-            result = payload.get("result")
-            side = result.get("caller" if callers else "callee") if isinstance(result, Mapping) else None
-            named = side.get("symbol") if isinstance(side, Mapping) else None
-            found[site] = {named} if isinstance(named, str) else set()
+                for site, symbol in read_packed(database, f"e.identity, {named}", f"entities e WHERE e.identity {_LISTED}",
+                                                (json.dumps(wanted),)):
+                    if symbol is not None:
+                        found[site].add(symbol)
         columns, source = (("target_id, source_id", f"relations WHERE kind='CONTAINS' AND target_id {_LISTED}")
                            if callers else
                            ("source_id, target_id", f"relations WHERE kind='CALLS' AND source_id {_LISTED}"))
@@ -690,6 +698,18 @@ class _GraphQuery:
             for site, other in read_packed(database, columns, source, (listed,)):
                 found[site].add(other)
         return {site: {value for value in values if _is_symbol(value)} for site, values in found.items()}
+
+
+def _shard_key(shard: Mapping[str, Any]) -> tuple[str, str, str]:
+    return str(shard["name"]), str(shard.get("shard_id", "default")), str(shard["sha256"])
+
+
+def prepare_unresolved_sites(core: "RetrievalCore", shard: Mapping[str, Any], database: sqlite3.Connection) -> None:
+    """Find a shard's unresolved indirect call sites, outside every query deadline, for all later lookups."""
+    core.unresolved_call_sites[str(shard["sha256"])] = ("", tuple(sorted(site for (site,) in read_packed(
+        database, "identity",
+        "entities WHERE kind='call_site' AND json_extract(payload_json, '$.result.callee.dispatch')=?",
+        (Dispatch.UNRESOLVED_INDIRECT.value,)))), True)
 
 
 def _is_symbol(value: str) -> bool:
