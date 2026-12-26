@@ -1094,7 +1094,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 "packages": [],
                 "admission": manifest_doc.get("admission", []),
                 "accepted_cwe_ids": [],
-                "cwe_reference": base_reference.record(),
+                "cwe_reference": load_cwe_reference(unit.job.run_root).record(),
                 "rule_predicates": {},
                 "units": [
                     {
@@ -1114,7 +1114,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 "artifact": _write(unit, f"{lane.value}-packages.json", document, artifact=INFERENCE_REVIEW_PACKAGES),
                 "package_count": 0,
                 "gaps": [gap_msg],
-                "terminal_status": ProducerStatus.COMPLETED_WITH_GAPS.value,
+                "terminal_status": _status([gap_msg]),
             }
             if lane is Lane.LEAD:
                 excluded_doc = {
