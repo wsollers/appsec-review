@@ -291,11 +291,11 @@ flowchart LR
 | --- | --- |
 | `max_dependencies_per_package` | `500` |
 | `max_entry_points_per_package` | `200` |
-| `max_findings_per_package` | `200` |
+| `max_findings_per_package` | `500` |
 | `max_guards_per_package` | `500` |
 | `max_page_size` | `20` |
 | `max_scopes` | `5000` |
-| `max_sinks_per_package` | `200` |
+| `max_sinks_per_package` | `400` |
 | `max_units_per_scope` | `500` |
 
 ### Epistemic Gaps & Fail Gates
