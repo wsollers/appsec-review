@@ -3004,10 +3004,13 @@ class _DebugSymbolContext:
                         continue
                     self._shard_by_entity[eid] = shard_sha
                     dedup_tl = (disp, int(bsize))
+                    # One tuple per tier, shared by every key: a large program has tens of millions of entries.
+                    entry_tier0 = ((0, buf_prio, disp, eid), dedup_tl, eid)
+                    entry_tier1 = ((1, buf_prio, disp, eid), dedup_tl, eid)
                     for tk in tier0:
-                        layout_buckets[tk].append(((0, buf_prio, disp, eid), dedup_tl, eid))
+                        layout_buckets[tk].append(entry_tier0)
                     for tk in tier1:
-                        layout_buckets[tk].append(((1, buf_prio, disp, eid), dedup_tl, eid))
+                        layout_buckets[tk].append(entry_tier1)
                 else:
                     if pdata.get("inlinee_is_system") is True or pdata.get("inlinee_is_third_party") is True:
                         continue
@@ -3031,10 +3034,12 @@ class _DebugSymbolContext:
                     line_val = int(raw_line) if isinstance(raw_line, int) and not isinstance(raw_line, bool) and raw_line > 0 else 0
                     path_str = eff_path[:240] if isinstance(eff_path, str) and eff_path else ""
                     dedup_if = (disp, nearest_sym[:160], path_str, line_val)
+                    frame_tier0 = ((0, path_str, line_val, disp, eid), dedup_if, eid)
+                    frame_tier1 = ((1, path_str, line_val, disp, eid), dedup_if, eid)
                     for tk in tier0_if:
-                        inline_buckets[tk].append(((0, path_str, line_val, disp, eid), dedup_if, eid))
+                        inline_buckets[tk].append(frame_tier0)
                     for tk in tier1_if:
-                        inline_buckets[tk].append(((1, path_str, line_val, disp, eid), dedup_if, eid))
+                        inline_buckets[tk].append(frame_tier1)
 
         for tk in sorted(set(layout_buckets) | set(inline_buckets)):
             seen_tl: set[tuple[str, int]] = set()

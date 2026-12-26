@@ -54918,7 +54918,7 @@
     "src/appsec_review/review/numeric_reasoning.py": "281ec6decfe49574d48ce12b7372f748047b0f6fc6697ca3450e4a020e5d3190",
     "src/appsec_review/review/obligations.py": "409360801f9396fa1271c3fe051efe66e517d7634e8cb1e32f674d34caf0bf74",
     "src/appsec_review/review/package_view.py": "5c0426daea2484358693b500b00b66b9ee5e89f985776529144f008df263969d",
-    "src/appsec_review/review/packages.py": "83a03eff5536ad20b9e17101489cf72e1c86a2dfc72f63ceaa84bc21a2f14969",
+    "src/appsec_review/review/packages.py": "754af614ae46b8d0c4af58774ad60cd39ee927dc95ae444588175bf705386f19",
     "src/appsec_review/review/ranking.py": "6413828bf3f07cc3221289f5214452efea25d5fc6bc86aa1f5ae32ad104211cc",
     "src/appsec_review/review/red_discovery.py": "7196881874068d303b4573dde5e9e88aea36bb92673ccb1b1a61756c55c86c87",
     "src/appsec_review/review/references.py": "94526eb8c5b7868b6259e7bf7e7d45b9aed6dcb59fad10a10dc42236c1f8486e",
