@@ -12,6 +12,7 @@ import os
 import pickle
 import struct
 import tempfile
+import threading
 from array import array
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -377,8 +378,10 @@ def _values_of(process: Any, receiver: Any, file: SpillFile) -> Iterator[Any]:
 
 
 def can_read_in_processes() -> bool:
+    # A forked reader inherits any lock another thread holds at that moment and would wait on it forever.
     return ("fork" in multiprocessing.get_all_start_methods()
-            and not multiprocessing.current_process().daemon)
+            and not multiprocessing.current_process().daemon
+            and threading.active_count() == 1)
 
 
 def read_in_processes(read: Callable[[Any], Iterable[Any]], items: Iterable[Any], area: SpillArea,

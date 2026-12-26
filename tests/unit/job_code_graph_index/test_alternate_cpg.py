@@ -1913,3 +1913,28 @@ def test_a_shard_a_process_cannot_read_fails_the_build(tmp_path: Path, monkeypat
         RuntimeError if ends_early else IntegrityError, match="exit code 9" if ends_early else "second shard is damaged"
     ):
         _extract_tree_sitter_files(tmp_path, shards, target_snapshot=SNAPSHOT, gaps=[], spill=spill)
+
+
+def test_shards_are_read_in_this_process_while_another_thread_runs(tmp_path: Path, monkeypatch) -> None:
+    import threading
+
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
+    from appsec_review.jobs.job_code_graph_index.cpg_spill import SpillArea
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("forked while another thread was running")
+
+    shards = _syntax_shards(tmp_path, 3, rows=6)
+    monkeypatch.setattr(alt, "_accepted_cfg", lambda *args: [])
+    monkeypatch.setattr(alt, "_PARALLEL_READ_BYTES", 0)
+    monkeypatch.setattr(alt, "read_in_processes", refuse)
+    release = threading.Event()
+    other = threading.Thread(target=release.wait, daemon=True)
+    other.start()
+    try:
+        with SpillArea(tmp_path) as spill:
+            files = _extract_tree_sitter_files(tmp_path, shards, target_snapshot=SNAPSHOT, gaps=[], spill=spill)
+            assert len(list(files)) == 7
+    finally:
+        release.set()
+        other.join()
