@@ -1027,6 +1027,7 @@ def test_sqlite_publication_and_retrieval_queries_cpg_slice_and_call_paths(tmp_p
         manifest_path=manifest_path,
         manifest_sha256=file_sha256(manifest_path),
     )
+    core.prepare_graph_lookup()
 
     # 1. query_call_paths
     paths_res = query_call_paths(
@@ -1103,6 +1104,7 @@ def test_sqlite_publication_and_retrieval_queries_cpg_slice_and_call_paths(tmp_p
         manifest_path=empty_manifest,
         manifest_sha256=file_sha256(empty_manifest),
     )
+    empty_core.prepare_graph_lookup()
     unavail = query_call_paths(empty_core)
     assert unavail["results"] == []
     assert any("alternate-cpg shard is unavailable" in g for g in unavail["coverage_gaps"])
@@ -1832,30 +1834,3 @@ def test_spilled_build_publishes_the_same_bytes_as_the_in_memory_build(tmp_path:
         published.append({path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()})
     assert len(published[0]) >= 5
     assert published[0] == published[1]
-
-
-def test_oversized_alternate_cpg_is_refused_with_a_gap(tmp_path: Path, monkeypatch) -> None:
-    from appsec_review.retrieval import graph
-
-    root = tmp_path / "runs" / "2026-07-20-0001"
-    _, shard, _ = _accepted_tree_sitter(root)
-    cpg, shas = build_run_alternate_cpg(root, run_id=root.name, target_snapshot=SNAPSHOT,
-                                        upstream_shards=[shard], graph_shards=[])
-    unit = root / "data/unit"
-    _, identity = publish_alternate_cpg(root, unit, cpg, job_id="job_code_graph_index", unit_id="u",
-                                        file_shas=shas)
-    manifest = root / "data/manifest.json"
-    write_manifest(manifest, run_id=root.name, target_snapshot=SNAPSHOT, target_root=tmp_path,
-                   indexes=[identity])
-
-    def core() -> RetrievalCore:
-        return RetrievalCore(tmp_path / "runs", root.name, manifest_path=manifest,
-                             manifest_sha256=file_sha256(manifest))
-
-    bound = cpg["counts"]["alternate_cpg_nodes"]
-    assert query_cpg_slice(core(), path="app.py")["results"]
-    monkeypatch.setattr(graph, "_MAX_LOADED_CPG_ROWS", bound)
-    for response in (query_cpg_slice(core(), path="app.py"),
-                     query_call_paths(core())):
-        assert response["results"] == []
-        assert any("alternate_cpg_query_memory_bound" in gap for gap in response["coverage_gaps"])

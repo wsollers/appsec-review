@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+import json
 import sqlite3
-from typing import Any, Mapping, TYPE_CHECKING
+from typing import Any, Mapping, Sequence, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .core import ShardGroup
@@ -78,3 +79,17 @@ def connect_shard(uri: str, *, timeout: float = 5.0) -> sqlite3.Connection:
     if work is not None:
         work.shards_opened += 1
     return database
+
+
+def read_packed(database: sqlite3.Connection, columns: str, source: str,
+                values: Sequence[Any] = ()) -> list[list[Any]]:
+    """All rows of ``SELECT columns FROM source`` in one piece. Their order is not defined.
+
+    ``sqlite3`` gives up the interpreter lock for every row it hands over. Beside other busy threads
+    each row then waits for a thread switch, so a lookup of a few thousand rows took over ten seconds.
+
+    Columns must be text, integers or NULL. Append ``|| ''`` to a ``json_extract`` text column:
+    SQLite would otherwise insert its value as JSON and not as text.
+    """
+    row = database.execute(f"SELECT json_group_array(json_array({columns})) FROM {source}", values).fetchone()
+    return json.loads(row[0])

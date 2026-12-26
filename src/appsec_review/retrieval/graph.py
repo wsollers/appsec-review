@@ -12,14 +12,19 @@ Shard contract read here (published by ``job_code_graph_index``): one ``graph`` 
 """
 from __future__ import annotations
 
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 import json
 import sqlite3
-from typing import TYPE_CHECKING, Any, Iterable, Mapping
+from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping
 
 from appsec_review.graph.contract import (
     DEPTH_MODES, GRAPH_INDEX, MAX_TOOL_DEPTH, MAX_TOOL_LIMIT, MODE_FAMILY, MODE_SUBJECT_KINDS, QUERY_CODE_GRAPH,
     SINK_CLASS_MODES, SOURCE_CLASS_MODES, Dispatch, Family, GraphSettings, GuardState, Mode, SinkClass, SourceClass,
+)
+from appsec_review.retrieval._query_work import _QUERY
+from appsec_review.retrieval.cpg_index import (
+    DiskCpgView, GraphLookupUnavailable, alternate_cpg_shards, open_graph_lookup,
+    reuse_verified_digest,
 )
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity, RelationKind, normalize_relative_path
 from appsec_review.retrieval.router import deep_clone_json, summarize_shard_coverage_gaps
@@ -498,121 +503,42 @@ QUERY_CPG_SLICE = "query_cpg_slice"
 QUERY_CALL_PATHS = "query_call_paths"
 
 
-# These queries hold the graph as Python objects, measured at about 5 KB for each stored row.
-_MAX_LOADED_CPG_ROWS = 800_000
-
-
-def _loadable_cpg_rows(database: sqlite3.Connection, loaded: int = 0) -> int | None:
-    """Rows held once this shard joins the ``loaded`` ones, or ``None`` past the memory bound."""
-    for table in ("entities", "relations"):
-        loaded += int(database.execute(
-            f"SELECT COUNT(*) FROM (SELECT 1 FROM {table} LIMIT ?)",  # noqa: S608 - fixed names
-            (_MAX_LOADED_CPG_ROWS - loaded + 1,)).fetchone()[0])
-        if loaded > _MAX_LOADED_CPG_ROWS:
-            return None
-    return loaded
-
-
-def _oversized_cpg_gap(shard_id: str) -> str:
-    return (f"analysis/{shard_id}: alternate_cpg_query_memory_bound: the graph has more than "
-            f"{_MAX_LOADED_CPG_ROWS} rows; slices and call paths were not computed")
-
-
-def _load_accepted_alternate_cpg(
-    core: "RetrievalCore",
-    deadline: float,
-) -> tuple[dict[str, Any] | None, Any, list[str]]:
-    from appsec_review.jobs.job_code_graph_index.alternate_cpg import (
-        ALTERNATE_CPG_SHARD_ID,
-        build_cpg_runtime_index,
-        load_cpg_from_sqlite,
-    )
+@contextmanager
+def _accepted_graph(core: "RetrievalCore", deadline: float) -> Iterator[tuple[DiskCpgView | None, list[str]]]:
+    """``(view or None, gaps)``: the accepted graph's lookup view and what its coverage leaves open."""
+    from appsec_review.jobs.job_code_graph_index.alternate_cpg import ALTERNATE_CPG_SHARD_ID
+    from appsec_review.storage.validation import validation_scope
 
     gaps: list[str] = []
-    shards = [
-        shard
-        for shard in core.indexes.get("analysis", ())
-        if str(shard.get("shard_id", "")) == ALTERNATE_CPG_SHARD_ID
-        or (shard.get("producer") or {}).get("kind") == "alternate_cpg"
-    ]
+    shards = alternate_cpg_shards(core)
     if not shards:
         gaps.append("accepted analysis/alternate-cpg shard is unavailable")
-        return None, None, gaps
-
-    use_router_cache = core._can_use_router_cache()
-    if len(shards) == 1 and use_router_cache:
-        shard = shards[0]
-        shard_id = str(shard.get("shard_id", ALTERNATE_CPG_SHARD_ID))
-        skey = ("analysis", shard_id, str(shard["sha256"]))
-        with core._routed_read(shard, deadline, read_rows=False) as (facts, _):
-            cached = core._router.get_cpg(skey, facts.stamp)
-            if cached is not None:
-                cpg_doc, rt_idx, cached_gaps = cached
-                return cpg_doc, rt_idx, list(cached_gaps)
-            shard_gaps: list[str] = []
-            for area, status, gap in facts.coverage:
-                if status != "complete" or gap:
-                    if gap:
-                        for sg in summarize_shard_coverage_gaps([gap]):
-                            shard_gaps.append(f"analysis/{shard_id}: coverage {area}: {status}: {sg}")
-                    else:
-                        shard_gaps.append(f"analysis/{shard_id}: coverage {area}: {status}")
-            for gap in summarize_shard_coverage_gaps(list(shard.get("gaps", ()))):
-                shard_gaps.append(f"analysis/{shard_id}: {gap}")
-            with closing(core._database(shard, deadline)) as database:
-                if _loadable_cpg_rows(database) is None:
-                    return None, None, [*shard_gaps, _oversized_cpg_gap(shard_id)]
-                loaded = load_cpg_from_sqlite(database, check_deadline=lambda: core._check_deadline(deadline))
-            cpg_doc = {
-                "nodes": loaded["nodes"],
-                "edges": loaded["edges"],
-                "paths": loaded["paths"],
-                **({"max_slice_depth": int(loaded["max_slice_depth"])} if "max_slice_depth" in loaded else {}),
-            }
-            rt_idx = build_cpg_runtime_index(cpg_doc)
-            cpg_doc, rt_idx, stored_gaps = core._router.put_cpg(skey, facts.stamp, cpg_doc, rt_idx, shard_gaps)
-            return cpg_doc, rt_idx, list(stored_gaps)
-
-    merged_nodes: dict[str, dict[str, Any]] = {}
-    merged_edges: dict[str, dict[str, Any]] = {}
-    merged_paths: dict[str, dict[str, Any]] = {}
-    slice_depth: int | None = None
-    loaded_rows: int | None = 0
+        yield None, gaps
+        return
     with ExitStack() as stack:
+        stack.enter_context(validation_scope(core.run_root))
         for shard in shards:
-            core._check_deadline(deadline)
-            database = stack.enter_context(closing(core._database(shard, deadline)))
+            reuse_verified_digest(core, shard)
+            # Kept open for the whole lookup: this read applies the caller's access rules to the shard.
+            facts, _ = stack.enter_context(core._routed_read(shard, deadline))
             shard_id = str(shard.get("shard_id", ALTERNATE_CPG_SHARD_ID))
-            for row in database.execute("SELECT area, status, gap FROM coverage ORDER BY area, status, gap"):
-                if row["status"] != "complete" or row["gap"]:
-                    if row["gap"]:
-                        for sg in summarize_shard_coverage_gaps([row["gap"]]):
-                            gaps.append(f"analysis/{shard_id}: coverage {row['area']}: {row['status']}: {sg}")
-                    else:
-                        gaps.append(f"analysis/{shard_id}: coverage {row['area']}: {row['status']}")
-            for gap in summarize_shard_coverage_gaps(list(shard.get("gaps", ()))):
-                gaps.append(f"analysis/{shard_id}: {gap}")
-            loaded_rows = _loadable_cpg_rows(database, loaded_rows)
-            if loaded_rows is None:
-                return None, None, [*gaps, _oversized_cpg_gap(shard_id)]
-            loaded = load_cpg_from_sqlite(database, check_deadline=lambda: core._check_deadline(deadline))
-            if "max_slice_depth" in loaded:
-                depth = int(loaded["max_slice_depth"])
-                slice_depth = depth if slice_depth is None else min(slice_depth, depth)
-            for node in loaded["nodes"]:
-                merged_nodes.setdefault(str(node["node_id"]), node)
-            for edge in loaded["edges"]:
-                merged_edges.setdefault(str(edge["edge_id"]), edge)
-            for path_rec in loaded["paths"]:
-                merged_paths.setdefault(str(path_rec["path_id"]), path_rec)
-
-    merged_cpg = {
-        "nodes": [merged_nodes[k] for k in sorted(merged_nodes)],
-        "edges": [merged_edges[k] for k in sorted(merged_edges)],
-        "paths": [merged_paths[k] for k in sorted(merged_paths)],
-        **({"max_slice_depth": slice_depth} if slice_depth is not None else {}),
-    }
-    return merged_cpg, build_cpg_runtime_index(merged_cpg), gaps
+            for area, status, gap in facts.coverage:
+                if gap:
+                    gaps.extend(f"analysis/{shard_id}: coverage {area}: {status}: {summary}"
+                                for summary in summarize_shard_coverage_gaps([gap]))
+                elif status != "complete":
+                    gaps.append(f"analysis/{shard_id}: coverage {area}: {status}")
+            gaps.extend(f"analysis/{shard_id}: {gap}"
+                        for gap in summarize_shard_coverage_gaps(list(shard.get("gaps", ()))))
+        graph = None
+        try:
+            graph = stack.enter_context(open_graph_lookup(core, shards, deadline))
+        except GraphLookupUnavailable as exc:
+            gaps.append(str(exc))
+            work = _QUERY.get()
+            if work is not None:
+                work.diagnostics = {**(work.diagnostics or {}), "graph_lookup": "unavailable"}
+        yield graph, gaps
 
 
 def query_cpg_slice(
@@ -630,7 +556,7 @@ def query_cpg_slice(
 ) -> dict[str, Any]:
     """Run a bounded backward or forward slice against the accepted ``alternate-cpg`` shard."""
     from appsec_review.jobs.job_code_graph_index.alternate_cpg import (
-        CPG_EDGE_KINDS, MAX_PATH_STATES, compute_cpg_slice,
+        CPG_EDGE_KINDS, MAX_PATH_STATES, walk_cpg_slice,
     )
 
     if direction not in {"backward", "forward"}:
@@ -668,46 +594,50 @@ def query_cpg_slice(
     offset = core._offset(cursor, request_hash)
 
     def operation(deadline: float) -> tuple[list[dict[str, Any]], list[str], bool, int, bool]:
-        cpg, rt_index, gaps = _load_accepted_alternate_cpg(core, deadline)
-        if cpg is None:
-            return [], gaps, False, offset, False
-        core._check_deadline(deadline)
-        slice_doc = compute_cpg_slice(
-            cpg,
-            criterion_node_id=criterion_node_id,
-            path=norm_path,
-            line=line,
-            function_name=function_name,
-            direction=direction,
-            max_depth=max_depth,
-            edge_kinds=kinds_tuple,
-            # Admission remains a stable breadth/location prefix as cursor budgets grow.
-            max_nodes=min(max(offset + limit + 1, 100), MAX_PATH_STATES),
-            check_deadline=lambda: core._check_deadline(deadline),
-            runtime_index=rt_index,
-        )
-        gaps.extend(slice_doc.get("gaps", ()))
-        nodes = slice_doc["nodes"]
-        if not nodes:
-            gaps.append("no Alternate CPG node matched the slice criterion")
-            return [], gaps, False, offset, False
-        edges_by_endpoint: dict[str, list[dict[str, Any]]] = {}
-        for edge in slice_doc["edges"]:
-            for endpoint in (str(edge["source_id"]), str(edge["target_id"])):
-                edges_by_endpoint.setdefault(endpoint, []).append(edge)
-        enriched = [
-            {
-                **node,
-                "direction": direction,
-                "criterion_ids": slice_doc["criterion_ids"],
-                "incident_edges": edges_by_endpoint.get(str(node["node_id"]), []),
-                "slice_guard_dominators": slice_doc["guard_dominators"],
-                "slice_resolution_tiers": slice_doc["resolution_tiers"],
-            }
-            for node in nodes
-        ]
-        has_more = len(enriched) > offset + limit
-        return deep_clone_json(enriched[offset : offset + limit]), gaps, has_more, offset, bool(has_more or slice_doc["truncated"])
+        with _accepted_graph(core, deadline) as (graph, gaps):
+            if graph is None:
+                return [], gaps, False, offset, False
+            core._check_deadline(deadline)
+            walk = walk_cpg_slice(
+                graph,
+                criterion_node_id=criterion_node_id,
+                path=norm_path,
+                line=line,
+                function_name=function_name,
+                direction=direction,
+                max_depth=max_depth,
+                edge_kinds=kinds_tuple,
+                # Admission remains a stable breadth/location prefix as cursor budgets grow.
+                max_nodes=min(max(offset + limit + 1, 100), MAX_PATH_STATES),
+                check_deadline=lambda: core._check_deadline(deadline),
+            )
+            if walk is not None:
+                gaps.extend(walk["gaps"])
+            if walk is None or not walk["nodes"]:
+                gaps.append("no Alternate CPG node matched the slice criterion")
+                return [], gaps, False, offset, False
+            page = walk["nodes"][offset : offset + limit]
+            incident: dict[str, list[dict[str, Any]]] = {node_id: [] for node_id, _ in page}
+            for edge in graph.full_edges([edge for edge in walk["edges"]
+                                          if edge["source_id"] in incident or edge["target_id"] in incident]):
+                for endpoint in (str(edge["source_id"]), str(edge["target_id"])):
+                    if endpoint in incident:
+                        incident[endpoint].append(edge)
+            nodes = graph.full_nodes(list(incident))
+            results = [
+                {
+                    **nodes[node_id],
+                    **fields,
+                    "direction": direction,
+                    "criterion_ids": walk["criterion_ids"],
+                    "incident_edges": incident[node_id],
+                    "slice_guard_dominators": walk["guard_dominators"],
+                    "slice_resolution_tiers": walk["resolution_tiers"],
+                }
+                for node_id, fields in page
+            ]
+            has_more = len(walk["nodes"]) > offset + limit
+            return deep_clone_json(results), gaps, has_more, offset, bool(has_more or walk["truncated"])
 
     return core._execute(QUERY_CPG_SLICE, parameters, operation)
 
@@ -725,7 +655,9 @@ def query_call_paths(
     cursor: str | None = None,
 ) -> dict[str, Any]:
     """Find bounded inter-procedural call/dataflow paths in the accepted ``alternate-cpg`` shard."""
-    from appsec_review.jobs.job_code_graph_index.alternate_cpg import find_interprocedural_paths
+    from appsec_review.jobs.job_code_graph_index.alternate_cpg import (
+        interprocedural_path_chains, interprocedural_path_record,
+    )
 
     if isinstance(max_hops, bool) or not isinstance(max_hops, int) or not 1 <= max_hops <= 16:
         raise ValueError("schema_violation: max_hops must be an integer between 1 and 16")
@@ -747,32 +679,37 @@ def query_call_paths(
     offset = core._offset(cursor, request_hash)
 
     def operation(deadline: float) -> tuple[list[dict[str, Any]], list[str], bool, int, bool]:
-        cpg, rt_index, gaps = _load_accepted_alternate_cpg(core, deadline)
-        if cpg is None:
-            return [], gaps, False, offset, False
-        core._check_deadline(deadline)
-        diagnostics: dict[str, Any] = {}
-        paths = find_interprocedural_paths(
-            cpg,
-            source=source,
-            sink=sink,
-            sink_class=sink_class,
-            entrypoint_only=bool(entrypoint_only),
-            language=language,
-            max_hops=max_hops,
-            max_paths=max(offset + limit + 1, 50),
-            diagnostics=diagnostics,
-            check_deadline=lambda: core._check_deadline(deadline),
-            runtime_index=rt_index,
-        )
-        gaps.extend(diagnostics.get("gaps", ()))
-        if not paths:
-            gaps.append(
-                f"no Alternate CPG inter-procedural path matched within max_hops={max_hops}; "
-                "absence beyond the hop bound or unresolved dynamic dispatch is not excluded"
+        with _accepted_graph(core, deadline) as (graph, gaps):
+            if graph is None:
+                return [], gaps, False, offset, False
+            core._check_deadline(deadline)
+            diagnostics: dict[str, Any] = {}
+            chains = interprocedural_path_chains(
+                graph,
+                source=source,
+                sink=sink,
+                sink_class=sink_class,
+                entrypoint_only=bool(entrypoint_only),
+                language=language,
+                max_hops=max_hops,
+                max_paths=max(offset + limit + 1, 50),
+                stats=diagnostics,
+                check_deadline=lambda: core._check_deadline(deadline),
             )
-        has_more = len(paths) > offset + limit
-        return deep_clone_json(paths[offset : offset + limit]), gaps, has_more, offset, bool(diagnostics.get("truncated"))
+            gaps.extend(diagnostics.get("gaps", ()))
+            if not chains:
+                gaps.append(
+                    f"no Alternate CPG inter-procedural path matched within max_hops={max_hops}; "
+                    "absence beyond the hop bound or unresolved dynamic dispatch is not excluded"
+                )
+            page = chains[offset : offset + limit]
+            edges = iter(graph.full_edges([edge for _, chain, _ in page for edge in chain]))
+            results = [
+                interprocedural_path_record(graph.nodes, node_ids, [next(edges) for _ in chain], signature)
+                for node_ids, chain, signature in page
+            ]
+            has_more = len(chains) > offset + limit
+            return deep_clone_json(results), gaps, has_more, offset, bool(diagnostics.get("truncated"))
 
     return core._execute(QUERY_CALL_PATHS, parameters, operation)
 

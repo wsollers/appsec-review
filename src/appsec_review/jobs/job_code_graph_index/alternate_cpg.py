@@ -23,8 +23,8 @@ across all 9 target languages (``cpp``, ``java``, ``javascript``, ``python``,
 from __future__ import annotations
 
 from array import array
-from collections import defaultdict, deque
-from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
+from collections import Counter, defaultdict, deque
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 import gc
@@ -32,6 +32,7 @@ import hashlib
 import heapq
 import io
 from itertools import groupby
+import itertools
 import json
 import os
 from pathlib import Path
@@ -68,6 +69,7 @@ from appsec_review.storage.atomic import timed_fsync
 from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import observed_digest, remember_digest, validation_scope
 from appsec_review.retrieval import INDEX_SCHEMA, IndexBuilder, IndexIdentity
+from appsec_review.retrieval._query_work import read_packed
 from appsec_review.retrieval.model import (
     EntityKind,
     EntityRecord,
@@ -3715,7 +3717,7 @@ def synthesize_alternate_cpg(
         "nodes": sorted_nodes,
         "edges": sorted_edges,
     }
-    path_index: _SpilledPathIndex | None = None
+    path_view: _SpilledCpgView | None = None
     resolution_breakdown: dict[str, int] = {tier: 0 for tier in RESOLUTION_TIERS}
     if spill is None:
         entrypoints_linked = sum(
@@ -3727,11 +3729,11 @@ def synthesize_alternate_cpg(
                 resolution_breakdown.get(edge["resolution_tier"], 0) + 1
             )
     else:
-        path_index = _SpilledPathIndex(sorted_nodes, sorted_edges, resolution_breakdown)
+        path_view = _SpilledCpgView(sorted_nodes, sorted_edges, resolution_breakdown)
         entrypoints_linked = sum(
-            1 for n in path_index.nodes_by_id.values() if n.node_kind == "function" and n.is_entrypoint
+            1 for n in path_view.nodes.values() if n.node_kind == "function" and n.is_entrypoint
         )
-        languages = sorted({n.language for n in path_index.nodes_by_id.values() if n.language != "unknown"})
+        languages = sorted({n.language for n in path_view.nodes.values() if n.language != "unknown"})
     traversal: dict[str, Any] = {}
     precomputed_paths = find_interprocedural_paths(
         cpg_base,
@@ -3740,7 +3742,7 @@ def synthesize_alternate_cpg(
         max_paths=cfg.max_precomputed_paths,
         diagnostics=traversal,
         dispositions=dispositions,
-        runtime_index=path_index,
+        view=path_view,
     )
     cpg_base["paths"] = precomputed_paths
     cpg_base["gaps"] = bucket_call_site_coverage_gaps([*gaps, *traversal.get("gaps", ())])
@@ -3788,138 +3790,159 @@ def _match_node_query(node: Mapping[str, Any], query: str) -> bool:
     return False
 
 
-_INTERPROCEDURAL_EDGE_KINDS = frozenset({"CALLS", "TAINT_STEP", "FN_TO_SINK", "ENTRYPOINT_TO_FN"})
+INTERPROCEDURAL_EDGE_KINDS = frozenset({"CALLS", "TAINT_STEP", "FN_TO_SINK", "ENTRYPOINT_TO_FN"})
+_UNCOUNTED_HOP_KINDS = frozenset({"ENTRYPOINT_TO_FN", "FN_TO_SINK"})
 
 
-class CpgRuntimeIndex:
-    """Thread-safe lazy pre-indexed Alternate CPG lookup structures for fast repeated queries."""
+def _location_order(node_id: str, node: Mapping[str, Any]) -> tuple[str, int, str]:
+    return str(node.get("path") or ""), int(node.get("start_line") or 0), node_id
 
-    __slots__ = (
-        "_edges", "_lock", "all_edge_kinds", "backward_adj_all", "cross_language_edge",
-        "forward_adj_all", "interproc_adj", "interproc_rev_adj", "node_order", "node_rank",
-        "nodes_by_id", "nodes_by_path",
-    )
 
-    def __init__(self, cpg: Mapping[str, Any]) -> None:
-        import threading
-        self._lock = threading.RLock()
-        self._edges: tuple[Mapping[str, Any], ...] = tuple(
-            e for e in cpg.get("edges", ()) if isinstance(e, Mapping)
-        )
-        nodes_by_id = {str(n["node_id"]): n for n in cpg.get("nodes", ()) if isinstance(n, Mapping)}
-        node_order = tuple(
-            sorted(
-                nodes_by_id,
-                key=lambda nid: (
-                    str(nodes_by_id[nid].get("path") or ""),
-                    int(nodes_by_id[nid].get("start_line") or 0),
-                    nid,
-                ),
-            )
-        )
-        by_path: dict[str, list[str]] = defaultdict(list)
-        for nid in node_order:
-            p = nodes_by_id[nid].get("path")
-            if isinstance(p, str) and p:
-                by_path[p].append(nid)
-        self.nodes_by_id: Mapping[str, Mapping[str, Any]] = nodes_by_id
-        self.node_order: tuple[str, ...] = node_order
-        self.node_rank: Mapping[str, int] = {nid: rank for rank, nid in enumerate(node_order)}
-        self.nodes_by_path: Mapping[str, tuple[str, ...]] = {k: tuple(v) for k, v in by_path.items()}
-        self.all_edge_kinds: frozenset[str] = frozenset(CPG_EDGE_KINDS)
-        self.forward_adj_all: Mapping[str, tuple[Mapping[str, Any], ...]] | None = None
-        self.backward_adj_all: Mapping[str, tuple[Mapping[str, Any], ...]] | None = None
-        self.interproc_adj: Mapping[str, tuple[Mapping[str, Any], ...]] | None = None
-        self.interproc_rev_adj: Mapping[str, tuple[Mapping[str, Any], ...]] | None = None
-        self.cross_language_edge: bool = False
+def function_entry_bridge(function_id: str, node_id: str, tier: Any) -> dict[str, Any]:
+    """The implied step from a function to its entry block. It is walked but never returned."""
+    return {
+        "edge_id": f"bridge:{function_id}:{node_id}",
+        "edge_kind": "FLOWS_TO",
+        "edge_subtype": "function_entry_bridge",
+        "source_id": function_id,
+        "target_id": node_id,
+        "resolution_tier": str(tier or "syntactic_fallback"),
+        "guard_dominators": [],
+    }
 
-    def ensure_slice_adj(self, direction: str) -> Mapping[str, tuple[Mapping[str, Any], ...]]:
-        cur = self.forward_adj_all if direction == "forward" else self.backward_adj_all
-        if cur is not None:
-            return cur
-        with self._lock:
-            cur = self.forward_adj_all if direction == "forward" else self.backward_adj_all
-            if cur is not None:
-                return cur
-            adj_lists: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-            is_fwd = direction == "forward"
-            for nid in self.node_order:
-                n = self.nodes_by_id[nid]
-                fn_id = str(n.get("function_id") or "")
-                if (
-                    n.get("node_kind") == "cfg_block"
-                    and n.get("block_kind") == "entry"
-                    and fn_id
-                    and fn_id in self.nodes_by_id
-                    and fn_id != nid
-                ):
-                    bridge = {
-                        "edge_id": f"bridge:{fn_id}:{nid}",
-                        "edge_kind": "FLOWS_TO",
-                        "edge_subtype": "function_entry_bridge",
-                        "source_id": fn_id,
-                        "target_id": nid,
-                        "resolution_tier": str(self.nodes_by_id[fn_id].get("resolution_tier") or "syntactic_fallback"),
-                        "guard_dominators": [],
-                    }
-                    adj_lists[fn_id if is_fwd else nid].append(bridge)
-            for edge in self._edges:
-                if edge.get("edge_kind") not in self.all_edge_kinds:
+
+def slice_edge_order(edge: Mapping[str, Any]) -> tuple[str, str, str]:
+    return str(edge.get("edge_kind") or ""), str(edge.get("source_id") or ""), str(edge.get("target_id") or "")
+
+
+class Candidates(dict[str, str]):
+    """Where a path search may start or end: node ID to language, in location order."""
+
+    def languages(self) -> Counter[str]:
+        return Counter(self.values())
+
+    def first(self, count: int) -> list[str]:
+        return list(itertools.islice(self, count))
+
+
+class _MappingCpgView:
+    """What the traversals below read, over an in-memory CPG document.
+
+    ``appsec_review.retrieval.cpg_index`` provides the same members over a published shard without
+    loading the graph. Edges are handed out in ``edge_id`` order (the document's own order), because
+    every later sort is stable and leaves ties in that order.
+    """
+
+    def __init__(self, cpg: Mapping[str, Any], check_deadline: Callable[[], None] | None = None) -> None:
+        self.nodes: Mapping[str, Mapping[str, Any]] = {
+            str(n["node_id"]): n for n in cpg.get("nodes", ()) if isinstance(n, Mapping)}
+        self._order = sorted(self.nodes, key=lambda nid: _location_order(nid, self.nodes[nid]))
+        self._rank = {nid: rank for rank, nid in enumerate(self._order)}
+        self._cpg_edges = cpg.get("edges", ())
+        self._check_deadline = check_deadline
+        self._interprocedural: dict[str, dict[str, list[Mapping[str, Any]]]] | None = None
+        self._cross_language = False
+        self.max_slice_depth = int(cpg.get("max_slice_depth", 16))
+
+    def rank(self, node_id: str) -> int:
+        return self._rank[node_id]
+
+    def load_nodes(self, node_ids: Iterable[str]) -> None:
+        """Announce nodes the walk is about to read. They are all in memory here."""
+
+    def guard_dominators(self, node_ids: Sequence[str]) -> Iterator[tuple[str, Sequence[Any]]]:
+        return ((nid, self.nodes[nid].get("guard_dominators", ())) for nid in node_ids)
+
+    def _edges(self, kinds: Collection[str]) -> Iterator[tuple[str, str, Mapping[str, Any]]]:
+        for edge in self._cpg_edges:
+            if self._check_deadline:
+                self._check_deadline()
+            if not isinstance(edge, Mapping) or edge.get("edge_kind") not in kinds:
+                continue
+            source, target = str(edge.get("source_id") or ""), str(edge.get("target_id") or "")
+            if source in self.nodes and target in self.nodes:
+                yield source, target, edge
+
+    def candidates(self, query: str | None, kinds: Collection[str], *, entrypoint_only: bool = False,
+                   sink_class: str | None = None, language: str | None = None) -> Candidates:
+        found = Candidates()
+        for nid in self._order:
+            node = self.nodes[nid]
+            if (node["node_kind"] in kinds
+                    and (not entrypoint_only or node.get("is_entrypoint"))
+                    and (sink_class is None or node.get("sink_class") == sink_class)
+                    and (query is None or _match_node_query(node, query))):
+                node_language = str(node.get("language") or "unknown")
+                if language is None or node_language == language:
+                    found[nid] = node_language
+        return found
+
+    def slice_seeds(self, *, criterion_node_id: str | None, path: str | None, line: int | None,
+                    function_name: str | None, most: int | None = None
+                    ) -> tuple[list[tuple[str, str, str | None]], int]:
+        """``(node_id, node_kind, enclosing function ID if it exists)`` in location order, and how many match.
+
+        Only the first ``most`` may be returned.
+        """
+        found = []
+        for nid in self._order:
+            node = self.nodes[nid]
+            enclosing = str(node.get("function_id") or "")
+            if criterion_node_id is not None:
+                if not _match_node_query(node, criterion_node_id):
                     continue
-                src_id = str(edge.get("source_id") or "")
-                dst_id = str(edge.get("target_id") or "")
-                if src_id in self.nodes_by_id and dst_id in self.nodes_by_id:
-                    adj_lists[src_id if is_fwd else dst_id].append(edge)
-            sort_key = lambda e: (
-                str(e.get("edge_kind") or ""),
-                str(e.get("source_id") or ""),
-                str(e.get("target_id") or ""),
-            )
-            built = {k: tuple(sorted(v, key=sort_key)) for k, v in adj_lists.items()}
-            if is_fwd:
-                self.forward_adj_all = built
-            else:
-                self.backward_adj_all = built
-            return built
+            elif (not (path or function_name or line is not None)
+                    or (path and path != "unknown" and node.get("path") != path)
+                    or (function_name and not (
+                        _match_node_query(node, function_name)
+                        or (enclosing in self.nodes and _match_node_query(self.nodes[enclosing], function_name))))
+                    or (line is not None and not (
+                        int(node.get("start_line") or 0) <= line <= int(node.get("end_line") or 0)))):
+                continue
+            found.append((nid, str(node["node_kind"]), enclosing if enclosing in self.nodes else None))
+        return found[:most], len(found)
 
-    def ensure_interproc(self) -> tuple[Mapping[str, tuple[Mapping[str, Any], ...]], bool]:
-        if self.interproc_adj is not None:
-            return self.interproc_adj, self.cross_language_edge
-        with self._lock:
-            if self.interproc_adj is not None:
-                return self.interproc_adj, self.cross_language_edge
-            inter_adj: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-            cross_lang = False
-            for edge in self._edges:
-                if edge.get("edge_kind") not in _INTERPROCEDURAL_EDGE_KINDS:
-                    continue
-                src_id = str(edge.get("source_id") or "")
-                dst_id = str(edge.get("target_id") or "")
-                if src_id in self.nodes_by_id and dst_id in self.nodes_by_id:
-                    inter_adj[src_id].append(edge)
-                    if str(self.nodes_by_id[src_id].get("language") or "unknown") != str(
-                        self.nodes_by_id[dst_id].get("language") or "unknown"
-                    ):
-                        cross_lang = True
-            self.cross_language_edge = cross_lang
-            self.interproc_adj = {k: tuple(v) for k, v in inter_adj.items()}
-            return self.interproc_adj, cross_lang
+    def slice_edges(self, direction: str, kinds: Collection[str]) -> Callable[
+            [Sequence[str]], Iterator[tuple[str, Sequence[Mapping[str, Any]]]]]:
+        """A function that yields ``(node ID, its edges)`` for each node of one breadth layer in turn."""
+        adjacent: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+        for source, target, edge in self._edges(kinds):
+            adjacent[source if direction == "forward" else target].append(edge)
+        if "CALLS" in kinds:
+            for nid, node in self.nodes.items():
+                function_id = str(node.get("function_id") or "")
+                if (node["node_kind"] == "cfg_block" and node.get("block_kind") == "entry"
+                        and function_id in self.nodes and function_id != nid):
+                    adjacent[function_id if direction == "forward" else nid].append(
+                        function_entry_bridge(function_id, nid, self.nodes[function_id].get("resolution_tier")))
+        return lambda node_ids: (
+            (nid, sorted(adjacent.get(nid, ()), key=slice_edge_order)) for nid in node_ids)
 
-    def ensure_interproc_reverse(self) -> tuple[Mapping[str, tuple[Mapping[str, Any], ...]], bool]:
-        if self.interproc_rev_adj is not None:
-            return self.interproc_rev_adj, self.cross_language_edge
-        with self._lock:
-            if self.interproc_rev_adj is not None:
-                return self.interproc_rev_adj, self.cross_language_edge
-            fwd_map, cross_lang = self.ensure_interproc()
-            rev_adj: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-            for edges in fwd_map.values():
-                for edge in edges:
-                    dst_id = str(edge.get("target_id") or "")
-                    if dst_id in self.nodes_by_id:
-                        rev_adj[dst_id].append(edge)
-            self.interproc_rev_adj = {k: tuple(v) for k, v in rev_adj.items()}
-            return self.interproc_rev_adj, cross_lang
+    def _interprocedural_edges(self) -> dict[str, dict[str, list[Mapping[str, Any]]]]:
+        if self._interprocedural is None:
+            forward: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+            backward: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+            for source, target, edge in self._edges(INTERPROCEDURAL_EDGE_KINDS):
+                forward[source].append(edge)
+                backward[target].append(edge)
+                if (str(self.nodes[source].get("language") or "unknown")
+                        != str(self.nodes[target].get("language") or "unknown")):
+                    self._cross_language = True
+            self._interprocedural = {"forward": dict(forward), "backward": dict(backward)}
+        return self._interprocedural
+
+    @property
+    def cross_language_edge(self) -> bool:
+        self._interprocedural_edges()
+        return self._cross_language
+
+    def interprocedural_edges(self, node_id: str, direction: str,
+                              upcoming: Iterable[str] = ()) -> Sequence[Mapping[str, Any]]:
+        """This node's edges. ``upcoming`` are nodes the search asks for next, to be read with it."""
+        return self._interprocedural_edges()[direction].get(node_id, ())
+
+    def has_interprocedural(self, node_id: str, direction: str) -> bool:
+        return node_id in self._interprocedural_edges()[direction]
 
 
 class _PathNode:
@@ -3974,49 +3997,291 @@ class _SpilledAdjacency:
         return [self._read(self._handles[slot]) for slot in self._range(node_id)] or default
 
 
-class _SpilledPathIndex:
-    """The part of :class:`CpgRuntimeIndex` path search uses, over a disk-backed graph.
+class _SpilledCpgView(_MappingCpgView):
+    """What path search reads, over the disk-backed graph of a build.
 
     CFG blocks and their edges take no part in interprocedural paths and are left out. The one pass
     over the edges also counts them by resolution tier.
     """
 
     def __init__(self, nodes: SortedRecords, edges: SortedRecords, tiers: dict[str, int]) -> None:
-        self.nodes_by_id: dict[str, _PathNode] = {}
+        self.nodes: dict[str, _PathNode] = {}
         for node_id, handle, _raw in nodes.raw_items():
             if not node_id.startswith("cpg:blk:"):
-                self.nodes_by_id[node_id] = _PathNode(nodes.read(handle), len(self.nodes_by_id))
-        self._read = edges.read
-        self._ends = array("I"), array("I")
-        self._handles = array("Q")
+                self.nodes[node_id] = _PathNode(nodes.read(handle), len(self.nodes))
+        self._order = sorted(self.nodes, key=lambda nid: _location_order(nid, self.nodes[nid]))
+        ends = array("I"), array("I")
+        handles = array("Q")
         self._cross_language = False
-        self._maps: dict[int, _SpilledAdjacency] = {}
         for _edge_id, handle, raw in edges.raw_items():
             edge = decode_record(raw)
             tiers[edge["resolution_tier"]] = tiers.get(edge["resolution_tier"], 0) + 1
-            if edge["edge_kind"] not in _INTERPROCEDURAL_EDGE_KINDS:
+            if edge["edge_kind"] not in INTERPROCEDURAL_EDGE_KINDS:
                 continue
-            source, target = self.nodes_by_id.get(edge["source_id"]), self.nodes_by_id.get(edge["target_id"])
+            source, target = self.nodes.get(edge["source_id"]), self.nodes.get(edge["target_id"])
             if source is not None and target is not None:
-                self._ends[0].append(source.position)
-                self._ends[1].append(target.position)
-                self._handles.append(handle)
+                ends[0].append(source.position)
+                ends[1].append(target.position)
+                handles.append(handle)
                 self._cross_language |= source.language != target.language
+        self._adjacent = {direction: _SpilledAdjacency(self.nodes, end, handles, edges.read)
+                          for direction, end in zip(("forward", "backward"), ends, strict=True)}
 
-    def _adjacency(self, end: int) -> tuple[_SpilledAdjacency, bool]:
-        if end not in self._maps:
-            self._maps[end] = _SpilledAdjacency(self.nodes_by_id, self._ends[end], self._handles, self._read)
-        return self._maps[end], self._cross_language
+    @property
+    def cross_language_edge(self) -> bool:
+        return self._cross_language
 
-    def ensure_interproc(self) -> tuple[_SpilledAdjacency, bool]:
-        return self._adjacency(0)
+    def interprocedural_edges(self, node_id: str, direction: str,
+                              upcoming: Iterable[str] = ()) -> Sequence[Mapping[str, Any]]:
+        return self._adjacent[direction].get(node_id, ())
 
-    def ensure_interproc_reverse(self) -> tuple[_SpilledAdjacency, bool]:
-        return self._adjacency(1)
+    def has_interprocedural(self, node_id: str, direction: str) -> bool:
+        return node_id in self._adjacent[direction]
 
 
-def build_cpg_runtime_index(cpg: Mapping[str, Any]) -> CpgRuntimeIndex:
-    return CpgRuntimeIndex(cpg)
+PathChain = tuple[tuple[str, ...], tuple[Mapping[str, Any], ...], tuple[str, ...]]
+
+
+def _guard_signature(edge: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
+    return tuple((str(d.get("node_id") or ""), str(d.get("branch") or ""))
+                 for d in edge.get("guard_dominators", ()) if isinstance(d, Mapping))
+
+
+def _path_steps(view: Any, node_id: str, direction: str, *, starts: Collection[str], targets: Collection[str],
+                dispositions: SourceDispositions | None, upcoming: Iterable[str]) -> list[Mapping[str, Any]]:
+    """One node's interprocedural edges in search order, without steps that add no new path."""
+    forward = direction == "forward"
+    end, goals = ("target_id", targets) if forward else ("source_id", starts)
+    prefer_first_party = not forward and dispositions is not None and dispositions.configured
+
+    def order(edge: Mapping[str, Any]) -> tuple[Any, ...]:
+        nid = str(edge["target_id" if forward else "source_id"])
+        node = view.nodes[nid]
+        path = str(node.get("path") or "")
+        return (
+            _TIER_RANK.get(str(edge.get("resolution_tier")), 9),
+            int(prefer_first_party and not _is_first_party_source(path, dispositions)),
+            0 if nid in goals else (1 if view.has_interprocedural(nid, direction) else 2),
+            path,
+            int(edge.get("line") or node.get("start_line") or 0),
+            nid,
+            str(edge.get("edge_kind") or ""),
+        )
+
+    steps: list[Mapping[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for edge in sorted(view.interprocedural_edges(node_id, direction, upcoming), key=order):
+        nid = str(edge[end])
+        if (nid if forward else node_id) not in targets:
+            if view.has_interprocedural(nid, direction) or (not forward and nid in starts):
+                step: tuple[Any, ...] = ("mid", nid, _guard_signature(edge))
+            else:
+                step = ("end", nid)
+            if step in seen:
+                continue
+            seen.add(step)
+        steps.append(edge)
+    return steps
+
+
+def interprocedural_path_chains(
+    view: Any,
+    *,
+    source: str | None,
+    sink: str | None,
+    sink_class: str | None,
+    entrypoint_only: bool,
+    language: str | None,
+    max_hops: int,
+    max_paths: int,
+    stats: dict[str, Any],
+    check_deadline: Callable[[], None] | None = None,
+    dispositions: SourceDispositions | None = None,
+) -> list[PathChain]:
+    """Search over ``view``; each result is ``(node IDs, edges, edge IDs)`` from start to sink."""
+    if isinstance(max_hops, bool) or not isinstance(max_hops, int) or not 1 <= max_hops <= 16:
+        raise ValueError("max_hops must be an integer between 1 and 16")
+    if isinstance(max_paths, bool) or not isinstance(max_paths, int) or max_paths < 1:
+        raise ValueError("max_paths must be >= 1")
+    cuts: dict[str, int] = defaultdict(int)
+    stats.update(visited_states=0, inspected_edges=0, cuts={}, gaps=[], truncated=False)
+    if check_deadline:
+        check_deadline()
+
+    def finish(found: list[PathChain]) -> list[PathChain]:
+        stats.update(
+            cuts=dict(cuts),
+            truncated=bool(cuts),
+            gaps=[f"alternate_cpg_{kind}: {count} unexamined traversal branches"
+                  for kind, count in sorted(cuts.items())],
+        )
+        return found
+
+    lang_filter = canonical_cpg_language(language) if language else None
+    starts = view.candidates(source, {"function"} if source is None else {"function", "entrypoint"},
+                             entrypoint_only=entrypoint_only and source is None, language=lang_filter)
+    targets = view.candidates(sink, {"sink"} if sink is None else {"sink", "function"}, sink_class=sink_class,
+                              language=lang_filter)
+    if not starts or not targets:
+        return []
+
+    if lang_filter is None and not view.cross_language_edge:
+        starts_by_lang = starts.languages()
+        active_langs = sorted((starts_by_lang.keys() & targets.languages().keys()) - {"unknown"})
+        if len(active_langs) > 1 and "unknown" not in starts_by_lang:
+            merged: list[PathChain] = []
+            totals: Counter[str] = Counter()
+            for lang in active_langs:
+                if len(merged) >= max_paths:
+                    cuts["path_limit"] += starts_by_lang[lang]
+                    continue
+                lang_stats: dict[str, Any] = {}
+                merged.extend(interprocedural_path_chains(
+                    view, source=source, sink=sink, sink_class=sink_class, entrypoint_only=entrypoint_only,
+                    language=lang, max_hops=max_hops, max_paths=max_paths - len(merged), stats=lang_stats,
+                    check_deadline=check_deadline, dispositions=dispositions))
+                for name in ("visited_states", "inspected_edges"):
+                    totals[name] += int(lang_stats[name])
+                for kind, count in lang_stats["cuts"].items():
+                    cuts[kind] += int(count)
+            stats.update(visited_states=totals["visited_states"], inspected_edges=totals["inspected_edges"])
+            return finish(merged)
+
+    # A named sink without a source is searched from the sink up, so the callers next to it come first.
+    direction = "backward" if source is None and sink is not None else "forward"
+    forward = direction == "forward"
+    nodes = view.nodes
+    origins, goals = (starts, targets) if forward else (targets, starts)
+    steps: dict[str, list[Mapping[str, Any]]] = {}
+    results: list[PathChain] = []
+    seen_signatures: set[tuple[str, ...]] = set()
+    queue: deque[tuple[str, frozenset[str], tuple[str, ...], tuple[Mapping[str, Any], ...], int]] = deque()
+    for nid in origins.first(MAX_PATH_FRONTIER):
+        queue.append((nid, frozenset({nid}), (nid,), (), 0))
+    if len(origins) > len(queue):
+        cuts["frontier_limit"] += len(origins) - len(queue)
+
+    while queue and len(results) < max_paths:
+        if check_deadline:
+            check_deadline()
+        if stats["visited_states"] >= MAX_PATH_STATES:
+            cuts["work_limit"] += len(queue)
+            break
+        stats["visited_states"] += 1
+        curr_id, visited, node_chain, edge_chain, call_hops = queue.popleft()
+        if edge_chain and curr_id in goals:
+            signature = tuple(str(e.get("edge_id")) for e in edge_chain)
+            if signature not in seen_signatures:
+                seen_signatures.add(signature)
+                results.append((node_chain, edge_chain, signature))
+                if not forward and len(results) >= max_paths:
+                    break
+            if forward and nodes[curr_id]["node_kind"] == "sink":
+                continue
+
+        if curr_id not in steps:
+            steps[curr_id] = _path_steps(view, curr_id, direction, starts=starts, targets=targets,
+                                         dispositions=dispositions, upcoming=(entry[0] for entry in queue))
+        for edge in steps[curr_id]:
+            if check_deadline:
+                check_deadline()
+            if stats["inspected_edges"] >= MAX_TRAVERSAL_EDGES:
+                cuts["edge_work_limit"] += 1
+                break
+            stats["inspected_edges"] += 1
+            next_id = str(edge["target_id" if forward else "source_id"])
+            if next_id in visited or (not forward and nodes[next_id].get("node_kind") == "sink"):
+                continue
+            if (
+                dispositions is not None
+                and dispositions.configured
+                and next_id not in goals
+                and not view.has_interprocedural(next_id, direction)
+                and not _is_first_party_source(str(nodes[next_id].get("path") or ""), dispositions)
+            ):
+                continue
+            next_call_hops = call_hops + (0 if str(edge.get("edge_kind") or "CALLS") in _UNCOUNTED_HOP_KINDS else 1)
+            if next_call_hops > max_hops or len(edge_chain) + 1 > 16:
+                cuts["hop_limit"] += 1
+                continue
+            if len(queue) >= MAX_PATH_FRONTIER:
+                cuts["frontier_limit"] += 1
+                continue
+            queue.append((
+                next_id,
+                visited | {next_id},
+                (*node_chain, next_id) if forward else (next_id, *node_chain),
+                (*edge_chain, edge) if forward else (edge, *edge_chain),
+                next_call_hops,
+            ))
+
+    if queue and len(results) >= max_paths:
+        cuts["path_limit"] += len(queue)
+    return finish(results)
+
+
+def interprocedural_path_record(nodes: Mapping[str, Mapping[str, Any]], node_chain: tuple[str, ...],
+                                edge_chain: Sequence[Mapping[str, Any]],
+                                signature: tuple[str, ...]) -> dict[str, Any]:
+    """The published ``cpg_path`` record of one chain. ``edge_chain`` holds full edge records."""
+    start_node = nodes[node_chain[0]]
+    end_node = nodes[node_chain[-1]]
+    hops_out: list[dict[str, Any]] = []
+    doms_out: list[dict[str, Any]] = []
+    seen_doms: set[tuple[str, str]] = set()
+    tiers: list[str] = []
+    for idx, edge in enumerate(edge_chain):
+        s_n = nodes[str(edge["source_id"])]
+        t_n = nodes[str(edge["target_id"])]
+        etier = str(edge.get("resolution_tier") or "syntactic_fallback")
+        tiers.append(etier)
+        hops_out.append(
+            {
+                "step_index": idx,
+                "source_id": str(edge["source_id"]),
+                "source_name": str(s_n.get("name") or ""),
+                "target_id": str(edge["target_id"]),
+                "target_name": str(t_n.get("name") or ""),
+                "edge_kind": str(edge.get("edge_kind") or "CALLS"),
+                "resolution_tier": etier,
+                "path": edge.get("path") or s_n.get("path"),
+                "line": edge.get("line") or s_n.get("start_line"),
+                "edge_id": edge.get("edge_id"),
+                "exact": bool(edge.get("exact")),
+                "evidence": list(edge.get("evidence", ())),
+                "guard_dominators": list(edge.get("guard_dominators", ())),
+            }
+        )
+        for dom in edge.get("guard_dominators", ()):
+            if isinstance(dom, Mapping):
+                cd = _clean_guard_dom(
+                    dom,
+                    default_path=str(s_n.get("path") or ""),
+                    fn_name=str(s_n.get("name") or ""),
+                )
+                key = (cd["node_id"], cd["branch"])
+                if key not in seen_doms:
+                    seen_doms.add(key)
+                    doms_out.append(cd)
+    return {
+        "schema": ALTERNATE_CPG_SCHEMA,
+        "record_type": "cpg_path",
+        "path_id": _cpg_digest("cpg:path", {"chain": list(node_chain), "edges": list(signature)}),
+        "source_id": node_chain[0],
+        "source_name": str(start_node.get("name") or ""),
+        "sink_id": node_chain[-1],
+        "sink_name": str(end_node.get("name") or ""),
+        "sink_class": end_node.get("sink_class"),
+        "language": str(start_node.get("language") or end_node.get("language") or "unknown"),
+        "hop_count": len(hops_out),
+        "entrypoint_linked": bool(
+            start_node.get("is_entrypoint") or start_node.get("node_kind") == "entrypoint"),
+        "resolution_tier": _combine_path_tiers(tiers),
+        "guard_polarities": sorted({d["guard_polarity"] for d in doms_out}),
+        "guard_dominators": doms_out,
+        "hops": hops_out,
+        "exact": all(bool(edge.get("exact")) for edge in edge_chain),
+    }
 
 
 def find_interprocedural_paths(
@@ -4032,447 +4297,21 @@ def find_interprocedural_paths(
     diagnostics: dict[str, Any] | None = None,
     check_deadline: Callable[[], None] | None = None,
     dispositions: SourceDispositions | None = None,
-    runtime_index: Any = None,
+    view: _MappingCpgView | None = None,
 ) -> list[dict[str, Any]]:
     """Deterministic, cycle-safe bounded inter-procedural call+dataflow path finder."""
-    if isinstance(max_hops, bool) or not isinstance(max_hops, int) or not 1 <= max_hops <= 16:
-        raise ValueError("max_hops must be an integer between 1 and 16")
-    if isinstance(max_paths, bool) or not isinstance(max_paths, int) or max_paths < 1:
-        raise ValueError("max_paths must be >= 1")
-    cuts: dict[str, int] = defaultdict(int)
-    stats = diagnostics if diagnostics is not None else {}
-    stats.update(visited_states=0, inspected_edges=0, cuts={}, gaps=[], truncated=False)
+    if view is None:
+        view = _MappingCpgView(cpg, check_deadline)
+    chains = interprocedural_path_chains(
+        view, source=source, sink=sink, sink_class=sink_class, entrypoint_only=entrypoint_only,
+        language=language, max_hops=max_hops, max_paths=max_paths,
+        stats=diagnostics if diagnostics is not None else {},
+        check_deadline=check_deadline, dispositions=dispositions)
+    return [interprocedural_path_record(view.nodes, *chain) for chain in chains]
 
-    if runtime_index is not None:
-        if check_deadline:
-            check_deadline()
-        nodes = runtime_index.nodes_by_id
-        if not nodes:
-            return []
-        lang_filter = canonical_cpg_language(language) if language else None
-        out_edges, cross_language_edge = runtime_index.ensure_interproc()
-    else:
-        nodes = {str(n["node_id"]): n for n in cpg.get("nodes", ()) if isinstance(n, Mapping)}
-        if not nodes:
-            return []
-        lang_filter = canonical_cpg_language(language) if language else None
 
-        out_edges = defaultdict(list)
-        cross_language_edge = False
-        for edge in cpg.get("edges", ()):
-            if check_deadline:
-                check_deadline()
-            if not isinstance(edge, Mapping) or edge.get("edge_kind") not in _INTERPROCEDURAL_EDGE_KINDS:
-                continue
-            src_id = str(edge.get("source_id") or "")
-            dst_id = str(edge.get("target_id") or "")
-            if src_id in nodes and dst_id in nodes:
-                out_edges[src_id].append(edge)
-                if str(nodes[src_id].get("language") or "unknown") != str(
-                    nodes[dst_id].get("language") or "unknown"
-                ):
-                    cross_language_edge = True
-
-    start_ids: list[str] = []
-    for nid in sorted(nodes):
-        n = nodes[nid]
-        nlang = str(n.get("language") or "unknown")
-        if lang_filter and nlang != lang_filter:
-            continue
-        if source is not None:
-            if _match_node_query(n, source) and n["node_kind"] in {"function", "entrypoint"}:
-                start_ids.append(nid)
-        elif entrypoint_only:
-            if n["node_kind"] == "function" and n.get("is_entrypoint"):
-                start_ids.append(nid)
-        else:
-            if n["node_kind"] == "function":
-                start_ids.append(nid)
-
-    target_ids: set[str] = set()
-    for nid, n in nodes.items():
-        nlang = str(n.get("language") or "unknown")
-        if lang_filter and nlang != lang_filter:
-            continue
-        if sink_class is not None and n.get("sink_class") != sink_class:
-            continue
-        if sink is not None:
-            if _match_node_query(n, sink) and n["node_kind"] in {"sink", "function"}:
-                target_ids.add(nid)
-        else:
-            if n["node_kind"] == "sink":
-                target_ids.add(nid)
-
-    if not start_ids or not target_ids:
-        return []
-
-    if lang_filter is None and not cross_language_edge:
-        starts_by_lang: dict[str, list[str]] = defaultdict(list)
-        targets_by_lang: dict[str, int] = defaultdict(int)
-        for sid in start_ids:
-            starts_by_lang[str(nodes[sid].get("language") or "unknown")].append(sid)
-        for tid in target_ids:
-            targets_by_lang[str(nodes[tid].get("language") or "unknown")] += 1
-        active_langs = sorted(
-            lang for lang in starts_by_lang if targets_by_lang.get(lang, 0) > 0 and lang != "unknown"
-        )
-        if len(active_langs) > 1 and "unknown" not in starts_by_lang:
-            merged_results: list[dict[str, Any]] = []
-            total_visited = 0
-            total_inspected = 0
-            for lang in active_langs:
-                rem = max_paths - len(merged_results)
-                if rem <= 0:
-                    cuts["path_limit"] += len(starts_by_lang[lang])
-                    continue
-                lang_diag: dict[str, Any] = {}
-                sub_paths = find_interprocedural_paths(
-                    cpg,
-                    source=source,
-                    sink=sink,
-                    sink_class=sink_class,
-                    entrypoint_only=entrypoint_only,
-                    language=lang,
-                    max_hops=max_hops,
-                    max_paths=rem,
-                    diagnostics=lang_diag,
-                    check_deadline=check_deadline,
-                    dispositions=dispositions,
-                    runtime_index=runtime_index,
-                )
-                merged_results.extend(sub_paths)
-                total_visited += int(lang_diag.get("visited_states", 0))
-                total_inspected += int(lang_diag.get("inspected_edges", 0))
-                for ck, cv in (lang_diag.get("cuts") or {}).items():
-                    cuts[ck] += int(cv)
-            stats.update(
-                visited_states=total_visited,
-                inspected_edges=total_inspected,
-                cuts=dict(cuts),
-                truncated=bool(cuts),
-                gaps=[
-                    f"alternate_cpg_{kind}: {count} unexamined traversal branches"
-                    for kind, count in sorted(cuts.items())
-                ],
-            )
-            return merged_results
-
-    def _emit_path_record(
-        node_chain: tuple[str, ...],
-        edge_chain: tuple[Mapping[str, Any], ...],
-        signature: tuple[str, ...],
-    ) -> dict[str, Any]:
-        start_node = nodes[node_chain[0]]
-        end_node = nodes[node_chain[-1]]
-        hops_out: list[dict[str, Any]] = []
-        doms_out: list[dict[str, Any]] = []
-        seen_doms: set[tuple[str, str]] = set()
-        tiers: list[str] = []
-        for idx, edge in enumerate(edge_chain):
-            s_n = nodes[str(edge["source_id"])]
-            t_n = nodes[str(edge["target_id"])]
-            etier = str(edge.get("resolution_tier") or "syntactic_fallback")
-            tiers.append(etier)
-            hops_out.append(
-                {
-                    "step_index": idx,
-                    "source_id": str(edge["source_id"]),
-                    "source_name": str(s_n.get("name") or ""),
-                    "target_id": str(edge["target_id"]),
-                    "target_name": str(t_n.get("name") or ""),
-                    "edge_kind": str(edge.get("edge_kind") or "CALLS"),
-                    "resolution_tier": etier,
-                    "path": edge.get("path") or s_n.get("path"),
-                    "line": edge.get("line") or s_n.get("start_line"),
-                    "edge_id": edge.get("edge_id"),
-                    "exact": bool(edge.get("exact")),
-                    "evidence": list(edge.get("evidence", ())),
-                    "guard_dominators": list(edge.get("guard_dominators", ())),
-                }
-            )
-            for dom in edge.get("guard_dominators", ()):
-                if isinstance(dom, Mapping):
-                    cd = _clean_guard_dom(
-                        dom,
-                        default_path=str(s_n.get("path") or ""),
-                        fn_name=str(s_n.get("name") or ""),
-                    )
-                    key = (cd["node_id"], cd["branch"])
-                    if key not in seen_doms:
-                        seen_doms.add(key)
-                        doms_out.append(cd)
-        polarities = sorted({d["guard_polarity"] for d in doms_out})
-        ep_linked = bool(
-            start_node.get("is_entrypoint") or start_node.get("node_kind") == "entrypoint"
-        )
-        path_id = _cpg_digest("cpg:path", {"chain": list(node_chain), "edges": list(signature)})
-        return {
-            "schema": ALTERNATE_CPG_SCHEMA,
-            "record_type": "cpg_path",
-            "path_id": path_id,
-            "source_id": node_chain[0],
-            "source_name": str(start_node.get("name") or ""),
-            "sink_id": node_chain[-1],
-            "sink_name": str(end_node.get("name") or ""),
-            "sink_class": end_node.get("sink_class"),
-            "language": str(start_node.get("language") or end_node.get("language") or "unknown"),
-            "hop_count": len(hops_out),
-            "entrypoint_linked": ep_linked,
-            "resolution_tier": _combine_path_tiers(tiers),
-            "guard_polarities": polarities,
-            "guard_dominators": doms_out,
-            "hops": hops_out,
-            "exact": all(bool(edge.get("exact")) for edge in edge_chain),
-        }
-
-    if source is None and sink is not None:
-        valid_start_ids = set(start_ids)
-        if runtime_index is not None:
-            in_edges, _ = runtime_index.ensure_interproc_reverse()
-        else:
-            in_edges = defaultdict(list)
-            for edge_list in out_edges.values():
-                for edge in edge_list:
-                    dst_id = str(edge.get("target_id") or "")
-                    if dst_id in nodes:
-                        in_edges[dst_id].append(edge)
-
-        rev_adj: dict[str, list[Mapping[str, Any]]] = {}
-
-        def _steps_into(dst_id: str) -> list[Mapping[str, Any]]:
-            if dst_id in rev_adj:
-                return rev_adj[dst_id]
-            edge_list = sorted(
-                in_edges.get(dst_id, ()),
-                key=lambda e: (
-                    _TIER_RANK.get(str(e.get("resolution_tier")), 9),
-                    (
-                        0
-                        if _is_first_party_source(str(nodes[str(e["source_id"])].get("path") or ""), dispositions)
-                        else 1
-                    )
-                    if (dispositions is not None and dispositions.configured)
-                    else 0,
-                    0
-                    if str(e["source_id"]) in valid_start_ids
-                    else (1 if str(e["source_id"]) in in_edges else 2),
-                    str(nodes[str(e["source_id"])].get("path") or ""),
-                    int(e.get("line") or nodes[str(e["source_id"])].get("start_line") or 0),
-                    str(e["source_id"]),
-                    str(e.get("edge_kind") or ""),
-                )
-            )
-            dedup_rev: list[Mapping[str, Any]] = []
-            seen_rev_steps: set[tuple[Any, ...]] = set()
-            for e in edge_list:
-                sid = str(e["source_id"])
-                if dst_id in target_ids:
-                    dedup_rev.append(e)
-                    continue
-                if sid not in in_edges and sid not in valid_start_ids:
-                    step_key_rev: tuple[Any, ...] = ("root", sid)
-                else:
-                    gsig = tuple(
-                        (str(d.get("node_id") or ""), str(d.get("branch") or ""))
-                        for d in e.get("guard_dominators", ())
-                        if isinstance(d, Mapping)
-                    )
-                    step_key_rev = ("mid", sid, gsig)
-                if step_key_rev not in seen_rev_steps:
-                    seen_rev_steps.add(step_key_rev)
-                    dedup_rev.append(e)
-            rev_adj[dst_id] = dedup_rev
-            return dedup_rev
-
-        results: list[dict[str, Any]] = []
-        seen_signatures: set[tuple[str, ...]] = set()
-        queue: deque[tuple[str, frozenset[str], tuple[str, ...], tuple[Mapping[str, Any], ...], int]] = deque()
-        for tid in sorted(
-            target_ids,
-            key=lambda i: (str(nodes[i].get("path") or ""), int(nodes[i].get("start_line") or 0), i),
-        ):
-            if len(queue) >= MAX_PATH_FRONTIER:
-                cuts["frontier_limit"] += 1
-                continue
-            queue.append((tid, frozenset({tid}), (tid,), (), 0))
-
-        while queue and len(results) < max_paths:
-            if check_deadline:
-                check_deadline()
-            if stats["visited_states"] >= MAX_PATH_STATES:
-                cuts["work_limit"] += len(queue)
-                break
-            stats["visited_states"] += 1
-            curr_id, visited, node_chain, edge_chain, call_hops = queue.popleft()
-            if edge_chain and curr_id in valid_start_ids:
-                signature = tuple(str(e.get("edge_id")) for e in edge_chain)
-                if signature not in seen_signatures:
-                    seen_signatures.add(signature)
-                    results.append(_emit_path_record(node_chain, edge_chain, signature))
-                    if len(results) >= max_paths:
-                        break
-
-            for edge in _steps_into(curr_id):
-                if check_deadline:
-                    check_deadline()
-                if stats["inspected_edges"] >= MAX_TRAVERSAL_EDGES:
-                    cuts["edge_work_limit"] += 1
-                    break
-                stats["inspected_edges"] += 1
-                prev_id = str(edge["source_id"])
-                if prev_id in visited:
-                    continue
-                if nodes[prev_id].get("node_kind") == "sink":
-                    continue
-                if (
-                    dispositions is not None
-                    and dispositions.configured
-                    and prev_id not in valid_start_ids
-                    and prev_id not in in_edges
-                    and not _is_first_party_source(str(nodes[prev_id].get("path") or ""), dispositions)
-                ):
-                    continue
-                ekind = str(edge.get("edge_kind") or "CALLS")
-                next_call_hops = call_hops + (0 if ekind in {"ENTRYPOINT_TO_FN", "FN_TO_SINK"} else 1)
-                if next_call_hops > max_hops or len(edge_chain) + 1 > 16:
-                    cuts["hop_limit"] += 1
-                    continue
-                if len(queue) >= MAX_PATH_FRONTIER:
-                    cuts["frontier_limit"] += 1
-                    continue
-                queue.append(
-                    (
-                        prev_id,
-                        visited | {prev_id},
-                        (prev_id, *node_chain),
-                        (edge, *edge_chain),
-                        next_call_hops,
-                    )
-                )
-
-        if queue and len(results) >= max_paths:
-            cuts["path_limit"] += len(queue)
-        stats.update(
-            cuts=dict(cuts),
-            truncated=bool(cuts),
-            gaps=[
-                f"alternate_cpg_{kind}: {count} unexamined traversal branches"
-                for kind, count in sorted(cuts.items())
-            ],
-        )
-        return results
-
-    adj: dict[str, list[Mapping[str, Any]]] = {}
-
-    def _steps_from(src_id: str) -> list[Mapping[str, Any]]:
-        if src_id in adj:
-            return adj[src_id]
-        edge_list = sorted(
-            out_edges.get(src_id, ()),
-            key=lambda e: (
-                _TIER_RANK.get(str(e.get("resolution_tier")), 9),
-                0 if str(e["target_id"]) in target_ids else (1 if str(e["target_id"]) in out_edges else 2),
-                str(nodes[str(e["target_id"])].get("path") or ""),
-                int(e.get("line") or nodes[str(e["target_id"])].get("start_line") or 0),
-                str(e["target_id"]),
-                str(e.get("edge_kind") or ""),
-            )
-        )
-        dedup_edges: list[Mapping[str, Any]] = []
-        seen_steps: set[tuple[Any, ...]] = set()
-        for e in edge_list:
-            tid = str(e["target_id"])
-            if tid in target_ids:
-                dedup_edges.append(e)
-                continue
-            if tid not in out_edges:
-                step_key: tuple[Any, ...] = ("leaf", tid)
-            else:
-                gsig = tuple(
-                    (str(d.get("node_id") or ""), str(d.get("branch") or ""))
-                    for d in e.get("guard_dominators", ())
-                    if isinstance(d, Mapping)
-                )
-                step_key = ("mid", tid, gsig)
-            if step_key not in seen_steps:
-                seen_steps.add(step_key)
-                dedup_edges.append(e)
-        adj[src_id] = dedup_edges
-        return dedup_edges
-
-    results = []
-    seen_signatures = set()
-    queue = deque()
-    for sid in sorted(
-        start_ids,
-        key=lambda i: (str(nodes[i].get("path") or ""), int(nodes[i].get("start_line") or 0), i),
-    ):
-        if len(queue) >= MAX_PATH_FRONTIER:
-            cuts["frontier_limit"] += 1
-            continue
-        queue.append((sid, frozenset({sid}), (sid,), (), 0))
-
-    while queue and len(results) < max_paths:
-        if check_deadline:
-            check_deadline()
-        if stats["visited_states"] >= MAX_PATH_STATES:
-            cuts["work_limit"] += len(queue)
-            break
-        stats["visited_states"] += 1
-        curr_id, visited, node_chain, edge_chain, call_hops = queue.popleft()
-        if edge_chain and curr_id in target_ids:
-            signature = tuple(str(e.get("edge_id")) for e in edge_chain)
-            if signature not in seen_signatures:
-                seen_signatures.add(signature)
-                results.append(_emit_path_record(node_chain, edge_chain, signature))
-            if nodes[curr_id]["node_kind"] == "sink":
-                continue
-
-        for edge in _steps_from(curr_id):
-            if check_deadline:
-                check_deadline()
-            if stats["inspected_edges"] >= MAX_TRAVERSAL_EDGES:
-                cuts["edge_work_limit"] += 1
-                break
-            stats["inspected_edges"] += 1
-            nxt_id = str(edge["target_id"])
-            if nxt_id in visited:
-                continue
-            if (
-                dispositions is not None
-                and dispositions.configured
-                and nxt_id not in target_ids
-                and nxt_id not in out_edges
-                and not _is_first_party_source(str(nodes[nxt_id].get("path") or ""), dispositions)
-            ):
-                continue
-            ekind = str(edge.get("edge_kind") or "CALLS")
-            next_call_hops = call_hops + (0 if ekind in {"ENTRYPOINT_TO_FN", "FN_TO_SINK"} else 1)
-            if next_call_hops > max_hops or len(edge_chain) + 1 > 16:
-                cuts["hop_limit"] += 1
-                continue
-            if len(queue) >= MAX_PATH_FRONTIER:
-                cuts["frontier_limit"] += 1
-                continue
-            queue.append(
-                (
-                    nxt_id,
-                    visited | {nxt_id},
-                    (*node_chain, nxt_id),
-                    (*edge_chain, edge),
-                    next_call_hops,
-                )
-            )
-
-    if queue and len(results) >= max_paths:
-        cuts["path_limit"] += len(queue)
-    stats.update(cuts=dict(cuts), truncated=bool(cuts),
-                 gaps=[f"alternate_cpg_{kind}: {count} unexamined traversal branches"
-                       for kind, count in sorted(cuts.items())])
-    return results
-
-def compute_cpg_slice(
-    cpg: Mapping[str, Any],
+def walk_cpg_slice(
+    view: Any,
     *,
     criterion_node_id: str | None = None,
     path: str | None = None,
@@ -4483,125 +4322,50 @@ def compute_cpg_slice(
     edge_kinds: Sequence[str] | None = None,
     max_nodes: int = 100,
     check_deadline: Callable[[], None] | None = None,
-    runtime_index: CpgRuntimeIndex | None = None,
-) -> dict[str, Any]:
-    """Compute a deterministic backward or forward program slice over Alternate CPG."""
+) -> dict[str, Any] | None:
+    """Walk a program slice over ``view``; ``None`` when no node matches the criterion.
+
+    ``nodes`` lists ``(node_id, slice fields)`` in output order. Edges are the view's own records.
+    """
     if direction not in {"backward", "forward"}:
         raise ValueError("direction must be 'backward' or 'forward'")
     if isinstance(max_depth, bool) or not isinstance(max_depth, int) or not 1 <= max_depth <= 16:
         raise ValueError("max_depth must be an integer between 1 and 16")
     if isinstance(max_nodes, bool) or not isinstance(max_nodes, int) or max_nodes < 1:
         raise ValueError("max_nodes must be >= 1")
-    max_depth = min(max_depth, int(cpg.get("max_slice_depth", 16)))
+    max_depth = min(max_depth, view.max_slice_depth)
 
-    allowed_kinds = set(edge_kinds) if edge_kinds else set(CPG_EDGE_KINDS)
+    allowed_kinds = frozenset(edge_kinds or CPG_EDGE_KINDS)
     unknown_kinds = sorted(allowed_kinds - set(CPG_EDGE_KINDS))
     if unknown_kinds:
         raise ValueError("unknown edge_kinds: " + ", ".join(unknown_kinds))
 
-    norm_p = _safe_rel_path(path) if path else None
-    if runtime_index is not None:
-        if check_deadline:
-            check_deadline()
-        nodes = runtime_index.nodes_by_id
-        node_order: Sequence[str] = runtime_index.node_order
-        node_rank = runtime_index.node_rank
-        candidate_nids: Sequence[str] = (
-            runtime_index.nodes_by_path.get(norm_p, ())
-            if (criterion_node_id is None and norm_p and norm_p != "unknown")
-            else node_order
-        )
-    else:
-        nodes = {str(n["node_id"]): n for n in cpg.get("nodes", ()) if isinstance(n, Mapping)}
-        node_order = sorted(nodes, key=lambda nid: (
-            str(nodes[nid].get("path") or ""), int(nodes[nid].get("start_line") or 0), nid))
-        node_rank = {nid: rank for rank, nid in enumerate(node_order)}
-        candidate_nids = node_order
-
-    seeds: list[str] = []
-    for nid in candidate_nids:
-        n = nodes[nid]
-        if criterion_node_id is not None:
-            if _match_node_query(n, criterion_node_id):
-                seeds.append(nid)
-            continue
-        if norm_p and norm_p != "unknown" and n.get("path") != norm_p:
-            continue
-        if function_name and not (
-            _match_node_query(n, function_name)
-            or (n.get("function_id") in nodes and _match_node_query(nodes[str(n["function_id"])], function_name))
-        ):
-            continue
-        if line is not None and not (int(n.get("start_line") or 0) <= line <= int(n.get("end_line") or 0)):
-            continue
-        if norm_p or function_name or line is not None:
-            seeds.append(nid)
-
-    if line is not None and any(nodes[s]["node_kind"] in {"sink", "cfg_block"} for s in seeds):
-        fine = [s for s in seeds if nodes[s]["node_kind"] in {"sink", "cfg_block"}]
-        enc_fns = {
-            str(nodes[s]["function_id"])
-            for s in fine
-            if nodes[s].get("function_id") and str(nodes[s]["function_id"]) in nodes
-        }
-        seeds = sorted(set(fine) | enc_fns)
-
+    if check_deadline:
+        check_deadline()
+    nodes = view.nodes
+    matched, matches = view.slice_seeds(
+        criterion_node_id=criterion_node_id, path=_safe_rel_path(path) if path else None, line=line,
+        function_name=function_name, most=max_nodes if line is None else None)
+    seeds, seed_count = [nid for nid, _kind, _enclosing in matched], matches
+    if line is not None:
+        fine = [(nid, enclosing) for nid, kind, enclosing in matched if kind in {"sink", "cfg_block"}]
+        if fine:
+            seeds = sorted({nid for nid, _ in fine} | {enclosing for _, enclosing in fine if enclosing},
+                           key=view.rank)
+            seed_count = len(seeds)
     if not seeds:
-        return {
-            "direction": direction,
-            "criterion_ids": [],
-            "nodes": [],
-            "edges": [],
-            "guard_dominators": [],
-            "resolution_tiers": [],
-            "truncated": False,
-        }
+        return None
 
-    if runtime_index is not None and allowed_kinds == runtime_index.all_edge_kinds:
-        adj_map: Mapping[str, Sequence[Mapping[str, Any]]] = runtime_index.ensure_slice_adj(direction)
-    else:
-        adj: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-        for edge in cpg.get("edges", ()):
-            if check_deadline:
-                check_deadline()
-            if not isinstance(edge, Mapping) or edge.get("edge_kind") not in allowed_kinds:
-                continue
-            src, dst = str(edge.get("source_id") or ""), str(edge.get("target_id") or "")
-            if src in nodes and dst in nodes:
-                adj[src if direction == "forward" else dst].append(edge)
-
-        if "CALLS" in allowed_kinds:
-            for nid, n in nodes.items():
-                fn_id = str(n.get("function_id") or "")
-                if n["node_kind"] == "cfg_block" and fn_id and fn_id in nodes and fn_id != nid:
-                    bridge = {
-                        "edge_id": f"bridge:{fn_id}:{nid}",
-                        "edge_kind": "FLOWS_TO",
-                        "edge_subtype": "function_entry_bridge",
-                        "source_id": fn_id,
-                        "target_id": nid,
-                        "resolution_tier": str(nodes[fn_id].get("resolution_tier") or "syntactic_fallback"),
-                        "guard_dominators": [],
-                    }
-                    if direction == "backward" and n.get("block_kind") == "entry":
-                        adj[nid].append(bridge)
-                    elif direction == "forward" and n.get("block_kind") == "entry":
-                        adj[fn_id].append(bridge)
-
-        for key in adj:
-            adj[key].sort(
-                key=lambda e: (str(e.get("edge_kind") or ""), str(e.get("source_id") or ""), str(e.get("target_id") or ""))
-            )
-        adj_map = adj
-
+    edges_of = view.slice_edges(direction, allowed_kinds)
     distances: dict[str, int] = {}
     via_edge_kind: dict[str, str] = {}
     via_tier: dict[str, str] = {}
     observed_edges: dict[str, Mapping[str, Any]] = {}
     cuts: dict[str, int] = defaultdict(int)
-    if len(seeds) > max_nodes:
-        cuts["seed_limit"] = len(seeds) - max_nodes
-    seeds = sorted(seeds, key=node_rank.__getitem__)[:max_nodes]
+    if seed_count > max_nodes:
+        cuts["seed_limit"] = seed_count - max_nodes
+    seeds = seeds[:max_nodes]
+    view.load_nodes(seeds)
     for sid in seeds:
         distances[sid] = 0
         via_edge_kind[sid] = "criterion"
@@ -4616,10 +4380,10 @@ def compute_cpg_slice(
         candidate_heap: list[tuple[int, str]] = []
         # Complete a breadth layer before admitting its location-ordered prefix.
         # The bounded heap keeps later pages from inserting earlier results.
-        for curr in frontier:
+        for _curr, edges in edges_of(frontier):
             if check_deadline:
                 check_deadline()
-            for edge in adj_map.get(curr, ()):
+            for edge in edges:
                 if check_deadline:
                     check_deadline()
                 if inspected_edges >= MAX_TRAVERSAL_EDGES:
@@ -4640,16 +4404,16 @@ def compute_cpg_slice(
                     cuts["node_limit"] += 1
                 elif len(candidates) < remaining:
                     candidates[neighbor] = edge
-                    heapq.heappush(candidate_heap, (-node_rank[neighbor], neighbor))
+                    heapq.heappush(candidate_heap, (-view.rank(neighbor), neighbor))
                 else:
-                    if node_rank[neighbor] < -candidate_heap[0][0]:
-                        _, omitted = heapq.heapreplace(candidate_heap, (-node_rank[neighbor], neighbor))
+                    if view.rank(neighbor) < -candidate_heap[0][0]:
+                        _, omitted = heapq.heapreplace(candidate_heap, (-view.rank(neighbor), neighbor))
                         del candidates[omitted]
                         candidates[neighbor] = edge
                     cuts["node_limit"] += 1
             if cuts.get("edge_work_limit"):
                 break
-        frontier = sorted(candidates, key=node_rank.__getitem__)
+        frontier = sorted(candidates, key=view.rank)
         for nid in frontier:
             edge = candidates[nid]
             distances[nid] = dist + 1
@@ -4659,50 +4423,66 @@ def compute_cpg_slice(
             break
         dist += 1
 
-    ordered_ids = sorted(
-        distances,
-        key=lambda nid: (
-            distances[nid],
-            str(nodes[nid].get("path") or ""),
-            int(nodes[nid].get("start_line") or 0),
-            nid,
-        ),
-    )
-    slice_nodes: list[dict[str, Any]] = []
+    ordered_ids = sorted(distances, key=lambda nid: (distances[nid], *_location_order(nid, nodes[nid])))
     doms_out: list[dict[str, Any]] = []
     seen_doms: set[tuple[str, str]] = set()
-    tiers_seen: set[str] = set()
-    for nid in ordered_ids:
-        n = nodes[nid]
-        tier = via_tier[nid]
-        tiers_seen.add(tier)
-        for dom in n.get("guard_dominators", ()):
+    for nid, dominators in view.guard_dominators(ordered_ids):
+        for dom in dominators:
             if isinstance(dom, Mapping):
-                cd = _clean_guard_dom(dom, default_path=str(n.get("path") or ""))
+                cd = _clean_guard_dom(dom, default_path=str(nodes[nid].get("path") or ""))
                 if (cd["node_id"], cd["branch"]) not in seen_doms:
                     seen_doms.add((cd["node_id"], cd["branch"]))
                     doms_out.append(cd)
-        slice_nodes.append(
-            {
-                **n,
-                "distance": distances[nid],
-                "via_edge_kind": via_edge_kind[nid],
-                "slice_resolution_tier": tier,
-            }
-        )
 
     return {
-        "direction": direction,
         "criterion_ids": seeds,
-        "nodes": slice_nodes,
-        "edges": [dict(edge) for edge in observed_edges.values()
+        "nodes": [(nid, {"distance": distances[nid], "via_edge_kind": via_edge_kind[nid],
+                         "slice_resolution_tier": via_tier[nid]}) for nid in ordered_ids],
+        "edges": [edge for edge in observed_edges.values()
                   if str(edge["source_id"]) in distances and str(edge["target_id"]) in distances],
         "guard_dominators": doms_out,
-        "resolution_tiers": sorted(tiers_seen),
+        "resolution_tiers": sorted({via_tier[nid] for nid in ordered_ids}),
         "truncated": any(cuts.values()),
         "cuts": {kind: count for kind, count in cuts.items() if count},
         "gaps": [f"alternate_cpg_{kind}: {count} unexamined slice branches"
                  for kind, count in sorted(cuts.items()) if count],
+    }
+
+
+def compute_cpg_slice(
+    cpg: Mapping[str, Any],
+    *,
+    criterion_node_id: str | None = None,
+    path: str | None = None,
+    line: int | None = None,
+    function_name: str | None = None,
+    direction: str = "backward",
+    max_depth: int = 8,
+    edge_kinds: Sequence[str] | None = None,
+    max_nodes: int = 100,
+    check_deadline: Callable[[], None] | None = None,
+) -> dict[str, Any]:
+    """Compute a deterministic backward or forward program slice over Alternate CPG."""
+    view = _MappingCpgView(cpg, check_deadline)
+    walk = walk_cpg_slice(
+        view, criterion_node_id=criterion_node_id, path=path, line=line, function_name=function_name,
+        direction=direction, max_depth=max_depth, edge_kinds=edge_kinds, max_nodes=max_nodes,
+        check_deadline=check_deadline)
+    if walk is None:
+        return {
+            "direction": direction,
+            "criterion_ids": [],
+            "nodes": [],
+            "edges": [],
+            "guard_dominators": [],
+            "resolution_tiers": [],
+            "truncated": False,
+        }
+    return {
+        "direction": direction,
+        **walk,
+        "nodes": [{**view.nodes[nid], **fields} for nid, fields in walk["nodes"]],
+        "edges": [dict(edge) for edge in walk["edges"]],
     }
 
 
@@ -5932,77 +5712,102 @@ def publish_alternate_cpg(
     return summary_doc, shard_identity
 
 
-def load_cpg_from_sqlite(database: sqlite3.Connection, *,
-                         check_deadline: Callable[[], None] | None = None) -> dict[str, Any]:
-    """Reconstruct the Alternate CPG graph from an opened ``alternate-cpg`` SQLite shard."""
-    loads = json.loads
-    nodes: list[dict[str, Any]] = []
-    paths: list[dict[str, Any]] = []
-    settings: dict[str, int] = {}
-    settings_row = database.execute(
+def read_cpg_settings(database: sqlite3.Connection) -> dict[str, int]:
+    """The graph settings stored with the first record that carries them."""
+    row = database.execute(
         "SELECT json_extract(payload_json, '$.cpg_settings') FROM entities "
         "WHERE json_type(payload_json, '$.cpg_settings')='object' LIMIT 1"
     ).fetchone()
-    if settings_row and settings_row[0]:
-        for key, value in loads(settings_row[0]).items():
-            settings[key] = int(value)
+    return {key: int(value) for key, value in json.loads(row[0]).items()} if row and row[0] else {}
 
-    ent_sql = (
-        "SELECT identity, "
-        "json_extract(payload_json, '$.cpg_node_json'), "
-        "json_extract(payload_json, '$.cpg_path_json'), "
+
+def _cpg_rows(database: sqlite3.Connection, table: str, key: str, select: str, only: Iterable[str] | None,
+              check_deadline: Callable[[], None] | None) -> Iterator[Any]:
+    if only is None:
+        page = f"(SELECT {key}, payload_json FROM {table} WHERE {key} > ? ORDER BY {key} LIMIT 500)"
+        after = ""
+        while rows := read_packed(database, f"{key}, {select}", page, (after,)):
+            if check_deadline:
+                check_deadline()
+            yield from rows
+            after = max(row[0] for row in rows)
+        return
+    chosen = sorted(set(only))
+    for at in range(0, len(chosen), 500):
+        if check_deadline:
+            check_deadline()
+        yield from read_packed(database, f"{key}, {select}", f"{table} WHERE {key} IN (SELECT value FROM json_each(?))",
+                               (json.dumps(chosen[at:at + 500]),))
+
+
+def iter_cpg_records(database: sqlite3.Connection, settings: dict[str, int], *,
+                     only: Iterable[str] | None = None,
+                     check_deadline: Callable[[], None] | None = None) -> Iterator[tuple[str, str, dict[str, Any]]]:
+    """``(entity ID, "cpg_node" or "cpg_path", record)`` from a published shard, one at a time."""
+    select = (
+        "json_extract(payload_json, '$.cpg_node_json') || '', "
+        "json_extract(payload_json, '$.cpg_path_json') || '', "
         "CASE WHEN json_type(payload_json, '$.cpg_node')='object' "
         "OR json_type(payload_json, '$.cpg_path')='object' "
-        "THEN payload_json ELSE NULL END "
-        "FROM entities"
+        "THEN payload_json ELSE NULL END"
     )
-    for idx, row in enumerate(database.execute(ent_sql)):
-        if check_deadline and (idx & 511) == 0:
-            check_deadline()
+    for row in _cpg_rows(database, "entities", "identity", select, only, check_deadline):
         ident, node_j, path_j, fallback_p = row[0], row[1], row[2], row[3]
         if isinstance(node_j, str):
-            node = loads(node_j)
+            node = json.loads(node_j)
             node.setdefault("logical_id", ident)
-            nodes.append(node)
+            yield ident, "cpg_node", node
         elif isinstance(path_j, str):
-            paths.append(loads(path_j))
+            yield ident, "cpg_path", json.loads(path_j)
         elif fallback_p is not None:
-            pl = loads(fallback_p)
+            pl = json.loads(fallback_p)
             rec_t = pl.get("cpg_record")
             if rec_t == "cpg_node" and isinstance(pl.get("cpg_node"), Mapping):
                 node = dict(pl["cpg_node"])
                 node.setdefault("logical_id", ident)
                 for key, value in (pl.get("cpg_settings") or {}).items():
                     settings[key] = min(settings.get(key, int(value)), int(value))
-                nodes.append(node)
+                yield ident, "cpg_node", node
             elif rec_t == "cpg_path" and isinstance(pl.get("cpg_path"), Mapping):
-                paths.append(dict(pl["cpg_path"]))
+                yield ident, "cpg_path", dict(pl["cpg_path"])
 
-    edges: list[dict[str, Any]] = []
-    rel_sql = (
-        "SELECT COALESCE("
+
+def iter_cpg_edges(database: sqlite3.Connection, *, only: Iterable[str] | None = None,
+                   check_deadline: Callable[[], None] | None = None) -> Iterator[tuple[str, int, dict[str, Any]]]:
+    """``(relation ID, position in that relation, edge)`` from a published shard, one at a time."""
+    select = (
+        "COALESCE("
         "json_extract(payload_json, '$.cpg_edges_json'), "
-        "json_extract(payload_json, '$.cpg_edges')) "
-        "FROM relations"
+        "json_extract(payload_json, '$.cpg_edges')) || ''"
     )
-    for idx, row in enumerate(database.execute(rel_sql)):
-        if check_deadline and (idx & 511) == 0:
-            check_deadline()
-        raw_edges = row[0]
-        if not raw_edges:
-            continue
-        records = loads(raw_edges)
+    for row in _cpg_rows(database, "relations", "relation_id", select, only, check_deadline):
+        records = json.loads(row[1]) if row[1] else None
         if not isinstance(records, list):
             continue
-        for edge in records:
+        for position, edge in enumerate(records):
             edge.setdefault("exact", False)
             edge.setdefault("evidence", [])
-            edges.append(edge)
+            yield row[0], position, edge
 
-    nodes.sort(key=lambda n: n["node_id"])
-    edges.sort(key=lambda e: e["edge_id"])
-    paths.sort(key=lambda p: p["path_id"])
-    return {"schema": ALTERNATE_CPG_SCHEMA, "nodes": nodes, "edges": edges, "paths": paths, **settings}
+
+def load_cpg_from_sqlite(database: sqlite3.Connection, *,
+                         check_deadline: Callable[[], None] | None = None) -> dict[str, Any]:
+    """Reconstruct the whole Alternate CPG graph from an opened ``alternate-cpg`` SQLite shard.
+
+    A C++ graph takes minutes and gigabytes this way. Lookups read ``appsec_review.retrieval.cpg_index``.
+    """
+    settings = read_cpg_settings(database)
+    records: dict[str, list[dict[str, Any]]] = {"cpg_node": [], "cpg_path": []}
+    for _identity, record_type, record in iter_cpg_records(database, settings, check_deadline=check_deadline):
+        records[record_type].append(record)
+    edges = [edge for _relation, _position, edge in iter_cpg_edges(database, check_deadline=check_deadline)]
+    return {
+        "schema": ALTERNATE_CPG_SCHEMA,
+        "nodes": sorted(records["cpg_node"], key=lambda n: n["node_id"]),
+        "edges": sorted(edges, key=lambda e: e["edge_id"]),
+        "paths": sorted(records["cpg_path"], key=lambda p: p["path_id"]),
+        **settings,
+    }
 
 from .syntactic_models import (  # noqa: E402
     METHOD_SYNTACTIC_MODEL,

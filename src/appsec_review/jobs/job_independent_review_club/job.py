@@ -314,6 +314,7 @@ def open_club_retrieval_core(
         )
         try:
             core.warm_shard_digests()
+            core.prepare_graph_lookup()
         except BaseException:
             core.close()
             raise
@@ -337,6 +338,7 @@ def open_club_retrieval_core(
         try:
             core.view_identity = read_view_sha256
             core.warm_shard_digests()
+            core.prepare_graph_lookup()
         except BaseException:
             core.close()
             raise

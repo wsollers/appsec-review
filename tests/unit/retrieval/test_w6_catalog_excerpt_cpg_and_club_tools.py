@@ -502,6 +502,7 @@ def test_m2_14_query_call_paths_sink_up_reverse_bfs_beats_alphabetical_frontier(
         cpg_doc, job_id="job_code_graph_index", unit_id="test",
     )
     core = _open_core(runs, run_root, tmp_path, [cpg_idx])
+    core.prepare_graph_lookup()
     queried = core.query_call_paths(source=None, sink="append_segment", max_hops=3, limit=10)
     assert len(queried["results"]) == 2
     assert queried["results"][1]["source_name"] == "handle_packet"
@@ -583,6 +584,7 @@ def test_m2_01_m2_02_club_verifier_callers_and_sast_blind_tool_grants(tmp_path: 
         entities=[EntityRecord(bin_fn_id, "verify_ticket", "udp::verify_ticket(int)", "", {"demangled_name": "udp::verify_ticket(int)"}, loc_callee)],
     )
     core = _open_core(runs, run_root, target, [cpg_idx, graph_shard, art_shard, comp_shard, bs_shard])
+    core.prepare_graph_lookup()
 
     for cand_eid in (callee_sym.value, exe_id.value, bin_fn_id.value):
         c_ids, c_edges = lookup_sast_blind_caller_entities(core, [cand_eid, obs_id.value])
