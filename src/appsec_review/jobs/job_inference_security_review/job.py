@@ -1390,6 +1390,12 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             finally:
                 if ctx is not None and hasattr(ctx.core, "close"):
                     ctx.core.close()
+            for package_id, reason in ctx.lookup_gaps() if ctx is not None else ():
+                unit.job.record_gap(
+                    producer_gap(GapCode.INPUT_UNAVAILABLE, reason[:500], unit_id=unit.unit_id,
+                                 scope_id=package_id, retryable=False),
+                    unit_id=unit.unit_id, code=GapCode.INPUT_UNAVAILABLE.value, retryable=False,
+                )
             return _publish_lane_document(
                 unit,
                 lane=lane,

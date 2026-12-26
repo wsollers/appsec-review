@@ -1,10 +1,11 @@
 """Bounded Turn-0 pre-inlining of first-party DWARF/PDB TYPE_LAYOUT and INLINE_FRAME facts."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
-from contextlib import ExitStack, closing
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import ExitStack, closing, contextmanager
 import json
 import re
+import sqlite3
 import time
 from typing import Any
 
@@ -19,6 +20,7 @@ from appsec_review.retrieval.model import LogicalIdentity
 
 MAX_COMPILED_DEBUG_RECORDS = 16
 MAX_COMPILED_DEBUG_BYTES = 2_048
+COMPILED_DEBUG_LOOKUP_SECONDS = 120.0
 _MAX_MEMBERS_PER_LAYOUT = 12
 _AGGREGATE_TYPE_KINDS = frozenset({
     "structure_type",
@@ -236,6 +238,74 @@ def _utf8_json_bytes(value: Any) -> int:
     return len(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
 
 
+class _LookupBudgetExceeded(Exception):
+    pass
+
+
+@contextmanager
+def _lookup_budget(gaps: list[str]) -> Iterator[None]:
+    """Leave the shard loop when its time budget runs out, naming the gap; other errors pass through."""
+    try:
+        yield
+    except (_LookupBudgetExceeded, sqlite3.OperationalError) as exc:
+        if isinstance(exc, sqlite3.OperationalError) and str(exc) != "interrupted":
+            raise
+        gaps.append(f"debug symbol layout lookup stopped at its {COMPILED_DEBUG_LOOKUP_SECONDS:g} s time budget; "
+                    "layouts and inline frames of the remaining shards are missing")
+
+
+def _shard_name(shard: Any) -> str:
+    return str(shard.get("shard_id") or "unknown")[:120] if isinstance(shard, Mapping) else "unknown"
+
+
+def _in(values: Sequence[str]) -> str:
+    return "(" + ",".join("?" for _ in values) + ")"
+
+
+def _shard_artifacts(db: sqlite3.Connection) -> list[str]:
+    """The shard's artifacts, one index step each, so parent keys can be looked up instead of scanned for."""
+    return [row[0] for row in db.execute(
+        "WITH RECURSIVE a(x) AS (SELECT min(artifact_identity) FROM debug_symbol_records UNION ALL "
+        "SELECT (SELECT min(artifact_identity) FROM debug_symbol_records WHERE artifact_identity > a.x) "
+        "FROM a WHERE a.x IS NOT NULL) SELECT x FROM a WHERE x IS NOT NULL"
+    )]
+
+
+def _matching_records(
+    kinds: Sequence[str],
+    *,
+    sources: Sequence[str] = (),
+    paths: Sequence[str] = (),
+    names: Sequence[str] = (),
+    parents: Sequence[str] = (),
+    artifacts: Sequence[str] = (),
+) -> tuple[str, list[str]]:
+    """The condition "kind matches and (source OR path OR name OR parent matches)" as a union of index lookups.
+
+    Written as one ``OR``, SQLite reads every record of the kind; a linked program has tens of thousands.
+    The ``+`` keeps it from doing the same for the parents.
+    """
+    selects: list[str] = []
+    args: list[str] = [*kinds]
+    if sources:
+        selects.append(f"SELECT identity FROM debug_symbol_records WHERE source_identity IN {_in(sources)} "
+                       f"AND record_kind IN {_in(kinds)}")
+        args.extend((*sources, *kinds))
+    if paths:
+        selects.append(f"SELECT entity_id FROM locations WHERE path IN {_in(paths)}")
+        args.extend(paths)
+    if names:
+        selects.append(f"SELECT identity FROM entities WHERE name IN {_in(names)}")
+        args.extend(names)
+    if parents and artifacts:
+        selects.append(f"SELECT identity FROM debug_symbol_records WHERE artifact_identity IN {_in(artifacts)} "
+                       f"AND parent_key IN {_in(parents)} AND +record_kind IN {_in(kinds)}")
+        args.extend((*artifacts, *parents, *kinds))
+    if not selects:
+        return "", []
+    return f"d.record_kind IN {_in(kinds)} AND d.identity IN ({' UNION '.join(selects)})", args
+
+
 def build_compiled_debug_layouts(
     core: Any,
     *,
@@ -245,10 +315,13 @@ def build_compiled_debug_layouts(
     type_candidates: Sequence[str] = (),
     max_records: int = MAX_COMPILED_DEBUG_RECORDS,
     max_bytes: int = MAX_COMPILED_DEBUG_BYTES,
+    gaps_out: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
     """Query accepted ``debug_symbols`` shards for compact first-party ``TYPE_LAYOUT`` and ``INLINE_FRAME`` facts.
 
     Enforces ``<= max_records`` (default 16) and ``<= max_bytes`` (default 2,048 UTF-8 JSON bytes).
+    A shard that cannot be opened, or a time budget that runs out, is named in ``gaps_out``; the facts found
+    in the other shards are still returned.
     """
     if core is None or max_records <= 0 or max_bytes <= 2:
         return [], ()
@@ -283,18 +356,25 @@ def build_compiled_debug_layouts(
     if not path_variants and not valid_source_ids and not fn_set and not type_cand_set:
         return [], ()
 
-    deadline = time.monotonic() + 5.0
+    deadline = time.monotonic() + COMPILED_DEBUG_LOOKUP_SECONDS
+    gaps = gaps_out if gaps_out is not None else []
     layout_candidates: list[tuple[tuple[int, int, str, str], str, dict[str, Any]]] = []
     inline_candidates: list[tuple[tuple[int, str, int, str], str, dict[str, Any]]] = []
     seen_layouts: set[tuple[str, int]] = set()
     seen_inlines: set[tuple[str, str, str, int]] = set()
 
-    with ExitStack() as stack:
+    with _lookup_budget(gaps), ExitStack() as stack:
         for shard in shards:
+            if time.monotonic() > deadline:
+                raise _LookupBudgetExceeded
             try:
                 db = stack.enter_context(closing(raw_core._database(shard, deadline)))
-            except Exception:
+            except Exception as exc:
+                if time.monotonic() > deadline:
+                    raise _LookupBudgetExceeded from exc
+                gaps.append(f"debug symbol shard {_shard_name(shard)} could not be opened ({type(exc).__name__})")
                 continue
+            artifacts = _shard_artifacts(db)
 
             matched_source_ids: set[str] = set(valid_source_ids)
             if path_variants:
@@ -313,31 +393,18 @@ def build_compiled_debug_layouts(
             scoped_fn_By_native: dict[tuple[str, str], str] = {}
             referenced_type_names: set[str] = set(type_cand_set) | set(type_cand_unqual)
 
-            sym_clauses: list[str] = []
-            sym_args: list[Any] = []
-            if matched_source_ids:
-                ph = ",".join("?" for _ in matched_source_ids)
-                sym_clauses.append(f"d.source_identity IN ({ph})")
-                sym_args.extend(sorted(matched_source_ids))
-            if path_variants:
-                ph = ",".join("?" for _ in path_variants)
-                sym_clauses.append(f"l.path IN ({ph})")
-                sym_args.extend(path_variants)
-            if fn_unqual_set:
-                ph = ",".join("?" for _ in fn_unqual_set)
-                sym_clauses.append(f"e.name IN ({ph})")
-                sym_args.extend(sorted(fn_unqual_set))
-
-            if sym_clauses:
+            sym_where, sym_args = _matching_records(
+                ("compilation_unit", "symbol"),
+                sources=sorted(matched_source_ids), paths=path_variants, names=sorted(fn_unqual_set),
+            )
+            if sym_where:
                 sym_sql = (
                     "SELECT d.artifact_identity, d.record_kind, d.native_key, d.parent_key, "
                     "e.name, e.payload_json, l.path "
                     "FROM debug_symbol_records d "
                     "JOIN entities e ON e.identity = d.identity "
                     "LEFT JOIN locations l ON l.entity_id = d.identity "
-                    "WHERE d.record_kind IN ('compilation_unit', 'symbol') "
-                    "AND (" + " OR ".join(sym_clauses) + ") "
-                    "ORDER BY d.identity LIMIT 256"
+                    f"WHERE {sym_where} ORDER BY d.identity LIMIT 256"
                 )
                 for art_id, rkind, nkey, pkey, ename, pjson, lpath in db.execute(sym_sql, sym_args):
                     if lpath and (is_system_or_builtin_path(lpath) or is_third_party_path(lpath)):
@@ -356,37 +423,20 @@ def build_compiled_debug_layouts(
                             referenced_type_names.update(_extract_signature_type_tokens(pdata.get("signature")))
 
             # Query candidate TYPE_LAYOUT rows in scoped files, CUs, or referenced type names.
-            tl_clauses: list[str] = []
-            tl_args: list[Any] = []
-            if matched_source_ids:
-                ph = ",".join("?" for _ in matched_source_ids)
-                tl_clauses.append(f"d.source_identity IN ({ph})")
-                tl_args.extend(sorted(matched_source_ids))
-            if path_variants:
-                ph = ",".join("?" for _ in path_variants)
-                tl_clauses.append(f"l.path IN ({ph})")
-                tl_args.extend(path_variants)
-            if scoped_cu_pairs:
-                cu_keys = sorted({ck for _, ck in scoped_cu_pairs})[:64]
-                ph = ",".join("?" for _ in cu_keys)
-                tl_clauses.append(f"d.parent_key IN ({ph})")
-                tl_args.extend(cu_keys)
-            if referenced_type_names:
-                ref_names = sorted(n for n in referenced_type_names if 1 <= len(n) <= 160)[:64]
-                if ref_names:
-                    ph = ",".join("?" for _ in ref_names)
-                    tl_clauses.append(f"e.name IN ({ph})")
-                    tl_args.extend(ref_names)
-
-            if tl_clauses:
+            tl_where, tl_args = _matching_records(
+                ("type_layout",),
+                sources=sorted(matched_source_ids), paths=path_variants,
+                names=sorted(n for n in referenced_type_names if 1 <= len(n) <= 160)[:64],
+                parents=sorted({ck for _, ck in scoped_cu_pairs})[:64], artifacts=artifacts,
+            )
+            if tl_where:
                 tl_sql = (
                     "SELECT d.identity, d.artifact_identity, d.source_identity, d.parent_key, "
                     "e.name, e.payload_json, l.path, l.start_line "
                     "FROM debug_symbol_records d "
                     "JOIN entities e ON e.identity = d.identity "
                     "LEFT JOIN locations l ON l.entity_id = d.identity "
-                    "WHERE d.record_kind = 'type_layout' AND (" + " OR ".join(tl_clauses) + ") "
-                    "ORDER BY d.identity LIMIT 256"
+                    f"WHERE {tl_where} ORDER BY d.identity LIMIT 256"
                 )
                 for eid, art_id, src_id, pkey, ename, pjson, lpath, sline in db.execute(tl_sql, tl_args):
                     try:
@@ -440,23 +490,12 @@ def build_compiled_debug_layouts(
                     layout_candidates.append((sort_key, eid, formatted))
 
             # Query candidate INLINE_FRAME rows in scoped files or functions.
-            if_clauses: list[str] = []
-            if_args: list[Any] = []
-            if matched_source_ids:
-                ph = ",".join("?" for _ in matched_source_ids)
-                if_clauses.append(f"d.source_identity IN ({ph})")
-                if_args.extend(sorted(matched_source_ids))
-            if path_variants:
-                ph = ",".join("?" for _ in path_variants)
-                if_clauses.append(f"l.path IN ({ph})")
-                if_args.extend(path_variants)
-            if scoped_fn_By_native:
-                fn_nkeys = sorted({nk for _, nk in scoped_fn_By_native})[:64]
-                ph = ",".join("?" for _ in fn_nkeys)
-                if_clauses.append(f"d.parent_key IN ({ph})")
-                if_args.extend(fn_nkeys)
-
-            if if_clauses:
+            if_where, if_args = _matching_records(
+                ("inline_frame",),
+                sources=sorted(matched_source_ids), paths=path_variants,
+                parents=sorted({nk for _, nk in scoped_fn_By_native})[:64], artifacts=artifacts,
+            )
+            if if_where:
                 if_sql = (
                     "SELECT d.identity, d.artifact_identity, d.parent_key, "
                     "e.name, e.payload_json, l.path, l.start_line, p_ent.name "
@@ -466,8 +505,7 @@ def build_compiled_debug_layouts(
                     "LEFT JOIN debug_symbol_records p_rec "
                     "  ON p_rec.artifact_identity = d.artifact_identity AND p_rec.native_key = d.parent_key "
                     "LEFT JOIN entities p_ent ON p_ent.identity = p_rec.identity "
-                    "WHERE d.record_kind = 'inline_frame' AND (" + " OR ".join(if_clauses) + ") "
-                    "ORDER BY d.identity LIMIT 128"
+                    f"WHERE {if_where} ORDER BY d.identity LIMIT 128"
                 )
                 for eid, art_id, pkey, ename, pjson, lpath, sline, parent_ename in db.execute(if_sql, if_args):
                     try:

@@ -931,6 +931,12 @@ class ReviewContext:
                 cached = self._views.setdefault(work.package_id, cached)
         return cached
 
+    def lookup_gaps(self) -> tuple[tuple[str, str], ...]:
+        """(package ID, text) of every evidence lookup that failed while the package views were built."""
+        with self._lock:
+            views = sorted(self._views.items())
+        return tuple((package_id, text) for package_id, view in views for text in view.lookup_gaps)
+
     @retrieval_caller(job_id="job_inference_security_review", caller_kind="identity_resolution", if_unset=True)
     def resolves(self, identity: str) -> bool:
         with self._lock:
