@@ -182,6 +182,7 @@ class _StreamingAnalysisIndexBuilder(IndexBuilder):
             for pragma in (
                 # Entity rows run past the quarter-page limit a 4 KiB page keeps inline, so each one
                 # took a whole overflow page and the shard doubled in size.
+                "PRAGMA page_size=16384",
                 "PRAGMA journal_mode=OFF",
                 "PRAGMA synchronous=OFF",
                 "PRAGMA locking_mode=EXCLUSIVE",
