@@ -97,6 +97,25 @@ def native_cache_job(action, calls, *, releases=None):
                output_validators=(check_output,))
 
 
+def test_shared_reader_parses_the_plan_once_and_still_rejects_a_changed_action(tmp_path, monkeypatch):
+    from appsec_review.jobs.build_topology_artifacts import AcceptedPlanReader
+    from appsec_review.jobs.job_target_analysis_plan import job as plan_job
+    _, root, graph, action = accepted_native(tmp_path)
+    loads = []
+    real = plan_job.load_accepted_plan
+    monkeypatch.setattr(plan_job, "load_accepted_plan",
+                        lambda *args, **kwargs: loads.append(1) or real(*args, **kwargs))
+    reader = AcceptedPlanReader(root)
+    expected = guard_action(root, action, graph=graph)
+    loads.clear()
+    assert [guard_action(root, action, graph=graph, reader=reader) for _ in range(3)] == [expected] * 3
+    assert loads == [1]
+    changed = copy.deepcopy(action)
+    changed["recipe"]["build_commands"][0].append("-g")
+    with pytest.raises(ValueError, match="matching immutable refinement"):
+        guard_action(root, changed, reader=reader)
+
+
 def test_late_recipe_gets_new_accepted_sidecar_without_mutating_source_plan(tmp_path):
     runner, root, graph, first = accepted_native(tmp_path)
     before = graph.copy()

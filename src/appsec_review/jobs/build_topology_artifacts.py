@@ -203,10 +203,37 @@ def load_refinement(run_root: Path, receipt: Mapping[str, Any], *, graph=None, p
     return refinement
 
 
+class AcceptedPlanReader:
+    """The accepted plan and its verified refinements, each read once for a batch of guards.
+
+    A large target's plan takes gigabytes to parse, and every action in a batch is checked against
+    the same immutable plan. Keep an instance only for the duration of one batch.
+    """
+
+    def __init__(self, run_root: Path) -> None:
+        self._root = Path(run_root)
+        self._plan: Mapping[str, Any] | None = None
+        self._refinements: dict[bytes, Mapping[str, Any]] = {}
+
+    def plan(self) -> Mapping[str, Any]:
+        if self._plan is None:
+            from appsec_review.jobs.job_target_analysis_plan.job import load_accepted_plan
+            self._plan = load_accepted_plan(self._root)
+        return self._plan
+
+    def refinement(self, receipt: Mapping[str, Any]) -> Mapping[str, Any]:
+        key = canonical_json(receipt)
+        if key not in self._refinements:
+            plan = self.plan()
+            self._refinements[key] = load_refinement(
+                self._root, receipt, graph=plan["build_topology"]["executable_graph"], plan=plan)
+        return self._refinements[key]
+
+
 def _guard_recipe(run_root: Path, action: Mapping[str, Any], *, graph=None,
-                  configuration=None, releases=None):
-    from appsec_review.jobs.job_target_analysis_plan.job import load_accepted_plan
-    plan = load_accepted_plan(Path(run_root))
+                  configuration=None, releases=None, reader: AcceptedPlanReader | None = None):
+    reader = reader or AcceptedPlanReader(run_root)
+    plan = reader.plan()
     accepted_graph = plan["build_topology"]["executable_graph"]
     if accepted_graph["schema"] != BUILD_TOPOLOGY_SCHEMA:
         raise ValueError("graph/1 remains audit-only and requires accepted replanning before execution or reuse")
@@ -217,7 +244,7 @@ def _guard_recipe(run_root: Path, action: Mapping[str, Any], *, graph=None,
     receipt = action.get("topology_refinement")
     if not isinstance(receipt, Mapping):
         raise ValueError("execution requires an accepted recipe-bound refinement")
-    refinement = load_refinement(run_root, receipt, graph=accepted_graph, plan=plan)
+    refinement = reader.refinement(receipt)
     if releases is not None and refinement["releases"] != dict(releases):
         raise ValueError("execution releases differ from the accepted refinement")
     if configuration is not None:
@@ -263,9 +290,10 @@ def _guard_recipe(run_root: Path, action: Mapping[str, Any], *, graph=None,
 
 
 def guard_action(run_root: Path, action: Mapping[str, Any], *, graph=None,
-                 configuration=None, releases=None, image_identity=None) -> Mapping[str, Any]:
-    bound, refinement = _guard_recipe(run_root, action, graph=graph,
-                                     configuration=configuration, releases=releases)
+                 configuration=None, releases=None, image_identity=None,
+                 reader: AcceptedPlanReader | None = None) -> Mapping[str, Any]:
+    bound, refinement = _guard_recipe(run_root, action, graph=graph, configuration=configuration,
+                                     releases=releases, reader=reader)
     image_value = action.get("image")
     if image_value is not None and not isinstance(image_value, Mapping):
         raise ValueError("dispatch image must be an immutable image record")

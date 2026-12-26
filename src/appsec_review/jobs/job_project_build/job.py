@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -1646,7 +1646,13 @@ def _execute_native_probe_with_repairs(
     }, executed_entry)
 
 
-def load_accepted_builds(run_root: Path, *, for_execution: bool = False) -> Mapping[str, Any]:
+def load_accepted_builds(run_root: Path, *, for_execution: bool = False,
+                         families: Collection[str] | None = None) -> Mapping[str, Any]:
+    """Load the accepted dispatches; ``for_execution`` also guards them against the accepted plan.
+
+    ``families`` limits that guard to the dispatches the caller will execute. The returned document
+    is always complete, so a caller that passes it must not execute any other family.
+    """
     accepted = accepted_handoff(run_root, "job_project_build")
     if accepted is None:
         raise ValueError("job_project_build has no accepted handoff")
@@ -1693,9 +1699,11 @@ def load_accepted_builds(run_root: Path, *, for_execution: bool = False) -> Mapp
     if type(for_execution) is not bool:
         raise ValueError("project-build execution reader mode must be explicit")
     if for_execution:
-        from appsec_review.jobs.build_topology_artifacts import guard_cache_action
+        from appsec_review.jobs.build_topology_artifacts import AcceptedPlanReader, guard_cache_action
+        reader = AcceptedPlanReader(run_root)
         for dispatch in document.get("build_dispatches", ()):
-            guard_cache_action(run_root, dispatch, graph=document["execution_graph"])
+            if families is None or dispatch.get("family") in families:
+                guard_cache_action(run_root, dispatch, graph=document["execution_graph"], reader=reader)
     handoff_sha = str(accepted.get("attempt_id") or accepted.get("handoff_sha256") or artifact_sha)
     return {**document, "project_build_handoff_sha256": handoff_sha,
             "project_build_artifact_sha256": artifact_sha}

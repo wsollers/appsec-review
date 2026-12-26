@@ -283,7 +283,7 @@ def _dispatches(
     integrity boundaries. Probe, image, recipe, and dependency validation is family-owned so one
     producer cannot fail unrelated language lanes.
     """
-    accepted = load_accepted_builds(unit.job.run_root, for_execution=True)
+    accepted = load_accepted_builds(unit.job.run_root, for_execution=True, families=families)
     iterative = accepted.get("execution_mode") == "iterative"
     reject_swift_derived(
         accepted, enabled=swift_enabled_from_run(unit.job.run_root),
