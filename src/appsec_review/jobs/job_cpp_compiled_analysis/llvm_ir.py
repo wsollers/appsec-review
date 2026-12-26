@@ -20,7 +20,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 MAX_BLOCKS = 4000
-MAX_DEF_USE = 400
+MAX_DEF_USE = 4000
 MAX_CALLS = 2000
 
 _META = re.compile(r"^!(\d+)\s*=\s*(?:distinct\s+)?!(\w+)\((.*)\)\s*$")

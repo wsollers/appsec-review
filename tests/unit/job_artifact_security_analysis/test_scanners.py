@@ -53,6 +53,28 @@ def test_runner_applies_job_execution_bounds_without_widening_catalog(tmp_path, 
         runner("syft", tmp_path / "input", {"canonical_identity": "fixture:input"}, timeout, limit)
 
 
+def test_only_a_tool_with_its_own_execution_limit_runs_past_the_central_timeout(tmp_path, monkeypatch):
+    runner = ContainerScannerRunner(ROOT, tmp_path, tmp_path / "scratch")
+    monkeypatch.setattr(runner, "identity", lambda *args: {"scanner": "fixture"})
+    monkeypatch.setattr(runner, "_cve_bin_tool_mounts", lambda *args, **kwargs: ())
+    runner._feeds["cve_bin_tool"] = {"directory": tmp_path}
+    limits = {}
+
+    class Captured(Exception):
+        pass
+
+    def execute(executor, request):
+        limits[request.tool_id] = executor.catalog.tool(request.tool_id).timeout_seconds
+        raise Captured
+
+    monkeypatch.setattr(ContainerExecutor, "execute", execute)
+    for capability in ("cve_bin_tool", "syft"):
+        with pytest.raises(Captured):
+            runner(capability, tmp_path / "input", {"canonical_identity": "fixture:input"}, 1800, 1024)
+
+    assert limits == {"tool-cve-bin-tool": 1800, "tool-syft": 600}
+
+
 def test_real_executor_enforces_job_timeout_retention_and_file_limit_argv(tmp_path):
     from appsec_review.container_runtime.executor import CommandOutcome
     from appsec_review.storage import file_sha256
