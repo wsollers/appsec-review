@@ -121,6 +121,16 @@ def test_seeds_map_to_database_relative_paths_dedupe_and_keep_bounded_sorted_sou
                                   "scope and cannot seed a neighborhood"]
 
 
+def test_scanner_parse_failures_yield_to_real_findings_but_keep_their_severity(tmp_path: Path) -> None:
+    scope = _scope(".", ("a.cpp", "b.cpp"))
+    parse_failure = _observation("a.cpp", 1, severity="HIGH", rule="unknownMacro")
+    observations = [parse_failure, _observation("b.cpp", 1, severity="LOW")]
+    limited = _extract(tmp_path, observations, [scope], limit=1).for_scope(scope.scope_id)
+    assert [seed.path for seed in limited.seeds] == ["b.cpp"]
+    both = _extract(tmp_path, observations, [scope], limit=2).for_scope(scope.scope_id)
+    assert [(seed.path, seed.sources[0].severity) for seed in both.seeds] == [("a.cpp", "high"), ("b.cpp", "low")]
+
+
 def test_seed_limit_keeps_the_highest_severity_then_path_and_line_and_names_the_drop(tmp_path: Path) -> None:
     scope = _scope(".", ("a.cpp", "b.cpp"))
     observations = [
@@ -139,6 +149,7 @@ def test_seed_limit_keeps_the_highest_severity_then_path_and_line_and_names_the_
     section = seeding.seeded_section(depth=3, seed_limit=3, scope_seeds=selected, plan=plan)
     assert "seed_limit_exceeded: 3 of 6 seeds dropped" in section["gaps"]
     assert section["status_counts"]["over_limit"] == 3
+    assert section["selection_by_folder"] == [{"folder": ".", "candidates": 6, "selected": 3}]
     # Re-extraction is deterministic.
     assert _extract(tmp_path, observations, [scope], limit=3).for_scope(scope.scope_id) == selected
 

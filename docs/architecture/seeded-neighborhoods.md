@@ -63,7 +63,8 @@ Each producer names its own bounds in `[jobs.<job>.settings.seeded_bounds]`:
 
 `appsec_review.seeding` is the only implementation of seed extraction, the **ledger statuses**
 (`resolved`, `unresolved`, `file_not_in_database`, `over_limit`, defined only in `seeding/ledger.py`),
-the call-graph `expand` walk (`seeding/neighborhood.py`), unit selection (`seeding/units.py`) and the
+the call-graph `expand` walk (`seeding/neighborhood.py`), unit selection (`seeding/units.py`), the
+selection order when a limit applies (`seeding/selection.py`) and the
 compact record (`seeding/record.py`). `jobs/cpp_seeded.py` is the compile-database selection shared by the
 clang-static and CPG jobs. `tests/test_seeding_module.py` fails if a second module defines the ledger
 statuses or reimplements these algorithms, or if a seeded producer does not import the shared module.
@@ -86,7 +87,7 @@ limit or consuming another candidate allowance. Premature end-of-read or a chang
 exhaustion names `include_scan_limit_reached` and does not probe further or substitute a cached later
 candidate for an uninspected earlier one. File counts bound all probes, not just parsed or selected files;
 the include walk has no additional silent closure cutoff. Direct main-source seeds need no include reads.
-`unit_limit` admits matches by seed priority, then seed location and TU path/index for deterministic ties;
+`unit_limit` admits matches by seed priority, taking turns between folders at equal priority, then TU path/index;
 the retained rows are sorted by path/index for replay. Omitted seeds and units remain explicit gaps.
 
 The **compact record** (`appsec-review/seeded-producer-record/1`, bounded) rides on each producer's index

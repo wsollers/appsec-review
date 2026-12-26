@@ -242,7 +242,7 @@ def select_codeql_seeds(
     *,
     seed_limit: int = DEFAULT_CODEQL_SEED_LIMIT,
 ) -> tuple[tuple[seeding.Seed, ...], int]:
-    """Select up to ``seed_limit`` seeds, sorting non-test 1P production files strictly ahead of test/3P files."""
+    """Select up to ``seed_limit`` seeds: non-test 1P production first, then severity, shared across folders."""
     if seed_limit < 1:
         raise ValueError("seed_limit must be a positive integer")
     deduped: dict[tuple[str, int, int], seeding.Seed] = {}
@@ -250,9 +250,10 @@ def select_codeql_seeds(
         existing = deduped.get(seed.key)
         if existing is None or (seed.rank, seed.sources) < (existing.rank, existing.sources):
             deduped[seed.key] = seed
-    ranked = sorted(
+    ranked = seeding.selection_order(
         deduped.values(),
-        key=lambda item: (codeql_seed_path_tier(item.path), item.rank, item.key),
+        span=lambda item: item.key,
+        priority=lambda item: (codeql_seed_path_tier(item.path), item.rank),
     )
     kept = ranked[:seed_limit]
     chosen = tuple(sorted(kept, key=lambda item: item.key))
@@ -2284,6 +2285,8 @@ def _seed_plan(unit: UnitContext, scopes: Sequence[CodeQLScope], *,
             final_seeds,
             max(len(obs_seeds), len(final_seeds)),
             dropped_obs,
+            seeding.folder_counts((seed.path for seed in obs_seeds), (seed.path for seed in kept_obs))
+            if dropped_obs else (),
         )
     return replace(raw_plan, scopes=reranked_scopes)
 

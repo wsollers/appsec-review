@@ -37,6 +37,8 @@ from appsec_review.retrieval.observations import (
 from appsec_review.retrieval.index import MANIFEST_SCHEMA
 from appsec_review.storage import canonical_json, file_sha256
 
+from .selection import folder_counts, is_parse_failure, selection_order
+
 
 
 CODEQL_JOB = "job_codeql_analysis"
@@ -181,6 +183,7 @@ class ScopeSeeds:
     seeds: tuple[Seed, ...] = ()
     total: int = 0
     dropped: int = 0
+    folders: tuple[tuple[str, int, int], ...] = ()
 
     @property
     def rows(self) -> tuple[tuple[str, int, int], ...]:
@@ -575,7 +578,8 @@ def _ingest_observations(
         severity = normalize_reported_severity(payload)["value"]
         source = SeedSource(scanner_of(payload), rule_of(payload), severity, str(entity["identity"]),
                             "upstream_observation" if exclude_seeded_producers else "current_observation")
-        rank = SEVERITY_ORDER.get(severity, _UNKNOWN_RANK)
+        rank = (_UNKNOWN_RANK if is_parse_failure(source.scanner, source.rule)
+                else SEVERITY_ORDER.get(severity, _UNKNOWN_RANK))
         for scope_id, relative in owners:
             collected[scope_id].setdefault((relative, start, end), _Accumulator()).add(rank, source)
     return tuple(sorted(outside)), unlocated
@@ -674,9 +678,10 @@ def extract_seeds(
 
     selected: dict[str, ScopeSeeds] = {}
     for scope_id, found in collected.items():
-        ranked = sorted(
+        ranked = selection_order(
             found.items(),
-            key=lambda item: (seed_path_tier(item[0][0]), item[1].rank, item[0]),
+            span=lambda item: item[0],
+            priority=lambda item: (seed_path_tier(item[0][0]), item[1].rank),
         )
         kept = ranked[:seed_limit]
         chosen: dict[tuple[str, int, int], Seed] = {
@@ -695,7 +700,10 @@ def extract_seeds(
                 if len(chosen) >= seed_limit:
                     break
         seeds = tuple(chosen[key] for key in sorted(chosen))
-        selected[scope_id] = ScopeSeeds(scope_id, seeds, max(len(ranked), len(seeds)), len(ranked) - len(kept))
+        dropped = len(ranked) - len(kept)
+        folders = (folder_counts((span[0] for span, _ in ranked), (span[0] for span, _ in kept))
+                   if dropped else ())
+        selected[scope_id] = ScopeSeeds(scope_id, seeds, max(len(ranked), len(seeds)), dropped, folders)
     return SeedPlan(
         selected, len(set(prepared.outside_locations) | set(outside)), prepared.unlocated + unlocated,
         shared_identity=prepared.identity,
@@ -846,7 +854,10 @@ def seeded_section(*, depth: int, seed_limit: int, scope_seeds: ScopeSeeds, plan
             "resolved_seed_count": counts[RESOLVED], "neighborhood_function_count": len(members),
             "depth_histogram": {str(key): histogram[key] for key in sorted(histogram)},
             "seeds": ledger, "status_counts": {key: counts[key] for key in LEDGER_STATUSES if counts[key]},
-            "gaps": gaps, "accounting": plan.accounting(scope_seeds.scope_id)}
+            "gaps": gaps, "accounting": plan.accounting(scope_seeds.scope_id),
+            **({"selection_by_folder": [{"folder": name, "candidates": total, "selected": kept}
+                                        for name, total, kept in scope_seeds.folders]}
+               if scope_seeds.folders else {})}
 
 
 def skipped_section(*, depth: int, seed_limit: int, scope_seeds: ScopeSeeds, plan: SeedPlan) -> dict[str, Any]:

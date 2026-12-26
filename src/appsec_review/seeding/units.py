@@ -17,6 +17,7 @@ import posixpath
 import re
 
 from .ledger import Seed, seed_path_tier
+from .selection import selection_order
 from .plan import SourceScanIncomplete, SourceScanLimit
 
 SOURCE_ROOT = "/scratch/source/"
@@ -169,9 +170,9 @@ def select_units(
     ``read_text`` returns a project-relative file's text or ``None``; every invocation, including
     failed candidate probes, counts against ``include_scan_files``. Source contents and misses are
     cached within this selection, not include resolutions, which depend on each row's search paths.
-    Rows are scanned in (path, index) order; the unit limit admits matches by (seed rank, seed key)
-    before the retained rows are sorted for replay. Each header seed's includer fanout is bounded
-    by ``header_unit_limit`` representative translation units (prioritizing matching stem, direct
+    Rows are scanned in (path, index) order; the unit limit admits matches by seed rank, taking
+    turns between folders within a rank, before the retained rows are sorted for replay. Each header
+    seed's includer fanout is bounded by ``header_unit_limit`` representative translation units (prioritizing matching stem, direct
     ``#include`` edges, and co-located directory sources) so ubiquitous headers cannot expand a
     single header finding into the whole program.
     """
@@ -179,7 +180,8 @@ def select_units(
         raise ValueError("unit_limit must be positive and include_scan_files not negative")
     if header_unit_limit is not None and header_unit_limit < 1:
         raise ValueError("header_unit_limit must be positive when set")
-    seed_list = sorted(seeds, key=lambda seed: (seed_path_tier(seed.path), seed.rank, seed.key))
+    seed_list = selection_order(seeds, span=lambda seed: seed.key,
+                                priority=lambda seed: (seed_path_tier(seed.path), seed.rank))
     order = sorted(range(len(rows)), key=lambda index: (relative_source(rows[index]), index))
     mains: dict[str, list[int]] = {}
     for index in order:

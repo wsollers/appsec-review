@@ -20,6 +20,7 @@ from .plan import project_scope, seed_plan, source_reader
 from .record import (
     ProjectScope, compact_record, coverage_gap, resolved_keys, with_reasons,
 )
+from .selection import folder_counts, selection_order
 
 if TYPE_CHECKING:
     from pathlib import Path
