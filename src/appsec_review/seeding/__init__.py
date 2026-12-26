@@ -16,7 +16,9 @@ from .ledger import (
     seed_path_tier, seeded_section, seeds_csv, skipped_section, unresolved_seed_gap,
     whole_program_section,
 )
-from .flows import FLOW_STEP_TIER, ReportedFlow, merge_sources, reported_flows, select_flow_seeds
+from .flows import (
+    FLOW_STEP_TIER, MAX_FLOW_PLACES, ReportedFlow, merge_sources, reported_flows, select_flow_seeds, starts_outside,
+)
 from .plan import project_scope, seed_plan, source_reader
 from .record import (
     ProjectScope, compact_record, coverage_gap, resolved_keys, with_reasons,

@@ -97,9 +97,80 @@ def test_whole_flows_are_kept_first_party_first_and_rules_take_turns() -> None:
 
     noisy = [flow("noisy", ("game/net.cpp", 1), ("game/sink.cpp", line)) for line in range(10, 40)]
     other = flow("other", ("game/parse.cpp", 1), ("game/sink.cpp", 5))
-    too_long = flow("a-too-long", *(("game/net.cpp", line) for line in range(100, 110)))
+    too_long = flow("a-too-long", *(("game/net.cpp", line) for line in range(100, 1100, 100)))
     vendored = flow("vendored", ("game/net.cpp", 2), ("third_party/z.cpp", 3), rank=0)
     kept = [seed.key[:2] for seed in seeding.select_flow_seeds(
         [vendored, *noisy, other, too_long], limit=4, path_tier=codeql_job.codeql_seed_path_tier)]
 
     assert kept == [("game/net.cpp", 1), ("game/parse.cpp", 1), ("game/sink.cpp", 5), ("game/sink.cpp", 10)]
+
+
+def _reported(rule: str, *steps: tuple[str, int], rank: int = 1, outside: bool = False) -> seeding.ReportedFlow:
+    source = seeding.SeedSource("codeql", rule, "high", f"{rule}:{steps}", "current_observation", "flow_step")
+    return seeding.ReportedFlow(tuple((path, line, line) for path, line in steps), source, rank, outside)
+
+
+def _keys(flows, limit: int) -> set[tuple[str, int]]:
+    return {seed.key[:2] for seed in seeding.select_flow_seeds(
+        flows, limit=limit, path_tier=codeql_job.codeql_seed_path_tier)}
+
+
+def test_severe_inside_flows_cannot_crowd_out_flows_from_outside_input() -> None:
+    severe = [_reported(f"severe{n}", *((f"src/s{n}_{part}.cpp", 1) for part in range(12)), rank=0) for n in range(30)]
+    outside = [_reported("alloc-size", ("src/io.cpp", 7), ("src/io.cpp", 9), (f"src/load{n}.cpp", 5), outside=True)
+               for n in range(40)]
+    other = _reported("alloc-size", ("src/pipe.cpp", 3), ("src/pipe.cpp", 90), outside=True)
+    flows = [*severe, *outside, other]
+    kept = _keys(flows, 100)
+
+    assert len(kept) == 100
+    assert {("src/io.cpp", 7), ("src/pipe.cpp", 3), ("src/pipe.cpp", 90)} <= kept
+    assert sum(path.startswith("src/load") for path, _line in kept) == 40
+    assert sum(path.startswith("src/s") for path, _line in kept) >= 48
+    assert _keys(reversed(flows), 100) == kept
+
+
+def test_each_outside_source_is_covered_before_one_source_gets_a_second_flow() -> None:
+    crowd = [_reported("a", ("src/a.cpp", 1), (f"src/a{n}.cpp", 1), outside=True) for n in range(9)]
+    lone = [_reported("b", (f"src/z{n}.cpp", 1), (f"src/z{n}.cpp", 80), outside=True) for n in range(2)]
+    severe = [_reported(f"severe{n}", (f"src/s{n}.cpp", 1), (f"src/s{n}.cpp", 80), rank=0) for n in range(9)]
+    kept = _keys([*crowd, *lone, *severe], 12)
+
+    assert {(f"src/z{n}.cpp", line) for n in range(2) for line in (1, 80)} <= kept
+    assert ("src/a.cpp", 1) in kept
+    assert sum(path.startswith("src/s") for path, _line in kept) == 6
+
+
+def test_unused_outside_places_go_to_the_other_flows() -> None:
+    severe = [_reported(f"severe{n}", (f"src/s{n}.cpp", 1), (f"src/s{n}.cpp", 80), rank=0) for n in range(9)]
+    assert len(_keys(severe, 10)) == 10
+
+
+def test_a_long_flow_keeps_its_ends_and_evenly_spread_places_between() -> None:
+    steps = [("src/start.cpp", 5), ("src/start.cpp", 8), *((f"src/m{n:02}.cpp", 1) for n in range(20)),
+             ("src/end.cpp", 2)]
+    rival = _reported("z-rival", ("src/r.cpp", 1), ("src/r.cpp", 80))
+    kept = _keys([_reported("a-long", *steps), rival], seeding.MAX_FLOW_PLACES + 2)
+
+    assert {("src/start.cpp", 5), ("src/end.cpp", 2), ("src/r.cpp", 1), ("src/r.cpp", 80)} <= kept
+    middle = sorted(int(path[5:7]) for path, _line in kept if path.startswith("src/m"))
+    assert len(middle) == seeding.MAX_FLOW_PLACES - 2
+    assert max(b - a for a, b in zip([-1, *middle], [*middle, 20])) <= 4
+
+
+@pytest.mark.parametrize("message, step, tags, expected", [
+    ("This size is derived from [user input (string read by ReadFile)](1).", "flow step", [], True),
+    ("With input from [external](1) may overflow.", "flow step", [], True),
+    ("With input from [a command-line argument](1) may overflow.", "flow step", [], True),
+    ("Depends on a [user-provided value](1).", "flow step", [], True),
+    ("Bad size.", "ReadFile output argument", [], True),
+    ("Bad size.", "*call to getenv", [], True),
+    ("Bad size.", "flow step", ["security", "external/cwe/cwe-089"], True),
+    ("Conversion from [Base](1) to Derived is invalid.", "call to operator new", ["external/cwe/cwe-843"], False),
+    ("The format argument to [printf](1) is not a literal.", "call to pick", ["external/cwe/cwe-134"], False),
+    ("Calls an external command line [helper](1).", "call to readConfig", [], False),
+])
+def test_outside_input_is_told_from_the_result_itself(message, step, tags, expected) -> None:
+    payload = {"message": message, "rule": {"properties": {"tags": tags}},
+               "flows": [{**_step("src/a.cpp", 1), "message": step}, {**_step("src/b.cpp", 1), "message": "x"}]}
+    assert seeding.starts_outside(payload) is expected

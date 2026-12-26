@@ -91,10 +91,27 @@ Instances used near another seed stay in the export, because they lie within one
 * Reported flows: a path finding's own location is where the data ends up, so seeding only that
   location can leave the functions where outside data enters beyond the exported depth, and the
   export then lists no sources and no paths. For critical and high path findings in this scope's own
-  CodeQL shards, every step of the first reported flow that lies in the scope is therefore a seed
-  too, with tier `flow_step`. Whole flows are taken or left, first-party flows first, then by
-  severity, then taking turns between rules, in at most half of `seed_limit`. All other findings
-  share the remaining places. Only the CodeQL export does this; other seeded producers are unchanged.
+  CodeQL shards, the steps of the first reported flow that lie in the scope are therefore seed
+  candidates too, with tier `flow_step`, in at most half of `seed_limit` (the flow places). All other
+  findings share the remaining places. Only the CodeQL export does this; other seeded producers are
+  unchanged.
+  * Places of one flow: its source, its sink, and each step between that is in another file than, or
+    more than 20 lines from, the places already taken, at most 8 in all and evenly spread when there
+    are more. SARIF does not name the function of a step, so distance stands in for a change of
+    function. A flow gets all its places or none; a location chosen for another flow costs nothing.
+    Seeding the two ends alone is not enough: the paths query stops at every function outside the
+    neighborhood, so at depth 1 two seeds connect only when at most two functions lie between them.
+  * Outside input first: half of the flow places are reserved for flows that start outside the program
+    (network, files, other processes, environment, registry, command line). First-party flows come
+    first, then one flow of every distinct source location before a second flow of any. Without this,
+    severe flows that start inside the program can use every place and leave the export no paths.
+  * The rest by severity: all flows not yet chosen then compete for every flow place still free,
+    first-party first, then by severity, then taking turns between rules. Places the reserved share
+    did not use are therefore not lost. Places left after that go to the other steps of chosen flows.
+  * A flow starts outside when the result message names user or untrusted input or what it was "read
+    by", when the linked source text names an outside channel or a modeled `external` source, when
+    the source step is a known input call or `argv`, or when the rule's CWE tags describe injection
+    and similar input-trust weaknesses. The same test applies to Windows and Linux targets.
 * Structural fallback: CodeQL explicitly enables the shared extractor's structural candidates.
   After observation seeds, remaining slots up to the configured `seed_limit` are filled from
   admitted priority hotspots, Tree-sitter CFG functions and catalog symbols, in that order.
