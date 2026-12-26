@@ -5,7 +5,10 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import tracemalloc
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -43,6 +46,7 @@ from appsec_review.retrieval import (
     write_manifest,
 )
 from appsec_review.retrieval.debug_symbols import row_in_scope
+from appsec_review.review import packages
 from appsec_review.review.cell_retrieval import bind_cell_core
 from appsec_review.review.package_view import (
     ViewLimits,
@@ -743,3 +747,45 @@ def test_hunt_club_followup_lookup_and_type_error_propagation(tmp_path: Path, mo
     assert not issubclass(TypeError, club_manager._DEBUG_SYMBOL_LOOKUP_ERRORS)
     with pytest.raises(TypeError):
         blind_lookup.query_debug_symbols(symbol="EndpointRecord", limit=10)
+
+
+def test_review_symbol_lookup_shares_one_entry_between_all_keys_of_a_compile_unit() -> None:
+    """Every inline frame is reachable from every symbol of its unit; that must not cost a tuple per pair."""
+    symbols, frames = 400, 400
+
+    def row(number: int, kind: str, name: str, key: str, parent: str | None, line: int) -> dict[str, Any]:
+        return {
+            "identity": f"asr:ir_entity:{number:064x}",
+            "name": name,
+            "payload": {
+                "record_kind": kind, "artifact_identity": "asr:artifact:one", "native_key": key,
+                "parent_key": parent, "qualified_name": name,
+            },
+            "location": {"path": "src/game/unit.cpp", "start_line": line},
+        }
+
+    rows = [
+        row(1, "compilation_unit", "unit.cpp", "cu", None, 1),
+        *(row(10_000 + n, "symbol", f"CGame::Step{n}", f"fn{n}", "cu", n + 1) for n in range(symbols)),
+        *(row(20_000 + n, "inline_frame", f"CGame::Inlined{n}", f"in{n}", f"fn{n}", n + 1) for n in range(frames)),
+    ]
+    scope = SimpleNamespace(
+        select=lambda matches: [s for s in [{"name": "debug_symbols"}] if matches(s)],
+        dispositions=SimpleNamespace(vendored=()),
+        source_files=(),
+        store=SimpleNamespace(entities=lambda _shards, kinds: iter(rows)),
+        shard_sha256=lambda _shard: "a" * 64,
+    )
+
+    tracemalloc.start()
+    try:
+        with patch.object(packages, "shard_key", lambda shard: shard["name"]):
+            lookup = packages._DebugSymbolContext(scope)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    first = tuple(f"asr:ir_entity:{20_000 + n:064x}" for n in range(packages.MAX_DEBUG_ENTITIES_PER_SOURCE))
+    assert lookup.for_scope(function_names=("Step399",)) == (first, ("a" * 64,))
+    assert lookup.for_scope(paths=("src/game/unit.cpp",)) == (first, ("a" * 64,))
+    assert peak < symbols * frames * 60
