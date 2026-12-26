@@ -9,6 +9,7 @@ from dataclasses import asdict
 import hashlib
 import json
 import math
+import mmap
 from pathlib import Path
 import queue
 import subprocess
@@ -72,6 +73,11 @@ def _limits(settings: Mapping[str, Any]) -> dict[str, int | float]:
         result[name] = value
     if result["max_depth"] > 256:
         raise ValueError("debug-symbol max_depth cannot exceed parser safety ceiling 256")
+    # Set by the job, not by configuration: this pair's share of the total record limit.
+    budget = settings.get("record_budget", result["max_records"])
+    if type(budget) is not int or budget <= 0:
+        raise ValueError("invalid debug-symbol record budget")
+    result["record_budget"] = min(budget, result["max_records"])
     return result
 
 
@@ -86,6 +92,44 @@ def _read(path: Path, maximum: int) -> bytes:
     if len(data) > maximum:
         raise ReaderFailure("input_limit")
     return data
+
+
+def _mapped(path: Path, maximum: int, use):
+    """Apply an identity reader without loading a file that can be hundreds of megabytes."""
+    try:
+        with path.open("rb") as stream:
+            size = path.stat().st_size
+            if size > maximum:
+                raise ReaderFailure("input_limit")
+            if not size:
+                return use(b"")
+            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                return use(data)
+    except OSError as error:
+        raise ReaderFailure("input_unavailable") from error
+
+
+def _digest(path: Path, maximum: int) -> str:
+    try:
+        if path.stat().st_size > maximum:
+            raise ReaderFailure("input_limit")
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+    except OSError as error:
+        raise ReaderFailure("input_unavailable") from error
+
+
+def pairing_identity(path: Path, settings: Mapping[str, Any], *, debug: bool) -> tuple[bytes, int] | None:
+    """The GUID and age that an image names or a PDB holds; None when it cannot be read."""
+    limits = _limits(settings)
+    maximum, rows = limits["max_input_bytes"], limits["max_records"]
+    try:
+        if debug:
+            return _mapped(Path(path), maximum, lambda data: pdb_identity(data, rows))
+        image = _mapped(Path(path), maximum, lambda data: pe(data, rows))
+        return image.guid, image.age
+    except (ReaderFailure, ValueError):
+        return None
 
 
 def _tool(settings: Mapping[str, Any], name: str) -> Path:
@@ -179,29 +223,37 @@ def extract_symbols(
     binary: Path, debug_file: Path | None, *, target: CompilerTarget,
     settings: Mapping[str, Any], runner=None, exporter: SymbolExporter | None = None,
 ) -> Extraction:
-    """Verify content and pairing before extracting; failures never publish partial records."""
+    """Verify content and pairing before extracting; failures never publish partial records.
+
+    A PDB that reaches a record, output or time bound is not a failure: its complete records are
+    kept with that limit as a gap.
+    """
     selected_path(target)
     limits = _limits(settings)
-    name = "llvm_dwarfdump" if target is CompilerTarget.CLANG else "llvm_pdbutil"
+    name = "llvm_dwarfdump" if target is CompilerTarget.CLANG else "native_pdb"
     started = time.monotonic()
     try:
         format_gaps = set()
-        image = _read(Path(binary), limits["max_input_bytes"])
-        debug = _read(Path(debug_file), limits["max_input_bytes"]) if debug_file is not None else None
+        maximum = limits["max_input_bytes"]
         if target is CompilerTarget.CLANG:
+            image = _read(Path(binary), maximum)
+            debug = _read(Path(debug_file), maximum) if debug_file is not None else None
             elf_image = verify_elf(image, debug, limits["max_records"])
             if ".debug_types" in elf_image.sections or ".zdebug_types" in elf_image.sections:
                 format_gaps.add("dwarf_type_units_unavailable")
             exporter_input = Path(debug_file) if debug is not None else Path(binary)
             args = ["--debug-info", "--debug-line", "--debug-ranges", "--debug-rnglists"]
         else:
-            pe_image = pe(image, limits["max_records"])
-            if debug is None:
+            rows = limits["max_records"]
+            pe_image = _mapped(Path(binary), maximum, lambda data: pe(data, rows))
+            if debug_file is None:
                 raise ReaderFailure("pdb_missing")
-            if pdb_identity(debug, limits["max_records"]) != (pe_image.guid, pe_image.age):
-                raise ReaderFailure("pdb_identity_mismatch")
             exporter_input = Path(debug_file)
-            args = ["pdb2yaml", "--all"]
+            if (_mapped(exporter_input, maximum, lambda data: pdb_identity(data, rows))
+                    != (pe_image.guid, pe_image.age)):
+                raise ReaderFailure("pdb_identity_mismatch")
+            identities = [_digest(path, maximum) for path in (Path(binary), exporter_input)]
+            args = ["--max-records", str(limits["record_budget"])]
         if exporter is not None:
             output = exporter(name, args, exporter_input.resolve(),
                               timeout_seconds=limits["timeout_seconds"],
@@ -222,28 +274,32 @@ def extract_symbols(
             raise ReaderFailure("output_limit")
         if time.monotonic() - started > limits["timeout_seconds"]:
             raise ReaderFailure("tool_timeout")
-        text = output.decode("utf-8", "strict")
         if target is CompilerTarget.CLANG:
             from appsec_review.debug_symbols._reader_dwarf import parse_dwarf
-            records, gaps = parse_dwarf(text, limits)
+            records, gaps = parse_dwarf(output.decode("utf-8", "strict"), limits)
         else:
             from appsec_review.debug_symbols._reader_pdb import parse_pdb
-            records, gaps = parse_pdb(text, pe_image, limits, native_pdb=debug)
+            records, gaps = parse_pdb(
+                output, pe_image, {**limits, "max_records": limits["record_budget"]})
         gaps.update(format_gaps)
         if time.monotonic() - started > limits["timeout_seconds"]:
             raise ReaderFailure("tool_timeout")
         if len(records) > limits["max_records"]:
             raise ReaderFailure("record_limit")
-        encode_json = _COMPACT_JSON_ENCODER.encode
-        encoded_bytes = 0
-        for record in records:
-            encoded_bytes += len(encode_json(record_to_dict(record)).encode("utf-8")) + 1
-            if encoded_bytes > limits["max_output_bytes"]:
-                raise ReaderFailure("output_limit")
         # Reject observed input drift before publishing records.
-        if _read(Path(binary), limits["max_input_bytes"]) != image:
-            raise ReaderFailure("input_identity_changed")
-        if debug_file is not None and _read(Path(debug_file), limits["max_input_bytes"]) != debug:
+        if target is CompilerTarget.CLANG:
+            encode_json = _COMPACT_JSON_ENCODER.encode
+            encoded_bytes = 0
+            for record in records:
+                encoded_bytes += len(encode_json(record_to_dict(record)).encode("utf-8")) + 1
+                if encoded_bytes > limits["max_output_bytes"]:
+                    raise ReaderFailure("output_limit")
+            if _read(Path(binary), maximum) != image:
+                raise ReaderFailure("input_identity_changed")
+            if debug_file is not None and _read(Path(debug_file), maximum) != debug:
+                raise ReaderFailure("input_identity_changed")
+        # parse_pdb already kept its records inside both limits.
+        elif [_digest(path, maximum) for path in (Path(binary), exporter_input)] != identities:
             raise ReaderFailure("input_identity_changed")
         if exporter is None:
             _tool(settings, name)
@@ -254,7 +310,8 @@ def extract_symbols(
     except SymbolIntegrityError:
         raise
     except ReaderFailure as error:
-        return Extraction((), (error.gap,), name)
+        detail = () if error.detail is None else (f"{error.gap}: {error.detail}",)
+        return Extraction((), (error.gap, *detail), name)
     except (UnicodeError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
         return Extraction((), ("malformed_tool_output",), name)
     except (subprocess.TimeoutExpired, TimeoutError):

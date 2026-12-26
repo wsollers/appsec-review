@@ -8,11 +8,15 @@ import re
 import struct
 import subprocess
 import sys
+import uuid
 
 import pytest
 
 from appsec_review.config.compiler_target import CompilerTarget
+from appsec_review.debug_symbols._container_export import export
+from appsec_review.debug_symbols._reader_binary import ReaderFailure
 from appsec_review.debug_symbols.contract import RecordKind
+from appsec_review.debug_symbols.execution import _GAPS, diagnostic_excerpt
 from appsec_review.debug_symbols.readers import extract_symbols
 
 
@@ -34,11 +38,28 @@ def settings(tmp_path: Path, tool: str = "llvm_dwarfdump", **changes):
     return result
 
 
-def fixture_runner(name: str):
+def export_pdb(tmp_path: Path, source: Path, *, max_records=10_000, max_output_bytes=2_000_000,
+               timeout_seconds=5) -> bytes:
+    """What the direct PDB reader exports for ``source``, with the exit codes the job understands."""
+    output = tmp_path / f"{uuid.uuid4().hex}.bin"
+    code = export("native_pdb", source, output, max_output_bytes, timeout_seconds, max_records)
+    if code:
+        raise ReaderFailure(_GAPS[code], diagnostic_excerpt(output.with_suffix(".stderr").read_bytes()))
+    return output.read_bytes()
+
+
+def fixture_runner(name: str, tmp_path: Path | None = None, edit=None):
+    """A recorded DWARF export, or the real reader over the PDB that ``extract_symbols`` passes."""
     def run(argv, *, timeout_seconds, max_output_bytes):
         assert timeout_seconds > 0 and max_output_bytes > 0
         assert all(isinstance(arg, str) for arg in argv)
-        return (FIXTURES / name).read_bytes()
+        if name.endswith(".pdb"):
+            assert argv[1] == "--max-records"
+            output = export_pdb(tmp_path, Path(argv[-1]), max_records=int(argv[2]),
+                                max_output_bytes=max_output_bytes, timeout_seconds=timeout_seconds)
+        else:
+            output = (FIXTURES / name).read_bytes()
+        return edit(output.decode()).encode() if edit else output
     return run
 
 
@@ -65,7 +86,7 @@ def test_genuine_embedded_dwarf_families(tmp_path):
 def test_genuine_native_pdb_families_and_rva(tmp_path):
     result = extract_symbols(
         FIXTURES / "tiny.exe", FIXTURES / "tiny.pdb", target=CompilerTarget.MSVC,
-        settings=settings(tmp_path, "llvm_pdbutil"), runner=fixture_runner("tiny.pdb.yaml"),
+        settings=settings(tmp_path, "native_pdb"), runner=fixture_runner("tiny.pdb", tmp_path),
     )
     kinds = {record.kind for record in result.records}
     assert {RecordKind.SYMBOL, RecordKind.TYPE_LAYOUT, RecordKind.SOURCE_RANGE,
@@ -76,7 +97,7 @@ def test_genuine_native_pdb_families_and_rva(tmp_path):
     pair = next(record for record in result.records if record.kind is RecordKind.TYPE_LAYOUT and record.name == "Pair")
     assert pair.data["byte_size"] == 16
     assert [member["offset"] for member in pair.data["members"]] == [0, 8]
-    assert result.producer == "llvm_pdbutil"
+    assert result.producer == "native_pdb"
 
 
 @pytest.mark.parametrize("target,binary,debug", [
@@ -99,7 +120,7 @@ def test_pdb_guid_mismatch_never_invokes_tool(tmp_path):
     def forbidden(*args, **kwargs):
         pytest.fail("unverified symbols reached exporter")
     result = extract_symbols(binary, FIXTURES / "tiny.pdb", target=CompilerTarget.MSVC,
-                            settings=settings(tmp_path, "llvm_pdbutil"), runner=forbidden)
+                            settings=settings(tmp_path, "native_pdb"), runner=forbidden)
     assert result.records == ()
     assert "pdb_identity_mismatch" in result.gaps
 
@@ -163,19 +184,19 @@ def test_pdb_age_mismatch_is_refused(tmp_path):
     binary = tmp_path / "wrong-age.exe"
     binary.write_bytes(data)
     result = extract_symbols(binary, FIXTURES / "tiny.pdb", target=CompilerTarget.MSVC,
-                            settings=settings(tmp_path, "llvm_pdbutil"),
+                            settings=settings(tmp_path, "native_pdb"),
                             runner=lambda *a, **k: pytest.fail("bad age accepted"))
     assert result.records == () and "pdb_identity_mismatch" in result.gaps
 
 
 @pytest.mark.parametrize("target,binary,debug,output", [
     (CompilerTarget.CLANG, "inline.elf", None, "inline.dwarf.txt"),
-    (CompilerTarget.MSVC, "inline.exe", "inline.pdb", "inline.pdb.yaml"),
+    (CompilerTarget.MSVC, "inline.exe", "inline.pdb", "inline.pdb"),
 ])
 def test_genuine_optimized_inline_ancestry(tmp_path, target, binary, debug, output):
     result = extract_symbols(FIXTURES / binary, FIXTURES / debug if debug else None, target=target,
-                            settings=settings(tmp_path, "llvm_dwarfdump" if target is CompilerTarget.CLANG else "llvm_pdbutil"),
-                            runner=fixture_runner(output))
+                            settings=settings(tmp_path, "llvm_dwarfdump" if target is CompilerTarget.CLANG else "native_pdb"),
+                            runner=fixture_runner(output, tmp_path))
     frames = [record for record in result.records if record.kind is RecordKind.INLINE_FRAME]
     assert len(frames) == 1 and frames[0].name == "add"
     parent = next(record for record in result.records if record.key == frames[0].parent_key)
@@ -191,12 +212,12 @@ def test_genuine_optimized_inline_ancestry(tmp_path, target, binary, debug, outp
 
 @pytest.mark.parametrize("target,binary,debug,output,source", [
     (CompilerTarget.CLANG, "tiny.elf", None, "tiny.dwarf.txt", "tiny.c"),
-    (CompilerTarget.MSVC, "tiny.exe", "tiny.pdb", "tiny.pdb.yaml", "tiny.c"),
+    (CompilerTarget.MSVC, "tiny.exe", "tiny.pdb", "tiny.pdb", "tiny.c"),
 ])
 def test_recorded_checksum_is_preserved_without_source_authority(tmp_path, target, binary, debug, output, source):
     result = extract_symbols(FIXTURES / binary, FIXTURES / debug if debug else None, target=target,
-                            settings=settings(tmp_path, "llvm_dwarfdump" if target is CompilerTarget.CLANG else "llvm_pdbutil"),
-                            runner=fixture_runner(output))
+                            settings=settings(tmp_path, "llvm_dwarfdump" if target is CompilerTarget.CLANG else "native_pdb"),
+                            runner=fixture_runner(output, tmp_path))
     rows = [record for record in result.records if record.kind is RecordKind.SOURCE_RANGE]
     assert rows and all(record.source.checksum_kind == "md5" for record in rows)
     assert all(record.source.checksum == hashlib.md5((FIXTURES / source).read_bytes()).hexdigest() for record in rows)
@@ -267,39 +288,16 @@ def test_changed_input_during_export_is_refused(tmp_path):
     assert not result.records and "input_identity_changed" in result.gaps
 
 
-def test_pdb_yaml_alias_refused(tmp_path):
-    output = (FIXTURES / "tiny.pdb.yaml").read_text().replace("StringTable:", "Aliased: &a [1]\nAlias: *a\nStringTable:")
-    result = extract_symbols(FIXTURES / "tiny.exe", FIXTURES / "tiny.pdb", target=CompilerTarget.MSVC,
-                            settings=settings(tmp_path, "llvm_pdbutil"), runner=lambda *a, **k: output)
-    assert not result.records and "pdb_yaml_alias_refused" in result.gaps
-
-
-@pytest.mark.parametrize(("target_key", "replacement", "expected_gap"), [
-    ("StringTable:", "StringTable:\n  - !!python/name:os.system ''", "malformed_tool_output"),
-    ("PdbStream:", "PdbStream: !EvilSubsection", "unsupported_pdb_yaml_tag"),
-    ("StringTable:", "StringTable:\n  - 'a'\nStringTable:", "malformed_tool_output"),
-])
-def test_pdb_yaml_rejects_unsafe_unknown_tags_and_duplicate_keys(tmp_path, target_key, replacement, expected_gap):
-    output = (FIXTURES / "tiny.pdb.yaml").read_text().replace(target_key, replacement, 1)
-    result = extract_symbols(
-        FIXTURES / "tiny.exe", FIXTURES / "tiny.pdb", target=CompilerTarget.MSVC,
-        settings=settings(tmp_path, "llvm_pdbutil"), runner=lambda *a, **k: output,
-    )
-    assert not result.records and expected_gap in result.gaps
-
-
 @pytest.mark.parametrize("target,output", [
     (CompilerTarget.CLANG, "tiny.dwarf.txt"),
-    (CompilerTarget.MSVC, "tiny.pdb.yaml"),
+    (CompilerTarget.MSVC, "tiny.pdb"),
 ])
 def test_truncated_export_is_not_partial_success(tmp_path, target, output):
-    text = (FIXTURES / output).read_text()
-    text = text[:len(text) // 2]
     result = extract_symbols(
         FIXTURES / ("tiny.elf" if target is CompilerTarget.CLANG else "tiny.exe"),
         None if target is CompilerTarget.CLANG else FIXTURES / "tiny.pdb", target=target,
-        settings=settings(tmp_path, "llvm_dwarfdump" if target is CompilerTarget.CLANG else "llvm_pdbutil"),
-        runner=lambda *a, **k: text,
+        settings=settings(tmp_path, "llvm_dwarfdump" if target is CompilerTarget.CLANG else "native_pdb"),
+        runner=fixture_runner(output, tmp_path, lambda text: text[:len(text) // 2]),
     )
     assert not result.records and "malformed_tool_output" in result.gaps
 
@@ -307,7 +305,6 @@ def test_truncated_export_is_not_partial_success(tmp_path, target, output):
 def test_bounded_subprocess_runner_is_real(tmp_path):
     from appsec_review.debug_symbols.readers import _run
     assert _run([sys.executable, "-c", "print('ok')"], timeout_seconds=5, max_output_bytes=100).strip() == b"ok"
-    from appsec_review.debug_symbols._reader_binary import ReaderFailure
     with pytest.raises(ReaderFailure, match="output_limit"):
         _run([sys.executable, "-c", "print('x'*1000000)"], timeout_seconds=5, max_output_bytes=100)
     with pytest.raises(ReaderFailure, match="tool_timeout"):
@@ -316,75 +313,19 @@ def test_bounded_subprocess_runner_is_real(tmp_path):
 
 @pytest.mark.parametrize("target,binary,debug,output", [
     (CompilerTarget.CLANG, "tiny.elf", None, "tiny.dwarf.txt"),
-    (CompilerTarget.MSVC, "tiny.exe", "tiny.pdb", "tiny.pdb.yaml"),
+    (CompilerTarget.MSVC, "tiny.exe", "tiny.pdb", "tiny.pdb"),
 ])
 def test_private_source_and_compilation_paths_stay_out_of_data(tmp_path, target, binary, debug, output):
-    text = (FIXTURES / output).read_text().replace("fixture", "private-tenant-location")
     result = extract_symbols(
         FIXTURES / binary, FIXTURES / debug if debug else None, target=target,
-        settings=settings(tmp_path, "llvm_dwarfdump" if target is CompilerTarget.CLANG else "llvm_pdbutil"),
-        runner=lambda *a, **k: text,
+        settings=settings(tmp_path, "llvm_dwarfdump" if target is CompilerTarget.CLANG else "native_pdb"),
+        runner=fixture_runner(output, tmp_path, lambda text: text.replace("fixture", "private-tenant-location")),
     )
     assert result.records
     for record in result.records:
         assert "private-tenant-location" not in json.dumps(record.data)
         assert not record.name.startswith(("/", "\\"))
     assert any("sha256" in str(record.data) for record in result.records if record.kind is RecordKind.COMPILATION_UNIT)
-
-
-def test_pdb_yaml_duplicate_identity_refused(tmp_path):
-    text = (FIXTURES / "tiny.pdb.yaml").read_text().replace("  Age:             1", "  Age:             1\n  Age:             1", 1)
-    result = extract_symbols(FIXTURES / "tiny.exe", FIXTURES / "tiny.pdb", target=CompilerTarget.MSVC,
-                            settings=settings(tmp_path, "llvm_pdbutil"), runner=lambda *a, **k: text)
-    assert not result.records and "malformed_tool_output" in result.gaps
-
-
-def test_public_only_pdb_reports_missing_families(tmp_path):
-    import yaml
-    from appsec_review.debug_symbols._reader_pdb import _document
-    document = _document((FIXTURES / "tiny.pdb.yaml").read_text(), {"max_records": 10000, "max_depth": 128})
-    for section in ("TpiStream", "IpiStream"):
-        document.pop(section)
-    document["DbiStream"]["Modules"] = []
-    output = yaml.safe_dump(document, explicit_start=True, explicit_end=True)
-    result = extract_symbols(FIXTURES / "tiny.exe", FIXTURES / "tiny.pdb", target=CompilerTarget.MSVC,
-                            settings=settings(tmp_path, "llvm_pdbutil"), runner=lambda *a, **k: output)
-    assert len(result.records) == 1 and result.records[0].name == "entry"
-    assert not result.records[0].ranges and result.records[0].data["rva"] == 0x1000
-    assert {"type_layouts_unavailable", "source_ranges_unavailable",
-            "compilation_units_unavailable", "function_ranges_unavailable"} <= set(result.gaps)
-
-
-def test_mixed_pdb_retains_public_names_without_inventing_ranges(tmp_path):
-    import yaml
-    from appsec_review.debug_symbols._reader_pdb import _document
-    document = _document((FIXTURES / "msvc-inline.pdb.yaml").read_text(),
-                         {"max_records": 10000, "max_depth": 128})
-    publics = document["PublicsStream"]["Records"]
-    entry = next(item for item in publics if item["PublicSym32"]["Name"] == "entry")
-    alias = {**entry, "PublicSym32": {**entry["PublicSym32"], "Name": "public_function_alias"}}
-    publics.extend([alias, dict(alias)])
-    class NoAliases(yaml.SafeDumper):
-        def ignore_aliases(self, data):
-            return True
-    output = yaml.dump(document, Dumper=NoAliases, explicit_start=True, explicit_end=True)
-    result = extract_symbols(FIXTURES / "msvc-inline.exe", FIXTURES / "msvc-inline.pdb",
-                             target=CompilerTarget.MSVC, settings=settings(tmp_path, "llvm_pdbutil"),
-                             runner=lambda *a, **k: output)
-    assert result.records, result.gaps
-    symbols = [record for record in result.records if record.kind is RecordKind.SYMBOL]
-    assert sorted(record.name for record in symbols) == ["entry", "global_pair", "public_function_alias"]
-    private = next(record for record in symbols if record.name == "entry")
-    assert private.ranges and not private.data.get("public_only")
-    for record in symbols:
-        if record.name != "entry":
-            assert record.data["public_only"] is True
-            assert record.data["signature"] is None and not record.ranges
-            public = next(item["PublicSym32"] for item in publics if item["PublicSym32"]["Name"] == record.name)
-            from appsec_review.debug_symbols._reader_binary import pe
-            image = pe((FIXTURES / "msvc-inline.exe").read_bytes(), 10000)
-            assert record.data["rva"] == image.rva(public["Segment"], public["Offset"], 0)
-    assert "public_symbols_have_no_lengths_or_signatures" in result.gaps
 
 
 @pytest.mark.parametrize("dynamic", [False, True])
@@ -407,22 +348,6 @@ def test_dwarf_array_element_and_dimension_facts_are_not_silently_discarded(tmp_
     assert record.data["dimensions"] == [{"lower_bound": 1, "upper_bound": None,
                                           "count": None if dynamic else 3}]
     assert ("array_dimensions_unavailable" in result.gaps) is dynamic
-
-
-def test_pdb_array_retains_element_index_and_size_without_inventing_dimensions(tmp_path):
-    import yaml
-    from appsec_review.debug_symbols._reader_pdb import _document
-    document = _document((FIXTURES / "tiny.pdb.yaml").read_text(), {"max_records": 10000, "max_depth": 128})
-    index = 0x1000 + len(document["TpiStream"]["Records"])
-    document["TpiStream"]["Records"].append({
-        "Kind": "LF_ARRAY", "Array": {"ElementType": 0x74, "IndexType": 0x75, "Size": 12, "Name": ""}})
-    text = yaml.safe_dump(document, explicit_start=True, explicit_end=True)
-    result = extract_symbols(FIXTURES / "tiny.exe", FIXTURES / "tiny.pdb", target=CompilerTarget.MSVC,
-                             settings=settings(tmp_path, "llvm_pdbutil"), runner=lambda *a, **k: text)
-    record = next(row for row in result.records if row.key == f"pdb:tpi:{index:08x}")
-    assert record.data["element_type_index"] == 0x74 and record.data["element_type"] == "int"
-    assert record.data["index_type_index"] == 0x75 and record.data["byte_size"] == 12
-    assert record.data["dimensions"] is None and "array_dimensions_unavailable" in result.gaps
 
 
 def test_dwarf_declaration_without_checksum_does_not_borrow_line_checksum(tmp_path):
@@ -448,15 +373,6 @@ def test_dwarf_shared_line_table_does_not_invent_unique_compilation_unit_ownersh
     assert "source_range_compilation_unit_ambiguous" in result.gaps
 
 
-def test_unsupported_pdb_subsection_is_named_gap_not_evaluated(tmp_path):
-    output = (FIXTURES / "tiny.pdb.yaml").read_text().replace(
-        "      Subsections:", "      Subsections:\n        - !Unknown\n          Value: 'https://private/source-server?cmd=do-not-execute'", 1)
-    result = extract_symbols(FIXTURES / "tiny.exe", FIXTURES / "tiny.pdb", target=CompilerTarget.MSVC,
-                            settings=settings(tmp_path, "llvm_pdbutil"), runner=lambda *a, **k: output)
-    assert result.records and "pdb_subsection_unsupported" in result.gaps
-    assert "private/source" not in repr(result)
-
-
 def test_optimized_out_variables_are_not_invented(tmp_path):
     result = extract_symbols(FIXTURES / "optimized.elf", None, target=CompilerTarget.CLANG,
                             settings=settings(tmp_path), runner=fixture_runner("optimized.dwarf.txt"))
@@ -465,16 +381,17 @@ def test_optimized_out_variables_are_not_invented(tmp_path):
     assert all(record.name != "p" for record in result.records)
 
 
-@pytest.mark.parametrize("output", [
-    "---\nPdbStream: []\n...\n",
-    "---\nPdbStream: {Age: 1, Guid: ''}\nDbiStream: []\n...\n",
-    "---\nPdbStream: {Age: 1, Guid: '{ABE8BD73-C161-3D95-4C4C-44205044422E}'}\nTpiStream: []\n...\n",
-    "---\nPdbStream: {Age: 1, Guid: '{ABE8BD73-C161-3D95-4C4C-44205044422E}'}\nDbiStream: {Modules: [null]}\n...\n",
-], ids=["empty-pdb-stream", "invalid-dbi-stream", "invalid-tpi-stream", "null-module"])
-def test_malformed_pdb_nested_schema_cannot_escape_reader(tmp_path, output):
+@pytest.mark.parametrize("line", [
+    "null", "[]", '["p"]', '["x",1]', '{"end":true}', '["m",0,"other.obj","tool",[]]', "[" * 5000,
+], ids=["null", "empty", "short", "unknown", "bad-end", "duplicate", "nested"])
+def test_malformed_pdb_export_cannot_escape_reader(tmp_path, line):
+    def insert(text):
+        rows = text.splitlines()
+        return "\n".join([*rows[:2], line, *rows[2:]]) + "\n"
     result = extract_symbols(FIXTURES / "tiny.exe", FIXTURES / "tiny.pdb", target=CompilerTarget.MSVC,
-                            settings=settings(tmp_path, "llvm_pdbutil"), runner=lambda *a, **k: output)
-    assert not result.records and result.gaps
+                            settings=settings(tmp_path, "native_pdb"),
+                            runner=fixture_runner("tiny.pdb", tmp_path, insert))
+    assert not result.records and result.gaps == ("malformed_tool_output",)
 
 
 def test_malformed_dwarf_interval_is_gap(tmp_path):
@@ -515,15 +432,15 @@ def test_ambiguous_pe_identity_is_refused(tmp_path):
     binary = tmp_path / "ambiguous.exe"
     binary.write_bytes(data)
     result = extract_symbols(binary, FIXTURES / "tiny.pdb", target=CompilerTarget.MSVC,
-                            settings=settings(tmp_path, "llvm_pdbutil"),
+                            settings=settings(tmp_path, "native_pdb"),
                             runner=lambda *a, **k: pytest.fail("ambiguous PDB identity accepted"))
     assert not result.records and "ambiguous_codeview_identity" in result.gaps
 
 
 def test_exported_pdb_identity_cannot_drift(tmp_path):
-    output = (FIXTURES / "tiny.pdb.yaml").read_text().replace("ABE8BD73", "ABE8BD74")
     result = extract_symbols(FIXTURES / "tiny.exe", FIXTURES / "tiny.pdb", target=CompilerTarget.MSVC,
-                            settings=settings(tmp_path, "llvm_pdbutil"), runner=lambda *a, **k: output)
+                            settings=settings(tmp_path, "native_pdb"), runner=fixture_runner("tiny.pdb", tmp_path,
+                                                  lambda text: text.replace('"age":1', '"age":2', 1)))
     assert not result.records and "pdb_export_identity_mismatch" in result.gaps
 
 
@@ -536,7 +453,7 @@ def test_raw_tool_output_does_not_count_as_records(tmp_path):
 
 def test_missing_pdb_is_explicit(tmp_path):
     result = extract_symbols(FIXTURES / "tiny.exe", None, target=CompilerTarget.MSVC,
-                            settings=settings(tmp_path, "llvm_pdbutil"))
+                            settings=settings(tmp_path, "native_pdb"))
     assert not result.records and result.gaps == ("pdb_missing",)
 
 
@@ -552,8 +469,8 @@ def test_supplementary_dwarf_is_refused_before_any_external_lookup(tmp_path):
                                                (0x100f, False), (0x1010, False)])
 def test_genuine_pdb_inline_address_boundaries(tmp_path, address, contained):
     result = extract_symbols(FIXTURES / "inline.exe", FIXTURES / "inline.pdb",
-                            target=CompilerTarget.MSVC, settings=settings(tmp_path, "llvm_pdbutil"),
-                            runner=fixture_runner("inline.pdb.yaml"))
+                            target=CompilerTarget.MSVC, settings=settings(tmp_path, "native_pdb"),
+                            runner=fixture_runner("inline.pdb", tmp_path))
     frames = [record for record in result.records if record.kind is RecordKind.INLINE_FRAME
               and any(interval.start <= address < interval.end for interval in record.ranges)]
     assert bool(frames) is contained
@@ -584,22 +501,12 @@ def _mutated_inline_pdb(tmp_path, annotations):
 def test_native_inline_bad_annotations_keep_frame_but_no_guessed_ranges(tmp_path, annotations, gap):
     pdb = _mutated_inline_pdb(tmp_path, annotations)
     result = extract_symbols(FIXTURES / "inline.exe", pdb, target=CompilerTarget.MSVC,
-                            settings=settings(tmp_path, "llvm_pdbutil"),
-                            runner=fixture_runner("inline.pdb.yaml"))
+                            settings=settings(tmp_path, "native_pdb"),
+                            runner=fixture_runner("inline.pdb", tmp_path))
     frame = next(record for record in result.records if record.kind is RecordKind.INLINE_FRAME)
     assert not frame.ranges and gap in result.gaps
     assert "inline_ranges_unavailable" in result.gaps
     assert any(record.kind is RecordKind.SYMBOL for record in result.records)
-
-
-def test_native_inline_export_parent_mismatch_is_not_guessed(tmp_path):
-    output = (FIXTURES / "inline.pdb.yaml").read_text().replace(
-        "PtrParent:       100", "PtrParent:       101")
-    result = extract_symbols(FIXTURES / "inline.exe", FIXTURES / "inline.pdb",
-                            target=CompilerTarget.MSVC, settings=settings(tmp_path, "llvm_pdbutil"),
-                            runner=lambda *a, **k: output)
-    frame = next(record for record in result.records if record.kind is RecordKind.INLINE_FRAME)
-    assert not frame.ranges and "inline_native_export_mismatch" in result.gaps
 
 
 @pytest.mark.parametrize("annotations,expected", [
@@ -632,14 +539,12 @@ def test_codeview_decoder_common_unsigned_signed_and_combined_ops(annotations, e
 ])
 def test_codeview_decoder_rejects_malformed_and_ambiguous_ranges(annotations, gap):
     from appsec_review.debug_symbols._reader_codeview import decode_inline_ranges
-    from appsec_review.debug_symbols._reader_binary import ReaderFailure
     with pytest.raises(ReaderFailure, match=gap):
         decode_inline_ranges(annotations, procedure_size=100, max_records=100)
 
 
 def test_codeview_decoder_has_opcode_and_address_bounds():
     from appsec_review.debug_symbols._reader_codeview import decode_inline_ranges
-    from appsec_review.debug_symbols._reader_binary import ReaderFailure
     with pytest.raises(ReaderFailure, match="record_limit"):
         decode_inline_ranges(bytes.fromhex("0b00040f"), procedure_size=100, max_records=1)
     with pytest.raises(ReaderFailure, match="inline_annotation_address_invalid"):
@@ -654,27 +559,11 @@ def test_native_inline_addresses_are_section_and_procedure_relative(tmp_path):
     struct.pack_into("<I", data, position + 32, 32)
     pdb = tmp_path / "nonzero-procedure.pdb"
     pdb.write_bytes(data)
-    output = (FIXTURES / "inline.pdb.yaml").read_text().replace(
-        "FunctionType:    4104\n              Offset:          0",
-        "FunctionType:    4104\n              Offset:          32",
-    )
     result = extract_symbols(FIXTURES / "inline.exe", pdb, target=CompilerTarget.MSVC,
-                            settings=settings(tmp_path, "llvm_pdbutil"), runner=lambda *a, **k: output)
+                            settings=settings(tmp_path, "native_pdb"), runner=fixture_runner("inline.pdb", tmp_path))
     frame = next(record for record in result.records if record.kind is RecordKind.INLINE_FRAME)
     assert [(interval.start, interval.end) for interval in frame.ranges] == [(0x1020, 0x102f)]
     assert "inline_ranges_unavailable" not in result.gaps
-
-
-def test_native_inline_procedure_export_mismatch_does_not_rebase_guess(tmp_path):
-    output = (FIXTURES / "inline.pdb.yaml").read_text().replace(
-        "FunctionType:    4104\n              Offset:          0",
-        "FunctionType:    4104\n              Offset:          32",
-    )
-    result = extract_symbols(FIXTURES / "inline.exe", FIXTURES / "inline.pdb",
-                            target=CompilerTarget.MSVC, settings=settings(tmp_path, "llvm_pdbutil"),
-                            runner=lambda *a, **k: output)
-    frame = next(record for record in result.records if record.kind is RecordKind.INLINE_FRAME)
-    assert not frame.ranges and "inline_native_export_mismatch" in result.gaps
 
 
 def test_native_inline_damaged_parent_pointer_is_not_followed(tmp_path):
@@ -685,8 +574,8 @@ def test_native_inline_damaged_parent_pointer_is_not_followed(tmp_path):
     pdb = tmp_path / "bad-parent.pdb"
     pdb.write_bytes(data)
     result = extract_symbols(FIXTURES / "inline.exe", pdb, target=CompilerTarget.MSVC,
-                            settings=settings(tmp_path, "llvm_pdbutil"),
-                            runner=fixture_runner("inline.pdb.yaml"))
+                            settings=settings(tmp_path, "native_pdb"),
+                            runner=fixture_runner("inline.pdb", tmp_path))
     frame = next(record for record in result.records if record.kind is RecordKind.INLINE_FRAME)
     assert not frame.ranges and "inline_native_parent_invalid" in result.gaps
 
@@ -694,8 +583,8 @@ def test_native_inline_damaged_parent_pointer_is_not_followed(tmp_path):
 def test_genuine_msvc_produced_pdb_types_functions_and_source_checksum(tmp_path):
     result = extract_symbols(
         FIXTURES / "msvc-tiny.exe", FIXTURES / "msvc-tiny.pdb",
-        target=CompilerTarget.MSVC, settings=settings(tmp_path, "llvm_pdbutil"),
-        runner=fixture_runner("msvc-tiny.pdb.yaml"),
+        target=CompilerTarget.MSVC, settings=settings(tmp_path, "native_pdb"),
+        runner=fixture_runner("msvc-tiny.pdb", tmp_path),
     )
     kinds = {record.kind for record in result.records}
     assert {RecordKind.SYMBOL, RecordKind.TYPE_LAYOUT, RecordKind.SOURCE_RANGE,
@@ -717,8 +606,8 @@ def test_genuine_msvc_produced_pdb_types_functions_and_source_checksum(tmp_path)
 def test_genuine_msvc_optimized_inline_ranges(tmp_path):
     result = extract_symbols(
         FIXTURES / "msvc-inline.exe", FIXTURES / "msvc-inline.pdb",
-        target=CompilerTarget.MSVC, settings=settings(tmp_path, "llvm_pdbutil"),
-        runner=fixture_runner("msvc-inline.pdb.yaml"),
+        target=CompilerTarget.MSVC, settings=settings(tmp_path, "native_pdb"),
+        runner=fixture_runner("msvc-inline.pdb", tmp_path),
     )
     frame = next(record for record in result.records if record.kind is RecordKind.INLINE_FRAME)
     assert frame.name == "add"
@@ -733,8 +622,8 @@ def test_genuine_msvc_optimized_inline_ranges(tmp_path):
     assert not any(interval.start <= 0x100f < interval.end for interval in frame.ranges)
 
 
-@pytest.mark.parametrize("filename", ["msvc-tiny.exe", "msvc-tiny.pdb", "msvc-tiny.pdb.yaml",
-                                      "msvc-inline.exe", "msvc-inline.pdb", "msvc-inline.pdb.yaml"])
+@pytest.mark.parametrize("filename", ["msvc-tiny.exe", "msvc-tiny.pdb",
+                                      "msvc-inline.exe", "msvc-inline.pdb"])
 def test_msvc_fixtures_contain_no_private_or_installed_host_paths(filename):
     data = (FIXTURES / filename).read_bytes().lower()
     for token in ("c:\\users\\", "c:/users/", ".copilot", "copilot-worktrees",
@@ -952,7 +841,6 @@ def test_elf_duplicate_debug_or_link_sections_still_raise_ambiguous_elf_sections
 def test_exporter_queue_wait_is_excluded_from_post_export_timeout(tmp_path, monkeypatch):
     import time
     from appsec_review.debug_symbols import _reader_dwarf
-    from appsec_review.debug_symbols._reader_binary import ReaderFailure
 
     dwarf_bytes = (FIXTURES / "tiny.dwarf.txt").read_bytes()
 
@@ -1010,7 +898,6 @@ def test_exporter_queue_wait_is_excluded_from_post_export_timeout(tmp_path, monk
 
 
 def test_dwarf_type_name_memoization_preserves_signatures_and_depth_bounds():
-    from appsec_review.debug_symbols._reader_binary import ReaderFailure
     from appsec_review.debug_symbols._reader_dwarf import parse_dwarf
 
     dwarf_text = """file format elf64-x86-64

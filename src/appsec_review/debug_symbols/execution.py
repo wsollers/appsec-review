@@ -19,7 +19,7 @@ from appsec_review.container_runtime.executor import (
     ContainerExecutor, ExecutionRequest, ExecutionResult, ImageUnavailableError, Mount,
 )
 from appsec_review.debug_symbols._reader_binary import ReaderFailure
-from appsec_review.debug_symbols._container_export import ARGUMENTS
+from appsec_review.debug_symbols._container_export import ARGUMENTS, MAX_PDB_RECORDS, PDB_READER
 from appsec_review.debug_symbols.contract import SymbolIntegrityError
 from appsec_review.jobs.artifacts import DEBUG_READER_EXECUTIONS
 from appsec_review.jobs.job_review_intake.job import resolved_configuration
@@ -36,9 +36,41 @@ _TOOL_ID = "tool-native-cpp"
 _PROVISION_LOCK = threading.Lock()
 _EVENT_LOCK = threading.Lock()
 _GAPS = {42: "tool_unavailable", 43: "tool_failed", 44: "tool_timeout",
-         45: "output_limit", 46: "export_configuration_invalid", 125: "image_incompatible",
+         45: "output_limit", 46: "export_configuration_invalid", 47: "malformed_input",
+         48: "unsupported_pdb_format", 125: "image_incompatible",
          126: "tool_unavailable", 127: "tool_unavailable"}
 _COMPATIBLE = {"tool_unavailable", "image_unavailable", "image_incompatible"}
+
+
+_DETAIL_LINES = 5
+_DETAIL_CHARACTERS = 300
+
+
+def diagnostic_excerpt(raw: bytes) -> str | None:
+    """The first lines of a reader's stderr as one short line without control bytes or paths."""
+    lines = []
+    for line in raw[:16384].decode("utf-8", "replace").splitlines():
+        text = " ".join("".join(char if char.isprintable() else " " for char in line).split())
+        if text:
+            # ";" separates gaps in the coverage records.
+            lines.append(re.sub(r"\S*[/\\]\S*", "<path>", text).replace(";", ","))
+        if len(lines) == _DETAIL_LINES:
+            break
+    text = " | ".join(lines)
+    return (text if len(text) <= _DETAIL_CHARACTERS else text[:_DETAIL_CHARACTERS] + "...") or None
+
+
+def _export_values(name: str, arguments: Sequence[str]) -> tuple[str, ...]:
+    """Launcher values for an approved request; only the PDB record budget is variable."""
+    values = tuple(arguments)
+    if name == PDB_READER:
+        if (len(values) == 2 and values[0] == "--max-records"
+                and re.fullmatch(r"[1-9][0-9]{0,8}", values[1])
+                and int(values[1]) <= MAX_PDB_RECORDS):
+            return values[1:]
+    elif name in ARGUMENTS and values == ARGUMENTS[name]:
+        return ()
+    raise SymbolIntegrityError("unapproved debug-symbol export command")
 
 
 def _execution_seconds(result: ExecutionResult) -> float:
@@ -162,8 +194,7 @@ class ContainerExporter:
 
     def __call__(self, name: str, arguments: Sequence[str], source: Path, *,
                  timeout_seconds: float, max_output_bytes: int) -> bytes:
-        if name not in ARGUMENTS or tuple(arguments) != ARGUMENTS[name]:
-            raise SymbolIntegrityError("unapproved debug-symbol export command")
+        values = _export_values(name, arguments)
         if self.launcher.read_bytes() != self.payload:
             raise SymbolIntegrityError("debug-symbol launcher identity changed")
         execution_elapsed = 0.0
@@ -188,7 +219,7 @@ class ContainerExporter:
             request = ExecutionRequest(
                 tool_id=tool.tool_id,
                 argv=("/usr/bin/python3", "-I", "-S", "-B", _DRIVER, name,
-                      str(max_output_bytes), str(budget)),
+                      str(max_output_bytes), str(budget), *values),
                 target_root=source, scratch_root=scratch,
                 extra_mounts=(Mount(self.launcher, _DRIVER, True, supplied_platform=True),),
                 working_directory="/scratch", file_size_limit_bytes=max_output_bytes + 1,
@@ -257,5 +288,10 @@ class ContainerExporter:
                 self._event("DEBUG_SYMBOL_READER_FALLBACK", name, environment, attempt_started,
                             reason=outcome)
                 continue
-            raise ReaderFailure(outcome)
+            diagnostics = scratch / "export.stderr"
+            detail = None
+            if "diagnostics" in attempt:
+                with diagnostics.open("rb") as stream:
+                    detail = diagnostic_excerpt(stream.read(16384))
+            raise ReaderFailure(outcome, detail)
         raise ReaderFailure("tool_unavailable")

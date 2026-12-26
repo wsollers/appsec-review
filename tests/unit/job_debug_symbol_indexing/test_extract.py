@@ -170,6 +170,20 @@ def test_two_debug_companions_with_records_are_ambiguous(tmp_path, monkeypatch):
     assert run.result["record_count"] == 0
 
 
+def test_the_full_pdb_is_the_companion_when_a_stripped_copy_shares_its_identity(tmp_path, monkeypatch):
+    def reader(binary, debug_file, *, target, settings):
+        stripped = debug_file.read_bytes().endswith(b"stripped")
+        return Extraction((SymbolRecord("fn:1", RecordKind.SYMBOL, "public" if stripped else "full"),),
+                          ("pdb_private_symbols_stripped",) if stripped else (), "fixture/1")
+
+    run = _run(tmp_path, monkeypatch, target="msvc", reader=reader, artifacts=[
+        ("bin/program", MZ, "executable"), ("symbols/program.stripped.pdb", MSF + b"stripped", "debug-information"),
+        ("symbols/program.pdb", MSF, "debug-information")])
+    (row,) = payloads(run.context, run.result)
+    assert row["debug_sha256"] == run.items[2]["reference"]["sha256"]
+    assert run.result["gaps"] == []
+
+
 def test_debug_candidates_with_their_own_gap_are_not_read(tmp_path, monkeypatch):
     run = _run(tmp_path, monkeypatch, target="msvc", settings={"reader": {"max_input_bytes": 10}},
                artifacts=[("bin/program", MZ, "executable"), ("a.pdb", MSF, "debug-information")])

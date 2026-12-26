@@ -7,8 +7,10 @@ import zlib
 
 
 class ReaderFailure(Exception):
-    def __init__(self, gap: str):
+    def __init__(self, gap: str, detail: str | None = None):
         self.gap = gap
+        # Sanitized text from the tool, reported next to the exact gap name.
+        self.detail = detail
         super().__init__(gap)
 
 
@@ -185,7 +187,8 @@ def pe(data: bytes, max_rows: int) -> Pe:
         header = pointer + 24 + optional_size + i * 40
         take(data, header, 40)
         virtual_size, va, raw_size, raw_pointer = unpack("<IIII", data, header + 8)
-        take(data, raw_pointer, raw_size)
+        if raw_pointer + raw_size > len(data):
+            raise ReaderFailure("malformed_input")
         sections.append((va, virtual_size, raw_pointer, raw_size))
 
     def file_offset(rva: int, size: int) -> int:

@@ -13103,7 +13103,7 @@
       "authority": "producer_evidence",
       "bucket": "symbols_and_calls",
       "dataset": "reader_executions",
-      "description": "llvm-dwarfdump / llvm-pdbutil execution records.",
+      "description": "llvm-dwarfdump and direct PDB reader execution records.",
       "family": "symbols",
       "gap": [
         "T-157"

@@ -103,7 +103,7 @@ CONSUMES = (
 
 
 SCHEMA = "appsec-review/debug-symbol-indexing/1"
-READER_IDENTITY = "appsec-review/offline-debug-symbol-readers/4"
+READER_IDENTITY = "appsec-review/offline-debug-symbol-readers/5"
 _TOPOLOGY = {"decide": ("target",), "extract": ("clang_dwarf", "msvc_pdb"),
              "acceptance": ("publish_handoff",)}
 _ARTIFACT_KINDS = {EntityKind.EXECUTABLE, EntityKind.OBJECT_FILE, EntityKind.LIBRARY,
@@ -166,9 +166,10 @@ def _configured_vendored_globs(run_root: Path) -> tuple[str, ...]:
     return ()
 _LIMIT_GAPS = {
     "max_input_bytes", "max_records", "max_records_total", "max_output_bytes",
-    "input_limit", "output_limit", "record_limit", "depth_limit",
+    "input_limit", "output_limit", "record_limit", "time_limit", "depth_limit",
     "address_range_limit", "address_lookup_prefix_limit", "address_lookup_row_limit",
 }
+_STRIPPED_PDB_GAP = "pdb_private_symbols_stripped"
 _RECORD_KINDS = {
     RecordKind.SYMBOL: EntityKind.SYMBOL,
     RecordKind.SOURCE_RANGE: EntityKind.IR_ENTITY,
@@ -1588,6 +1589,43 @@ def _links_into_deliverables(
     return linked
 
 
+def _pdb_record_budgets(
+    probes: list[dict[str, Any]], candidates: list[dict[str, Any]], settings: Mapping[str, Any],
+    total: int,
+) -> dict[tuple[str, str], int]:
+    """Share the total record limit between the image and PDB pairs whose identities match.
+
+    A quarter is split evenly and the rest by PDB size, so one large PDB cannot leave the pairs
+    after it without any record.
+    """
+    from appsec_review.debug_symbols.readers import pairing_identity
+
+    def identities(items, debug: bool) -> dict[str, tuple[tuple[bytes, int], int]]:
+        found = {}
+        for item in items:
+            if item.get("gap") or item["reference"]["sha256"] in found:
+                continue
+            # An unreadable file has no pair here; its own read reports the gap.
+            identity = pairing_identity(item["path"], settings, debug=debug)
+            if identity is not None:
+                found[item["reference"]["sha256"]] = (identity, item["reference"]["size_bytes"])
+        return found
+
+    images = identities((item for item in probes
+                         if not item.get("is_debug") and not item.get("is_not_applicable")), False)
+    by_identity: dict[tuple[bytes, int], list[tuple[str, int]]] = {}
+    for sha, (identity, size) in identities(candidates, True).items():
+        by_identity.setdefault(identity, []).append((sha, size))
+    pairs = {(image, sha): size for image, (identity, _) in images.items()
+             for sha, size in by_identity.get(identity, ())}
+    if not pairs:
+        return {}
+    floor = total // (4 * len(pairs))
+    rest, bytes_total = total - floor * len(pairs), sum(pairs.values()) or 1
+    return {pair: max(1, min(settings["max_records"], floor + rest * size // bytes_total))
+            for pair, size in pairs.items()}
+
+
 def _extract(unit: UnitContext, lane: str, reader_identity: str, extractor,
              executor_factory=None) -> Mapping[str, Any]:
     with _run_validation_scope(unit.job.run_root):
@@ -1711,8 +1749,18 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
             and any(att.get("outcome") == "succeeded" for att in executions if isinstance(att, Mapping))
         )
 
+    record_budgets = (
+        _pdb_record_budgets(probes, debug_candidates, settings["reader"], max_records_total)
+        if target is CompilerTarget.MSVC and extractor is None and settings["enabled"]
+        and reader is not None else {}
+    )
+
     def _invoke_reader(artifact: Mapping[str, Any], candidate: Mapping[str, Any] | None):
         exporter = None
+        reader_settings = settings["reader"]
+        budget = record_budgets.get(_content_key(artifact, candidate))
+        if budget is not None:
+            reader_settings = {**reader_settings, "record_budget": budget}
         try:
             binary_path = _verify(unit.job.run_root, artifact["reference"],
                                   "binary artifact", settings["reader"]["max_input_bytes"])
@@ -1723,7 +1771,7 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
                 _digest([artifact["artifact_identity"],
                          candidate["artifact_identity"] if candidate else None]),
                 executor_factory=executor_factory) if extractor is None else None)
-            result = reader(binary_path, debug_path, target=target, settings=settings["reader"],
+            result = reader(binary_path, debug_path, target=target, settings=reader_settings,
                             **({"exporter": exporter} if exporter is not None else {}))
             executions = list(exporter.attempts) if exporter is not None else []
             _verify(unit.job.run_root, artifact["reference"], "binary artifact",
@@ -1832,7 +1880,7 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
                 gaps.append("missing_debug_artifact")
             indexable_matches = []
             verified_matches = {}
-            matched_gaps = []
+            gaps_by_match: dict[str, list[str]] = {}
             for candidate in companions:
                 if candidate is not None and candidate.get("gap"):
                     gaps.append(candidate["gap"])
@@ -1867,7 +1915,8 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
                         match_sha = (candidate["reference"]["sha256"] if candidate
                                      else artifact["reference"]["sha256"])
                         verified_matches[match_sha] = candidate
-                        matched_gaps.extend(_private_text(gap) for gap in result.gaps)
+                        gaps_by_match.setdefault(match_sha, []).extend(
+                            _private_text(gap) for gap in result.gaps)
                     if len(result.records) > settings["reader"]["max_records"]:
                         gaps.append("max_records")
                         continue
@@ -1889,7 +1938,9 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
                         if result.records
                         else (result, {}, [], 0, 0)
                     )
-                    if total_records + len(filtered_res.records) > max_records_total:
+                    # Content that is already indexed adds no records.
+                    if (ckey not in indexed_content_keys
+                            and total_records + len(filtered_res.records) > max_records_total):
                         gaps.append("max_records_total")
                         continue
                     if _extraction_exceeds_output_bytes(filtered_res, settings["reader"]["max_output_bytes"]):
@@ -1919,6 +1970,15 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
                     gaps.append(exc.gap)
                 except Exception as exc:
                     gaps.append(f"reader_failed: {type(exc).__name__}")
+            # A linker can write a stripped copy that keeps the full PDB's GUID and age. The one full
+            # PDB is then the companion; two full ones stay ambiguous.
+            full_matches = [sha for sha, found in gaps_by_match.items() if _STRIPPED_PDB_GAP not in found]
+            if len(verified_matches) > 1 and len(full_matches) == 1:
+                verified_matches = {full_matches[0]: verified_matches[full_matches[0]]}
+                gaps_by_match = {full_matches[0]: gaps_by_match[full_matches[0]]}
+                indexable_matches = [match for match in indexable_matches if match[1] is not None
+                                     and match[1]["reference"]["sha256"] == full_matches[0]]
+            matched_gaps = [gap for found in gaps_by_match.values() for gap in found]
             gaps.extend(matched_gaps)
             if len(verified_matches) > 1:
                 gaps.append("ambiguous_debug_artifact")

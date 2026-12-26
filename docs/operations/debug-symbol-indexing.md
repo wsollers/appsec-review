@@ -71,18 +71,52 @@ failures, timeouts, output bounds and image-identity mismatches do not trigger
 another-reader retries. Missing fallback infrastructure remains an explicit
 failure, never a successful empty index.
 
-Both lanes use LLVM's offline readers; native PDB parsing needs neither DIA nor
-a Windows reader host. The runtime never discovers host tools on PATH, downloads
+The DWARF lane uses LLVM's offline reader. The PDB lane is read directly by the
+package-owned export driver, inside the same container and with the Python standard
+library only; it needs neither LLVM, DIA nor a Windows reader host, and reads the
+same way whether the PDB came from a Windows or a Linux build host. The runtime never discovers host tools on PATH, downloads
 readers, follows source-server instructions, or fetches symbols. The former
 `reader.tools` host-path settings are rejected rather than silently ignored.
 Tool identity binds the immutable image, declared `job_debug_symbol_indexing`
 release (or `platform` release), typed execution policy and accepted output
 receipts. Supplied launcher, reader source and tool-manifest payloads remain
-excluded from customer-evidence hashing. The format contract uses LLVM 18.1.3.
+excluded from customer-evidence hashing. The DWARF format contract uses LLVM 18.1.3.
 Fixtures include both Clang/LLD-produced and genuine MSVC 19.51-produced PDBs.
-LLVM 18.1.3 has a known `pdb2yaml --all` crash on retained MSVC `S_REGREL32`
-records; these artifacts report tool-failure coverage, not empty successful
-symbol sets. See the fixture provenance for the precise tested scope.
+
+### Reading a PDB
+
+The driver opens the PDB's MSF 7.00 container (superblock, stream directory, and
+the information, type, ID, debug-information, symbol-record, module and `/names`
+streams) with seeks. It holds at most one module stream plus bounded tables in
+memory, never the whole file, and writes one compact JSON line for each fact:
+functions, types, public symbols, inline frames, source files and line rows, then
+a closing line with counts. The host parser refuses an export without that line or
+with another GUID/age. Register-relative variable records (`S_REGREL32`), which
+unoptimized code is full of, are stepped over like other variable records;
+variable locations are not indexed (`variable_locations_not_indexed`).
+
+- **Stripped PDB.** A PDB written by the linker's stripped option holds only public
+  symbols. Those are indexed, with `pdb_private_symbols_stripped` and the
+  `*_unavailable` reasons for the missing families. When a full PDB and a
+  stripped copy have the same GUID and age, the full one is the companion; two
+  full ones remain `ambiguous_debug_artifact`.
+- **Partial read.** When the record, output or time limit is reached, the complete
+  records remain and the artifact reports `record_limit`, `output_limit` or
+  `time_limit` with `pdb_records_partial: ...`, which gives the number of indexed
+  and available records of each family. The driver counts first, then shares
+  the space between the families, so no family is cut off by an earlier one.
+  First-party modules, functions and lines come before C/C++ runtime and system
+  library ones, which are recognised by module and source path; otherwise module
+  order is kept. `settings.max_records_total` is shared between the matching pairs:
+  a quarter evenly and the rest by PDB size. A PDB of several hundred
+  megabytes therefore stays partial until an operator raises that setting.
+- **Damaged PDB.** A damaged container is `malformed_input`, and another PDB format is
+  `unsupported_pdb_format`. A damaged module, type stream or table inside a sound
+  container is skipped with its own reason (for example `pdb_module_malformed`)
+  and the rest is indexed.
+- **Reader failure.** When a reader container fails, a second gap repeats the reason
+  followed by the first lines of the tool's error output, at most five lines
+  and 300 characters, without control characters and with paths replaced by `<path>`.
 
 ## Inputs and bounds
 

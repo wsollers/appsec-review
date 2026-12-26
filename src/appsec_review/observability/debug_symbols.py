@@ -46,7 +46,8 @@ def debug_symbol_metrics(records: Sequence[Mapping[str, Any]]) -> Mapping[str, A
             if (details.get("environment") not in {"build", "catalog"}
                     or details.get("outcome") not in {
                         "succeeded", "tool_unavailable", "image_unavailable", "image_incompatible",
-                        "tool_failed", "tool_timeout", "tool_oom", "output_limit",
+                        "tool_failed", "tool_timeout", "tool_oom", "output_limit", "malformed_input",
+                        "unsupported_pdb_format",
                         "export_configuration_invalid", "identity_rejected", "execution_failed"}):
                 gaps.append("debug_symbol_metric_invalid_reader_outcome")
                 continue

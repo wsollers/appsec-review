@@ -155,10 +155,11 @@ the owning review host rebuilds compiler images. No shared image pin is invented
 or changed from this Windows checkout. Live image rebuilding and deployed
 review validation were not performed here.
 
-LLVM 18.1.3 `pdb2yaml --all` crashes on retained MSVC `S_REGREL32` variable
+At the time of this review, LLVM 18.1.3 `pdb2yaml --all` crashed on retained MSVC `S_REGREL32` variable
 records. The genuine optimized MSVC fixtures retain layouts and real inline
 annotations without that exporter-triggering unused function copy; affected
-PDBs outside this tested scope remain explicit tool failures. Mach-O/dSYM,
+PDBs outside this tested scope were explicit tool failures. PDBs are now read directly
+([operations guide](../operations/debug-symbol-indexing.md#reading-a-pdb)). Mach-O/dSYM,
 portable .NET PDB, split/supplementary DWARF, unsupported location expressions,
 separated inline-code chunks and unavailable source checksums remain named
 coverage gaps. Native PDB inline ranges come from bounded native binary

@@ -1290,7 +1290,7 @@ DEBUG_READER_EXECUTIONS = Artifact(
     sensitivity='sensitive',
     store='retrieval',
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
-    description='llvm-dwarfdump / llvm-pdbutil execution records.',
+    description='llvm-dwarfdump and direct PDB reader execution records.',
 )
 DEBUG_SYMBOL_SUMMARY = Artifact(
     job='job_debug_symbol_indexing',

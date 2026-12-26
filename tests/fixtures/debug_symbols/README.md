@@ -10,8 +10,7 @@ MSVC tools. Neither set requires DIA.
 
 Unprefixed artifacts were generated offline with Ubuntu Clang/LLD **18.1.3** in the existing
 `appsec-review/buildenv-native-toolchain:noble-gcc13.3-clang18.1` image.
-Exports were captured using `llvm-dwarfdump-18` and `llvm-pdbutil-18`
-**18.1.3** in the existing `appsec-review/tool-native-cpp:1.0.0` image.
+DWARF exports were captured using `llvm-dwarfdump-18` **18.1.3** in the existing `appsec-review/tool-native-cpp:1.0.0` image.
 Both containers ran with `--network none --read-only`; only this checkout
 was mounted writable. Temporary object files and compiler temporary state
 stayed under `test/tmp/`. Fixture paths inside the container are synthetic
@@ -39,14 +38,13 @@ objcopy --strip-debug \
   tests/fixtures/debug_symbols/stripped.elf
 llvm-dwarfdump-18 --debug-info --debug-line --debug-ranges --debug-rnglists \
   tests/fixtures/debug_symbols/tiny.elf > tests/fixtures/debug_symbols/tiny.dwarf.txt
-llvm-pdbutil-18 pdb2yaml --all tests/fixtures/debug_symbols/tiny.pdb \
-  > tests/fixtures/debug_symbols/tiny.pdb.yaml
 ```
 
 `optimized.elf` uses the ELF command with `-O1`; its dump is
 `optimized.dwarf.txt`. `inline.elf` uses `inline.c` with `-O2`.
 `inline.exe`/`inline.pdb` use `inline.c`, `test/tmp/inline.obj`, and `-O2`.
-Their exports use the same dump commands with the corresponding filenames.
+The ELF export uses the same dump command with the corresponding filename.
+PDBs have no recorded export: the tests run the real reader over them.
 
 ## Genuine MSVC fixtures
 
@@ -91,27 +89,21 @@ Y:\toolchain\link.exe /NOLOGO /DEBUG:FULL /NODEFAULTLIB /ENTRY:entry /SUBSYSTEM:
 This compiler requires `/experimental:deterministic` for `/pathmap` to take
 effect. Source names are `fixture\tiny.c`/`fixture\inline.c`, PE CodeView paths
 are synthetic relative `fixture\msvc-*.pdb`, and PDB internal object/linker names
-use only synthetic `Y:` paths. Before publication, every PE, PDB and YAML was
+use only synthetic `Y:` paths. Before publication, every PE and PDB was
 scanned in both ASCII and UTF-16LE for the actual account, machine, user-profile
 and checkout paths, common private-directory markers and installed tool/SDK
 paths; **zero matches** remained. Tests retain portable forbidden-path guards.
-The artifacts are unmodified compiler/linker output, not patched or rebuilt
-from sanitized YAML.
+The artifacts are unmodified compiler/linker output.
 
-The existing offline LLVM 18.1.3 tool image exported each PDB with
-`llvm-pdbutil-18 pdb2yaml --all`, networking disabled and core dumps disabled.
 Tests validate MSVC functions/signatures, `Pair` size/member offsets, SHA-256
 source checksums, compilation-unit producer identity and genuine optimized
 inline ranges. For `msvc-inline`, `add` covers `[0x1000, 0x100f)`, excluding
 `entry`'s final return byte at `0x100f`.
 
-**Tool limitation discovered:** LLVM 18.1.3 `pdb2yaml --all` crashes while
-exporting retained MSVC `S_REGREL32` variable records. The documented `/Gy`
-and linker `/OPT:REF` options remove the unused out-of-line copy of `add`
-from these optimized fixtures, retaining the fully typed layout and real
-inline records without those register-relative variable records. Unoptimized
-MSVC PDBs containing that exporter-triggering record remain explicit tool
-failures; these fixtures do not claim that broader coverage.
+These optimized fixtures hold no `S_REGREL32` variable record (`/Gy` and
+`/OPT:REF` remove the unused out-of-line copy of `add`). Unoptimized records,
+stripped, damaged and capped PDBs are covered by `tests/test_debug_symbol_pdb.py`,
+which builds tiny invented PDBs in memory.
 
 ## Public reader contract
 
@@ -129,11 +121,11 @@ accepts flat settings:
 | `max_input_bytes` | 536870912 | Per input file bound |
 | `max_output_bytes` | 16777216 | Both exporter bytes and normalized record bytes |
 | `max_records` | 100000 | Native/parser rows and normalized records |
-| `max_depth` | 128 | DIE/type/YAML/scope nesting; safety ceiling 256 |
+| `max_depth` | 128 | DIE/type/scope nesting; safety ceiling 256 |
 | `timeout_seconds` | 120 | Export and extraction elapsed bound |
 | `tools` | `{}` | Host-runner test seam only; not a production job setting |
 
-For the isolated host-runner seam, `tools.llvm_dwarfdump` and `tools.llvm_pdbutil` each require an absolute
+For the isolated host-runner seam, `tools.llvm_dwarfdump` and `tools.native_pdb` each require an absolute
 `path` and lowercase executable `sha256`. The reader verifies the pin
 before execution and again before publication. No executable is discovered
 on PATH or downloaded. Missing/unpinned/mismatched tools return named gaps.
@@ -167,10 +159,8 @@ Compilation-unit display names are basenames, not absolute paths.
 - Genuine native PDB functions/signatures, TPI layouts/member offsets, section
   offset-to-RVA conversion, MD5 line tables, compilation units, optimized-out
   variables, and inline ancestry/definition sources/address ranges.
-- LLVM 18 `pdb2yaml` **omits inline binary annotations**. Native PDB inline
-  ranges are read from the paired PDB's MSF/DBI module symbol streams, then
-  matched to the YAML by native module/record ordinal, inlinee identity,
-  scope parent/end and enclosing procedure fields. The genuine `inline.pdb`
+- Native PDB inline ranges are read from the binary annotations in the PDB's
+  module symbol streams, within their enclosing procedure. The genuine `inline.pdb`
   contains `0B00 040F` at native record offset 192: an inline interval at
   `[0x1000, 0x100f)` within `entry`, whose procedure interval is
   `[0x1000, 0x1010)`. This is not a fabricated copy of the procedure's range.
@@ -183,7 +173,7 @@ Compilation-unit display names are basenames, not absolute paths.
   nonoverlapping and contained in the validated PE section/procedure; nested
   inline intervals must also fit their known parent inline intervals.
   Unknown opcodes, malformed operands, missing terminal lengths, inconsistent
-  native/YAML scopes, and unsupported separated-code chunks produce explicit
+  native scopes, and unsupported separated-code chunks produce explicit
   gaps and no ranges for the affected frame. No procedure-end fallback is used.
   Native stream rows, scopes, opcodes and ranges share the existing bounds.
 - Format references:
@@ -197,7 +187,7 @@ Compilation-unit display names are basenames, not absolute paths.
 - Public-only PDB names/RVAs are also retained in mixed private/public PDBs;
   exact name/RVA duplicates are collapsed without inventing function lengths/signatures.
   DWARF line rows retain unique statement-table compilation-unit associations.
-  Unit regressions also use small in-memory export mutations to exercise fragmented
+  Unit regressions also use small in-memory PDBs and export mutations to exercise fragmented
   ranges, shared line-table ambiguity and array element/constant-dimension fidelity;
   these are synthetic parser cases, not additional compiler-generated fixtures.
   PDB dimension counts and dynamic DWARF bounds remain explicitly unavailable.
@@ -205,8 +195,6 @@ Compilation-unit display names are basenames, not absolute paths.
   Split/supplementary DWARF, unsupported type/member forms, location
   expressions, unavailable checksums and optimized-away data remain named
   gaps. Source-server/SourceLink metadata is never interpreted or retrieved.
-- The tests inject genuine captured tool output for portability and also
-  exercise the real bounded subprocess runner. Live smoke validation on the
-  generating host additionally ran both hash-pinned LLVM exporters against
-  the binaries with networking disabled, including both genuine MSVC-produced
-  fixtures. No Windows DIA or proprietary third-party fixture is required.
+- The tests inject genuine captured DWARF tool output for portability, run the
+  real PDB reader over the PDB fixtures and also exercise the real bounded
+  subprocess runner. No Windows DIA or proprietary third-party fixture is required.

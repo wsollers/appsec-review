@@ -19,6 +19,7 @@ from appsec_review.jobs.job_language_build import windows
 from appsec_review.jobs.windows_msvc_admission import windows_image, windows_recipe
 from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import reference
+from tests.test_debug_symbol_readers import export_pdb
 
 
 _FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "debug_symbols"
@@ -111,8 +112,8 @@ def test_compile_once_publishes_matched_outputs_not_replay_authority(tmp_path, m
     pair = {item["kind"]: root / item["path"] for item in validated[0]["validated_artifacts"]}
 
     def export(name, arguments, source, **limits):
-        assert name == "llvm_pdbutil" and source == pair["debug-information"]
-        return (_FIXTURES / "msvc-tiny.pdb.yaml").read_bytes()
+        assert name == "native_pdb" and source == pair["debug-information"]
+        return export_pdb(tmp_path, source)
 
     export.identity = "fixture-pdb-reader"
     symbols = extract_symbols(pair["executable"], pair["debug-information"], target=CompilerTarget.MSVC,
