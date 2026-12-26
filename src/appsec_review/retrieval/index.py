@@ -1400,9 +1400,12 @@ def _verified_shard_payload(run_root: Path, raw: Mapping[str, Any], manifest: Ma
     identity = IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))})
     candidate = _verify_payload_publication(run_root, identity)
     path_key = (identity.relative_path, identity.sha256)
+    # Keyed on what the check reads: merged manifests describe the same bytes with other producer
+    # details and gaps, and that must not repeat a whole-shard check.
     summary_key = ("shard", canonical_json({
-        "identity": raw, "target_snapshot": manifest.get("target_snapshot"),
-        "swift_enabled": swift_enabled,
+        "schema": identity.schema, "name": identity.name, "fingerprint": identity.fingerprint,
+        "shard_id": identity.shard_id, "producer_job": identity.producer.get("job"),
+        "target_snapshot": manifest.get("target_snapshot"), "swift_enabled": swift_enabled,
     }).decode("utf-8"), identity.sha256)
     validation = current_validation(run_root)
     if validation is not None and summary_key in validation.records:

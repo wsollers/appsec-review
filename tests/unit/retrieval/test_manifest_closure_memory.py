@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import hashlib
 from pathlib import Path
 import re
@@ -195,6 +196,45 @@ def test_multishard_manifest_resolves_relations_with_bounded_validation_cache(
         with pytest.raises(ValueError, match=r"^relation closure mismatch: scope-a/rel:"):
             load_verified_manifest(root, manifest_only_a, sha_only_a)
         assert validate_calls == 3
+
+
+def test_a_merged_manifest_with_other_producer_details_reuses_the_shard_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "runs" / "2026-12-02-0004"
+    target = tmp_path / "target"
+    target.mkdir()
+    with publication_scope_for_owner(_owner(root)):
+        shard = _build_analysis_shard(root, "scope-a", [_symbol("a-0")], [])
+
+    def publish(name: str, identity: IndexIdentity) -> tuple[Path, str]:
+        path = root / "data/indices/manifests" / f"{name}.json"
+        write_manifest(path, run_id=root.name, target_snapshot=SNAPSHOT, target_root=target,
+                       indexes=[identity])
+        return path, file_sha256(path)
+
+    first = publish("first", shard)
+    merged = publish("merged", replace(
+        shard, producer={**shard.producer, "attempt": "attempt_0002"}, gaps=("a run-wide gap",)))
+    renamed = publish("renamed", replace(shard, shard_id="scope-other"))
+
+    checked: list[str] = []
+    original_validate = index_mod._validate_payload_database
+
+    def recording_validate(run_root, database, identity, *args, **kwargs):
+        checked.append(identity.shard_id)
+        return original_validate(run_root, database, identity, *args, **kwargs)
+
+    monkeypatch.setattr(index_mod, "_validate_payload_database", recording_validate)
+
+    with validation_scope(root):
+        load_verified_manifest(root, *first)
+        load_verified_manifest(root, *merged)
+        assert checked == ["scope-a"]
+        # A manifest that misnames the same bytes is still checked, and refused.
+        with pytest.raises(ValueError, match="index metadata mismatch"):
+            load_verified_manifest(root, *renamed)
+        assert checked == ["scope-a", "scope-other"]
 
 
 @pytest.mark.parametrize("missing_side", ["target", "source"])
