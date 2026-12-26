@@ -251,6 +251,15 @@ rebuilds. See [the operating contract](../operations/code-graph-index.md#alterna
 The syntax and graph producers expose
 `query_cfg_function`, `query_guard_dominators`, `query_cpg_slice`, and `query_call_paths` through
 `RetrievalCore`.
+Up to four processes read the Tree-sitter shards of a large target at the same time, one shard each,
+and the build takes their rows in shard order, so the result does not depend on them. A process that
+fails, or ends without a result, fails the build.
+
+A path search has a budget of 1,024 states. When the precomputed search exceeds it, the job searches each
+affected language again in groups of 16 entry functions spread over the program. Each group gets the same
+budget, up to 262,144 states in total, and the groups give their paths in turn. Unexamined branches stay
+listed as `alternate_cpg_*_limit` gaps, and `alternate_cpg_paths_not_followed` names a language where no
+entry function has an outgoing call or flow edge. The interactive path tool keeps the single budget.
 
 ## Dataflow
 

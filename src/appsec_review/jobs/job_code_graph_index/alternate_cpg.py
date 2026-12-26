@@ -60,7 +60,10 @@ from appsec_review.jobs.job_code_graph_index.cpg_spill import (
     SpillArea,
     SpillFile,
     ValueLog,
+    can_read_in_processes,
     decode_record,
+    encode_record,
+    read_in_processes,
 )
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.review.models import IntegrityError
@@ -88,6 +91,11 @@ ALTERNATE_CPG_SHARD_ID = "alternate-cpg"
 MAX_PATH_STATES = 1024
 MAX_PATH_FRONTIER = 1024
 MAX_TRAVERSAL_EDGES = 16384
+# A build-time search that exceeds the budget above goes on in groups of starts, each with that budget.
+PATH_GROUP_STARTS = 16
+MAX_WIDE_PATH_STATES = 262_144
+MAX_WIDE_TRAVERSAL_EDGES = 4_194_304
+_PATH_BUDGET_CUTS = frozenset({"work_limit", "frontier_limit", "edge_work_limit"})
 
 SUPPORTED_LANGUAGES: tuple[str, ...] = (
     "cpp",
@@ -3743,6 +3751,7 @@ def synthesize_alternate_cpg(
         diagnostics=traversal,
         dispositions=dispositions,
         view=path_view,
+        wide=True,
     )
     cpg_base["paths"] = precomputed_paths
     cpg_base["gaps"] = bucket_call_site_coverage_gaps([*gaps, *traversal.get("gaps", ())])
@@ -4084,6 +4093,99 @@ def _path_steps(view: Any, node_id: str, direction: str, *, starts: Collection[s
     return steps
 
 
+def _search_paths(
+    view: Any,
+    seeds: Iterable[str],
+    direction: str,
+    *,
+    starts: Candidates,
+    targets: Candidates,
+    max_hops: int,
+    max_paths: int,
+    steps: dict[str, list[Mapping[str, Any]]],
+    seen_signatures: set[tuple[str, ...]],
+    stats: dict[str, Any],
+    cuts: dict[str, int],
+    check_deadline: Callable[[], None] | None,
+    dispositions: SourceDispositions | None,
+) -> list[PathChain]:
+    """One breadth-first search from ``seeds`` with its own state and edge budget.
+
+    ``steps`` and ``seen_signatures`` may be shared by the searches of one graph and direction.
+    """
+    forward = direction == "forward"
+    goals = targets if forward else starts
+    nodes = view.nodes
+    results: list[PathChain] = []
+    state_limit = stats["visited_states"] + MAX_PATH_STATES
+    edge_limit = stats["inspected_edges"] + MAX_TRAVERSAL_EDGES
+    queue: deque[tuple[str, frozenset[str], tuple[str, ...], tuple[Mapping[str, Any], ...], int]] = deque()
+    for nid in seeds:
+        queue.append((nid, frozenset({nid}), (nid,), (), 0))
+
+    while queue and len(results) < max_paths:
+        if check_deadline:
+            check_deadline()
+        if stats["visited_states"] >= state_limit:
+            cuts["work_limit"] += len(queue)
+            break
+        stats["visited_states"] += 1
+        curr_id, visited, node_chain, edge_chain, call_hops = queue.popleft()
+        if edge_chain and curr_id in goals:
+            signature = tuple(str(e.get("edge_id")) for e in edge_chain)
+            if signature not in seen_signatures:
+                seen_signatures.add(signature)
+                results.append((node_chain, edge_chain, signature))
+                if not forward and len(results) >= max_paths:
+                    break
+            if forward and nodes[curr_id]["node_kind"] == "sink":
+                continue
+
+        if curr_id not in steps:
+            steps[curr_id] = _path_steps(view, curr_id, direction, starts=starts, targets=targets,
+                                         dispositions=dispositions, upcoming=(entry[0] for entry in queue))
+        for edge in steps[curr_id]:
+            if check_deadline:
+                check_deadline()
+            if stats["inspected_edges"] >= edge_limit:
+                cuts["edge_work_limit"] += 1
+                break
+            stats["inspected_edges"] += 1
+            next_id = str(edge["target_id" if forward else "source_id"])
+            if next_id in visited or (not forward and nodes[next_id].get("node_kind") == "sink"):
+                continue
+            if (
+                dispositions is not None
+                and dispositions.configured
+                and next_id not in goals
+                and not view.has_interprocedural(next_id, direction)
+                and not _is_first_party_source(str(nodes[next_id].get("path") or ""), dispositions)
+            ):
+                continue
+            next_call_hops = call_hops + (0 if str(edge.get("edge_kind") or "CALLS") in _UNCOUNTED_HOP_KINDS else 1)
+            if next_call_hops > max_hops or len(edge_chain) + 1 > 16:
+                cuts["hop_limit"] += 1
+                continue
+            if len(queue) >= MAX_PATH_FRONTIER:
+                cuts["frontier_limit"] += 1
+                continue
+            queue.append((
+                next_id,
+                visited | {next_id},
+                (*node_chain, next_id) if forward else (next_id, *node_chain),
+                (*edge_chain, edge) if forward else (edge, *edge_chain),
+                next_call_hops,
+            ))
+
+    if queue and len(results) >= max_paths:
+        cuts["path_limit"] += len(queue)
+    return results
+
+
+def _path_gaps(cuts: Mapping[str, int]) -> list[str]:
+    return [f"alternate_cpg_{kind}: {count} unexamined traversal branches" for kind, count in sorted(cuts.items())]
+
+
 def interprocedural_path_chains(
     view: Any,
     *,
@@ -4112,8 +4214,7 @@ def interprocedural_path_chains(
         stats.update(
             cuts=dict(cuts),
             truncated=bool(cuts),
-            gaps=[f"alternate_cpg_{kind}: {count} unexamined traversal branches"
-                  for kind, count in sorted(cuts.items())],
+            gaps=_path_gaps(cuts),
         )
         return found
 
@@ -4149,75 +4250,94 @@ def interprocedural_path_chains(
 
     # A named sink without a source is searched from the sink up, so the callers next to it come first.
     direction = "backward" if source is None and sink is not None else "forward"
-    forward = direction == "forward"
-    nodes = view.nodes
-    origins, goals = (starts, targets) if forward else (targets, starts)
-    steps: dict[str, list[Mapping[str, Any]]] = {}
-    results: list[PathChain] = []
-    seen_signatures: set[tuple[str, ...]] = set()
-    queue: deque[tuple[str, frozenset[str], tuple[str, ...], tuple[Mapping[str, Any], ...], int]] = deque()
-    for nid in origins.first(MAX_PATH_FRONTIER):
-        queue.append((nid, frozenset({nid}), (nid,), (), 0))
-    if len(origins) > len(queue):
-        cuts["frontier_limit"] += len(origins) - len(queue)
-
-    while queue and len(results) < max_paths:
-        if check_deadline:
-            check_deadline()
-        if stats["visited_states"] >= MAX_PATH_STATES:
-            cuts["work_limit"] += len(queue)
-            break
-        stats["visited_states"] += 1
-        curr_id, visited, node_chain, edge_chain, call_hops = queue.popleft()
-        if edge_chain and curr_id in goals:
-            signature = tuple(str(e.get("edge_id")) for e in edge_chain)
-            if signature not in seen_signatures:
-                seen_signatures.add(signature)
-                results.append((node_chain, edge_chain, signature))
-                if not forward and len(results) >= max_paths:
-                    break
-            if forward and nodes[curr_id]["node_kind"] == "sink":
-                continue
-
-        if curr_id not in steps:
-            steps[curr_id] = _path_steps(view, curr_id, direction, starts=starts, targets=targets,
-                                         dispositions=dispositions, upcoming=(entry[0] for entry in queue))
-        for edge in steps[curr_id]:
-            if check_deadline:
-                check_deadline()
-            if stats["inspected_edges"] >= MAX_TRAVERSAL_EDGES:
-                cuts["edge_work_limit"] += 1
-                break
-            stats["inspected_edges"] += 1
-            next_id = str(edge["target_id" if forward else "source_id"])
-            if next_id in visited or (not forward and nodes[next_id].get("node_kind") == "sink"):
-                continue
-            if (
-                dispositions is not None
-                and dispositions.configured
-                and next_id not in goals
-                and not view.has_interprocedural(next_id, direction)
-                and not _is_first_party_source(str(nodes[next_id].get("path") or ""), dispositions)
-            ):
-                continue
-            next_call_hops = call_hops + (0 if str(edge.get("edge_kind") or "CALLS") in _UNCOUNTED_HOP_KINDS else 1)
-            if next_call_hops > max_hops or len(edge_chain) + 1 > 16:
-                cuts["hop_limit"] += 1
-                continue
-            if len(queue) >= MAX_PATH_FRONTIER:
-                cuts["frontier_limit"] += 1
-                continue
-            queue.append((
-                next_id,
-                visited | {next_id},
-                (*node_chain, next_id) if forward else (next_id, *node_chain),
-                (*edge_chain, edge) if forward else (edge, *edge_chain),
-                next_call_hops,
-            ))
-
-    if queue and len(results) >= max_paths:
-        cuts["path_limit"] += len(queue)
+    origins = starts if direction == "forward" else targets
+    seeds = origins.first(MAX_PATH_FRONTIER)
+    if len(origins) > len(seeds):
+        cuts["frontier_limit"] += len(origins) - len(seeds)
+    results = _search_paths(view, seeds, direction, starts=starts, targets=targets, max_hops=max_hops,
+                            max_paths=max_paths, steps={}, seen_signatures=set(), stats=stats, cuts=cuts,
+                            check_deadline=check_deadline, dispositions=dispositions)
     return finish(results)
+
+
+def widen_path_chains(
+    view: Any,
+    chains: list[PathChain],
+    *,
+    entrypoint_only: bool,
+    max_hops: int,
+    max_paths: int,
+    stats: dict[str, Any],
+    dispositions: SourceDispositions | None = None,
+) -> list[PathChain]:
+    """Add paths to an all-program search that ran out of its state, edge or queue budget.
+
+    One budget shared by every start is spent on the starts alone in a large program. Each language
+    whose search was cut is searched again in small groups of starts, each group with that budget, up
+    to a total. The groups are spread over the program, and each gives one path in turn. ``chains``
+    is what the first search found; it is kept, and a search inside its budget is returned as it is.
+    """
+    if len(chains) >= max_paths or not stats["cuts"].keys() & _PATH_BUDGET_CUTS:
+        return chains
+    starts = view.candidates(None, {"function"}, entrypoint_only=entrypoint_only)
+    targets = view.candidates(None, {"sink"})
+    languages: list[str | None] = [None]
+    if not view.cross_language_edge and "unknown" not in starts.languages():
+        languages = sorted((starts.languages().keys() & targets.languages().keys()) - {"unknown"}) or [None]
+    cuts: Counter[str] = Counter()
+    wide: list[str | None] = []
+    for language in languages:
+        own: dict[str, Any] = stats
+        if len(languages) > 1:
+            own = {}
+            interprocedural_path_chains(
+                view, source=None, sink=None, sink_class=None, entrypoint_only=entrypoint_only, language=language,
+                max_hops=max_hops, max_paths=max_paths, stats=own, dispositions=dispositions)
+        if own["cuts"].keys() & _PATH_BUDGET_CUTS:
+            wide.append(language)
+        else:
+            cuts.update(own["cuts"])
+
+    results = list(chains)
+    seen = {signature for _nodes, _edges, signature in chains}
+    unfollowed: list[str] = []
+    for index, language in enumerate(wide):
+        own_starts, own_targets = starts, targets
+        if language is not None:
+            own_starts, own_targets = (
+                Candidates((nid, value) for nid, value in candidates.items() if value == language)
+                for candidates in (starts, targets))
+        seeds = [nid for nid in own_starts if view.has_interprocedural(nid, "forward")]
+        if not seeds:
+            unfollowed.append(f"alternate_cpg_paths_not_followed: {language or 'all languages'}: "
+                              f"no call or flow edge leaves any of {len(own_starts)} start functions")
+            continue
+        room = -(-(max_paths - len(results)) // (len(wide) - index))
+        states = stats["visited_states"] + MAX_WIDE_PATH_STATES // len(wide)
+        edges = stats["inspected_edges"] + MAX_WIDE_TRAVERSAL_EDGES // len(wide)
+        group_count = -(-len(seeds) // PATH_GROUP_STARTS)
+        found: list[list[PathChain]] = []
+        steps: dict[str, list[Mapping[str, Any]]] = {}
+        for group in range(group_count):
+            spent = stats["visited_states"] >= states or stats["inspected_edges"] >= edges
+            if spent or len(found) >= room:
+                cuts["frontier_limit" if spent else "path_limit"] += sum(
+                    len(range(rest, len(seeds), group_count)) for rest in range(group, group_count))
+                break
+            if len(steps) > MAX_PATH_STATES:
+                steps.clear()
+            paths = _search_paths(
+                view, seeds[group::group_count], "forward", starts=own_starts, targets=own_targets, max_hops=max_hops,
+                max_paths=room, steps=steps, seen_signatures=seen, stats=stats, cuts=cuts,
+                check_deadline=None, dispositions=dispositions)
+            if paths:
+                found.append(paths)
+        in_turn = [path for turn in itertools.zip_longest(*found) for path in turn if path is not None]
+        results.extend(in_turn[:room])
+        if len(in_turn) > room:
+            cuts["path_limit"] += len(in_turn) - room
+    stats.update(cuts=dict(cuts), truncated=bool(cuts or unfollowed), gaps=[*_path_gaps(cuts), *unfollowed])
+    return results
 
 
 def interprocedural_path_record(nodes: Mapping[str, Mapping[str, Any]], node_chain: tuple[str, ...],
@@ -4298,15 +4418,25 @@ def find_interprocedural_paths(
     check_deadline: Callable[[], None] | None = None,
     dispositions: SourceDispositions | None = None,
     view: _MappingCpgView | None = None,
+    wide: bool = False,
 ) -> list[dict[str, Any]]:
-    """Deterministic, cycle-safe bounded inter-procedural call+dataflow path finder."""
+    """Deterministic, cycle-safe bounded inter-procedural call+dataflow path finder.
+
+    ``wide`` lets a search without a source or sink that exceeded its budget continue in groups of
+    starts (:func:`widen_path_chains`). Interactive lookups keep the single budget.
+    """
     if view is None:
         view = _MappingCpgView(cpg, check_deadline)
+    if wide and (source, sink, sink_class, language, check_deadline) != (None,) * 5:
+        raise ValueError("a wide path search covers the whole program")
+    stats = diagnostics if diagnostics is not None else {}
     chains = interprocedural_path_chains(
         view, source=source, sink=sink, sink_class=sink_class, entrypoint_only=entrypoint_only,
-        language=language, max_hops=max_hops, max_paths=max_paths,
-        stats=diagnostics if diagnostics is not None else {},
+        language=language, max_hops=max_hops, max_paths=max_paths, stats=stats,
         check_deadline=check_deadline, dispositions=dispositions)
+    if wide:
+        chains = widen_path_chains(view, chains, entrypoint_only=entrypoint_only, max_hops=max_hops,
+                                   max_paths=max_paths, stats=stats, dispositions=dispositions)
     return [interprocedural_path_record(view.nodes, *chain) for chain in chains]
 
 
@@ -4775,6 +4905,11 @@ def _add_ast_function(entry: dict[str, Any], row: Mapping[str, Any], fpath: str,
             entry[list_key].append({**item, "function_id": fn_id, "path": fpath, "language": flang})
 
 
+# Processes that read analysis shards at the same time, and the shard size that is worth starting them for.
+_SHARD_READERS = 4
+_PARALLEL_READ_BYTES = 64 * 1024 * 1024
+
+
 class _TreeSitterFiles(Sequence[dict[str, Any]]):
     """Per-file Tree-sitter records in path order, each assembled only when asked for.
 
@@ -4827,12 +4962,15 @@ class _TreeSitterFiles(Sequence[dict[str, Any]]):
                 else:
                     runs.extend((index, start, len(line)))
 
-    def add_ast_row(self, fpath: str, flang: str, native: dict[str, Any] | None,
-                    kind: str | None, value: Any) -> None:
-        if kind is None and native is None and (fpath in self._cfg_runs or fpath in self._ast_positions):
+    def add_ast_row(self, fpath: str, bare: bool, row: Any) -> None:
+        """Add ``(language, native, kind, value)``, encoded when the rows are on disk; bare without the last three."""
+        if bare and (fpath in self._cfg_runs or fpath in self._ast_positions):
             return
         self._ast_positions.setdefault(fpath, array("Q")).append(len(self._ast_rows))
-        self._ast_rows.append((flang, native, kind, value))
+        if isinstance(self._ast_rows, LoggedList):
+            self._ast_rows.append_raw(row)
+        else:
+            self._ast_rows.append(row)
 
     def _build(self, fpath: str) -> dict[str, Any]:
         entry: dict[str, Any] | None = None
@@ -4897,6 +5035,105 @@ class _TreeSitterFiles(Sequence[dict[str, Any]]):
             yield self._build(path)
 
 
+def _tree_sitter_ast_rows(
+    run_root: Path,
+    shard: Mapping[str, Any],
+    *,
+    target_snapshot: str,
+    dispositions: SourceDispositions | None,
+    encoded: bool,
+) -> Iterator[str | tuple[str, bool, Any]]:
+    """The gaps, as text, and the ``add_ast_row`` arguments of one analysis shard, in shard order."""
+    from appsec_review.jobs.job_tree_sitter_ast.cfg import FUNCTION_NODE_TYPES
+
+    native_types = sorted({t for vals in FUNCTION_NODE_TYPES.values() for t in vals} | set(_RELEVANT_AST_NTYPES))
+    nt_placeholders = ",".join("?" for _ in native_types)
+    cat_placeholders = ",".join("?" for _ in _RELEVANT_AST_NTYPES)
+    ast_where = (
+        "json_extract(e.payload_json, '$.cfg.function_id') IS NOT NULL "
+        f"OR json_extract(e.payload_json, '$.grammar_native_type') IN ({nt_placeholders}) "
+        f"OR json_extract(e.payload_json, '$.syntax.category') IN ({cat_placeholders})"
+    )
+    ast_params = (*native_types, *_RELEVANT_AST_NTYPES)
+    seen: set[str] = set()
+    for ent in _located_entities(
+        ShardSet(run_root, [shard]), kinds=("ast_node",), where_sql=ast_where, where_params=ast_params
+    ):
+        payload = ent.get("payload") if isinstance(ent.get("payload"), Mapping) else {}
+        loc = ent.get("location") if isinstance(ent.get("location"), Mapping) else {}
+        fpath = _safe_rel_path(loc.get("path") or payload.get("path"))
+        if fpath == "unknown":
+            continue
+        first_party = _is_first_party_source(fpath, dispositions)
+        flang = canonical_cpg_language(payload.get("language"), fpath)
+        syntax = payload.get("syntax") if isinstance(payload.get("syntax"), Mapping) else {}
+        cfg_blk = payload.get("cfg") if isinstance(payload.get("cfg"), Mapping) else {}
+        native_type = str(payload.get("grammar_native_type") or "")
+        ntype = ("function" if cfg_blk.get("function_id") or native_type in FUNCTION_NODE_TYPES.get(flang, ())
+                 else str(syntax.get("category") or ""))
+        if not ntype:
+            ntype = native_type
+        written_name = str(cfg_blk.get("function_name") or syntax.get("written_name")
+                           or payload.get("name") or "")
+        native = loc.get("producer_location") or {}
+        source_native = (
+            {key: native[key] for key in ("source_domain", "source_backing") if key in native}
+            if "source_domain" in native or "source_backing" in native else None
+        )
+        sline = int(loc.get("start_line") or payload.get("start_line") or 1)
+        eline = int(loc.get("end_line") or payload.get("end_line") or sline)
+        kind: str | None = None
+        value: dict[str, Any] | None = None
+        if ntype in {"function", "function_definition", "function_declaration", "method_declaration"}:
+            has_cfg = bool(first_party and payload.get("cfg_nodes"))
+            kind = "function"
+            value = {
+                "function_id": str(cfg_blk.get("function_id") or ent.get("identity") or f"{fpath}:{sline}"),
+                "name": written_name or "anonymous",
+                "qualified_name": _qualify_symbol_name(
+                    written_name or "anonymous",
+                    qualified_name=cfg_blk.get("qualified_name") or payload.get("qualified_name") or syntax.get("qualified_name"),
+                    scope=payload.get("scope") if isinstance(payload.get("scope"), str) else syntax.get("enclosing_scope"),
+                    template_args=payload.get("template_arguments"),
+                ),
+                "start_line": sline,
+                "end_line": eline,
+                "cfg_parameters": cfg_blk.get("parameters"),
+                "parameters": payload.get("parameters"),
+                "signature": str(payload.get("signature") or ""),
+                "location": _node_location_or_none(_source_location(loc), path=fpath, snapshot=target_snapshot),
+                "evidence": _evidence(ent),
+                "cfg_nodes": [cn for cn in payload.get("cfg_nodes", ()) if isinstance(cn, Mapping)] if has_cfg else [],
+                "cfg_edges": [ce for ce in payload.get("cfg_edges", ()) if isinstance(ce, Mapping)] if has_cfg else [],
+            }
+            if first_party:
+                yield from (str(gap) for gap in cfg_blk.get("gaps", ()))
+                if cfg_blk.get("truncated"):
+                    yield f"tree_sitter_cfg_partial: {fpath}:{sline}: truncated"
+        elif first_party and ntype in {"call", "call_expression", "method_invocation", "invocation_expression"}:
+            kind = "calls"
+            value = {
+                "name": written_name, "start_line": sline, "identity": ent["identity"],
+                "location": _node_location_or_none(_source_location(loc), path=fpath, snapshot=target_snapshot),
+            }
+        elif first_party and ntype == "route_candidate":
+            kind = "route_candidates"
+            value = {"name": str(ent.get("name") or ""), "start_line": sline}
+        bare = kind is None and source_native is None
+        if bare and fpath in seen:
+            continue
+        seen.add(fpath)
+        row = (flang, source_native, kind, value)
+        yield fpath, bare, encode_record(row) if encoded else row
+
+
+def _shard_bytes(run_root: Path, shard: Mapping[str, Any]) -> int:
+    try:
+        return os.stat(run_root / str(shard["relative_path"])).st_size
+    except OSError:
+        return 0
+
+
 def _extract_tree_sitter_files(
     run_root: Path,
     ts_shards: Sequence[Mapping[str, Any]],
@@ -4911,8 +5148,6 @@ def _extract_tree_sitter_files(
     Every accepted byte is verified before this returns. With ``spill`` the result assembles one
     file at a time; without it the files are built into a list.
     """
-    from appsec_review.jobs.job_tree_sitter_ast.cfg import FUNCTION_NODE_TYPES
-
     cfg_records = (
         _accepted_cfg(run_root, ts_shards, target_snapshot, gaps)
         if dispositions is None
@@ -4926,79 +5161,23 @@ def _extract_tree_sitter_files(
     # 2. Enrich / fallback from accepted job_tree_sitter_ast SQLite analysis shards.
     if ts_shards:
         shard_set = ShardSet(run_root, [s for s in ts_shards if not str(s.get("shard_id", "")).startswith("tree-sitter-coverage-")])
-        native_types = sorted({t for vals in FUNCTION_NODE_TYPES.values() for t in vals} | set(_RELEVANT_AST_NTYPES))
-        nt_placeholders = ",".join("?" for _ in native_types)
-        cat_placeholders = ",".join("?" for _ in _RELEVANT_AST_NTYPES)
-        ast_where = (
-            "json_extract(e.payload_json, '$.cfg.function_id') IS NOT NULL "
-            f"OR json_extract(e.payload_json, '$.grammar_native_type') IN ({nt_placeholders}) "
-            f"OR json_extract(e.payload_json, '$.syntax.category') IN ({cat_placeholders})"
-        )
-        ast_params = (*native_types, *_RELEVANT_AST_NTYPES)
-        for ent in _located_entities(
-            shard_set, kinds=("ast_node",), where_sql=ast_where, where_params=ast_params
-        ):
-            payload = ent.get("payload") if isinstance(ent.get("payload"), Mapping) else {}
-            loc = ent.get("location") if isinstance(ent.get("location"), Mapping) else {}
-            fpath = _safe_rel_path(loc.get("path") or payload.get("path"))
-            if fpath == "unknown":
-                continue
-            first_party = _is_first_party_source(fpath, dispositions)
-            flang = canonical_cpg_language(payload.get("language"), fpath)
-            syntax = payload.get("syntax") if isinstance(payload.get("syntax"), Mapping) else {}
-            cfg_blk = payload.get("cfg") if isinstance(payload.get("cfg"), Mapping) else {}
-            native_type = str(payload.get("grammar_native_type") or "")
-            ntype = ("function" if cfg_blk.get("function_id") or native_type in FUNCTION_NODE_TYPES.get(flang, ())
-                     else str(syntax.get("category") or ""))
-            if not ntype:
-                ntype = native_type
-            written_name = str(cfg_blk.get("function_name") or syntax.get("written_name")
-                               or payload.get("name") or "")
-            native = loc.get("producer_location") or {}
-            source_native = (
-                {key: native[key] for key in ("source_domain", "source_backing") if key in native}
-                if "source_domain" in native or "source_backing" in native else None
-            )
-            sline = int(loc.get("start_line") or payload.get("start_line") or 1)
-            eline = int(loc.get("end_line") or payload.get("end_line") or sline)
-            kind: str | None = None
-            value: dict[str, Any] | None = None
-            if ntype in {"function", "function_definition", "function_declaration", "method_declaration"}:
-                has_cfg = bool(first_party and payload.get("cfg_nodes"))
-                kind = "function"
-                value = {
-                    "function_id": str(cfg_blk.get("function_id") or ent.get("identity") or f"{fpath}:{sline}"),
-                    "name": written_name or "anonymous",
-                    "qualified_name": _qualify_symbol_name(
-                        written_name or "anonymous",
-                        qualified_name=cfg_blk.get("qualified_name") or payload.get("qualified_name") or syntax.get("qualified_name"),
-                        scope=payload.get("scope") if isinstance(payload.get("scope"), str) else syntax.get("enclosing_scope"),
-                        template_args=payload.get("template_arguments"),
-                    ),
-                    "start_line": sline,
-                    "end_line": eline,
-                    "cfg_parameters": cfg_blk.get("parameters"),
-                    "parameters": payload.get("parameters"),
-                    "signature": str(payload.get("signature") or ""),
-                    "location": _node_location_or_none(_source_location(loc), path=fpath, snapshot=target_snapshot),
-                    "evidence": _evidence(ent),
-                    "cfg_nodes": [cn for cn in payload.get("cfg_nodes", ()) if isinstance(cn, Mapping)] if has_cfg else [],
-                    "cfg_edges": [ce for ce in payload.get("cfg_edges", ()) if isinstance(ce, Mapping)] if has_cfg else [],
-                }
-                if first_party:
-                    gaps.extend(str(gap) for gap in cfg_blk.get("gaps", ()))
-                    if cfg_blk.get("truncated"):
-                        gaps.append(f"tree_sitter_cfg_partial: {fpath}:{sline}: truncated")
-            elif first_party and ntype in {"call", "call_expression", "method_invocation", "invocation_expression"}:
-                kind = "calls"
-                value = {
-                    "name": written_name, "start_line": sline, "identity": ent["identity"],
-                    "location": _node_location_or_none(_source_location(loc), path=fpath, snapshot=target_snapshot),
-                }
-            elif first_party and ntype == "route_candidate":
-                kind = "route_candidates"
-                value = {"name": str(ent.get("name") or ""), "start_line": sline}
-            files.add_ast_row(fpath, flang, source_native, kind, value)
+
+        def read(shard: Mapping[str, Any]) -> Iterator[str | tuple[str, bool, Any]]:
+            return _tree_sitter_ast_rows(run_root, shard, target_snapshot=target_snapshot,
+                                         dispositions=dispositions, encoded=spill is not None)
+
+        workers = min(_SHARD_READERS, os.cpu_count() or 1, len(shard_set.shards))
+        rows: Iterator[str | tuple[str, bool, Any]]
+        if (spill is not None and workers > 1 and can_read_in_processes()
+                and sum(_shard_bytes(run_root, shard) for shard in shard_set.shards) >= _PARALLEL_READ_BYTES):
+            rows = read_in_processes(read, shard_set.shards, spill, workers=workers)
+        else:
+            rows = itertools.chain.from_iterable(map(read, shard_set.shards))
+        for row in rows:
+            if isinstance(row, str):
+                gaps.append(row)
+            else:
+                files.add_ast_row(*row)
 
     return files if spill is not None else list(files)
 
@@ -5402,7 +5581,7 @@ def publish_alternate_cpg(
         name: str, record: Any, label: str, *, path_hint: str | None = None,
     ) -> tuple[dict[str, Any], bool]:
         encoded = json.dumps(record, sort_keys=True, separators=(",", ":"))
-        if sanitize_producer_data(encoded) == encoded:
+        if len(encoded) <= 8192 and sanitize_producer_data(encoded) == encoded:
             return {name + "_json": encoded}, False
         # An opaque JSON string is subject to the index's string limit/redaction. Use
         # structured producer data rather than storing truncated, unparseable JSON.
@@ -5662,8 +5841,7 @@ def publish_alternate_cpg(
         target_snapshot=snapshot,
         shard_id=ALTERNATE_CPG_SHARD_ID,
     )
-    builder.add_entities(_first_per_key(entities, entity_file))
-    builder.add_relations(_first_per_key(relations, relation_file))
+    builder.add_sorted_records(_first_per_key(entities, entity_file), _first_per_key(relations, relation_file))
     builder.add_coverage("alternate_cpg", "partial" if gaps_tuple else "complete", "; ".join(gaps_tuple) or None)
     shard_sha = builder.build()
     scratch.close()

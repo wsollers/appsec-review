@@ -677,7 +677,7 @@ def cross_check(facts: Sequence[GraphFact], inputs: CrossCheckInputs, *, target_
         tu_paths: set[str] = set()
         named_paths: set[str] = set()
         ast_calls: dict[tuple[str, str], tuple[str, SecondaryShard]] = {}  # lowest node identity per path and name
-        for shard in inputs.clang_ast:
+        for shard in inputs.clang_ast if wanted_names else ():
             for row in select_rows(shard.entities, fields=("kind", "referenced_decl"), where=("kind", "CallExpr"),
                                    paths=wanted_names):
                 payload = row.get("payload") or {}
@@ -728,7 +728,8 @@ def cross_check(facts: Sequence[GraphFact], inputs: CrossCheckInputs, *, target_
         at_span: dict[tuple[str, int, int], list[dict[str, Any]]] = {}
         orphans: list[tuple[tuple[str, int, int, str, str, int], dict[str, Any]]] = []
         orphan_count = 0
-        for shard in inputs.tree_sitter:
+        # Every row outside these files is ignored, so without them no shard is read.
+        for shard in inputs.tree_sitter if codeql_spans else ():
             parsed_paths |= _located_paths(shard.entities, codeql_spans)
             for row in select_rows(shard.entities, fields=("syntax",), where=_SYNTAX_CALL, paths=codeql_spans):
                 location = row.get("location") or {}

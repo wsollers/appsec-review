@@ -376,3 +376,21 @@ def test_memory_does_not_grow_with_the_syntax_rows_no_comparison_uses(tmp_path) 
     assert peak < 3_000_000  # the shard holds more than 12 MB of payload
     held = tuple(replace(item, entities=tuple(item.entities), relations=tuple(item.relations)) for item in shards)
     assert _run(fixture, facts, tree_sitter=held) == result
+
+
+@pytest.mark.parametrize("located", [None, False], ids=["no-calls", "no-exact-span"])
+def test_syntax_shards_are_not_read_when_no_call_has_an_exact_span(tmp_path, monkeypatch, located) -> None:
+    fixture = build_secondary(tmp_path)
+    facts = {} if located is None else {name: replace(fact, location=None) for name, fact in _facts(fixture).items()}
+    shard = fixture.read("tree_sitter")
+
+    def refuse(self, _shard):
+        raise AssertionError("a shard was read with nothing to compare")
+
+    monkeypatch.setattr(ShardSet, "_open_shard", refuse)
+    result = _run(fixture, facts, tree_sitter=(shard,), clang_ast=(replace(shard, producer=c.Producer.CLANG_AST),))
+    assert result.relations == () and len(result.facts) == len(facts)
+    assert result.summary["producers"]["tree-sitter"] == [shard.upstream]
+    assert result.summary["gaps"] == []
+    assert {_producer(fact, "tree-sitter")["detail"] for fact in result.facts} <= {"the fact has no exact call span"}
+    assert {fact.payload["cross_check"]["state"] for fact in result.facts} <= {"not_covered"}

@@ -61,7 +61,7 @@ from appsec_review.retrieval.index import (
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.storage import atomic_json, file_sha256
-from appsec_review.storage.validation import validation_scope
+from appsec_review.storage.validation import ValidationContext, validation_scope
 from appsec_review.swift_policy import swift_enabled_from_run
 
 from . import scopes as s
@@ -182,6 +182,28 @@ def _verify_shards(
                     raise ValueError(f"relation closure mismatch: {shard_id}/{relation_id}")
 
 
+def _verified_files(context: ValidationContext, attempt_id: str,
+                    shards: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """Which accepted index files this step has read in full, for a later step of the same attempt."""
+    files = {}
+    for shard in shards:
+        path, digest = str(shard["relative_path"]), str(shard["sha256"])
+        stamp = context.verified_stamp(context.run_root / path, digest)
+        if stamp is not None:
+            files[path] = [digest, *stamp]
+    return {"attempt_id": attempt_id, "files": files}
+
+
+def _accept_verified_files(context: ValidationContext, attempt_id: str, record: Mapping[str, Any] | None) -> None:
+    """Spare the step a second read of index files that have not changed since ``load`` verified them."""
+    if not record or record["attempt_id"] != attempt_id:
+        return
+    for path, (digest, device, inode, size, mtime, ctime) in record["files"].items():
+        candidate = context.run_root / path
+        if candidate.is_file():
+            context.accept_stamp(candidate, digest, (device, inode, size, mtime, ctime))
+
+
 def graph_settings(unit: UnitContext) -> GraphSettings:
     return GraphSettings.from_mapping(unit.job.config.settings.get("graph"))
 
@@ -268,7 +290,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
 
     def load(unit: UnitContext) -> Mapping[str, Any]:
         run_root = unit.job.run_root
-        with validation_scope(run_root):
+        with validation_scope(run_root) as validation:
             settings = graph_settings(unit)
             codeql = s.load_codeql_inputs(run_root, unit.job.source_fingerprint)
             manifest_path, manifest_sha = resolve_context_manifest(unit.job)
@@ -333,6 +355,8 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                                   reused_count=sum(scope["reused"] is not None for scope in values),
                                   restored_secondary_count=len(restored), catalog_release=current.release_id)
             return {**document, "artifact": s.artifact(run_root, summary), "scope_count": len(values),
+                    "verified_files": _verified_files(
+                        validation, unit.job.attempt_id, (*manifest["indexes"], *restored)),
                     "reused_count": sum(scope["reused"] is not None for scope in values), "gaps": [],
                     "terminal_status": "SUCCEEDED" if values else "NOT_APPLICABLE"}
 
@@ -564,7 +588,8 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
     def publish(unit: UnitContext) -> Mapping[str, Any]:
         loaded, published = unit.output("load.accepted_inputs"), unit.output("correlate.scopes")
         run_root = unit.job.run_root
-        with validation_scope(run_root):
+        with validation_scope(run_root) as validation:
+            _accept_verified_files(validation, unit.job.attempt_id, loaded.get("verified_files"))
             upstream_path, upstream_sha = resolve_context_manifest(unit.job)
             upstream, _ = load_verified_manifest(
                 run_root, upstream_path, upstream_sha, selection=_ENVELOPE_SELECTION)

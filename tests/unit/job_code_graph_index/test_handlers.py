@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 import json
+import os
 from pathlib import Path
 import shutil
 from types import MappingProxyType, SimpleNamespace
@@ -36,7 +37,7 @@ from appsec_review.runtime.artifacts import (
     write_instance_status,
 )
 from appsec_review.runtime.job import JobContext
-from appsec_review.runtime.units import UnitContext
+from appsec_review.runtime.units import UnitContext, split_unit_task_step
 from appsec_review.storage import atomic_json, file_sha256
 from tests.fixtures.graph.job.builder import (
     FAILED,
@@ -468,6 +469,60 @@ def test_empty_scopes_analyzer_and_svf_crosscheck_catalog_drift_and_missing_shar
     with pytest.raises(IntegrityError, match="no longer holds the shards"):
         pub_unit.handler(pub_ctx)
     assert asdict(cs_ident)["shard_id"] == "cs-syn" and SimpleNamespace(ok=True).ok
+
+
+def test_publish_reads_again_only_the_index_files_that_changed_since_load(tmp_path: Path, monkeypatch) -> None:
+    from appsec_review.storage import validation
+
+    staged = _stage_single_scope_for_runner(tmp_path)
+    outputs: dict[str, Any] = {}
+    read: list[str] = []
+    digest = validation.file_sha256
+
+    def counted(path: Path) -> str:
+        read.append(Path(path).relative_to(staged.run_root.resolve()).as_posix())
+        return digest(path)
+
+    monkeypatch.setattr(validation, "file_sha256", counted)
+    ctx = _make_job_context(staged)
+
+    def run(unit: Any, unit_outputs: Mapping[str, Any]) -> dict[str, Any]:
+        task_id, step_id = split_unit_task_step(unit.unit_id)
+        root = ctx.step_dir(step_id, task_id)
+        root.mkdir(parents=True, exist_ok=True)
+        read.clear()
+        # The runner hands results from one step process to the next as JSON.
+        return json.loads(json.dumps(unit.handler(UnitContext(
+            job=ctx, unit_id=unit.unit_id, step_id=step_id, task_id=task_id, unit_root=root,
+            outputs=unit_outputs))))
+
+    *steps, publish = build_job().units
+    for unit in steps:
+        outputs[unit.unit_id] = run(unit, outputs)
+    record = outputs["load.accepted_inputs"]["verified_files"]
+    upstream = set(record["files"])
+    assert upstream
+
+    first = run(publish, outputs)
+    assert not upstream & set(read)
+    without = {**outputs, "load.accepted_inputs": {
+        key: value for key, value in outputs["load.accepted_inputs"].items() if key != "verified_files"}}
+    assert run(publish, without) == first
+    assert upstream <= set(read)
+    earlier = {**outputs, "load.accepted_inputs": {
+        **outputs["load.accepted_inputs"], "verified_files": {**record, "attempt_id": "attempt_0000"}}}
+    run(publish, earlier)
+    assert upstream <= set(read)
+
+    changed = staged.run_root / sorted(upstream)[0]
+    before = changed.stat()
+    body = bytearray(changed.read_bytes())
+    body[-1] ^= 1
+    changed.chmod(0o644)
+    changed.write_bytes(body)
+    os.utime(changed, ns=(before.st_atime_ns, before.st_mtime_ns))
+    with pytest.raises(ValueError, match="integrity mismatch"):
+        run(publish, outputs)
 
 
 def _stage_single_scope_for_runner(tmp_path: Path) -> Staged:

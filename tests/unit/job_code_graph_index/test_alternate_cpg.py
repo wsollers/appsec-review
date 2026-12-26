@@ -1834,3 +1834,82 @@ def test_spilled_build_publishes_the_same_bytes_as_the_in_memory_build(tmp_path:
         published.append({path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()})
     assert len(published[0]) >= 5
     assert published[0] == published[1]
+
+
+def _syntax_shards(root: Path, count: int, *, rows: int) -> list[dict[str, Any]]:
+    """Analysis shards of functions, calls and other nodes; files are shared between shards."""
+    from appsec_review.retrieval import EntityKind, EntityRecord, LogicalIdentity, SourceLocation
+    from appsec_review.retrieval.index import INDEX_SCHEMA
+
+    shards = []
+    for index in range(count):
+        path = root / f"data/indices/analysis/syntax-{index}.sqlite"
+        builder = IndexBuilder(path, name="analysis", fingerprint="d" * 64, target_snapshot=SNAPSHOT,
+                               shard_id=f"c-scope-{index}")
+        for row in range(rows):
+            category = ("function", "call", "loop")[row % 3]
+            native = {"source_domain": "target", "row": row} if row % 2 else {}
+            builder.add_entity(EntityRecord(
+                LogicalIdentity.derive(EntityKind.AST_NODE, SNAPSHOT, {"shard": index, "row": row}),
+                f"ast:{index}:{row}", f"name_{row}", "node",
+                {"language": "c", "syntax": {"category": category, "written_name": f"name_{row}"},
+                 "cfg": {"function_id": f"fn:{index}:{row}", "gaps": [f"gap {index} {row}"],
+                         "truncated": row % 6 == 0} if category == "function" else {}},
+                SourceLocation(SNAPSHOT, f"src/file_{(index + row) % 7}.c", "c" * 64, row, row + 5, row + 1, row + 2,
+                               1, 9, native, "exact", 1.0, False),
+            ))
+        sha = builder.build()
+        shards.append(asdict(IndexIdentity(
+            "analysis", INDEX_SCHEMA, sha, "d" * 64, path.relative_to(root).as_posix(),
+            {"job": "job_tree_sitter_ast", "language": "c"}, (), f"c-scope-{index}")))
+    return shards
+
+
+def test_shards_read_by_several_processes_give_the_same_files_and_gaps(tmp_path: Path, monkeypatch) -> None:
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
+    from appsec_review.jobs.job_code_graph_index.cpg_spill import SpillArea, can_read_in_processes
+
+    if not can_read_in_processes():
+        pytest.skip("this host cannot fork reading processes")
+    shards = _syntax_shards(tmp_path, 6, rows=40)
+    monkeypatch.setattr(alt, "_accepted_cfg", lambda *args: [])
+    monkeypatch.setattr(alt, "_SHARD_READERS", 2)
+    results = []
+    for smallest in (None, 1 << 60, 0):
+        gaps: list[str] = []
+        with SpillArea(tmp_path) as spill:
+            if smallest is not None:
+                monkeypatch.setattr(alt, "_PARALLEL_READ_BYTES", smallest)
+            files = _extract_tree_sitter_files(tmp_path, shards, target_snapshot=SNAPSHOT, gaps=gaps,
+                                               spill=None if smallest is None else spill)
+            results.append((list(files), gaps))
+    assert results[0] == results[1] == results[2]
+    assert len(results[0][0]) == 7 and len(results[0][1]) > 80
+
+
+@pytest.mark.parametrize("ends_early", [False, True])
+def test_a_shard_a_process_cannot_read_fails_the_build(tmp_path: Path, monkeypatch, ends_early: bool) -> None:
+    import os
+
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
+    from appsec_review.jobs.job_code_graph_index.cpg_spill import SpillArea, can_read_in_processes
+
+    if not can_read_in_processes():
+        pytest.skip("this host cannot fork reading processes")
+    shards = _syntax_shards(tmp_path, 3, rows=6)
+    monkeypatch.setattr(alt, "_accepted_cfg", lambda *args: [])
+    monkeypatch.setattr(alt, "_PARALLEL_READ_BYTES", 0)
+    parent, located = os.getpid(), alt._located_entities
+
+    def broken(shard_set, **kwargs):
+        yield from located(shard_set, **kwargs)
+        if shard_set.shards[0]["shard_id"] == "c-scope-1" and os.getpid() != parent:
+            if ends_early:
+                os._exit(9)
+            raise IntegrityError("the second shard is damaged")
+
+    monkeypatch.setattr(alt, "_located_entities", broken)
+    with SpillArea(tmp_path) as spill, pytest.raises(
+        RuntimeError if ends_early else IntegrityError, match="exit code 9" if ends_early else "second shard is damaged"
+    ):
+        _extract_tree_sitter_files(tmp_path, shards, target_snapshot=SNAPSHOT, gaps=[], spill=spill)
