@@ -45560,7 +45560,7 @@
           }
         },
         "max_assignments": 2000000,
-        "max_entities_per_shard": 50000,
+        "max_entities_per_shard": 200000,
         "taxonomy": {
           "capability_rules_path": "data/reference/taxonomy/capability-rules.json",
           "capability_rules_sha256": "3954f1a96b6a69f80634b1fb95bce15b7d8b38c9fcaf0148cc94764f28fb5a7a",

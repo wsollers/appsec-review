@@ -793,7 +793,7 @@ See the [handler](../../src/appsec_review/jobs/job_security_tagging/job.py),
 ### `collection`
 
 1. In `collection.source_facts`, stream catalog language/path facts and eligible graph entry/sink
-   facts in bounded shard chunks (`max_entities_per_shard = 50000`) across the AAA-scale corpus.
+   facts in bounded shard chunks (`max_entities_per_shard = 200000`) across the AAA-scale corpus.
    For invoked tags, verify graph schema, admissibility, mapped class, exact source span, and
    component ownership; reject or qualify nonresolving facts with named reasons. The
    [behavior leaves](../architecture/security-tag-taxonomy.md#behavior-leaves-what-the-code-does)
@@ -912,7 +912,7 @@ tags; interpret canonical projection through [job interchange](../architecture/j
 
 | Source reason family | Scope and cost |
 | --- | --- |
-| Component, source-file, and observation bound messages | Named shard population reached its AAA-scale ceiling (`max_entities_per_shard = 50000`, `max_files_per_component = 100000`). |
+| Component, source-file, and observation bound messages | Named shard population reached its AAA-scale ceiling (`max_entities_per_shard = 200000`, `max_files_per_component = 100000`). |
 | Disabled Swift and `language has no lang tag mapping` | Language facts are unsupported or policy-excluded. |
 | `graph-capability:missing_graph`, `producer_coverage`, `producer_fact_gap`, `entity_bound`, `missing_site_facts` | Graph capability coverage is incomplete or absent. |
 | `graph-capability:conflicting_fact`, `malformed_fact`, `ineligible_fact`, `unsupported_language`, `unmapped_class` | Named fact cannot supply an invoked tag. |

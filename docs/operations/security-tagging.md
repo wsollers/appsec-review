@@ -62,7 +62,7 @@ Two bounds sit beside the taxonomy pins in `jobs.job_security_tagging.settings`:
 
 | Key | Default | Allowed | Effect when exceeded |
 |---|---|---|---|
-| `max_entities_per_shard` | 50000 | 1 to 1,000,000 | entities read per accepted shard; reaching it records a named gap |
+| `max_entities_per_shard` | 200000 | 1 to 1,000,000 | entities read per accepted shard; reaching it records a named gap |
 | `max_assignments` | 500000 | 1 to 2,000,000 | assignments per collector; exceeding it fails that collector |
 
 Check these outputs after a run:
@@ -118,7 +118,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.collation.model_pass.max_reason_chars` | `400` | coverage | 64..4096; exact parser/cross-field bounds† |
 | `settings.collation.model_pass.max_sample_paths` | `24` | coverage | 1..256; exact parser/cross-field bounds† |
 | `settings.max_assignments` | `500000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_entities_per_shard` | `50000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_entities_per_shard` | `200000` | coverage | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/config/collation.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

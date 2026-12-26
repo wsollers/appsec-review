@@ -3270,7 +3270,7 @@ name = "security_tagging"
 workers = 4
 
 [jobs.job_security_tagging.settings]
-max_entities_per_shard = 50000
+max_entities_per_shard = 200000
 max_assignments = 2000000
 
 [jobs.job_security_tagging.settings.taxonomy]
