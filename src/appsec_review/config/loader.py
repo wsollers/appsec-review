@@ -1616,6 +1616,17 @@ _CODEQL_EXPORT_TUNING_INT_KEYS = frozenset(
     {"timeout_seconds", "row_limit", "max_bytes", "compile_timeout_seconds", "compile_threads", "compile_ram_mb"}
 )
 _CODE_GRAPH_TUNING_INT_KEYS = frozenset({"max_facts_per_family_per_scope", "max_export_bytes"})
+# Stopgap: fixed limits of later jobs that a very large target reaches, settable for a run that already started.
+_LATE_JOB_LIMIT_KEYS = {
+    "job_threat_model_generation": frozenset({
+        "max_processes", "max_data_stores", "max_external_entities", "max_boundaries", "max_roles", "max_assumptions",
+        "max_threats", "max_threats_per_piece", "max_tm7_threats", "max_declaration_records", "max_core_bundle_kb",
+    }),
+    "job_review_data_indexing": frozenset({"max_facts_per_product", "fts_max_records", "fts_max_input_bytes"}),
+    "job_review_package_assembly": frozenset({
+        "max_sinks_per_package", "max_guards_per_package", "max_findings_per_package", "max_dependencies_per_package",
+    }),
+}
 _RESULTS_REPO_PUSH_KEYS = frozenset(
     {
         "enabled",
@@ -1638,6 +1649,7 @@ _LOCAL_EXCLUSIONS_SETTINGS_JOBS = frozenset(
         "job_code_graph_index",
         "job_project_build",
         "job_results_repository_push",
+        *_LATE_JOB_LIMIT_KEYS,
     }
 )
 
@@ -1856,6 +1868,16 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                         if type(gv) is not int or gv <= 0:
                             raise ValueError(f"jobs.job_code_graph_index.settings.graph.{gk} must be a positive integer")
                         keys.add(f"jobs.job_code_graph_index.settings.graph.{gk}")
+                elif job_id in _LATE_JOB_LIMIT_KEYS:
+                    allowed_limits = _LATE_JOB_LIMIT_KEYS[job_id]
+                    if not isinstance(jset, Mapping) or not jset or (set(jset) - allowed_limits):
+                        raise ValueError(
+                            f"local exclusions [jobs.{job_id}.settings] may set only " + ", ".join(sorted(allowed_limits))
+                        )
+                    for lk, lv in sorted(jset.items()):
+                        if type(lv) is not int or lv <= 0:
+                            raise ValueError(f"jobs.{job_id}.settings.{lk} must be a positive integer")
+                        keys.add(f"jobs.{job_id}.settings.{lk}")
                 elif job_id == "job_project_build":
                     if (
                         not isinstance(jset, Mapping)
@@ -1985,6 +2007,8 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                     if not isinstance(cur_graph, dict):
                         raise ValueError("jobs.job_code_graph_index.settings.graph must be a table")
                     cur_graph.update(job_in["settings"]["graph"])
+                elif job_id in _LATE_JOB_LIMIT_KEYS:
+                    jsettings.update(job_in["settings"])
                 elif job_id == "job_project_build":
                     if "windows_build_script" in job_in["settings"]:
                         wbs_in = copy.deepcopy(dict(job_in["settings"]["windows_build_script"]))
