@@ -550,6 +550,9 @@ def _accepted_inputs(unit: UnitContext, settings: Mapping[str, Any]) -> dict[str
 
 def _producer_image(receipt):
     from appsec_review.jobs.job_language_build import windows
+    from appsec_review.jobs.windows_script_receipts import is_windows_script_receipt
+    if is_windows_script_receipt(receipt):
+        return {key: receipt["image"][key] for key in ("image_id", "executor_kind")}
     if windows.is_windows(receipt):
         windows.validate_image(receipt)
         return {key: receipt["image"][key] for key in ("image_id", "user", "executor_kind")}

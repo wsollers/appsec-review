@@ -13,14 +13,15 @@ from appsec_review.container_runtime.windows_codeql_build import (
     WindowsCodeQLBuildResult,
     execute_windows_codeql_container_build,
 )
-from appsec_review.jobs.artifact_kinds import binary_role
 from appsec_review.jobs.artifacts import PROBE_WORKSPACES
+from appsec_review.jobs.windows_script_receipts import (
+    BUILD_SYSTEM, COMMAND_PROVENANCE, EXECUTOR_IDENTITY, bind_workspace, product_kind,
+)
 from appsec_review.runtime import UnitContext, execution_safety as safety
 from appsec_review.runtime.artifacts import sanitize_instance_slug
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 
 RECEIPT_SCHEMA = "appsec-review/language-build-receipt/1"
-EXECUTOR_IDENTITY = "appsec-review/windows-codeql-container-executor/1"
 
 
 def execute_windows_script_build(
@@ -57,7 +58,7 @@ def execute_windows_script_build(
         "source_fingerprint": unit.job.source_fingerprint,
         "build_unit_id": identifier,
         "family": family,
-        "build_system": "windows_script",
+        "build_system": BUILD_SYSTEM,
         "root": relative,
         "fingerprint": fingerprint,
         "settings_fingerprint": settings.identity,
@@ -70,7 +71,7 @@ def execute_windows_script_build(
             {
                 "argv": build_windows_script_argv(settings),
                 "working_directory": settings.working_directory,
-                "provenance": "operator-windows-build-script",
+                "provenance": COMMAND_PROVENANCE,
             }
         ],
         "artifacts": [],
@@ -101,16 +102,14 @@ def execute_windows_script_build(
     for item in sorted(result.artifacts, key=lambda x: x["relative_path"]):
         rel_path = item["relative_path"]
         full_path = result.workspace_dir / rel_path
-        kind, container_fmt = binary_role(full_path)
-        if full_path.suffix.lower() == ".pdb" and not kind:
-            kind, container_fmt = "debug-symbols", "pdb"
+        kind, container_fmt = product_kind(full_path)
         published_artifacts.append(
             {
                 "path": full_path.relative_to(unit.job.run_root).as_posix(),
                 "sha256": file_sha256(full_path),
                 "size_bytes": full_path.stat().st_size,
-                "kind": kind or "binary",
-                "format": container_fmt or full_path.suffix.lower().lstrip("."),
+                "kind": kind,
+                "format": container_fmt,
                 "workspace_path": rel_path,
                 "mapping": "exact-workspace-path",
                 "mapping_confidence": 1.0,
@@ -155,4 +154,4 @@ def execute_windows_script_build(
             },
         }
         receipt["gaps"].extend(extractor_logs.extraction_gaps(extraction))
-    return receipt
+    return bind_workspace(unit.job.run_root, receipt, out_root)

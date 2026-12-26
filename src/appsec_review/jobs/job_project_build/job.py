@@ -79,6 +79,7 @@ from appsec_review.jobs.cataloging import source_fingerprint, write_json
 from appsec_review.inference import Infer, ModelRequest
 from appsec_review.jobs.job_target_analysis_plan import load_accepted_plan
 from appsec_review.jobs.windows_msvc_admission import supported_variant, windows_image, windows_recipe, windows_selections
+from appsec_review.jobs.windows_script_receipts import is_windows_script_receipt
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import Artifact, resolve_artifact_inputs, sanitize_instance_slug
 from appsec_review.runtime.resources import ImagePreparationUnavailable
@@ -1682,7 +1683,9 @@ def load_accepted_builds(run_root: Path, *, for_execution: bool = False) -> Mapp
     if document.get("schema") != SCHEMA:
         raise ValueError("project-build dispatch schema is unsupported")
     for receipt in document["probe_receipts"]:
-        if receipt.get("family") == "native" and receipt.get("commands"):
+        # A Windows script build runs outside the Linux sandbox and has no enforcement record.
+        if (not is_windows_script_receipt(receipt) and receipt.get("family") == "native"
+                and receipt.get("commands")):
             proofs = receipt.get("enforcement", ())
             if len(proofs) != 1:
                 raise ValueError("native build must retain exactly one captured enforcement record")

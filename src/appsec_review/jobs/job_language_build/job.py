@@ -63,6 +63,9 @@ from appsec_review.jobs.build_discovery import (
 from appsec_review.jobs.cataloging import source_fingerprint, write_json
 from appsec_review.jobs.delivery_scope import POLICY_IDENTITY, SCOPE_FIELDS, apply_scope
 from appsec_review.jobs.job_project_build import load_accepted_builds
+from appsec_review.jobs.windows_script_receipts import (
+    BUILD_SYSTEM as WINDOWS_SCRIPT, bind_workspace, is_windows_script_receipt,
+)
 from appsec_review.jobs.build_outcome import (
     build_outcome_from_status, build_succeeded, validate_build_outcome, with_build_outcome,
 )
@@ -1928,6 +1931,15 @@ def _finalize_jvm_receipts(unit: UnitContext, receipts: list[Mapping[str, Any]])
             if str(receipt["build_unit_id"]) in stale else receipt for receipt in receipts]
 
 
+def _engine_receipt(unit: UnitContext, receipt: Mapping[str, Any]) -> dict[str, Any]:
+    """An engine receipt from project build, with a Windows script's products bound to a manifest here."""
+    if not is_windows_script_receipt(receipt) or receipt.get("terminal_status") != "SUCCEEDED":
+        return dict(receipt)
+    destination = unit.job.output_dir(
+        BUILD_WORKSPACES, instance=sanitize_instance_slug(str(receipt["build_unit_id"])))
+    return bind_workspace(unit.job.run_root, receipt, destination / WINDOWS_SCRIPT)
+
+
 def _publish_build_index(unit: UnitContext, receipts: list[Mapping[str, Any]]) -> dict[str, Any]:
     receipts = _finalize_jvm_receipts(unit, receipts)
     prior_path, prior_sha = resolve_context_manifest(unit.job)
@@ -2218,7 +2230,7 @@ def build_job(*, executor_factory=None) -> Job:
         selected_ids = {str(item["build_unit_id"]) for item in selected}
         unavailable = ([item for item in accepted.get("probe_receipts", ())
                         if item.get("family") == "dotnet"
-                        and item.get("build_system") != "unity"
+                        and item.get("build_system") not in {"unity", WINDOWS_SCRIPT}
                         and str(item.get("build_unit_id")) not in selected_ids]
                        if family == "dotnet" else [])
         # A planned unit of this family that project build could not build is a named gap here,
@@ -2229,6 +2241,8 @@ def build_job(*, executor_factory=None) -> Job:
                             for item in accepted.get("probe_receipts", ())
                             if item.get("family") == family
                             and str(item.get("build_unit_id")) not in selected_ids
+                            # Engine receipts already carry these builds, failed ones included.
+                            and item.get("build_system") != WINDOWS_SCRIPT
                             and item.get("terminal_status") not in _PROBE_NOT_NEEDED])
         if family == "rust":
             for dispatch in selected:
@@ -2286,7 +2300,7 @@ def build_job(*, executor_factory=None) -> Job:
                     dict(item) for item in accepted.get("probe_receipts", ())
                     if (
                         (item.get("build_system") == "unity" and family == "dotnet" and item.get("family") == family)
-                        or (item.get("build_system") == "windows_script" and item.get("family") == family)
+                        or (item.get("build_system") == WINDOWS_SCRIPT and item.get("family") == family)
                     )
                 ],
                 "processing_decisions": decisions, "gaps": gaps,
@@ -2297,10 +2311,11 @@ def build_job(*, executor_factory=None) -> Job:
     def execute_family(family: str):
       def execute(unit: UnitContext) -> Mapping[str, Any]:
         loaded = unit.output(f"load.{family}")
+        engine_receipts = [_engine_receipt(unit, item) for item in loaded.get("engine_receipts", ())]
         if loaded["accepted"].get("execution_mode") == "iterative":
             receipts = [with_build_outcome(item) for item in unit.output("iterations.dispatch")["receipts"]
                         if item.get("family") == family]
-            receipts.extend(with_build_outcome(item) for item in loaded.get("engine_receipts", ()))
+            receipts.extend(with_build_outcome(item) for item in engine_receipts)
             # Delivery facts are provenance: their records say so (provenance_unavailable), scoped to
             # the build unit, instead of the unit-prefixed text the runtime would type as reported gaps.
             gaps = unique_gaps([
@@ -2319,7 +2334,7 @@ def build_job(*, executor_factory=None) -> Job:
             raise ValueError("accepted build dispatch references an unknown dependency")
         pending = set(dispatches)
         completed = {str(item.get("build_unit_id")): dict(item)
-                     for item in (*loaded.get("non_run_receipts", ()), *loaded.get("engine_receipts", ()))}
+                     for item in (*loaded.get("non_run_receipts", ()), *engine_receipts)}
         completed.update({str(item.get("build_unit_id")): _unavailable_dotnet_receipt(
                          unit, item, loaded["accepted"])
                      for item in loaded.get("unavailable", ())})

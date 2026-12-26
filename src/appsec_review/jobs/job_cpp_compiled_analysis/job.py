@@ -3818,7 +3818,7 @@ def unbuilt_native_gap(receipt: Mapping[str, Any], root: str) -> str:
     """Name a planned C/C++ unit that has no build: the unit, the upstream failure, the failing job."""
     if uses_windows_container(receipt) and build_succeeded(receipt):
         return (f"{receipt.get('build_unit_id')} ({root}): Windows build products are available, "
-                "but Linux compiled analysis cannot replay an MSBuild binary log")
+                "but Linux compiled analysis cannot replay a Windows build")
     upstream = receipt.get("upstream_failure")
     if isinstance(upstream, Mapping):
         job_id, status = upstream.get("job_id"), upstream.get("terminal_status")
