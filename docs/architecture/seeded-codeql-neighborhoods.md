@@ -55,12 +55,20 @@ small projects.
 | key | default | meaning |
 | --- | --- | --- |
 | `mode` | `"seeded"` | `"seeded"` or `"whole_program"` |
-| `seed_depth` | `3` | n: call-graph steps from each seed function (`0` = the seed functions only) |
+| `seed_depth` | `3` | n: call-graph steps from each seed function (`0` = the seed functions only); the largest depth used, see below |
 | `max_seed_depth` | `8` | hard cap; `seed_depth` above it fails validation |
-| `seed_limit` | `200` | maximum distinct seeds per scope; the overflow is a named gap |
+| `seed_limit` | `400` | maximum distinct seeds per scope; the overflow is a named gap |
 
 `seed_depth`, `seed_limit` and `mode` are part of the export identity, so changing any of them
 re-runs the export. The seed set (sorted `path,start_line,end_line`) is part of it too.
+
+On a large program a few call steps reach most of the code: on one C++ game, 385 seed functions
+had about 8,900 functions within one step and about 390,000 within three. The export therefore
+runs the two report queries first and counts the functions at each step. When `seed_depth` reaches
+more than `EXPORT_MAX_FUNCTIONS` (25,000, in `job.py`), every query runs at the largest depth that
+fits, never below one step, and the export records the gap `seed_depth_reduced` with the number of
+functions left out. If the neighborhood cannot be measured in time, one step is used. Smaller
+programs keep the configured depth and the two measured results.
 
 ## 4. Seed extraction (`job_codeql_analysis`, before the export action)
 
@@ -146,7 +154,9 @@ database card.
 ## 6. Export record and manifest additions
 
 The export manifest (`appsec-review/codeql-graph-export-manifest/1`, extra keys tolerated) gains
-`"scope": {"mode", "depth", "seed_count"}`. The per-scope export record consumed by
+`"scope": {"mode", "depth", "seed_count"}`, where `depth` is the configured one, and, only when the
+export used a smaller depth, `"reduced_depth": {"requested", "used", "function_limit",
+"functions_by_depth", "functions_left_out", "gap"}`. The per-scope export record consumed by
 `job_code_graph_index` gains
 
 ```json
@@ -160,6 +170,9 @@ The export manifest (`appsec-review/codeql-graph-export-manifest/1`, extra keys 
   "gaps": ["..."]
 }
 ```
+
+`depth` in this record is the depth really used, so consumers never look for functions beyond it.
+`requested_depth` is added only when the depth was reduced.
 
 `status_counts` retains its existing keys, but **is not a set of additive finding counts**.
 `resolved`, `unresolved` and `over_limit` describe the selected scope; `file_not_in_database`

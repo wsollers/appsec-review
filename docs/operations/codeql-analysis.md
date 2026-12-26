@@ -600,8 +600,15 @@ By default the export is seeded from finding locations instead of running over t
 
 - `mode`: `seeded` (default) or `whole_program`.
 - `seed_depth`: call-graph steps (callers and callees) from each seed function; default 3,
-  `0` exports the seed functions only, capped by `max_seed_depth` (8).
-- `seed_limit`: maximum distinct seeds per scope (default 200); the overflow is a named gap.
+  `0` exports the seed functions only, capped by `max_seed_depth` (8). A scope where that reaches
+  more than 25,000 functions is exported at a smaller depth, with a `seed_depth_reduced` gap.
+- `seed_limit`: maximum distinct seeds per scope (default 400); the overflow is a named gap.
+
+The export may use as many `threads` and as much `ram_mb` as the query sets, because it repeats the
+same program-wide analyses; too little memory makes CodeQL write its working data to disk and read
+it back. All queries first share one process for 90% of `timeout_seconds`. If that is not enough,
+finished results are kept and the unfinished queries share one second process for the remaining
+time. Queries still unfinished are named gaps.
 
 Seeds combine accepted upstream observations with the current scope's own normalized CodeQL
 observations; prior seeded-producer observations are excluded from the upstream pass. Structural
@@ -654,7 +661,7 @@ hash from the event's `query_metrics` field, or a `query_metrics_gap` reason:
 | Action | Source | Per-query data | Limits |
 | --- | --- | --- | --- |
 | analyze | Runner `query-timings.json` (`appsec-review/codeql-query-timings/1`), parsed from `database analyze` progress lines (`[N/M eval T] Evaluation done`, `Found in cache`), plus accepted SARIF | evaluation ms per query path (cache hits are `REUSED`); result count per rule id | runtimes are keyed by query path and result counts by rule id, which are not joined; at most 5000 timing rows; a failed or timed-out analyze, or an older runner, yields a named gap |
-| export | Accepted `export-manifest.json` | `evaluate_ms + decode_ms`, row and exported counts, truncation per query id | a manifest row without `evaluate_ms` is a named gap |
+| export | Accepted `export-manifest.json` | `evaluate_ms + decode_ms`, row and exported counts, truncation per query id; failed and timed-out queries are listed as `FAILED` or `TIMED_OUT` | a manifest row without `evaluate_ms` is a named gap |
 | compile | Runner compile summary on stdout (`appsec-review/codeql-compile/1`) | compile ms per query file | cache hits report no time and are named as a gap |
 | database | — | not applicable | — |
 

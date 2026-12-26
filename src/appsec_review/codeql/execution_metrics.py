@@ -149,6 +149,17 @@ def export_query_metrics(manifest: Mapping[str, Any] | None) -> dict[str, Any]:
             "result_count": _count(item.get("row_count")),
             "exported_rows": _count(item.get("exported_rows")),
             "truncated": item.get("truncated") is True})
+    for item in manifest.get("failed_queries", ()):
+        if not isinstance(item, Mapping):
+            gaps.append("export manifest contains an invalid failed query row")
+            continue
+        status = "TIMED_OUT" if item.get("timed_out") is True else "FAILED"
+        for query_id in item.get("query_ids", ()):
+            gaps.append(f"export query {query_id} produced no result: {status}")
+            queries.append({"query": str(query_id), "key_kind": "query_id", "status": status,
+                            "duration_ms": None, "evaluate_ms": None, "decode_ms": None,
+                            "compile_ms": None, "result_count": None, "exported_rows": None,
+                            "truncated": False})
     return _document("export", "export-manifest", queries, gaps=gaps, expected=len(queries))
 
 

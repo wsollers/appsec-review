@@ -103,6 +103,8 @@ def compact_record(section: Mapping[str, Any], *, ledger: Mapping[str, Any] | No
     accounting = bounded_seed_accounting(section.get("accounting"))
     if accounting is not None:
         record["accounting"] = accounting
+    if section.get("requested_depth") is not None:
+        record["requested_depth"] = section["requested_depth"]
     if ledger is not None:
         record["ledger"] = {"path": ledger["path"], "sha256": ledger["sha256"]}
     return record

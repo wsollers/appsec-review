@@ -291,8 +291,9 @@ class SeededExecutor:
 
     def __init__(self, resolved: dict[tuple[str, int, int], list[str]], neighborhood: list[list[Any]],
                  *, manifest_scope: dict[str, Any] | None = None, reports: bool = True,
-                 language: str = "cpp") -> None:
+                 language: str = "cpp", reduced_depth: dict[str, Any] | None = None) -> None:
         self.resolved, self.neighborhood = resolved, neighborhood
+        self.reduced_depth = reduced_depth
         self.manifest_scope, self.reports = manifest_scope, reports
         self.language = language
         self.calls: list[tuple[str, ...]] = []
@@ -338,6 +339,8 @@ class SeededExecutor:
                     "pack": {key: profile[key] for key in ("columns_sha256", "file_count", "query_id", "query_pack",
                                                            "query_pack_version", "tree_sha256")},
                     "row_limit": 200000, "schema": EXPORT_MANIFEST_SCHEMA, "scope": scope}
+        if self.reduced_depth:
+            manifest |= {"reduced_depth": self.reduced_depth, "gaps": [self.reduced_depth["gap"]]}
         atomic_json(output / EXPORT_MANIFEST_NAME, manifest)
         atomic_json(scratch_root / "executions" / action / "receipt.json",
                     {"schema": "appsec-review/codeql-execution/2", "action": action})
@@ -412,6 +415,23 @@ def test_seeded_export_stages_the_seeds_and_publishes_the_ledger_from_the_report
     rerun = _export_scopes(_unit(tmp_path, [database], [other]), executor_factory=executor.factory)
     assert rerun["exports"][0]["export_reused"] is False and len(executor.calls) == 2
     assert rerun["exports"][0]["export_identity"] != record["export_identity"]
+
+
+def test_a_reduced_depth_is_the_recorded_depth_and_a_named_gap(tmp_path: Path) -> None:
+    _, database, manifest = _fixture(tmp_path, [_observation("native/a.cpp", 10, 12)])
+    gap = "seed_depth_reduced: used 1 of 3"
+    executor = SeededExecutor(resolved={("a.cpp", 10, 12): ["f"]}, neighborhood=[["f", "a.cpp", 8, 1, 0]],
+                              reduced_depth={"requested": 3, "used": 1, "gap": gap})
+    output = _export_scopes(_unit(tmp_path, [database], [manifest]), executor_factory=executor.factory)
+    record = output["exports"][0]
+    assert (record["seeded"]["depth"], record["seeded"]["requested_depth"]) == (1, 3)
+    assert record["gaps"].count(gap) == 1 and output["terminal_status"] == "COMPLETED_WITH_GAPS"
+
+    executor.reduced_depth = {"requested": 3, "used": 4, "gap": gap}
+    other = tmp_path / "invalid"
+    _, database, manifest = _fixture(other, [_observation("native/a.cpp", 10, 12)])
+    failed = _export_scopes(_unit(other, [database], [manifest]), executor_factory=executor.factory)["exports"][0]
+    assert failed["export_status"] == "FAILED"
 
 
 def _never(image, run_root, settings):

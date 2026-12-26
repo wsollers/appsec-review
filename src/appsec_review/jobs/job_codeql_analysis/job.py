@@ -1901,18 +1901,25 @@ def _export_identity(database: Mapping[str, Any], profile: Mapping[str, Any],
 
 EXPORT_MAX_THREADS = 6
 EXPORT_MAX_RAM_MB = 6144
+# A seeded neighborhood above this many functions is exported at a smaller depth. On a large C++
+# program three call steps reach most of the code, which defeats seeding and outlasts any deadline.
+EXPORT_MAX_FUNCTIONS = 25_000
 
 
 class _ExportRuntimeSettings:
-    """Right-sized runtime resource view clamped safely to configured container/slice ceilings."""
+    """Right-sized runtime resource view clamped safely to configured container/slice ceilings.
+
+    The export runs the same program-wide analyses as the query sets, so it may use as much as the
+    configured query ``threads`` and ``ram_mb``; the ceilings only apply below that.
+    """
 
     __slots__ = ("_base", "threads", "ram_mb", "compile_threads", "compile_ram_mb")
 
     def __init__(self, base: Any, *, budget: Any = None) -> None:
         raw_threads, raw_ram = action_resources(base, "export")
         self._base = base
-        threads_ceiling = EXPORT_MAX_THREADS
-        ram_ceiling = EXPORT_MAX_RAM_MB
+        threads_ceiling = max(EXPORT_MAX_THREADS, int(base.threads))
+        ram_ceiling = max(EXPORT_MAX_RAM_MB, int(base.ram_mb))
         for attr in ("max_threads", "container_cpus", "slice_cpus"):
             val = getattr(base, attr, None)
             if isinstance(val, int) and not isinstance(val, bool) and val >= 1:
@@ -2086,6 +2093,14 @@ def _verify_export_manifest(root: Path, scope: CodeQLScope, profile: Mapping[str
                 (seeded and recorded.get("depth") != export.seed_depth) or
                 recorded.get("seed_count") != (seed_count if seeded else 0)):
             raise GraphExportIntegrityError("graph export manifest scope differs from the configured export scope")
+    reduced = manifest.get("reduced_depth")
+    if reduced is not None:
+        used = reduced.get("used") if isinstance(reduced, Mapping) else None
+        if (not isinstance(used, int) or isinstance(used, bool) or settings.export_queries.mode != "seeded" or
+                not 0 <= used < settings.export_queries.seed_depth or
+                reduced.get("requested") != settings.export_queries.seed_depth or
+                not isinstance(reduced.get("gap"), str) or not reduced["gap"]):
+            raise GraphExportIntegrityError("graph export manifest records an invalid reduced depth")
     return manifest
 
 
@@ -2102,15 +2117,31 @@ def _require_seed_reports(documents: Mapping[str, Mapping[str, Any]], settings: 
 
 
 def _seeded_record(settings: CodeQLAnalysisSettings, scope_seeds: seeding.ScopeSeeds,
-                   plan: seeding.SeedPlan | None, documents: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
-    """Spec section 6 ``seeded`` object of one exported scope."""
+                   plan: seeding.SeedPlan | None, documents: Mapping[str, Mapping[str, Any]],
+                   manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """Spec section 6 ``seeded`` object of one exported scope; ``depth`` is the depth really used."""
     export = settings.export_queries
     if export.mode != "seeded":
         return seeding.whole_program_section()
-    return seeding.seeded_section(
-        depth=export.seed_depth, seed_limit=_effective_seed_limit(export), scope_seeds=scope_seeds,
+    reduced = manifest.get("reduced_depth")
+    section = seeding.seeded_section(
+        depth=reduced["used"] if reduced else export.seed_depth,
+        seed_limit=_effective_seed_limit(export), scope_seeds=scope_seeds,
         plan=plan or seeding.SeedPlan(), seed_functions=documents.get("seed_functions"),
         neighborhood=documents.get("neighborhood"))
+    if reduced:
+        section["requested_depth"] = export.seed_depth
+        section["gaps"] = [reduced["gap"], *section["gaps"]]
+    return section
+
+
+def _export_gaps(manifest: Mapping[str, Any], documents: Mapping[str, Mapping[str, Any]],
+                 seeded: Mapping[str, Any]) -> list[str]:
+    """Every known gap of an accepted export: truncated, failed or unfinished queries and seeds."""
+    gaps = [f"CodeQL graph export {query_id} truncated at {manifest['row_limit']} rows"
+            for query_id in sorted(documents) if documents[query_id]["truncated"]]
+    gaps.extend(str(gap) for gap in (*manifest.get("gaps", ()), *seeded["gaps"]) if gap)
+    return list(dict.fromkeys(gaps))
 
 
 def _export_success(unit: UnitContext, base: Mapping[str, Any], identity: str, root: Path,
@@ -2118,14 +2149,8 @@ def _export_success(unit: UnitContext, base: Mapping[str, Any], identity: str, r
                     *, reused: bool, execution: Mapping[str, Any] | None,
                     seeded: Mapping[str, Any] | None = None) -> dict[str, Any]:
     truncated = sorted(query_id for query_id, document in documents.items() if document["truncated"])
-    gaps = [f"CodeQL graph export {query_id} truncated at {manifest['row_limit']} rows"
-            for query_id in truncated]
-    for manifest_gap in manifest.get("gaps", ()):
-        gap_str = str(manifest_gap)
-        if gap_str and gap_str not in gaps:
-            gaps.append(gap_str)
     seeded = seeding.whole_program_section() if seeded is None else seeded
-    gaps.extend(gap for gap in seeded["gaps"] if gap not in gaps)
+    gaps = _export_gaps(manifest, documents, seeded)
     value = {**base, "export_status": "SUCCEEDED", "export_identity": identity, "export_reused": reused,
              "export_pack": dict(manifest["pack"]),
              "export_manifest": _artifact(unit.job.run_root, root / EXPORT_MANIFEST_NAME),
@@ -2378,7 +2403,7 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
             raise FrameworkIntegrityError("accepted CodeQL graph export manifest changed after its checkpoint")
         value = _export_success(unit, base, identity, published_exports_root, manifest, documents,
                                 reused=True, execution=None,
-                                seeded=_seeded_record(settings, scope_seeds, plan, documents))
+                                seeded=_seeded_record(settings, scope_seeds, plan, documents, manifest))
         unit.job.events.write("TOOL_INVOCATION_COMPLETED", **event, disposition="SUCCEEDED",
                               duration_ms=0, result_count=value["exported_rows"],
                               gap_count=len(value["gaps"]), checkpoint_reused=True,
@@ -2420,7 +2445,8 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
         threads=export_threads, ram_mb=export_ram_mb, scope_file=f"export/{SCOPE_FILE}",
         seeds_file=f"export/{SEEDS_FILE}",
         batch_timeout_seconds=inner_batch_timeout,
-        export_timeout_seconds=outer_export_timeout)
+        export_timeout_seconds=outer_export_timeout,
+        max_functions=EXPORT_MAX_FUNCTIONS if is_runtime_executor and seeded_mode else None)
     unit.job.events.write("TOOL_INVOCATION_STARTED", **event, image_id=image.image_id)
     if "database_source" in inspect.signature(executor.execute).parameters:
         result = executor.execute("export", argv, scratch_root=scope_root, database_source=db_dir)
@@ -2445,6 +2471,10 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
         except (OSError, ValueError) as exc:
             safety.fail(f"CodeQL export output is invalid: {type(exc).__name__}", action="codeql.export")
             status, gaps = "FAILED", [f"CodeQL graph export produced an invalid bounded export ({type(exc).__name__})"]
+    seeded: Mapping[str, Any] | None = None
+    if status == "SUCCEEDED":
+        seeded = _seeded_record(settings, scope_seeds, plan, documents, manifest)
+        gaps = _export_gaps(manifest, documents, seeded)
     execution = _execution_artifact(unit, scope_root, "export")
     per_query = _query_metrics(run_root, scope_root / "executions" / "export",
                                execution_metrics.export_query_metrics(manifest))
@@ -2452,7 +2482,8 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
                           disposition=status, duration_ms=result.duration_ms,
                           result_count=sum(len(item["rows"]) for item in documents.values()),
                           gap_count=len(gaps), gaps=gaps, checkpoint_reused=False,
-                          truncated=result.stdout_truncated or result.stderr_truncated,
+                          truncated=(result.stdout_truncated or result.stderr_truncated or
+                                     any(item["truncated"] for item in documents.values())),
                           timed_out=result.timed_out, **per_query,
                           metrics_receipt=execution)
     if status != "SUCCEEDED":
@@ -2468,8 +2499,7 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
                     "terminal_status": "SUCCEEDED",
                     "manifest_sha256": file_sha256(published_exports_root / EXPORT_MANIFEST_NAME)})
     return _export_success(unit, base, identity, published_exports_root, manifest, documents,
-                           reused=False, execution=execution,
-                           seeded=_seeded_record(settings, scope_seeds, plan, documents))
+                           reused=False, execution=execution, seeded=seeded)
 
 
 _PRECOMPILE_LOCKS: dict[str, threading.Lock] = {}

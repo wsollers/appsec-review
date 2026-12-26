@@ -250,7 +250,8 @@ flowchart LR
    staged export pack and seeds, initialize the shared compile-cache volume under a per-volume lock
    (`out/codeql_cache_initialization/`, `codeql_cache_initialization`,
    `appsec-review/codeql-cache-initialization/1`), compile the custom pack through the bounded path
-   and execute exports with row/byte bounds.
+   and execute exports with row/byte bounds. A seeded neighborhood over 25,000 functions is exported
+   at a smaller depth with a `seed_depth_reduced` gap.
 6. Require export schema/columns/source identities and seeded reports; retain truncation and
    unresolved seeds. Failed compile/export/output validation yields failed export coverage.
    Publish `graph-exports.json` and exported tables under `out/codeql_graph_export/`.

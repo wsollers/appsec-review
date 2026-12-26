@@ -150,6 +150,8 @@ def bounded_seeded(value: Any) -> dict[str, Any] | None:
     accounting = bounded_seed_accounting(value.get("accounting"))
     if accounting is not None:
         result["accounting"] = accounting
+    if value.get("requested_depth") is not None:
+        result["requested_depth"] = count(value["requested_depth"])
     return result
 
 

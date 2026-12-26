@@ -70,11 +70,11 @@ def action_timeout(settings: RuntimeSettings, action: str) -> int:
             "query": settings.query_timeout_seconds}[action]
 
 
-EXPORT_BATCH_TIMEOUT_FRACTION = 0.65
+EXPORT_BATCH_TIMEOUT_FRACTION = 0.9
 
 
 def batch_export_timeout_seconds(export_timeout_seconds: int) -> int:
-    """Inner batch deadline (~65% of outer export timeout) reserving headroom for BQRS salvage and fallback."""
+    """Inner batch deadline (90% of outer export timeout) reserving headroom for BQRS salvage and decoding."""
     if (
         isinstance(export_timeout_seconds, bool)
         or not isinstance(export_timeout_seconds, int)
@@ -947,8 +947,12 @@ def graph_export_arguments(*, database: str, pack: str, columns: str, asset_lock
                            output_dir: str, scope_file: str, seeds_file: str, row_limit: int,
                            max_bytes: int, threads: int, ram_mb: int,
                            batch_timeout_seconds: int | None = None,
-                           export_timeout_seconds: int | None = None) -> tuple[str, ...]:
+                           export_timeout_seconds: int | None = None,
+                           max_functions: int | None = None) -> tuple[str, ...]:
     """Runner argv for the ``export`` action; every path is relative to the execution scratch.
+
+    ``max_functions`` lets the staged batch runner lower a seeded export's depth when the
+    configured one reaches more functions than that.
 
     ``scope_file`` (``<mode>,<depth>``) and ``seeds_file`` (``<path>,<start_line>,<end_line>`` rows)
     are staged CSV files the runner binds to the pack's external predicates
@@ -962,6 +966,10 @@ def graph_export_arguments(*, database: str, pack: str, columns: str, asset_lock
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError("CodeQL export bounds must be positive integers")
     extra: list[str] = []
+    if max_functions is not None:
+        if isinstance(max_functions, bool) or not isinstance(max_functions, int) or max_functions < 1:
+            raise ValueError("CodeQL export function limit must be a positive integer")
+        extra.extend(("--max-functions", str(max_functions)))
     for flag, optional_val in (
         ("--batch-timeout-seconds", batch_timeout_seconds),
         ("--export-timeout-seconds", export_timeout_seconds),
