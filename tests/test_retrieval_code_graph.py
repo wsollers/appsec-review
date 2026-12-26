@@ -13,6 +13,7 @@ from typing import Any, Iterable, Mapping
 import pytest
 
 from appsec_review.graph import contract as c
+from appsec_review.jobs.job_independent_review_club.manager import lookup_sast_blind_caller_entities
 from appsec_review.mcp import RetrievalMcpAdapter, TOOLS
 from appsec_review.mcp.capability import _ROLE_TOOLS
 from appsec_review.retrieval import (
@@ -64,13 +65,15 @@ def _relation(kind: RelationKind, source: str, target: str, **payload: Any) -> R
 
 def build_graph_run(tmp_path: Path, *, omit: Iterable[str] = (),
                     extra_graph_shards: Iterable[tuple[str, list[EntityRecord], Mapping[str, Any],
-                                                       list[tuple[str, str, str | None]]]] = ()
+                                                       list[tuple[str, str, str | None]]]] = (),
+                    extra_shards: Iterable[tuple[str, str, list[EntityRecord], list[RelationRecord]]] = ()
                     ) -> tuple[Path, dict[str, str]]:
     """Stage an accepted run with source, component, CodeQL observation and per-family graph shards.
 
     Returns ``(runs_dir, ids)``. ``omit`` drops whole graph families (their shards are not published).
     ``extra_graph_shards`` publishes further ``graph`` shards as ``(shard_id, entities, producer, coverage)``,
-    e.g. the CodeQL database cards of ``tests/test_codeql_neighborhood_tools.py``.
+    e.g. the CodeQL database cards of ``tests/test_codeql_neighborhood_tools.py``. ``extra_shards`` publishes
+    shards of any index as ``(index, shard_id, entities, relations)``.
     """
     omit = set(omit)
     runs = tmp_path / "runs"
@@ -263,6 +266,9 @@ def build_graph_run(tmp_path: Path, *, omit: Iterable[str] = (),
 
     for shard_id, entities, producer, coverage in extra_graph_shards:
         build(c.GRAPH_INDEX, shard_id, list(entities), [], producer, list(coverage))
+    for name, shard_id, entities, relations in extra_shards:
+        producer = {"job": "job_code_graph_index", "family": "call_site", "scope_id": SCOPE}
+        build(name, shard_id, entities, relations, producer, [(shard_id, "complete", None)])
 
     manifest_path = run_root / "data" / "indices" / "manifests" / "graph-fixture.json"
     write_manifest(manifest_path, run_id=RUN_ID, target_snapshot=SNAPSHOT, target_root=target, indexes=index_values)
@@ -348,11 +354,10 @@ def test_callers_closure_is_ordered_by_depth_and_lists_unresolved_frontier_rows(
     core, ids = graph_run
     response = core.query_code_graph(mode="callers", subject=ids["sym_helper"], depth=3)
     rows = response["results"]
-    level_one = sorted([ids["call_parse_helper"], ids["call_handle_helper"], ids["call_main_indirect"]])
-    assert [row["depth"] for row in rows] == [1, 1, 1, 2, 2]
-    assert _identities(response)[:3] == level_one
-    assert sorted(_identities(response)[3:]) == _identities(response)[3:]
-    assert set(_identities(response)[3:]) == {ids["call_handle_parse"], ids["call_main_handle"]}
+    assert [row["depth"] for row in rows] == [1, 1, 2, 2, 1]
+    assert _identities(response) == [
+        *sorted([ids["call_parse_helper"], ids["call_handle_helper"]]),
+        *sorted([ids["call_handle_parse"], ids["call_main_handle"]]), ids["call_main_indirect"]]
     unresolved = next(row for row in rows if row["identity"] == ids["call_main_indirect"])
     assert unresolved["closure_role"] == "unresolved_indirect_candidate"
     assert unresolved["payload"]["result"]["callee"]["dispatch"] == "unresolved_indirect"
@@ -369,11 +374,93 @@ def test_callers_closure_stops_at_limit_and_depth_with_named_gaps(graph_run) -> 
     assert any("result limit 2 reached" in gap for gap in limited["coverage_gaps"])
     cursor = limited["pagination"]["next_cursor"]
     rest = core.query_code_graph(mode="callers", subject=ids["sym_helper"], depth=3, limit=2, cursor=cursor)
-    assert [row["depth"] for row in rest["results"]] == [1, 2]
+    assert [row["depth"] for row in rest["results"]] == [2, 2]
     shallow = core.query_code_graph(mode="callers", subject=ids["sym_helper"], depth=1)
     assert shallow["truncated"] and any("depth bound 1 reached" in gap for gap in shallow["coverage_gaps"])
     leaf = core.query_code_graph(mode="callees", subject=ids["sym_helper"], depth=2)
     assert leaf["results"] == [] and not leaf["truncated"]
+
+
+def _symbol(native: Mapping[str, Any], name: str, line: int = 1, path: str = "src/net.c") -> EntityRecord:
+    return EntityRecord(LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, native), str(native), name,
+                        f"function {name}", {}, _span(line, 0, 10, path=path))
+
+
+@pytest.mark.parametrize(("foreign", "match"), [
+    (_symbol({"dwarf": 1}, "net::handle"), {"method": "definition-line", "exact": True}),
+    (_symbol({"dwarf": 2}, "handle(int)", line=4), {"method": "name-and-file", "exact": False}),
+    (_symbol({"dwarf": 3}, "handle", path="src/net.h"), {"method": "name-only", "exact": False}),
+])
+def test_another_producers_symbol_gets_the_callers_of_the_same_function(tmp_path: Path, foreign, match) -> None:
+    runs, ids = build_graph_run(tmp_path, extra_shards=[("analysis", "dwarf", [foreign], [])])
+    response = RetrievalCore(runs, RUN_ID).query_code_graph(mode="callers", subject=foreign.identity.value)
+    assert _identities(response) == [ids["call_main_handle"], ids["call_main_indirect"]]
+    assert response["results"][0]["matched_symbol"] == {"identity": ids["sym_handle"], **match}
+    assert any("joined to the code graph by name" in gap for gap in response["coverage_gaps"]) is not match["exact"]
+
+
+def test_a_symbol_the_graph_does_not_know_has_unknown_callers_not_none(tmp_path: Path) -> None:
+    ghost = _symbol({"dwarf": 1}, "ghost")
+    runs, _ = build_graph_run(tmp_path, extra_shards=[("analysis", "dwarf", [ghost], [])])
+    response = RetrievalCore(runs, RUN_ID).query_code_graph(mode="callers", subject=ghost.identity.value)
+    assert response["results"] == []
+    assert any("callers are unknown, not absent" in gap for gap in response["coverage_gaps"])
+
+
+def _run_with_clangd_partner(tmp_path: Path) -> tuple[Path, dict[str, str], str, str, set[str]]:
+    """clangd knows ``parse`` under its own identity; ten more indirect calls compete for the page."""
+    partner = _symbol({"clangd": "parse"}, "parse")
+
+    def call(start: int, callee: str | None) -> EntityRecord:
+        native = {"scope_id": SCOPE, "caller_symbol": main, "path": "src/net.c", "start_byte": start,
+                  "end_byte": start + 6, "callee_name": "parse"}
+        return _fact(c.Family.CALL_SITE, native, "main->?", {
+            "caller": {"symbol": main, "display": "main"},
+            "callee": {"symbol": callee, "display": "parse", "dispatch": "direct" if callee else
+                       "unresolved_indirect", "candidate_count": 0},
+            "argument_count": 0, "in_loop": False}, _span(1, start, start + 6))
+
+    main, parse = (LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, {"scope_id": SCOPE, "function": name}).value
+                   for name in ("main", "parse"))
+    by_name, indirect = call(200, partner.identity.value), [call(300 + 10 * n, None) for n in range(10)]
+    relations = [_relation(RelationKind.CALLS, by_name.identity.value, partner.identity.value),
+                 RelationRecord(RelationKind.SAME_AS, partner.identity.value, parse, False, 0.5,
+                                "same name and file", {"method": "name-and-file"})]
+    runs, ids = build_graph_run(tmp_path, extra_shards=[
+        (c.GRAPH_INDEX, "cpp-main.clangd", [partner, by_name, *indirect], relations)])
+    return runs, ids, partner.identity.value, by_name.identity.value, {row.identity.value for row in indirect}
+
+
+def test_proven_callers_come_first_on_every_page(tmp_path: Path) -> None:
+    runs, ids, partner, by_name, indirect = _run_with_clangd_partner(tmp_path)
+    core = RetrievalCore(runs, RUN_ID)
+    whole = core.query_code_graph(mode="callers", subject=ids["sym_parse"], depth=2, limit=50)
+    assert _identities(whole)[:3] == [ids["call_handle_parse"], by_name, ids["call_main_handle"]]
+    assert whole["results"][1]["matched_symbol"] == {
+        "identity": partner, "method": "same-as:name-and-file", "exact": False}
+    assert set(_identities(whole)[3:]) == {ids["call_main_indirect"], *indirect}
+    pages, cursor = [], None
+    while True:
+        page = core.query_code_graph(mode="callers", subject=ids["sym_parse"], depth=2, limit=2, cursor=cursor)
+        pages += _identities(page)
+        cursor = page["pagination"]["next_cursor"]
+        if cursor is None:
+            break
+        assert page["truncated"]
+    assert pages == _identities(whole)
+
+
+def test_the_club_does_not_take_an_unresolved_indirect_call_for_a_caller(graph_run) -> None:
+    core, ids = graph_run
+    _, edges = lookup_sast_blind_caller_entities(core, [ids["sym_handle"]])
+    assert [edge["call_site"] for edge in edges if "call_site" in edge] == [ids["call_main_handle"]]
+
+
+def test_the_club_marks_a_caller_that_was_joined_by_name_only(tmp_path: Path) -> None:
+    runs, ids, _, by_name, _ = _run_with_clangd_partner(tmp_path)
+    _, edges = lookup_sast_blind_caller_entities(RetrievalCore(runs, RUN_ID), [ids["sym_parse"]])
+    assert {edge["call_site"]: edge.get("target_matched_by") for edge in edges if "call_site" in edge} == {
+        ids["call_handle_parse"]: None, by_name: "same-as:name-and-file"}
 
 
 @pytest.mark.parametrize(("mode", "subject", "extra", "message"), [

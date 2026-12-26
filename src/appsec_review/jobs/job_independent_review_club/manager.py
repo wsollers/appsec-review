@@ -3345,7 +3345,8 @@ def _lookup_sast_blind_caller_entities_uncached(
             with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
                 cg_resp = blind.query_code_graph(mode="callers", subject=sym_eid, depth=1, limit=6)
             for row in (cg_resp.get("results") or ()) if isinstance(cg_resp, Mapping) else ():
-                if not isinstance(row, Mapping):
+                # An unresolved indirect call site may call anything; it is not evidence of a caller.
+                if not isinstance(row, Mapping) or row.get("closure_role"):
                     continue
                 cs_id = row.get("identity")
                 pl = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
@@ -3360,6 +3361,9 @@ def _lookup_sast_blind_caller_entities_uncached(
                         edge_doc["source_id"] = caller_sym
                     if isinstance(cs_id, str) and not cs_id.startswith(TOOL_OBSERVATION_PREFIX):
                         edge_doc["call_site"] = cs_id
+                    matched = row.get("matched_symbol")
+                    if isinstance(matched, Mapping) and not matched.get("exact"):
+                        edge_doc["target_matched_by"] = str(matched.get("method"))
                     caller_edges.append(edge_doc)
 
     resolved_caller_sym_cache: dict[tuple[str, str], str | None] = {}
