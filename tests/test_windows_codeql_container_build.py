@@ -757,3 +757,24 @@ def test_unconfirmed_cleanup_preserves_verified_build_but_quarantines_resources(
     res = wcb.execute_windows_codeql_container_build(settings, tmp_path / "keep")
     assert res.archived_source_file_count == 1
     assert quarantined == ["windows_codeql_removal_unconfirmed"]
+
+
+def test_extractor_failures_in_a_linux_build_use_posix_paths(tmp_path: Path) -> None:
+    root = "/scratch/workspace"
+    logs = tmp_path / "log" / "extractor"
+    logs.mkdir(parents=True)
+    header = "nope/" + "d" * 280 + ".h"
+    for index, source in enumerate(("bad.cpp", "BAD.cpp", "'two words.cpp'")):
+        (logs / f"{index}.log").write_text("\n".join((
+            f"[E 00:37:46 125] Current directory: {root}/src",
+            f"[E 00:37:46 125] Processed command line: /codeql/extractor --trapfolder /t -- {source}",
+            f'[E 00:37:46 125] Warning[extractor-c++]: In construct_text_message: "{source}", line 2: '
+            f'catastrophic error: cannot open source file "{header}"',
+            f'  #include "{header}"', "")), encoding="utf-8")
+    report = scan_extractor_logs(tmp_path, root)
+    assert sorted(report["affected_files"]) == ["src/BAD.cpp", "src/bad.cpp", "src/two words.cpp"]
+    assert report["fully_checked"] is True
+    failure, *_ = report["failures"]
+    assert failure["header"] == header
+    assert failure["at_windows_path_limit"] is False
+    assert "path limit" not in extraction_gaps(report)[0]

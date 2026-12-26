@@ -113,9 +113,12 @@ function ConvertTo-OpsArguments {
             if ($value.IsPresent) { $flags.Add((ConvertTo-OpsFlag $key)) }
             continue
         }
-        $text = [string]$value
-        if ($Distro -and $text -match '^([A-Za-z]:[\\/]|\\\\)') { $text = ConvertTo-WslPath -Distro $Distro -Path $text }
-        if ($Positional -contains $key) { $tail.Add($text) } else { $flags.Add((ConvertTo-OpsFlag $key)); $flags.Add($text) }
+        # A list parameter repeats its option once per value.
+        foreach ($item in @($value)) {
+            $text = [string]$item
+            if ($Distro -and $text -match '^([A-Za-z]:[\\/]|\\\\)') { $text = ConvertTo-WslPath -Distro $Distro -Path $text }
+            if ($Positional -contains $key) { $tail.Add($text) } else { $flags.Add((ConvertTo-OpsFlag $key)); $flags.Add($text) }
+        }
     }
     $result = @($flags) + @($tail)
     if ($Bound.ContainsKey('Extra') -and $Bound['Extra']) { $result += @('--') + @($Bound['Extra']) }

@@ -12,8 +12,11 @@ from collections.abc import Iterator, Mapping
 import ntpath
 import os
 from pathlib import Path
+import posixpath
 import re
+import shlex
 import stat
+from types import ModuleType
 from typing import Any
 
 SCHEMA = "appsec-review/codeql-extractor-failures/1"
@@ -47,8 +50,16 @@ def _printable(text: str, limit: int) -> str:
     return "".join(char if char.isprintable() else "?" for char in text[:limit])
 
 
+def _path_rules(source_root: str) -> ModuleType:
+    """The path rules of the system the database was built on; an absolute POSIX root means Linux."""
+    return posixpath if source_root.startswith("/") else ntpath
+
+
 def _display_path(path: str, source_root: str) -> str:
     """``path`` relative to the source root when it is under it, with forward slashes."""
+    if _path_rules(source_root) is posixpath:
+        root = posixpath.normpath(source_root).rstrip("/") + "/"
+        return _printable(posixpath.normpath(path).removeprefix(root), 1024)
     path = _MOUNTED_DRIVE.sub(lambda match: f"{match[1].upper()}:\\", ntpath.normpath(path))
     root = ntpath.normpath(source_root).rstrip("\\") + "\\"
     if path[:len(root)].lower() == root.lower():
@@ -56,15 +67,21 @@ def _display_path(path: str, source_root: str) -> str:
     return _printable(path.replace("\\", "/"), 1024)
 
 
-def _compiled_file(command_line: str) -> str | None:
-    arguments = (argument.replace('"', "") for argument in _ARGUMENT.findall(command_line))
+def _compiled_file(command_line: str, rules: ModuleType) -> str | None:
+    arguments = [argument.replace('"', "") for argument in _ARGUMENT.findall(command_line)]
+    if rules is posixpath:
+        try:
+            arguments = shlex.split(command_line)
+        except ValueError:
+            pass  # An unbalanced quote: keep the plain split.
     sources = [argument for argument in arguments if not argument.startswith("-")
-               and ntpath.splitext(argument)[1].lower() in _SOURCE_SUFFIXES]
+               and rules.splitext(argument)[1].lower() in _SOURCE_SUFFIXES]
     return sources[-1] if sources else None
 
 
 def parse_extractor_log(text: str, source_root: str) -> list[dict[str, Any]]:
     """Every error in one extractor log that ended the extraction of the file being compiled."""
+    rules = _path_rules(source_root)
     directory = ""
     source: str | None = None
     failures: list[dict[str, Any]] = []
@@ -75,26 +92,27 @@ def parse_extractor_log(text: str, source_root: str) -> list[dict[str, Any]]:
         if match := _DIRECTORY.match(line):
             directory = match[1].strip()
         elif match := _COMMAND.match(line):
-            source = _compiled_file(match[1])
+            source = _compiled_file(match[1], rules)
         elif match := _FAILURE.match(line):
             message = match["message"].strip()
             missing = message.startswith(MISSING_HEADER)
-            including = ntpath.join(directory, match["file"]) if match["file"] else None
+            including = rules.join(directory, match["file"]) if match["file"] else None
             header = found[1] if (found := _HEADER.match(message)) else None
             # A quoted include is first looked up beside the including file; an angle include never is.
             echoed = lines[index + 1].split() if index + 1 < len(lines) else []
             beside = not any(word.startswith(("<", "#include<")) for word in echoed[:3])
             characters = None
             if header is not None and beside:
-                base = ntpath.dirname(including) if including else directory
-                characters = len(ntpath.join(base, header))
+                base = rules.dirname(including) if including else directory
+                characters = len(rules.join(base, header))
             failures.append({
-                "source_file": _display_path(ntpath.join(directory, source), source_root) if source else None,
+                "source_file": _display_path(rules.join(directory, source), source_root) if source else None,
                 "error": MISSING_HEADER if missing else _printable(_QUOTED.sub('"..."', message), 160),
                 "including_file": _display_path(including, source_root) if including else None,
                 "header": _printable(header, 1024) if header is not None else None,
                 "header_path_characters": characters,
-                "at_windows_path_limit": characters is not None and characters >= WINDOWS_PATH_LIMIT,
+                "at_windows_path_limit": (rules is ntpath and characters is not None
+                                          and characters >= WINDOWS_PATH_LIMIT),
             })
     return failures
 
@@ -169,7 +187,8 @@ def scan_extractor_logs(database_dir: Path, source_root: str) -> dict[str, Any]:
         problems["no extractor log was read"] = 0
 
     # Windows paths ignore case, so two spellings of one file are one affected file.
-    affected = {name.casefold(): name for failure in failures if (name := failure["source_file"])}
+    fold = str.casefold if _path_rules(source_root) is ntpath else str
+    affected = {fold(name): name for failure in failures if (name := failure["source_file"])}
     other = Counter(failure["error"] for failure in failures if failure["error"] != MISSING_HEADER)
     return {
         "schema": SCHEMA,

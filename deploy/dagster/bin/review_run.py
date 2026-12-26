@@ -117,17 +117,26 @@ def submission_identity(root: Path, *, target: str, profile: str, overlay: str,
         edge_window = 4 * 1024 * 1024
         tree = hashlib.sha256(b"appsec-review/gitless-target-tree/1\0")
         file_count = 0
+
+        def link(entry: Path) -> None:
+            # Bound by its target text and never followed, as in the target catalog snapshot.
+            tree.update(f"S\0{entry.relative_to(resolved).as_posix()}\0{os.readlink(entry)}\n"
+                        .encode("utf-8", "surrogateescape"))
+
         for root_str, dirnames, filenames in os.walk(resolved, topdown=True, followlinks=False):
             dirnames.sort()
             filenames.sort()
             cur_dir = Path(root_str)
             for dname in dirnames:
                 if (cur_dir / dname).is_symlink():
-                    raise ValueError(f"submission target contains a symlinked directory: {cur_dir / dname}")
+                    link(cur_dir / dname)
             for fname in filenames:
                 fpath = cur_dir / fname
                 st = fpath.lstat()
-                if _stat.S_ISLNK(st.st_mode) or not _stat.S_ISREG(st.st_mode):
+                if _stat.S_ISLNK(st.st_mode):
+                    link(fpath)
+                    continue
+                if not _stat.S_ISREG(st.st_mode):
                     raise ValueError(f"submission target contains a non-regular entry: {fpath}")
                 rel = fpath.relative_to(resolved).as_posix()
                 size = int(st.st_size)

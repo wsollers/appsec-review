@@ -74,13 +74,17 @@ function Invoke-SafeGit {
         $gitArgs.Add($arg)
     }
     $previousLocation = Get-Location
+    # Windows PowerShell 5.1 turns redirected native stderr into a terminating error under 'Stop'.
+    $previousPreference = $ErrorActionPreference
     try {
+        $ErrorActionPreference = 'Continue'
         if (-not [string]::IsNullOrEmpty($WorkingDirectory)) {
             Set-Location -LiteralPath $WorkingDirectory
         }
         $output = & git @gitArgs 2>&1
         $exitCode = $LASTEXITCODE
     } finally {
+        $ErrorActionPreference = $previousPreference
         Set-Location -LiteralPath $previousLocation
     }
     if ($exitCode -ne 0) {
@@ -233,6 +237,9 @@ $manifestObject = [ordered]@{
     file_count     = $fileCount
     total_bytes    = $totalBytes
 }
+if ($MinCompiledFiles -gt 0) {
+    $manifestObject['expected_compiled_files'] = $MinCompiledFiles
+}
 $manifestJson = ($manifestObject | ConvertTo-Json -Depth 4).Replace("`r`n", "`n") + "`n"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($manifestPath, $manifestJson, $utf8NoBom)
@@ -264,7 +271,13 @@ if (-not [string]::IsNullOrEmpty($PushRepository)) {
         $tarCommand = Get-Command "tar.exe" -ErrorAction SilentlyContinue
         $compressed = $false
         if ($null -ne $tarCommand) {
-            & $tarCommand.Source -acf $archivePath -C $resolvedOutputParent $outputLeaf 2>$null
+            $previousPreference = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                & $tarCommand.Source -acf $archivePath -C $resolvedOutputParent $outputLeaf 2>$null
+            } finally {
+                $ErrorActionPreference = $previousPreference
+            }
             if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $archivePath -PathType Leaf)) {
                 $compressed = $true
             } else {

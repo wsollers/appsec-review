@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 import hashlib
 from pathlib import Path
+import subprocess
 from typing import Any
 
 from appsec_review.config.windows_build_script import WindowsBuildScriptSettings, build_windows_script_argv
@@ -89,7 +90,7 @@ def execute_windows_script_build(
     run_executor = executor_factory or execute_windows_codeql_container_build
     try:
         result = run_executor(settings, out_root)
-    except (RuntimeError, OSError, ValueError, TimeoutError) as exc:
+    except (RuntimeError, OSError, ValueError, TimeoutError, subprocess.TimeoutExpired) as exc:
         receipt["terminal_status"] = "FAILED"
         receipt["gaps"] = [f"Windows CodeQL container build {settings.id!r} failed: {type(exc).__name__}: {exc}"]
         return receipt

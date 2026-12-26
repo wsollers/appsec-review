@@ -1224,8 +1224,11 @@ def _later_step_entries(scope_root: Path) -> list[str]:
 
 
 def _source_coverage(unit: UnitContext, scope: CodeQLScope, receipt: Mapping[str, Any] | None,
-                     database: Path) -> tuple[dict[str, Any], list[str]]:
-    """Record which of the scope's expected source files its database holds, and name what is missing."""
+                     database: Path, *, extraction_reported: bool = False) -> tuple[dict[str, Any], list[str]]:
+    """Record which of the scope's expected source files its database holds, and name what is missing.
+
+    ``extraction_reported`` means the accepted build already scanned this database's extractor logs.
+    """
     dispositions = _settings(unit).source_dispositions
 
     def first_party(path: str) -> bool:
@@ -1236,7 +1239,19 @@ def _source_coverage(unit: UnitContext, scope: CodeQLScope, receipt: Mapping[str
         scope, receipt, lambda identity: _safe_json(unit.job.run_root, identity))
     archived = source_coverage.archived_files(database, source_prefix=scope.external_source_prefix)
     record = source_coverage.database_record(scope, expected, archived, first_party)
-    return record, source_coverage.database_gaps(scope, record)
+    gaps = source_coverage.database_gaps(scope, record)
+    if scope.language == "cpp" and not extraction_reported:
+        record["extraction"] = source_coverage.extraction_record(scope, database)
+        gaps += source_coverage.extraction_gaps(scope, record["extraction"])
+    return record, gaps
+
+
+def _build_reported_extraction(scope: CodeQLScope, receipts: Mapping[str, Mapping[str, Any]]) -> bool:
+    return any(
+        isinstance(captured := receipt.get("captured_codeql_database"), Mapping)
+        and bool(receipt.get("codeql_extraction"))
+        and str(captured.get("id") or receipt.get("build_unit_id") or "") == scope.external_database_id
+        for receipt in receipts.values())
 
 
 def _scope_source_prefixes(
@@ -1276,6 +1291,7 @@ def _database_imported_one(
         bytes_limit=settings.database_bytes_limit,
     )
     _verify_scope_sources(unit, scope)
+    extraction_reported = _build_reported_extraction(scope, receipts)
     build_image_tag, build_image_id, runtime_user = _scope_runtime_environment(scope, receipts, settings)
     scope_image = _scope_image_value(scope, receipts, settings)
     image, _stdout, _stderr = _resolve_image(
@@ -1322,7 +1338,8 @@ def _database_imported_one(
         source_db = db_dir if db_dir.is_dir() else (pred_root / "database")
         if not source_db.is_dir() or source_db.is_symlink():
             raise FrameworkIntegrityError("accepted CodeQL database checkpoint lost its artifacts")
-        coverage, gaps = _source_coverage(unit, scope, None, source_db)
+        coverage, gaps = _source_coverage(
+            unit, scope, None, source_db, extraction_reported=extraction_reported)
         if coverage["status"] == source_coverage.MISSING:
             raise FrameworkIntegrityError(
                 f"CodeQL imported database {scope.external_database_id!r} holds none of its expected source files"
@@ -1361,7 +1378,8 @@ def _database_imported_one(
     )
     db_artifact_root.mkdir(parents=True, exist_ok=True)
     _copy_directory_files(ext_source, db_dir)
-    coverage, coverage_gaps = _source_coverage(unit, scope, None, db_dir)
+    coverage, coverage_gaps = _source_coverage(
+        unit, scope, None, db_dir, extraction_reported=extraction_reported)
     manifest_min = 0
     ext_meta_path = db_dir / "external-codeql-manifest.json"
     if ext_meta_path.is_file() and not ext_meta_path.is_symlink():

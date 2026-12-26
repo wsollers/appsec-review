@@ -590,6 +590,8 @@ def test_database_one_import_accepts_finalized_db_and_rejects_unfinalized_symlin
     assert (published_db / "codeql-database.yml").is_file()
     assert (published_db / "src.zip").is_file()
 
+    assert db_record["source_coverage"]["extraction"]["status"] == source_coverage.NOT_CHECKED
+
     reused_record = _database_one(unit, scope, {})
     assert reused_record["database_reused"] is True
     assert reused_record["database_identity"] == db_record["database_identity"]
@@ -727,6 +729,27 @@ def test_database_one_import_accepts_finalized_db_and_rejects_unfinalized_symlin
     assert exported["export_status"] == "SUCCEEDED"
     assert exported["build_unit_id"] is None
     assert exported["gaps"] == []
+
+    _write_synthetic_codeql_db(db_import_dir, in_progress=False, finalized=True)
+    (db_import_dir / "db-cpp" / "default" / "files.rel").write_bytes(b"\x05\x06\x07\x08")
+    extractor_logs = db_import_dir / "log" / "extractor"
+    extractor_logs.mkdir(parents=True)
+    for name in ("net.cpp", "probe.cpp"):
+        (extractor_logs / f"{name}.log").write_text("\n".join((
+            f"[E 00:37:46 125] Current directory: {WINDOWS_PREFIX}\\src",
+            f"[E 00:37:46 125] Processed command line: extractor.exe {name}",
+            f'[E 00:37:46 125] Warning[extractor-c++]: In construct_text_message: "{name}", line 2: '
+            'catastrophic error: cannot open source file "gone.h"', "")), encoding="utf-8")
+    stopped_record = _database_one(unit, scope, {})
+    assert stopped_record["database_reused"] is False
+    gap, = stopped_record["gaps"]
+    assert "codeql_extraction_incomplete" in gap and gap.endswith("src/net.cpp")
+    assert stopped_record["source_coverage"]["extraction"]["stopped_early_outside_scope"] == 1
+
+    # The build that produced the database already reported this, so it is not reported twice.
+    receipt = {"captured_codeql_database": {"id": "engine-client"}, "codeql_extraction": {"logs_read": 2}}
+    reported_record = _database_one(unit, scope, {"build": receipt})
+    assert reported_record["gaps"] == []
 
 
 def test_windows_codeql_capture_script_contract_and_push_allowlist() -> None:

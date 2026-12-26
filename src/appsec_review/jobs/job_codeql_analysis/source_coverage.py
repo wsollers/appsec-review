@@ -19,6 +19,8 @@ from typing import Any, BinaryIO
 from urllib.parse import unquote, urlparse
 import zipfile
 
+from appsec_review.container_runtime import codeql_extractor_logs as extractor_logs
+
 from .planning import CodeQLScope, replay_commands
 
 COMPLETE, PARTIAL, MISSING, NOT_CHECKED = "complete", "partial", "missing", "not_checked"
@@ -230,6 +232,46 @@ def database_gaps(scope: CodeQLScope, record: Mapping[str, Any]) -> list[str]:
         gaps.append(f"{where}: {record['not_compiled']} first-party source files were not seen compiling in the "
                     "accepted build and are not in the CodeQL database, so there are no results for them: "
                     f"{_named(record['not_compiled_paths'], record['not_compiled'])}")
+    return gaps
+
+
+def extraction_record(scope: CodeQLScope, database: Path) -> dict[str, Any]:
+    """The scope's files whose extraction ended early, from the C/C++ extractor's own logs.
+
+    Files outside the scope are only counted: configure probes and system headers fail legitimately.
+    A database without extractor logs, such as an imported one, is recorded as not checked.
+    """
+    prefix = scope.external_source_prefix or ""
+    source_root = (prefix if prefix and not prefix.lower().startswith("file:")
+                   else database_source_location_prefix(database))
+    if not source_root:
+        return {"status": NOT_CHECKED, "reason": "the database does not name its source folder"}
+    report = extractor_logs.scan_extractor_logs(database, source_root)
+    if not report["logs_read"]:
+        return {"status": NOT_CHECKED, "reason": "; ".join(report["not_checked_reasons"])}
+    windows = not source_root.startswith("/")
+    by_name = {path.casefold() if windows else path: path for path in _scope_files(scope)}
+    names = (name.removeprefix(_BUILD_WORKSPACE) for name in report["affected_files"])
+    stopped = sorted({by_name[key] for name in names
+                      if (key := name.casefold() if windows else name) in by_name})
+    return {"status": PARTIAL if stopped or not report["fully_checked"] else COMPLETE,
+            "logs_read": report["logs_read"], "logs_with_failures": report["logs_with_failures"],
+            "stopped_early": len(stopped), "stopped_early_paths": stopped[:_RECORDED_PATHS],
+            "stopped_early_outside_scope": report["affected_file_count"] - len(stopped),
+            "failures_without_source_file": report["failures_without_source_file"],
+            "not_checked_reasons": report["not_checked_reasons"]}
+
+
+def extraction_gaps(scope: CodeQLScope, record: Mapping[str, Any]) -> list[str]:
+    where = f"{scope.root}/{scope.language}"
+    gaps = []
+    if count := record.get("stopped_early"):
+        gaps.append(f"{where}: codeql_extraction_incomplete: the CodeQL extractor stopped partway through {count} "
+                    "source files, so part of their code is missing from the database: "
+                    f"{_named(record['stopped_early_paths'], count)}")
+    if reasons := record["status"] != NOT_CHECKED and record["not_checked_reasons"]:
+        gaps.append(f"{where}: codeql_extraction_not_fully_checked: more files may be affected than the CodeQL "
+                    f"extractor logs show: {'; '.join(reasons)}")
     return gaps
 
 

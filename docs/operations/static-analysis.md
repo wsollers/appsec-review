@@ -149,9 +149,9 @@ to its own directory), and a project with more than
 `jobs.job_evidence_collection.settings.osv_max_lockfiles_per_invocation` lockfiles (default 50) is
 split into chunks. Each launch mounts only the ecosystem databases its own lockfiles need, because
 offline mode loads every mounted `all.zip` whole: npm alone is 368 MB of JSON, and one npm project
-peaks above 2.2 GB. For that reason osv-scanner, and only osv-scanner, runs under
-`osv_memory` (default `3g`) instead of the uniform 1g scanner limit; the receipt records the
-effective limit and `memory_source = "request"`. `job_artifact_security_analysis` applies its own
+peaks above 2.2 GB. For that reason osv-scanner runs under `osv_memory` (default `3g`),
+Cppcheck under `cppcheck_memory` (default `2g`), and Semgrep and OpenGrep under `sast_memory` (default
+`3g` each), instead of the uniform 1g scanner limit; the receipt records the effective limit and `memory_source = "request"`. `job_artifact_security_analysis` applies its own
 `osv_memory` setting and likewise mounts only the produced lockfile's ecosystem. Retries, events
 (which carry `project_root`), raw artifacts and byte bounds apply per launch. A failed, timed-out or
 OOM-killed project becomes a gap naming it, such as "tool-osv-scanner was OOM-killed for project
@@ -204,9 +204,12 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
+| `settings.cppcheck_max_files_per_invocation` | `160` | coverage | 1..5000 |
+| `settings.cppcheck_memory` | `"2g"` | execution | 512m..64g; positive integer m/g |
 | `settings.max_findings_per_scope` | `5000` | coverage | 1..1000000 |
 | `settings.osv_max_lockfiles_per_invocation` | `50` | coverage | 1..500 |
 | `settings.osv_memory` | `"3g"` | execution | 512m..64g; positive integer m/g |
+| `settings.sast_memory` | `"3g"` | execution | 512m..64g; positive integer m/g |
 | `settings.tool_retries` | `1` | execution | 0..3 |
 
 † The [executing job/parser](../../src/appsec_review/config/evidence_collection.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.

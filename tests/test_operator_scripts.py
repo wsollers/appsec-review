@@ -1943,6 +1943,14 @@ def test_powershell_twins_take_a_profile_parameter(name: str) -> None:
     assert "--profile" in real(name, "--help").stdout
 
 
+def test_powershell_review_start_offers_the_same_restart_options() -> None:
+    text = (SCRIPTS / "review-start.ps1").read_text(encoding="utf-8")
+    usage = real("review-start", "--help").stdout
+    for parameter, option in (("ParentRunId", "--parent-run-id"), ("RestartFromJob", "--restart-from-job"),
+                              ("RestartFromStep", "--restart-from-step")):
+        assert f"${parameter}" in text and option in usage
+
+
 @pytest.mark.parametrize("profile,model", [
     pytest.param("copilot-dev-astra-6.2", "GPT 6.2 Astra high", id="astra"),
     pytest.param("copilot-dev-gemini", "Gemini 4 Carbon high", id="gemini"),

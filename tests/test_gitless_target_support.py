@@ -151,3 +151,35 @@ def test_end_to_end_source_history_job_records_gap_not_skip_on_gitless_target(
     assert hist_doc["sources"]["git"]["reason"] == "no_git_metadata"
     assert "no_git_metadata" in hist_doc["gaps"]
     assert "no_git_history" in hist_doc["gaps"]
+
+
+def test_target_digest_covers_links_without_following_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(review_run, "host_pins_identity", lambda _root: "0" * 64)
+    repo = tmp_path / "appsec-review"
+    _init_git_repo(repo)
+    target = repo / "targets" / "p4-export"
+    (target / "src").mkdir(parents=True)
+    (target / "src" / "engine.cpp").write_text("int tick() { return 1; }\n", encoding="utf-8")
+
+    def digest() -> str:
+        return review_run.submission_identity(
+            repo, target="/opt/app/targets/p4-export", profile="dev", overlay="", recording="",
+            image_id="sha256:" + "a" * 64, project="appsec-review-wsl",
+            url="http://127.0.0.1:3000/graphql", application_run_id="2026-12-25-0001",
+            compiler_target="msvc", no_build=True)["target_snapshot_sha256"]
+
+    plain = digest()
+    link = target / "latest"
+    link.symlink_to("src")
+    linked = digest()
+    link.unlink()
+    link.symlink_to("missing")
+    assert len({plain, linked, digest()}) == 3
+    link.unlink()
+    assert digest() == plain
+
+    os.mkfifo(target / "pipe")
+    with pytest.raises((ValueError, RuntimeError, OSError)):
+        digest()

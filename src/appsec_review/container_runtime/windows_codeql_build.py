@@ -403,7 +403,7 @@ def _best_effort_stream_out(
 ) -> None:
     try:
         client.stream_out(container_id, guest_path, destination, strip_root=strip_root, cleanup=True)
-    except (RuntimeError, OSError, ValueError, TimeoutError):
+    except (RuntimeError, OSError, ValueError, TimeoutError, subprocess.TimeoutExpired):
         pass
 
 

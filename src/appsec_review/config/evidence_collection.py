@@ -3,7 +3,9 @@
 osv-scanner 1.9.2 in ``--experimental-offline`` mode loads every needed ecosystem's whole
 ``all.zip`` into memory (the npm database alone is 368 MB of JSON), so it runs under its own
 container memory limit instead of the uniform scanner policy, and one invocation is launched per
-target project with a bounded number of lockfiles.
+target project with a bounded number of lockfiles. Cppcheck holds a translation unit with its
+headers per worker, and Semgrep and OpenGrep hold every match of a file batch, so on large source
+trees they also need more than the uniform policy.
 """
 
 from __future__ import annotations
@@ -17,7 +19,8 @@ from typing import Any
 JOB_ID = "job_evidence_collection"
 _PREFIX = f"jobs.{JOB_ID}.settings"
 SETTING_KEYS = frozenset({"tool_retries", "osv_memory", "osv_max_lockfiles_per_invocation",
-                          "cppcheck_max_files_per_invocation", "max_findings_per_scope"})
+                          "cppcheck_max_files_per_invocation", "cppcheck_memory", "max_findings_per_scope",
+                          "sast_memory"})
 _MEMORY = re.compile(r"([1-9][0-9]*)([mg])")
 # Below 512m osv-scanner cannot hold even a small ecosystem database; above 64g is a typo.
 MEMORY_RANGE_BYTES = (512 * 1024 ** 2, 64 * 1024 ** 3)
@@ -52,6 +55,9 @@ class EvidenceCollectionSettings:
     osv_memory: str = "3g"
     osv_max_lockfiles_per_invocation: int = 50
     cppcheck_max_files_per_invocation: int = 160
+    cppcheck_memory: str = "2g"
+    #: Semgrep and OpenGrep, one container each.
+    sast_memory: str = "3g"
     max_findings_per_scope: int = 5000
 
     def __post_init__(self) -> None:
@@ -62,6 +68,8 @@ class EvidenceCollectionSettings:
         _integer(self.cppcheck_max_files_per_invocation,
                  f"{_PREFIX}.cppcheck_max_files_per_invocation",
                  CPPCHECK_FILES_PER_INVOCATION_RANGE)
+        memory_limit(self.cppcheck_memory, f"{_PREFIX}.cppcheck_memory")
+        memory_limit(self.sast_memory, f"{_PREFIX}.sast_memory")
         _integer(self.max_findings_per_scope, f"{_PREFIX}.max_findings_per_scope", (1, 1_000_000))
 
 
