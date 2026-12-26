@@ -213,7 +213,7 @@ def test_dataset_declarations_and_file_claim_exactness() -> None:
 def test_default_configuration_enables_the_job_and_a_disabled_override_is_not_dispatched(tmp_path: Path) -> None:
     config = load_config(ROOT / "appsec-review.toml")
     assert config.jobs[JOB_ID].settings["enabled"] is True and job_is_enabled(config, JOB_ID)
-    assert config.jobs[JOB_ID].typed_settings.limits == Limits()
+    assert config.jobs[JOB_ID].typed_settings.limits == replace(Limits(), max_core_bundle_kb=262144)
     assert config.jobs[JOB_ID].typed_settings.settings_sha256
     enabled_jobs = {item["job_id"]: item for item in describe_wave1(config, builtin_registry())["jobs"]}
     assert JOB_ID in enabled_jobs
@@ -239,7 +239,7 @@ REFUSED = {
     "bound-missing": lambda text: text.replace("max_evidence_refs_per_element = 16\n", ""),
     "bound-over": lambda text: text.replace("max_flows = 32000\nmax_threats", "max_flows = 100001\nmax_threats"),
     "bound-zero": lambda text: text.replace("max_processes = 400\n", "max_processes = 0\n"),
-    "bundle-under": lambda text: text.replace("max_core_bundle_kb = 32768\n", "max_core_bundle_kb = 63\n"),
+    "bundle-under": lambda text: text.replace("max_core_bundle_kb = 262144\n", "max_core_bundle_kb = 63\n"),
     "enabled-text": lambda text: text.replace(SETTINGS, SETTINGS.replace("true", '"yes"')),
     "model-table": lambda text: text.replace(
         "[jobs.job_threat_model_generation.steps.load]",

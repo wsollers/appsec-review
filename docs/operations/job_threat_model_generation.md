@@ -383,7 +383,7 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
    `appsec-review/threat-model-generation/1`), and `THREAT_MODEL_OBSERVATIONS`
    (`out/threat_model_observations/*.sqlite`, `appsec-review/retrieval-index/2`) inside
    `jobs/job_threat_model_generation/default/attempt_<NNNN>/out/`; validate JSON Schemas,
-   cross-references, counts, `max_core_bundle_kb = 32768`, and artifact bindings.
+   cross-references, counts, `max_core_bundle_kb = 262144`, and artifact bindings.
 3. Re-render all emitted text, SVG, XML, and JSON views and compare exact bytes with
    `publication.render`. Reject changed working files or nonpure rendering. Seal `attempt_<NNNN>`
    read-only (`chmod a-w`), write compact `<16 KB` `status.json`

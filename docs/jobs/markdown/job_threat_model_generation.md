@@ -342,7 +342,7 @@ flowchart LR
    `appsec-review/threat-model-generation/1`), and `THREAT_MODEL_OBSERVATIONS`
    (`out/threat_model_observations/*.sqlite`, `appsec-review/retrieval-index/2`) inside
    `jobs/job_threat_model_generation/default/attempt_<NNNN>/out/`; validate JSON Schemas,
-   cross-references, counts, `max_core_bundle_kb = 32768`, and artifact bindings.
+   cross-references, counts, `max_core_bundle_kb = 262144`, and artifact bindings.
 3. Re-render all emitted text, SVG, XML, and JSON views and compare exact bytes with
    `publication.render`. Reject changed working files or nonpure rendering. Seal `attempt_<NNNN>`
    read-only (`chmod a-w`), write compact `<16 KB` `status.json`
@@ -422,7 +422,7 @@ flowchart LR
 | `max_assumptions` | `600` |
 | `max_boundaries` | `400` |
 | `max_callee_queries` | `1024` |
-| `max_core_bundle_kb` | `32768` |
+| `max_core_bundle_kb` | `262144` |
 | `max_data_stores` | `400` |
 | `max_declaration_records` | `20000` |
 | `max_entry_points` | `16000` |

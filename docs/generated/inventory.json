@@ -50938,7 +50938,7 @@
         "max_assumptions": 600,
         "max_boundaries": 400,
         "max_callee_queries": 1024,
-        "max_core_bundle_kb": 32768,
+        "max_core_bundle_kb": 262144,
         "max_data_stores": 400,
         "max_declaration_records": 20000,
         "max_entry_points": 16000,
