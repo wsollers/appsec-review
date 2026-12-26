@@ -347,6 +347,9 @@ _QUOTED = re.compile(r'^"((?:[^"\\]|\\.)*)"')
 #   and the child outlives its parent. The outcome is lost, so the row stays a collector error.
 _DETACHED = re.compile(r"^(?P<time>[0-9]+(?:\.[0-9]+)?) (?P<call>[a-z0-9_]+|\?\?\?)\((?P<body>.*) <detached \.\.\.>$")
 _LOST_WHEN_DETACHED = frozenset({"connect", "fork", "vfork"})
+# The same undecoded `???` row when strace saw the thread exit instead of losing it: `= ?` means
+# the call never returned, so it establishes no more than the detached form does.
+_UNDECODED_EXIT = re.compile(r"^[0-9]+(?:\.[0-9]+)? \?\?\?\(\) += \?$")
 
 
 def _trace_string(value: str) -> str:
@@ -565,6 +568,9 @@ def record_strace_files(paths: Iterable[Path], recorder: BuildExecutionRecorder)
                 match = _TRACE.match(line.rstrip("\n"))
                 detached = None if match else _DETACHED.match(line.rstrip("\n"))
                 if detached and _record_detached(detached, pid, recorder):
+                    continue
+                if _UNDECODED_EXIT.match(line.rstrip("\n")):
+                    recorder.thread_teardown_rows += 1
                     continue
                 if not match:
                     if (_DETACHED.fullmatch(line.rstrip("\n")) is None and

@@ -44,6 +44,7 @@ from appsec_review.debug_symbols.inlining import (
     MAX_COMPILED_DEBUG_RECORDS,
     build_compiled_debug_layouts,
 )
+from appsec_review.graph.bounds import compiled_function_has_no_guard
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.labels import LabelTable
@@ -125,6 +126,7 @@ class PackageView:
     packaged_refs: frozenset[str]                        # every identity the stored package names
     texts: Mapping[str, str] = field(default_factory=dict)   # X label -> the material gap it names
     compiled_debug_layouts: tuple[Mapping[str, Any], ...] = ()
+    lookup_gaps: tuple[str, ...] = ()                    # evidence lookups that failed; for the job, not the model
 
     def table(self, extra_known: Iterable[str] = ()) -> LabelTable:
         return LabelTable(self.labels, known=(*self.packaged_refs, *extra_known), texts=self.texts)
@@ -189,7 +191,7 @@ class _Builder:
         self._locations: dict[str, Mapping[str, Any] | None] = {}
         self._lines: dict[str, tuple[Mapping[str, Any] | None, str | None]] = {}
         self._names: dict[str, str | None] = {}
-        self.extra_gaps: list[str] = []
+        self.lookup_gaps: list[str] = []
         self.locator_paths: set[str] = set()
         self._rendered_source_rows: tuple[Mapping[str, Any], ...] = ()
         self._sca_cache: tuple[list[dict[str, Any]], dict[str, dict[str, Any]], list[tuple[str, str, int]], frozenset[str]] | None = None
@@ -1254,6 +1256,7 @@ class _Builder:
             type_candidates=type_cands,
             max_records=MAX_COMPILED_DEBUG_RECORDS,
             max_bytes=MAX_COMPILED_DEBUG_BYTES,
+            gaps_out=self.lookup_gaps,
         )
         if not raw_layouts:
             return [], ()
@@ -1553,8 +1556,10 @@ def _format_peelf_summary(item: Mapping[str, Any], payload: Mapping[str, Any]) -
                 guard_tokens.append(rendered)
     if total_guards > 0 and guard_tokens:
         guards_token = f"guards={total_guards} ({'; '.join(guard_tokens)})"
-    else:
+    elif total_guards > 0 or compiled_function_has_no_guard(payload):
         guards_token = f"guards={total_guards}"
+    else:
+        guards_token = "guards=unknown"
     assembled = f"{fn_name} {frame_token} {canary_token} {buffers_token} {guards_token}"
     cleaned = " ".join(redact_source_line(assembled, assignments=False).replace(_TOOL_OBS_PREFIX, "").split())
     return cleaned[:MAX_PEELF_SUMMARY_CHARS]
@@ -2145,6 +2150,7 @@ def build_view(
             *sca_citable_refs,
         }),
         compiled_debug_layouts=tuple(compiled_layouts),
+        lookup_gaps=tuple(dict.fromkeys(builder.lookup_gaps)),
     )
 
 

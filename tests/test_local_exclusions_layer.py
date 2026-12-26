@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import tomllib
 
 import pytest
 
@@ -433,6 +434,49 @@ timeout_seconds = 21600
     assert [b.id for b in builds] == ["server", "client"]
     assert builds[0].environment["_CL_"] == "/WX-"
     assert builds[0].clean_command == ("cmd.exe", "/d", "/c", "D:/scripts/clean_server.bat")
+
+
+LATE_JOB_LIMITS = """
+[jobs.job_threat_model_generation.settings]
+max_processes = 2000
+max_data_stores = 2000
+max_external_entities = 2000
+max_boundaries = 8000
+max_roles = 2000
+max_assumptions = 8000
+max_threats = 64000
+max_threats_per_piece = 64000
+max_tm7_threats = 64000
+max_declaration_records = 100000
+max_core_bundle_kb = 524288
+
+[jobs.job_review_data_indexing.settings]
+fts_max_input_bytes = 67108864
+
+[jobs.job_review_package_assembly.settings]
+max_sinks_per_package = 1000
+max_guards_per_package = 2000
+max_findings_per_package = 2000
+max_dependencies_per_package = 2000
+"""
+
+
+def test_local_exclusions_raise_late_job_limits_as_a_same_run_change(tmp_path: Path) -> None:
+    layer = tmp_path / "late.toml"
+    layer.write_text(LATE_JOB_LIMITS, encoding="utf-8")
+    base = load_config(ROOT / "appsec-review.toml")
+    raised = load_config(ROOT / "appsec-review.toml", exclusions=layer)
+    for job_id, table in tomllib.loads(LATE_JOB_LIMITS)["jobs"].items():
+        assert raised.job(job_id).settings == {**base.job(job_id).settings, **table["settings"]}
+    # Raises MaterialConfigurationChange when a key is not admitted for a run that already started.
+    assert operational_changes(json.loads(base.resolved_json), json.loads(raised.resolved_json))
+
+    for job_id, body in (("job_threat_model_generation", "enabled = false"),
+                         ("job_review_package_assembly", "max_sinks_per_package = 0"),
+                         ("job_review_data_indexing", "fts_max_records = true")):
+        layer.write_text(f"[jobs.{job_id}.settings]\n{body}\n", encoding="utf-8")
+        with pytest.raises(ValueError, match=job_id):
+            load_config(ROOT / "appsec-review.toml", exclusions=layer)
 
 
 def test_local_exclusions_raise_code_graph_and_export_limits(tmp_path: Path) -> None:

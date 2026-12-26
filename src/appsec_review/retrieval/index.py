@@ -1481,7 +1481,8 @@ def _validate_payload_database(run_root: Path, database: sqlite3.Connection, ide
             reject_swift_derived(json.loads(str(payload_json)), enabled=False,
                                  context=f"index {identity.name}/{identity.shard_id}")
     # The database resolves the endpoints; a set of every identity grows with the shard.
-    external_relations: list[tuple[str, tuple[str, ...], str]] = []
+    # One relation per set of missing endpoints is enough: every debug record points at its artifact.
+    external_relations: dict[tuple[str, ...], str] = {}
     for relation_id, source_id, target_id, source_known, target_known in database.execute(
             "SELECT relation_id, source_id, target_id, "
             "EXISTS (SELECT 1 FROM entities WHERE identity = relations.source_id) AS source_known, "
@@ -1489,14 +1490,14 @@ def _validate_payload_database(run_root: Path, database: sqlite3.Connection, ide
             "FROM relations WHERE NOT (source_known AND target_known)"):
         missing = tuple(dict.fromkeys(
             str(endpoint) for endpoint, known in ((source_id, source_known), (target_id, target_known)) if not known))
-        external_relations.append((str(relation_id), missing, identity.shard_id))
+        external_relations.setdefault(missing, str(relation_id))
     if selection is not None and (
             database.execute("SELECT COUNT(DISTINCT identity) FROM entities").fetchone()[0],
             database.execute("SELECT COUNT(*) FROM relations").fetchone()[0]) != (
             sum(json.loads(metadata.get("entity_kind_counts", "{}")).values()),
             sum(json.loads(metadata.get("relation_kind_counts", "{}")).values())):
         raise ValueError(f"selected index row counts contradict metadata: {identity.name}/{identity.shard_id}")
-    return tuple(external_relations)
+    return tuple((relation_id, missing, identity.shard_id) for missing, relation_id in external_relations.items())
 
 
 _SQLITE_IN_CHUNK = 900

@@ -8,8 +8,11 @@ be verified. Claim states and ship-block statuses are never recomputed or change
 """
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+import re
+from typing import Any, Iterable, Mapping, Sequence
 
+from appsec_review.interchange import ProducerGap
+from appsec_review.review.accounting import describe_incomplete
 from appsec_review.review.decision_audit import contracts as audit_contracts
 from appsec_review.review.decision_audit.reader import AcceptedAudit
 from appsec_review.review.models import IntegrityError
@@ -17,11 +20,36 @@ from appsec_review.review.models import IntegrityError
 LIMITATION_ORDER = (
     "review_degraded", "review_empty", "review_incomplete", "lane_degraded", "gaps_recorded", "coverage_incomplete",
     "pending_distinct_verification", "technical_severity_unrated", "decision_pending", "findings_without_scores",
-    "withheld_packages", "possible_duplicates", "remediation_planning_not_run", "remediation_validation_not_run",
+    "withheld_packages", "possible_duplicates", "reference_feed_unavailable", "reference_feed_stale",
+    "remediation_planning_not_run", "remediation_validation_not_run",
     "attack_chain_composition_not_run", "poc_lane_not_run", "dossiers_not_run",
     "poc_generation_gap", "attack_chains_gap", "remediation_planning_gap", "remediation_validation_gap", "dossiers_gap",
     "decision_audit_not_run", "decision_audit_unavailable", "decision_audit_partial", "decision_audit_scope",
     "compile_only_nonexecution")
+
+
+# What a reader loses when one reference feed is missing or out of date.
+_FEED_EFFECT = {
+    "osv": "matches between dependencies and known advisories",
+    "nvd": "NVD severity (CVSS) and weakness (CWE) details of dependency advisories",
+    "kev": "known-exploited status of dependency advisories",
+    "epss": "exploit-probability scores of dependency advisories",
+    "mitre": "MITRE weakness names and descriptions",
+}
+# The index names a product's main feed without a prefix.
+_MAIN_FEED = {"precompute.dependency_advisories": "osv", "precompute.reference_intelligence": "mitre"}
+_FEED_GAP = re.compile(r"(?:(nvd|kev|epss)_)?(feed_unavailable|stale_feed): (.+)", re.DOTALL)
+
+
+def reference_feed_gaps(gaps: Iterable[ProducerGap]) -> list[dict[str, str]]:
+    """The reference feeds the review data index recorded as unavailable or stale, one row per feed and state."""
+    rows: dict[tuple[str, str], str] = {}
+    for gap in gaps:
+        match = _FEED_GAP.fullmatch(gap.reason) if gap.unit_id in _MAIN_FEED else None
+        if match:
+            state = "unavailable" if match[2] == "feed_unavailable" else "stale"
+            rows.setdefault((match[1] or _MAIN_FEED[gap.unit_id], state), match[3])
+    return [{"feed": feed, "state": state, "reason": reason} for (feed, state), reason in sorted(rows.items())]
 
 
 def decision_audit_summary(audit: AcceptedAudit | None, handoff_sha256: str) -> dict[str, Any]:
@@ -93,10 +121,6 @@ def package_counts(packages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return {"total": len(packages), **counts, "exact": True}
 
 
-def _percent(value: float) -> str:
-    return f"{value:.3f}"
-
-
 def limitations(verified: Mapping[str, Any], packages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Every named limitation, in a fixed order; ``gap`` ones make the publication non-clean."""
     review, accounting = verified["review"], verified["accounting"]
@@ -115,9 +139,9 @@ def limitations(verified: Mapping[str, Any], packages: Sequence[Mapping[str, Any
         add("review_empty", "gap", "The inference review produced no claims. An empty result is not evidence that the "
             "target is free of defects.", 0)
     if review["review_incomplete"]:
-        add("review_incomplete", "gap", f"The review gap ratio {_percent(accounting['gap_ratio'])} exceeds the configured "
-            f"threshold {_percent(accounting['incomplete_gap_ratio'])}; no consumer may present this review as complete.",
-            gaps)
+        detail = describe_incomplete({**accounting, "lanes": verified["lanes"]})
+        add("review_incomplete", "gap", f"The review is incomplete: {detail}. No consumer may present this review as "
+            "complete.", gaps)
     degraded = [lane for lane in verified["lanes"] if lane["outcome"] in {"DEGRADED", "FAILED", "CANCELED"}]
     if degraded:
         detail = "; ".join(f"{lane['lane']} {lane['outcome']} ({lane['gapped_cells']} gapped cells, "
@@ -159,6 +183,12 @@ def limitations(verified: Mapping[str, Any], packages: Sequence[Mapping[str, Any
     if verified["possible_duplicate_pairs"]:
         add("possible_duplicates", "gap", f"{verified['possible_duplicate_pairs']} claim pair(s) are nominated as possible "
             "duplicates and were not merged.", verified["possible_duplicate_pairs"])
+    for state, consequence in (("unavailable", "is missing from this review; its absence is not evidence of low risk"),
+                               ("stale", "may be out of date")):
+        feeds = [row for row in verified.get("reference_feed_gaps", ()) if row["state"] == state]
+        if feeds:
+            detail = "; ".join(f"{row['feed'].upper()} feed ({_FEED_EFFECT[row['feed']]}): {row['reason']}" for row in feeds)
+            add(f"reference_feed_{state}", "gap", f"Reference data {consequence}. {detail}.", len(feeds))
     not_run = {"poc_generation": "poc_lane_not_run", "attack_chains": "attack_chain_composition_not_run",
                "remediation_planning": "remediation_planning_not_run",
                "remediation_validation": "remediation_validation_not_run", "dossiers": "dossiers_not_run"}

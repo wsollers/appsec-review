@@ -4,7 +4,6 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
-import hashlib
 import math
 from pathlib import Path
 import re
@@ -20,7 +19,7 @@ from appsec_review.container_runtime.executor import (
 )
 from appsec_review.debug_symbols._reader_binary import ReaderFailure
 from appsec_review.debug_symbols._container_export import ARGUMENTS, MAX_PDB_RECORDS, PDB_READER
-from appsec_review.debug_symbols.contract import SymbolIntegrityError
+from appsec_review.debug_symbols.contract import RetainedDump, SymbolIntegrityError
 from appsec_review.jobs.artifacts import DEBUG_READER_EXECUTIONS
 from appsec_review.jobs.job_review_intake.job import resolved_configuration
 from appsec_review.storage import atomic_bytes, file_sha256
@@ -193,7 +192,7 @@ class ContainerExporter:
                 duration_ms=max(0, int((time.monotonic() - started) * 1000)), **details)
 
     def __call__(self, name: str, arguments: Sequence[str], source: Path, *,
-                 timeout_seconds: float, max_output_bytes: int) -> bytes:
+                 timeout_seconds: float, max_output_bytes: int) -> RetainedDump:
         values = _export_values(name, arguments)
         if self.launcher.read_bytes() != self.payload:
             raise SymbolIntegrityError("debug-symbol launcher identity changed")
@@ -275,12 +274,9 @@ class ContainerExporter:
                 if self.launcher.read_bytes() != self.payload:
                     raise SymbolIntegrityError("debug-symbol launcher identity changed")
                 self.identity = f"{name}@{image['image_id']}:{self.plan['release_id'] or 'undeclared'}"
-                with safe_path(self.unit.job.run_root, attempt["output"]["path"]).open("rb") as stream:
-                    data = stream.read(max_output_bytes + 1)
-                if (len(data) != attempt["output"]["size_bytes"]
-                        or hashlib.sha256(data).hexdigest() != attempt["output"]["sha256"]):
-                    raise SymbolIntegrityError("debug-symbol retained export changed")
-                return data
+                return RetainedDump(
+                    safe_path(self.unit.job.run_root, attempt["output"]["path"]),
+                    attempt["output"]["sha256"], attempt["output"]["size_bytes"])
             if environment == "build" and outcome in _COMPATIBLE and len(candidates) > 1:
                 # ImageUnavailableError precedes launch, so there is no execution to charge in that case.
                 if result is not None:

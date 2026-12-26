@@ -555,7 +555,11 @@ the native severities and/or rule-id globs of its style, readability, performanc
 a first-party observation matching a class is recorded as `not_admitted` with reason `stylistic`. The
 shipped default names cppcheck `style`, `performance`, `portability` and `information` (the
 `unusedStructMember`, `variableScope`, `constVariablePointer`, `constParameterPointer` and
-`unreadVariable` family). The observation stays in the observations index and in scanner coverage. The
+`unreadVariable` family). A few classes are built in (`BUILTIN_STYLISTIC_CLASSES`) and need no setting:
+cppcheck's own parse failures (`unknownMacro`, `internalAstError`, `syntaxError`), Infer's unnecessary-copy
+checks, and CodeQL CERT C++ rules whose level `error` is a compliance level, such as
+`one-definition-rule-not-obeyed`. CodeQL rules named in the [rule triage](codeql-rule-triage.md) are not run,
+so they need no filter here. The observation stays in the observations index and in scanner coverage. The
 `appsec-review.review-signal.sink.*` Semgrep rules are sink nominations, kept as `info` hunt hints and
 not stylistic; Semgrep rule metadata is not indexed, so a Semgrep class names rule ids.
 
@@ -1044,7 +1048,8 @@ The model-facing layer ([`review-protocol-v2.md`](../architecture/review-protoco
   `counts.queries` include it. A cell that repeats an identical denial ends `invalid` with one `authority_error` gap
   `repeated_denial:<code>:<tool> <request>`.
 - **Label feedback.** The cell receipt records `feedback` (labels dropped, stances recorded as unresolved, leads the
-  answer did not account for, shapes the expansion repaired), `compact_result` (what the model wrote, kept also when
+  answer did not account for and whether the cell asked about them again, shapes the expansion repaired),
+  `compact_result` (what the model wrote, with a follow-up about left-out leads merged in, kept also when
   the answer was rejected so the rejection can be diagnosed after the run), `result` (the expanded document the
   validators saw), `repair_errors` (why the last attempt was rejected) and `label_table.retrieved` (the `Q` labels). Old receipts are not reused: the executor version
   and validator versions changed.
@@ -1189,7 +1194,8 @@ snapshot, not the review handoff independently. See [remediation](remediation.md
 
 - Ordinary failures, such as provider errors, timeouts, invalid output, a failed team or an entire
   failed lane, become typed gaps. The handoff is then published with status `DEGRADED`.
-  `review_incomplete = true` is set when the gap ratio exceeds `lanes.incomplete_gap_ratio`.
+  `review_incomplete = true` is set when the gap ratio of the whole review, or of any
+  one lane, exceeds `lanes.incomplete_gap_ratio`.
   This continuation applies only while the runtime permits it: an active first-error controller
   can raise `ReviewStopped` instead. Cancellation/admission refusal is not successful coverage.
 - Integrity failures block publication and leave the accepted pointer unchanged. These include a

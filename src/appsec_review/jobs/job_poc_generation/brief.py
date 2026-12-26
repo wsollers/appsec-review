@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
+from appsec_review.graph.bounds import compiled_function_has_no_guard
 from appsec_review.retrieval.source_text import decode_source_lossy
 from appsec_review.review.secret_redaction import redact_source_line
 from appsec_review.storage import canonical_json
@@ -288,7 +289,10 @@ def _format_compiled_function(item: Mapping[str, Any], payload: Mapping[str, Any
     frame_tok = f"frame={frame_bytes}B" if frame_bytes is not None else "frame=unknown"
     canary_tok = f"canary={has_canary}" if has_canary is not None else "canary=unknown"
     buf_tok = f"buffers={','.join(buf_tokens)}" if buf_tokens else "buffers=none"
-    guard_tok = f"guards={total_guards} ({'; '.join(guards[:2])})" if total_guards > 0 and guards else f"guards={total_guards}"
+    guards_known = total_guards > 0 or compiled_function_has_no_guard(payload)
+    guard_tok = f"guards={total_guards if guards_known else 'unknown'}"
+    if guards:
+        guard_tok += f" ({'; '.join(guards[:2])})"
     summary = " ".join(
         redact_source_line(f"{fn_name} {frame_tok} {canary_tok} {buf_tok} {guard_tok}", assignments=False).split()
     )[:_MAX_COMPILED_SUMMARY_CHARS]
@@ -312,7 +316,7 @@ def _format_compiled_function(item: Mapping[str, Any], payload: Mapping[str, Any
     if isinstance(ibt_raw, bool):
         record["has_ibt_endbr"] = ibt_raw
     record["local_buffers"] = buffers
-    record["dominating_guards"] = guards
+    record["dominating_guards"] = guards if guards_known else None
     record["summary"] = summary
     return record
 

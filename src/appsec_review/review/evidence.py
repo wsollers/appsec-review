@@ -282,7 +282,7 @@ def _is_truncated_only_guard_payload(payload: Mapping[str, Any] | None) -> bool:
     return all(isinstance(g, str) and g.startswith(_BENIGN_PARTIAL_GUARD_GAP_PREFIXES) for g in gaps)
 
 
-def _read_all_pages(query: Callable[..., Mapping[str, Any]], **parameters: Any) -> list[Mapping[str, Any]] | None:
+def read_all_pages(query: Callable[..., Mapping[str, Any]], **parameters: Any) -> list[Mapping[str, Any]] | None:
     """Every result of a cursor-paged query, or ``None`` when some of them could not be read."""
     results: list[Mapping[str, Any]] = []
     cursor: str | None = None
@@ -302,7 +302,7 @@ def _read_all_pages(query: Callable[..., Mapping[str, Any]], **parameters: Any) 
 def read_sinks(core: RetrievalCore, path: str) -> list[Mapping[str, Any]] | None:
     """Every published ``sink_site`` in ``path``, or ``None`` when some of them could not be read."""
     try:
-        return _read_all_pages(core.find, kind=EntityKind.SINK_SITE.value, path=path, indexes=("graph",),
+        return read_all_pages(core.find, kind=EntityKind.SINK_SITE.value, path=path, indexes=("graph",),
                                limit=min(100, core.limits.max_results))
     except RetrievalIntegrityError:
         raise
@@ -373,7 +373,7 @@ def _scope_loses_no_unnamed_facts(core: RetrievalCore, sinks: Collection[Mapping
     gap that drops facts without naming their sink, hides a guard. The normalizer lists those gaps first,
     where a shortened gap list keeps them.
     """
-    shards = _read_all_pages(core.coverage, indexes=("graph",), limit=min(100, core.limits.max_results))
+    shards = read_all_pages(core.coverage, indexes=("graph",), limit=min(100, core.limits.max_results))
     if shards is None:
         return False
     rows: dict[str, list[tuple[Any, str]]] = {}
@@ -790,13 +790,15 @@ def _verifier_target_has_no_effective_guard(core: RetrievalCore, entity: Mapping
     matched_sinks: list[Mapping[str, Any]] = []
     ent_id = str(entity.get("identity") or "")
     for s in sinks:
-        if not isinstance(s, Mapping) or not _is_direct_eligible_graph_payload(EntityKind.SINK_SITE, s.get("payload")):
-            continue
+        if not isinstance(s, Mapping):
+            return False
         s_loc = s.get("location") if isinstance(s.get("location"), Mapping) else {}
         s_ln = s_loc.get("start_line") if isinstance(s_loc.get("start_line"), int) else None
         s_res = ((s.get("payload") or {}).get("result") or {})
         enc_sym = (s_res.get("enclosing_function") or {}).get("symbol") if isinstance(s_res.get("enclosing_function"), Mapping) else None
         if enc_sym == ent_id or (s_ln is not None and end_ln is not None and start_ln <= s_ln <= end_ln):
+            if not _is_direct_eligible_graph_payload(EntityKind.SINK_SITE, s.get("payload")):
+                return False  # the function holds a sink whose guards are not known
             matched_sinks.append(s)
     return sinks_shown_unguarded(core, matched_sinks)
 

@@ -844,7 +844,7 @@ LIMIT_RANGES: Mapping[str, tuple[int, int]] = MappingProxyType({
     "svg_canvas_max_width": (400, 16_000),
     "svg_canvas_max_height": (300, 16_000),
     "max_tm7_threats": (1, 100_000),
-    "max_core_bundle_kb": (64, 65_536),
+    "max_core_bundle_kb": (64, 1_048_576),
 })
 
 

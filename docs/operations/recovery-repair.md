@@ -261,6 +261,15 @@ Stop existing work using the operator commands (`scripts/review-stop.sh`, `scrip
 or the applicable native lifecycle), and verify container/resource cleanup before restarting. Do not
 manually delete lease files or `attempt_*` directories. First-error stopping remains opt-in.
 
+A cancelled step, or a worker that crashed or ran out of memory, stops its own tool containers and
+frees its resource leases. The attempt's `logs/events.jsonl` records this as `RESOURCE_RELEASED` or
+`RESOURCE_QUARANTINED` with `reason: owner_process_died`; `RESOURCE_SETTLEMENT_FAILED` means it did
+not work. Killing the step process itself or the whole stack skips that cleanup (T-5301). In that
+case, look for files under `runs/metadata/resource-admission/leases/` before starting another run: a
+leftover lease holds CPU and memory until later jobs time out waiting for it. Release it with
+`ResourceAdmission.reconcile()`, run in the container that owned the process, because lease owners
+are recorded by process id. It frees only leases whose owner is dead and whose containers are gone.
+
 After stopping active dispatches and deploying the fix:
 
 ```sh

@@ -1,7 +1,9 @@
 """Physical native product roles survive both commit and content-addressed rereads."""
 from __future__ import annotations
 
+import base64
 import struct
+import zlib
 from dataclasses import asdict, replace
 
 import pytest
@@ -13,9 +15,34 @@ from appsec_review.jobs.build_workspace import (
 from tests.unit.job_build_iteration.support import NATIVE_AXES, NATIVE_OBJECT, NATIVE_OUTPUT, VARIANT
 
 
-def _archive(member):
-    header = (f"{'control.o/':<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(member):<10}`\n").encode()
-    return b"!<arch>\n" + header + member + (b"\n" if len(member) % 2 else b"")
+# The start of real `clang -O2 -flto=thin -c` output, cut just after the record that names the target.
+BITCODE_X86_64 = zlib.decompress(base64.b64decode(
+    "eNoVkUFoE1EQhmezjW9ptm2wQVJ8u+6aFEO9xIUuKe3BpFoaFaS3CD2kMUiO21hMsuawaSqvokKaU467IpKjggdPslUJaRAR"
+    "j0spBEJZeigePBQEdfpg5v0zzHyPmZdZdo/mIwBBACiIyfidB58evfrz4X5ozbrHYU4VAQ5QhAIqBDC+hEYasb10fyx7Iawt"
+    "tLkdcTYozMhjLwqWeDuQaYcyxbAWSQnRu+OatrtqfFVjty6yl+F0O1DsC+8jyvLKrnLAadpOdC4x17pRf7e+p3zpI/e5gu/g"
+    "rV3tC0phBdTr8Y6ozqKbuSY+e9PKa8V1Jf5w2+7EgJ+2tHAyAGtRgCz2XM7Fzv7h4ZJBdwpS8BdaMC7w9pTwuMWMEiuX+GqV"
+    "bRnETJAaHA6lQ4fCa+nnvuRZ0mBIPzckz5UHG9QfSiNn4lSV+g35B2fxlsEqJd5EiEWqq6SSYnqJGTbZAj8tnyCkIPsq7W1I"
+    "HsijoeQ7tNeQj9Kyd5Oe7NNvDkXasSr9xsolEEyB1FKsbDM9SqpdAld+uZOeO+mDgpDRkA4asufSgUp9Rx459JjLNTddspRv"
+    "zidJvUNqKErsiUv0XLPWYWUMO6yWIAsosOwjb9nMNHDY5qbFTPjuUBxzpEq986+ELO7qXExvoyXrLr94Fly0m3qXVHKkUmVP"
+    "DabncUfMdJmeIpUum3j7H2Z7tbk="
+))
+BITCODE_AARCH64 = zlib.decompress(base64.b64decode(
+    "eNoVUU1oE1EQns02vqXZ0GCDpPjeY7dJsdRLXEiJkoObamlVkB6FHpoYZI9LGk269LCbVF5FhTSnHrPioccoHjxJEqXEICLF"
+    "QwmlGCgScvDkQRDUcWB+mfnmGya71D5NRQGCAJBXk4lb9949eP77zd3QmntHwpquAgwwCAV0CGB+AZV48T2zN7F6LmJcbUg7"
+    "6lxQmeETT/OuejOQbYSyhYgRTSux25OGsbtif9DjN86LZxGzESj0lFdRbWl5V/soGcZObGF+oX5lu7W+p73vIe4TDfegN2Z7"
+    "ipZfBv1yYl/V59DMXFIfv6xvGIV1LXG/2tyPgzztGpFkANZiABmcufh19tdfFCkZbE9BGv5AHSYVuTmlbNaFbYmiJVcqomQT"
+    "Z55swcmQnfjhY592OxResKMOG7isP6Rdjw3avJ+joyE788M/dNbz+BfJlV1blC3ZQSiXVFZIOS0WLWE3SQlGJh/7FPJ8pNPD"
+    "HBsAPxuykU8PPX5q8sF1Ou7QTz5FtO86+4mdGVAchWylRbEpFmOkckC+0X6H9U1+lKNQ5V2Tf/bpyA/jVNfjYxP5cDdli2KF"
+    "lDdqqRbJKARW8e7//5muor62ETBGSi35mlVzbPEQ2b4lSPgRUj0g21Zt0xbO8T9fB6CD"
+))
+
+
+def _archive(*members):
+    data = b"!<arch>\n"
+    for member in members:
+        header = (f"{'control.o/':<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(member):<10}`\n").encode()
+        data += header + member + (b"\n" if len(member) % 2 else b"")
+    return data
 
 
 def _dynamic_elf(case="shared", *, bits=64, order="<"):
@@ -320,3 +347,22 @@ def test_thin_archive_rejects_mixed_slice_non_object_size_mismatch_and_escapes(t
     archive_path.write_bytes(_gnu_thin_archive([("link.o", len(NATIVE_OBJECT), False)]))
     with pytest.raises(WorkspaceError, match="symlink"):
         verify_native_product(archive_path, spec, allowed_root=root)
+
+
+def test_link_time_bitcode_beside_a_native_member_keeps_the_archive_target(tmp_path):
+    path = tmp_path / "libcontrol.rlib"
+    path.write_bytes(_archive(NATIVE_OBJECT, BITCODE_X86_64))
+    verify_native_product(path, _spec("static_archive"))
+
+
+@pytest.mark.parametrize("members,message", [
+    ((NATIVE_OBJECT, BITCODE_AARCH64), "absent, mixed or unresolved"),
+    ((NATIVE_OBJECT, BITCODE_X86_64[:-8]), "bitcode target is unresolved"),
+    ((NATIVE_OBJECT, BITCODE_X86_64[:4] + bytes(540)), "bitcode target is unresolved"),
+    ((BITCODE_X86_64,), "only bitcode"),
+], ids=["foreign-target", "cut-short", "damaged", "no-native-member"])
+def test_link_time_bitcode_never_proves_a_wrong_or_unknown_target(tmp_path, members, message):
+    path = tmp_path / "libcontrol.rlib"
+    path.write_bytes(_archive(*members))
+    with pytest.raises(WorkspaceError, match=message):
+        verify_native_product(path, _spec("static_archive"))

@@ -7,8 +7,9 @@ format references, and
 ``final-report.html`` from that JSON plus gate-bound dossier summaries. ``report.render_pdf``
 renders the executive ``final-report.pdf`` (with its ``final-report.tex``
 and a receipt) from that JSON plus the gate-bound dossier documents, and ``acceptance.publish_handoff``
-re-proves every file and publishes the hash-pinned handoff. The job calls no model and reads nothing
-the gate does not bind.
+re-proves every file and publishes the hash-pinned handoff. The job calls no model, and the report
+holds nothing the gate does not bind, except the rate-card cost of the model calls the run had logged when
+this job loaded the gate; ``load.accepted_gate`` reads it once, so every later unit shows the same figures.
 """
 from __future__ import annotations
 
@@ -40,7 +41,7 @@ from appsec_review.jobs.job_final_publication_gate.verify import (
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.source_only_view import certified_summary
 from appsec_review.lean.consumer import LeanVerificationView, load_lean_verification_context
-from appsec_review.observability.funnel import is_non_scanner_tool_id, scanner_owner_job
+from appsec_review.observability.funnel import is_non_scanner_tool_id, run_model_costs, scanner_owner_job
 from appsec_review.reporting.dimensions import radar_telemetry
 from appsec_review.reporting.executive_candidates import (
     CANDIDATE_IDS,
@@ -146,6 +147,12 @@ def _gate_bound_lean_context(run_root: Path, gate: Mapping[str, Any]) -> LeanVer
 def _source_only_context(unit: UnitContext, gate: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return certified_summary(unit.job.run_root, gate,
                              _resolved_configuration_record(unit.job.run_root, unit.job.resolved_config_sha256))
+
+
+def _funnel_context(unit: UnitContext, gate: Mapping[str, Any], loaded: Mapping[str, Any]) -> dict[str, Any]:
+    context = _gate_bound_funnel_context(unit.job.run_root, gate, unit.job.resolved_config_sha256)
+    costs = loaded.get("model_costs")
+    return context if costs is None else {**context, "costs": costs}
 
 
 def _gate_bound_funnel_context(
@@ -751,6 +758,7 @@ def build_job(*, repository_root: Path | None = None,
                 "gate_document": {"path": reference["path"], "sha256": reference["sha256"]},
                 "gate_status": gate["status"], "review_status": gate["review"]["status"],
                 "package_counts": counts, "binding_count": len(gate["bindings"]),
+                "model_costs": run_model_costs(run_root),
                 "gaps": [], "terminal_status": "SUCCEEDED"}
 
     def assemble(unit: UnitContext) -> Mapping[str, Any]:
@@ -763,7 +771,7 @@ def build_job(*, repository_root: Path | None = None,
             gate_document=loaded["gate_document"],
             configuration_profile=_configuration_profile(unit.job.run_root, unit.job.resolved_config_sha256),
             chain_manifest_items=chain_manifest_items(unit.job.run_root, gate),
-            run_funnel=_gate_bound_funnel_context(unit.job.run_root, gate, unit.job.resolved_config_sha256),
+            run_funnel=_funnel_context(unit, gate, loaded),
         )
         _check(_schemas(unit), report_schema_name(report), report)
         pub_dir = unit.job.output_dir(FINAL_REPORT_PUBLICATIONS)
@@ -1064,7 +1072,7 @@ def build_job(*, repository_root: Path | None = None,
             gate_document=loaded["gate_document"],
             configuration_profile=_configuration_profile(run_root, unit.job.resolved_config_sha256),
             chain_manifest_items=chain_manifest_items(run_root, gate),
-            run_funnel=_gate_bound_funnel_context(run_root, gate, unit.job.resolved_config_sha256),
+            run_funnel=_funnel_context(unit, gate, loaded),
         )
         if report != expected_report:
             raise IntegrityError("final-report.json is not the projection of the accepted gate")

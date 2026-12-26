@@ -134,7 +134,7 @@ def test_real_reader_contract_uses_exact_accepted_build_image(tmp_path, monkeypa
     assert argv[argv.index("--network") + 1] == "none"
     assert "--read-only" in argv and "--cap-drop" in argv
     assert argv[argv.index("--security-opt") + 1] == "no-new-privileges"
-    assert argv[argv.index("--ulimit") + 1] == "fsize=268435457:268435457"
+    assert argv[argv.index("--ulimit") + 1] == "fsize=2147483649:2147483649"
     mounts = [value for value in argv if value.startswith("type=bind,src=")]
     assert sum(",readonly" not in value for value in mounts) == 1
     assert any(",dst=/target,readonly" in value for value in mounts)

@@ -3,6 +3,7 @@ receipts) into the bounded artifact list the decision freezes. The accepted-hand
 faked at the module boundary; the catalog shard and manifest are real."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,7 @@ from tests.unit.job_debug_symbol_indexing.support import (
 )
 
 IMAGE = {"image_id": "sha256:" + "d" * 64, "image_tag": "accepted/compiler:receipt", "user": "10001:10001"}
-SETTINGS = {"max_artifacts": 128}
+SETTINGS = {"max_artifacts": 128, "reader": {"max_input_bytes": 4096}}
 
 
 @pytest.fixture
@@ -87,6 +88,37 @@ def test_language_build_receipts_bind_produced_artifacts_to_their_build_image(up
     (entry,) = result["artifacts"]
     assert entry["build_image"] == {"image_id": IMAGE["image_id"], "user": "10001:10001"}
     assert entry["reference"] == produced["reference"] and result["language_build_handoff_sha256"] == "f" * 64
+
+
+def _with_compile_database(upstream, arguments, *, sha256=None):
+    run_root = upstream.context.run_root
+    produced = artifact(run_root, "build/app", ELF)
+    database = run_root / "native-compile-commands.json"
+    database.write_text(json.dumps({"entries": [{"arguments": ["clang++", *arguments, "-c", "a.cpp"]}]}))
+    upstream.accepted = _accepted(run_root, [produced], target_artifacts=[], language_sha="f" * 64)
+    upstream.language = {"source_fingerprint": SNAPSHOT, "language_build_handoff_sha256": "f" * 64, "receipts": [
+        {"build_unit_id": "u", "terminal_status": "SUCCEEDED", "image": IMAGE, "artifacts": [produced["reference"]],
+         "native_compile_database": {"path": database.name, "sha256": sha256 or file_sha256(database)}}]}
+
+
+def test_compiler_prefix_maps_of_the_accepted_build_are_kept_for_source_resolution(upstream) -> None:
+    _with_compile_database(upstream, [
+        "-ffile-prefix-map=/workspace=/DDNet", "-fdebug-prefix-map=/workspace/build/=/DDNet/",
+        "-ffile-prefix-map=/usr=/toolchain", "-ffile-prefix-map=/workspace_evil=/DDNet",
+        "-ffile-prefix-map=/workspace/../etc=/DDNet", "-ffile-prefix-map=/workspace=relative", "-DX=/workspace=/y"])
+    result = _accepted_inputs(unit(upstream.context, "decide.target"), SETTINGS)
+    assert result["source_path_maps"] == [["/workspace", "/DDNet"], ["/workspace/build", "/DDNet"]]
+    assert result["gaps"] == []
+
+
+def test_an_oversized_or_changed_compile_database_supplies_no_prefix_maps(upstream) -> None:
+    _with_compile_database(upstream, ["-ffile-prefix-map=/workspace=/DDNet", "-D" + "x" * 5000])
+    result = _accepted_inputs(unit(upstream.context, "decide.target"), SETTINGS)
+    assert result["source_path_maps"] == []
+    assert [gap.split(":")[0] for gap in result["gaps"]] == ["source_path_maps_unavailable"]
+    _with_compile_database(upstream, ["-ffile-prefix-map=/workspace=/DDNet"], sha256="0" * 64)
+    with pytest.raises(FrameworkIntegrityError, match="native compile database"):
+        _accepted_inputs(unit(upstream.context, "decide.target"), SETTINGS)
 
 
 def test_language_build_metadata_must_agree_with_the_accepted_catalog(upstream) -> None:
@@ -163,6 +195,16 @@ def test_the_artifact_limit_is_a_named_gap_and_entries_are_sorted_and_unique(ups
         item["artifact_identity"] for item in items)[:2]
     full = _accepted_inputs(unit(upstream.context, "decide.target"), {"max_artifacts": 3})
     assert len(full["artifacts"]) == 3 and full["gaps"] == []
+
+
+def test_the_largest_program_is_read_first_and_objects_stay_last(upstream) -> None:
+    run_root = upstream.context.run_root
+    items = [artifact(run_root, "bin/tool", ELF + b"a"), artifact(run_root, "bin/game", ELF + b"b" * 400),
+             artifact(run_root, "bin/server", ELF + b"c" * 200), artifact(run_root, "huge.o", ELF * 90, "object")]
+    upstream.accepted = _accepted(run_root, items)
+    result = _accepted_inputs(unit(upstream.context, "decide.target"), SETTINGS)
+    assert [item["reference"]["workspace_path"] for item in result["artifacts"]] == [
+        "bin/game", "bin/server", "bin/tool", "huge.o"]
 
 
 def test_only_catalog_shards_of_the_artifacts_index_are_read(upstream) -> None:

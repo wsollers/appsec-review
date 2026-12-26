@@ -12,7 +12,8 @@ from appsec_review.retrieval.model import EntityKind, EntityRecord, LogicalIdent
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 MAX_PREFIXES_PER_RECORD = 4096
 MAX_LOOKUP_ROWS = 2_000_000
-MAX_RANGES_PER_RECORD = 500
+# A large optimized compile unit is one record with hundreds of ranges (594 for DDNet's editor.cpp).
+MAX_RANGES_PER_RECORD = MAX_PREFIXES_PER_RECORD
 ARTIFACT_KINDS = frozenset({
     EntityKind.BUILD_ARTIFACT, EntityKind.EXECUTABLE, EntityKind.OBJECT_FILE,
     EntityKind.LIBRARY, EntityKind.EVIDENCE_ARTIFACT,

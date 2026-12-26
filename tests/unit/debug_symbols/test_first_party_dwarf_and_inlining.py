@@ -5,7 +5,10 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import tracemalloc
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -14,6 +17,7 @@ from appsec_review.config.compiler_target import CompilerTarget
 from appsec_review.config.debug_symbols import parse_debug_symbol_settings
 from appsec_review.debug_symbols._reader_dwarf import parse_dwarf
 from appsec_review.debug_symbols.contract import Extraction, INDEX_NAME, RecordKind
+from appsec_review.debug_symbols.filtering import is_system_or_builtin_path
 from appsec_review.debug_symbols.inlining import (
     MAX_COMPILED_DEBUG_BYTES,
     MAX_COMPILED_DEBUG_RECORDS,
@@ -26,6 +30,7 @@ from appsec_review.jobs.job_debug_symbol_indexing.job import (
     _effective_extraction_workers,
     build_job,
 )
+from appsec_review.debug_symbols import inlining
 from appsec_review.jobs.job_independent_review_club.manager import (
     build_inline_binary_dissection_context,
 )
@@ -42,6 +47,7 @@ from appsec_review.retrieval import (
     write_manifest,
 )
 from appsec_review.retrieval.debug_symbols import row_in_scope
+from appsec_review.review import packages
 from appsec_review.review.cell_retrieval import bind_cell_core
 from appsec_review.review.package_view import (
     ViewLimits,
@@ -479,6 +485,18 @@ def test_duplicate_cmake_build_artifacts_and_static_archives_deduplicated(tmp_pa
     assert ep_count == 1
 
 
+@pytest.mark.parametrize(("path", "standard_library"), [
+    ("/rustc/4d91de4e48198da2e33413efdcd9cd2cc0c46688/library/core/src/ptr/mod.rs", True),
+    ("/build/rustc-1.85-HSgzT4/rustc-1.85-1.85.1+dfsg0ubuntu2/library/std/src/sync/once.rs", True),
+    ("/build/rustc-1.85/library/alloc/src/vec/mod.rs", True),
+    ("/DDNet/src/engine/shared/rust_version.rs", False),
+    ("/build/rustc-tools/src/library/loader.rs", False),
+    ("/workspace/rustc/library/loader.rs", False),
+])
+def test_only_the_rust_toolchains_own_library_counts_as_a_system_path(path: str, standard_library: bool) -> None:
+    assert is_system_or_builtin_path(path) is standard_library
+
+
 def test_reduced_concurrency_env_clamps_extraction_workers(monkeypatch) -> None:
     monkeypatch.delenv("APPSEC_REVIEW_REDUCED_CONCURRENCY", raising=False)
     assert _effective_extraction_workers(8) == 4
@@ -687,6 +705,98 @@ def test_package_view_and_hunt_club_pre_inline_compiled_debug_layouts(tmp_path: 
     assert set(seeded_view.labels.values()) <= set(pkg["retrieval"]["entity_ids"])
     assert audit_scanner_blind_leakage(dict(blind_view.document)) == ()
 
+    # 4. A lookup that ran out of time is reported to the job, never to the model
+    assert seeded_view.lookup_gaps == ()
+    monkeypatch.setattr(inlining, "COMPILED_DEBUG_LOOKUP_SECONDS", -1.0)
+    late_view = build_view(pkg, core, ViewLimits(48 * 1024, 160, 6), scanner_blind=False)
+    assert len(late_view.lookup_gaps) == 1 and "time budget" in late_view.lookup_gaps[0]
+    assert "time budget" not in json.dumps(late_view.document, default=str)
+
+
+
+def _shared_layout_core(tmp_path: Path, monkeypatch) -> tuple[RetrievalCore, dict[str, Any]]:
+    records, _ = parse_dwarf(_sample_dwarf_text(), {"max_records": 10_000, "max_depth": 128})
+    ctx, _arts, _src_ids, inputs = _setup_job_env(tmp_path, [("build/camera-api", ELF_BASE + b"g", "executable")])
+    _selected, published = _run_pipeline(
+        monkeypatch, ctx, inputs, lambda *_a, **_kw: Extraction(tuple(records), (), "llvm_dwarfdump")
+    )
+    manifest_ref = published["index_manifest"]
+    core = RetrievalCore(
+        tmp_path, RUN_ID, manifest_sha256=manifest_ref["sha256"], manifest_path=ctx.run_root / manifest_ref["path"]
+    )
+    return core, dict(core.indexes[INDEX_NAME][0])
+
+
+class _TwoShards:
+    """The real shard first, then a second one whose opening is up to the test."""
+
+    def __init__(self, core: RetrievalCore, shard: dict[str, Any], open_second) -> None:
+        self.indexes = {INDEX_NAME: [shard, {**shard, "shard_id": "second"}]}
+        self._real, self._open_second = core, open_second
+
+    def _database(self, shard: Any, deadline: float) -> sqlite3.Connection:
+        return self._open_second() if shard["shard_id"] == "second" else self._real._database(shard, deadline)
+
+
+def _unreadable() -> sqlite3.Connection:
+    raise ValueError("index integrity mismatch")
+
+
+def test_layout_lookup_names_a_shard_it_could_not_open_and_keeps_the_others(tmp_path: Path, monkeypatch) -> None:
+    core, shard = _shared_layout_core(tmp_path, monkeypatch)
+    expected = build_compiled_debug_layouts(core, source_paths=("src/endpoint.cpp",))
+    assert expected[0]
+
+    gaps: list[str] = []
+    found = build_compiled_debug_layouts(
+        _TwoShards(core, shard, _unreadable), source_paths=("src/endpoint.cpp",), gaps_out=gaps
+    )
+    assert found == expected
+    assert gaps == ["debug symbol shard second could not be opened (ValueError)"]
+
+    club_gaps: list[str] = []
+    build_inline_binary_dissection_context(
+        _TwoShards(core, shard, _unreadable), ("src/endpoint.cpp",), gaps_out=club_gaps
+    )
+    assert club_gaps == gaps
+
+
+@pytest.mark.parametrize("where", ["opening", "query"])
+def test_layout_lookup_out_of_time_keeps_what_it_found_and_says_so(tmp_path: Path, monkeypatch, where: str) -> None:
+    core, shard = _shared_layout_core(tmp_path, monkeypatch)
+    expected = build_compiled_debug_layouts(core, source_paths=("src/endpoint.cpp",))
+
+    def second() -> sqlite3.Connection:
+        if where == "opening":
+            monkeypatch.setattr(inlining.time, "monotonic", lambda: float("inf"))
+            raise ValueError("opening was interrupted")
+        database = core._database(shard, float("inf"))
+        database.set_progress_handler(lambda: 1, 1)
+        return database
+
+    gaps: list[str] = []
+    found = build_compiled_debug_layouts(
+        _TwoShards(core, shard, second), source_paths=("src/endpoint.cpp",), gaps_out=gaps
+    )
+    assert found == expected
+    assert len(gaps) == 1 and "time budget" in gaps[0]
+
+
+def test_layout_lookup_returns_a_record_matched_in_several_ways_once(tmp_path: Path, monkeypatch) -> None:
+    core, shard = _shared_layout_core(tmp_path, monkeypatch)
+    database = core._database(shard, float("inf"))
+    kinds = ("compilation_unit", "symbol", "type_layout", "inline_frame")
+    rows = database.execute(
+        "SELECT d.identity, d.artifact_identity, d.record_kind, d.source_identity, d.parent_key, e.name, l.path "
+        "FROM debug_symbol_records d JOIN entities e ON e.identity = d.identity "
+        "LEFT JOIN locations l ON l.entity_id = d.identity"
+    ).fetchall()
+    row = next(r for r in rows if all(r[3:]) and r[2] in kinds)
+    match = {"sources": [row[3]], "paths": [row[6]], "names": [row[5]], "parents": [row[4]]}
+    where, args = inlining._matching_records(kinds, **match, artifacts=inlining._shard_artifacts(database))
+    found = [r[0] for r in database.execute(f"SELECT d.identity FROM debug_symbol_records d WHERE {where}", args)]
+    expected = [r[0] for r in rows if r[2] in kinds and (r[3] == row[3] or r[4] == row[4] or r[5] == row[5] or r[6] == row[6])]
+    assert sorted(found) == sorted(expected) and row[0] in found
 
 
 def test_hunt_club_followup_lookup_and_type_error_propagation(tmp_path: Path, monkeypatch) -> None:
@@ -730,3 +840,45 @@ def test_hunt_club_followup_lookup_and_type_error_propagation(tmp_path: Path, mo
     assert not issubclass(TypeError, club_manager._DEBUG_SYMBOL_LOOKUP_ERRORS)
     with pytest.raises(TypeError):
         blind_lookup.query_debug_symbols(symbol="EndpointRecord", limit=10)
+
+
+def test_review_symbol_lookup_shares_one_entry_between_all_keys_of_a_compile_unit() -> None:
+    """Every inline frame is reachable from every symbol of its unit; that must not cost a tuple per pair."""
+    symbols, frames = 400, 400
+
+    def row(number: int, kind: str, name: str, key: str, parent: str | None, line: int) -> dict[str, Any]:
+        return {
+            "identity": f"asr:ir_entity:{number:064x}",
+            "name": name,
+            "payload": {
+                "record_kind": kind, "artifact_identity": "asr:artifact:one", "native_key": key,
+                "parent_key": parent, "qualified_name": name,
+            },
+            "location": {"path": "src/game/unit.cpp", "start_line": line},
+        }
+
+    rows = [
+        row(1, "compilation_unit", "unit.cpp", "cu", None, 1),
+        *(row(10_000 + n, "symbol", f"CGame::Step{n}", f"fn{n}", "cu", n + 1) for n in range(symbols)),
+        *(row(20_000 + n, "inline_frame", f"CGame::Inlined{n}", f"in{n}", f"fn{n}", n + 1) for n in range(frames)),
+    ]
+    scope = SimpleNamespace(
+        select=lambda matches: [s for s in [{"name": "debug_symbols"}] if matches(s)],
+        dispositions=SimpleNamespace(vendored=()),
+        source_files=(),
+        store=SimpleNamespace(entities=lambda _shards, kinds: iter(rows)),
+        shard_sha256=lambda _shard: "a" * 64,
+    )
+
+    tracemalloc.start()
+    try:
+        with patch.object(packages, "shard_key", lambda shard: shard["name"]):
+            lookup = packages._DebugSymbolContext(scope)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    first = tuple(f"asr:ir_entity:{20_000 + n:064x}" for n in range(packages.MAX_DEBUG_ENTITIES_PER_SOURCE))
+    assert lookup.for_scope(function_names=("Step399",)) == (first, ("a" * 64,))
+    assert lookup.for_scope(paths=("src/game/unit.cpp",)) == (first, ("a" * 64,))
+    assert peak < symbols * frames * 60

@@ -145,16 +145,18 @@ def test_discovery_path_citation_is_rejected_by_the_closed_compact_schema(tmp_pa
 
 def test_unknown_blocked_label_is_not_a_justified_discovery_abstention(tmp_path):
     scripted = DiscoveryTransport(STATEFUL[2], "retrieve_then_resolve")
+    unknown_label = ModelResult({"action": "final", "result": {"claims": [], "blocked": [
+        {"lead": "Q999", "why": "Unresolved configuration."}]}})
 
     def transport(request, *, timeout_seconds):
+        if scripted.calls == len(scripted.steps):
+            return unknown_label
         answer = scripted(request, timeout_seconds=timeout_seconds)
-        if answer.proposal["action"] == "final":
-            return ModelResult({"action": "final", "result": {"claims": [], "blocked": [
-                {"lead": "Q999", "why": "Unresolved configuration."}]}})
-        return answer
+        return unknown_label if answer.proposal["action"] == "final" else answer
 
     _, result = execute(tmp_path, STATEFUL[2], Role.RED_TEAM_ANALYST, transport=transport)
     assert result.outcome.record.status is CellStatus.SUCCEEDED
+    assert len(result.requests) == len(scripted.steps) + 1   # the cell asks once more about the lead left out
     assert result.outcome.result["gaps"]
     assert not result.row["correct"] and result.row["decision"] == "no_claim"
 

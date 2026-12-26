@@ -5,7 +5,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 import hashlib
 import json
-from typing import TYPE_CHECKING, Any, Mapping
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping
 
 if TYPE_CHECKING:
     from appsec_review.config.compiler_target import CompilerTarget
@@ -90,8 +91,31 @@ class SymbolRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class RetainedDump:
+    """A reader export kept on disk; whoever parses it must recheck this digest."""
+
+    path: Path
+    sha256: str
+    size_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
 class Extraction:
     records: tuple[SymbolRecord, ...]
+    gaps: tuple[str, ...] = ()
+    producer: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class BatchedExtraction:
+    """A checked extraction that is too large to hold at once.
+
+    Every call of ``batches`` reads the retained export again. A batch holds whole compilation
+    units with everything they contain, so no record's parent is in another batch.
+    """
+
+    record_count: int
+    batches: Callable[[], Iterator[Extraction]]
     gaps: tuple[str, ...] = ()
     producer: str = ""
 

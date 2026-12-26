@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from appsec_review.review.accounting import PoolOutcome, ViolationCode, exact_accounting
+from appsec_review.review.accounting import PoolOutcome, ViolationCode, describe_incomplete, exact_accounting
 from appsec_review.review.ledger import EventKind, EvidenceRequestOutcome, LedgerWriter, project
 from appsec_review.review.models import CellStatus, ClaimState, GapClass, Lane, Predicate
 from tests.review.test_ledger import cell, cell_id, claim, gap, request_id
@@ -145,6 +145,22 @@ def test_gapped_package_counts_toward_ratio(tmp_path: Path) -> None:
     assert hunt.gapped_packages == 1 and hunt.gap_ratio == 0.5 and hunt.review_incomplete
     assert hunt.outcome is PoolOutcome.DEGRADED and accounting.exact
     assert accounting.gaps_by_class[GapClass.COVERAGE_GAP] == 1
+
+
+def test_incomplete_description_names_the_ratio_that_was_over(tmp_path: Path) -> None:
+    def described(name: str, lead_failed: int, hunt_failed: int) -> str:
+        cells = _cells("a", Lane.LEAD, 3, lead_failed) | _cells("h", Lane.HUNT, 11, hunt_failed)
+        (tmp_path / name).mkdir()
+        accounting = exact_accounting(_ledger(tmp_path / name, cells=cells),
+                                      {cell_id(key): lane for key, (lane, _) in cells.items()},
+                                      EXPECTED_PACKAGES, incomplete_gap_ratio=0.25)
+        assert accounting.review_incomplete
+        return describe_incomplete(accounting.to_json())
+
+    assert described("one-lane", 2, 0) == (
+        "gap ratio above the threshold 0.250: lead lane 0.500 (whole review 0.125)")
+    assert described("all", 2, 6) == (
+        "gap ratio above the threshold 0.250: whole review 0.500, lead lane 0.500, hunt lane 0.500")
 
 
 def test_whole_lane_failure_degrades_the_pool(tmp_path: Path) -> None:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 import hashlib
 from pathlib import Path
 import re
@@ -235,6 +235,17 @@ def test_a_merged_manifest_with_other_producer_details_reuses_the_shard_check(
         with pytest.raises(ValueError, match="index metadata mismatch"):
             load_verified_manifest(root, *renamed)
         assert checked == ["scope-a", "scope-other"]
+
+
+def test_relations_to_one_outside_entity_are_kept_once(tmp_path: Path) -> None:
+    root = tmp_path / "runs" / "2026-12-02-0011"
+    artifact, facts = _symbol("artifact"), [_symbol(f"fact-{number}") for number in range(50)]
+    shard = _build_analysis_shard(root, "facts", facts, [
+        RelationRecord(RelationKind.DERIVED_FROM, fact.value, artifact.value, True, 1.0) for fact in facts])
+    manifest = {"target_snapshot": SNAPSHOT}
+    (_, _, outside), _ = index_mod._verified_shard_payload(
+        root, asdict(shard), manifest, swift_enabled=False)
+    assert [missing for _, missing, _ in outside] == [(artifact.value,)]
 
 
 @pytest.mark.parametrize("missing_side", ["target", "source"])

@@ -103,13 +103,20 @@ variable locations are not indexed (`variable_locations_not_indexed`).
 - **Partial read.** When the record, output or time limit is reached, the complete
   records remain and the artifact reports `record_limit`, `output_limit` or
   `time_limit` with `pdb_records_partial: ...`, which gives the number of indexed
-  and available records of each family. The driver counts first, then shares
-  the space between the families, so no family is cut off by an earlier one.
-  First-party modules, functions and lines come before C/C++ runtime and system
-  library ones, which are recognised by module and source path; otherwise module
-  order is kept. `settings.max_records_total` is shared between the matching pairs:
-  a quarter evenly and the rest by PDB size. A PDB of several hundred
-  megabytes therefore stays partial until an operator raises that setting.
+  and available records of each family. The driver counts first, then spends the
+  budget in this order: modules, first-party functions, library functions, the
+  first source line of each first-party function, the remaining first-party
+  lines, types, inline frames and public symbols, then the library details.
+  C/C++ runtime and system library modules are recognised by module and source
+  path. A step that does not fit is shared between its modules, so a large module
+  cannot use up what a later one needs. Compiler-generated line markers are not
+  counted as available records.
+- **Large PDB.** `settings.reader.max_records_total` (4,000,000 by default) is shared
+  between the matching pairs: a quarter evenly and the rest by PDB size. A share may
+  exceed `max_records` and `max_output_bytes`: the export, bounded by `max_dump_bytes`,
+  is checked as a whole on disk, then read and indexed in batches of whole modules, so
+  memory does not grow with the program. The index takes about 6 KB per record; allow
+  some 25 GB of run storage when the whole default total is used.
 - **Damaged PDB.** A damaged container is `malformed_input`, and another PDB format is
   `unsupported_pdb_format`. A damaged module, type stream or table inside a sound
   container is skipped with its own reason (for example `pdb_module_malformed`)

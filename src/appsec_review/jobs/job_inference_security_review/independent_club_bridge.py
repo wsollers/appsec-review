@@ -12,7 +12,7 @@ Embedded Blue) is evaluated in a fresh blinded ``independent_verifier`` session 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future
 import contextlib
 from dataclasses import asdict, dataclass, field, replace
@@ -23,6 +23,7 @@ import threading
 from typing import TYPE_CHECKING, Any
 
 from appsec_review.config.inference_review import InferenceSecurityReviewSettings
+from appsec_review.graph.bounds import compiled_function_has_no_guard
 from appsec_review.guidance.compose import compose_bundle, load_registry, pin_bundle, render_prompt
 from appsec_review.inference import ModelResult, ReviewModelRequest
 from appsec_review.inference.execution import CallContext
@@ -48,6 +49,16 @@ from appsec_review.jobs.job_independent_review_club.manager import (
     model_facing_area_entities,
     relabel_for_model,
 )
+from appsec_review.jobs.job_inference_security_review.guard_file_facts import (
+    EnclosingFunction,
+    GraphFile,
+    file_fact,
+    file_reads,
+    pos_int,
+    read_file_pages,
+    row_line_span,
+    spans_overlap,
+)
 from appsec_review.jobs.job_security_tagging.crosswalk import load_crosswalk
 from appsec_review.jobs.job_security_tagging.taxonomy import load_vocabulary
 from appsec_review.retrieval.core import RetrievalCore, RetrievalLimits, retrieval_caller
@@ -66,7 +77,7 @@ from appsec_review.review.cell_retrieval import bind_cell_core
 from appsec_review.review.cells import CellOutcome, CellSpec, cell_fingerprint, run_cell
 from appsec_review.review.compact import expand_verifier
 from appsec_review.review.evidence import (
-    read_sinks,
+    read_all_pages,
     resolve_relation,
     resolve_warranted_relation,
     sinks_shown_unguarded,
@@ -142,6 +153,7 @@ from appsec_review.storage.shared import (
     current as current_shared_owner,
     publish_named,
 )
+from appsec_review.storage.validation import validation_scope
 
 from appsec_review.graph.contract import MAX_TOOL_DEPTH
 
@@ -196,10 +208,6 @@ _ZERO_GUARD_CONSTRUCT_KINDS: frozenset[str] = frozenset({
 _LOCATOR_SPAN_RE = re.compile(r"^(?P<path>[^:]+):(?P<start>\d+)(?:-(?P<end>\d+))?$")
 
 
-def _pos_int(val: Any) -> int | None:
-    return val if isinstance(val, int) and not isinstance(val, bool) and val >= 1 else None
-
-
 def _parse_locator_span(locator: str | None) -> tuple[str | None, int | None, int | None]:
     head = str(locator or "").split("#", 1)[0].strip()
     if not head or head.startswith("binary:") or "://" in head:
@@ -218,127 +226,23 @@ def _parse_locator_span(locator: str | None) -> tuple[str | None, int | None, in
     return norm_path, start, max(start, end)
 
 
-def _row_line_span(row: Mapping[str, Any]) -> tuple[int | None, int | None]:
-    loc = row.get("location")
-    if not isinstance(loc, Mapping):
-        return None, None
-    s = _pos_int(loc.get("start_line") if loc.get("start_line") is not None else loc.get("line"))
-    e = _pos_int(loc.get("end_line"))
-    return (None, None) if s is None else (s, max(s, e if e is not None else s))
+# What the CFG lookups say when a file or line simply has no modelled function or guard. Every other gap means that
+# a guard may exist that the lookup could not show.
+_EMPTY_CFG_ANSWER_PREFIXES = (
+    "no accepted job_tree_sitter_ast analysis shards available",
+    "no matching intra-procedural CFG function in accepted analysis shards",
+    "no matching CFG guard-dominated block found",
+    "CFG coverage is page-local; ",
+)
 
 
-def _spans_overlap(a_start: int | None, a_end: int | None, b_start: int | None, b_end: int | None) -> bool:
-    if a_start is None or b_start is None:
-        return False
-    ae = max(a_start, a_end if a_end is not None else a_start)
-    be = max(b_start, b_end if b_end is not None else b_start)
-    return a_start <= be and b_start <= ae
-
-
-def _record_function_links(
-    row: Mapping[str, Any],
-    symbols_out: set[str],
-    names_out: set[str],
-    sinks_out: set[str],
-) -> None:
-    eid = str(row.get("identity") or "")
-    kind = str(row.get("kind") or "")
-    if kind == "symbol" and LOGICAL_ID_RE.fullmatch(eid):
-        symbols_out.add(eid)
-        rname = str(row.get("name") or "").strip()
-        if rname:
-            names_out.add(rname)
-    elif kind == "sink_site" and LOGICAL_ID_RE.fullmatch(eid):
-        sinks_out.add(eid)
-    payload = row.get("payload")
-    if not isinstance(payload, Mapping):
-        return
-    qname = payload.get("qualified_name")
-    if isinstance(qname, str) and qname.strip():
-        names_out.add(qname.strip())
-    res = payload.get("result")
-    if not isinstance(res, Mapping):
-        return
-    fn_direct = res.get("function")
-    if isinstance(fn_direct, str) and fn_direct.strip():
-        names_out.add(fn_direct.strip())
-    enc = res.get("enclosing_function")
-    if isinstance(enc, Mapping):
-        enc_sym = enc.get("symbol")
-        if isinstance(enc_sym, str) and LOGICAL_ID_RE.fullmatch(enc_sym):
-            symbols_out.add(enc_sym)
-        enc_disp = enc.get("display")
-        if isinstance(enc_disp, str) and enc_disp.strip():
-            names_out.add(enc_disp.strip())
-    sink_block = res.get("sink")
-    if isinstance(sink_block, Mapping):
-        sink_id = sink_block.get("sink_site")
-        if isinstance(sink_id, str) and LOGICAL_ID_RE.fullmatch(sink_id):
-            sinks_out.add(sink_id)
-
-
-def _fact_in_enclosing_function(
-    row: Mapping[str, Any],
-    fn_start: int | None,
-    fn_end: int | None,
-    enclosing_symbols: set[str],
-    enclosing_fn_names: set[str],
-    enclosing_sinks: set[str],
-) -> bool:
-    r_start, r_end = _row_line_span(row)
-    if fn_start is None or _spans_overlap(fn_start, fn_end, r_start, r_end):
-        return True
-    payload = row.get("payload")
-    res = payload.get("result") if isinstance(payload, Mapping) else None
-    if not isinstance(res, Mapping):
-        return False
-    sink_block = res.get("sink")
-    if isinstance(sink_block, Mapping) and sink_block.get("sink_site") in enclosing_sinks:
-        return True
-    fn_direct = res.get("function")
-    if isinstance(fn_direct, str) and fn_direct.strip() in enclosing_fn_names:
-        return True
-    enc = res.get("enclosing_function")
-    if isinstance(enc, Mapping):
-        if isinstance(enc.get("symbol"), str) and enc["symbol"] in enclosing_symbols:
-            return True
-        if isinstance(enc.get("display"), str) and enc["display"].strip() in enclosing_fn_names:
-            return True
-    cond = res.get("condition")
-    if isinstance(cond, Mapping) and isinstance(cond.get("location"), Mapping):
-        c_loc = cond["location"]
-        c_start = _pos_int(c_loc.get("start_line") if c_loc.get("start_line") is not None else c_loc.get("line"))
-        c_end = _pos_int(c_loc.get("end_line"))
-        if _spans_overlap(fn_start, fn_end, c_start, c_end):
-            return True
-    return False
-
-
-def _is_active_guard_fact(row: Mapping[str, Any]) -> bool:
-    payload = row.get("payload")
-    res = payload.get("result") if isinstance(payload, Mapping) else None
-    if isinstance(res, Mapping) and res.get("guard_state") == "none" and res.get("condition") in (None, ""):
-        return False
-    return True
-
-
-def _is_active_range_fact(row: Mapping[str, Any]) -> bool:
-    payload = row.get("payload")
-    res = payload.get("result") if isinstance(payload, Mapping) else None
-    if not isinstance(res, Mapping):
-        return True
-    if res.get("applicability") == "not_applicable":
-        return False
-    interval = res.get("interval")
-    if (
-        isinstance(interval, Mapping)
-        and interval.get("lower") == "unknown"
-        and interval.get("upper") == "unknown"
-        and not res.get("conversions")
-        and not res.get("sign_change")
-    ):
-        return False
-    return True
+def _cfg_function_outline(record: Mapping[str, Any]) -> dict[str, Any]:
+    """What the zero-guard check needs from a function's CFG, without its blocks and edges."""
+    return {
+        **{key: record.get(key) for key in ("function_id", "function_name", "qualified_name", "start_line", "end_line")},
+        "guarded": int(record.get("guard_count") or 0) > 0 or any(
+            node.get("guard_dominators") or node.get("guard_expression") for node in record.get("nodes") or ()),
+    }
 
 
 def _tool_confirms_zero_bounds_guard(
@@ -351,22 +255,55 @@ def _tool_confirms_zero_bounds_guard(
     Graph facts confirm only when the claim's sinks are shown unguarded by their own facts
     (:func:`~appsec_review.review.evidence.sinks_shown_unguarded`). The other tools cannot tell which sink a guard
     belongs to, so any guard or range fact in the function stops them from confirming.
+
+    A lookup that failed, timed out, was cut short or reports a coverage gap is not an empty answer: nothing that
+    depends on it can confirm.
     """
     if blind_raw_core is None or not rel.complete or rel.entity_id.startswith(TOOL_OBSERVATION_PREFIX):
         return False
+    run_root = getattr(blind_raw_core, "run_root", None)
+    # One validation scope for all lookups: each shard is verified once, not again for every page.
+    with (validation_scope(run_root) if run_root else contextlib.nullcontext(),
+          retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True)):
+        return _zero_guard_shown(blind_raw_core, rel, claim)
 
+
+def _zero_guard_shown(blind_raw_core: Any, rel: EvidenceRelation, claim: Claim) -> bool:
     blind = bind_cell_core(blind_raw_core, scanner_blind=True)
     raw_max = getattr(getattr(blind_raw_core, "limits", None), "max_results", 64)
     q_limit = max(1, min(64, int(raw_max))) if isinstance(raw_max, int) and not isinstance(raw_max, bool) else 64
+    page_limit = min(100, raw_max) if q_limit == 64 and isinstance(raw_max, int) else q_limit
 
     path, start_line, end_line = _parse_locator_span(rel.locator)
-    cited_row: Mapping[str, Any] | None = None
-    with contextlib.suppress(Exception):
-        with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
-            found = blind.find(identity=rel.entity_id, limit=1)
-        rows = found.get("results", ()) if isinstance(found, Mapping) else ()
-        if rows and isinstance(rows[0], Mapping):
-            cited_row = rows[0]
+
+    def read_all(query: Callable[..., Mapping[str, Any]], **parameters: Any) -> list[Mapping[str, Any]] | None:
+        try:
+            return read_all_pages(query, **parameters)
+        except Exception:
+            return None
+
+    def read_pages(query: Callable[..., Mapping[str, Any]], **parameters: Any) -> Iterator[list[Mapping[str, Any]]]:
+        return read_file_pages(query, limit=page_limit, **parameters)
+
+    def read_cfg(query: Callable[..., Mapping[str, Any]], shape: Callable[[Mapping[str, Any]], Any],
+                 **parameters: Any) -> tuple[list[Any] | None, bool]:
+        """All rows as ``shape`` keeps them (a CFG page is large), and whether the replies named a coverage gap."""
+        gaps: list[str] = []
+
+        def shaped(**kwargs: Any) -> Mapping[str, Any]:
+            reply = query(**kwargs)
+            gaps.extend(str(gap) for gap in reply.get("coverage_gaps") or ())
+            if reply.get("gaps_truncated"):
+                gaps.append("further coverage gaps were left out")
+            return {**reply, "results": [shape(row) for row in reply.get("results") or ()]}
+
+        rows = read_all(shaped, limit=q_limit, **parameters)
+        return rows, any(not gap.startswith(_EMPTY_CFG_ANSWER_PREFIXES) for gap in gaps)
+
+    cited = read_all(blind.find, identity=rel.entity_id, limit=1)
+    cited_row: Mapping[str, Any] | None = cited[0] if cited else None
+    # Whether everything the function-wide checks depend on was read.
+    evidence_complete = cited_row is not None
 
     cited_payload = (
         cited_row.get("payload")
@@ -375,11 +312,9 @@ def _tool_confirms_zero_bounds_guard(
     )
     binary_zero_guards = False
     if rel.entity_kind == "binary_function":
-        dom_guards = cited_payload.get("dominating_guards")
-        if isinstance(dom_guards, Sequence) and not isinstance(dom_guards, (str, bytes, bytearray)):
-            if len(dom_guards) > 0:
-                return False
-            binary_zero_guards = True
+        if cited_payload.get("dominating_guards"):
+            return False
+        binary_zero_guards = compiled_function_has_no_guard(cited_payload)
 
     if cited_row is not None:
         c_loc = cited_row.get("location")
@@ -389,14 +324,14 @@ def _tool_confirms_zero_bounds_guard(
                 norm_c_path = _normalize_rel_path(raw_c_path)
                 if norm_c_path is not None and path is None:
                     path = norm_c_path
-                r_start, r_end = _row_line_span(cited_row)
+                r_start, r_end = row_line_span(cited_row)
                 if start_line is None and r_start is not None:
                     start_line, end_line = r_start, r_end
         if path is None and isinstance(cited_payload.get("source_file"), str):
             sf = _normalize_rel_path(cited_payload.get("source_file"))
             if sf is not None:
                 path = sf
-                sl = _pos_int(cited_payload.get("source_line"))
+                sl = pos_int(cited_payload.get("source_line"))
                 if start_line is None and sl is not None:
                     start_line = end_line = sl
 
@@ -405,25 +340,22 @@ def _tool_confirms_zero_bounds_guard(
     if _is_excluded_target_path(path):
         return False
 
-    fn_start = start_line
-    fn_end = max(start_line, end_line if end_line is not None else start_line) if start_line is not None else None
-    enclosing_symbols: set[str] = set()
-    enclosing_fn_names: set[str] = set()
-    enclosing_sinks: set[str] = set()
-
+    function = EnclosingFunction(
+        start_line, max(start_line, end_line if end_line is not None else start_line) if start_line is not None else None)
     if rel.entity_kind == "symbol":
-        enclosing_symbols.add(rel.entity_id)
+        function.symbols.add(rel.entity_id)
     elif rel.entity_kind == "sink_site":
-        enclosing_sinks.add(rel.entity_id)
+        function.sinks.add(rel.entity_id)
     if cited_row is not None:
-        _record_function_links(cited_row, enclosing_symbols, enclosing_fn_names, enclosing_sinks)
+        function.add_links(file_fact(cited_row))
     for aff_eid in claim.affected_entities:
         if isinstance(aff_eid, str) and not aff_eid.startswith(TOOL_OBSERVATION_PREFIX):
             if aff_eid.startswith("asr:symbol:"):
-                enclosing_symbols.add(aff_eid)
+                function.symbols.add(aff_eid)
             elif aff_eid.startswith("asr:sink_site:"):
-                enclosing_sinks.add(aff_eid)
-    named_sinks = set(enclosing_sinks)
+                function.sinks.add(aff_eid)
+    named_sinks = set(function.sinks)
+    reads = file_reads(blind_raw_core)
 
     blind_indexes = getattr(blind, "indexes", None)
     has_analysis_idx = not isinstance(blind_indexes, Mapping) or "analysis" in blind_indexes
@@ -431,28 +363,23 @@ def _tool_confirms_zero_bounds_guard(
 
     has_cfg_coverage = False
     if has_analysis_idx:
-        cfg_rows: Sequence[Any] = ()
-        with contextlib.suppress(Exception):
-            with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
-                cfg_resp = blind.query_cfg_function(path=path, limit=q_limit)
-            if isinstance(cfg_resp, Mapping):
-                cfg_rows = cfg_resp.get("results") or ()
+        cfg_rows = reads.get("cfg", path, lambda: [
+            _cfg_function_outline(row) for page in read_pages(blind.query_cfg_function, path=path) for row in page])
+        evidence_complete = evidence_complete and cfg_rows is not None
 
         matched_cfgs: list[tuple[int, int, Mapping[str, Any]]] = []
-        for cfg_rec in cfg_rows:
-            if not isinstance(cfg_rec, Mapping):
-                continue
-            c_start = _pos_int(cfg_rec.get("start_line"))
-            c_end = _pos_int(cfg_rec.get("end_line"))
+        for cfg_rec in cfg_rows or ():
+            c_start = pos_int(cfg_rec.get("start_line"))
+            c_end = pos_int(cfg_rec.get("end_line"))
             if c_start is None:
                 continue
             c_end_val = max(c_start, c_end if c_end is not None else c_start)
             fn_name = str(cfg_rec.get("function_name") or "").strip()
             q_name = str(cfg_rec.get("qualified_name") or "").strip()
             if (
-                (start_line is not None and _spans_overlap(start_line, end_line, c_start, c_end_val))
-                or (fn_name and fn_name in enclosing_fn_names)
-                or (q_name and q_name in enclosing_fn_names)
+                (start_line is not None and spans_overlap(start_line, end_line, c_start, c_end_val))
+                or (fn_name and fn_name in function.names)
+                or (q_name and q_name in function.names)
             ):
                 matched_cfgs.append((c_end_val - c_start, c_start, cfg_rec))
 
@@ -460,124 +387,68 @@ def _tool_confirms_zero_bounds_guard(
             has_cfg_coverage = True
             matched_cfgs.sort(key=lambda item: (item[0], item[1]))
             best_cfg = matched_cfgs[0][2]
-            b_start = _pos_int(best_cfg.get("start_line"))
-            b_end = _pos_int(best_cfg.get("end_line"))
+            b_start = pos_int(best_cfg.get("start_line"))
+            b_end = pos_int(best_cfg.get("end_line"))
             if b_start is not None:
                 b_end_val = max(b_start, b_end if b_end is not None else b_start)
-                fn_start = b_start if fn_start is None else min(fn_start, b_start)
-                fn_end = b_end_val if fn_end is None else max(fn_end, b_end_val)
+                function.widen(b_start, b_end_val)
             for _, _, cfg_rec in matched_cfgs:
                 for key in ("function_name", "qualified_name"):
                     val = cfg_rec.get(key)
                     if isinstance(val, str) and val.strip():
-                        enclosing_fn_names.add(val.strip())
-                if int(cfg_rec.get("guard_count") or 0) > 0:
+                        function.names.add(val.strip())
+                if cfg_rec["guarded"]:
                     return False
-                for node in cfg_rec.get("nodes") or ():
-                    if isinstance(node, Mapping) and (node.get("guard_dominators") or node.get("guard_expression")):
-                        return False
+                if evidence_complete:
+                    # The file-wide reply mixes in the gaps of every other function, so ask about this one alone.
+                    own, has_gap = read_cfg(
+                        blind.query_cfg_function, _cfg_function_outline, path=path, subject=cfg_rec["function_id"])
+                    evidence_complete = bool(own) and not has_gap
 
         if start_line is not None:
-            with contextlib.suppress(Exception):
-                with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
-                    dom_resp = blind.query_guard_dominators(path=path, line=start_line, limit=min(20, q_limit))
-                if isinstance(dom_resp, Mapping) and dom_resp.get("results"):
-                    return False
+            dominators, has_gap = read_cfg(blind.query_guard_dominators, dict, path=path, line=start_line)
+            if dominators:
+                return False
+            evidence_complete = evidence_complete and dominators is not None and not has_gap
 
     if has_graph_idx:
-        facts_truncated = False
-        guard_rows: Sequence[Any] = ()
-        range_rows: Sequence[Any] = ()
-        graph_rows: Sequence[Any] = ()
-        with contextlib.suppress(Exception):
-            with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
-                guard_resp = blind.find(kind="guard_fact", path=path, indexes=("graph",), limit=q_limit)
-                range_resp = blind.find(kind="range_fact", path=path, indexes=("graph",), limit=q_limit)
-                graph_resp = blind.find(path=path, indexes=("graph",), limit=q_limit)
-            if isinstance(guard_resp, Mapping):
-                facts_truncated = bool(guard_resp.get("truncated"))
-                guard_rows = guard_resp.get("results") or ()
-            if isinstance(range_resp, Mapping):
-                facts_truncated = facts_truncated or bool(range_resp.get("truncated"))
-                range_rows = range_resp.get("results") or ()
-            if isinstance(graph_resp, Mapping):
-                graph_rows = graph_resp.get("results") or ()
+        graph_file = reads.get("graph", path, lambda: GraphFile(
+            read_pages(blind.find, path=path, indexes=("graph",))))
+        judged: list[Mapping[str, Any]] = []
+        for sink_id in sorted(named_sinks):
+            found = read_all(blind.find, identity=sink_id, indexes=("graph",), limit=q_limit)
+            if found is None:
+                judged = []
+                break
+            judged += [row for row in found if row.get("kind") == "sink_site"
+                       and str((row.get("location") or {}).get("path") or "") == path]
 
-        sym_spans: dict[str, tuple[int, int, str]] = {}
-        for grow in graph_rows:
-            if not isinstance(grow, Mapping) or str(grow.get("kind") or "") != "symbol":
-                continue
-            sid = str(grow.get("identity") or "")
-            gs, ge = _row_line_span(grow)
-            if LOGICAL_ID_RE.fullmatch(sid) and gs is not None and ge is not None:
-                sym_spans[sid] = (gs, ge, str(grow.get("name") or "").strip())
-
-        for grow in graph_rows:
-            if not isinstance(grow, Mapping):
-                continue
-            gs, ge = _row_line_span(grow)
-            if gs is None or ge is None:
-                continue
-            g_syms: set[str] = set()
-            g_names: set[str] = set()
-            _record_function_links(grow, g_syms, g_names, set())
-            for sid in list(sym_spans):
-                s_min, s_max, s_name = sym_spans[sid]
-                if sid in g_syms or (s_name and s_name in g_names):
-                    sym_spans[sid] = (min(s_min, gs), max(s_max, ge), s_name)
-
-        for sid, (s_min, s_max, s_name) in sym_spans.items():
-            if (
-                sid in enclosing_symbols
-                or (s_name and s_name in enclosing_fn_names)
-                or _spans_overlap(fn_start, fn_end, s_min, s_max)
-            ):
-                enclosing_symbols.add(sid)
-                if s_name:
-                    enclosing_fn_names.add(s_name)
-                fn_start = s_min if fn_start is None else min(fn_start, s_min)
-                fn_end = s_max if fn_end is None else max(fn_end, s_max)
-
-        function_kinds = {"symbol", "sink_site", "call_site", "entry_point", "dataflow_path"}
-        for grow in graph_rows:
-            if not isinstance(grow, Mapping) or str(grow.get("kind") or "") not in function_kinds:
-                continue
-            if _fact_in_enclosing_function(grow, fn_start, fn_end, enclosing_symbols, enclosing_fn_names, enclosing_sinks):
-                _record_function_links(grow, enclosing_symbols, enclosing_fn_names, enclosing_sinks)
-                gs, ge = _row_line_span(grow)
-                if gs is not None and ge is not None:
-                    fn_start = gs if fn_start is None else min(fn_start, gs)
-                    fn_end = ge if fn_end is None else max(fn_end, ge)
+        if graph_file is not None:
+            for sid, s_min, s_max, s_name in graph_file.symbols:
+                if (
+                    sid in function.symbols
+                    or (s_name and s_name in function.names)
+                    or spans_overlap(function.start, function.end, s_min, s_max)
+                ):
+                    function.symbols.add(sid)
+                    if s_name:
+                        function.names.add(s_name)
+                    function.widen(s_min, s_max)
+            for fact in graph_file.function_rows:
+                if function.contains(fact):
+                    function.add_links(fact)
+                    function.widen(fact.start, fact.end)
+            # Without the cited row and every graph row, the function's set of sinks is not known.
+            if not judged and cited_row is not None:
+                judged = [sink for fact, sink in graph_file.sinks if function.contains(fact)]
 
         with contextlib.suppress(Exception):
-            with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
-                sinks = read_sinks(blind, path) or ()
-                named = [sink for sink in sinks if str(sink.get("identity") or "") in named_sinks]
-                if sinks_shown_unguarded(blind, named or [
-                    sink for sink in sinks if _fact_in_enclosing_function(
-                        sink, fn_start, fn_end, enclosing_symbols, enclosing_fn_names, enclosing_sinks
-                    )
-                ]):
-                    return True
-        if facts_truncated:
+            if sinks_shown_unguarded(blind, judged):
+                return True
+        if graph_file is None or any(function.contains(fact) for fact in graph_file.active_facts):
             return False
 
-        for gf in guard_rows:
-            if isinstance(gf, Mapping) and _fact_in_enclosing_function(
-                gf, fn_start, fn_end, enclosing_symbols, enclosing_fn_names, enclosing_sinks
-            ):
-                if _is_active_guard_fact(gf):
-                    return False
-
-        for rf in range_rows:
-            if (
-                isinstance(rf, Mapping)
-                and _fact_in_enclosing_function(rf, fn_start, fn_end, enclosing_symbols, enclosing_fn_names, enclosing_sinks)
-                and _is_active_range_fact(rf)
-            ):
-                return False
-
-    return bool(binary_zero_guards or has_cfg_coverage)
+    return evidence_complete and (binary_zero_guards or has_cfg_coverage)
 
 
 _API_ROUTE_TOKEN_RE = re.compile(
@@ -742,7 +613,7 @@ def lookup_sast_blind_dfd_peer_entities(
                     source_id_by_path.setdefault(peer_p, eid)
                 elif kind in kind_rank and eid not in seen_construct_ids:
                     seen_construct_ids.add(eid)
-                    r_start, _ = _row_line_span(row)
+                    r_start, _ = row_line_span(row)
                     direct_constructs.append((peer_p, kind, r_start or 0, eid))
 
     if not peer_paths:
@@ -798,7 +669,7 @@ def lookup_sast_blind_dfd_peer_entities(
                     seen_construct_ids.add(cid)
                     hay = f"{c_row.get('name') or ''} {json.dumps(c_row.get('payload') or {}, sort_keys=True)}".lower()
                     kw_priority = 0 if (route_keywords and any(kw in hay for kw in route_keywords)) else 1
-                    c_start, _ = _row_line_span(c_row)
+                    c_start, _ = row_line_span(c_row)
                     scored_constructs.append((kw_priority, kind_rank[ckind], c_start or 0, cid))
 
     scored_constructs.sort()

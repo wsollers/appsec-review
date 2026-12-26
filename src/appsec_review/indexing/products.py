@@ -8,7 +8,7 @@ result is never published as a clean one. No product executes target code or a s
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 import json
@@ -968,6 +968,7 @@ def _build_dependency_advisories(context: ProductContext, selected: tuple[Mappin
                     if len(alias_bucket) < 10:
                         alias_bucket.append(str(row[1])[:64])
 
+        limited_facts: Counter[str] = Counter()
         for key in selected_keys:
             entry = grouped[key]
             package, version, purl, advisory = key
@@ -1016,6 +1017,8 @@ def _build_dependency_advisories(context: ProductContext, selected: tuple[Mappin
                 context, databases, feed_gaps, cve_ids, _lookup_cache=cve_lookup_cache
             )
             gaps.extend(join_gaps)
+            limited_facts.update(feed_name for feed_name, state in joins["join_status"].items()
+                                 if state in {"unavailable", "stale"})
             # The joins sit at the top of ``result`` so that nested CVSS metrics stay within the
             # shard payload depth bound (retrieval sanitizes deeper values to "<truncated>").
             reference = {"cve_ids": cve_ids, "nvd": joins["nvd"], "kev": joins["kev"], "epss": joins["epss"],
@@ -1063,11 +1066,13 @@ def _build_dependency_advisories(context: ProductContext, selected: tuple[Mappin
         derived.gap(f"truncated: {len(grouped) - context.max_facts} package/advisory pair(s) exceeded the fact bound")
     for feed_name in REFERENCE_FEEDS:
         prefix = "" if feed_name == "osv" else f"{feed_name}_"
+        affected = len(selected_keys) if feed_name == "osv" else limited_facts[feed_name]
+        scope = f"{affected} of {len(selected_keys)} dependency advisory fact(s) affected"
         if databases[feed_name] is None:
-            derived.gap(f"{prefix}feed_unavailable: {feed_gaps[feed_name]}")
+            derived.gap(f"{prefix}feed_unavailable: {scope}; {feed_gaps[feed_name]}")
         elif (context.feeds.get(feed_name) or {}).get("stale"):
-            derived.gap(f"{prefix}stale_feed: the pinned {feed_name.upper()} snapshot is older than the configured "
-                        "freshness bound")
+            derived.gap(f"{prefix}stale_feed: {scope}; the pinned {feed_name.upper()} snapshot is older than the "
+                        "configured freshness bound")
     for gap in _coverage_gaps(shards, (*scanners, *dependencies)):
         derived.gap(gap)
     return _finish(derived, name)

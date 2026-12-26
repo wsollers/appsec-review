@@ -2,24 +2,30 @@
 from __future__ import annotations
 
 from bisect import bisect_right
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 import hashlib
+import io
 import json
 import posixpath
 import re
-from typing import Any
+from typing import Any, BinaryIO
 
 from appsec_review.debug_symbols._reader_binary import ReaderFailure
-from appsec_review.debug_symbols.contract import AddressRange, RecordKind, SourceSpan, SymbolRecord
+from appsec_review.debug_symbols.contract import (
+    AddressRange,
+    RecordKind,
+    SourceSpan,
+    SymbolIntegrityError,
+    SymbolRecord,
+)
 from appsec_review.debug_symbols.filtering import is_system_or_builtin_path, is_third_party_path
 
 
 _DIE = re.compile(r"^0x([0-9a-fA-F]+):(\s+)(DW_TAG_\w+|NULL)\s*$")
-_ATTRIBUTE = re.compile(r"^\s+DW_AT_(\w+)\s+(.*)$")
 _QUOTED = re.compile(r'"(?:\\.|[^"\\])*"')
 _INTERVAL = re.compile(r"\[(0x[0-9a-fA-F]+),\s*(0x[0-9a-fA-F]+)\)")
 _LINE = re.compile(r"^(0x[0-9a-fA-F]+)\s+(\d+)\s+(\d+)\s+(\d+)\s+.*$")
-_SYSTEM_SOURCE_ROOTS = ("/usr", "/lib", "/lib64", "/install")
 
 
 def _is_system_source(span: SourceSpan | None) -> bool:
@@ -58,7 +64,7 @@ def _string(value: str) -> str:
         return match.group()[1:-1]
 
 
-@dataclass
+@dataclass(slots=True)
 class Die:
     offset: int
     tag: str
@@ -72,174 +78,343 @@ class Die:
         return f"dwarf:info:{self.offset:016x}"
 
 
-def _dies(text: str, limits):
-    if any(f".{section} contents:" not in text for section in
-           ("debug_info", "debug_line", "debug_ranges", "debug_rnglists")):
-        raise ReaderFailure("malformed_tool_output")
+_UNIT_TAGS = ("compile_unit", "skeleton_unit")
+_REFERENCES = ("abstract_origin", "specification", "type")
+_REFERENCE_BYTES = re.compile(
+    rb"\s+DW_AT_(?:abstract_origin|specification|type)\s+\(?\s*(0x[0-9a-fA-F]+)")
+_DIE_BYTES = re.compile(rb"0x([0-9a-fA-F]+):(\s+)(?:DW_TAG_\w+|(NULL))\s*$")
+_HASH_BLOCK_BYTES = 1 << 20
+_SECTION_BYTES = re.compile(rb"\.(\w+) contents:")
+_REQUIRED_SECTIONS = frozenset({b"debug_info", b"debug_line", b"debug_ranges", b"debug_rnglists"})
+
+
+@dataclass(slots=True)
+class _Unit:
+    """One top-level DIE and the byte span of its text in the dump."""
+    root: Die
+    start: int
+    end: int
+
+
+def _unit_dies(lines, limits) -> dict[int, Die]:
     dies: dict[int, Die] = {}
     stack: list[Die] = []
     current = None
     attribute = None
-    active = False
-    for line in text.splitlines():
-        if line.startswith(".debug_info contents:"):
-            active = True
-            continue
-        if active and re.match(r"^\.\w+ contents:", line):
-            active = False
-        if not active:
-            continue
-        if "Compile Unit:" in line and "version =" in line:
-            version = re.search(r"version = (0x[0-9a-fA-F]+)", line)
-            if version and not 2 <= int(version.group(1), 16) <= 5:
-                raise ReaderFailure("unsupported_dwarf_version")
-        match = _DIE.match(line)
-        if match:
-            offset, whitespace, tag = match.groups()
-            depth = (len(whitespace) - 1) // 2
-            if depth >= limits["max_depth"]:
-                raise ReaderFailure("depth_limit")
-            while stack and stack[-1].depth >= depth:
-                stack.pop()
-            current, attribute = None, None
-            if tag == "NULL":
+    for line in lines:
+        if line.startswith("0x"):
+            match = _DIE.match(line)
+            if match:
+                offset, whitespace, tag = match.groups()
+                depth = (len(whitespace) - 1) // 2
+                if depth >= limits["max_depth"]:
+                    raise ReaderFailure("depth_limit")
+                while stack and stack[-1].depth >= depth:
+                    stack.pop()
+                current, attribute = None, None
+                if tag == "NULL":
+                    continue
+                number = int(offset, 16)
+                if number in dies or (depth and not stack):
+                    raise ReaderFailure("malformed_tool_output")
+                current = Die(number, tag[7:], stack[-1] if stack else None, depth)
+                if current.parent:
+                    current.parent.children.append(current)
+                dies[number] = current
+                stack.append(current)
                 continue
-            if int(offset, 16) in dies or (depth and not stack):
-                raise ReaderFailure("malformed_tool_output")
-            current = Die(int(offset, 16), tag[7:], stack[-1] if stack else None, depth)
-            if current.parent:
-                current.parent.children.append(current)
-            dies[current.offset] = current
-            stack.append(current)
-            if len(dies) > limits["max_records"] * 8:
-                raise ReaderFailure("record_limit")
+            if "Compile Unit:" in line:
+                current, attribute = None, None
+                continue
+        if current is None:
             continue
-        match = _ATTRIBUTE.match(line)
-        if current and match:
-            attribute, value = match.groups()
+        parts = line.split(None, 1)
+        if len(parts) == 2 and line[0].isspace() and parts[0].startswith("DW_AT_"):
+            attribute, value = parts[0][6:], parts[1]
             if attribute in current.attrs:
                 raise ReaderFailure("malformed_tool_output")
             current.attrs[attribute] = value
-        elif current and attribute and line.strip():
+        elif attribute and parts:
             current.attrs[attribute] += "\n" + line.strip()
-    if not any(die.tag in ("compile_unit", "skeleton_unit") for die in dies.values()):
-        raise ReaderFailure("dwarf_compilation_units_unavailable")
     return dies
 
 
-def _line_tables(text, limits, gaps):
-    tables, records = {}, []
-    active = False
-    current = None
-    directories, files = {}, {}
-    file_index = None
-    pending = None
-    row_index = 0
-    last_table: int | None = None
-    max_raw_rows = max(limits["max_records"] * 8, 64)
-    for line in text.splitlines():
-        if line.startswith(".debug_line contents:"):
-            active = True
-            continue
-        if not active:
-            continue
-        if re.match(r"^\.\w+ contents:", line):
-            active = False
-            continue
+class _Dump:
+    """Reads a dwarfdump presentation one compile unit at a time.
+
+    A linked program's dump is several times larger than its records, so only the unit being
+    converted, plus the few entries other units refer to, are held in memory.
+    """
+
+    def __init__(self, stream: BinaryIO, limits: Mapping[str, Any], gaps: set[str]):
+        self.stream = stream
+        self.limits = limits
+        self.units: list[_Unit] = []
+        self.sha256 = ""
+        self._external: set[int] = set()
+        lines = _LineTables(limits, gaps)
+        self._scan(lines)
+        self.tables, self.line_records = lines.finish()
+        self.shared = self._shared_dies()
+
+    def _scan(self, line_tables: _LineTables) -> None:
+        digest = hashlib.sha256()
+        # Hashed in blocks: hashlib gives up the interpreter lock on every update once it has seen
+        # one long line, which makes readers on several threads wait for each other at each line.
+        unhashed: list[bytes] = []
+        unhashed_bytes = 0
+        sections: set[bytes] = set()
+        section = b""
+        position = count = 0
+        last_offset = -1
+        root_offset = 0
+        root_lines: list[str] | None = None
+        references: set[int] = set()
+
+        def close(end: int) -> None:
+            nonlocal references, root_lines
+            if self.units and self.units[-1].end < 0:
+                self.units[-1].end = end
+                self._external.update(
+                    item for item in references if item < root_offset or item > last_offset)
+            references, root_lines = set(), None
+
+        def finish_root() -> None:
+            nonlocal root_lines
+            if root_lines is not None:
+                self.units[-1].root = next(iter(_unit_dies(root_lines, self.limits).values()))
+                root_lines = None
+
+        for raw in self.stream:
+            unhashed.append(raw)
+            unhashed_bytes += len(raw)
+            if unhashed_bytes >= _HASH_BLOCK_BYTES:
+                digest.update(b"".join(unhashed))
+                unhashed, unhashed_bytes = [], 0
+            here, position = position, position + len(raw)
+            if raw.startswith(b".") and (match := _SECTION_BYTES.match(raw)):
+                finish_root()
+                close(here)
+                section = match.group(1)
+                sections.add(section)
+                continue
+            if section == b"debug_line":
+                line_tables.feed(raw.rstrip(b"\r\n").decode("utf-8", "strict"))
+                continue
+            if section != b"debug_info":
+                continue
+            if raw.startswith(b"0x"):
+                match = _DIE_BYTES.match(raw)
+                if match is None:
+                    if b"Compile Unit:" in raw:
+                        finish_root()
+                        close(here)
+                        version = re.search(rb"version = (0x[0-9a-fA-F]+)", raw)
+                        if version and not 2 <= int(version.group(1), 16) <= 5:
+                            raise ReaderFailure("unsupported_dwarf_version")
+                    continue
+                finish_root()
+                if match.group(3):
+                    continue
+                offset = int(match.group(1), 16)
+                if offset <= last_offset:
+                    raise ReaderFailure("malformed_tool_output")
+                if len(match.group(2)) <= 2:
+                    close(here)
+                    root_offset = offset
+                    root_lines = [raw.decode("utf-8", "strict").rstrip("\r\n")]
+                    self.units.append(_Unit(Die(offset, "", None, 0), here, -1))
+                elif not self.units or self.units[-1].end >= 0:
+                    raise ReaderFailure("malformed_tool_output")
+                last_offset = offset
+                count += 1
+                if count > self.limits["max_records"] * 8:
+                    raise ReaderFailure("record_limit")
+                continue
+            if root_lines is not None:
+                root_lines.append(raw.decode("utf-8", "strict").rstrip("\r\n"))
+            match = _REFERENCE_BYTES.match(raw)
+            if match:
+                reference = int(match.group(1), 16)
+                if reference < root_offset or reference > last_offset:
+                    references.add(reference)
+        finish_root()
+        close(position)
+        digest.update(b"".join(unhashed))
+        self.sha256 = digest.hexdigest()
+        if not _REQUIRED_SECTIONS <= sections:
+            raise ReaderFailure("malformed_tool_output")
+        if not any(unit.root.tag in _UNIT_TAGS for unit in self.units):
+            raise ReaderFailure("dwarf_compilation_units_unavailable")
+
+    def dies(self, unit: _Unit) -> dict[int, Die]:
+        self.stream.seek(unit.start)
+        return _unit_dies(
+            self.stream.read(unit.end - unit.start).decode("utf-8", "strict").split("\n"), self.limits)
+
+    def _shared_dies(self) -> dict[int, Die]:
+        """Copy only the entries reachable from another compile unit (cross-unit LTO references)."""
+        shared: dict[int, Die] = {}
+        starts = [unit.root.offset for unit in self.units]
+        wanted: dict[int, list[int]] = {}
+        for offset in sorted(self._external):
+            index = bisect_right(starts, offset) - 1
+            if index >= 0:
+                wanted.setdefault(index, []).append(offset)
+        for index, pending in wanted.items():
+            dies = self.dies(self.units[index])
+
+            def keep(die: Die) -> Die:
+                chain = []
+                cur: Die | None = die
+                while cur is not None and cur.offset not in shared:
+                    chain.append(cur)
+                    cur = cur.parent
+                parent = shared[cur.offset] if cur is not None else None
+                for item in reversed(chain):
+                    parent = shared[item.offset] = Die(item.offset, item.tag, parent, item.depth, item.attrs)
+                return shared[die.offset]
+
+            expanded: set[int] = set()
+            while pending:
+                offset = pending.pop()
+                die = dies.get(offset)
+                if die is None or offset in expanded:
+                    continue
+                expanded.add(offset)
+                keep(die).children = [keep(child) for child in die.children if child.tag == "subrange_type"]
+                pending.extend(
+                    reference for name in _REFERENCES
+                    if (reference := _number(die.attrs.get(name, ""))) is not None)
+            _unlink(dies)
+        return shared
+
+
+def _unlink(dies: Mapping[int, Die]) -> None:
+    """Break parent/child cycles so a finished unit is freed at once, not at a later collection."""
+    for die in dies.values():
+        die.parent = None
+        die.children = []
+
+
+class _LineTables:
+    """Incremental reader of the ``.debug_line`` presentation."""
+
+    def __init__(self, limits, gaps):
+        self.limits, self.gaps = limits, gaps
+        self.tables: dict[int, dict[int, dict[str, str]]] = {}
+        self.records: list[SymbolRecord] = []
+        self.current: int | None = None
+        self.directories: dict[int, str] = {}
+        self.files: dict[int, dict[str, str]] = {}
+        self.file_index: int | None = None
+        self.pending: tuple[int, int, int, int, int] | None = None
+        self.row_index = 0
+        self.last_table: int | None = None
+        self.max_raw_rows = max(limits["max_records"] * 8, 64)
+
+    def feed(self, line: str) -> None:
+        if line.startswith("0x"):
+            self._row(line)
+            return
         match = re.match(r"debug_line\[(0x[0-9a-fA-F]+)\]", line)
         if match:
-            if pending:
-                gaps.add("source_ranges_unterminated_sequence")
-            current = int(match.group(1), 16)
-            directories, files, pending = {}, {}, None
-            tables[current] = files
-            row_index = 0
-            continue
+            if self.pending:
+                self.gaps.add("source_ranges_unterminated_sequence")
+            self.current = int(match.group(1), 16)
+            self.directories, self.files, self.pending = {}, {}, None
+            self.tables[self.current] = self.files
+            self.row_index = 0
+            return
         match = re.match(r"include_directories\[\s*(\d+)\]\s*=\s*(.*)", line)
         if match:
-            directories[int(match.group(1))] = _string(match.group(2))
-            continue
+            self.directories[int(match.group(1))] = _string(match.group(2))
+            return
         match = re.match(r"file_names\[\s*(\d+)\]:", line)
         if match:
-            file_index = int(match.group(1))
-            files[file_index] = {}
-            continue
+            self.file_index = int(match.group(1))
+            self.files[self.file_index] = {}
+            return
         match = re.match(r"\s+(name|dir_index|md5_checksum):\s*(.*)", line)
-        if match and file_index is not None:
+        if match and self.file_index is not None:
             key, value = match.groups()
-            files[file_index][key] = value
+            self.files[self.file_index][key] = value
             if key == "dir_index":
-                dir_idx = _number(value, 0)
-                directory = directories.get(dir_idx, "")
-                if dir_idx:
-                    directory = _compose_dir(directories.get(0, ""), directory)
-                files[file_index]["directory"] = directory
-            continue
+                self.files[self.file_index]["directory"] = self._directory(value)
+
+    def _directory(self, value: str) -> str:
+        dir_idx = _number(value, 0)
+        directory = self.directories.get(dir_idx, "")
+        return _compose_dir(self.directories.get(0, ""), directory) if dir_idx else directory
+
+    def _row(self, line: str) -> None:
         match = _LINE.match(line)
-        if not match or current is None:
-            continue
+        if not match or self.current is None:
+            return
         address = int(match.group(1), 16)
         if address >= 2**64:
             raise ReaderFailure("malformed_tool_output")
         lineno, column, index = map(int, match.groups()[1:])
-        if pending:
-            start, number, col, old_index, old_row = pending
+        if self.pending:
+            start, number, col, old_index, old_row = self.pending
             if address < start:
                 raise ReaderFailure("malformed_tool_output")
             if address > start and number:
-                info = files.get(old_index)
-                if not info or "name" not in info:
-                    gaps.add("source_ranges_file_unavailable")
-                else:
-                    path = _string(info["name"])
-                    dir_idx = _number(info.get("dir_index", ""), 0)
-                    directory = directories.get(dir_idx, "")
-                    if dir_idx:
-                        directory = _compose_dir(directories.get(0, ""), directory)
-                    # Pure string composition; neither path is opened or resolved.
-                    path = _compose_dir(directory, path)
-                    checksum = info.get("md5_checksum")
-                    if checksum and not re.fullmatch(r"[a-fA-F0-9]{32}", checksum):
-                        raise ReaderFailure("malformed_tool_output")
-                    source = SourceSpan(path, number, col, checksum.lower() if checksum else None,
-                                        "md5" if checksum else None)
-                    if (
-                        records
-                        and last_table == current
-                        and records[-1].source is not None
-                        and records[-1].ranges
-                        and records[-1].ranges[-1].end == start
-                        and records[-1].source.path == source.path
-                        and records[-1].source.line == source.line
-                        and records[-1].source.checksum == source.checksum
-                    ):
-                        prev = records[-1]
-                        records[-1] = replace(prev, ranges=(AddressRange(prev.ranges[0].start, address),))
-                    else:
-                        records.append(SymbolRecord(
-                            f"dl:{current:x}:{old_row}", RecordKind.SOURCE_RANGE,
-                            ranges=(AddressRange(start, address),), source=source,
-                            data={"source_binding": "path_only", "address_kind": "link_virtual_address"},
-                        ))
-                        last_table = current
-                        if len(records) > limits["max_records"]:
-                            raise ReaderFailure("record_limit")
-        pending = None if "end_sequence" in line else (address, lineno, column, index, row_index)
-        row_index += 1
-        if row_index > max_raw_rows:
+                self._range(start, address, number, col, old_index, old_row)
+        self.pending = (None if "end_sequence" in line
+                        else (address, lineno, column, index, self.row_index))
+        self.row_index += 1
+        if self.row_index > self.max_raw_rows:
             raise ReaderFailure("record_limit")
-    if pending:
-        gaps.add("source_ranges_unterminated_sequence")
-    return tables, records
+
+    def _range(self, start: int, end: int, number: int, col: int, index: int, row: int) -> None:
+        info = self.files.get(index)
+        if not info or "name" not in info:
+            self.gaps.add("source_ranges_file_unavailable")
+            return
+        # Pure string composition; neither path is opened or resolved.
+        path = _compose_dir(self._directory(info.get("dir_index", "")), _string(info["name"]))
+        checksum = info.get("md5_checksum")
+        if checksum and not re.fullmatch(r"[a-fA-F0-9]{32}", checksum):
+            raise ReaderFailure("malformed_tool_output")
+        checksum = checksum.lower() if checksum else None
+        prev = self.records[-1] if self.records and self.last_table == self.current else None
+        if (prev is not None and prev.source is not None and prev.ranges
+                and prev.ranges[-1].end == start and prev.source.path == path
+                and prev.source.line == number and prev.source.checksum == checksum):
+            self.records[-1] = replace(prev, ranges=(AddressRange(prev.ranges[0].start, end),))
+            return
+        self.records.append(SymbolRecord(
+            f"dl:{self.current:x}:{row}", RecordKind.SOURCE_RANGE,
+            ranges=(AddressRange(start, end),),
+            source=SourceSpan(path, number, col, checksum, "md5" if checksum else None),
+            data={"source_binding": "path_only", "address_kind": "link_virtual_address"},
+        ))
+        self.last_table = self.current
+        if len(self.records) > self.limits["max_records"]:
+            raise ReaderFailure("record_limit")
+
+    def finish(self):
+        if self.pending:
+            self.gaps.add("source_ranges_unterminated_sequence")
+        return self.tables, self.records
 
 
-def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
+def parse_dwarf(
+    dump: str | bytes | BinaryIO, limits, *, expected_sha256: str | None = None,
+) -> tuple[list[SymbolRecord], set[str]]:
+    """Convert a dwarfdump presentation, given as text or as an open binary file, to records."""
+    if isinstance(dump, str):
+        dump = dump.encode("utf-8")
     gaps = {"variable_locations_not_indexed", "source_paths_unverified"}
-    dies = _dies(text, limits)
-    tables, line_records = _line_tables(text, limits, gaps)
+    reader = _Dump(io.BytesIO(dump) if isinstance(dump, bytes) else dump, limits, gaps)
+    if expected_sha256 is not None and reader.sha256 != expected_sha256:
+        raise SymbolIntegrityError("debug-symbol retained export changed")
+    tables, line_records, shared = reader.tables, reader.line_records, reader.shared
+    dies: dict[int, Die] = {}
     line_owners: dict[int, list[Die]] = {}
-    for die in dies.values():
-        if die.tag in ("compile_unit", "skeleton_unit"):
+    for die in (item.root for item in reader.units):
+        if die.tag in _UNIT_TAGS:
             table = _number(die.attrs.get("stmt_list", ""))
             if table is not None:
                 line_owners.setdefault(table, []).append(die)
@@ -265,6 +440,9 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
             gaps.add("source_range_compilation_unit_ambiguous" if owners
                      else "source_range_compilation_unit_unavailable")
 
+    def lookup(reference: int) -> Die | None:
+        return dies.get(reference) or shared.get(reference)
+
     def inherited_with_owner(die: Die, attribute: str) -> tuple[Die, str]:
         seen = set()
         for _ in range(limits["max_depth"]):
@@ -276,10 +454,11 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
             if reference in seen:
                 raise ReaderFailure("dwarf_reference_cycle")
             seen.add(reference)
-            if reference not in dies:
+            target = lookup(reference)
+            if target is None:
                 gaps.add("dwarf_reference_unavailable")
                 return die, ""
-            die = dies[reference]
+            die = target
         raise ReaderFailure("depth_limit")
 
     def inherited(die: Die, attribute: str):
@@ -343,7 +522,7 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
             return f"<type@{reference:x}>"
         if len(seen) >= limits["max_depth"]:
             raise ReaderFailure("depth_limit")
-        die = dies.get(reference)
+        die = lookup(reference)
         if not die:
             gaps.add("types_reference_unavailable")
             return f"<type@{reference:x}>"
@@ -364,7 +543,7 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
     def type_size_and_bounds(reference, seen=()):
         if reference is None or reference == 0 or reference in seen or len(seen) >= limits["max_depth"]:
             return None, []
-        tdie = dies.get(reference)
+        tdie = lookup(reference)
         if tdie is None:
             return None, []
         direct_size = _number(tdie.attrs.get("byte_size", ""))
@@ -411,7 +590,8 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
 
     records: list[SymbolRecord] = []
     seen_types: set[tuple[Any, ...]] = set()
-    for die in dies.values():
+
+    def convert(die: Die) -> None:
         metadata: dict[str, Any] = {
             "native_offset": die.offset, "source_binding": "path_only",
             "address_kind": "link_virtual_address",
@@ -436,7 +616,7 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
             ranges = intervals(die)
             decl_source = source(die)
             if not ranges and _is_system_source(decl_source):
-                continue
+                return
             parameters = [type_name(_number(inherited(child, "type"))) for child in die.children
                           if child.tag == "formal_parameter"]
             if any(child.tag == "unspecified_parameters" for child in die.children):
@@ -477,7 +657,7 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
                          "array_type", "typedef", "base_type", "pointer_type"):
             decl_source = source(die)
             if _is_system_source(decl_source):
-                continue
+                return
             byte_size = _number(die.attrs.get("byte_size", ""))
             if (
                 "declaration" in die.attrs
@@ -485,7 +665,7 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
                 and not die.children
                 and die.tag in ("structure_type", "class_type", "union_type", "enumeration_type")
             ):
-                continue
+                return
             members = []
             for child in die.children:
                 if child.tag not in ("member", "inheritance"):
@@ -559,7 +739,7 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
                       for d in metadata.get("dimensions", ())),
             )
             if dedup_key in seen_types:
-                continue
+                return
             seen_types.add(dedup_key)
             if metadata["byte_size"] is None:
                 gaps.add("type_size_unavailable")
@@ -571,6 +751,13 @@ def parse_dwarf(text: str, limits) -> tuple[list[SymbolRecord], set[str]]:
             gaps.add("optimized_debug_information")
         if len(records) > limits["max_records"]:
             raise ReaderFailure("record_limit")
+
+    for item in reader.units:
+        dies = reader.dies(item)
+        type_cache.clear()
+        for die in dies.values():
+            convert(die)
+        _unlink(dies)
     line_records = _coalesce_function_line_records(records, line_records)
     if not line_records:
         gaps.add("source_ranges_unavailable")

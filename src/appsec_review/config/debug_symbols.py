@@ -12,13 +12,16 @@ from appsec_review.config.evidence_collection import memory_limit
 _READER_DEFAULTS = {
     "max_input_bytes": 536870912,
     "max_output_bytes": 268435456,
+    "max_dump_bytes": 2147483648,
     "max_records": 750000,
+    "max_records_total": 4000000,
     "max_depth": 128,
-    "timeout_seconds": 300,
+    "timeout_seconds": 900,
     "memory": "4g",
 }
 _BOUNDS = {"max_input_bytes": 4294967296, "max_output_bytes": 268435456,
-           "max_records": 1000000, "max_depth": 256, "timeout_seconds": 1800}
+           "max_dump_bytes": 4294967296, "max_records": 1000000,
+           "max_records_total": 10000000, "max_depth": 256, "timeout_seconds": 1800}
 
 
 def parse_debug_symbol_settings(raw: Mapping[str, Any]) -> dict[str, Any]:

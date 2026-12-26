@@ -82,6 +82,7 @@ from appsec_review.retrieval.observations import SEVERITY_ORDER
 from appsec_review.review import hunt_plan, obligations, ship_block, tool_rules
 from appsec_review.review.adjudication import summarize_blue_adjudication
 from appsec_review.review.package_view import audit_scanner_blind_leakage
+from appsec_review.review.accounting import describe_incomplete
 from appsec_review.review.sast_accounting import build_sast_alert_accounting
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.claims import normalize_cwe
@@ -1389,6 +1390,12 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             finally:
                 if ctx is not None and hasattr(ctx.core, "close"):
                     ctx.core.close()
+            for package_id, reason in ctx.lookup_gaps() if ctx is not None else ():
+                unit.job.record_gap(
+                    producer_gap(GapCode.INPUT_UNAVAILABLE, reason[:500], unit_id=unit.unit_id,
+                                 scope_id=package_id, retryable=False),
+                    unit_id=unit.unit_id, code=GapCode.INPUT_UNAVAILABLE.value, retryable=False,
+                )
             return _publish_lane_document(
                 unit,
                 lane=lane,
@@ -1626,7 +1633,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                              for lane in lanes for package_id, routing in lane.get("routing", {}).items()},
                     "exploration": {package_id: record for lane in lanes
                                     for package_id, record in lane.get("exploration", {}).items()}}
-        gaps = ([f"review_incomplete: gap ratio {accounting.gap_ratio:.3f}"] if accounting.review_incomplete else []) + (
+        gaps = ([f"review_incomplete: {describe_incomplete(accounting.to_json())}"] if accounting.review_incomplete else []) + (
             [f"accounting violation: {gap.reason}" for gap in accounting.violations])
         return {"artifact": _write(unit, "completeness.json", document, artifact=CLAIM_LEDGER),
                 "ledger_shard": _artifact(unit.job.run_root, ledger_path), "status": document["status"],

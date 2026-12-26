@@ -8,6 +8,7 @@ file-format documentation. Standard library only: this file is staged and run by
 from __future__ import annotations
 
 from array import array
+from itertools import repeat
 import json
 import mmap
 from pathlib import Path
@@ -24,6 +25,7 @@ ARGUMENTS = {"llvm_dwarfdump": ("--debug-info", "--debug-line", "--debug-ranges"
              PDB_READER: ()}
 PDB_FORMAT = "appsec-review/pdb-export/1"
 MAX_PDB_RECORDS = 10_000_000
+MAX_DUMP_BYTES = 4294967296
 
 _MAGIC = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0"
 _BLOCK_SIZES = (512, 1024, 2048, 4096, 8192, 16384, 32768)
@@ -43,6 +45,20 @@ _MAX_SOURCE_NAMES = 64
 _MAX_ANNOTATIONS = 32768
 _CACHE = 100_000
 _ROWS_PER_LINE = 1000
+# The host indexes whole modules at a time, so one module may not outgrow what it can hold.
+_MAX_MODULE_RECORDS = 500_000
+# A typical exported record; a budget that cannot fit in the output is shared out as one that can.
+_TYPICAL_RECORD = 200
+# Who gets the record budget first: every function, first-party ones before library ones, then one
+# source line for each function, then the rest. Families of one step share it by these weights.
+_BUDGET_ORDER = (
+    (0, {"modules": 1}),
+    (0, {"functions": 1}), (1, {"functions": 1}),
+    (0, {"first_lines": 1}),
+    (0, {"lines": 50, "types": 25, "inline_frames": 15, "public_symbols": 10}),
+    (1, {"first_lines": 1}),
+    (1, {"lines": 50, "types": 25, "inline_frames": 15, "public_symbols": 10}),
+)
 # The count pass decides how the record budget is shared, so it may not use up the whole deadline.
 _COUNT_TIME = 0.4
 _EMIT_TIME = 0.9
@@ -239,20 +255,36 @@ def allot(budget, needs, shares):
     return grants
 
 
-class Tiers:
-    """Quotas inside one record family; an earlier tier is served before a later one."""
+def level(budget, needs):
+    """Grant every module the same number of records, or all it needs when that is less."""
+    if sum(needs) <= budget:
+        return list(needs)
+    grants = [0] * len(needs)
+    for place, (need, index) in enumerate(sorted((need, index) for index, need in enumerate(needs))):
+        grants[index] = min(need, budget // (len(needs) - place))
+        budget -= grants[index]
+    return grants
 
-    def __init__(self, needs, grant):
-        self.left = []
-        for need in needs:
-            self.left.append(min(need, grant))
-            grant -= self.left[-1]
 
-    def take(self, tier):
-        if self.left[tier] <= 0:
-            return False
-        self.left[tier] -= 1
-        return True
+def line_rows(data, blocks, columns, code):
+    """The rows of one line table that name a source line, in address order, and whether all were
+    valid. Both passes use this, so what is counted is what can be written."""
+    rows = []
+    for block, (_, count, start) in enumerate(blocks):
+        values = struct.unpack_from("<%dI" % (2 * count), data, start)
+        widths = (struct.unpack_from("<%dH" % (2 * count), data, start + 8 * count)[::2]
+                  if columns else repeat(0, count))
+        rows.extend(zip(values[::2], repeat(block), range(count), values[1::2], widths))
+    rows.sort()
+    kept, last = [], len(rows) - 1
+    for place, (position, block, row, flags, column) in enumerate(rows):
+        end = rows[place + 1][0] if place < last else code
+        if end > code or position > code:
+            return kept, False
+        # 0xfeefee and 0xf00f00 are the compiler's "no source line" markers.
+        if position != end and flags & 0xffffff not in (0, 0xfeefee, 0xf00f00):
+            kept.append((block, row, position, end, flags & 0xffffff, column))
+    return kept, True
 
 
 class Types:
@@ -300,7 +332,9 @@ class PdbExport:
         self.types, self.ids = Types(), Types()
         self.layouts = array("I"), array("I")
         self.module_list, self.countable = [], []
-        self.functions, self.inlines, self.lines, self.publics = [0, 0], 0, [0] * 4, [0, 0]
+        # Records each countable module needs, as [first-party, library] lists in module order.
+        self.needs = {name: ([], []) for name in ("functions", "first_lines", "lines", "inline_frames")}
+        self.publics = [0, 0]
         self.starts = set()
         self.msf = Msf(data)
 
@@ -674,28 +708,38 @@ class PdbExport:
         library = self.is_library_module(module)
         tables, sources = self.line_tables(
             data, subsections, self.checksums(data, subsections), library)
-        functions, inlines, lines, starts = [0, 0], 0, [0] * 4, []
-        position, unpack = 4, struct.unpack_from
+        functions, inlines, first_lines, lines, starts = [0, 0], [0, 0], [0, 0], [0, 0], []
+        position, unpack, depth, owner = 4, struct.unpack_from, 0, None
         while position < symbols:
             length, kind = unpack("<HH", data, position)
             if length < 2 or position + 2 + length > symbols:
                 raise Damaged("a module symbol is truncated")
-            if kind in _PROCEDURES:
+            if kind in _ENDS:
+                depth = max(0, depth - 1)
+                owner = owner if depth else None
+            elif kind in _PROCEDURES:
                 offset, segment = unpack("<IH", data, position + 32)
+                depth, owner = depth + 1, None
                 if segment:
-                    low = sources.get((segment, offset), library) or data.startswith(
+                    owner = low = sources.get((segment, offset), library) or data.startswith(
                         _LIBRARY_NAMES, position + 39)
                     functions[low] += 1
                     starts.append(segment << 32 | offset)
             elif kind in _INLINES:
-                inlines += 1
+                depth += 1
+                if owner is not None:
+                    inlines[owner] += 1
+            elif kind in _BLOCKS:
+                depth += 1
             position += 2 + length
-        for _, _, segment, _, _, blocks, low in tables:
-            rows = sum(block[1] for block in blocks) if segment else 0
-            if rows:
-                lines[2 * low] += 1
-                lines[2 * low + 1] += rows - 1
-        return functions, inlines, lines, starts
+        for _, _, segment, columns, code, blocks, low in tables:
+            if segment and sum(block[1] for block in blocks) <= _MAX_ITEMS:
+                rows = len(line_rows(data, blocks, columns, code)[0])
+                if rows:
+                    first_lines[low] += 1
+                    lines[low] += rows - 1
+        return {"functions": functions, "first_lines": first_lines, "lines": lines,
+                "inline_frames": inlines}, starts
 
     # -- passes ----------------------------------------------------------------------------------
     def survey(self):
@@ -737,13 +781,13 @@ class PdbExport:
         for number, module in enumerate(self.module_list):
             self.clock()
             try:
-                functions, inlines, lines, starts = self.count_module(module)
+                needs, starts = self.count_module(module)
             except (Damaged, struct.error):
                 self.gap("pdb_module_malformed")
                 continue
-            self.functions = [a + b for a, b in zip(self.functions, functions)]
-            self.lines = [a + b for a, b in zip(self.lines, lines)]
-            self.inlines += inlines
+            for name, tiers in needs.items():
+                for tier, need in enumerate(tiers):
+                    self.needs[name][tier].append(need)
             if len(self.starts) < _MAX_ITEMS:
                 self.starts.update(starts)
             self.countable.append(number)
@@ -766,23 +810,41 @@ class PdbExport:
     def share(self):
         # The linker's own module names no object file and describes no compiled code.
         named = [index for index, module in enumerate(self.module_list) if module[5]]
+        needs = {name: [list(tier) for tier in tiers] for name, tiers in self.needs.items()}
+        totals = {name: sum(map(sum, tiers)) for name, tiers in needs.items()}
         self.available.update(
-            modules=len(named), functions=sum(self.functions), inline_frames=self.inlines,
+            modules=len(named), functions=totals["functions"], inline_frames=totals["inline_frames"],
             types=sum(map(len, self.layouts)), public_symbols=sum(self.publics),
-            source_lines=sum(self.lines))
-        # The host refuses an encoded result over the same byte bound; 512 bytes is a typical record.
-        fitting = max(1, self.maximum // 512)
-        budget, grants = min(self.budget, fitting), self.available
-        if sum(self.available.values()) > budget:
-            grants = allot(budget, self.available, {
-                "modules": 10, "functions": 35, "inline_frames": 10, "types": 15,
-                "public_symbols": 5, "source_lines": 35})
+            source_lines=totals["first_lines"] + totals["lines"])
+        for place in range(len(self.countable)):
+            room = _MAX_MODULE_RECORDS
+            for name in ("functions", "first_lines", "inline_frames", "lines"):
+                for tier in needs[name]:
+                    if tier[place] > room:
+                        tier[place] = room
+                        self.partial.add("record_limit")
+                    room -= tier[place]
+        needs.update(modules=[[len(named)], []], types=[[len(tier)] for tier in self.layouts],
+                     public_symbols=[[count] for count in self.publics])
+        fitting = max(1, self.maximum // _TYPICAL_RECORD)
+        budget = min(self.budget, fitting)
+        if sum(sum(map(sum, tiers)) for tiers in needs.values()) > budget:
             self.partial.add("record_limit" if budget == self.budget else "output_limit")
-        self.quota = {name: Tiers(needs, grants[name]) for name, needs in {
-            "modules": [len(named)], "functions": self.functions, "inline_frames": [self.inlines],
-            "types": [len(tier) for tier in self.layouts], "public_symbols": self.publics,
-            "source_lines": self.lines}.items()}
+        self.quota = {name: [[], []] for name in needs}
+        for tier, weights in _BUDGET_ORDER:
+            for name, grant in allot(budget, {name: sum(needs[name][tier]) for name in weights},
+                                     weights).items():
+                self.quota[name][tier] = level(grant, needs[name][tier])
+                budget -= grant
+        self.slots = {number: place for place, number in enumerate(self.countable)}
         return named
+
+    def take(self, name, tier, slot=0):
+        left = self.quota[name][tier]
+        if left[slot] <= 0:
+            return False
+        left[slot] -= 1
+        return True
 
     def producer(self, module):
         """The compiler version a module records, from its first symbols."""
@@ -808,7 +870,7 @@ class PdbExport:
             sources = lambda index: []
         shown = set()
         for index in named:
-            if not self.quota["modules"].take(0):
+            if not self.take("modules", 0):
                 break
             self.clock()
             module = self.module_list[index]
@@ -822,37 +884,35 @@ class PdbExport:
             shown.add(index)
         return shown
 
-    def emit_types(self):
-        for tier, indices in enumerate(self.layouts):
-            for index in indices:
-                if not self.quota["types"].take(tier):
-                    break
-                self.clock()
-                try:
-                    kind, body = self.types.get(index)
-                    layout, extra = self.layout(kind, body), None
-                    if kind == 0x1503:
-                        extra = [layout["element"], self.type_name(layout["element"]), layout["index"]]
-                    line = ["t", index, _LAYOUTS[kind], _text(layout["name"]), layout["size"],
-                            self.members(layout["fields"]), extra]
-                except (Damaged, struct.error):
-                    self.gap("type_record_malformed")
-                    continue
-                self.write(line)
-                self.emitted["types"] += 1
+    def emit_types(self, tier):
+        for index in self.layouts[tier]:
+            if not self.take("types", tier):
+                break
+            self.clock()
+            try:
+                kind, body = self.types.get(index)
+                layout, extra = self.layout(kind, body), None
+                if kind == 0x1503:
+                    extra = [layout["element"], self.type_name(layout["element"]), layout["index"]]
+                line = ["t", index, _LAYOUTS[kind], _text(layout["name"]), layout["size"],
+                        self.members(layout["fields"]), extra]
+            except (Damaged, struct.error):
+                self.gap("type_record_malformed")
+                continue
+            self.write(line)
+            self.emitted["types"] += 1
 
-    def emit_publics(self):
-        # A name for an address no private function describes comes first when space is short.
-        quota = self.quota["public_symbols"]
-        for tier in (0, 1) if self.partial else (None,):
-            for index, offset, segment, body in self.public_symbols():
-                described = segment << 32 | offset in self.starts
-                if tier is not None and described != tier:
-                    continue
-                if not quota.take(described):
-                    break
-                self.write(["g", index, _text(_raw_name(body, 10)[0]), segment, offset])
-                self.emitted["public_symbols"] += 1
+    def emit_publics(self, described):
+        """Public names; one for an address that no private function describes is worth more."""
+        if not self.quota["public_symbols"][described][0]:
+            return
+        for index, offset, segment, body in self.public_symbols():
+            if (segment << 32 | offset in self.starts) != described:
+                continue
+            if not self.take("public_symbols", described):
+                break
+            self.write(["g", index, _text(_raw_name(body, 10)[0]), segment, offset])
+            self.emitted["public_symbols"] += 1
 
     def file(self, checksums, offset):
         entry = checksums.get(offset)
@@ -873,6 +933,15 @@ class PdbExport:
             self.write(["f", len(self.files), path, digest.hex() if kind else None, kind])
             known = self.files[entry] = len(self.files)
         return known
+
+    def emit_granted(self, number):
+        self.clock()
+        slot = self.slots[number]
+        if any(tier[slot] for name in ("functions", "first_lines", "lines") for tier in self.quota[name]):
+            try:
+                self.emit_module(number)
+            except (Damaged, struct.error):
+                self.gap("pdb_module_malformed")
 
     def emit_module(self, number):
         module = self.module_list[number]
@@ -908,6 +977,7 @@ class PdbExport:
     def emit_symbols(self, number, data, symbols, checksums, sources, inlinees, library):
         # Scope entries: record offset, declared end offset, kind, symbol index, emitted, procedure.
         stack, position, index, unpack = [], 4, -1, struct.unpack_from
+        slot, tier = self.slots[number], 0
         while position < symbols:
             start = position
             length, kind = unpack("<HH", data, start)
@@ -924,7 +994,7 @@ class PdbExport:
                 else:
                     raw = _raw_name(data[start + 39:position], 0)[0]
                     low = sources.get((segment, offset), library) or raw.startswith(_LIBRARY_NAMES)
-                    shown = self.quota["functions"].take(low)
+                    shown = self.take("functions", low, slot)
                 if shown:
                     try:
                         signature = self.signature(reference, _PROCEDURES[kind])
@@ -936,9 +1006,10 @@ class PdbExport:
                 if flags & 0x80:
                     self.gap("optimized_debug_information")
                 stack.append((start, end, kind, index, shown, (segment, offset, code)))
+                tier = low if shown else 0
             elif kind in _INLINES:
                 stack.append(self.emit_inline(number, index, data, start, position, kind, symbols,
-                                              stack, checksums, inlinees))
+                                              stack, checksums, inlinees, tier))
             elif kind in _BLOCKS:
                 stack.append((start, unpack("<I", data, start + 8)[0], kind, index, False, None))
             if kind in _OTHER_FUNCTIONS:
@@ -950,13 +1021,17 @@ class PdbExport:
             if len(stack) > _MAX_DEPTH:
                 raise Damaged("symbol scopes are nested too deeply")
 
-    def emit_inline(self, number, index, data, start, stop, kind, symbols, stack, checksums, inlinees):
+    def emit_inline(self, number, index, data, start, stop, kind, symbols, stack, checksums, inlinees,
+                    tier):
         header = _INLINES[kind]
         parent, end, inlinee = struct.unpack_from("<III", data, start + 4)
         owner = next((scope for scope in reversed(stack) if scope[2] not in _BLOCKS), None)
         procedure = next((scope[5] for scope in reversed(stack) if scope[2] in _PROCEDURES), None)
         hidden = start, end, kind, index, False, None
-        if owner is None or not owner[4] or not self.quota["inline_frames"].take(0):
+        if owner is None:
+            self.gap("inline_frames_without_function")
+            return hidden
+        if not owner[4] or not self.take("inline_frames", tier, self.slots[number]):
             return hidden
         problem = None
         if (parent != stack[-1][0] or not start < end < stack[-1][1] or end + 4 > symbols
@@ -977,44 +1052,29 @@ class PdbExport:
 
     def emit_lines(self, number, data, table, checksums):
         section, offset, segment, columns, code, blocks, low = table
-        quota = self.quota["source_lines"].left
-        if not segment or not (quota[2 * low] or quota[2 * low + 1]):
+        slot = self.slots[number]
+        if not segment or not (self.quota["first_lines"][low][slot] or self.quota["lines"][low][slot]):
             return
         if sum(block[1] for block in blocks) > _MAX_ITEMS:
             self.gap("source_line_table_too_large")
             return
-        rows = []
-        for block, (source, count, start) in enumerate(blocks):
-            for row in range(count):
-                position, flags = struct.unpack_from("<II", data, start + 8 * row)
-                column = struct.unpack_from(
-                    "<H", data, start + 8 * count + 4 * row)[0] if columns else 0
-                rows.append((position, block, row, flags & 0xffffff, column, source))
-        rows.sort()
-        pending, current, first = [], None, True
+        rows, valid = line_rows(data, blocks, columns, code)
+        if not valid:
+            self.gap("source_line_address_invalid")
+        pending, current = [], None
 
         def flush():
             if pending and current[0] is not None:
                 self.write(["l", number, section, segment, offset, code, current[0], current[1], pending])
                 self.emitted["source_lines"] += len(pending)
 
-        for place, (position, block, row, line, column, source) in enumerate(rows):
-            end = rows[place + 1][0] if place + 1 < len(rows) else code
-            if end > code or position > code:
-                self.gap("source_line_address_invalid")
+        for place, (block, row, position, end, line, column) in enumerate(rows):
+            if not self.take("lines" if place else "first_lines", low, slot):
                 break
-            # 0xfeefee and 0xf00f00 are the compiler's "no source line" markers.
-            if position == end or line in (0, 0xfeefee, 0xf00f00):
-                continue
-            tier = 2 * low + (0 if first else 1)
-            if quota[tier] <= 0:
-                break
-            quota[tier] -= 1
-            first = False
             if current is None or current[1] != block or len(pending) >= _ROWS_PER_LINE:
                 flush()
                 pending = []
-                current = self.file(checksums, source), block
+                current = self.file(checksums, blocks[block][0]), block
             pending.append([row, position, end, line, column])
         flush()
 
@@ -1028,23 +1088,19 @@ class PdbExport:
             self.survey()
         except Stop as stop:
             self.partial.add(stop.args[0])
+            self.gap("pdb_count_incomplete")
         named = self.share()
         self.deadline = self.started + self.seconds * _EMIT_TIME
         try:
             shown = self.emit_modules(named)
-            self.emit_types()
-            self.emit_publics()
-            order = sorted((self.is_library_module(self.module_list[number]), number)
-                           for number in self.countable
-                           if number in shown or not self.module_list[number][5])
-            for _, number in order:
-                self.clock()
-                if not any(any(self.quota[name].left) for name in ("functions", "source_lines")):
-                    break
-                try:
-                    self.emit_module(number)
-                except (Damaged, struct.error):
-                    self.gap("pdb_module_malformed")
+            # A time or output bound that is reached here loses the least important records.
+            for tier in (0, 1):
+                for number in self.countable:
+                    if (self.is_library_module(self.module_list[number]) == bool(tier)
+                            and (number in shown or not self.module_list[number][5])):
+                        self.emit_granted(number)
+                self.emit_types(tier)
+                self.emit_publics(tier)
         except Stop as stop:
             self.partial.add(stop.args[0])
         if self.stripped or not (self.available["functions"] or self.partial
@@ -1099,7 +1155,8 @@ def export(name: str, source: Path, output: Path, maximum: int, timeout: float,
 if __name__ == "__main__":
     name, maximum, timeout, *extra = sys.argv[1:]
     if (name not in ARGUMENTS or len(extra) > (name == PDB_READER)
-            or not 0 < int(maximum) <= 268435456 or not 0 < float(timeout) <= 1800
+            or not 0 < int(maximum) <= MAX_DUMP_BYTES
+            or not 0 < float(timeout) <= 1800
             or not all(0 < int(value) <= MAX_PDB_RECORDS for value in extra)):
         raise SystemExit(46)
     raise SystemExit(export(name, Path("/target"), Path("/scratch/export.bin"),

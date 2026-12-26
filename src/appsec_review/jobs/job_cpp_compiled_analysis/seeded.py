@@ -23,6 +23,7 @@ from collections.abc import Mapping, Sequence
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 from typing import Any
 
@@ -54,6 +55,24 @@ STANDING_FRONTIER = (
 def _base():
     from . import job
     return job
+
+
+def source_linkage(name: str, linkage: str) -> str:
+    """The mangled name Clang's AST gives the function that LLVM IR defines as ``linkage``.
+
+    One constructor or destructor is emitted as up to three functions (``C1``/``C2``, ``D0``/``D1``/``D2``)
+    and the IR often defines only the base one (``C2``/``D2``), while the AST always names the complete one
+    (``C1``/``D1``). Every other function has one spelling. ``name`` is the unqualified source name, so a
+    ``C2`` that is part of an identifier is never rewritten.
+    """
+    base = name.split("<", 1)[0].rsplit("::", 1)[-1].strip()
+    is_destructor = base.startswith("~")
+    base = base.lstrip("~")
+    if not base:
+        return linkage
+    kinds = "D[02]" if is_destructor else "C[23]"
+    pattern = rf"(?<![0-9])({len(base.encode())}{re.escape(base)}(?:I.*?E)?){kinds}"
+    return re.sub(pattern, r"\g<1>" + ("D1" if is_destructor else "C1"), linkage, count=1)
 
 
 def settings_of(unit: UnitContext) -> SeededSettings:
@@ -591,7 +610,9 @@ def ast_result(unit: UnitContext, case_id: str, cataloged: Mapping[str, Any], se
         for index in rows:
             names_by_row.setdefault(int(index), []).append(function.get("name", name))
             if function.get("linkage_name"):
-                linkages_by_row.setdefault(int(index), []).append(function["linkage_name"])
+                linkages_by_row.setdefault(int(index), []).extend(
+                    (function["linkage_name"],
+                     source_linkage(function.get("name", name), function["linkage_name"])))
     selected = sorted(names_by_row)[:settings.unit_limit]
     if len(names_by_row) > len(selected):
         gaps.append(f"{unit_selection.UNIT_LIMIT_REACHED}: unit_limit {settings.unit_limit} reached; "
@@ -629,7 +650,8 @@ def ast_result(unit: UnitContext, case_id: str, cataloged: Mapping[str, Any], se
     if failures is None and tool_gap is None:
         safety.fail("seeded AST omitted its replay outcomes", action="cpp.ast")
         tool_gap = f"{case_id} ast replay receipt unusable"
-    tool_identity = {"tool": "clang-18", "image": execution["image_id"], "callee_decl": 1, **identity}
+    tool_identity = {"tool": "clang-18", "image": execution["image_id"], "callee_decl": 1,
+                     "source_linkage": 1, **identity}
     artifacts = [execution["execution"], cataloged["compile_database"], replay]
     failures = dict(failures or {})
     builder, path, fingerprint, shard = base._new_builder(
@@ -656,10 +678,12 @@ def ast_result(unit: UnitContext, case_id: str, cataloged: Mapping[str, Any], se
             rows_by_linkage.setdefault(linkage, set()).add(row_idx)
 
     def dumped_rows(name):
-        linkage = handoff.get("functions", {}).get(name, {}).get("linkage_name")
+        function = handoff.get("functions", {}).get(name, {})
+        linkage = function.get("linkage_name")
         if not isinstance(linkage, str) or not linkage:
             return set()
-        return rows_by_linkage.get(linkage, set())
+        return (rows_by_linkage.get(linkage, set())
+                | rows_by_linkage.get(source_linkage(function.get("name", name), linkage), set()))
 
     for seed in scope_seeds.seeds:
         for name in functions.get(seed.key, ()):

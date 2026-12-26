@@ -177,7 +177,7 @@ disabled-by-policy capability and never change either. `compile_only_nonexecutio
 | --- | --- | --- |
 | `review_degraded` | gap | The review status is `DEGRADED`. |
 | `review_empty` | gap | The review status is `EMPTY`; an empty result is not a clean verdict. |
-| `review_incomplete` | gap | The review's gap ratio exceeded `lanes.incomplete_gap_ratio`; no consumer may present the review as complete. |
+| `review_incomplete` | gap | The gap ratio of the whole review or of one lane exceeded `lanes.incomplete_gap_ratio`; the statement names each one that did. No consumer may present the review as complete. |
 | `lane_degraded` | gap | A lane's outcome is `DEGRADED`, `FAILED` or `CANCELED`. |
 | `gaps_recorded` | gap | The claim ledger holds any gap, with counts by class. |
 | `coverage_incomplete` | gap | Any lane B coverage cell is not `reviewed` (`gap`, `not_launched`). |
@@ -187,6 +187,7 @@ disabled-by-policy capability and never change either. `compile_only_nonexecutio
 | `findings_without_scores` | gap | A package has no score package. |
 | `withheld_packages` | gap | The `withheld` bucket is not empty. |
 | `possible_duplicates` | gap | The handoff nominates possible-duplicate claim pairs, which are not merged. |
+| `reference_feed_unavailable`, `reference_feed_stale` | gap | The review data index recorded an OSV, NVD, KEV, EPSS or MITRE feed as unavailable or stale. The statement names each feed, the details that are missing or may be out of date, and how many dependency advisory facts are affected. The count is feeds. |
 | `remediation_planning_not_run`, `remediation_validation_not_run`, `attack_chain_composition_not_run`, `poc_lane_not_run`, `dossiers_not_run` | not_run | Corresponding capability is `SKIPPED_POLICY`; not unconditional absence text. |
 | `poc_generation_gap`, `attack_chains_gap`, `remediation_planning_gap`, `remediation_validation_gap`, `dossiers_gap` | gap | Corresponding capability is `GAP`, with omitted/gap counts. |
 | `compile_only_nonexecution` | notice | PoC, negative controls and remediation regressions were not executed. Build checks do not resolve findings. |
@@ -230,6 +231,11 @@ fails the job. No optional producer's latest pointer is read during report assem
   never patches, source or PDF bytes; `capabilities` preserves exact disposition/counts;
 - `verification_backlog`: the supported packages, labelled `not_independently_confirmed`;
 - `withheld`: withheld packages with their reasons;
+- `effectiveness_funnel.costs`: the rate-card estimate (not billing) of every model call the run had
+  logged when `load.accepted_gate` ran. The figures are read from `data/logs/pipeline.jsonl` once and
+  kept in that unit's output, so assembly and publication agree and later calls are not counted. The
+  gate does not certify them. `pricing_complete` is `false` when a model has no rate, a call reported
+  incomplete token counts, or the log could not be read; an unreadable log is shown as N/A, never $0;
 - `limitations`, `gap_ids`, `status` (including `review_complete`, true only for a `COMPLETE`
   review that is not `review_incomplete` and has no `gap` limitation), `provenance` and `notices`.
 

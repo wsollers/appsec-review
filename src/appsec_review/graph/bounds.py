@@ -149,5 +149,17 @@ def fact_bounds_destination(family: str, result: Mapping[str, Any] | None,
     return _no(f"{family} facts do not bound a destination")
 
 
-__all__ = ["BOUNDS_RULE", "GuardBound", "destination_bytes", "fact_bounds_destination", "guard_bounds_destination",
-           "range_bounds_destination", "sink_destination_bytes"]
+def compiled_function_has_no_guard(payload: Mapping[str, Any]) -> bool:
+    """True only when a dissected ``binary_function`` was read and holds no conditional branch.
+
+    The dissection also publishes an empty ``dominating_guards`` list for a function whose control flow it did not
+    read, so the empty list alone never shows that a guard is absent.
+    """
+    guards, cfg = payload.get("dominating_guards"), payload.get("cfg_summary")
+    return (isinstance(guards, (list, tuple)) and not guards and isinstance(cfg, Mapping)
+            and _integer(cfg.get("block_count")) and cfg["block_count"] >= 1
+            and _integer(cfg.get("cyclomatic_complexity")) and cfg["cyclomatic_complexity"] == 1)
+
+
+__all__ = ["BOUNDS_RULE", "GuardBound", "compiled_function_has_no_guard", "destination_bytes", "fact_bounds_destination",
+           "guard_bounds_destination", "range_bounds_destination", "sink_destination_bytes"]

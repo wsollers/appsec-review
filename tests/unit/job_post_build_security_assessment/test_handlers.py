@@ -445,6 +445,9 @@ def test_handler_executes_native_family_na_and_blocked_cases_and_reuses_shards(t
     _write_elf64_with_dep(obj, executable=False)
     archive = case_root / "build" / "libapp.a"
     _write_archive(archive)
+    # Cargo leaves the same static library twice, as libx-<hash>.a and libx.a.
+    archive_copy = case_root / "build" / "libapp-copy.a"
+    archive_copy.write_bytes(archive.read_bytes())
     for variant in ("var_a", "var_b"):
         dup = case_root / "build" / variant / "dup.cpp.o"
         dup.parent.mkdir(parents=True)
@@ -604,6 +607,8 @@ def test_handler_executes_native_family_na_and_blocked_cases_and_reuses_shards(t
         manifest_path=run_root / pub["index_manifest"]["path"],
         manifest_sha256=pub["index_manifest"]["sha256"],
     )
+    members = core.find(name="member.o", indexes=("build_security",))["results"]
+    assert len({item["identity"] for item in members}) == 2
     dups = core.find(name="dup.cpp.o", indexes=("build_security",))["results"]
     assert len(dups) == 2
     for item in dups:

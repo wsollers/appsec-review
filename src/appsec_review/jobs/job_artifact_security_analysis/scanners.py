@@ -546,7 +546,9 @@ class ContainerScannerRunner:
                 return {"stdout": b"", "stderr": gap.encode(), "exit_code": None, "timed_out": False,
                         "truncated": False, "precondition_gap": gap, "tool_identity": identity,
                         "execution_receipt": None}
-        effective_timeout = min(timeout, tool.timeout_seconds)
+        # A tool.toml may allow longer than the central policy in its [execution] section.
+        tool_timeout = tool.metadata.get("execution", {}).get("timeout_seconds", tool.timeout_seconds)
+        effective_timeout = min(timeout, int(tool_timeout))
         effective_output_bytes = min(limit, tool.output_bytes)
         parser_limit = min(self.parser_input_limit_bytes, PARSER_BYTE_LIMIT)
         raw_sha = artifact.get("sha256")

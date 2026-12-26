@@ -68,6 +68,7 @@ from appsec_review.config.windows_build_script import (
     parse_windows_build_script,
     parse_windows_build_scripts,
 )
+from appsec_review.config.cmake_recipes import parse_cmake_recipe_preference
 from appsec_review.config.windows_msvc import parse_windows_msvc
 from appsec_review.jobs.build_discovery import (
     copied_source_symlink, ensure_declared_build_dir, native_build_capability_gap, validate_build_recipe,
@@ -1736,6 +1737,7 @@ def _validate_config(context, _result) -> None:
     parse_windows_msvc(context.config.settings.get("windows_msvc"))
     parse_windows_build_script(context.config.settings.get("windows_build_script"), allow_host_paths=True)
     parse_windows_build_scripts(context.config.settings.get("windows_build_scripts"), allow_host_paths=True)
+    parse_cmake_recipe_preference(context.config.settings.get("cmake_recipe_preference"))
     parse_build_repair_bounds(context.config.settings.get("repair_bounds"))
     expected = ("plan", "image", "static_dispatch", "probe", "build_dispatch", "acceptance")
     if tuple(context.config.steps) != expected:
@@ -1851,11 +1853,14 @@ def _reuse_accepted_repair(unit: UnitContext, action: Mapping[str, Any], base_id
 
 
 def _deterministic_native_recipe(unit: UnitContext, action: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    if action.get("family") != "native" or action.get("build_system") != "cmake":
-        return None
     # A selected recipe's directory, target/options and output requirements are one
     # contract. The marker-derived default is only a fallback, not a rewrite.
-    if action.get("recipe") is not None:
+    return None if action.get("recipe") is not None else _full_cmake_recipe(unit, action)
+
+
+def _full_cmake_recipe(unit: UnitContext, action: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The offline build of every default target, derived from the accepted CMake marker alone."""
+    if action.get("family") != "native" or action.get("build_system") != "cmake":
         return None
     root = str(action["root"])
     source = _safe_root(unit.job.target_root or Path(), root)
@@ -1881,6 +1886,66 @@ def _deterministic_native_recipe(unit: UnitContext, action: Mapping[str, Any]) -
     if errors:
         raise ValueError("deterministic native recipe is invalid: " + "; ".join(errors))
     return recipe
+
+
+def _replace_planner_cmake_recipes(
+    unit: UnitContext, actions: Sequence[Mapping[str, Any]], bound: list[dict[str, Any]], *,
+    planned: set[str], preference: str, bind,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Use the offline full build where the planner's CMake recipe is refused or not preferred.
+
+    The accepted refinement judges both recipes, so a replacement never trades a build the
+    rules admit for one they refuse. An admitted recipe stays exactly as planned unless the
+    operator prefers the full build.
+    """
+    from appsec_review.jobs.build_topology_artifacts import load_refinement
+
+    def blockers(values: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
+        refinement = load_refinement(unit.job.run_root, values[0]["topology_refinement"])
+        return {item["build_unit_id"]: list(item["blockers"]) for item in refinement["units"]}
+
+    if not planned:
+        return bound, []
+    refused = blockers(bound)
+    full_builds = {
+        action["build_unit_id"]: recipe for action in actions
+        if action["build_unit_id"] in planned
+        and (refused[action["build_unit_id"]] or preference == "full_build")
+        and (recipe := _full_cmake_recipe(unit, action)) is not None
+    }
+    if not full_builds:
+        return bound, []
+
+    def replace(uids: set[str]) -> list[dict[str, Any]]:
+        return bind([
+            {**action, "recipe": dict(full_builds[action["build_unit_id"]]),
+             "recipe_provenance": "deterministic-cmake-marker"}
+            if action["build_unit_id"] in uids else action
+            for action in actions
+        ])
+
+    result = replace(set(full_builds))
+    unusable = blockers(result)
+    accepted = {uid for uid in full_builds if not unusable[uid]}
+    if accepted != set(full_builds):
+        result = replace(accepted) if accepted else bound
+    planner_recipes = {action["build_unit_id"]: action["recipe"] for action in actions}
+    records = []
+    for uid in sorted(full_builds):
+        record = {
+            "build_unit_id": uid,
+            "outcome": "replaced" if uid in accepted else "kept",
+            "reason": "planner_recipe_refused" if refused[uid] else "full_build_preferred",
+            "planner_recipe_blockers": refused[uid],
+            "full_build_blockers": unusable[uid],
+            "planner_recipe": dict(planner_recipes[uid]),
+            "planner_recipe_sha256": hashlib.sha256(canonical_json(planner_recipes[uid])).hexdigest(),
+        }
+        records.append(record)
+        unit.job.events.write(
+            "CMAKE_RECIPE_SELECTED", unit_id=unit.unit_id,
+            **{key: value for key, value in record.items() if key != "planner_recipe"})
+    return result, records
 
 
 _PHP_EXTENSION = re.compile(r"PHP_NEW_EXTENSION\(\s*\[?([A-Za-z_][A-Za-z0-9_]{0,63})\]?")
@@ -2117,9 +2182,20 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
             if not binding and uid not in refusals and uid in selected_promotions:
                 resolved_actions[-1]["recipe"] = selected_promotions[item["build_unit_id"]]["recipe"]
         from appsec_review.jobs.build_topology_artifacts import bind_actions
-        resolved_actions = bind_actions(
-            unit.job.run_root, resolved_actions, policy=unit.job.config.settings["build_selection"],
-            releases=unit.job.review_policy.releases.view())
+
+        def bind(values: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+            return bind_actions(
+                unit.job.run_root, values, policy=unit.job.config.settings["build_selection"],
+                releases=unit.job.review_policy.releases.view())
+
+        resolved_actions, recipe_replacements = _replace_planner_cmake_recipes(
+            unit, resolved_actions, bind(resolved_actions),
+            planned={str(item["build_unit_id"]) for item in resolved_actions
+                     if item.get("build_system") == "cmake" and item["build_unit_id"] not in selected_promotions
+                     and str(item.get("recipe_provenance", "")).startswith("accepted-inference")},
+            preference=parse_cmake_recipe_preference(
+                unit.job.config.settings.get("cmake_recipe_preference")),
+            bind=bind)
         from appsec_review.applicability import secondary_capture_authority_decision
         primary_units = {
             (str(item.get("root")), str(item.get("family"))): str(item["build_unit_id"])
@@ -2185,6 +2261,7 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
             relationships=accepted["build_topology"].get("relationships", ()),
             variants=unit.job.config.settings.get("variants", {}), accepted_graph=accepted_graph)
         return {"actions": actions, "execution_graph": graph, **({"windows_refusals": refusals} if refusals else {}),
+                **({"recipe_replacements": recipe_replacements} if recipe_replacements else {}),
                 "scanner_selections": accepted["scanner_selections"],
                 "action_count": len(actions), "processing_decisions": decisions,
                 "terminal_status": "GAP" if gaps else "SUCCEEDED", "gaps": gaps}
@@ -2589,10 +2666,17 @@ def build_job(*, executor_factory=None, image_resolver_factory=None, unity_execu
             processing_decisions.append(decision.as_dict())
         processing_gaps = [f"{item['project_id']}: {item['reason_code']}"
                            for item in processing_decisions if item.get("disposition") == "GAP"]
+        recipe_replacements = unit.output("plan.load_recipes").get("recipe_replacements", [])
+        gaps.extend(
+            f"{item['build_unit_id']}: full CMake build preferred but refused: "
+            + "; ".join(item["full_build_blockers"])
+            for item in recipe_replacements
+            if item["outcome"] == "kept" and item["reason"] == "full_build_preferred")
         document = {"schema": SCHEMA, "source_fingerprint": unit.job.source_fingerprint, "images": images,
                     "execution_mode": "iterative",
                     "execution_graph": unit.output("plan.load_recipes")["execution_graph"],
                     "execution_actions": execution_actions,
+                    **({"recipe_replacements": recipe_replacements} if recipe_replacements else {}),
                     "probes": probes, "probe_receipts": receipts,
                     "static_dispatches": [item for value in static.values() for item in value["dispatches"]],
                     "build_dispatches": [item for value in builds.values() for item in value["dispatches"]],

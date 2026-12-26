@@ -34,6 +34,7 @@ from appsec_review.debug_symbols.inlining import (
     MAX_COMPILED_DEBUG_RECORDS,
     build_compiled_debug_layouts,
 )
+from appsec_review.graph.bounds import compiled_function_has_no_guard
 from appsec_review.guidance.compose import compose_bundle, load_registry, pin_bundle, render_prompt
 from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest
 from appsec_review.inference.cyber_filter import is_cyber_policy_rejection, is_cyber_refusal_exception
@@ -2554,6 +2555,7 @@ def build_inline_binary_dissection_context(
     *,
     max_functions: int = 8,
     meta_out: dict[str, dict[str, Any]] | None = None,
+    gaps_out: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
     """Fetch SAST-blind ``peelf_dissection`` binary_function and DWARF/PDB layout/inline facts."""
     if raw_core is None or max_functions <= 0:
@@ -2700,7 +2702,9 @@ def build_inline_binary_dissection_context(
                     "has_stack_canary": has_canary,
                     "has_ibt_endbr": has_ibt,
                     "local_buffers": local_buffers,
-                    "dominating_guards": dominating_guards,
+                    "dominating_guards": (
+                        dominating_guards if dominating_guards or compiled_function_has_no_guard(payload) else None
+                    ),
                     "decompiled_pseudo_c": pseudo_c,
                 }
                 sort_key = (src_file, src_line or 0, fn_name, eid)
@@ -2744,9 +2748,12 @@ def build_inline_binary_dissection_context(
                     source_paths=native_paths,
                     max_records=MAX_COMPILED_DEBUG_RECORDS,
                     max_bytes=MAX_COMPILED_DEBUG_BYTES,
+                    gaps_out=gaps_out,
                 )
-        except _DEBUG_SYMBOL_LOOKUP_ERRORS:
+        except _DEBUG_SYMBOL_LOOKUP_ERRORS as exc:
             raw_dwarf_recs = []
+            if gaps_out is not None:
+                gaps_out.append(f"debug symbol layout lookup failed ({type(exc).__name__})")
 
         for drec in raw_dwarf_recs:
             if len(dwarf_records) >= MAX_COMPILED_DEBUG_RECORDS:
@@ -5210,7 +5217,16 @@ class ClubManager:
             if hit is not None:
                 return [dict(item) for item in hit[0]], hit[1]
             meta_found: dict[str, dict[str, Any]] = {}
-            computed = build_inline_binary_dissection_context(self._core, all_paths, meta_out=meta_found)
+            lookup_gaps: list[str] = []
+            computed = build_inline_binary_dissection_context(
+                self._core, all_paths, meta_out=meta_found, gaps_out=lookup_gaps
+            )
+            scope_id = all_paths[0] if all_paths else self._unit_id
+            for text in lookup_gaps:
+                self._add_gap(producer_gap(
+                    GapCode.INPUT_UNAVAILABLE, f"{text} (files: {', '.join(all_paths)})"[:500],
+                    unit_id=self._unit_id, scope_id=scope_id, retryable=False,
+                ))
             with self._lock:
                 if meta_found:
                     self._entity_meta_cache.update(meta_found)
