@@ -309,10 +309,15 @@ authenticated database boundary. They retain producer gaps, deadlines, bounded d
 cursor identity. Failure to find a path within a bound does not prove nonreachability; neither a
 slice nor a syntactic fallback supplies an independent semantic security verdict.
 
-Both tools load the published graph into memory, about 5 KB per node or edge. A graph above
-800,000 nodes and edges is not loaded: the tools return no results and the coverage gap
-`alternate_cpg_query_memory_bound` with that limit (T-5300). The published shard and JSONL stay
-complete, and the reporting consumers that stream them are not affected.
+A large graph can't be read within one lookup's deadline. The review club and the inference review
+therefore build a compact lookup index once, before their first lookup, at
+`data/indexing/graph-lookup/<shard sha256>.v1.sqlite`; every process of the run shares it read-only.
+It says only how nodes and edges connect: returned records still come from the published shard, and
+the same shard filters and index selection apply. A failed build fails the job. A missing or
+different index makes a lookup answer with a named gap, never with "no path".
+The index is staged and sorted on disk, so neither its build nor a lookup needs memory in proportion to
+the graph, and no graph size is refused. SQLite sorts in the temporary directory: plan space there and
+beside the index.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |

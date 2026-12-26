@@ -8,10 +8,7 @@ import json
 import re
 import sqlite3
 from threading import RLock
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Sequence
-
-if TYPE_CHECKING:  # pragma: no cover
-    from appsec_review.jobs.job_code_graph_index.alternate_cpg import CpgRuntimeIndex
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 DEFAULT_QUERY_CACHE_MAX_ENTRIES = 2_048
 DEFAULT_QUERY_CACHE_MAX_BYTES = 32 * 1024 * 1024
@@ -368,10 +365,6 @@ class ShardRouter:
         self._lock = RLock()
         self._profiles: dict[tuple[tuple[str, str, str], tuple[int, ...]], ShardRouteProfile] = {}
         self._shard_gaps: dict[tuple[tuple[str, str, str], tuple[int, ...], bool], tuple[str, ...]] = {}
-        self._cpg_cache: dict[
-            tuple[tuple[str, str, str], tuple[int, ...]],
-            tuple[dict[str, Any], CpgRuntimeIndex, tuple[str, ...]],
-        ] = {}
         self._build_security_cache: dict[
             tuple[tuple[str, str, str], tuple[int, ...]],
             BuildSecurityShardIndex,
@@ -391,8 +384,6 @@ class ShardRouter:
                 self._profiles.pop(k, None)
             for k in [k for k in self._shard_gaps if k[0] == shard_key]:
                 self._shard_gaps.pop(k, None)
-            for k in [k for k in self._cpg_cache if k[0] == shard_key]:
-                self._cpg_cache.pop(k, None)
             for k in [k for k in self._build_security_cache if k[0] == shard_key]:
                 self._build_security_cache.pop(k, None)
             if shard_key[0] == "precomputed":
@@ -602,25 +593,6 @@ class ShardRouter:
         summarized = summarize_shard_coverage_gaps(raw)
         with self._lock:
             return self._shard_gaps.setdefault(gkey, summarized)
-
-    def get_cpg(
-        self,
-        shard_key: tuple[str, str, str],
-        stamp: tuple[int, ...],
-    ) -> tuple[dict[str, Any], CpgRuntimeIndex, tuple[str, ...]] | None:
-        return self._cpg_cache.get((shard_key, stamp))
-
-    def put_cpg(
-        self,
-        shard_key: tuple[str, str, str],
-        stamp: tuple[int, ...],
-        cpg: dict[str, Any],
-        runtime_index: CpgRuntimeIndex,
-        gaps: Sequence[str],
-    ) -> tuple[dict[str, Any], CpgRuntimeIndex, tuple[str, ...]]:
-        val = (cpg, runtime_index, tuple(gaps))
-        with self._lock:
-            return self._cpg_cache.setdefault((shard_key, stamp), val)
 
     def get_build_security_index(
         self,

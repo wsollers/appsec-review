@@ -515,7 +515,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5296 | [Complete the source-only judgment after its first reviews](#t-5296-complete-the-source-only-judgment-after-its-first-reviews) | review | open |
 | T-5297 | [Build parallel Windows tool containers to eliminate WSL Plan 9 I/O overhead](#t-5297-build-parallel-windows-tool-containers-to-eliminate-wsl-plan-9-io-overhead) | windows | open |
 | T-5298 | [Support target text that is not UTF-8 in remediation patches and build descriptors](#t-5298-support-target-text-that-is-not-utf-8-in-remediation-patches-and-build-descriptors) | evidence | open |
-| T-5300 | [Answer CPG slice and call-path queries from the shard instead of memory](#t-5300-answer-cpg-slice-and-call-path-queries-from-the-shard-instead-of-memory) | graph | open |
+| T-5300 | [Answer CPG slice and call-path queries from the shard instead of memory](#t-5300-answer-cpg-slice-and-call-path-queries-from-the-shard-instead-of-memory) | graph | done (2026-12-26, fix/cpg-lookup-index) |
 
 ## Active entries
 
@@ -6878,7 +6878,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 ### T-5300 — Answer CPG slice and call-path queries from the shard instead of memory
 
-- **State:** open
+- **State:** done (2026-12-26, fix/cpg-lookup-index)
 - **Area:** graph
 - **Why:** `query_cpg_slice` and `query_call_paths` load the whole published Alternate CPG into Python objects, about 5 KB per node or edge (812 MB measured for 154,000 rows). A very large C++ target publishes millions of rows, which no worker can hold, so the loader refuses more than `_MAX_LOADED_CPG_ROWS` (800,000) and both tools answer with no results and the gap `alternate_cpg_query_memory_bound`. The published graph is complete; only these two queries are lost for such a target.
 - **Scope:** answer both tools from the shard's own tables: name and path lookup through an indexed column or the shard's search table, neighbours through the relation indexes, precomputed paths by key, with the existing depth, hop, state and deadline bounds. Keep the result ids, ordering, cursors and gaps the same as the in-memory path. Then remove the row bound.

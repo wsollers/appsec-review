@@ -492,7 +492,12 @@ def review_context(*, run_root: Path, run_id: str, attempt_root: Path, repositor
     registry = load_registry(root)
     core = RetrievalCore(Path(run_root).parent, run_id, manifest_sha256=manifest_sha256,
                          manifest_path=manifest_path, limits=_REVIEW_RETRIEVAL_LIMITS)
-    core.warm_shard_digests()
+    try:
+        core.warm_shard_digests()
+        core.prepare_graph_lookup()
+    except BaseException:
+        core.close()
+        raise
     index_names = review_index_names(core.manifest["indexes"])
     query_sets = set(_read(Path(run_root), scope_out["artifact"])["query_sets"])
     resolved_semaphore = (
@@ -715,6 +720,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                              limits=_REVIEW_RETRIEVAL_LIMITS)
         try:
             core.warm_shard_digests()
+            core.prepare_graph_lookup()
             collection = sorted_collection(triaged_collection(unit, scope))
             package_settings = PackageSettings.from_review_settings(settings)
             blind_hunt = bool(settings.lanes.hunt_scanner_blind)
@@ -893,6 +899,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             )
             try:
                 core.warm_shard_digests()
+                core.prepare_graph_lookup()
                 collection = triaged_collection(unit, scope)
                 with retrieval_caller(job_id=JOB_ID, caller_kind="package_assembly", if_unset=True):
                     computed_assembly = assemble_packages(

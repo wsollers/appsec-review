@@ -65,6 +65,7 @@ _FAIL_CLOSED_CLASS_SUFFIXES = (
     "PolicyError",
     "UnitOutputContractError",
     "JobStoppedByFaultError",
+    "GraphLookupBuildError",
 )
 
 _FAIL_CLOSED_VALUE_ERROR_SUBSTRINGS = (

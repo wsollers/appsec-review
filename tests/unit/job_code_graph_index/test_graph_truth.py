@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import asdict, replace
 import hashlib
 import json
+from pathlib import Path
 import sqlite3
 
 import pytest
@@ -13,7 +14,7 @@ import pytest
 from appsec_review.indexing.store import ShardSet
 from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
 from appsec_review.retrieval import IndexBuilder, IndexIdentity, write_manifest
-from appsec_review.retrieval.core import RetrievalCore
+from appsec_review.retrieval.core import RetrievalCore, RetrievalLimits
 from appsec_review.storage import file_sha256
 from tests.graph.test_normalize import SNAPSHOT, SOURCE_BYTES, TARGET_PATH, _normalize
 
@@ -487,8 +488,10 @@ def _query_core(tmp_path, cpg, **kwargs):
     manifest = root / "manifest.json"
     write_manifest(manifest, run_id=root.name, target_snapshot=cpg["target_snapshot"],
                    target_root=tmp_path, indexes=[identity])
-    return RetrievalCore(tmp_path, root.name, manifest_path=manifest,
+    core = RetrievalCore(tmp_path, root.name, manifest_path=manifest,
                          manifest_sha256=file_sha256(manifest), **kwargs)
+    core.prepare_graph_lookup()
+    return core
 
 
 def _chain():
@@ -499,6 +502,112 @@ def _chain():
                      "target_id": dst["node_id"], "resolution_tier": "syntactic_fallback"}
                     for i, (src, dst) in enumerate(((a, b), (b, c)))]
     return cpg, a
+
+
+def _layered_graph(functions=40, sinks=3):
+    """Two languages, guarded calls, several entry points and sinks."""
+    declarations = [{**item, "language": language, "location": {**item["location"], "path": path}}
+                    for path, language in (("app.py", "python"), ("app.cpp", "cpp"))
+                    for item in _functions(*(f"{language}_{index}" for index in range(functions)))]
+    cpg = alt.synthesize_alternate_cpg(symbol_declarations=[
+        {**item, "identity": f"{item['identity']}-{item['language']}"} for item in declarations])
+    cpg["edges"], cpg["paths"] = [], []
+    for language in ("python", "cpp"):
+        nodes = sorted((node for node in cpg["nodes"] if node["language"] == language),
+                       key=lambda node: node["start_line"])
+        for index, node in enumerate(nodes):
+            node["is_entrypoint"] = index % 7 == 0
+            if index >= functions - sinks:
+                node.update(node_kind="sink", sink_class=f"class_{index % 2}")
+            for step in (1, 3):
+                if index + step < functions and index < functions - sinks:
+                    cpg["edges"].append({
+                        "edge_id": f"{language}-{index}-{step}", "edge_kind": "CALLS", "source_id": node["node_id"],
+                        "target_id": nodes[index + step]["node_id"], "resolution_tier": "syntactic_fallback",
+                        "line": node["start_line"], "path": node["path"],
+                        "guard_dominators": [{"node_id": node["node_id"], "branch": bool(index % 2)}]
+                        if step == 3 else []})
+    return cpg
+
+
+def test_lookups_answer_from_disk_what_the_graph_in_memory_answers(tmp_path):
+    cpg = _layered_graph()
+    core = _query_core(tmp_path, cpg, limits=RetrievalLimits(max_results=100))
+    ids = {node["name"]: node["node_id"] for node in cpg["nodes"]}
+
+    searches = [
+        {}, {"language": "cpp"}, {"entrypoint_only": True}, {"sink_class": "class_1"},
+        {"sink_class": "class_0", "language": "python", "entrypoint_only": True}, {"sink_class": "absent"},
+        {"source": "python_30"}, {"sink": "cpp_39"}, {"source": "cpp_30", "sink": "cpp_38"},
+    ]
+    found = 0
+    for search in searches:
+        arguments = {"source": None, "sink": None, "sink_class": None, "entrypoint_only": False, "language": None,
+                     **search}
+        diagnostics = {}
+        paths = alt.find_interprocedural_paths(cpg, max_hops=8, max_paths=50, diagnostics=diagnostics, **arguments)
+        response = core.query_call_paths(max_hops=8, limit=20, **arguments)
+        assert [{key: path[key] for key in paths[0]} for path in response["results"]] == paths[:20], search
+        assert all(any(gap in item for item in response["coverage_gaps"]) for gap in diagnostics["gaps"])
+        found += len(paths)
+    assert found > 20
+
+    for criterion in ({"criterion_node_id": ids["cpp_20"]}, {"path": "app.py"}, {"line": 40},
+                      {"path": "app.cpp", "line": 61}, {"function_name": "python_12"}):
+        for direction in ("forward", "backward"):
+            expected = alt.compute_cpg_slice(cpg, direction=direction, max_depth=3, max_nodes=1024, **criterion)
+            response = core.query_cpg_slice(direction=direction, max_depth=3, limit=100, **criterion)
+            assert expected["nodes"]
+            assert ([(node["node_id"], node["distance"]) for node in response["results"]]
+                    == [(node["node_id"], node["distance"]) for node in expected["nodes"]])
+
+
+def test_lookup_memory_does_not_follow_the_graph(tmp_path, monkeypatch):
+    import tracemalloc
+
+    # Both graphs have more entry points than a search may hold.
+    monkeypatch.setattr(alt, "MAX_PATH_FRONTIER", 14)
+    monkeypatch.setattr(alt, "MAX_PATH_STATES", 14)
+    peaks = []
+    for functions in (100, 1000):
+        root = tmp_path / str(functions)
+        root.mkdir()
+        core = _query_core(root, _layered_graph(functions))
+        calls = (lambda: core.query_call_paths(sink=f"cpp_{functions - 1}", max_hops=3, limit=5),
+                 lambda: core.query_call_paths(entrypoint_only=True, language="cpp", max_hops=1, limit=5),
+                 lambda: core.query_cpg_slice(function_name="cpp_30", max_depth=2, limit=5))
+        for call in calls:
+            call()
+        tracemalloc.start()
+        try:
+            assert calls[0]()["results"] and calls[2]()["results"]
+            calls[1]()
+            peaks.append(tracemalloc.get_traced_memory()[1])
+        finally:
+            tracemalloc.stop()
+    assert peaks[1] < peaks[0] * 1.5
+
+
+def test_lookups_reuse_the_verified_digest_but_notice_a_changed_graph(tmp_path, monkeypatch):
+    from appsec_review.storage import validation
+
+    core = _query_core(tmp_path, _layered_graph())
+    shard, = (path for path in core.run_root.rglob("*.sqlite") if "graph-lookup" not in path.parts)
+    hashed = []
+    original = validation.file_sha256
+    monkeypatch.setattr(validation, "file_sha256", lambda path, *args: hashed.append(Path(path).name)
+                        or original(path, *args))
+    for _ in range(2):
+        assert core.query_cpg_slice(path="app.cpp")["results"]
+        assert core.query_call_paths(sink="cpp_39")["results"]
+    assert shard.name not in hashed
+
+    shard.chmod(0o644)
+    data = bytearray(shard.read_bytes())
+    data[-1] ^= 1
+    shard.write_bytes(data)
+    with pytest.raises(ValueError):
+        core.query_cpg_slice(path="app.cpp")
 
 
 def test_query_adapter_preserves_saved_slice_depth_and_cut_gaps(tmp_path):
@@ -518,7 +627,7 @@ def test_query_adapter_checks_deadline_inside_python_traversal(tmp_path, query):
         frame = inspect.currentframe()
         try:
             while frame:
-                if frame.f_code.co_name in {"find_interprocedural_paths", "compute_cpg_slice"}:
+                if frame.f_code.co_name in {"interprocedural_path_chains", "walk_cpg_slice"}:
                     return 3.0
                 frame = frame.f_back
             return 0.0
@@ -573,6 +682,7 @@ def test_legacy_alternate_shard_reads_do_not_infer_exactness(tmp_path):
     write_manifest(manifest, run_id=root.name, target_snapshot=cpg["target_snapshot"],
                    target_root=tmp_path, indexes=[IndexIdentity(**identity)])
     core = RetrievalCore(tmp_path, root.name, manifest_path=manifest, manifest_sha256=file_sha256(manifest))
+    core.prepare_graph_lookup()
     paths = core.query_call_paths(source="a", sink="c")
     assert len(paths["results"]) == 1
     assert not paths["results"][0]["exact"]

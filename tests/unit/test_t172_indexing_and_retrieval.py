@@ -545,6 +545,7 @@ def test_t172_retrieval_core_all_ten_query_methods_over_immutable_shards(tmp_pat
     })
 
     core = RetrievalCore(runs, RUN_ID)
+    core.prepare_graph_lookup()
     assert len(core.query_cfg_function(function_name="check")["results"]) == 1
     assert len(core.query_guard_dominators(path="src/auth.py", line=3, polarity="null_check")["results"]) == 1
     assert len(core.query_cpg_slice(path="src/auth.py", line=3, direction="backward")["results"]) >= 1

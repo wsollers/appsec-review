@@ -1834,6 +1834,7 @@ def _aggregate_run_metrics(run_root: Path) -> Mapping[str, Any]:
     duplicate_lifecycle_records = 0
     lifecycle_conflicts = []
     retrieval_queries: dict[str, Any] = {"count": 0, "route_hits": 0, "route_lookups": 0}
+    retrieval_failures: Counter[str] = Counter()
     # A null subtotal denotes no measurement, not zero opens on legacy events.
     shard_metrics = ("shards_candidate", "shards_opened", "snapshot_cache_hits", "snapshot_cache_misses")
     for key in shard_metrics:
@@ -1963,6 +1964,11 @@ def _aggregate_run_metrics(run_root: Path) -> Mapping[str, Any]:
             dispositions[str(disposition)] += 1
         if record["event_type"] in {"TOOL_INVOCATION_COMPLETED", "MCP_TOOL_COMPLETED"}:
             tool_calls[str(details.get("tool_id") or details.get("mcp_tool") or "unknown")] += 1
+        if record["event_type"] in {"RETRIEVAL_QUERY", "RETRIEVAL_SUBOP_COMPLETED"}:
+            for failed, reason in ((details.get("status") == "timeout", "timeout"),
+                                   (details.get("graph_lookup") == "unavailable", "graph_lookup_unavailable")):
+                if failed:
+                    retrieval_failures[f"{details.get('mcp_tool') or 'unknown'}:{reason}"] += 1
         if record["event_type"] == "RETRIEVAL_QUERY":
             retrieval_queries["count"] += 1
             if type(details.get("route_cache_hit")) is bool:
@@ -2100,6 +2106,7 @@ def _aggregate_run_metrics(run_root: Path) -> Mapping[str, Any]:
             "dispositions": dict(sorted(dispositions.items())),
             "tool_calls": dict(sorted(tool_calls.items())),
             "retrieval_queries": retrieval_queries,
+            "retrieval_failures": dict(sorted(retrieval_failures.items())),
             "finding_states": dict(sorted(finding_states.items())),
             "duration_ms_by_event": dict(sorted(durations_ms.items())),
             "model_tokens": dict(sorted(tokens.items())),
