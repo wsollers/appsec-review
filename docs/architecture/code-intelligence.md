@@ -252,6 +252,12 @@ The syntax and graph producers expose
 `query_cfg_function`, `query_guard_dominators`, `query_cpg_slice`, and `query_call_paths` through
 `RetrievalCore`.
 
+A path search has a budget of 1,024 states. When the precomputed search exceeds it, the job searches each
+affected language again in groups of 16 entry functions spread over the program. Each group gets the same
+budget, up to 262,144 states in total, and the groups give their paths in turn. Unexamined branches stay
+listed as `alternate_cpg_*_limit` gaps, and `alternate_cpg_paths_not_followed` names a language where no
+entry function has an outgoing call or flow edge. The interactive path tool keeps the single budget.
+
 ## Dataflow
 
 ```mermaid

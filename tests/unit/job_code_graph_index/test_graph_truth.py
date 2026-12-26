@@ -461,6 +461,78 @@ def test_path_work_is_bounded_even_when_no_sink_is_reached(monkeypatch):
     assert diagnostics["cuts"]["work_limit"] > 0
 
 
+def _many_starts(count, *, language="cpp", sink_every=1, calls=True):
+    """``count`` entry functions, each calling its own helper; every ``sink_every``-th helper calls a sink."""
+    nodes, edges = [], []
+    for index in range(count):
+        ids = [f"{language}:{role}:{index:05d}" for role in ("start", "helper", "sink")]
+        for node_id, kind in zip(ids, ("function", "function", "sink")):
+            nodes.append({"node_id": node_id, "node_kind": kind, "name": node_id, "path": f"{language}/{index:05d}.x",
+                          "start_line": 1, "language": language, "is_entrypoint": kind == "function" and ":start:" in node_id})
+        pairs = [ids[:2], ids[1:]] if index % sink_every == 0 else [ids[:2]]
+        edges += [{"edge_id": f"{source}>{target}", "edge_kind": "CALLS", "source_id": source, "target_id": target,
+                   "resolution_tier": "syntactic_fallback"} for source, target in pairs if calls]
+    return nodes, edges
+
+
+def _wide(nodes, edges, *, wide=True, max_paths=50):
+    diagnostics = {}
+    paths = alt.find_interprocedural_paths({"nodes": nodes, "edges": edges}, entrypoint_only=True, max_paths=max_paths,
+                                           diagnostics=diagnostics, wide=wide)
+    return paths, diagnostics
+
+
+def test_more_starts_than_one_search_may_hold_still_give_paths():
+    graph = _many_starts(alt.MAX_PATH_STATES + 200, sink_every=40)
+    assert _wide(*graph, wide=False)[0] == []
+
+    paths, diagnostics = _wide(*graph)
+
+    assert len(paths) == 31 and all(path["hop_count"] == 2 for path in paths)
+    assert diagnostics["cuts"] == {} and not diagnostics["truncated"] and diagnostics["gaps"] == []
+    assert _wide(*graph) == (paths, diagnostics)
+
+
+def test_a_search_inside_its_budget_is_not_widened():
+    nodes, edges = (python + cpp for python, cpp in zip(_many_starts(60, language="python"), _many_starts(90)))
+    assert _wide(nodes, edges, max_paths=200) == _wide(nodes, edges, wide=False, max_paths=200)
+    assert _wide(nodes, edges, max_paths=7) == _wide(nodes, edges, wide=False, max_paths=7)
+
+
+def test_wide_search_keeps_the_first_paths_and_shares_the_rest_between_languages(monkeypatch):
+    monkeypatch.setattr(alt, "MAX_PATH_STATES", 64)
+    monkeypatch.setattr(alt, "MAX_PATH_FRONTIER", 64)
+    graphs = _many_starts(200, language="cpp"), _many_starts(200, language="java"), _many_starts(5, language="python")
+    nodes, edges = ([item for graph in graphs for item in graph[part]] for part in (0, 1))
+    first, _ = _wide(nodes, edges, wide=False, max_paths=25)
+    assert [path["language"] for path in first] == ["python"] * 5
+
+    paths, diagnostics = _wide(nodes, edges, max_paths=25)
+
+    assert paths[:5] == first
+    assert Counter(path["language"] for path in paths) == {"cpp": 10, "java": 10, "python": 5}
+    assert len({path["path_id"] for path in paths}) == 25
+    assert set(diagnostics["cuts"]) == {"path_limit"} and diagnostics["truncated"]
+
+
+def test_wide_search_reports_starts_past_the_total_budget(monkeypatch):
+    monkeypatch.setattr(alt, "MAX_PATH_STATES", 64)
+    monkeypatch.setattr(alt, "MAX_PATH_FRONTIER", 64)
+    monkeypatch.setattr(alt, "MAX_WIDE_PATH_STATES", 100)
+    _, diagnostics = _wide(*_many_starts(200, sink_every=1000))
+    # Groups of 16 starts and their 16 helpers: four groups spend the budget, the rest is a gap.
+    assert diagnostics["cuts"] == {"frontier_limit": 200 - 4 * 16}
+    assert diagnostics["gaps"] == ["alternate_cpg_frontier_limit: 136 unexamined traversal branches"]
+
+
+def test_a_language_without_any_followed_call_says_so():
+    nodes, _ = _many_starts(alt.MAX_PATH_STATES + 1, calls=False)
+    paths, diagnostics = _wide(nodes, [])
+    assert paths == [] and diagnostics["truncated"]
+    assert diagnostics["gaps"] == ["alternate_cpg_paths_not_followed: cpp: no call or flow edge leaves any of "
+                                   f"{alt.MAX_PATH_STATES + 1} start functions"]
+
+
 def test_persisted_slice_depth_and_deadline_are_honored(tmp_path):
     cpg = alt.synthesize_alternate_cpg(symbol_declarations=_functions("a", "b", "c"),
                                      settings=alt.AlternateCpgSettings(max_slice_depth=1))
