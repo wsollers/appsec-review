@@ -302,6 +302,13 @@ max_window_lines = 240
 # Dedicated structured-output remediation retries per LLM turn/request before faulting or degrading.
 response_remediation_attempts = 3
 
+# How much runs at once. Counts set to "auto" start here and then follow what is measured: free memory,
+# processor load, the provider's rate-limit answers and its response time.
+[capacity]
+start_model_calls = 12           # calls per model at the start of a job
+host_memory_floor_mb = 4096      # available memory of the machine that new work never uses
+memory_reserve_mb = 1024         # kept free on top of that, and inside the container's own limit
+
 # A request that a Copilot model refuses goes unchanged to these models, one call each, in this
 # order, until one answers. The model that refused is skipped. An empty list switches this off,
 # for example to compare models. Other providers and other errors are not affected.

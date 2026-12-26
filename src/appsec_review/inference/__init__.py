@@ -16,6 +16,7 @@ from typing import Any
 # Initialize the runtime before transports load errors: its runner imports recording, while
 # the cancellation contract derives from runtime.execution_safety.ReviewStopped.
 from appsec_review.runtime import execution_safety as safety
+from appsec_review.runtime.capacity import send_model_call
 
 from . import anthropic_api, claude_cli, copilot_sdk, openai_api
 from ._copilot_worker import worker_scope
@@ -75,7 +76,7 @@ def infer(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) -
     repairable = False
     with safety.operation(f"inference.{request.provider}.{request.model}"):
         try:
-            result = send(request, timeout_seconds=timeout_seconds)
+            result = send_model_call(send, request, timeout_seconds)
             result = Usage.from_result(result).normalize(result)
         except CopilotRoutingError as exc:
             observe_inference_exception(request, exc)

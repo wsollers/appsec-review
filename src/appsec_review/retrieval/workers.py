@@ -35,6 +35,7 @@ from appsec_review.retrieval.core import (
     _ACTIVE_MCP, _CALLER, RetrievalCore, RetrievalGap, RetrievalIntegrityError, ShardGroup, _IndexGroups,
 )
 from appsec_review.retrieval.worker_process import CLOSE_GRACE_S, packed, unpacked_error
+from appsec_review.runtime import capacity
 
 RECHECK_S = 0.25  # A waiting lookup asks again after this time whether a worker may be added.
 OVERRUN_GRACE_S = 60.0  # A worker this far over its lookup's own time limit hangs and is killed.
@@ -479,7 +480,11 @@ class WorkerRetrievalCore(RetrievalCore):
         self.log = log if log is not None else PipelineLog(self.run_root)
 
     def workers_allowed(self, live: int, waiting: int) -> int:
-        chosen = self._own["workers_allowed"] or _DEFAULTS.get("workers_allowed") or self.lookups.system_allows
+        chosen = self._own["workers_allowed"] or _DEFAULTS.get("workers_allowed")
+        if chosen is None and capacity.dispatcher() is not None:
+            others = max(0, live_workers() - live)  # Workers of other views use the same memory.
+            return capacity.lookup_slots(live + others, waiting) - others
+        chosen = chosen or self.lookups.system_allows
         return chosen(live, waiting)
 
     def on_lookup(self, seconds: float, outcome: str) -> None:

@@ -32,6 +32,7 @@ from .efficacy_report import EfficacyReportSettings, parse_efficacy_report
 from .signing import SigningConfig, parse_signing
 from .inference_settings import InferenceSettings, parse_inference_settings
 from .turn_limits import TurnLimitSettings, parse_turn_limits
+from .capacity import CapacitySettings, parse_capacity
 
 from .loader import (
     BuildEnvironmentSettings, PlanningFeedbackSettings, ProposalBoundsSettings,
@@ -46,7 +47,7 @@ __all__ = [
     "BuildEnvironmentSettings", "PlanningFeedbackSettings", "ProposalBoundsSettings",
     "parse_bounded_settings", "parse_proposal_bounds",
     "InferenceSettings", "parse_inference_settings",
-    "TurnLimitSettings", "parse_turn_limits",
+    "TurnLimitSettings", "parse_turn_limits", "CapacitySettings", "parse_capacity",
     "BuildSelectionPolicy", "parse_build_selection",
     "BuildWorkspacePolicy", "parse_build_workspaces",
     "CbmcSettings", "EsbmcSettings", "CompilerTarget", "COMPILER_TARGET_TAG", "CBMC_TAG", "ESBMC_TAG", "NO_BUILD_TAG",
