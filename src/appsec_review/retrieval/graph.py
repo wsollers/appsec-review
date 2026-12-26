@@ -21,7 +21,7 @@ from appsec_review.graph.contract import (
     DEPTH_MODES, GRAPH_INDEX, MAX_TOOL_DEPTH, MAX_TOOL_LIMIT, MODE_FAMILY, MODE_SUBJECT_KINDS, QUERY_CODE_GRAPH,
     SINK_CLASS_MODES, SOURCE_CLASS_MODES, Dispatch, Family, GraphSettings, GuardState, Mode, SinkClass, SourceClass,
 )
-from appsec_review.retrieval._query_work import _QUERY
+from appsec_review.retrieval._query_work import _QUERY, read_packed
 from appsec_review.retrieval.cpg_index import (
     DiskCpgView, GraphLookupUnavailable, alternate_cpg_shards, open_graph_lookup,
     reuse_verified_digest,
@@ -37,6 +37,11 @@ _BASE = "SELECT e.*, l.*, {sort} AS sort_key FROM entities e LEFT JOIN locations
 _GUARD_ORDER = "CASE json_extract(e.payload_json, '$.result.guard_state') " + " ".join(
     f"WHEN '{state.value}' THEN {rank}" for rank, state in enumerate(GuardState)) + f" ELSE {len(GuardState)} END"
 _LAST = 2_147_483_647
+_LISTED = "IN (SELECT value FROM json_each(?))"
+UNRESOLVED_CANDIDATE = "unresolved_indirect_candidate"
+# More graph symbols than this under one name say nothing about which of them is the subject.
+_MAX_SAME_NAME = 1000
+_CALL_SITES_PER_READ = 5000
 _SORT = {
     Mode.PATHS: f"COALESCE(CAST(json_extract(e.payload_json, '$.result.hop_count') AS INTEGER), {_LAST})",
     Mode.GUARDS: _GUARD_ORDER,
@@ -81,6 +86,39 @@ def request_error(parameters: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _short_name(name: str) -> str:
+    """The unqualified function name, without a parameter list or template arguments."""
+    operator = name.rfind("operator")
+    if (operator == 0 or operator > 0 and name[operator - 1] in ": ") and not name[operator + 8:operator + 9].isalnum():
+        tail = name[operator:]
+        return "operator()" if tail.startswith("operator()") else tail.split("(", 1)[0].strip()
+    head, depth, kept = name.replace("(anonymous namespace)", ""), 0, []
+    for char in head:
+        if char == "<":
+            depth += 1
+        elif char == ">":
+            depth = max(0, depth - 1)
+        elif char == "(" and not depth:
+            break
+        elif not depth:
+            kept.append(char)
+    return "".join(kept).rsplit("::", 1)[-1].strip()
+
+
+def _same_file_in_another_spelling(rows: list[list[Any]], path: str) -> list[list[Any]]:
+    """The rows whose path (last column) is ``path`` apart from case and slashes, unless two files match.
+
+    Windows debug information does not keep the case or the slashes of the source tree.
+    """
+    wanted = path.replace("\\", "/").casefold()
+    found = [row for row in rows if row[3] and row[3].replace("\\", "/").casefold() == wanted]
+    return found if len({row[3] for row in found}) == 1 else []
+
+
+def _inexact(match: Mapping[str, Any] | None) -> bool:
+    return match is not None and not match["exact"]
+
+
 def _restore_paths(raw: Any, safe: Any) -> Any:
     """Graph step/condition locations keep their target-relative path.
 
@@ -112,6 +150,8 @@ class _GraphQuery:
         self.subject, self.subject_kind = subject, LogicalIdentity.parse(subject).kind
         self.depth, self.sink_class, self.source_class = depth, sink_class, source_class
         self.gaps: list[str] = []
+        # The graph's own symbols for the subject, each with how it was matched (None: the subject itself).
+        self.symbols: dict[str, dict[str, Any] | None] = {subject: None}
 
     # -- shards ---------------------------------------------------------------------------------
     def _shards(self, family: Family | None = None) -> list[Mapping[str, Any]]:
@@ -121,12 +161,14 @@ class _GraphQuery:
     def _subject_scopes(self, databases: Iterable[tuple[Mapping[str, Any], sqlite3.Connection]]) -> list[str]:
         """Scope ids the subject is known in, from graph fact payloads or shard producers."""
         scopes: set[str] = set()
+        subjects = json.dumps(sorted(self.symbols))
         for shard, database in databases:
             rows = database.execute(
                 "SELECT DISTINCT json_extract(e.payload_json, '$.scope.scope_id') AS scope FROM entities e "
-                "WHERE e.identity=? OR e.identity IN (SELECT target_id FROM relations WHERE source_id=?) "
-                "OR e.identity IN (SELECT source_id FROM relations WHERE target_id=?) LIMIT 8",
-                (self.subject, self.subject, self.subject)).fetchall()
+                f"WHERE e.identity {_LISTED} "
+                f"OR e.identity IN (SELECT target_id FROM relations WHERE source_id {_LISTED}) "
+                f"OR e.identity IN (SELECT source_id FROM relations WHERE target_id {_LISTED})",
+                (subjects, subjects, subjects)).fetchall()
             found = {str(row["scope"]) for row in rows if row["scope"]}
             if not found and rows:
                 producer_scope = (shard.get("producer") or {}).get("scope_id")
@@ -134,6 +176,93 @@ class _GraphQuery:
                     found.add(str(producer_scope))
             scopes |= found
         return sorted(scopes)
+
+    # -- subject symbols --------------------------------------------------------------------------
+    def _join_symbol_subject(self, databases: list[tuple[Mapping[str, Any], sqlite3.Connection]],
+                             deadline: float) -> None:
+        """Find the graph's own symbols for a function another producer identified.
+
+        Every producer derives its own symbol identity (debug symbols, target catalog, compiled graph,
+        clangd), but graph relations name only the graph's. The definition joins them: same file, line
+        and unqualified name. A name match without the line is kept, marked inexact.
+        """
+        self.core._check_deadline(deadline)
+        if any(database.execute("SELECT 1 FROM entities WHERE identity=? AND kind='symbol'",
+                                (self.subject,)).fetchone() for _, database in databases):
+            self.symbols = self._with_partners(databases, self.symbols)
+            return
+        entity = self._subject_entity()
+        if entity is not None:
+            location = entity.get("location") or {}
+            self.symbols.update(self._matching_symbols(
+                databases, deadline, str(entity.get("name") or ""), location.get("path"), location.get("start_line")))
+        self.symbols = self._with_partners(databases, self.symbols)
+        if any(database.execute("SELECT 1 FROM relations WHERE source_id=? OR target_id=? LIMIT 1",
+                                (self.subject, self.subject)).fetchone() for _, database in databases):
+            return
+        joined = [match for match in self.symbols.values() if match is not None]
+        if not joined:
+            self.gaps.append("the subject has no matching symbol in the accepted code graph; its "
+                             f"{self.mode.value} are unknown, not absent")
+        elif not any(match["exact"] for match in joined):
+            self.gaps.append("the subject is joined to the code graph by name, not by its definition line; rows "
+                             "may belong to another function of that name")
+
+    def _matching_symbols(self, databases, deadline: float, name: str, path: str | None,
+                          line: int | None) -> dict[str, dict[str, Any]]:
+        short = _short_name(name)
+        if not short:
+            return {}
+        in_file: list[list[Any]] = []
+        for _, database in databases:
+            self.core._check_deadline(deadline)
+            if path:
+                in_file += read_packed(
+                    database, "e.identity, e.name, l.start_line",
+                    "locations l CROSS JOIN entities e ON e.identity=l.entity_id "
+                    "WHERE l.path=? AND e.kind='symbol' AND instr(e.name, ?)", (path, short))
+        in_file = [row for row in in_file if _short_name(row[1]) == short]
+        # Only names equal to one of these are found: the name index cannot serve "ends with", and a shard
+        # may hold millions of symbols.
+        full = name.split("(", 1)[0].strip()
+        named: list[list[Any]] = []
+        if not in_file:
+            for _, database in databases:
+                self.core._check_deadline(deadline)
+                named += read_packed(
+                    database, "identity, name, start_line, path",
+                    "(SELECT e.identity, e.name, l.start_line, l.path FROM entities e LEFT JOIN locations l "
+                    f"ON l.entity_id=e.identity WHERE e.name {_LISTED} AND +e.kind='symbol' LIMIT ?)",
+                    (json.dumps(sorted({short, full, name})), _MAX_SAME_NAME + 1))
+            if path:
+                in_file = _same_file_in_another_spelling(named, path)
+        exact = [row for row in in_file if line is not None and row[2] == line]
+        if exact:
+            return {row[0]: {"method": "definition-line", "exact": True} for row in exact}
+        if in_file:
+            return {row[0]: {"method": "name-and-file", "exact": False} for row in in_file}
+        if "::" in name:
+            named = [row for row in named if row[1] in {full, name}]
+        if len({row[1] for row in named}) > 1 or len(named) > _MAX_SAME_NAME:
+            self.gaps.append(f"at least {len(named)} code graph symbols share the subject's name; none was chosen")
+            return {}
+        return {row[0]: {"method": "name-only", "exact": False} for row in named}
+
+    def _with_partners(self, databases, symbols: Mapping[str, dict[str, Any] | None]
+                       ) -> dict[str, dict[str, Any] | None]:
+        """``symbols`` plus the identities ``SAME_AS`` relations join them to."""
+        joined = dict(symbols)
+        listed = json.dumps(sorted(symbols))
+        for _, database in databases:
+            for source, target, exact, method in sorted(read_packed(
+                    database, "source_id, target_id, exact, json_extract(payload_json, '$.method') || ''",
+                    f"relations WHERE kind='SAME_AS' AND (source_id {_LISTED} OR target_id {_LISTED})",
+                    (listed, listed)), key=lambda row: (not row[2], row[0], row[1])):
+                known, other = (source, target) if source in symbols else (target, source)
+                match = symbols[known]
+                joined.setdefault(other, {"method": f"same-as:{method}",
+                                          "exact": bool(exact) and (match is None or match["exact"])})
+        return joined
 
     def _coverage_from_facts(self, shard: Mapping[str, Any], facts: Any) -> list[tuple[str, str, str | None]]:
         shard_id = str(shard.get("shard_id", "default"))
@@ -182,6 +311,10 @@ class _GraphQuery:
                     conn = stack.enter_context(closing(self.core._database(shard, deadline)))
                     opened_by_key[skey] = conn
                 return conn
+
+            if self.subject_kind is EntityKind.SYMBOL:
+                self._join_symbol_subject([(shard, ensure_open(shard)) for shard, _facts, prof in facts_by_shard
+                                           if EntityKind.SYMBOL.value in prof.entity_kinds], deadline)
 
             cached_scopes = router.get_graph_subject_scopes(stamps_key, self.subject) if use_router_cache else None
             if cached_scopes is not None:
@@ -244,11 +377,13 @@ class _GraphQuery:
     # -- subject-scoped selection ---------------------------------------------------------------
     def _subject_clause(self) -> tuple[str, list[Any]] | None:
         subject, kind, mode = self.subject, self.subject_kind, self.mode
+        symbols = json.dumps(sorted(self.symbols))
         contains = "e.identity IN (SELECT target_id FROM relations WHERE kind='CONTAINS' AND source_id=?)"
         if mode in {Mode.SINKS, Mode.ENTRY_POINTS}:
             if kind is EntityKind.SYMBOL:
-                return (f"({contains} OR json_extract(e.payload_json, '$.result.enclosing_function.symbol') = ?)",
-                        [subject, subject])
+                return ("(e.identity IN (SELECT target_id FROM relations WHERE kind='CONTAINS' AND source_id "
+                        f"{_LISTED}) OR json_extract(e.payload_json, '$.result.enclosing_function.symbol') {_LISTED})",
+                        [symbols, symbols])
             if kind is EntityKind.SOURCE_FILE:
                 path = self._subject_path()
                 return (f"({contains} OR l.path = ?)", [subject, path]) if path else None
@@ -268,7 +403,7 @@ class _GraphQuery:
             if kind is EntityKind.ENTRY_POINT:
                 return "json_extract(e.payload_json, '$.result.source.entry_point') = ?", [subject]
             if kind is EntityKind.SYMBOL:
-                return steps + "json_extract(s.value, '$.symbol') = ?)", [subject]
+                return steps + f"json_extract(s.value, '$.symbol') {_LISTED})", [symbols]
             path = self._subject_path()
             if not path:
                 return None
@@ -280,12 +415,16 @@ class _GraphQuery:
             return ("(json_extract(e.payload_json, '$.result.sink.sink_site') = ? OR e.identity IN "
                     "(SELECT source_id FROM relations WHERE kind='DERIVED_FROM' AND target_id=?))", [subject, subject])
         if mode is Mode.SUMMARY:
-            return ("(json_extract(e.payload_json, '$.result.function.symbol') = ? OR e.identity IN "
-                    "(SELECT source_id FROM relations WHERE kind='DERIVED_FROM' AND target_id=?))", [subject, subject])
+            return (f"(json_extract(e.payload_json, '$.result.function.symbol') {_LISTED} OR e.identity IN "
+                    f"(SELECT source_id FROM relations WHERE kind='DERIVED_FROM' AND target_id {_LISTED}))",
+                    [symbols, symbols])
         raise AssertionError(f"unhandled mode {mode}")  # pragma: no cover
 
     def _subject_entity(self) -> Mapping[str, Any] | None:
-        found = self.core.find(identity=self.subject, limit=1)["results"]
+        response = self.core.find(identity=self.subject, limit=1)
+        found = response["results"]
+        if not found and response.get("status") == "timeout":
+            raise sqlite3.OperationalError("interrupted")
         if not found:
             self.gaps.append(f"subject {self.subject_kind.value} was not found in accepted indexes")
             return None
@@ -391,86 +530,173 @@ class _GraphQuery:
 
     # -- callers / callees closure --------------------------------------------------------------
     def _closure(self, databases, deadline: float, bound: int) -> tuple[list[dict[str, Any]], bool]:
+        """Rows in order: proven call sites by depth, exact before inexact, then unresolved candidates."""
+        rows, truncated, touched = self._proven_sites(databases, deadline, bound)
+        candidates: dict[str, tuple[int, int]] = {}
+        listed = {row["identity"] for row in rows}
+        for position, level in touched.items():
+            self.core._check_deadline(deadline)
+            shard, database = databases[position]
+            # One more than the page can hold, so that a cut is always noticed.
+            unresolved, finished = self._unresolved_sites(shard, database, deadline, bound + 1)
+            if not finished:
+                truncated = True
+                self.gaps.append(f"{GRAPH_INDEX}/{shard.get('shard_id', 'default')}: there was no time to look at every "
+                                 "call site for unresolved indirect calls; not every candidate row is listed")
+            for site in unresolved:
+                if site not in listed:
+                    candidates[site] = min(candidates.get(site, (level, position)), (level, position))
+            if unresolved:
+                self.gaps.append(
+                    f"{GRAPH_INDEX}/{shard.get('shard_id', 'default')}: callers closure is unsound: unresolved indirect "
+                    "call sites in this scope may call the frontier and are returned as candidate rows")
+        kept = sorted(candidates, key=lambda site: (candidates[site][0], site))[:bound - len(rows)]
+        stored = self._rows_of(databases, {site: candidates[site][1] for site in kept}, deadline)
+        rows += [self._row(stored[site], databases[candidates[site][1]][0], depth=candidates[site][0],
+                           closure_role=UNRESOLVED_CANDIDATE) for site in kept]
+        if len(kept) < len(candidates) and not truncated:
+            self.gaps.append(f"{self.mode.value} closure stopped at the result bound; not every unresolved indirect "
+                             "call site is listed")
+            truncated = True
+        return rows, truncated
+
+    def _unresolved_sites(self, shard: Mapping[str, Any], database: sqlite3.Connection, deadline: float,
+                          wanted: int) -> tuple[tuple[str, ...], bool]:
+        """The first ``wanted`` unresolved indirect call sites of a shard, and whether the search was finished.
+
+        No index holds the dispatch of a call site, and a shard may hold millions. The search stops at half of
+        the time left, because the proven callers must still be returned, and the next lookup continues it.
+        """
+        known, key = self.core.unresolved_call_sites, str(shard["sha256"])
+        after, sites, complete = known.get(key, ("", (), False))
+        until = self.core.clock() + (deadline - self.core.clock()) / 2
+        while not complete and len(sites) < wanted:
+            if self.core.clock() > until:
+                return sites, False
+            read = sorted(read_packed(
+                database, "identity, unresolved",
+                "(SELECT identity, json_extract(payload_json, '$.result.callee.dispatch') = ? AS unresolved "
+                "FROM entities WHERE kind='call_site' AND identity > ? ORDER BY identity LIMIT ?)",
+                (Dispatch.UNRESOLVED_INDIRECT.value, after, _CALL_SITES_PER_READ)), key=lambda row: row[0])
+            complete = len(read) < _CALL_SITES_PER_READ
+            for site, unresolved in read:
+                after = site
+                if unresolved:
+                    sites += (site,)
+                    if len(sites) == wanted:
+                        complete = False
+                        break
+            known[key] = (after, sites, complete)
+        return sites[:wanted], True
+
+    def _proven_sites(self, databases, deadline: float, bound: int
+                      ) -> tuple[list[dict[str, Any]], bool, dict[int, int]]:
+        """``(rows, truncated, touched)``: ``touched`` is the depth at which each shard first knew the frontier."""
         callers = self.mode is Mode.CALLERS
-        site_sql = _BASE.format(sort="0") + "e.kind = 'call_site' AND e.identity IN (" + (
-            "SELECT source_id FROM relations WHERE kind='CALLS' AND target_id=?" if callers else
-            "SELECT target_id FROM relations WHERE kind='CONTAINS' AND source_id=?") + ") ORDER BY e.identity LIMIT ?"
-        touch_sql = ("SELECT 1 FROM relations WHERE (kind='CALLS' AND target_id=?) OR "
-                     "(kind='CONTAINS' AND source_id=?) LIMIT 1")
-        unresolved_sql = (_BASE.format(sort="0") + "e.kind = 'call_site' AND "
-                          "json_extract(e.payload_json, '$.result.callee.dispatch') = ? ORDER BY e.identity LIMIT ?")
+        subject_side, site_side = ("target_id", "source_id") if callers else ("source_id", "target_id")
+        site_source = (f"relations r CROSS JOIN entities e ON e.identity=r.{site_side} WHERE r.kind="
+                       f"'{'CALLS' if callers else 'CONTAINS'}' AND r.{subject_side} {_LISTED} AND e.kind='call_site'")
+        touch_sql = (f"SELECT 1 FROM relations WHERE (kind='CALLS' AND target_id {_LISTED}) OR "
+                     f"(kind='CONTAINS' AND source_id {_LISTED}) LIMIT 1")
         rows: list[dict[str, Any]] = []
+        touched: dict[int, int] = {}
         seen: set[str] = set()
-        expanded, frontier = {self.subject}, {self.subject}
-        unresolved_done: set[str] = set()
+        matches = dict(self.symbols)
+        expanded, frontier = set(matches), set(matches)
         depth = int(self.depth or 1)
         for level in range(1, depth + 1):
-            level_rows: dict[str, tuple[Mapping[str, Any], sqlite3.Row, str | None]] = {}
-            for shard, database in databases:
-                shard_id = str(shard.get("shard_id", "default"))
-                for symbol in sorted(frontier):
-                    self.core._check_deadline(deadline)
-                    for row in database.execute(site_sql, (symbol, bound)):
-                        level_rows.setdefault(row["identity"], (shard, row, None))
-                    if callers and shard_id not in unresolved_done and database.execute(
-                            touch_sql, (symbol, symbol)).fetchone():
-                        unresolved_done.add(shard_id)
-                        count = 0
-                        for row in database.execute(unresolved_sql, (Dispatch.UNRESOLVED_INDIRECT.value, bound)):
-                            count += 1
-                            level_rows.setdefault(row["identity"], (shard, row, "unresolved_indirect_candidate"))
-                        if count:
-                            self.gaps.append(
-                                f"{GRAPH_INDEX}/{shard_id}: callers closure is unsound: unresolved indirect call "
-                                "sites in this scope may call the frontier and are returned as candidate rows")
-            new = sorted(identity for identity in level_rows if identity not in seen)
-            next_frontier: set[str] = set()
-            for identity in new:
-                if len(rows) >= bound:
-                    self.gaps.append(f"{self.mode.value} closure stopped at the result bound at depth {level}")
-                    return rows, True
-                seen.add(identity)
-                shard, row, role = level_rows[identity]
+            # Call site -> (inexact match, position of its shard, frontier symbol it was found through).
+            level_sites: dict[str, tuple[bool, int, str]] = {}
+            listed = json.dumps(sorted(frontier))
+            for position, (_, database) in enumerate(databases):
+                self.core._check_deadline(deadline)
+                for inexact in (False, True):
+                    symbols = sorted(item for item in frontier if _inexact(matches[item]) is inexact)
+                    # A common function has more call sites than a page can hold. Read only those that can be
+                    # on it, and one more, so that a cut is noticed.
+                    for symbol, site in read_packed(
+                            database, "symbol, site",
+                            f"(SELECT min(r.{subject_side}) AS symbol, e.identity AS site FROM {site_source} "
+                            "GROUP BY e.identity ORDER BY e.identity LIMIT ?)",
+                            (json.dumps(symbols), bound + len(seen) + 1)) if symbols else ():
+                        found = (inexact, position, symbol)
+                        level_sites[site] = min(level_sites.get(site, found), found)
+                if callers and position not in touched and database.execute(touch_sql, (listed, listed)).fetchone():
+                    touched[position] = level
+            new = sorted((site for site in level_sites if site not in seen),
+                         key=lambda site: (level_sites[site][0], site))
+            kept = new[:bound - len(rows)]
+            seen.update(kept)
+            stored = self._rows_of(databases, {site: level_sites[site][1] for site in kept}, deadline)
+            for site in kept:
+                _, position, symbol = level_sites[site]
                 extra: dict[str, Any] = {"depth": level}
-                if role:
-                    extra["closure_role"] = role
-                rows.append(self._row(row, shard, **extra))
-                if role is None:
-                    next_frontier |= self._neighbors(databases, identity, json.loads(row["payload_json"]))
-            frontier = next_frontier - expanded
+                if matches[symbol]:
+                    extra["matched_symbol"] = {"identity": symbol, **matches[symbol]}
+                rows.append(self._row(stored[site], databases[position][0], **extra))
+            if len(kept) < len(new):
+                self.gaps.append(f"{self.mode.value} closure stopped at the result bound at depth {level}")
+                return rows, True, touched
+            next_frontier: set[str] = set()
+            payloads = {site: json.loads(stored[site]["payload_json"]) for site in kept}
+            for site, neighbors in self._neighbors(databases, payloads).items():
+                match = matches[level_sites[site][2]]
+                for symbol in neighbors:
+                    next_frontier.add(symbol)
+                    if not _inexact(match):
+                        matches[symbol] = None
+                    matches.setdefault(symbol, match)
+            partners = self._with_partners(databases, {item: matches[item] for item in next_frontier})
+            matches = partners | matches
+            frontier = set(partners) - expanded
             expanded |= frontier
             if not frontier:
-                return rows, False
+                return rows, False, touched
         # The depth bound was reached with an unexpanded frontier: say whether rows lie beyond it.
-        for shard, database in databases:
-            for symbol in sorted(frontier):
-                self.core._check_deadline(deadline)
-                if database.execute(site_sql, (symbol, 1)).fetchone():
-                    self.gaps.append(f"{self.mode.value} closure depth bound {depth} reached; deeper call sites "
-                                     "were not expanded")
-                    return rows, True
-        return rows, False
-
-    def _neighbors(self, databases, site: str, payload: Mapping[str, Any]) -> set[str]:
-        """The next frontier symbol(s) of one call site: its caller (callers) or callee (callees)."""
-        callers = self.mode is Mode.CALLERS
-        result = payload.get("result") if isinstance(payload.get("result"), Mapping) else {}
-        side = result.get("caller" if callers else "callee")
-        found: set[str] = set()
-        if isinstance(side, Mapping) and isinstance(side.get("symbol"), str):
-            found.add(side["symbol"])
-        sql = ("SELECT source_id AS other FROM relations WHERE kind='CONTAINS' AND target_id=?" if callers else
-               "SELECT target_id AS other FROM relations WHERE kind='CALLS' AND source_id=?")
+        listed = json.dumps(sorted(frontier))
         for _, database in databases:
-            found.update(str(row["other"]) for row in database.execute(sql + " ORDER BY other LIMIT 64", (site,)))
-        valid = set()
-        for value in found:
-            try:
-                if LogicalIdentity.parse(value).kind is EntityKind.SYMBOL:
-                    valid.add(value)
-            except ValueError:
-                continue
-        return valid
+            self.core._check_deadline(deadline)
+            if database.execute(f"SELECT 1 FROM {site_source} LIMIT 1", (listed,)).fetchone():
+                self.gaps.append(f"{self.mode.value} closure depth bound {depth} reached; deeper call sites "
+                                 "were not expanded")
+                return rows, True, touched
+        return rows, False, touched
+
+    def _rows_of(self, databases, sites: Mapping[str, int], deadline: float) -> dict[str, sqlite3.Row]:
+        """The stored row of each call site, read from the shard at the given position."""
+        rows: dict[str, sqlite3.Row] = {}
+        for position, (_, database) in enumerate(databases):
+            wanted = [site for site, at in sites.items() if at == position]
+            if wanted:
+                self.core._check_deadline(deadline)
+                for row in database.execute(_BASE.format(sort="0") + f"e.identity {_LISTED}", (json.dumps(wanted),)):
+                    rows[row["identity"]] = row
+        return rows
+
+    def _neighbors(self, databases, payloads: Mapping[str, Mapping[str, Any]]) -> dict[str, set[str]]:
+        """The next frontier symbol(s) of each call site: its caller (callers) or callee (callees)."""
+        callers = self.mode is Mode.CALLERS
+        found: dict[str, set[str]] = {}
+        for site, payload in payloads.items():
+            result = payload.get("result")
+            side = result.get("caller" if callers else "callee") if isinstance(result, Mapping) else None
+            named = side.get("symbol") if isinstance(side, Mapping) else None
+            found[site] = {named} if isinstance(named, str) else set()
+        columns, source = (("target_id, source_id", f"relations WHERE kind='CONTAINS' AND target_id {_LISTED}")
+                           if callers else
+                           ("source_id, target_id", f"relations WHERE kind='CALLS' AND source_id {_LISTED}"))
+        listed = json.dumps(sorted(found))
+        for _, database in databases:
+            for site, other in read_packed(database, columns, source, (listed,)):
+                found[site].add(other)
+        return {site: {value for value in values if _is_symbol(value)} for site, values in found.items()}
+
+
+def _is_symbol(value: str) -> bool:
+    try:
+        return LogicalIdentity.parse(value).kind is EntityKind.SYMBOL
+    except ValueError:
+        return False
 
 
 def query_code_graph(core: "RetrievalCore", settings: GraphSettings, *, mode: str, subject: str,

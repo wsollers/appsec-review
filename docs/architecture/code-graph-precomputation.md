@@ -384,10 +384,11 @@ scope whose export failed is `unavailable`, never an empty complete result.
 Not a stored family: the tool computes the bounded closure at query time over `call_site` facts and
 `CALLS` relations in the accepted shard, which is a bounded index read, not analysis. Depth ≤
 `max_call_depth` (default 3, configured in TOML and enforced in `RetrievalCore` like
-`limits.max_depth`), total rows ≤ `limit`, deterministic order `(depth, identity)`. Every
-`unresolved_indirect` call site encountered on the frontier is returned as a row so that the
-reviewer sees where the closure is unsound; reaching any bound returns `truncated: true` and a
-gap naming the bound. The response never claims "no callers": an empty closure is accompanied by
+`limits.max_depth`), total rows ≤ `limit`, in the deterministic order section 5.2 defines. The
+`unresolved_indirect` call sites of every scope that knows the frontier follow the proven rows, so
+that the reviewer sees where the closure is unsound without losing a proven caller to them. No index
+holds the dispatch of a call site, so the search for them stops at half of the time left, says so in a
+gap, and the next lookup continues it. Reaching any bound returns `truncated: true` and a gap naming the bound. The response never claims "no callers": an empty closure is accompanied by
 the scope's coverage row.
 
 ### 4.3 `sink_site` and `entry_point` (source/sink/sanitizer catalog)
@@ -563,8 +564,8 @@ for `callers`/`callees` and is capped at `min(4, settings.max_call_depth)`; othe
 
 | Mode | Accepted subject kinds | Returns | Order |
 |---|---|---|---|
-| `callers` | `symbol` | `call_site` rows whose callee is the subject, then their callers' callers, to `depth`; each row carries `depth`; unresolved call sites on the frontier are rows with `dispatch = unresolved_indirect` | `(depth, identity)` |
-| `callees` | `symbol` | `call_site` rows contained by the subject function, transitively to `depth` | `(depth, identity)` |
+| `callers` | `symbol` | `call_site` rows whose callee is the subject, then their callers' callers, to `depth`; each row carries `depth`. Unresolved indirect call sites that may call the frontier follow as candidates: `dispatch = unresolved_indirect`, `closure_role = unresolved_indirect_candidate` | proven rows by `(depth, exact match first, identity)`, then candidates by `(depth, identity)` |
+| `callees` | `symbol` | `call_site` rows contained by the subject function, transitively to `depth` | `(depth, exact match first, identity)` |
 | `sinks` | `symbol` (function), `source_file`, `component`, `review_unit` | `sink_site` rows in that scope, optionally filtered by `sink_class` | `identity` |
 | `entry_points` | `symbol`, `source_file`, `component`, `review_unit` | `entry_point` rows, optionally filtered by `source_class` | `identity` |
 | `paths` | `sink_site`, `entry_point`, `symbol` (paths with a step in the function), `source_file` | `dataflow_path` rows, with embedded steps | `(hop_count, identity)` |
@@ -574,6 +575,27 @@ for `callers`/`callees` and is capped at `min(4, settings.max_call_depth)`; othe
 | `sarif_path` | `tool_observation` (CodeQL) | correlated `dataflow_path` rows with the correlation state per `code_flow`; a `broken` correlation returns the state and a gap, not a fabricated path | `(code_flow, identity)` |
 
 A subject kind the mode does not accept is a `schema_violation` denial, not an empty result.
+
+Every producer derives its own `symbol` identity for a function (compiled graph, debug symbols, target
+catalog, clangd), while `CALLS` and `CONTAINS` relations name the graph's symbols. For a subject the
+graph does not hold, the lookup reads the subject's name and location and joins it to the graph's
+symbols, most reliable match first. It then follows `SAME_AS` relations, also for symbols further out
+in the closure.
+
+| `matched_symbol.method` | Match | `exact` |
+|---|---|---|
+| `definition-line` | same file (on Windows also a path that differs only in case or slashes), line and unqualified name | `true` |
+| `name-and-file` | same file and unqualified name | `false` |
+| `name-only` | the graph has functions with exactly this name; two different names, or over 1,000 functions of one name, are never guessed between | `false` |
+| `same-as:<method>` | a `SAME_AS` relation, with the method its producer recorded | only when the relation and the match it starts from are |
+
+Each of these joins reads an index of the shard. A name therefore matches only when the graph spells it as the
+subject does, with or without its scope; no lookup scans the symbols for names that end the same way.
+
+A row reached through another identity carries `matched_symbol: {identity, method, exact}`. A subject
+without a match returns no rows and the gap `the subject has no matching symbol in the accepted code
+graph; its <mode> are unknown, not absent`. When no match is exact, a gap says that the rows may belong
+to another function of that name.
 
 Phase 3 adds two tools beside `query_code_graph` for seeded scopes: `list_codeql_databases` and
 `query_codeql_neighborhood` (section 13, specified in
@@ -1034,8 +1056,9 @@ Owned files: `src/appsec_review/retrieval/graph.py` (query implementation),
 
 Unit tests: every mode on a fixture `graph` shard built with `IndexBuilder` from C0 facts; subject
 kind validation per mode (`schema_violation` for a `source_file` subject in `guards`); `depth`
-rejected outside `callers`/`callees` and capped by settings; `callers` closure returns rows ordered
-`(depth, identity)`, includes `unresolved_indirect` frontier rows, and stops with `truncated: true`
+rejected outside `callers`/`callees` and capped by settings; `callers` closure returns proven
+rows ordered by depth and identity before `unresolved_indirect` candidate rows, on every page; a symbol
+of another producer gets the callers of the same function; the closure stops with `truncated: true`
 and a named gap at `limit`; cursor bound to request hash (a cursor replayed with a different
 `sink_class` is rejected); the unavailable-shard gap text names the family and scope; coverage rows
 accompany every response; the JSON schema document equals `TOOLS` (existing equality test

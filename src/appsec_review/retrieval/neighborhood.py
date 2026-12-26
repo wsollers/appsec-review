@@ -368,9 +368,10 @@ class _Neighborhood:
                 found, truncated = query._closure(databases, deadline, self.bound)
                 self.truncated = self.truncated or truncated
                 self.adopt(query)
+                neighbors = query._neighbors(databases, {row["identity"]: row["payload"] for row in found})
                 for row in found:
                     key = (row["identity"], mode.value)
-                    next_symbols = sorted(query._neighbors(databases, row["identity"], row["payload"]))
+                    next_symbols = sorted(neighbors[row["identity"]])
                     row.update(direction=mode.value, from_symbol=identity, next_symbols=next_symbols)
                     if key not in rows or row["depth"] < rows[key]["depth"]:
                         rows[key] = row

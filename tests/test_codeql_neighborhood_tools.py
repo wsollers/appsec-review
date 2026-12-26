@@ -257,6 +257,14 @@ def test_direction_filters_the_closure(neighborhood_run) -> None:
     assert {row["identity"] for row in _rows(callers)[1:]} == {ids["call_main_handle"], ids["call_main_indirect"]}
 
 
+def test_every_call_row_of_one_level_names_its_own_next_symbols(neighborhood_run) -> None:
+    core, ids = neighborhood_run
+    callers = _query(core, ids, symbol=ids["sym_helper"], direction="callers", depth=1, include=["calls"])
+    named = {row["identity"]: row["next_symbols"] for row in _rows(callers)[1:]
+             if row["identity"] != ids["call_main_indirect"]}
+    assert named == {ids["call_parse_helper"]: [ids["sym_parse"]], ids["call_handle_helper"]: [ids["sym_handle"]]}
+
+
 def test_whole_program_card_never_marks_a_frontier(neighborhood_run) -> None:
     core, ids = neighborhood_run
     response = core.query_codeql_neighborhood(database=ids["db_wide"], symbol=ids["sym_handle"], depth=3)

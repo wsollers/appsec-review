@@ -1046,6 +1046,8 @@ class RetrievalCore:
                     snapshot_prevalidated=(pre_snapshot is not None and selection is None),
                 )
         self._shard_cache = shard_cache
+        # Graph shard sha256 -> how far its call sites were searched for unresolved indirect calls.
+        self.unresolved_call_sites: dict[str, tuple[str, tuple[str, ...], bool]] = {}
         # SHA-256 of each graph shard ``prepare_graph_lookup`` verified, and the file's stamp at that time.
         self.graph_shard_stamps: dict[str, tuple[int, ...]] = {}
         self._router = ShardRouter()
