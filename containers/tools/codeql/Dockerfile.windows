@@ -9,6 +9,24 @@ SHELL ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe","-NoLogo
 COPY --from=codeql_source C:/codeql C:/codeql
 COPY --from=codeql_source C:/appsec C:/appsec
 RUN New-Item -ItemType Directory -Force -Path 'C:\scratch', 'C:\mounts' | Out-Null
+# The C++ extractor cannot open header paths of 260 or more characters without this manifest and the
+# LongPathsEnabled setting. Once extractor.exe has run without a manifest, Windows keeps ignoring one
+# added later while the exe has the same path and timestamp, and containers on a host share that memory.
+# Containers from older images have the same path and timestamp, so the exe gets a new timestamp here,
+# after the manifest is in place.
+# All of this is repeated from the source image: COPY --from does not carry the registry, and an older
+# source image has none of it.
+COPY extractor.exe.manifest C:/codeql/cpp/tools/win64/extractor.exe.manifest
+RUN $ErrorActionPreference = 'Stop'; `
+    Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1 -Type DWord; `
+    (Get-Item -LiteralPath 'C:\codeql\cpp\tools\win64\extractor.exe').LastWriteTime = Get-Date
+# Checked in a separate step, so it reads what the image layers kept.
+RUN $ErrorActionPreference = 'Stop'; `
+    $extractor = 'C:\codeql\cpp\tools\win64\extractor.exe'; `
+    if (-not (Test-Path -LiteralPath $extractor -PathType Leaf)) { throw 'Missing CodeQL C++ extractor' }; `
+    $manifest = [xml][IO.File]::ReadAllText($extractor + '.manifest'); `
+    if ($manifest.assembly.application.windowsSettings.longPathAware -ne 'true') { throw 'extractor.exe.manifest does not set longPathAware' }; `
+    if ((Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem').LongPathsEnabled -ne 1) { throw 'LongPathsEnabled is not set in the image' }
 ENV CODEQL_ALLOW_INSTALLATION_ANYWHERE="true"
 ENV PATH="C:\codeql;C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0"
 WORKDIR C:\scratch

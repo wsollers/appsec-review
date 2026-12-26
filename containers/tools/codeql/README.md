@@ -64,7 +64,67 @@ installs the Microsoft Visual C++ Redistributable (`vc_redist.x64.exe`), and unp
 `Dockerfile.windows-custom-source` installs `cert-cpp-coding-standards` under
 `C:\codeql\custom-queries\cert-cpp` and adds `C:\appsec\windows_codeql_runner.ps1`.
 `Dockerfile.windows` layers `C:\codeql` and `C:\appsec` onto a Windows build environment image
-such as `audit-buildenv-msvc:local`.
+such as `audit-buildenv-msvc:local`. The script does not build it. Only a build whose `docker_image`
+names such an image needs it; the default `docker_image` is the source image above:
+
+```powershell
+docker -H npipe:////./pipe/docker_windows build --isolation=process `
+  --network=appsec-build-offline --pull=false `
+  --file containers\tools\codeql\Dockerfile.windows `
+  --build-arg CODEQL_SOURCE_IMAGE=audit-codeql-windows:custom-2.27.0 `
+  --build-arg BUILD_IMAGE=audit-buildenv-msvc:local `
+  --tag <windows-codeql-build-image> containers\tools\codeql
+```
+
+### Header paths of 260 or more characters
+
+The C++ extractor cannot open a header whose joined path, before `..` is resolved, has 260 or more
+characters, although the compiler can. The rest of that source file is then missing from the database.
+`Dockerfile.windows-custom-source` and `Dockerfile.windows` both add `extractor.exe.manifest` beside
+`extractor.exe` and set `LongPathsEnabled` to 1, and the image build fails if either is absent
+afterwards.
+
+Both also give `extractor.exe` a new timestamp; its contents are unchanged. Once a container has run the
+exe without a manifest, Windows ignores the manifest in every later container on that host whose exe has
+the same path and timestamp. Without a new timestamp, a rebuilt image fails when it runs after an older
+one.
+
+An image built before this change does not have the fix. To get it:
+
+1. Keep the old image under its own tag, because the rebuild moves the existing tag. Then rebuild the
+   source image with the script above, and any `Dockerfile.windows` image.
+
+   ```powershell
+   docker -H npipe:////./pipe/docker_windows tag <image> audit-codeql-windows:before-long-path-fix
+   ```
+
+2. Prove it in the image that runs the builds. Run this command on the old image first, which should
+   exit 3, and immediately afterwards on the new image, which must exit 0. Without the first run, the
+   new image can pass by luck if no unfixed image ran just before it.
+
+   ```powershell
+   docker -H npipe:////./pipe/docker_windows run --rm --isolation=process `
+     --network=appsec-build-offline `
+     --mount "type=bind,source=$PWD\containers\tools\codeql,target=C:\proof,readonly" `
+     --mount "type=bind,source=<compiler-folder>,target=<compiler-folder>,readonly" `
+     <image> powershell.exe -NoProfile -ExecutionPolicy Bypass `
+     -File C:\proof\extractor-long-path-proof.ps1 `
+     -VcVars "<compiler-folder>\VC\Auxiliary\Build\vcvars64.bat" -Work C:\scratch\longpath
+   $LASTEXITCODE
+   ```
+
+   `<compiler-folder>` is the Visual Studio or Build Tools folder on the host. For an image that
+   contains the compiler, omit that mount and use the image's own folder, such as `C:\BuildTools`.
+   Exit 0 means every length extracted. Exit 3 means the extractor still fails on long paths. Any
+   other code means the test is not valid. To try the fix in an image built without it, add
+   `-ApplyFix`; the change is lost with the container.
+3. Replace `docker_image_id` in each `windows_build_script` or `windows_build_scripts` entry that sets
+   it. Builds refuse an image with a different ID. Without `docker_image_id`, builds use whatever
+   image the tag names.
+4. If `[signing].image_enforcement` is `required`, [sign the new image](../../../docs/operations/signing.md).
+
+A CodeQL CLI installed directly on a Windows host, such as the one `scripts/windows-codeql-capture.ps1`
+runs, has the same limit and does not get this fix from the images.
 
 ## Derived analysis images
 

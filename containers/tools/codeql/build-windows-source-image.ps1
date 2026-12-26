@@ -92,7 +92,9 @@ if (-not (Test-Path -LiteralPath $vcDest -PathType Leaf)) {
     Move-Item -LiteralPath "$vcDest.part" -Destination $vcDest -Force
 }
 
-Copy-Item -LiteralPath (Join-Path $Here 'windows_codeql_runner.ps1') -Destination (Join-Path $StageDirectory 'windows_codeql_runner.ps1') -Force
+foreach ($name in 'windows_codeql_runner.ps1', 'extractor.exe.manifest') {
+    Copy-Item -LiteralPath (Join-Path $Here $name) -Destination (Join-Path $StageDirectory $name) -Force
+}
 
 $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
 try { & $DockerExecutable @dockerPrefix image inspect $BaseImage *> $null; $imgRc = $LASTEXITCODE } finally { $ErrorActionPreference = $prevEap }
