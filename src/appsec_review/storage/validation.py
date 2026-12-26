@@ -84,6 +84,24 @@ class ValidationContext:
         with self.lock:
             self.aliases[_alias_key(path)] = digest
 
+    def verified_stamp(self, path: Path, digest: str) -> AliasKey | None:
+        """The identity of ``path`` when this context has read its bytes and found ``digest``."""
+        stamp = _alias_key(path)
+        with self.lock:
+            return stamp if self.aliases.get(stamp) == digest else None
+
+    def accept_stamp(self, path: Path, digest: str, stamp: AliasKey) -> bool:
+        """Take over a digest an earlier step of the same attempt verified, if the file is still that one.
+
+        Any write changes the inode's ctime, so a file that differs in any part is read again.
+        """
+        self._resolved(path)
+        if _alias_key(path) != stamp:
+            return False
+        with self.lock:
+            self.aliases[stamp] = digest
+        return True
+
     def _observe_resolved(self, path: Path) -> str:
         from appsec_review.observability.inventory import phase, validation_lock
         with validation_lock(self.lock):
