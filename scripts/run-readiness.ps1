@@ -10,6 +10,8 @@ bash twin directly. -Help prints the option list.
 .\scripts\run-readiness.ps1 -DryRun
 .EXAMPLE
 .\scripts\run-readiness.ps1 -From images -Jobs 4
+.EXAMPLE
+.\scripts\run-readiness.ps1 -Only host -Capacity large-native
 #>
 [CmdletBinding()]
 param(
@@ -17,6 +19,7 @@ param(
     [ValidateSet('host', 'key', 'images', 'pin', 'sign', 'codeql')][string]$Only,
     [ValidateRange(1, 64)][int]$Jobs,
     [string]$DockerContext,
+    [string]$Capacity,
     [string]$PrivateKey,
     [string]$HostLabel,
     [switch]$DryRun,
@@ -36,6 +39,7 @@ if ($Help) {
     if ($Only) { $arguments.Add('--only'); $arguments.Add($Only) }
     if ($Jobs) { $arguments.Add('--jobs'); $arguments.Add([string]$Jobs) }
     if ($DockerContext) { $arguments.Add('--docker-context'); $arguments.Add($DockerContext) }
+    if ($Capacity) { $arguments.Add('--capacity'); $arguments.Add($Capacity) }
     if ($PrivateKey) { $arguments.Add('--private-key'); $arguments.Add($PrivateKey) }
     if ($HostLabel) { $arguments.Add('--host-label'); $arguments.Add($HostLabel) }
     if ($DryRun) { $arguments.Add('--dry-run') }

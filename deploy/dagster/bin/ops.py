@@ -174,6 +174,7 @@ class Container:
     config_files: tuple[str, ...]
     settings: dict[str, str] = field(default_factory=dict)
     image_id: str = ""
+    memory_limit: int | None = None  # HostConfig.Memory in bytes; 0 is unlimited, None was not reported
 
     @property
     def healthy(self) -> bool:
@@ -211,7 +212,7 @@ def stack_containers(project: str) -> list[Container]:
             config_files=tuple(part for part in labels.get("com.docker.compose.project.config_files", "").split(",") if part),
             # Only the three non-secret deployment settings are kept; the rest of the environment is never read.
             settings={key: environment[key] for key in DEPLOY_VARIABLES if key in environment},
-            image_id=item.get("Image", "")))
+            image_id=item.get("Image", ""), memory_limit=(item.get("HostConfig") or {}).get("Memory")))
     return sorted(containers, key=lambda item: (ALL_SERVICES.index(item.service) if item.service in ALL_SERVICES
                                                 else 99))
 
@@ -328,8 +329,8 @@ def lifecycle(action: str, settings: dict[str, str], dry_run: bool) -> int:
         return OK
     returncode = subprocess.run(argv, cwd=ROOT, env={**os.environ, **settings}, check=False).returncode
     if returncode == REFUSED and action in {"start", "reload"}:
-        raise OpsError(f"lifecycle {action} refused: the image signature did not verify on this host "
-                       "(scripts/stack-rebuild signs a fresh build with the operator key)", REFUSED)
+        raise OpsError(f"lifecycle {action} refused; the reason is printed above. If the image signature did not verify "
+                       "on this host, scripts/stack-rebuild signs a fresh build with the operator key", REFUSED)
     return returncode
 
 
@@ -1095,6 +1096,48 @@ def guard_resource_budget(active: list[dict], code: Container, profile: str, ove
                        "budget. Conflicts: " + "; ".join(conflicts), REFUSED)
 
 
+def guard_host_capacity(code: Container, profile: str, overlay: str) -> None:
+    """Refuse a run whose overlay, or this host's ``.env``, requires memory limits the host does not have.
+
+    Without a required capacity this only warns when the actions slice cannot hold the run's memory budget.
+    """
+    import ops_readiness
+
+    warning = ops_readiness.windows_drive_warning(ops_readiness.windows_drive_free_bytes())
+    if warning is not None:
+        say(warning)
+    environment = DEPLOYMENT / ".env"
+    values = read_environment(environment) if environment.is_file() else {}
+    try:
+        capacities = ops_readiness.required_capacities(ROOT, values, overlay=overlay)
+    except ops_readiness.ReadinessError as error:
+        raise OpsError(str(error), REFUSED) from error
+    if not capacities:
+        limits = ops_readiness.slice_limits(ops_readiness.ACTIONS_SLICE_NAME)
+        if any(item.limit_bytes is not None for item in limits) and (ROOT / "appsec-review.toml").is_file():
+            try:
+                budget_mb = host_budget(profile, overlay).review_policy.resources.memory_mb
+            except OpsError:
+                return  # an unusable selection is reported by the checks that need it
+            for line in ops_readiness.actions_budget_errors(limits, budget_mb):
+                say(f"warning: {line}")
+        return
+    budget_mb = host_budget(profile, overlay).review_policy.resources.memory_mb
+    for capacity in capacities:
+        errors = list(ops_readiness.check_host_capacity(capacity, values, platform=actual_platform(),
+                                                        budget_mb=budget_mb))
+        need = capacity.required["code_location_memory"]
+        if code.memory_limit is None:
+            errors.append(f"docker does not report the memory limit of the running container {code.name}")
+        elif 0 < code.memory_limit < need:
+            errors.append(f"the running container {code.name} is limited to {code.memory_limit / 2**30:.2f} GiB; it must "
+                          f"have at least {need / 2**30:.2f} GiB ({ops_readiness.CODE_LOCATION_MEMORY_VARIABLE})")
+        if errors:
+            raise OpsError("refusing to start a review: " + ops_readiness.capacity_refusal(capacity.name, errors),
+                           REFUSED)
+        say(f"host capacity {capacity.name}: ok")
+
+
 def cmd_review_start(args: argparse.Namespace) -> int:
     import review_run
 
@@ -1178,6 +1221,7 @@ def _review_start(args: argparse.Namespace) -> int:
         say(f"{graph_name}: {len(selected)} jobs; review not performed. " + ", ".join(selected))
     active = guard_active_runs(args.url, containers, args.force, "start another review")
     guard_resource_budget(active, code, profile, overlay)
+    guard_host_capacity(code, profile, overlay)
     configuration = ROOT / "appsec-review.toml"
     if configuration.is_file():
         import review_run  # the documented helper: the image pin preflight stepwise.py also runs

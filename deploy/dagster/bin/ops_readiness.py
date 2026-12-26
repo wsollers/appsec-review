@@ -14,16 +14,18 @@ The module shells out to the project's own tools (``containers/build.py``, ``app
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
 import sys
 import tomllib
+
+from host import actual_platform, read_environment
 
 # ops.py runs as __main__, so a class imported from `ops` here would be a different object from the one
 # ops.main() catches; this module therefore owns its failure type and reports it itself.
@@ -53,11 +55,21 @@ GIB = 1024**3
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 ROOT_SLICE_NAME = "appsecreview.slice"
 SERVICES_SLICE_NAME = "appsecreview-services.slice"
+ACTIONS_SLICE_NAME = "appsecreview-actions.slice"
 MIN_ROOT_SLICE_BYTES = 24 * GIB
 MIN_SERVICES_SLICE_BYTES = 16 * GIB
 TARGET_ROOT_SLICE_GIB = 28
 TARGET_SERVICES_SLICE_GIB = 20
 SLICE_REMEDIATION_COMMAND = "sudo scripts/configure-wsl-slices.sh"
+UNIT_DIRECTORY = Path("/etc/systemd/system")
+CAPACITY_DIRECTORY = Path("deploy/dagster/capacity")
+CAPACITY_VARIABLE = "APPSEC_REVIEW_CAPACITY"
+CAPACITY_OVERLAY_SUFFIX = "-capacity-overlay.toml"
+CODE_LOCATION_MEMORY_VARIABLE = "APPSEC_REVIEW_CODE_LOCATION_MEMORY"
+CAPACITY_FIX = ("Fix: edit deploy/dagster/.env, run scripts/configure-wsl-slices.sh, then run "
+                "deploy/dagster/bin/lifecycle.py reload while no review is running.")
+WINDOWS_DRIVE = Path("/mnt/c")
+MIN_WINDOWS_DRIVE_BYTES = 10 * GIB
 _MEM_UNIT_FACTORS = {
     "": 1,
     "b": 1,
@@ -265,6 +277,194 @@ def check_cgroup_slice_memory_envelopes(
     return CgroupSliceReadiness(ok=not errors, checks=tuple(checks), errors=tuple(errors))
 
 
+@dataclass(frozen=True, slots=True)
+class CapacitySetting:
+    """One memory limit: its key in a capacity file, its ``.env`` variable and default, and its slice."""
+
+    key: str
+    variable: str
+    default: str
+    slice_name: str | None
+
+
+# The defaults are those of compose.yaml and scripts/configure-wsl-slices.sh.
+CAPACITY_SETTINGS = (
+    CapacitySetting("code_location_memory", CODE_LOCATION_MEMORY_VARIABLE, "14g", None),
+    CapacitySetting("slice_memory", "APPSEC_REVIEW_SLICE_MEMORY", "28G", ROOT_SLICE_NAME),
+    CapacitySetting("services_slice_memory", "APPSEC_REVIEW_SERVICES_SLICE_MEMORY", "20G", SERVICES_SLICE_NAME),
+    CapacitySetting("actions_slice_memory", "APPSEC_REVIEW_ACTIONS_SLICE_MEMORY", "10G", ACTIONS_SLICE_NAME),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class HostCapacity:
+    """The memory limits a review host must have, from ``deploy/dagster/capacity/<name>.toml``."""
+
+    name: str
+    required: Mapping[str, int]
+
+
+@dataclass(frozen=True, slots=True)
+class SliceLimit:
+    """One slice memory limit and where it was read; ``limit_bytes`` is None when unlimited."""
+
+    source: Path
+    raw: str
+    valid: bool
+    limit_bytes: int | None
+
+
+def load_capacity(root: Path, name: str) -> HostCapacity:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+        raise ReadinessError(f"host capacity name {name!r} is not a plain name such as large-native", REFUSED)
+    shown = (CAPACITY_DIRECTORY / f"{name}.toml").as_posix()
+    try:
+        document = tomllib.loads((root / CAPACITY_DIRECTORY / f"{name}.toml").read_text(encoding="utf-8"))
+    except FileNotFoundError as error:
+        raise ReadinessError(f"host capacity {name!r} has no file {shown}; correct --capacity or {CAPACITY_VARIABLE} "
+                             "in deploy/dagster/.env", REFUSED) from error
+    except (OSError, ValueError) as error:
+        raise ReadinessError(f"cannot read host capacity {shown}: {error}", REFUSED) from error
+    if set(document) != {item.key for item in CAPACITY_SETTINGS}:
+        raise ReadinessError(f"{shown} must set exactly " + ", ".join(item.key for item in CAPACITY_SETTINGS), REFUSED)
+    required: dict[str, int] = {}
+    for key, raw in document.items():
+        valid, limit = parse_cgroup_memory_max(raw) if isinstance(raw, str) else (False, None)
+        if not valid or limit is None:
+            raise ReadinessError(f"{shown}: {key} must be a memory size such as \"26G\", not {raw!r}", REFUSED)
+        required[key] = limit
+    return HostCapacity(name, required)
+
+
+def overlay_capacity_name(root: Path, overlay: str) -> str | None:
+    """``<name>-capacity-overlay.toml`` needs host capacity ``<name>`` when that capacity file exists."""
+    name = PurePosixPath(overlay).name
+    if not name.endswith(CAPACITY_OVERLAY_SUFFIX):
+        return None
+    name = name.removesuffix(CAPACITY_OVERLAY_SUFFIX)
+    return name if name and (root / CAPACITY_DIRECTORY / f"{name}.toml").is_file() else None
+
+
+def required_capacities(root: Path, values: Mapping[str, str], *, overlay: str = "",
+                        name: str | None = None) -> tuple[HostCapacity, ...]:
+    """Capacities this host must have: the overlay's, plus ``name`` or the one ``.env`` records."""
+    names = [overlay_capacity_name(root, overlay), name or values.get(CAPACITY_VARIABLE, "").strip()]
+    return tuple(load_capacity(root, item) for item in dict.fromkeys(names) if item)
+
+
+def capacity_budget_mb(root: Path, name: str) -> int | None:
+    """The review memory budget of the capacity's overlay, else the checked-in one."""
+    for path in (root / "test" / "acceptance" / f"{name}{CAPACITY_OVERLAY_SUFFIX}", root / "appsec-review.toml"):
+        try:
+            document = tomllib.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as error:
+            raise ReadinessError(f"cannot read the review memory budget from {path}: {error}", REFUSED) from error
+        value = document.get("review_policy", {}).get("resources", {}).get("memory_mb")
+        if value is not None:
+            return value
+    return None
+
+
+def slice_limits(slice_name: str, *, cgroup_root: Path | None = None, unit_dir: Path | None = None,
+                 exists_fn: Callable[[Path], bool] | None = None) -> tuple[SliceLimit, ...]:
+    """Live ``memory.max`` of a slice, flat or nested, else ``MemoryMax`` of its installed unit.
+
+    systemd creates a slice only when something runs in it, so an idle host may have only the unit file.
+    """
+    path_exists = (lambda p: p.is_file()) if exists_fn is None else exists_fn
+    base = CGROUP_ROOT if cgroup_root is None else cgroup_root
+    parents = (base,) if slice_name == ROOT_SLICE_NAME else (base, base / ROOT_SLICE_NAME)
+    found = []
+    for path in (parent / slice_name / "memory.max" for parent in parents):
+        if not path_exists(path):
+            continue
+        try:
+            raw = path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            found.append(SliceLimit(path, str(error), False, None))
+            continue
+        found.append(SliceLimit(path, raw, *parse_cgroup_memory_max(raw)))
+    unit = (UNIT_DIRECTORY if unit_dir is None else unit_dir) / slice_name
+    if found or not path_exists(unit):
+        return tuple(found)
+    try:
+        lines = unit.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        return (SliceLimit(unit, str(error), False, None),)
+    raw = next((line.split("=", 1)[1].strip() for line in reversed(lines) if line.startswith("MemoryMax=")), "max")
+    return (SliceLimit(unit, raw, *parse_cgroup_memory_max("max" if raw == "infinity" else raw)),)
+
+
+def actions_budget_errors(limits: Sequence[SliceLimit], budget_mb: int) -> tuple[str, ...]:
+    """Tool containers run in the actions slice, so it must hold everything the scheduler may admit."""
+    return tuple(
+        f"{ACTIONS_SLICE_NAME} ({item.source}) is {item.limit_bytes / GIB:.2f} GiB, below the review memory budget "
+        f"review_policy.resources.memory_mb = {budget_mb} ({budget_mb / 1024:.2f} GiB), so tool containers can be "
+        "admitted and then killed; raise APPSEC_REVIEW_ACTIONS_SLICE_MEMORY"
+        for item in limits if item.limit_bytes is not None and item.limit_bytes < budget_mb * 1024**2)
+
+
+def check_host_capacity(capacity: HostCapacity, values: Mapping[str, str], *, platform: str,
+                        budget_mb: int | None = None, cgroup_root: Path | None = None, unit_dir: Path | None = None,
+                        exists_fn: Callable[[Path], bool] | None = None) -> tuple[str, ...]:
+    """Every way this host is below ``capacity``: its ``.env`` values, its slices, and the review budget.
+
+    ``values`` are the ``.env`` settings. Native Windows has no slices, so only the container limit applies there.
+    """
+    errors: list[str] = []
+    for item in CAPACITY_SETTINGS:
+        if platform == "windows" and item.slice_name is not None:
+            continue
+        need = capacity.required[item.key]
+        wanted = f"{need / GIB:.2f} GiB"
+        recorded = values.get(item.variable, "").strip()
+        valid, limit = parse_cgroup_memory_max(recorded or item.default)
+        if not valid or limit is None:
+            errors.append(f"{item.variable}={recorded} in deploy/dagster/.env is not a memory size; it must be at "
+                          f"least {wanted}")
+        elif limit < need:
+            found = f"is {recorded}" if recorded else f"is not set, so the default {item.default} applies"
+            errors.append(f"{item.variable} {found}; it must be at least {wanted}")
+        if item.slice_name is None:
+            continue
+        limits = slice_limits(item.slice_name, cgroup_root=cgroup_root, unit_dir=unit_dir, exists_fn=exists_fn)
+        if not limits:
+            errors.append(f"{item.slice_name} is not installed on this host; it must allow at least {wanted}")
+        for live in limits:
+            if not live.valid:
+                errors.append(f"{item.slice_name} ({live.source}) has an unreadable memory limit: {live.raw}")
+            elif live.limit_bytes is not None and live.limit_bytes < need:
+                errors.append(f"{item.slice_name} ({live.source}) is {live.limit_bytes / GIB:.2f} GiB; it must be at "
+                              f"least {wanted} ({item.variable})")
+        if item.slice_name == ACTIONS_SLICE_NAME and budget_mb is not None:
+            errors.extend(actions_budget_errors(limits, budget_mb))
+    return tuple(errors)
+
+
+def capacity_refusal(name: str, errors: Sequence[str]) -> str:
+    return f"this host is below host capacity {name!r}: " + "; ".join(errors) + ". " + CAPACITY_FIX
+
+
+def windows_drive_free_bytes() -> int | None:
+    """Free bytes on the Windows system drive, or None when WSL does not mount it."""
+    try:
+        return shutil.disk_usage(WINDOWS_DRIVE).free if os.path.ismount(WINDOWS_DRIVE) else None
+    except OSError:
+        return None
+
+
+def windows_drive_warning(free_bytes: int | None) -> str | None:
+    if free_bytes is None or free_bytes >= MIN_WINDOWS_DRIVE_BYTES:
+        return None
+    return (f"warning: the Windows system drive ({WINDOWS_DRIVE}) has {free_bytes / GIB:.2f} GiB free, below "
+            f"{MIN_WINDOWS_DRIVE_BYTES // GIB} GiB. Low space can stop the Windows page file growing or make Windows "
+            "updates fail during a long review. Free some space first.")
+
+
 class Host:
     """Everything the steps do to the machine, behind one seam so tests can fake it."""
 
@@ -319,6 +519,9 @@ class Host:
 
         return path.is_dir() and os.access(path, os.W_OK)
 
+    def windows_drive_free_bytes(self) -> int | None:
+        return windows_drive_free_bytes() if self.exists(WINDOWS_DRIVE) else None
+
 
 def appsec_review_cli(root: Path) -> list[str]:
     """The checkout's own ``appsec-review`` entry point, through the venv when there is one."""
@@ -370,6 +573,18 @@ def step_host(host: Host, args: argparse.Namespace) -> None:
         raise ReadinessError("; ".join(slice_readiness.errors), REFUSED)
     if any(item.present for item in slice_readiness.checks):
         say(f"{REPORT_PREFIX} cgroup slices: {slice_readiness.summary()}")
+    environment = root / "deploy" / "dagster" / ".env"
+    values = read_environment(environment) if host.exists(environment) else {}
+    for capacity in required_capacities(root, values, name=getattr(args, "capacity", None)):
+        errors = check_host_capacity(capacity, values, platform=actual_platform(),
+                                     budget_mb=capacity_budget_mb(root, capacity.name), exists_fn=host.exists)
+        if errors and not host.dry_run:
+            raise ReadinessError(capacity_refusal(capacity.name, errors), REFUSED)
+        say(f"{REPORT_PREFIX} " + ("would refuse: " + capacity_refusal(capacity.name, errors) if errors
+                                   else f"host capacity {capacity.name}: ok"))
+    warning = windows_drive_warning(host.windows_drive_free_bytes())
+    if warning is not None:
+        say(f"{REPORT_PREFIX} {warning}")
 
 
 def step_key(host: Host, args: argparse.Namespace) -> None:
@@ -494,6 +709,9 @@ def register(commands, add, root: Path) -> None:
     sub.add_argument("--docker-context", default=DEFAULT_CONTEXT, metavar="NAME",
                      help="the one Docker daemon this machine uses for the review: `default` for an engine installed "
                           "inside WSL (HAL5000), `desktop-linux` for Docker Desktop's engine (default: %(default)s)")
+    sub.add_argument("--capacity", metavar="NAME",
+                     help="host step: refuse unless this host has the memory limits of deploy/dagster/capacity/NAME.toml, "
+                          f"for example large-native (default: {CAPACITY_VARIABLE} in deploy/dagster/.env, else no check)")
     sub.add_argument("--private-key", type=Path, default=DEFAULT_PRIVATE_KEY,
                      help=f"operator signing key (default: {DEFAULT_PRIVATE_KEY}); created by the key step if absent")
     sub.add_argument("--host-label", default=os.uname().nodename if hasattr(os, "uname") else "host",
