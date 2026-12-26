@@ -82,7 +82,7 @@ def _common_payload_with_exec_ref(exec_path: str) -> dict[str, object]:
 
 
 def test_seq09_review_grant_memoizes_population_and_isolates_caller_mutation(monkeypatch) -> None:
-    assert getattr(review_job_mod, '_REVIEW_RETRIEVAL_LIMITS', None) is not None and review_job_mod._REVIEW_RETRIEVAL_LIMITS.timeout_ms == 10_000
+    assert getattr(review_job_mod, '_REVIEW_RETRIEVAL_LIMITS', None) is not None and review_job_mod._REVIEW_RETRIEVAL_LIMITS.timeout_ms == 60_000
 
     calls: list[tuple[str, ...]] = []
     lock = threading.Lock()

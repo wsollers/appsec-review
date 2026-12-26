@@ -52,6 +52,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_cpg_analysis', ('settings', 'workers'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_code_graph_index', ('settings', 'workers'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_tree_sitter_ast', ('settings', 'workers'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_independent_review_club', ('settings', 'coordination', 'max_areas_per_run'), category='coverage', value_type='positive_integer_or_all'),
     OperationalSetting('job_codeql_analysis', ('settings', 'concurrency'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_codeql_analysis', ('settings', 'threads'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_codeql_analysis', ('settings', 'ram_mb'), category='execution', value_type='positive_integer'),
@@ -970,6 +971,8 @@ def _valid_operational_value(setting: OperationalSetting, value: Any) -> bool:
         return (isinstance(value, (list, tuple)) and len(value) <= 16 and
                 all(type(item) is int and 0 <= item <= 3600 for item in value) and
                 list(value) == sorted(value))
+    if setting.value_type == "positive_integer_or_all":
+        return value == "all" or (type(value) is int and value > 0)
     integral = setting.value_type.endswith("integer")
     numeric = type(value) is int if integral else type(value) in (int, float)
     return numeric and (type(value) is int or math.isfinite(value)) and (

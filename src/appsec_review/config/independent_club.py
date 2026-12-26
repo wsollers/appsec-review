@@ -15,6 +15,7 @@ import re
 from types import MappingProxyType
 from typing import Any
 
+from appsec_review.config.limits import CountLimit, parse_count_limit
 from appsec_review.review.independent_club import JOB_ID
 from appsec_review.review.models import Role
 
@@ -115,7 +116,7 @@ class IndependentClubSettings:
     club_deadline_seconds: int
     worker_assignment_timeout_seconds: int
     max_concurrent_inflight_calls: int
-    max_areas_per_run: int
+    max_areas_per_run: CountLimit
     max_peer_exchanges_per_area: int
     max_cross_team_questions_per_team: int
     max_autonomous_followups_per_team: int
@@ -262,7 +263,7 @@ def parse_independent_club_settings(raw: Mapping[str, Any]) -> IndependentClubSe
          "max_autonomous_followups_per_team", "max_followup_depth"},
         {"max_reanalysis_bounces"},
     )
-    max_areas = _int(coord["max_areas_per_run"], f"{_PREFIX}.coordination.max_areas_per_run", 1, 1024)
+    max_areas = parse_count_limit(coord["max_areas_per_run"], f"{_PREFIX}.coordination.max_areas_per_run")
     max_peer = _int(coord["max_peer_exchanges_per_area"], f"{_PREFIX}.coordination.max_peer_exchanges_per_area", 0, 4)
     max_cross = _int(coord["max_cross_team_questions_per_team"],
                      f"{_PREFIX}.coordination.max_cross_team_questions_per_team", 0, 8)

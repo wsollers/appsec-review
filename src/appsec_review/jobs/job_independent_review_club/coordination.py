@@ -850,9 +850,9 @@ class ClubCoordinationStore:
             return None if row is None else self._row_to_board_item(row)
 
     def list_board(self) -> list[dict[str, Any]]:
-        """Return board entries with ownership, state, deadlines, shared boundaries, and coverage."""
+        """Return board entries in work order (as seeded) with ownership, state, deadlines, boundaries and coverage."""
         with self._read_tx() as conn:
-            rows = conn.execute("SELECT * FROM component_board ORDER BY area_id ASC").fetchall()
+            rows = conn.execute("SELECT * FROM component_board ORDER BY rowid").fetchall()
             rem_seconds = self.remaining_seconds()
             result: list[dict[str, Any]] = []
             for row in rows:
@@ -2950,7 +2950,7 @@ class ClubCoordinationStore:
         participants_count = int(conn.execute("SELECT COUNT(*) FROM participants").fetchone()[0])
 
         board_rows = conn.execute(
-            "SELECT area_id, state, claimed_by_team, untagged_first_party FROM component_board ORDER BY area_id ASC"
+            "SELECT area_id, state, claimed_by_team, untagged_first_party FROM component_board ORDER BY rowid"
         ).fetchall()
         board_counts = {state.value: 0 for state in AreaState}
         uncovered_area_ids: list[str] = []

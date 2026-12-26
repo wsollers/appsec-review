@@ -127,7 +127,7 @@ jobs, both reports are reused as before.
 ## Operational configuration revisions
 
 `config.operational.OPERATIONAL_SETTINGS` explicitly declares exact execution, coverage, and
-`-dev`-only development leaves across 55 of the 65 configured jobs (the remaining ten declare no
+`-dev`-only development leaves across 56 of the 65 configured jobs (the remaining nine declare no
 independent mutable job-local setting; [job tuning](job-tuning.md) describes the settings), while analyzer retries isolate per-attempt working directories as
 documented in [analyzer attempt scopes](analyzer-attempt-scopes.md). Names or suffixes such as
 `timeout`, `workers` or `limit` never grant compatibility by convention: undeclared changes,

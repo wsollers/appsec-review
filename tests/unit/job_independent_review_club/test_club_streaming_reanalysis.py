@@ -27,6 +27,9 @@ from appsec_review.jobs.job_independent_review_club.manager import (
     CLUB_SCHEMA_DIRECTORY,
     ClubManager,
     ClubSchemaSet,
+    _caller_answer_reasons,
+    budgets_for_board,
+    merge_partial_caller_lists,
 )
 from appsec_review.jobs.job_independent_review_club.publication import (
     audit_published_sast_blindness,
@@ -1461,3 +1464,127 @@ def test_club_deterministic_canonical_outputs_under_worker_jitter(
         p.verifier_view() for p in res_b.verifier_propositions
     ]
     assert len(res_a.verifier_propositions) == 3
+
+
+def _no_claim_infer(req: ReviewModelRequest, *, selected_area: str) -> ModelResult:
+    """Every reading succeeds and claims nothing; the lead always selects ``selected_area``."""
+    inner = dict(req.task_input.get("input") or {})
+    label = str((inner.get("area_entities") or [{"label": "A1"}])[0]["label"])
+    if req.task_input.get("task") == "select_and_frame_area":
+        payload: dict[str, Any] = {
+            "schema": "appsec-review/club-lead-selection/1",
+            "area_id": selected_area,
+            "selection_reason": "Next area.",
+            "outside_in_question": "Boundary promise?",
+            "inside_out_question": "Implementation guard?",
+            "shared_boundaries_noted": [],
+        }
+    elif req.role in {"club_outside_in_reviewer", "club_inside_out_reviewer"}:
+        payload = {
+            "schema": "appsec-review/club-reviewer-observation/1",
+            "direction": "outside_in" if req.role == "club_outside_in_reviewer" else "inside_out",
+            "prediction": "Validated input.",
+            "observation_summary": f"Inspected {label}.",
+            "citations": [label],
+            "strongest_counterevidence": "None.",
+            "counterevidence_citations": [],
+            "uncertainty_and_limits": "Bounded.",
+            "missing_fact": None,
+            "missing_supplier": None,
+        }
+    else:
+        payload = {
+            "schema": "appsec-review/club-lead-reconciliation/1",
+            "outcome": "no_claim",
+            "reconciliation_summary": "Computes a length only.",
+            "propositions": [],
+            "cross_team_questions": [],
+            "followup_requests": [],
+        }
+    raw = json.dumps({"schema": req.schema, "action": "final", "result": payload})
+    return ModelResult(proposal=json.loads(raw), input_tokens=40, output_tokens=20, raw_response=raw)
+
+
+def _run_board(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, areas: int, max_model_turns: int | None = None):
+    import appsec_review.review.cells as cells_mod
+
+    monkeypatch.setattr(cells_mod.time, "sleep", lambda _s: None)
+    settings = replace(_base_settings(teams=1, max_reanalysis_bounces=0), max_areas_per_run="all")
+    if max_model_turns is not None:
+        settings = replace(settings, budgets=replace(settings.budgets, max_model_turns=max_model_turns))
+    run_root = tmp_path / "runs" / "2026-12-26-9101"
+    attempt_root = run_root / "jobs" / "job_independent_review_club" / "default" / "attempt_0001"
+    attempt_root.mkdir(parents=True)
+    core, scope, _ = _build_multi_area_fixture(run_root, tuple(
+        (f"part{n}", f"part{n}/work.py", f"work_{n}", f"def work_{n}(arg: str) -> int:\n    return len(arg)\n# {n}\n")
+        for n in range(areas)
+    ))
+    return ClubManager(
+        run_root=run_root,
+        attempt_root=attempt_root,
+        repository_root=REPO_ROOT,
+        run_id=run_root.name,
+        attempt_id="attempt_0001",
+        settings=settings,
+        scope=scope,
+        core=core,
+        infer=lambda req, *, timeout_seconds: _no_claim_infer(req, selected_area="area:not-on-the-board"),
+        retry_backoff_seconds=(),
+    ).run()
+
+
+def test_club_reviews_every_area_when_the_lead_never_selects_a_free_one(tmp_path, monkeypatch) -> None:
+    result = _run_board(tmp_path, monkeypatch, areas=5)
+
+    assert result.accounting.areas_closed == 5
+    assert (result.accounting.areas_unfinished, result.accounting.work_complete) == (0, True)
+    work = result.board_document["work_accounting"]
+    assert (work["total"], work["done"], work["failed"], work["waiting"]) == (5, 5, 0, 0)
+    assert not [gap for gap in result.producer_gaps if "unfinished" in json.dumps(gap)]
+
+
+def test_club_reports_areas_left_by_a_used_up_budget_as_unfinished(tmp_path, monkeypatch) -> None:
+    result = _run_board(tmp_path, monkeypatch, areas=4, max_model_turns=8)
+
+    work = result.board_document["work_accounting"]
+    assert work["done"] + work["failed"] + work["waiting"] == work["total"] == 4
+    assert work["waiting"] >= 1 and not work["complete"]
+    assert result.accounting.areas_unfinished == work["failed"] + work["waiting"]
+    assert result.accounting.work_complete is False
+    assert any("max_model_turns" in row["reason"] for row in work["unfinished"])
+    assert [gap for gap in result.producer_gaps if "independent_review_club_unfinished:" in json.dumps(gap)]
+
+
+def test_club_budgets_follow_the_board_and_never_shrink() -> None:
+    budgets = _base_settings(teams=1, max_reanalysis_bounces=0).budgets
+    assert budgets_for_board(budgets, 16) == budgets
+    grown = budgets_for_board(budgets, 224)
+    for name in ("max_model_turns", "max_input_tokens", "max_output_tokens", "max_retrieval_queries"):
+        assert getattr(grown, name) * 2 == getattr(budgets, name) * 7
+
+
+@pytest.mark.parametrize(("answer", "said"), [
+    ({"status": "ok", "results": [{"identity": "x"}], "truncated": False}, None),
+    ({"status": "ok", "results": [{"identity": "x"}], "truncated": True}, "more callers than are listed"),
+    ({"status": "ok", "results": [{"closure_role": "unresolved_indirect_candidate"}]}, "could not resolve"),
+    ({"status": "ok", "results": [], "coverage_gaps": ["subject is not in the graph"]}, "not in the graph"),
+    ({"status": "ok", "results": [{"identity": "x"}], "coverage_gaps": [
+        "analysis/alternate-cpg: coverage alternate_cpg: partial: alternate_cpg_path_limit: 180 unexamined traversal branches",
+    ]}, None),
+    ({"status": "timeout", "results": []}, "did not finish (timeout)"),
+    (None, "failed"),
+], ids=["complete", "cut", "indirect", "gap", "stored-path-gap", "timeout", "failed"])
+def test_a_caller_answer_says_when_callers_may_be_missing(answer, said) -> None:
+    reasons = _caller_answer_reasons(answer, "parse_packet")
+    assert reasons == [] if said is None else said in reasons[0]
+
+
+def test_partial_caller_markers_of_several_lookups_become_one_last_entry() -> None:
+    first, second = {"caller": "a"}, {"caller": "b"}
+    merged = merge_partial_caller_lists([
+        first, {"caller_list": "partial", "reasons": ["r1"]}, second, {"caller_list": "partial", "reasons": ["r1", "r2"]},
+    ])
+    assert merged[:2] == [first, second]
+    assert [entry.get("caller_list") for entry in merged[2:]] == ["partial"]
+    assert merged[2]["reasons"] == ["r1", "r2"]
+    assert merge_partial_caller_lists([first, second]) == [first, second]

@@ -23,6 +23,7 @@ import threading
 from types import MappingProxyType
 from typing import Any
 
+from appsec_review.config.limits import ALL, CountLimit, limit_count, parse_count_limit
 from appsec_review.debug_symbols.filtering import (
     is_stdlib_or_compiler_symbol,
     is_system_or_builtin_path,
@@ -1190,17 +1191,27 @@ def audit_board_sast_leakage(
     return tuple(sorted(leaks))
 
 
+def _review_order(item: ComponentBoardItem, direct_facts: int) -> tuple[Any, ...]:
+    """Work order of the board: an area with more kinds of exposure comes first, then the one with more of each.
+
+    A deadline or budget can end the club before the board is empty, so the areas left over must be the least
+    exposed ones. SAST results may not decide it: the club works without them. Boundaries count last because their
+    number mostly shows how finely a folder was split into areas.
+    """
+    signals = (direct_facts, len(item.behavior_tags), len(item.pii_metadata), len(item.shared_boundaries))
+    return (-sum(map(bool, signals)), *(-count for count in signals), item.component_id, item.area_id)
+
+
 def assemble_dissection_board(
     run_root: Path,
     *,
     manifest_path: Path,
     manifest_sha256: str,
-    max_areas: int = 64,
+    max_areas: CountLimit = ALL,
     source_dispositions: SourceDispositions | None = None,
 ) -> DissectionBoardScope:
     """Verify ``manifest_path`` and assemble the deterministic SAST-blind dissection board."""
-    if isinstance(max_areas, bool) or not isinstance(max_areas, int) or max_areas < 1:
-        raise ValueError("max_areas must be a positive integer")
+    parse_count_limit(max_areas, "max_areas")
     from appsec_review.storage.validation import current_validation, validation_scope
 
     resolved_run_root = Path(run_root).resolve()
@@ -1227,7 +1238,7 @@ def _assemble_dissection_board_impl(
     *,
     manifest_path: Path,
     manifest_sha256: str,
-    max_areas: int = 64,
+    max_areas: CountLimit = ALL,
     source_dispositions: SourceDispositions | None = None,
 ) -> DissectionBoardScope:
     resolved_manifest_path = Path(manifest_path).resolve()
@@ -1880,8 +1891,8 @@ def _assemble_dissection_board_impl(
                 g_rows = db.execute(
                     "SELECT e.identity, e.kind, e.name, e.text, e.payload_json, l.path, l.start_line "
                     "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                    "WHERE e.kind != 'tool_observation' ORDER BY l.path, l.start_line, e.identity LIMIT 20000"
-                ).fetchall()
+                    "WHERE e.kind != 'tool_observation' ORDER BY l.path, l.start_line, e.identity"
+                )
                 for grow in g_rows:
                     gid = _safe_logical_id(grow["identity"])
                     if gid is None:
@@ -1928,8 +1939,8 @@ def _assemble_dissection_board_impl(
                 b_rows = db.execute(
                     "SELECT e.identity, e.kind, e.name, e.payload_json, l.path "
                     "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                    "WHERE e.kind != 'tool_observation' ORDER BY e.identity LIMIT 1000"
-                ).fetchall()
+                    "WHERE e.kind != 'tool_observation' ORDER BY e.identity"
+                )
                 binary_id = str(producer.get("binary_id") or shard_id)
                 for brow in b_rows:
                     bid = _safe_logical_id(brow["identity"])
@@ -1964,8 +1975,8 @@ def _assemble_dissection_board_impl(
                 a_rows = db.execute(
                     "SELECT e.identity, e.kind, e.payload_json, l.path "
                     "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                    "WHERE e.kind != 'tool_observation' ORDER BY e.identity LIMIT 1000"
-                ).fetchall()
+                    "WHERE e.kind != 'tool_observation' ORDER BY e.identity"
+                )
                 for arow in a_rows:
                     aid = _safe_logical_id(arow["identity"])
                     if aid is None:
@@ -1988,8 +1999,8 @@ def _assemble_dissection_board_impl(
                 p_rows = db.execute(
                     "SELECT e.identity, e.payload_json, l.path "
                     "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                    "WHERE e.kind != 'tool_observation' ORDER BY e.identity LIMIT 2000"
-                ).fetchall()
+                    "WHERE e.kind != 'tool_observation' ORDER BY e.identity"
+                )
                 for prow in p_rows:
                     if _safe_logical_id(prow["identity"]) is None:
                         continue
@@ -2021,8 +2032,8 @@ def _assemble_dissection_board_impl(
                 if int(kind_counts.get("entry_point", 0)) + int(kind_counts.get("sink_site", 0)) > 0:
                     ac_rows = db.execute(
                         "SELECT e.identity, e.kind, l.path FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                        "WHERE e.kind IN ('entry_point', 'sink_site') ORDER BY l.path, l.start_line, e.identity LIMIT 10000"
-                    ).fetchall()
+                        "WHERE e.kind IN ('entry_point', 'sink_site') ORDER BY l.path, l.start_line, e.identity"
+                    )
                     for acrow in ac_rows:
                         acid = _safe_logical_id(acrow["identity"])
                         if acid is None:
@@ -2034,8 +2045,8 @@ def _assemble_dissection_board_impl(
                     s_rows = db.execute(
                         "SELECT e.identity, e.name, e.text, e.payload_json, l.path, l.start_line "
                         "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                        "WHERE e.kind = 'symbol' ORDER BY l.path, l.start_line, e.identity LIMIT 50000"
-                    ).fetchall()
+                        "WHERE e.kind = 'symbol' ORDER BY l.path, l.start_line, e.identity"
+                    )
                     for srow in s_rows:
                         sid = _safe_logical_id(srow["identity"])
                         if sid is None:
@@ -2056,9 +2067,9 @@ def _assemble_dissection_board_impl(
                     ast_ph = ",".join("?" for _ in _CALLABLE_AST_NODE_TYPES)
                     ast_rows = db.execute(
                         f"SELECT e.identity, l.path, l.start_line FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                        f"WHERE e.kind = 'ast_node' AND e.name IN ({ast_ph}) ORDER BY l.path, l.start_line, e.identity LIMIT 25000",
+                        f"WHERE e.kind = 'ast_node' AND e.name IN ({ast_ph}) ORDER BY l.path, l.start_line, e.identity",
                         _CALLABLE_AST_NODE_TYPES,
-                    ).fetchall()
+                    )
                     for ast_row in ast_rows:
                         aid = _safe_logical_id(ast_row["identity"])
                         if aid is None:
@@ -2074,8 +2085,8 @@ def _assemble_dissection_board_impl(
                 bf_rows = db.execute(
                     "SELECT e.identity, e.kind, e.payload_json, l.path "
                     "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                    "WHERE e.kind IN ('build_action', 'compile_unit') ORDER BY e.identity LIMIT 500"
-                ).fetchall()
+                    "WHERE e.kind IN ('build_action', 'compile_unit') ORDER BY e.identity"
+                )
                 for bfrow in bf_rows:
                     bfid = _safe_logical_id(bfrow["identity"])
                     if bfid is None:
@@ -2109,9 +2120,9 @@ def _assemble_dissection_board_impl(
                     "SELECT e.identity, e.kind, e.name, e.payload_json, l.path "
                     "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
                     "WHERE e.kind IN ('compile_unit', 'ir_entity', 'symbol') "
-                    "ORDER BY e.identity LIMIT 5000"
-                ).fetchall()
-                parsed_dbg: list[tuple[str, str, str, dict[str, Any], str | None, tuple[str, ...]]] = []
+                    "ORDER BY e.identity"
+                )
+                parsed_dbg: list[tuple[str, str, str, str, str | None, tuple[str, ...]]] = []
                 cu_cids: dict[tuple[str, str], set[str]] = defaultdict(set)
 
                 def _resolve_dbg_targets(
@@ -2174,16 +2185,15 @@ def _assemble_dissection_board_impl(
                                 cu_cids[(art_id, nkey)].update(targets)
                         elif pkey and rkind == "symbol":
                             cu_cids[(art_id, pkey)].update(targets)
-                    parsed_dbg.append((did, dkind, rkind, dict(dpayload), art_id or None, targets))
+                    if targets or (art_id and pkey):
+                        parsed_dbg.append((did, dkind, rkind, pkey, art_id or None, targets))
 
                 rkind_rank = {"type_layout": 0, "inline_frame": 1, "symbol": 2, "compilation_unit": 3}
                 parsed_dbg.sort(key=lambda item: (rkind_rank.get(item[2], 4), item[0]))
-                for did, dkind, rkind, dpayload, art_id, direct_targets in parsed_dbg:
+                for did, dkind, rkind, pkey, art_id, direct_targets in parsed_dbg:
                     targets = direct_targets
-                    if not targets and art_id:
-                        pkey = str(dpayload.get("parent_key") or "")
-                        if pkey and (art_id, pkey) in cu_cids:
-                            targets = tuple(sorted(cu_cids[(art_id, pkey)]))
+                    if not targets and art_id and (art_id, pkey) in cu_cids:
+                        targets = tuple(sorted(cu_cids[(art_id, pkey)]))
                     if not targets:
                         continue
                     for cid in targets:
@@ -2391,8 +2401,9 @@ def _assemble_dissection_board_impl(
                 retryable=False,
             ))
 
-    # 5. Materialize ComponentBoardItems in neutral structural/lexical order (zero SAST lead_hints!).
+    # 5. Materialize ComponentBoardItems, most exposed area first, by signals that are not SAST (zero SAST lead_hints!).
     assembled_items: list[ComponentBoardItem] = []
+    partial_areas = 0
     first_party_areas = {cid: acc for cid, acc in areas.items() if acc.ownership == FIRST_PARTY}
     has_scoped_graph = any(acc.graph_scopes for acc in first_party_areas.values())
 
@@ -2432,6 +2443,7 @@ def _assemble_dissection_board_impl(
             )
         )
         prioritized_constructs: list[str] = []
+        left_out = False
         for bucket in (
             area_debug_symbols.get(cid, ()),
             area_symbols.get(cid, ()),
@@ -2441,9 +2453,11 @@ def _assemble_dissection_board_impl(
         ):
             for cand_id in bucket:
                 if len(acc.entity_ids) + len(prioritized_constructs) >= MAX_AREA_CONSTRUCT_ENTITIES:
+                    left_out = True
                     break
                 if _safe_logical_id(cand_id) is not None and cand_id not in acc.entity_ids and cand_id not in prioritized_constructs:
                     prioritized_constructs.append(cand_id)
+        partial_areas += left_out
         clean_entities = tuple(sorted(
             eid for eid in (*acc.entity_ids, *prioritized_constructs)
             if _safe_logical_id(eid) is not None
@@ -2480,17 +2494,21 @@ def _assemble_dissection_board_impl(
             claimed_by_team=None,
         ))
 
-    assembled_items.sort(
-        key=lambda item: (
-            not (item.untagged_first_party or item.ownership == FIRST_PARTY),
-            item.component_id,
-            item.area_id,
-        )
-    )
+    assembled_items.sort(key=lambda item: _review_order(item, len(area_graph_direct.get(item.component_id, ()))))
 
-    if len(assembled_items) > max_areas:
-        omitted = len(assembled_items) - max_areas
-        assembled_items = assembled_items[:max_areas]
+    if partial_areas:
+        gaps.append(producer_gap(
+            GapCode.TRUNCATED,
+            f"{partial_areas} board area(s) name only the first {MAX_AREA_CONSTRUCT_ENTITIES} of their symbols, debug "
+            "records, graph facts and build facts; the rest is reachable through retrieval",
+            unit_id=BOARD_UNIT_ID,
+            scope_id="board_items",
+            retryable=False,
+        ))
+
+    if len(assembled_items) > (admitted := limit_count(max_areas, len(assembled_items))):
+        omitted = len(assembled_items) - admitted
+        assembled_items = assembled_items[:admitted]
         gaps.append(producer_gap(
             GapCode.TRUNCATED,
             f"dissection board capped at {max_areas} areas; {omitted} eligible area(s) omitted",

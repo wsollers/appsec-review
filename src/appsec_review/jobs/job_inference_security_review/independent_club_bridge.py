@@ -45,6 +45,7 @@ from appsec_review.jobs.job_independent_review_club.manager import (
     build_inline_module_excerpts,
     lookup_sast_blind_caller_entities,
     lookup_sast_blind_entity_meta,
+    merge_partial_caller_lists,
     model_facing_area_entities,
     relabel_for_model,
 )
@@ -906,7 +907,7 @@ VERIFIER_TASK = "blind_verifier"
 VERIFIER_OUTPUT_SCHEMA = "appsec-review/verifier-compact/1"
 BRIDGE_VALIDATOR_VERSION = "independent-club-verifier-bridge/1"
 _TAXONOMY = Path("data") / "reference" / "taxonomy"
-_RETRIEVAL_LIMITS = RetrievalLimits(timeout_ms=10_000)
+_RETRIEVAL_LIMITS = RetrievalLimits(timeout_ms=60_000)
 MAX_RESULT_BYTES: int = (
     _TEAMS_MAX_RESULT_BYTES
     if isinstance(_TEAMS_MAX_RESULT_BYTES, int)
@@ -3076,10 +3077,13 @@ def preverify_independent_club_propositions(
                 "verification_scope_note": (
                     "Run-wide SAST-blind search and find across repository routes and configs are granted; "
                     "issue at least one targeted retrieval turn before returning insufficient_evidence on "
-                    "cross-component endpoints or configurations."
+                    "cross-component endpoints or configurations. A caller_call_paths entry with "
+                    "caller_list 'partial' means callers are missing from the list or could not be looked up: "
+                    "an unlisted caller is unknown, never proof that no caller exists."
                 ),
                 **(
-                    {"caller_call_paths": relabel_for_model(list(state.caller_edges), label_by_entity)}
+                    {"caller_call_paths": relabel_for_model(
+                        merge_partial_caller_lists(state.caller_edges), label_by_entity)}
                     if state.caller_edges
                     else {}
                 ),
@@ -3561,7 +3565,7 @@ def preverify_independent_club_propositions(
                 effective_paths=merged_paths,
                 effective_graph_scopes=merged_graph_scopes,
                 caller_ids=merged_callers,
-                caller_edges=tuple(merged_edges),
+                caller_edges=tuple(merge_partial_caller_lists(merged_edges)),
                 granted_entities=new_granted_entities,
                 entity_meta=v_meta,
                 slice_view=slice_view,

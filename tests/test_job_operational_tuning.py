@@ -825,6 +825,8 @@ def test_shipped_resolved_config_supports_operational_settings_including_seeded_
             node[leaf] = [min(3600, item + 1) for item in current] if current else [1]
         elif setting.value_type == "model_list":
             node[leaf] = current[1:]
+        elif setting.value_type == "positive_integer_or_all":
+            node[leaf] = 256 if current == "all" else "all"
         elif setting.value_type.endswith("integer"):
             node[leaf] = int(current) + 1
         else:

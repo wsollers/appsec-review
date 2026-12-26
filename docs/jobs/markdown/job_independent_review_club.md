@@ -209,10 +209,11 @@ flowchart LR
    `job_ci_configuration_analysis`, and `job_document_issue_analysis`.
 3. Partition first-party components into deterministic `DissectionBoardScope` areas
    (`dissection_scope.py`) using structural topology, entrypoints, sinks, and change/environment
-   signals without scanner findings, bounded by `board.max_areas_per_run` (`64` default,
-   configurable up to `1,024` for AAA-scale multi-module repositories under [T-5275](../../TODO.md))
-   and `board.max_files_per_area` (`64`). Record explicit gap records whenever area or per-area
-   file bounds clip remaining eligible scopes.
+   signals without scanner findings. `coordination.max_areas_per_run` is `"all"` by default: every
+   eligible area goes on the board, most exposed first ([T-5275](../../TODO.md)). A number caps the board
+   and records what it leaves out. Per-area bounds limit one item only: an area whose symbol, debug,
+   graph and build facts exceed 192 names is still reviewed, and a gap says how many areas are in
+   that state.
 4. Write `dissection-board.json` (`appsec-review/independent-club-board/1`) under
    `out/club_board_and_coverage/` with scope IDs, file manifests, source SHA-256 digests, and
    coverage dispositions. Zero eligible first-party areas yields `NOT_APPLICABLE`.
@@ -429,8 +430,15 @@ in `O(1)` memory:
 
 - Coverage bounds and optional inputs: unavailable optional non-SAST structural/context shards
   (C/C++ symbols, debug/binary indices, CPG, change context, build/CI/document analysis),
-  `max_areas_per_run` or `max_files_per_area` clipping on large corpora, and exhausted follow-up,
-  cross-team question, or total model-call budgets (`COMPLETED_WITH_GAPS`).
+  an explicit `max_areas_per_run` number or per-area name bounds on large corpora, and exhausted
+  follow-up, cross-team question, or total model-call budgets (`COMPLETED_WITH_GAPS`).
+- Unfinished work: every board area ends as done, failed or waiting, and the three counts must add
+  up to the board (`work_accounting` in the board document, `areas_unfinished` and `work_complete`
+  in `accounting.json`). An area left by the deadline, a used-up budget or a failed reading is
+  reported with its reason, so the club cannot end `SUCCEEDED` with areas left over.
+- Partial caller lists: `caller_edges` ends with one `{"caller_list": "partial", "reasons": [...]}`
+  entry when a caller lookup was unanswered, cut or joined to an incomplete graph. The verifier is
+  told not to read such a list as all the callers.
 - Worker and citation rejections: worker turn/tool/timeout exhaustion, malformed structured tool
   envelopes, or candidate propositions whose file hashes or line spans fail first-party source
   verification (recorded in `accounting.json` and `gaps.jsonl`, excluded from verified

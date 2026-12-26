@@ -77,7 +77,7 @@ from appsec_review.retrieval.core import (
     RetrievalCore, RetrievalGap, RetrievalLimits, resolve_context_manifest, retrieval_caller,
 )
 
-_REVIEW_RETRIEVAL_LIMITS = RetrievalLimits(timeout_ms=10_000)
+_REVIEW_RETRIEVAL_LIMITS = RetrievalLimits(timeout_ms=60_000)
 from appsec_review.retrieval.observations import SEVERITY_ORDER
 from appsec_review.review import hunt_plan, obligations, ship_block, tool_rules
 from appsec_review.review.adjudication import summarize_blue_adjudication
