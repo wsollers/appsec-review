@@ -1446,6 +1446,19 @@ def _verified_shard_payloads(run_root: Path, shards: Sequence[Mapping[str, Any]]
                 future.cancel()
 
 
+def _entity_lookup(database: sqlite3.Connection) -> str:
+    """The FROM term for looking entities up by identity, through the narrow index where the shard has it.
+
+    ``entities`` is keyed by identity and holds whole rows, so SQLite's own choice, the primary key, reads
+    row pages. ``INDEXED BY`` fails without its index, and older shards have none.
+    """
+    row = database.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entities_identity'").fetchone()
+    if row is not None and str(row[0]) == ENTITIES_IDENTITY_INDEX_SQL.replace("IF NOT EXISTS ", ""):
+        return "entities INDEXED BY entities_identity"
+    return "entities"
+
+
 def _validate_payload_database(run_root: Path, database: sqlite3.Connection, identity: IndexIdentity,
                                manifest: Mapping[str, Any], *, swift_enabled: bool,
                                selection: IndexSelection | None = None, custody_rows=None):
@@ -1483,10 +1496,11 @@ def _validate_payload_database(run_root: Path, database: sqlite3.Connection, ide
     # The database resolves the endpoints; a set of every identity grows with the shard.
     # One relation per set of missing endpoints is enough: every debug record points at its artifact.
     external_relations: dict[tuple[str, ...], str] = {}
+    entities = _entity_lookup(database)
     for relation_id, source_id, target_id, source_known, target_known in database.execute(
             "SELECT relation_id, source_id, target_id, "
-            "EXISTS (SELECT 1 FROM entities WHERE identity = relations.source_id) AS source_known, "
-            "EXISTS (SELECT 1 FROM entities WHERE identity = relations.target_id) AS target_known "
+            f"EXISTS (SELECT 1 FROM {entities} WHERE identity = relations.source_id) AS source_known, "
+            f"EXISTS (SELECT 1 FROM {entities} WHERE identity = relations.target_id) AS target_known "
             "FROM relations WHERE NOT (source_known AND target_known)"):
         missing = tuple(dict.fromkeys(
             str(endpoint) for endpoint, known in ((source_id, source_known), (target_id, target_known)) if not known))
@@ -1521,11 +1535,12 @@ def _resolve_external_endpoints(
             database.execute("PRAGMA trusted_schema=OFF")
             database.execute("PRAGMA cell_size_check=ON")
             database.execute("PRAGMA query_only=ON")
+            entities = _entity_lookup(database)
             for start in range(0, len(ordered), _SQLITE_IN_CHUNK):
                 chunk = ordered[start:start + _SQLITE_IN_CHUNK]
                 placeholders = ",".join("?" * len(chunk))
                 rows = database.execute(
-                    f"SELECT identity FROM entities WHERE identity IN ({placeholders})",
+                    f"SELECT identity FROM {entities} WHERE identity IN ({placeholders})",
                     chunk,
                 )
                 unresolved.difference_update(str(row[0]) for row in rows)

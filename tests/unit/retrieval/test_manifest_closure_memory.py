@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import asdict, replace
 import hashlib
 from pathlib import Path
 import re
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -1034,3 +1036,37 @@ def test_document_navigation_manifest_selected_for_downstream_review_and_operato
     reader = OperatorMcpAdapter(runs_dir, root.name)
     op_path, op_sha, op_gap = reader._resolve_index_manifest()
     assert (op_path, op_sha, op_gap) == (m37_path.resolve(), m37_sha, None)
+
+
+@pytest.mark.parametrize("indexed", [True, False], ids=["narrow-index", "primary-key"])
+def test_relation_endpoints_resolve_through_the_narrow_index_where_a_shard_has_one(
+    tmp_path: Path, indexed: bool
+) -> None:
+    root = tmp_path / "runs" / "2026-12-02-0005"
+    entities = [_symbol(f"e-{number}") for number in range(40)]
+    outside = _symbol("outside")
+    relations = [
+        RelationRecord(RelationKind.CALLS, left.value, right.value, True, 1.0)
+        for left, right in zip(entities, [*entities[1:], outside])
+    ]
+    with publication_scope_for_owner(_owner(root)):
+        identity = _build_analysis_shard(root, "scope", entities, relations)
+    copy = tmp_path / "copy.sqlite"
+    copy.write_bytes((root / identity.relative_path).read_bytes())
+    statements: list[str] = []
+    with closing(sqlite3.connect(copy)) as database:
+        if not indexed:
+            database.execute("DROP INDEX entities_identity")
+        database.set_trace_callback(statements.append)
+        found = index_mod._validate_payload_database(
+            root, database, identity, {"target_snapshot": SNAPSHOT}, swift_enabled=True
+        )
+        database.set_trace_callback(None)
+        query = next(text for text in statements if "source_known" in text)
+        plan = " | ".join(str(row[-1]) for row in database.execute(f"EXPLAIN QUERY PLAN {query}"))
+    last = next(relation for relation in relations if relation.target_id == outside.value)
+    assert found == ((last.relation_id, (outside.value,), "scope"),)
+    assert ("COVERING INDEX entities_identity" in plan, "PRIMARY KEY" in plan) == (indexed, not indexed), plan
+    assert index_mod._resolve_external_endpoints(
+        [copy], [("r", (entities[3].value, outside.value), "scope")]
+    ) == {outside.value}
