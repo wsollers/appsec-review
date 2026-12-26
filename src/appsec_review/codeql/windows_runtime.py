@@ -19,11 +19,12 @@ import time
 from typing import Any
 from uuid import uuid4
 
+from appsec_review.application_paths import application_asset
 from appsec_review.container_runtime.windows_codeql_build import (
     _SHA_HEX_RE, _wait_for_container_exit, _WindowsDockerClient,
 )
 from appsec_review.runtime import execution_safety as safety, resources
-from appsec_review.storage import canonical_json
+from appsec_review.storage import canonical_json, platform_file_sha256
 
 GUEST_SCRATCH = "C:\\scratch"
 GUEST_PYTHON = r"C:\python\python.exe"
@@ -41,8 +42,11 @@ _CACHED_ACTIONS = frozenset({"query", "export", "compile"})
 _slots, _running = threading.Condition(), 0
 
 
-def windows_image(settings: Any, *, releases: Mapping[str, str], runner_sha256: str):
-    from .runtime import CodeQLImage
+def windows_image(settings: Any, *, releases: Mapping[str, str], repository_root: Path):
+    """The declared image. The runner is the application's own file, so target evidence hashing refuses it."""
+    from .runtime import RUNNER_ASSET, CodeQLImage
+    candidate = repository_root / RUNNER_ASSET
+    runner_sha256 = platform_file_sha256(candidate if candidate.is_file() else application_asset(RUNNER_ASSET))
     windows = settings.windows_analysis
     codeql, runner = releases.get("codeql") or None, releases.get("codeql_runner") or None
     schema = "appsec-review/codeql-windows-image/1"

@@ -29,11 +29,10 @@ import time
 from appsec_review.codeql import CodeQLExecutor, CodeQLImageResolver, load_sarif
 from appsec_review.codeql import execution_metrics
 from appsec_review.codeql.windows_runtime import windows_image
-from appsec_review.application_paths import application_asset
 from appsec_review.codeql.runtime import (
     CodeQLExecutor as _RuntimeCodeQLExecutor,
     CodeQLImage, EXPORT_MANIFEST_NAME, EXPORT_MANIFEST_SCHEMA, GraphExportIntegrityError,
-    RUNNER_ASSET, RUNNER_CONTAINER_PATH,
+    RUNNER_CONTAINER_PATH,
     action_resources, action_timeout, batch_export_timeout_seconds, compile_cache_volume,
     graph_compile_arguments, graph_export_arguments, load_asset_lock,
     load_graph_exports,
@@ -1051,10 +1050,8 @@ def _uses_windows(settings: Any, scope: CodeQLScope) -> bool:
 
 
 def _windows_image(unit: UnitContext) -> CodeQLImage:
-    candidate = unit.job.repository_root / RUNNER_ASSET
-    return windows_image(
-        _settings(unit), releases=_policy(unit).releases.values,
-        runner_sha256=file_sha256(candidate if candidate.is_file() else application_asset(RUNNER_ASSET)))
+    return windows_image(_settings(unit), releases=_policy(unit).releases.values,
+                         repository_root=unit.job.repository_root)
 
 
 def _resolve_image(unit: UnitContext, *, build_image_tag: str, build_image_id: str,
