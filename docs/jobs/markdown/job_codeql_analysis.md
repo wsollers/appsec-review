@@ -254,7 +254,8 @@ flowchart LR
    (`out/codeql_cache_initialization/`, `codeql_cache_initialization`,
    `appsec-review/codeql-cache-initialization/1`), compile the custom pack through the bounded path
    and execute exports with row/byte bounds. A seeded neighborhood over 25,000 functions is exported
-   at a smaller depth with a `seed_depth_reduced` gap.
+   at a smaller depth with a `seed_depth_reduced` gap. If one step is still too large, seed
+   lines that match over 100 functions are left out with a `broad_seeds_left_out` gap.
 6. Require export schema/columns/source identities and seeded reports; retain truncation and
    unresolved seeds. Failed compile/export/output validation yields failed export coverage.
    Publish `graph-exports.json` and exported tables under `out/codeql_graph_export/`.
