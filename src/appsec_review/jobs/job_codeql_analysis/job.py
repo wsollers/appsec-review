@@ -29,7 +29,8 @@ import stat
 import time
 from appsec_review.codeql import (
     CodeQLExecutor, CodeQLImageResolver, SarifBoundsError, load_sarif, reduce_sarif, reduction_gap)
-from appsec_review.codeql import execution_metrics, query_runner
+from appsec_review.application_paths import application_asset
+from appsec_review.codeql import execution_metrics, query_policy, query_runner
 from appsec_review.codeql.windows_runtime import windows_image
 from appsec_review.codeql.runtime import (
     CodeQLExecutor as _RuntimeCodeQLExecutor,
@@ -996,12 +997,14 @@ def _query_profiles(language: Any) -> tuple[Mapping[str, Any], ...]:
 
 
 def _query_identity(database: Mapping[str, Any], query_profile: Mapping[str, Any],
-                    settings: CodeQLAnalysisSettings, *, query_release: str | None = None) -> str:
+                    settings: CodeQLAnalysisSettings, *, query_release: str | None = None,
+                    policy: Mapping[str, Any] | None = None) -> str:
     return hashlib.sha256(canonical_json({
         "schema": QUERY_CHECKPOINT_SCHEMA,
         "database_identity": database["database_identity"],
         "database_tree_sha256": database.get("database_tree_sha256"),
         "query_profile": _query_material(query_profile), "query_release": query_release,
+        "query_policy": policy,
         "limits": {"result_limit": settings.result_limit,
                    "sarif_bytes_limit": settings.sarif_bytes_limit,
                    "max_paths": settings.max_paths, "threads": settings.threads,
@@ -1687,7 +1690,10 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
     settings = _settings(unit)
     scope = _scope_from(database["scope"])
     query_component = f"query_{scope.language}_{query_profile['query_id']}"
-    identity = _query_identity(database, query_profile, settings,
+    policy = query_policy.build_policy(
+        settings.minimum_codeql_query_level, scope.language,
+        query_policy.load_rule_list(application_asset(query_policy.RULE_LIST_PATH)))
+    identity = _query_identity(database, query_profile, settings, policy=policy,
                               query_release=_policy(unit).releases.values.get(query_component))
     scope_root = _scope_scratch_root(unit, scope.scope_id)
     root = scope_root / "queries" / str(query_profile["query_id"])
@@ -1726,6 +1732,7 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
             sarif, source_prefixes=_scope_source_prefixes(unit, scope, database))
         coverage_gaps = source_coverage.results_gaps(scope, coverage)
         reduction, unfinished = existing.get("sarif_reduction"), existing.get("unfinished_queries")
+        selection = existing.get("query_selection")
         if unfinished is not None and (missing := query_runner.unfinished_gap(unfinished)):
             coverage_gaps.append(missing)
         if reduction is not None and (reduced := reduction_gap(reduction)):
@@ -1749,6 +1756,7 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
                 "sarif_result_count": result_count,
                 **({"sarif_reduction": reduction} if reduction is not None else {}),
                 **({"unfinished_queries": unfinished} if unfinished is not None else {}),
+                **({"query_selection": selection} if selection is not None else {}),
                 "gaps": [*database_gaps, *provenance_gaps, *coverage_gaps]}
     query_database = root / "query-database"
     if query_database.exists():
@@ -1767,17 +1775,17 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
                           query_suite=query_profile["query_suite"],
                           query_pack=query_profile["query_pack"],
                           query_pack_version=query_profile["query_pack_version"])
-    selection = (["--pack", str(query_profile["query_pack"]),
+    query_set = (["--pack", str(query_profile["query_pack"]),
                   "--pack-version", str(query_profile["query_pack_version"]),
                   "--suite", str(query_profile["query_suite"])]
                  if query_profile["kind"] in {"default", "pack"} else
                  ["--suite-path", f"{str(query_profile['root']).rstrip('/')}/{query_profile['query_suite']}"])
     timings_path = root / execution_metrics.QUERY_TIMINGS_NAME
     timings_path.unlink(missing_ok=True)
-    staged_runner = _stage_query_runner(root, _runtime_user(unit))
+    staged_runner = _stage_query_runner(root, _runtime_user(unit), policy)
     result = executor.execute("query", (
         "--database", "query-database", "--output", "sarif/results.sarif",
-        *selection, "--threads", str(settings.threads), "--ram", str(settings.ram_mb),
+        *query_set, "--threads", str(settings.threads), "--ram", str(settings.ram_mb),
         "--max-paths", str(settings.max_paths),
     ), scratch_root=root, database_source=db_dir)
     safety.failed_result(result.timed_out or result.exit_code != 0,
@@ -1788,9 +1796,10 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
     gaps = (["CodeQL query execution timed out"] if result.timed_out else
             [f"CodeQL query execution exited {result.exit_code}"] if result.exit_code != 0 else [])
     result_count = 0
-    sarif = coverage = reduction = unfinished = None
+    sarif = coverage = reduction = unfinished = selection = None
     if status == "SUCCEEDED":
         try:
+            selection = query_policy.load_selection(sarif_path.parent / query_policy.SELECTION_NAME, policy)
             unfinished = query_runner.load_unfinished(sarif_path.parent / query_runner.UNFINISHED_NAME)
             sarif, reduction = _load_query_sarif(unit, scope, database, sarif_path)
             result_count = sum(len(run.get("results", ())) for run in sarif["runs"])
@@ -1831,11 +1840,12 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
              "sarif_result_count": result_count,
              **({"sarif_reduction": reduction} if reduction is not None else {}),
              **({"unfinished_queries": unfinished} if unfinished is not None else {}),
+             **({"query_selection": selection} if selection is not None else {}),
              "gaps": [*database_gaps, *gaps]}
     if status == "SUCCEEDED":
         atomic_json(checkpoint_path, {"schema": QUERY_CHECKPOINT_SCHEMA, "identity": identity,
                     "terminal_status": "SUCCEEDED", "sarif_sha256": file_sha256(sarif_path),
-                    "query_execution": execution,
+                    "query_execution": execution, "query_selection": selection,
                     **({"sarif_reduction": reduction} if reduction is not None else {}),
                     **({"unfinished_queries": unfinished} if unfinished is not None else {})})
         value["sarif"] = _artifact(unit.job.run_root, sarif_path)
@@ -2021,15 +2031,19 @@ def _stage_batch_export_runner(staging: Path, runtime_user: str) -> Path:
     return destination
 
 
-def _stage_query_runner(root: Path, runtime_user: str) -> Path:
-    """Stage the stdlib-only query runner, and the process control it shares with graph export."""
+def _stage_query_runner(root: Path, runtime_user: str, policy: Mapping[str, Any]) -> Path:
+    """Stage the stdlib-only query runner with the rules it may run, and the process control it
+    shares with graph export."""
     directory = root / query_runner.STAGED_DIRECTORY
     if directory.exists():
         shutil.rmtree(directory)
     directory.mkdir()
-    for module, name in ((query_runner, query_runner.STAGED_NAME), (batch_export, "batch_export.py")):
+    for module, name in ((query_runner, query_runner.STAGED_NAME), (query_policy, query_policy.STAGED_NAME),
+                         (batch_export, "batch_export.py")):
         shutil.copyfile(Path(module.__file__), directory / name)
         (directory / name).chmod(0o444)
+    atomic_json(directory / query_policy.POLICY_NAME, policy)
+    (directory / query_policy.POLICY_NAME).chmod(0o444)
     grant_runtime_user(directory, runtime_user, recursive=True)
     return directory
 
@@ -3222,8 +3236,12 @@ def build_job() -> Job:
             item["scope_id"]: item for item in normalized["exports"] if "scope_id" in item
         }
         scopes = []
+        query_selections: dict[str, Mapping[str, Any]] = {}
         for item in normalized["scopes"]:
             scope = item["scope"]
+            selection = item.get("query_selection")
+            if selection:
+                query_selections[query_policy.selection_sha256(selection)] = selection
             profile = item.get("query_profile", {"query_id": "default", "kind": "default"})
             export_item = export_by_scope.get(scope["scope_id"], {})
             scope_gaps = list(dict.fromkeys([*item.get("gaps", ()), *_export_completeness_gaps(export_item)]))
@@ -3241,6 +3259,7 @@ def build_job() -> Job:
                 "sarif_results": item.get("sarif_result_count", 0),
                 **({"sarif_reduction": item["sarif_reduction"]} if item.get("sarif_reduction") else {}),
                 **({"unfinished_queries": item["unfinished_queries"]} if item.get("unfinished_queries") else {}),
+                **({"query_selection": query_policy.scope_summary(selection)} if selection else {}),
                 "normalized_observations": item.get("observation_count", 0),
                 "source_coverage": item.get("source_coverage"), "results_coverage": item.get("results_coverage"),
                 "gaps": scope_gaps})
@@ -3305,6 +3324,8 @@ def build_job() -> Job:
         graph_exports = [dict(item) for item in normalized["exports"]]
         summary = {"schema": SCHEMA, "source_fingerprint": unit.job.source_fingerprint,
                    "scopes": scopes, "graph_exports": graph_exports,
+                   "minimum_codeql_query_level": _settings(unit).minimum_codeql_query_level,
+                   "query_selections": query_selections,
                    "extractor_inventory": list(plan_value.extractor_inventory),
                    "non_applicable": list(plan_value.non_applicable), "gaps": gaps,
                    "processing_decisions": processing_decisions,

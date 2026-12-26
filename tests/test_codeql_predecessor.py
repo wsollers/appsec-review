@@ -17,7 +17,7 @@ from appsec_review.jobs.job_codeql_analysis.planning import CodeQLPlan, CodeQLSc
 from appsec_review.runtime import Job, JobRunner, Unit, UnitContext
 from appsec_review.storage import atomic_json, file_sha256
 from tests.capture_fakes import build_capture_toml
-from tests.codeql_database_support import archive_workspace, write_source_archive
+from tests.codeql_database_support import archive_workspace, record_query_selection, write_source_archive
 from tests.host_pins_support import fixture_bindings, write_host_pins
 from tests.test_codeql_analysis import _settings_value
 
@@ -79,6 +79,7 @@ def fixture(tmp_path, monkeypatch, request):
             db_root = database_source if database_source is not None else (scratch_root / "query-database")
             assert (db_root / "data.bin").read_bytes() == b"fixture database"
             atomic_json(scratch_root / "sarif/results.sarif", {"version": "2.1.0", "runs": []})
+            record_query_selection(scratch_root)
         else:
             pytest.fail(f"unexpected fake action: {action}")
         atomic_json(scratch_root / "executions" / action / "receipt.json", {"action": action})

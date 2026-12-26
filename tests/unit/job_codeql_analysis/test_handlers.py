@@ -61,7 +61,7 @@ from appsec_review.jobs.job_codeql_analysis.planning import CodeQLPlan, CodeQLSc
 from appsec_review.retrieval import IndexBuilder, IndexIdentity, write_manifest
 from appsec_review.runtime.resources import ImagePreparationUnavailable
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
-from tests.codeql_database_support import archive_workspace
+from tests.codeql_database_support import archive_workspace, record_query_selection
 from tests.handoff_fixture import write_fixture_handoff
 
 
@@ -696,6 +696,7 @@ def test_build_job_plan_execute_scopes_and_publish_handlers_end_to_end(
             elif action == "query":
                 sarif_dir = scratch_root / "sarif"
                 sarif_dir.mkdir(parents=True, exist_ok=True)
+                record_query_selection(scratch_root)
                 atomic_json(
                     sarif_dir / "results.sarif",
                     {

@@ -728,6 +728,13 @@ Database and query checkpoint schema/identity are unchanged. A normalizer/proven
 change invalidates derived observations, not an otherwise valid CodeQL database checkpoint.
 SARIF ingestion is not a new external exporter, and raw SARIF bodies are not added to inference.
 
+#### Which rules run
+
+Every query set runs only the rules rated at or above `minimum_codeql_query_level` (default `HIGH`), less
+a short curated list of rules left out by name. The choice is made before evaluation and published as
+`query_selection`; it is a policy, not a coverage gap. [CodeQL rule triage](codeql-rule-triage.md) has the
+rating rules, the list and how to change either.
+
 #### Results over the size limits
 
 One rule that matches most of a large code base can push a query set over `sarif_bytes_limit` or
@@ -750,6 +757,7 @@ whole set. Each query action therefore runs `codeql/query_runner.py`, staged int
 which loads the image's own runner and replaces only the analyze step (Linux and Windows alike, with no
 image rebuild):
 
+- It first narrows the set to the rules that should run (see above).
 - It stops the set when no other query has finished for an hour, or when the set is close to
   `query_timeout_seconds` (a quarter of the limit, at most an hour, is left for writing results).
 - It then writes SARIF for the finished queries with `codeql database interpret-results`, which never
@@ -831,6 +839,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.export_queries.row_limit` | `200000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.export_queries.timeout_seconds` | `1800` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.inventory_timeout_seconds` | `300` | execution | positive integer; exact parser/cross-field bounds† |
+| `settings.minimum_codeql_query_level` | `HIGH` (not in the base recipe) | coverage | `CRITICAL`, `HIGH`, `MEDIUM`, `LOW` or `ALL` |
 | `settings.output_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.query_timeout_seconds` | `1800` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.ram_mb` | `4096` | execution | >=2048 MiB |

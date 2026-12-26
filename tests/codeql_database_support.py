@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+import json
 from pathlib import Path
 import zipfile
+
+from appsec_review.codeql import query_policy
 
 
 def write_source_archive(database: Path, paths: Iterable[str]) -> None:
@@ -19,3 +22,10 @@ def archive_workspace(scratch: Path) -> None:
     workspace = scratch / "workspace"
     write_source_archive(scratch / "database", sorted(
         path.relative_to(workspace).as_posix() for path in workspace.rglob("*") if path.is_file()))
+
+
+def record_query_selection(scratch_root: Path) -> None:
+    """The record the staged runner leaves beside the results, for a fake that runs no query."""
+    policy = query_policy.read_policy(scratch_root / "runner" / query_policy.POLICY_NAME)
+    (scratch_root / "sarif" / query_policy.SELECTION_NAME).write_text(
+        json.dumps(query_policy.select([], policy)[1]), encoding="utf-8")

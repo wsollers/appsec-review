@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Keep a query set's finished results when one of its queries never ends.
+"""Run only the rules the query policy keeps, and keep finished results when a query never ends.
+
+The rules are chosen before ``codeql database analyze`` starts, so a rule that is left out is neither
+evaluated nor interpreted. See ``query_policy``.
 
 ``codeql database analyze`` writes SARIF only after every query of the set has finished, so one
 endless query would lose all the others when the action reaches its time limit. This module runs
@@ -28,9 +31,11 @@ WINDOWS = os.name == "nt"
 IMAGE_RUNNER = r"C:\appsec\codeql_runner.py" if WINDOWS else "/opt/appsec/codeql_runner.py"
 STAGED_DIRECTORY = "runner"
 STAGED_NAME = "query_runner.py"
+POLICY_MODULE_NAME = "query_policy.py"
 UNFINISHED_SCHEMA = "appsec-review/codeql-unfinished-queries/1"
 UNFINISHED_NAME = "unfinished-queries.json"
 UNFINISHED_BYTES_LIMIT = 1024 * 1024
+SELECTED_SUITE_NAME = "selected-queries.qls"
 # The longest pause seen between two finished queries of a healthy set is 29 minutes.
 STALL_SECONDS = 3600
 # A query is reported as finished just before its result file is written.
@@ -139,10 +144,7 @@ class _Progress:
                     "queries": list(self.queries), "truncated": self.truncated}
 
 
-def _interpret(argv: Sequence[str], *, finished: Sequence[str], cwd: Path,
-               environment: dict[str, str]) -> tuple[list[str], int]:
-    """Write SARIF for the finished queries only. ``interpret-results`` never evaluates a query."""
-    codeql, database, suite, options = argv[0], argv[3], argv[4], list(argv[5:])
+def _resolve_queries(codeql: str, suite: str, *, cwd: Path, environment: dict[str, str] | None) -> list[str]:
     resolved = subprocess.run([codeql, "resolve", "queries", "--format=json", suite], cwd=cwd,
                               env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=False)
     if resolved.returncode != 0:
@@ -150,6 +152,38 @@ def _interpret(argv: Sequence[str], *, finished: Sequence[str], cwd: Path,
     paths = json.loads(resolved.stdout.decode("utf-8"))
     if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
         raise RuntimeError("CodeQL query set listing is invalid")
+    return paths
+
+
+def select_queries(argv: Sequence[str], *, cwd: Path, environment: dict[str, str] | None, policy: ModuleType,
+                   document: Mapping[str, Any]) -> tuple[list[str], int]:
+    """Narrow a ``database analyze`` command to the rules the policy keeps, and record the others."""
+    argv = list(argv)
+    paths = _resolve_queries(argv[0], argv[4], cwd=cwd, environment=environment)
+    if not paths:
+        raise RuntimeError("the CodeQL query set is empty")
+    keep, record = policy.select(paths, document)
+    if len(keep) < len(paths):
+        suite = cwd / SELECTED_SUITE_NAME
+        suite.write_text(json.dumps([{"query": path} for path in keep], ensure_ascii=False, indent=0) + "\n",
+                         encoding="utf-8", newline="\n")
+        listed = _resolve_queries(argv[0], str(suite), cwd=cwd, environment=environment)
+        if {os.path.realpath(path) for path in listed} != {os.path.realpath(path) for path in keep}:
+            raise RuntimeError("the narrowed CodeQL query set does not list the selected queries")
+        argv[4] = str(suite)
+    print(f"codeql-runner: minimum query level {record['minimum_level']}: running {len(keep)} of "
+          f"{len(paths)} queries", file=sys.stderr, flush=True)
+    output = Path(argv[argv.index("--output") + 1])
+    (output.parent / policy.SELECTION_NAME).write_text(
+        json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
+    return argv, len(keep)
+
+
+def _interpret(argv: Sequence[str], *, finished: Sequence[str], cwd: Path,
+               environment: dict[str, str]) -> tuple[list[str], int]:
+    """Write SARIF for the finished queries only. ``interpret-results`` never evaluates a query."""
+    codeql, database, suite, options = argv[0], argv[3], argv[4], list(argv[5:])
+    paths = _resolve_queries(codeql, suite, cwd=cwd, environment=environment)
     results = Path(database) / "results"
     written = [key for key in finished if (results / f"{key}.bqrs").is_file()
                and (results / f"{key}.bqrs").stat().st_size > 0]
@@ -169,12 +203,17 @@ def _interpret(argv: Sequence[str], *, finished: Sequence[str], cwd: Path,
 
 def run_analyze(argv: list[str], *, cwd: Path, environment: dict[str, str], timings: Path,
                 runner: ModuleType, batch: ModuleType, started: float, stall_seconds: float,
-                stop_after: float, poll_seconds: float = 5.0) -> None:
-    """The image runner's analyze step, which also ends a set that is stuck or out of time."""
+                stop_after: float, policy: ModuleType, document: Mapping[str, Any],
+                poll_seconds: float = 5.0) -> None:
+    """The image runner's analyze step, for the selected rules, which also ends a set that is stuck
+    or out of time."""
+    argv, selected = select_queries(argv, cwd=cwd, environment=environment, policy=policy, document=document)
     process = subprocess.Popen(argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
                                stderr=subprocess.PIPE, text=True, errors="replace",
                                start_new_session=not WINDOWS)
     progress = _Progress(runner)
+    if not selected:
+        progress.expected = 0
     reader = threading.Thread(target=progress.read, args=(process.stderr,), daemon=True)
     reader.start()
     reason = None
@@ -251,15 +290,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         parsed = runner.parser().parse_args(options.command)
         if parsed.action != "query":
             raise ValueError("the staged CodeQL runner supports only the query action")
+        policy = _load("codeql_query_policy", Path(__file__).with_name(POLICY_MODULE_NAME))
+        document = policy.read_policy(Path(__file__).with_name(policy.POLICY_NAME))
         if hasattr(runner, "_run_analyze"):
             batch = _load("codeql_batch_export", Path(__file__).with_name("batch_export.py"))
 
             def analyze(command: list[str], **keywords: Any) -> None:
                 run_analyze(command, runner=runner, batch=batch, started=started,
                             stall_seconds=options.stall_seconds, stop_after=options.stop_after_seconds,
-                            **keywords)
+                            policy=policy, document=document, **keywords)
 
             runner._run_analyze = analyze
+        else:
+            # Images older than the analyze step start the same command through ``_run``.
+            run = runner._run
+
+            def run_selected(command: Sequence[str], **keywords: Any) -> Any:
+                if list(command[1:3]) == ["database", "analyze"]:
+                    command, _selected = select_queries(command, cwd=keywords["cwd"], policy=policy,
+                                                        environment=keywords["environment"], document=document)
+                return run(command, **keywords)
+
+            runner._run = run_selected
         runner.query(parsed)
     except Exception as exc:
         print(f"codeql-runner: {type(exc).__name__}: {exc}", file=sys.stderr)

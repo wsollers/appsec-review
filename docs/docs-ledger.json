@@ -2284,6 +2284,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "docs/operations/codeql-rule-triage.md",
+      "reason": "Record which CodeQL rules a review runs: the minimum severity level and the curated list of rules left out by name.",
+      "subsystem": "code intelligence"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "docs/operations/cpp-compiled-analysis.md",
       "reason": "Retain the source-reconciled current documentation at the docs/docs-sync.json boundary; historical decisions and validation limits remain unchanged.",
       "subsystem": "code intelligence"
