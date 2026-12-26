@@ -191,7 +191,9 @@ non-primitive cell fails the action (exit 2), and the job records a scope gap.
 A rule's `match` names either a CodeQL model (`model`, plus `source_type` for sources) or an API
 (`api`, `declared_in`, and `argument_index` for sinks or `index` for sources). A row matches an API
 rule when `api` and the index are equal and any comma-separated basename in the row's
-`declared_in` is listed in the rule. Classification of one row tries, in order:
+`declared_in` is listed in the rule. C and C++ header names are compared without case
+(`WinSock2.h` is `winsock2.h`); names in other languages are compared exactly. Classification of one
+row tries, in order:
 
 1. API rules;
 2. model rules with `source_type` (sources only), matched on `model` and `source_type`;
@@ -200,9 +202,15 @@ rule when `api` and the index are equal and any comma-separated basename in the 
 Within one tier, the first rule in file order wins, and the tests forbid two rules with the same
 match. A row that no rule matches is `unclassified` and is never `direct_eligible`. The output
 sinks `send`, `sendto`, `sendmsg`, `write` and `writev` are API rules of class `network_output`
-and `fwrite` is `file_write` (catalog revision 2, T-5017); because an API match suppresses every
-model match on the same call, these rows export with `model = "api"` from the pack, and a recording
-made before revision 2 still classifies them through the API tier. The catalog deliberately has no
+and `fwrite` is `file_write` (catalog revision 2, T-5017). Revision 3 adds the headers in which the
+Microsoft C runtime declares `memcpy`, `memmove` and `memset` (`vcruntime_string.h`) and `write`
+(`corecrt_io.h`, class `file_write`, because sockets are not C runtime file descriptors there). Revision 4 adds `corecrt_memory.h`
+(the bounded `memcpy` template), `process.h` (`execv`, `execvp`), `corecrt_io.h` for `open`, `unlink`
+and the `file` source `read`, and `winsock.h` and `winsock2.h` for `send`, `sendto` and the `remote`
+sources `recv` and `recvfrom`.
+Because an API match suppresses every model match on the same call, these rows export with
+`model = "api"` from the pack, and a recording made before revision 2 still classifies them through
+the API tier. The catalog deliberately has no
 rule for the `RemoteFlowSinkFunction` model itself, so a remote-flow sink outside those APIs
 (`sendfile`, for example) is the reference unclassified sink. C++ stream writes
 (`std::ostream::write`, `operator<<`) are member functions that `hasGlobalOrStdName` does not
@@ -225,7 +233,11 @@ the tests enforce this.
    them): the tree hash and file count of `<language>/`, and the SHA-256 of `qlpack.yml`,
    `graph-export.qls`, `columns.json` and `catalog.json`. Mirror the same values in that language's
    `[[jobs.job_codeql_analysis.settings.languages.<language>.export_queries]]` block in
-   `appsec-review.toml`. `tests/test_codeql_export_runner.py` fails until they agree.
+   `appsec-review.toml`. `tests/test_codeql_export_runner.py` fails until the pack hashes agree.
+   `catalog.json` is read when the graph is normalized, never by CodeQL: a change to it alone leaves
+   the export identity and the compiled packs valid, so step 5 does not apply. Nothing compares
+   its recorded SHA-256 with the file, but planning compares the lock with `appsec-review.toml`, so
+   change both together, and only between runs because the configuration is part of a run's identity.
 3. Update `jobs.job_codeql_analysis.settings.asset_lock_sha256` in `appsec-review.toml` to the
    new lock SHA-256 (the lock is pinned by its exact LF bytes).
 4. Run the language's live test on a Linux Docker host with the pinned image. For C/C++, copy the

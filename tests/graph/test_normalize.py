@@ -508,6 +508,45 @@ def test_max_guards_per_sink_bounds_by_state_then_identity() -> None:
     assert result.coverage_for("guard_fact").status is c.Coverage.PARTIAL
 
 
+def _facts_of_sink(result, family: str, at: tuple[int, int]) -> list[c.GraphFact]:
+    [sink] = [fact for fact in _family(result, "sink_site") if _at(fact) == at]
+    return [fact for fact in _family(result, family)
+            if fact.payload["result"]["sink"]["sink_site"] == sink.identity.value]
+
+
+@pytest.mark.parametrize("excluded", [True, False], ids=["non-first-party-file", "unmapped-condition"])
+def test_a_sinks_remaining_guards_say_that_a_dominating_guard_was_left_out(synthetic, excluded: bool) -> None:
+    from appsec_review.review.dispositions import SourceDispositions
+    exports = _exports()
+    rows = _rows(exports["guards"])
+    [moved] = [row for row in rows if row["sink_start_line"] == 34 and row["guard_state"] == "dominating"]
+    moved["condition_path"] = "vendor/check.cpp"
+    _set_rows(exports["guards"], rows)
+    exports["guards"]["rows"].sort()
+    sources = SOURCES | ({"src/vendor/check.cpp": SOURCE} if excluded else {})
+    result = normalize_scope(exports, scope=SCOPE, target_snapshot=SNAPSHOT, sources=sources, catalog=CATALOG,
+                             settings=c.GraphSettings(), tool_version="2.27.0", export_pack_sha256="e" * 64,
+                             dispositions=SourceDispositions(vendored=("**/vendor/**",)))
+    [kept] = _facts_of_sink(result, "guard_fact", (34, 5))
+    [before] = [fact for fact in _facts_of_sink(synthetic, "guard_fact", (34, 5)) if fact.identity == kept.identity]
+    assert [gap for gap in kept.payload["gaps"] if gap not in before.payload["gaps"]] == [
+        "guards_left_out: 1 guards of this sink were not published"]
+    assert kept.payload["admissibility"] == before.payload["admissibility"]
+    assert not [fact for at in ((37, 5), (43, 5)) for fact in _facts_of_sink(result, "guard_fact", at)
+                if any("left_out" in gap for gap in fact.payload["gaps"])]
+
+
+def test_a_family_cap_is_named_first_so_a_shortened_gap_list_keeps_it() -> None:
+    exports = _exports()
+    rows = _rows(exports["guards"])
+    rows[0]["sink_start_line"] = 1
+    _set_rows(exports["guards"], rows)
+    exports["guards"]["rows"].sort()
+    row = _normalize(exports, settings=c.GraphSettings(max_facts_per_family_per_scope=2)).coverage_for("guard_fact")
+    assert row.gaps[0].startswith("max_facts_per_family_per_scope:") and len(row.gaps) > 1
+    assert row.status is c.Coverage.PARTIAL
+
+
 def test_range_facts_publish_unknown_bounds_and_sign_changing_conversions(synthetic) -> None:
     ranges = {_at(fact): fact for fact in _family(synthetic, "range_fact")}
     unknown = ranges[(45, 20)].payload["result"]
@@ -606,6 +645,18 @@ def test_catalog_loads_validates_and_rejects_contract_drift() -> None:
     ({"api": "write", "declared_in": "unistd.h", "argument_index": 1, "model": "RemoteFlowSinkFunction"},
      ("network_output", 1)),
     ({"api": "fwrite", "declared_in": "stdio.h", "argument_index": 0, "model": "api"}, ("file_write", 1)),
+    ({"api": "memcpy", "declared_in": "vcruntime_string.h", "argument_index": 2, "model": "api"}, ("memory_write", 1)),
+    ({"api": "memmove", "declared_in": "vcruntime_string.h", "argument_index": 2, "model": "api"}, ("memory_write", 1)),
+    ({"api": "memset", "declared_in": "vcruntime_string.h", "argument_index": 2, "model": "api"}, ("memory_write", 1)),
+    ({"api": "write", "declared_in": "corecrt_io.h", "argument_index": 1, "model": "api"}, ("file_write", 1)),
+    ({"api": "send", "declared_in": "WinSock2.h", "argument_index": 1, "model": "api"}, ("network_output", 1)),
+    ({"api": "memcpy", "declared_in": "corecrt_memory.h", "argument_index": 2, "model": "api"}, ("memory_write", 1)),
+    ({"api": "sendto", "declared_in": "winsock.h", "argument_index": 1, "model": "api"}, ("network_output", 1)),
+    ({"api": "execv", "declared_in": "process.h", "argument_index": 0, "model": "api"}, ("command_execution", 1)),
+    ({"api": "open", "declared_in": "corecrt_io.h", "argument_index": 0, "model": "api"}, ("path_access", 1)),
+    ({"api": "unlink", "declared_in": "corecrt_io.h", "argument_index": 0, "model": "api"}, ("path_access", 1)),
+    ({"api": "memcpy", "declared_in": "my_vcruntime_string.h", "argument_index": 2, "model": "api"},
+     ("unclassified", 4)),
     ({"api": "sendfile", "declared_in": "sendfile.h", "argument_index": 2, "model": "RemoteFlowSinkFunction"},
      ("unclassified", 4)),
 ])
@@ -614,9 +665,26 @@ def test_sink_classification_tiers(row, expected) -> None:
     assert (result.klass, result.tier) == expected
 
 
+def test_only_cpp_header_names_ignore_case() -> None:
+    java = CATALOG.language("java")
+    match = next(rule["match"] for rule in java.sinks
+                 if any(name != name.lower() for name in rule["match"].get("declared_in", ())))
+    name = next(name for name in match["declared_in"] if name != name.lower())
+    row = {"api": match["api"], "argument_index": match["argument_index"], "model": "api"}
+    assert java.classify_sink({**row, "declared_in": name}).classified
+    assert not java.classify_sink({**row, "declared_in": name.lower()}).classified
+
+
 @pytest.mark.parametrize(("row", "expected"), [
     ({"api": "getenv", "declared_in": "stdlib.h", "index": -1, "model": "LocalFlowSource",
       "source_type": "an environment variable"}, ("environment", "cpp.source.api.getenv")),
+    ({"api": "recv", "declared_in": "WinSock2.h", "index": 1, "model": "api", "source_type": ""},
+     ("remote", "cpp.source.api.recv")),
+    ({"api": "recvfrom", "declared_in": "winsock.h", "index": 1, "model": "api", "source_type": ""},
+     ("remote", "cpp.source.api.recvfrom")),
+    ({"api": "read", "declared_in": "corecrt_io.h", "index": 1, "model": "api", "source_type": ""},
+     ("file", "cpp.source.api.read")),
+    ({"api": "recv", "declared_in": "other.h", "index": 1, "model": "api", "source_type": ""}, ("unclassified", None)),
     ({"api": "", "declared_in": "", "index": 1, "model": "LocalFlowSource", "source_type": "a command-line argument"},
      ("argv", "cpp.source.model.argv")),
     ({"api": "", "declared_in": "", "index": 0, "model": "LocalFlowSource", "source_type": "something else"},

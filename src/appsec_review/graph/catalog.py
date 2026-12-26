@@ -7,7 +7,8 @@
 catalog against ``catalog.schema.json`` and the contract, and classifies one export row.
 
 Classification of one row tries, in order: API rules (``api``, the index and any comma-separated
-``declared_in`` basename equal), model rules with ``source_type`` (sources only), model-only rules.
+``declared_in`` basename equal, ignoring case for C and C++ headers), model rules with ``source_type``
+(sources only), model-only rules.
 Within a tier the first rule in file order wins. A row no rule matches is ``unclassified`` and is
 never direct-eligible. :attr:`Classification.rank` orders competing rows for one sink or source key:
 the lower rank (earlier tier, then earlier rule) is kept.
@@ -15,7 +16,7 @@ the lower rank (earlier tier, then earlier rule) is kept.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -83,6 +84,11 @@ def _declared(value: Any) -> frozenset[str]:
     return frozenset(item.strip() for item in str(value or "").split(",") if item.strip())
 
 
+def _headers(names: Iterable[str]) -> frozenset[str]:
+    """Header names compared as Windows compares them: ``WinSock2.h`` is ``winsock2.h``."""
+    return frozenset(name.lower() for name in names)
+
+
 @dataclass(frozen=True, slots=True)
 class LanguageCatalog:
     language: str
@@ -98,14 +104,16 @@ class LanguageCatalog:
     def _classify(self, rules: tuple[Mapping[str, Any], ...], row: Mapping[str, Any], *, index_key: str,
                   class_key: str, unclassified: str) -> Classification:
         api = str(row.get("api") or "")
-        declared = _declared(row.get("declared_in"))
+        # Other languages list packages, modules or types here, and those names are case-sensitive.
+        fold = _headers if self.language == "cpp" else frozenset
+        declared = fold(_declared(row.get("declared_in")))
         model = str(row.get("model") or "")
         source_type = str(row.get("source_type") or "")
         tiers: list[tuple[int, list[tuple[int, Mapping[str, Any]]]]] = [
             (TIER_API, [(position, rule) for position, rule in enumerate(rules)
                         if "api" in rule["match"] and api and rule["match"]["api"] == api
                         and rule["match"][index_key] == row.get(index_key)
-                        and declared & set(rule["match"]["declared_in"])]),
+                        and declared & fold(rule["match"]["declared_in"])]),
             (TIER_MODEL_SOURCE_TYPE, [(position, rule) for position, rule in enumerate(rules)
                                       if "source_type" in rule["match"] and rule["match"]["model"] == model
                                       and rule["match"]["source_type"] == source_type]),

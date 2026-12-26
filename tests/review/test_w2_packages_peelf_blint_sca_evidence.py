@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import jsonschema
+import pytest
 
 from appsec_review.graph.contract import Family, GraphFact, fact_identity
 from appsec_review.indexing.products import _control_assessment
@@ -22,6 +23,7 @@ from appsec_review.retrieval import (
     RelationKind as IndexRelation,
     RelationRecord,
     RetrievalCore,
+    RetrievalLimits,
     SourceLocation,
     index_fingerprint,
     write_manifest,
@@ -976,7 +978,8 @@ def test_fp6_caller_bitmask_contradicts_and_tpc9_callee_handoff_qualification(tm
     )
     gb.add_entity(GraphFact(trunc_guard_id, "dominating: batch_spec == nullptr", trunc_guard_pl, null_cond_loc).to_entity())
     gb.add_relation(RelationRecord(IndexRelation.GUARDS, trunc_guard_id.value, snprintf_sink_id.value, True, 1.0))
-    gb.add_coverage("graph", "complete", None)
+    gb.add_coverage(f"graph:{SCOPE_ID}:guard_fact", "partial", trunc_guard_pl["gaps"][0])
+    gb.add_coverage(f"graph:{SCOPE_ID}:range_fact", "complete", None)
 
     # Binary function shard for caller handle_request
     bs_p = run_root / "data/indices/build_security/bin.sqlite"
@@ -1107,6 +1110,7 @@ def test_fp6_caller_bitmask_contradicts_and_tpc9_callee_handoff_qualification(tm
     assert sym_serialize.value in target_ids
     assert snprintf_sink_id.value in target_ids
 
+    # The guards the export truncated may bound this sink, so nothing cited here shows a guard is missing.
     for cited_id in (trunc_guard_id.value, snprintf_sink_id.value, sym_serialize.value):
         sup_rel = resolve_relation(
             core,
@@ -1124,8 +1128,157 @@ def test_fp6_caller_bitmask_contradicts_and_tpc9_callee_handoff_qualification(tm
         )
         assert isinstance(sup_rel, EvidenceRelation), cited_id
         assert sup_rel.kind is RelationKind.SUPPORTS
-        assert sup_rel.admissibility is Admissibility.DIRECT_FOR_MAPPED_PREDICATE
-        assert satisfies(sup_rel)
+        assert not satisfies(sup_rel), cited_id
+
+
+def _three_sink_core(tmp_path: Path, *, coverage: dict[str, tuple[str, str]], omit: str | None = None,
+                     bounded: int | None = None, guard: dict[str, Any] | None = None,
+                     guard_gap: str | None = None) -> tuple[RetrievalCore, dict[str, str]]:
+    """One function with three sinks, read two results at a time.
+
+    ``omit`` leaves the last sink without facts of that family; ``bounded`` gives one sink a bounding guard;
+    ``guard`` and ``guard_gap`` change the last sink's guard fact.
+    """
+    last_guard = guard or {}
+    runs = tmp_path / "runs"
+    run_root = runs / RUN_ID
+    (tmp_path / "target/src").mkdir(parents=True)
+    source = tmp_path / "target/src/copy.cpp"
+    calls = [f"memcpy(d{index}, s, n)" for index in range(3)]
+    body = "void copy(char *d0, char *d1, char *d2, char *s, unsigned n) {\n  " + ";\n  ".join(calls) + ";\n}"
+    source.write_text(body + "\n", encoding="utf-8")
+
+    def native(location: SourceLocation) -> dict[str, Any]:
+        return {"scope_id": SCOPE_ID, "path": "src/copy.cpp", "start_byte": location.start_byte,
+                "end_byte": location.end_byte, "sink_class": "memory_write", "argument_index": 0}
+
+    located = [_loc(source, "src/copy.cpp", SNAPSHOT, call) for call in calls]
+    located.sort(key=lambda location: fact_identity(Family.SINK_SITE, SNAPSHOT, native(location)).value)
+    graph_path = run_root / "data/indices/graph/cpp.sqlite"
+    builder = IndexBuilder(graph_path, name="graph", fingerprint="b" * 64, target_snapshot=SNAPSHOT, shard_id="cpp")
+    whole = _loc(source, "src/copy.cpp", SNAPSHOT, body)
+    cited = {}
+    for kind in (EntityKind.SYMBOL, EntityKind.SOURCE_SPAN, EntityKind.AST_NODE):
+        identity = LogicalIdentity.derive(kind, SNAPSHOT, {"name": "copy"})
+        builder.add_entity(EntityRecord(identity, "copy", "copy", "", {}, whole))
+        cited[kind.value] = identity.value
+    for index, location in enumerate(located):
+        sink = fact_identity(Family.SINK_SITE, SNAPSHOT, native(location))
+        cited["sink_site"] = sink.value
+        builder.add_entity(GraphFact(sink, "memcpy", graph_payload(
+            Family.SINK_SITE, {"sink_class": "memory_write", "cwe_family": "CWE-787", "argument_index": 0}),
+            location).to_entity())
+        guard: dict[str, Any] = {"sink": {"sink_site": sink.value}, "guard_state": "none", "polarity": "unknown",
+                                 "constrains_sink_operand": "unknown", "comparison": None,
+                                 "destination": {"object_bytes": None}}
+        if index == 2:
+            guard |= last_guard
+        if index == bounded:
+            guard |= {"guard_state": "dominating", "polarity": "true_branch", "constrains_sink_operand": True,
+                      "comparison": {"operator": "<", "bound_display": "8", "operands": [
+                          {"role": "lhs", "kind": "variable", "value": None, "text": "n", "location": None},
+                          {"role": "rhs", "kind": "constant", "value": 8, "text": "8", "location": None}]},
+                      "destination": {"object_bytes": 8}}
+        interval = {"sink": {"sink_site": sink.value}, "operand_index": 2, "interval": "unknown"}
+        for family, relation, result in ((Family.GUARD_FACT, IndexRelation.GUARDS, guard),
+                                         (Family.RANGE_FACT, IndexRelation.DERIVED_FROM, interval)):
+            if omit == family.value and index == 2:
+                continue
+            fact = fact_identity(family, SNAPSHOT, {
+                "scope_id": SCOPE_ID, "sink_identity": sink.value,
+                **({"operand_index": 2} if family is Family.RANGE_FACT else {
+                    "condition_path": "src/copy.cpp", "condition_start_byte": location.start_byte,
+                    "condition_end_byte": location.end_byte})})
+            payload = graph_payload(family, result)
+            if guard_gap and family is Family.GUARD_FACT and index == 2:
+                payload["gaps"] = [guard_gap]
+            builder.add_entity(GraphFact(fact, family.value, payload, location).to_entity())
+            builder.add_relation(RelationRecord(relation, fact.value, sink.value, True, 1.0))
+    for family, (status, gap) in coverage.items():
+        builder.add_coverage(f"graph:{SCOPE_ID}:{family}", status, gap)
+
+    manifest = run_root / "data/indices/manifests/copy.json"
+    write_manifest(manifest, run_id=RUN_ID, target_snapshot=SNAPSHOT, target_root=tmp_path / "target", indexes=[
+        IndexIdentity("graph", "appsec-review/retrieval-index/2", builder.build(), "b" * 64,
+                      graph_path.relative_to(run_root).as_posix(), {"job": "job_code_graph_index"}, (), "cpp")])
+    artifact = {"path": manifest.relative_to(run_root).as_posix(), "sha256": file_sha256(manifest),
+                "size_bytes": manifest.stat().st_size}
+    from tests.handoff_fixture import write_fixture_handoff
+    handoff = run_root / "data/jobs/fixture/attempts/attempt_0001/handoff.json"
+    write_fixture_handoff(run_root, handoff, {
+        "source_fingerprint": SNAPSHOT, "status": "ACCEPTED", "job_id": "fixture", "attempt_id": "attempt_0001",
+        "artifacts": [artifact], "outputs": {}})
+    atomic_json(run_root / "data/indices/accepted.json", {
+        "schema": "appsec-review/accepted-index-set/1", "run_id": RUN_ID,
+        "handoff_path": handoff.relative_to(run_root).as_posix(), "handoff_sha256": file_sha256(handoff),
+        "manifest_path": artifact["path"], "manifest_sha256": artifact["sha256"]})
+    return RetrievalCore(runs, RUN_ID, limits=RetrievalLimits(max_results=2)), cited
+
+
+def _supports_missing_guard(core: RetrievalCore, entity_id: str) -> bool:
+    relation = resolve_relation(
+        core, claim_id=CLAIM, predicate=Predicate.MISSING_OR_INEFFECTIVE_GUARD, kind=RelationKind.SUPPORTS,
+        entity_id=entity_id, producing_cell_id=CELL, retrieval_receipt_sha256=RECEIPT, role="independent_verifier")
+    assert isinstance(relation, EvidenceRelation)
+    return satisfies(relation)
+
+
+SEEDED_GAPS = [
+    *(f"unmapped_location: guard condition at include/other.h:{line}:3 does not resolve" for line in range(1, 20)),
+    "unattached_guard: guard row for sink src/other.cpp:9 has no published sink_site",
+    "export_unavailable: range_conversions; conversion chains are unknown",
+    "truncated_guards: sink sink_site:sha256:" + "0" * 64 + ": 2 guards omitted",
+    "inexact_locations: 4 guard_fact facts have an inexact location",
+    "incomplete_facts: 3 guard_fact facts are partial",
+    "seeded_neighborhood: facts cover functions within 2 call steps of 5 finding locations; "
+    "absence outside it is not evidence",
+]
+
+
+def _scope_gap(*gaps: str, status: str = "partial") -> tuple[str, str]:
+    """A seeded scope's published coverage row: its gap list is shortened as the graph job shortens it."""
+    from appsec_review.jobs.job_code_graph_index.producers import bounded_gaps
+    return status, "; ".join(bounded_gaps([*gaps, *SEEDED_GAPS], 12))
+
+
+SEEDED = {"guard_fact": _scope_gap(), "range_fact": _scope_gap()}
+
+
+def test_analysed_sinks_without_a_bound_support_the_claim_in_a_partial_seeded_scope(tmp_path: Path) -> None:
+    core, cited = _three_sink_core(tmp_path, coverage=SEEDED)
+    assert {kind: _supports_missing_guard(core, entity_id) for kind, entity_id in cited.items()} == {
+        "sink_site": True, "symbol": True, "source_span": True, "ast_node": True}
+
+
+UNRELATED_CHECK = {"guard_state": "dominating", "polarity": "true_branch", "constrains_sink_operand": False}
+
+
+def test_a_dominating_check_of_something_else_leaves_the_sink_unguarded(tmp_path: Path) -> None:
+    core, cited = _three_sink_core(tmp_path, coverage=SEEDED, guard=UNRELATED_CHECK)
+    assert _supports_missing_guard(core, cited["sink_site"])
+
+
+@pytest.mark.parametrize("case", [
+    {"coverage": SEEDED | {"guard_fact": _scope_gap(status="unavailable")}},
+    {"coverage": SEEDED | {"range_fact": _scope_gap(status="unavailable")}},
+    {"coverage": {"guard_fact": SEEDED["guard_fact"]}},
+    {"coverage": {"range_fact": SEEDED["range_fact"]}},
+    {"coverage": SEEDED | {"guard_fact": _scope_gap("export_truncated: guards exported 10 of 20 rows")}},
+    {"coverage": SEEDED | {"range_fact": _scope_gap("export_truncated: ranges exported 10 of 20 rows")}},
+    {"coverage": SEEDED | {"guard_fact": _scope_gap(
+        "max_facts_per_family_per_scope: 7 guard_fact facts beyond 100 were not published")}},
+    {"coverage": SEEDED, "omit": "guard_fact"},
+    {"coverage": SEEDED, "omit": "range_fact"},
+    {"coverage": SEEDED, "bounded": 2},
+    {"coverage": SEEDED, "guard": UNRELATED_CHECK | {"constrains_sink_operand": "unknown"}},
+    {"coverage": SEEDED, "guard_gap": "guards_left_out: 1 guards of this sink were not published"},
+    {"coverage": SEEDED, "guard_gap": "truncated_guards: 1 guards of this sink exceed max_guards_per_sink=32"},
+], ids=["guards-unavailable", "ranges-unavailable", "no-range-row", "no-guard-row", "guards-truncated",
+        "ranges-truncated", "guards-capped", "sink-without-guard-fact", "sink-without-range-fact",
+        "last-sink-bounded", "dominating-relation-unknown", "guard-left-out", "guards-per-sink-truncated"])
+def test_missing_guard_data_never_supports_a_missing_guard_claim(tmp_path: Path, case: dict[str, Any]) -> None:
+    core, cited = _three_sink_core(tmp_path, **case)
+    assert not any(_supports_missing_guard(core, entity_id) for entity_id in cited.values())
 
 
 def test_products_preserves_diagnostic_token_cap_codes_and_openvex_declares_consumes() -> None:

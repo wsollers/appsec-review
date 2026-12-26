@@ -8,6 +8,8 @@ import tomllib
 from types import SimpleNamespace
 from typing import Any, Mapping
 
+import pytest
+
 from appsec_review.config.inference_review import parse_inference_review_settings
 from appsec_review.inference import ModelResult, ReviewModelRequest
 from appsec_review.jobs.artifacts import INDEPENDENT_CLUB_VERIFICATION
@@ -26,6 +28,8 @@ from appsec_review.retrieval import (
     IndexBuilder,
     IndexIdentity,
     LogicalIdentity,
+    RelationKind as IndexRelation,
+    RelationRecord,
     RetrievalCore,
     SourceLocation,
     write_manifest,
@@ -127,6 +131,8 @@ def _build_multi_file_fixture(
     files: Mapping[str, str],
     source_extra_entities: list[EntityRecord] | None = None,
     graph_entities: list[EntityRecord] | None = None,
+    graph_relations: tuple[RelationRecord, ...] = (),
+    graph_coverage: Mapping[str, tuple[str, str]] | None = None,
     binary_entities: list[EntityRecord] | None = None,
     observation_entities: list[EntityRecord] | None = None,
     board_items: list[dict[str, Any]],
@@ -201,6 +207,10 @@ def _build_multi_file_fixture(
         )
         for ent in sorted(graph_entities, key=lambda item: item.identity.value):
             graph_builder.add_entity(ent)
+        for relation in graph_relations:
+            graph_builder.add_relation(relation)
+        for area, (status, gap) in (graph_coverage or {}).items():
+            graph_builder.add_coverage(area, status, gap)
         graph_shard_sha = graph_builder.build()
         indexes.append(
             IndexIdentity(
@@ -609,7 +619,9 @@ def test_cwe843_memory_corruption_type_confusion_upgrades_construct_to_r5_confir
     assert all(r["admissibility"] == "direct_for_mapped_predicate" for r in guard_rels)
 
 
-def test_numeric_cwe120_unguarded_confirms_while_guarded_function_stays_supported(tmp_path: Path) -> None:
+@pytest.mark.parametrize("facts", ["no-guard", "unrelated-guard", "nonzero-check", "opaque-check", "not-analysed"])
+def test_numeric_cwe120_confirms_only_an_analysed_unguarded_sink(tmp_path: Path, facts: str) -> None:
+    unguarded = facts in ("no-guard", "unrelated-guard", "nonzero-check")
     copy_rel = "app/src/copy_handler.cpp"
     copy_text = (
         "void safe_prefix_copy(char* dst, const char* src, unsigned n) {\n"
@@ -639,6 +651,9 @@ def test_numeric_cwe120_unguarded_confirms_while_guarded_function_stays_supporte
     copy_sym = LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, {"fn": "CopyHandler_handle"})
     copy_sink = LogicalIdentity.derive(EntityKind.SINK_SITE, SNAPSHOT, {"fn": "CopyHandler_strcpy"})
 
+    copy_guard = LogicalIdentity.derive(EntityKind.GUARD_FACT, SNAPSHOT, {"fn": "CopyHandler_no_guard"})
+    copy_range = LogicalIdentity.derive(EntityKind.RANGE_FACT, SNAPSHOT, {"fn": "CopyHandler_no_range"})
+
     frame_entry = LogicalIdentity.derive(EntityKind.ENTRY_POINT, SNAPSHOT, {"fn": "frame_entry"})
     frame_call = LogicalIdentity.derive(EntityKind.CALL_SITE, SNAPSHOT, {"fn": "frame_call"})
     frame_sym = LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, {"fn": "frame_fill"})
@@ -663,7 +678,8 @@ def test_numeric_cwe120_unguarded_confirms_while_guarded_function_stays_supporte
             "sink:copy",
             "strcpy",
             "sink",
-            {"scope": {"scope_id": "dataflow"}, "result": {"enclosing_function": {"symbol": copy_sym.value, "display": "CopyHandler_handle"}}},
+            {"scope": {"scope_id": "dataflow", "language": "cpp"},
+             "result": {"enclosing_function": {"symbol": copy_sym.value, "display": "CopyHandler_handle"}}},
             _loc(copy_rel, copy_sha, 5, 5),
         ),
         EntityRecord(frame_entry, "entry:frame", "frame_fill", "entry", {"scope": {"scope_id": "call_graph"}}, _loc(frame_rel, frame_sha, 1, 1)),
@@ -693,6 +709,39 @@ def test_numeric_cwe120_unguarded_confirms_while_guarded_function_stays_supporte
             _loc(frame_rel, frame_sha, 2, 2),
         ),
     ]
+    graph_relations: tuple[RelationRecord, ...] = ()
+    guard_result, range_result = {
+        "no-guard": (
+            {"guard_state": "none", "condition": None, "constrains_sink_operand": False},
+            {"applicability": "not_applicable", "interval": None},
+        ),
+        "unrelated-guard": (
+            {"guard_state": "dominating", "condition": {"text": "ready"}, "constrains_sink_operand": False},
+            {"applicability": "integral", "interval": {"lower": 0, "upper": 18446744073709551615}},
+        ),
+        "nonzero-check": (
+            {"guard_state": "dominating", "condition": {"text": "src != 0"}, "polarity": "true_branch",
+             "comparison": {"operator": "!=", "operands": []}, "constrains_sink_operand": True},
+            {"applicability": "not_applicable", "interval": None},
+        ),
+        "opaque-check": (
+            {"guard_state": "dominating", "condition": {"text": "fits(src)"}, "polarity": "true_branch",
+             "comparison": None, "constrains_sink_operand": True},
+            {"applicability": "not_applicable", "interval": None},
+        ),
+        "not-analysed": (None, None),
+    }[facts]
+    if guard_result is not None and range_result is not None:
+        for identity, name, relation, result in (
+            (copy_guard, "guard", IndexRelation.GUARDS, guard_result),
+            (copy_range, "range", IndexRelation.DERIVED_FROM, range_result),
+        ):
+            graph_entities.append(EntityRecord(
+                identity, name, name, "fact",
+                {"scope": {"scope_id": "dataflow", "language": "cpp"}, "gaps": [],
+                 "result": {"sink": {"sink_site": copy_sink.value}, **result}},
+                _loc(copy_rel, copy_sha, 5, 5)))
+            graph_relations += (RelationRecord(relation, identity.value, copy_sink.value, True, 1.0),)
 
     prop_unguarded = _make_prop(
         "prop-copy-unguarded",
@@ -719,6 +768,9 @@ def test_numeric_cwe120_unguarded_confirms_while_guarded_function_stays_supporte
         tmp_path,
         files={copy_rel: copy_text, frame_rel: frame_text},
         graph_entities=graph_entities,
+        graph_relations=graph_relations,
+        graph_coverage={f"graph:dataflow:{family}": ("partial", "seeded_neighborhood: facts cover some functions")
+                        for family in ("guard_fact", "range_fact")},
         board_items=[
             {
                 "area_id": "area:copy",
@@ -764,7 +816,7 @@ def test_numeric_cwe120_unguarded_confirms_while_guarded_function_stays_supporte
             role=Role.INDEPENDENT_VERIFIER.value,
         )
         assert isinstance(rel_copy, EvidenceRelation)
-        assert _tool_confirms_zero_bounds_guard(core, rel_copy, claim_copy) is True
+        assert _tool_confirms_zero_bounds_guard(core, rel_copy, claim_copy) is unguarded
 
         claim_frame = Claim(
             claim_id=prop_guarded.claim_id,
@@ -820,13 +872,12 @@ def test_numeric_cwe120_unguarded_confirms_while_guarded_function_stays_supporte
         projection=fx["projection"],
     )
     assert res is not None
-    assert res.counts["confirmed"] == 1
-    assert res.counts["supported"] == 1
+    assert res.counts["confirmed"] == (1 if unguarded else 0)
+    assert res.counts["supported"] == (1 if unguarded else 2)
     report_doc = read_bound_json(fx["run_root"], res.report_ref)
     by_prop = {r["proposition_id"]: r for r in report_doc["propositions"]}
     assert (by_prop["prop-copy-unguarded"]["state"], by_prop["prop-copy-unguarded"]["deciding_row"]) == (
-        "confirmed",
-        "r5_confirmed",
+        ("confirmed", "r5_confirmed") if unguarded else ("supported", "r6_supported")
     )
     assert (by_prop["prop-frame-guarded"]["state"], by_prop["prop-frame-guarded"]["deciding_row"]) == (
         "supported",

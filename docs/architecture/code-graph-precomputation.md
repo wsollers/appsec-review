@@ -691,6 +691,17 @@ Rules:
    reached through a direct contradiction on `source_to_sink_reachability`, which no graph family
    provides, so `not_reachable` remains reserved for future dynamic or deployment evidence. This is
    deliberate: static absence is a gap.
+   The same holds for red: a verifier's cited sink, or a symbol, source span or AST node that
+   contains sinks, directly supports `missing_or_ineffective_guard` only when each sink's own
+   guard facts (and range facts, where the language's export has range analysis) were published
+   and none of them bounds it. The scope may be `partial`, as every seeded scope is. The claim
+   stays unproven when nothing shows that the sink was analysed, when a dominating guard's relation
+   to the operand is unknown, when one checks the operand in any way other than excluding a single
+   value (`n != 0`) and so may bound it, or when a fact could have been lost: an unavailable or truncated guard
+   or range export, the per-scope fact cap, or a `truncated_guards`, `guards_left_out` or
+   `ranges_left_out` gap on the sink's own facts. The normalizer adds the last two when it drops a
+   dominating guard or a range fact of a sink, for example one located in a non-first-party file.
+   The Independent Club verifier applies the same rule to graph facts when it checks a numeric claim.
 
 The triage gate (lane B) counts predicates with direct support in the proposed citations. With
 graph kinds mapped, a hypothesis that cites a `dataflow_path`, its `sink_site` and a `none`
@@ -1148,9 +1159,10 @@ is not written, because no live run has happened.
 - **Configured caps.** `RetrievalCore` reads `jobs.job_code_graph_index.settings.graph` from the
   run-bound resolved configuration (`graph/settings.py`), so review cells, scoring and MCP sessions
   enforce the configured `max_call_depth`; defaults apply only when the run binds no such table.
-- **Catalog pin.** `job_code_graph_index` fails its load unit with an `IntegrityError` unless the
-  catalog equals `jobs.job_codeql_analysis.settings.languages.<language>.export_queries.catalog_sha256`
-  of the run-bound configuration for every exported language.
+- **Catalog pin.** `job_code_graph_index` compares the catalog's release id with
+  `review_policy.releases.graph_catalog` of the run-bound configuration (`undeclared` by default) and
+  fails with an `IntegrityError` when they differ or the run has no bound configuration. It does not
+  compare the catalog file's hash with the `export_queries.catalog_sha256` pins.
 - **Dropped secondary shards.** `job_codeql_analysis` publishes a manifest of its own shards only,
   so clangd/IR/AST shards were invisible to the graph job in a real run and cross-check was always
   `not_covered`. The graph job now restores them from the accepted `job_cpp_symbol_index` and
