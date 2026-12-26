@@ -270,6 +270,12 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.graph.max_facts_per_family_per_scope` | `200000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.workers` | `2` | execution | positive integer; exact parser/cross-field bounds† |
 
+A host reviewing a very large C or C++ target can raise `max_facts_per_family_per_scope` and
+`max_export_bytes` in its untracked `APPSEC_REVIEW_EXCLUSIONS_FILE`, under
+`[jobs.job_code_graph_index.settings.graph]`. Raise `row_limit` and `max_bytes` under
+`[jobs.job_codeql_analysis.settings.export_queries]` by the same amount: a truncated guard export
+stops every sink in that scope from being reported as unguarded.
+
 † The [executing job/parser](../../src/appsec_review/graph/contract.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 
 Execution changes affect only new attempts. Coverage changes preserve accepted results with their original limits and gaps; expanded coverage requires an explicit whole-job rerun and reconsideration of affected downstream jobs. New/failed attempts execute every unit, without salvaging earlier cells. Retained accepted jobs are validated with their original configuration. Global scheduler/resource tuning does not alter tool/sandbox authority or resize active leases. See [general tuning](../architecture/runtime-interchange.md#operational-configuration-compatibility-and-attempt-ownership).

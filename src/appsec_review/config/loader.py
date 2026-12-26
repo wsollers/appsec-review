@@ -1615,6 +1615,7 @@ _CODEQL_TUNING_INT_KEYS = frozenset(
 _CODEQL_EXPORT_TUNING_INT_KEYS = frozenset(
     {"timeout_seconds", "row_limit", "max_bytes", "compile_timeout_seconds", "compile_threads", "compile_ram_mb"}
 )
+_CODE_GRAPH_TUNING_INT_KEYS = frozenset({"max_facts_per_family_per_scope", "max_export_bytes"})
 _RESULTS_REPO_PUSH_KEYS = frozenset(
     {
         "enabled",
@@ -1634,6 +1635,7 @@ _LOCAL_EXCLUSIONS_SETTINGS_JOBS = frozenset(
         "job_inference_security_review",
         "job_source_history_analysis",
         "job_codeql_analysis",
+        "job_code_graph_index",
         "job_project_build",
         "job_results_repository_push",
     }
@@ -1843,6 +1845,17 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                             if type(ev) is not int or ev <= 0:
                                 raise ValueError(f"export_queries.{ek} must be a positive integer")
                             keys.add(f"jobs.job_codeql_analysis.settings.export_queries.{ek}")
+                elif job_id == "job_code_graph_index":
+                    graph = jset.get("graph") if isinstance(jset, Mapping) and set(jset) == {"graph"} else None
+                    if not isinstance(graph, Mapping) or not graph or (set(graph) - _CODE_GRAPH_TUNING_INT_KEYS):
+                        raise ValueError(
+                            "local exclusions [jobs.job_code_graph_index.settings.graph] may set only "
+                            + ", ".join(sorted(_CODE_GRAPH_TUNING_INT_KEYS))
+                        )
+                    for gk, gv in sorted(graph.items()):
+                        if type(gv) is not int or gv <= 0:
+                            raise ValueError(f"jobs.job_code_graph_index.settings.graph.{gk} must be a positive integer")
+                        keys.add(f"jobs.job_code_graph_index.settings.graph.{gk}")
                 elif job_id == "job_project_build":
                     if (
                         not isinstance(jset, Mapping)
@@ -1967,6 +1980,11 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                             raise ValueError("jobs.job_codeql_analysis.settings.export_queries must be a table")
                         for ek, ev in job_in["settings"]["export_queries"].items():
                             cur_eq[ek] = ev
+                elif job_id == "job_code_graph_index":
+                    cur_graph = jsettings.setdefault("graph", {})
+                    if not isinstance(cur_graph, dict):
+                        raise ValueError("jobs.job_code_graph_index.settings.graph must be a table")
+                    cur_graph.update(job_in["settings"]["graph"])
                 elif job_id == "job_project_build":
                     if "windows_build_script" in job_in["settings"]:
                         wbs_in = copy.deepcopy(dict(job_in["settings"]["windows_build_script"]))

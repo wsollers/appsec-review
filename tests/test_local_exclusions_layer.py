@@ -433,3 +433,24 @@ timeout_seconds = 21600
     assert [b.id for b in builds] == ["server", "client"]
     assert builds[0].environment["_CL_"] == "/WX-"
     assert builds[0].clean_command == ("cmd.exe", "/d", "/c", "D:/scripts/clean_server.bat")
+
+
+def test_local_exclusions_raise_code_graph_and_export_limits(tmp_path: Path) -> None:
+    layer = tmp_path / "graph.toml"
+    layer.write_text(
+        "[jobs.job_codeql_analysis.settings.export_queries]\nrow_limit = 1000000\nmax_bytes = 1073741824\n"
+        "[jobs.job_code_graph_index.settings.graph]\n"
+        "max_facts_per_family_per_scope = 1000000\nmax_export_bytes = 1073741824\n",
+        encoding="utf-8",
+    )
+    base = load_config(ROOT / "appsec-review.toml")
+    raised = load_config(ROOT / "appsec-review.toml", exclusions=layer)
+    before = base.job("job_code_graph_index").settings["graph"]
+    after = raised.job("job_code_graph_index").settings["graph"]
+    assert after == {**before, "max_facts_per_family_per_scope": 1000000, "max_export_bytes": 1073741824}
+    assert operational_changes(json.loads(base.resolved_json), json.loads(raised.resolved_json))
+
+    for body in ("max_guards_per_sink = 4", "max_export_bytes = 0", "max_export_bytes = true"):
+        layer.write_text(f"[jobs.job_code_graph_index.settings.graph]\n{body}\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="job_code_graph_index"):
+            load_config(ROOT / "appsec-review.toml", exclusions=layer)
