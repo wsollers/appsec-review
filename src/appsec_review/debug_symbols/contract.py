@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 import hashlib
 import json
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
 if TYPE_CHECKING:
@@ -87,6 +88,15 @@ class SymbolRecord:
             raise ValueError("invalid debug-symbol record kind")
         if not isinstance(self.name, str) or len(self.name) > 4096:
             raise ValueError("invalid debug-symbol record name")
+
+
+@dataclass(frozen=True, slots=True)
+class RetainedDump:
+    """A reader export kept on disk; whoever parses it must recheck this digest."""
+
+    path: Path
+    sha256: str
+    size_bytes: int
 
 
 @dataclass(frozen=True, slots=True)

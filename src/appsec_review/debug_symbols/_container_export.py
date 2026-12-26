@@ -24,6 +24,8 @@ ARGUMENTS = {"llvm_dwarfdump": ("--debug-info", "--debug-line", "--debug-ranges"
              PDB_READER: ()}
 PDB_FORMAT = "appsec-review/pdb-export/1"
 MAX_PDB_RECORDS = 10_000_000
+MAX_PDB_BYTES = 268435456
+MAX_DUMP_BYTES = 4294967296
 
 _MAGIC = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0"
 _BLOCK_SIZES = (512, 1024, 2048, 4096, 8192, 16384, 32768)
@@ -1099,7 +1101,8 @@ def export(name: str, source: Path, output: Path, maximum: int, timeout: float,
 if __name__ == "__main__":
     name, maximum, timeout, *extra = sys.argv[1:]
     if (name not in ARGUMENTS or len(extra) > (name == PDB_READER)
-            or not 0 < int(maximum) <= 268435456 or not 0 < float(timeout) <= 1800
+            or not 0 < int(maximum) <= (MAX_PDB_BYTES if name == PDB_READER else MAX_DUMP_BYTES)
+            or not 0 < float(timeout) <= 1800
             or not all(0 < int(value) <= MAX_PDB_RECORDS for value in extra)):
         raise SystemExit(46)
     raise SystemExit(export(name, Path("/target"), Path("/scratch/export.bin"),

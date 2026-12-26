@@ -235,7 +235,7 @@ def reader_case(frozen_run, tmp_path, monkeypatch):
                                                "timing", executor_factory=factory)
         payload = exporter("llvm_dwarfdump", execution.ARGUMENTS["llvm_dwarfdump"], source,
                            timeout_seconds=0.15, max_output_bytes=4096)
-        return payload, [attempt["outcome"] for attempt in exporter.attempts]
+        return payload.path.read_bytes(), [attempt["outcome"] for attempt in exporter.attempts]
 
     return export, calls
 

@@ -41,6 +41,11 @@ _SYSTEM_SUBPATHS: tuple[str, ...] = (
     "/windows kits/",
 )
 
+# Rust records its own standard library under the toolchain's build directory: ``/rustc/<commit>/library``
+# for upstream releases, ``/build/rustc-<package>/[rustc-<version>/]library`` for distribution packages.
+_RUST_STANDARD_LIBRARY = re.compile(
+    r"/(?:rustc/[0-9a-f]{7,64}|build/rustc-[^/]+(?:/rustc-[^/]+)?)/library/")
+
 THIRD_PARTY_SEGMENTS: frozenset[str] = frozenset({
     "third_party",
     "third-party",
@@ -99,6 +104,8 @@ def is_system_or_builtin_path(path: str | None) -> bool:
     if stripped.startswith("/") and not stripped.startswith("//") and "\\" not in stripped:
         normalized = posixpath.normpath(stripped)
         if any(normalized == root or normalized.startswith(root + "/") for root in SYSTEM_SOURCE_ROOTS):
+            return True
+        if _RUST_STANDARD_LIBRARY.match(normalized):
             return True
     slashed = stripped.replace("\\", "/")
     norm_slash = posixpath.normpath(slashed)
