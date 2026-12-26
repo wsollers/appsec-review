@@ -115,8 +115,9 @@ scripts/review-start.sh --run-id RUN --parent-run-id FAILED_DAGSTER_UUID \
 
 Repeat `--restart-from-job` in `scripts/review-start.sh` for independent failed jobs; the plan
 selects the union of their transitive DAG descendant closures (`Job.consumes` and `schedule_after`),
-not their successful common ancestor. Run the Linux Dagster wrapper over the configured WSL SSH
-connection from Windows; the native PowerShell wrapper does not expose `--parent-run-id`.
+not their successful common ancestor. On Windows, `scripts/review-start.ps1` has the same options as
+`-ParentRunId`, `-RestartFromJob` and `-RestartFromStep`. When the stack runs in WSL, add `-Wsl` or
+run the Linux wrapper over the configured WSL SSH connection.
 
 When `--restart-from-job <job_id>` runs, `runtime.repair.prepare_topological_restart` enforces clean
 directory-level invalidation:
