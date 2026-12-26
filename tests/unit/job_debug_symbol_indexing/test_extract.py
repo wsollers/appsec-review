@@ -12,8 +12,9 @@ import pytest
 
 from appsec_review.config.compiler_target import CompilerTarget
 from appsec_review.debug_symbols.contract import (
-    AddressRange, Extraction, RecordKind, SymbolIntegrityError, SymbolRecord,
+    AddressRange, BatchedExtraction, Extraction, RecordKind, SymbolIntegrityError, SymbolRecord,
 )
+from appsec_review.jobs.job_debug_symbol_indexing import job as job_module
 from appsec_review.jobs.job_debug_symbol_indexing.job import FrameworkIntegrityError
 from appsec_review.retrieval import INDEX_SCHEMA
 from tests.unit.job_debug_symbol_indexing.support import (
@@ -265,6 +266,57 @@ def test_max_records_total_bounds_the_shard_across_artifacts(tmp_path, monkeypat
     assert run.result["gaps"] == [f"{run.items[1]['artifact_identity']}: max_records_total"]
     assert {(area, status) for area, status, _ in _coverage(run)} == {
         (run.items[0]["artifact_identity"], "complete"), (run.items[1]["artifact_identity"], "unavailable")}
+
+
+def _modules(count: int, functions: int, gaps=()) -> list[Extraction]:
+    """One extraction per module: its compilation unit and functions that lie in no other module."""
+    return [Extraction((
+        SymbolRecord(f"m{number}", RecordKind.COMPILATION_UNIT, f"m{number}.obj"),
+        *(SymbolRecord(f"m{number}:f{index}", RecordKind.SYMBOL, f"f{number}_{index}",
+                       (AddressRange(start := 4096 * (number + 1) + 16 * index, start + 16),), parent_key=f"m{number}")
+          for index in range(functions))), tuple(gaps), "native_pdb") for number in range(count)]
+
+
+def _indexed(run) -> tuple[set, list]:
+    """Every record payload over all shards, and how many records each shard holds."""
+    found, sizes = set(), []
+    for identity in run.result["indexes"]:
+        with shard(run.context, {**run.result, "indexes": [identity]}) as database:
+            rows = [row[0] for row in database.execute("SELECT payload_json FROM entities")]
+        sizes.append(len(rows))
+        found.update(json.dumps({key: json.loads(row)[key] for key in ("native_key", "parent_key", "address_ranges")})
+                     for row in rows)
+    return found, sizes
+
+
+def test_a_batched_extraction_is_indexed_completely_and_like_one_in_a_single_piece(tmp_path, monkeypatch):
+    modules = _modules(7, 9, gaps=("time_limit",))
+    records = tuple(record for module in modules for record in module.records)
+    monkeypatch.setattr(job_module, "_SHARD_MAX_ENTITIES", 25)
+    monkeypatch.setattr(job_module, "_MAX_RAW_REF_RECORDS", 12)
+    limits = {"reader": {"max_records": 100}}
+    single = _run(tmp_path / "single", monkeypatch, target="msvc", settings=limits,
+                  reader=lambda *args, **kwargs: Extraction(records, ("time_limit",), "native_pdb"))
+    limits = {"reader": {"max_records": 20}}
+    batched = _run(tmp_path / "batched", monkeypatch, target="msvc", settings=limits,
+                   reader=lambda *args, **kwargs: BatchedExtraction(
+                       len(records), lambda: iter(modules), ("time_limit",), "native_pdb"))
+    (found, sizes), (expected, _) = _indexed(batched), _indexed(single)
+    assert found == expected and len(found) == len(records) == batched.result["record_count"] == 70
+    assert len(sizes) > 1 and max(sizes) <= 25
+    assert batched.result["gaps"] == _gaps(batched, "time_limit")
+    refs = json.loads((batched.context.run_root / batched.result["artifact"]["path"]).read_text())["artifacts"]
+    assert refs[0]["reader_record_count"] == 70 and len(refs[0]["reader_records"]) == 12
+
+
+def test_a_batched_extraction_over_the_total_is_refused_before_anything_is_written(tmp_path, monkeypatch):
+    def batches():
+        raise AssertionError("read although it cannot be indexed")
+
+    run = _run(tmp_path, monkeypatch, target="msvc", settings={"reader": {"max_records": 4, "max_records_total": 9}},
+               reader=lambda *args, **kwargs: BatchedExtraction(10, batches, (), "native_pdb"))
+    assert run.result["gaps"] == _gaps(run, "max_records_total")
+    assert run.result["record_count"] == 0 and payloads(run.context, run.result) == []
 
 
 def test_max_output_bytes_is_a_named_gap(tmp_path, monkeypatch):

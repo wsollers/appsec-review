@@ -14,7 +14,7 @@ _READER_DEFAULTS = {
     "max_output_bytes": 268435456,
     "max_dump_bytes": 2147483648,
     "max_records": 750000,
-    "max_records_total": 1500000,
+    "max_records_total": 4000000,
     "max_depth": 128,
     "timeout_seconds": 900,
     "memory": "4g",

@@ -18,8 +18,9 @@ import time
 from typing import Any, Mapping, Protocol, Sequence
 
 from appsec_review.config.compiler_target import CompilerTarget
+from appsec_review.debug_symbols._container_export import MAX_PDB_RECORDS
 from appsec_review.debug_symbols.contract import (
-    Extraction, RetainedDump, SymbolIntegrityError, selected_path,
+    BatchedExtraction, Extraction, RetainedDump, SymbolIntegrityError, selected_path,
 )
 from appsec_review.debug_symbols._reader_binary import ReaderFailure, pdb_identity, pe, verify_elf
 
@@ -76,11 +77,12 @@ def _limits(settings: Mapping[str, Any]) -> dict[str, int | float]:
         result[name] = value
     if result["max_depth"] > 256:
         raise ValueError("debug-symbol max_depth cannot exceed parser safety ceiling 256")
-    # Set by the job, not by configuration: this pair's share of the total record limit.
+    # Set by the job, not by configuration: this pair's share of the total record limit. It can
+    # exceed max_records, which bounds what is held at once.
     budget = settings.get("record_budget", result["max_records"])
     if type(budget) is not int or budget <= 0:
         raise ValueError("invalid debug-symbol record budget")
-    result["record_budget"] = min(budget, result["max_records"])
+    result["record_budget"] = min(budget, MAX_PDB_RECORDS)
     return result
 
 
@@ -133,13 +135,6 @@ def pairing_identity(path: Path, settings: Mapping[str, Any], *, debug: bool) ->
         return image.guid, image.age
     except (ReaderFailure, ValueError):
         return None
-
-
-def _retained_bytes(dump: RetainedDump) -> bytes:
-    data = dump.path.read_bytes()
-    if hashlib.sha256(data).hexdigest() != dump.sha256:
-        raise SymbolIntegrityError("debug-symbol retained export changed")
-    return data
 
 
 def _tool(settings: Mapping[str, Any], name: str) -> Path:
@@ -232,17 +227,17 @@ def _run(argv: list[str], *, timeout_seconds: float, max_output_bytes: int) -> b
 def extract_symbols(
     binary: Path, debug_file: Path | None, *, target: CompilerTarget,
     settings: Mapping[str, Any], runner=None, exporter: SymbolExporter | None = None,
-) -> Extraction:
+) -> Extraction | BatchedExtraction:
     """Verify content and pairing before extracting; failures never publish partial records.
 
     A PDB that reaches a record, output or time bound is not a failure: its complete records are
-    kept with that limit as a gap.
+    kept with that limit as a gap. One with more records than should be held at once comes back as
+    batches.
     """
     selected_path(target)
     limits = _limits(settings)
     name = "llvm_dwarfdump" if target is CompilerTarget.CLANG else "native_pdb"
-    # The DWARF parser streams its dump; the PDB parser holds the whole dump in memory.
-    dump_limit = limits["max_dump_bytes" if target is CompilerTarget.CLANG else "max_output_bytes"]
+    dump_limit = limits["max_dump_bytes"]
     started = time.monotonic()
     try:
         format_gaps = set()
@@ -295,17 +290,15 @@ def extract_symbols(
                 records, gaps = parse_dwarf(output.decode("utf-8", "strict"), limits)
         else:
             from appsec_review.debug_symbols._reader_pdb import parse_pdb
-            if isinstance(output, RetainedDump):
-                output = _retained_bytes(output)
-            records, gaps = parse_pdb(
-                output, pe_image, {**limits, "max_records": limits["record_budget"]})
-        gaps.update(format_gaps)
+            extracted = parse_pdb(output, pe_image, limits,
+                                  exporter.identity if exporter is not None else name)
         if time.monotonic() - started > limits["timeout_seconds"]:
             raise ReaderFailure("tool_timeout")
-        if len(records) > limits["max_records"]:
-            raise ReaderFailure("record_limit")
         # Reject observed input drift before publishing records.
         if target is CompilerTarget.CLANG:
+            gaps.update(format_gaps)
+            if len(records) > limits["max_records"]:
+                raise ReaderFailure("record_limit")
             encode_json = _COMPACT_JSON_ENCODER.encode
             encoded_bytes = 0
             for record in records:
@@ -316,13 +309,14 @@ def extract_symbols(
                 raise ReaderFailure("input_identity_changed")
             if debug_file is not None and _read(Path(debug_file), maximum) != debug:
                 raise ReaderFailure("input_identity_changed")
-        # parse_pdb already kept its records inside both limits.
         elif [_digest(path, maximum) for path in (Path(binary), exporter_input)] != identities:
             raise ReaderFailure("input_identity_changed")
         if exporter is None:
             _tool(settings, name)
         if time.monotonic() - started > limits["timeout_seconds"]:
             raise ReaderFailure("tool_timeout")
+        if target is not CompilerTarget.CLANG:
+            return extracted
         return Extraction(tuple(records), tuple(sorted(set(gaps))),
                           exporter.identity if exporter is not None else name)
     except SymbolIntegrityError:
