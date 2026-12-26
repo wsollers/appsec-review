@@ -2318,7 +2318,7 @@ def _seed_plan(unit: UnitContext, scopes: Sequence[CodeQLScope], *,
             seed for seed in raw_scope.seeds
             if not seed.sources or any(src.origin != "structural" for src in seed.sources)
         ]
-        # Whole reported flows first, in at most half the places; every other finding shares the rest.
+        # Reported flows first, in at most half the places; every other finding shares the rest.
         scope_flows = flows.get(scope_id, ())
         flow_seeds = {seed.key: seed for seed in seeding.select_flow_seeds(
             scope_flows, limit=seed_limit // 2, path_tier=codeql_seed_path_tier)}

@@ -2,12 +2,14 @@
 
 A path finding's own location is where the data ends up. Seeding only that location leaves the
 functions where the data enters, and those it passes through, outside a shallow neighborhood, so the
-export can neither see the source nor follow the flow. These helpers seed every step of a reported
-flow instead. Whole flows are taken or left: a flow with a missing step cannot be followed.
+export can neither see the source nor follow the flow. These helpers seed the flow itself: where it
+starts, where it ends, and enough places between for the exported neighborhoods to join up. A flow gets
+all of those places or none, because a flow that breaks off cannot be followed.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,15 +28,49 @@ from .selection import Span, _interleave, selection_order
 
 FLOW_STEP_TIER = "flow_step"
 _LOWEST_FLOW_RANK = SEVERITY_ORDER["high"]
+# One flow cannot use more places than this, however many steps it has. Each place also exports the
+# callers and callees around it, so evenly spread places still join up along a long flow.
+MAX_FLOW_PLACES = 8
+# Steps this close together in one file are taken to lie in the same function, or in a direct neighbor.
+_NEARBY_LINES = 20
+
+# What CodeQL queries call outside input, wherever it stands in the result message.
+_OUTSIDE_MESSAGE = re.compile(
+    r"\buser[- ](?:input|provided|supplied|controlled)\b|\buntrusted\b|\bread by\b|\breceived (?:by|from)\b", re.I)
+# Plainer words count only in the linked text ``[text](id)``, which names the source. ``external`` alone
+# is how the C++ library describes sources that come from its model files, such as Windows file reads.
+_LINK = re.compile(r"\[([^\[\]]*)\]\(\d+\)")
+_OUTSIDE_SOURCE = re.compile(
+    r"^external$|\bcommand[- ]line\b|\benvironment variable|\bwindows registry\b"
+    r"|\b(?:network|remote|socket|stdin|standard input)\b", re.I)
+# The source step itself: a call that brings data in, or the program's arguments.
+_OUTSIDE_STEP = re.compile(
+    r"^\**(?:argv|(?:call to )?(?:"
+    r"recv|recvfrom|recvmsg|WSARecv(?:From|Ex)?|read|pread|readv|fread|fgets|fgetws|gets|getchar|fgetc|getline"
+    r"|scanf|fscanf|msgrcv|mq_receive|getenv|secure_getenv|_?wgetenv|(?:Nt|Zw)?ReadFile(?:Ex)?"
+    r"|MapViewOfFile\w*|InternetReadFile(?:Ex[AW])?|WinHttp(?:ReadData|QueryHeaders)(?:Ex)?"
+    r"|HttpReceive\w+|GetCommandLine[AW]|GetEnvironment(?:Variable|Strings)[AW]|RegQueryValue(?:Ex)?[AW]"
+    r"|RegGetValue[AW])(?: output argument)?)$")
+# Weaknesses that exist only because input from outside is trusted: injection, path control, unsafe
+# deserialization, request forgery, sizes taken from input. Memory-safety weaknesses are not listed;
+# their flows often start at an allocation or a cast.
+_OUTSIDE_CWES = frozenset({
+    22, 23, 36, 73, 74, 77, 78, 79, 88, 89, 90, 91, 94, 95, 113, 117, 470, 502, 601, 611, 643, 789, 918, 943,
+})
+_CWE_TAG = re.compile(r"\bcwe-0*(\d+)$", re.I)
 
 
 @dataclass(frozen=True, slots=True)
 class ReportedFlow:
-    """The steps of one reported flow that lie in a scope, first to last."""
+    """The steps of one reported flow that lie in a scope, first to last.
+
+    ``source`` names the finding; the flow's data starts at ``steps[0]``.
+    """
 
     steps: tuple[Span, ...]
     source: SeedSource
     rank: int
+    from_outside: bool = False
 
 
 def _span(location: object) -> Span | None:
@@ -46,15 +82,33 @@ def _span(location: object) -> Span | None:
     return path, start, end if type(end) is int and end >= start else start
 
 
-def _first_flow(payload: Mapping[str, Any]) -> list[Span]:
+def _first_flow(payload: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """The first of a finding's alternative flows; the others end at the same place."""
     steps = [step for step in payload.get("flows") or () if isinstance(step, Mapping)]
     if not steps:
         return []
     first = (steps[0].get("code_flow"), steps[0].get("thread_flow"))
-    spans = (_span(step.get("location")) for step in steps
-             if (step.get("code_flow"), step.get("thread_flow")) == first)
-    return [span for span in spans if span is not None]
+    return [step for step in steps if (step.get("code_flow"), step.get("thread_flow")) == first]
+
+
+def starts_outside(payload: Mapping[str, Any]) -> bool:
+    """Whether a path finding's data comes from outside the program.
+
+    Network, files, other processes, the environment, the registry and the command line all count. Any
+    one of the result message, the source step and the rule's CWE tags is enough.
+    """
+    message = str(payload.get("message") or "")
+    if _OUTSIDE_MESSAGE.search(message) or any(_OUTSIDE_SOURCE.search(text) for text in _LINK.findall(message)):
+        return True
+    steps = _first_flow(payload)
+    if steps and _OUTSIDE_STEP.match(str(steps[0].get("message") or "")):
+        return True
+    rule = payload.get("rule")
+    properties = rule.get("properties") if isinstance(rule, Mapping) else None
+    tags = properties.get("tags") if isinstance(properties, Mapping) else None
+    found = (_CWE_TAG.search(tag) for tag in (tags if isinstance(tags, (list, tuple)) else ())
+             if isinstance(tag, str))
+    return any(match is not None and int(match[1]) in _OUTSIDE_CWES for match in found)
 
 
 def reported_flows(run_root: Path, shards: Sequence[Mapping[str, Any]],
@@ -67,7 +121,7 @@ def reported_flows(run_root: Path, shards: Sequence[Mapping[str, Any]],
         store = ShardSet(run_root, verified)
         for entity in store.entities(store.shards, kinds=("tool_observation",)):
             payload = entity["payload"] if isinstance(entity["payload"], Mapping) else {}
-            spans = _first_flow(payload)
+            spans = [span for step in _first_flow(payload) if (span := _span(step.get("location"))) is not None]
             if not spans:
                 continue
             severity = normalize_reported_severity(payload)["value"]
@@ -76,12 +130,15 @@ def reported_flows(run_root: Path, shards: Sequence[Mapping[str, Any]],
                 continue
             source = SeedSource(scanner_of(payload), rule_of(payload), severity, str(entity["identity"]),
                                 "current_observation", FLOW_STEP_TIER)
-            steps: dict[str, dict[Span, None]] = {}
+            from_outside = starts_outside(payload)
+            steps: dict[str, list[Span]] = {}
             for path, start, end in spans:
                 for scope_id, relative in by_path.get(path, ()):
-                    steps.setdefault(scope_id, {})[(relative, start, end)] = None
+                    mapped = steps.setdefault(scope_id, [])
+                    if mapped[-1:] != [(relative, start, end)]:
+                        mapped.append((relative, start, end))
             for scope_id, mapped in steps.items():
-                flow = ReportedFlow(tuple(mapped), source, rank)
+                flow = ReportedFlow(tuple(mapped), source, rank, from_outside)
                 key = (source.rule, flow.steps)
                 known = found.setdefault(scope_id, {}).get(key)
                 if known is None or source.key() < known.source.key():
@@ -89,30 +146,85 @@ def reported_flows(run_root: Path, shards: Sequence[Mapping[str, Any]],
     return {scope_id: tuple(flows[key] for key in sorted(flows)) for scope_id, flows in sorted(found.items())}
 
 
-def select_flow_seeds(flows: Iterable[ReportedFlow], *, limit: int,
-                      path_tier: Callable[[str], int]) -> tuple[Seed, ...]:
-    """Steps of as many whole flows as fit in ``limit`` distinct locations.
+def _nearby(step: Span, other: Span) -> bool:
+    return step[0] == other[0] and abs(step[1] - other[1]) <= _NEARBY_LINES
 
-    First-party flows come first, then severity; flows of equal standing take turns between rules, so
-    one rule that reports the same input many times cannot use up the places.
+
+def flow_places(steps: Sequence[Span]) -> tuple[Span, ...]:
+    """The steps that let a depth-1 neighborhood follow a flow: its source, its sink and the way between.
+
+    Results do not say which function a step is in, so a step counts as a change of function when it is in
+    another file than, or well away from, every place already taken.
     """
+    source, sink = steps[0], steps[-1]
+    between: list[Span] = []
+    for step in steps[1:-1]:
+        if not any(_nearby(step, taken) for taken in (source, sink, *between)):
+            between.append(step)
+    room = MAX_FLOW_PLACES - 2
+    if len(between) > room:
+        between = [between[(2 * index + 1) * len(between) // (2 * room)] for index in range(room)]
+    return tuple(dict.fromkeys((source, sink, *between)))
+
+
+def _by_severity(flows: Iterable[ReportedFlow], path_tier: Callable[[str], int]) -> list[ReportedFlow]:
+    """First-party flows first, then severity; flows of equal standing take turns between rules."""
     levels: dict[tuple[int, int], dict[str, list[ReportedFlow]]] = {}
     for flow in flows:
         level = (path_tier(flow.steps[-1][0]), flow.rank)
         levels.setdefault(level, {}).setdefault(flow.source.rule, []).append(flow)
-    chosen: dict[Span, list[ReportedFlow]] = {}
+    ordered: list[ReportedFlow] = []
     for level in sorted(levels):
-        rules = [selection_order(sorted(levels[level][rule], key=lambda flow: flow.steps),
-                                 span=lambda flow: flow.steps[-1], priority=lambda _flow: 0)
-                 for rule in sorted(levels[level])]
-        for flow in _interleave(rules):
-            if len(chosen) + sum(step not in chosen for step in flow.steps) <= limit:
-                for step in flow.steps:
-                    chosen.setdefault(step, []).append(flow)
+        ordered += _interleave([
+            selection_order(sorted(levels[level][rule], key=lambda flow: flow.steps),
+                            span=lambda flow: flow.steps[-1], priority=lambda _flow: 0)
+            for rule in sorted(levels[level])])
+    return ordered
+
+
+def _by_source(flows: Iterable[ReportedFlow], path_tier: Callable[[str], int]) -> list[ReportedFlow]:
+    """First-party flows first, then one flow of every distinct source before a second flow of any."""
+    tiers: dict[int, dict[Span, list[ReportedFlow]]] = {}
+    for flow in _by_severity(flows, path_tier):
+        tiers.setdefault(path_tier(flow.steps[-1][0]), {}).setdefault(flow.steps[0], []).append(flow)
+    ordered: list[ReportedFlow] = []
+    for tier in sorted(tiers):
+        ordered += _interleave(selection_order(tiers[tier].values(), span=lambda group: group[0].steps[0],
+                                               priority=lambda group: group[0].rank))
+    return ordered
+
+
+def select_flow_seeds(flows: Iterable[ReportedFlow], *, limit: int,
+                      path_tier: Callable[[str], int]) -> tuple[Seed, ...]:
+    """Places of as many flows as fit in ``limit`` distinct locations.
+
+    Half the places are reserved for flows that start outside the program, distinct sources first, so
+    severe flows that start inside it cannot crowd them out. All flows then share what is left by
+    severity, and any places still free go to the remaining steps of the flows already chosen.
+    """
+    known = list(flows)
+    chosen: set[Span] = set()
+    placed: dict[int, ReportedFlow] = {}
+
+    def place(ordered: Iterable[ReportedFlow], bound: int) -> None:
+        for flow in ordered:
+            places = chosen.union(flow_places(flow.steps))
+            if id(flow) not in placed and len(places) <= bound:
+                chosen.update(places)
+                placed[id(flow)] = flow
+
+    place(_by_source((flow for flow in known if flow.from_outside), path_tier), (limit + 1) // 2)
+    place(_by_severity(known, path_tier), limit)
+    used: dict[Span, list[ReportedFlow]] = {}
+    for flow in placed.values():
+        for step in dict.fromkeys(flow.steps):
+            if step in chosen or len(chosen) < limit:
+                chosen.add(step)
+                used.setdefault(step, []).append(flow)
     return tuple(
-        Seed(*span, tuple(sorted({flow.source for flow in used}, key=SeedSource.key)[:MAX_SOURCES_PER_SEED]),
-             min(flow.rank for flow in used))
-        for span, used in sorted(chosen.items()))
+        Seed(*span, tuple(sorted({flow.source for flow in crossing}, key=SeedSource.key)[:MAX_SOURCES_PER_SEED]),
+             min(flow.rank for flow in crossing))
+        for span, crossing in sorted(used.items()))
 
 
 def merge_sources(seed: Seed, other: Seed) -> Seed:
