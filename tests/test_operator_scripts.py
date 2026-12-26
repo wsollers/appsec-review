@@ -1451,6 +1451,7 @@ def test_restart_plan_picks_the_fewest_roots_and_reruns_placeholder_only_jobs(tm
 
 
 def test_review_restart_waits_for_the_error_state_run_before_the_reload_and_launches_once(box: Sandbox) -> None:
+    box.stack(settings={ops.OVERLAY_VARIABLE: "/opt/app/test/acceptance/cap.toml"})  # the parent recorded none
     now = time.time()
     active = restartable(box, "STARTED", end=None)
     ended = {**active, "status": "CANCELED", "endTime": now}
@@ -1477,6 +1478,7 @@ def test_review_restart_waits_for_the_error_state_run_before_the_reload_and_laun
     assert order == sorted(order)
     assert box.dagster.calls("RecoverRun") == [{"runId": UUID_ONE, "policy": "MARK_AS_CANCELED_IMMEDIATELY"}]
     assert [call["argv"] for call in box.lifecycle_calls()] == [["reload"]]
+    assert box.lifecycle_calls()[0]["env"][ops.OVERLAY_VARIABLE] == ""
     requests = launch_requests(box)
     assert [request["action"] for request in requests] == ["preview", "preview", "launch"]
     assert requests[-1]["plan"] == preview and requests[0]["from_job"] == RESTART_JOB

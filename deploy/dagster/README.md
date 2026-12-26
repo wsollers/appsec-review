@@ -171,6 +171,10 @@ scripts/stack-restart.sh --target <name> --overlay large-native-capacity-overlay
 scripts/review-start.sh --target <name> --overlay large-native-capacity-overlay.toml
 ```
 
+A same-run restart must keep the overlay its parent run recorded, so this overlay applies to new reviews only.
+`scripts/review-restart.sh` reads the recorded overlay, reloads the stack with it and refuses a different one. CodeQL in
+Windows containers does not need this overlay, because those containers do not use this budget for their memory.
+
 The start command alone does not establish authentication or launch safety. Complete the separate
 non-inference authentication checks before submission. The overlay is mounted read-only under
 `/opt/app/test/acceptance` and inherited by the application workers. It needs no image rebuild.

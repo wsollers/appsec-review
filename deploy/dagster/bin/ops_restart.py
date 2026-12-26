@@ -373,8 +373,13 @@ class Restart:
                   "with scripts/review-stop-id.sh <uuid> --now)", self.args.wait + SENSOR_WINDOW_SECONDS)
         ops.say(f"  no {ERROR_STATE_JOB} run is active")
 
-    def reload(self) -> None:
-        parsed = self.ops.build_parser().parse_args(["stack-restart", "--code-location-only", "--url", self.args.url])
+    def reload(self, options: list[str]) -> None:
+        """Reload with the parent's selection: a plain reload would carry over whatever the stack runs now."""
+        command = ["stack-restart", "--code-location-only", "--url", self.args.url]
+        for flag in ("--profile", "--overlay", "--target"):
+            if flag in options:
+                command += [flag, options[options.index(flag) + 1]]
+        parsed = self.ops.build_parser().parse_args(command)
         if self.ops.cmd_stack_restart(parsed) != 0:
             raise self.ops.OpsError("the stack is not healthy after the reload (see the checks above)")
 
@@ -459,7 +464,7 @@ class Restart:
         say("  3. " + ("git fetch origin; git merge --ff-only origin/main" if self.args.update else
                        "keep the current checkout (--update brings it to origin/main)"))
         say("  4. work out the restart plan again")
-        say("  5. reload the stack (lifecycle.py reload)")
+        say("  5. reload the stack with the parent's profile, overlay and target")
         say("  6. reconcile the old run's submission")
         say(f"  7. + scripts/review-start.sh {launch} --dry-run")
         say(f"  8. + scripts/review-start.sh {launch} --id-wait 60")
@@ -531,7 +536,7 @@ class Restart:
             say("every job finished before the stop; nothing to restart")
             return ops.OK
         with self.step(5, "reload the stack"):
-            self.reload()
+            self.reload(options)
         with self.step(6, "reconcile the old submission"):
             record = self.check_submission(dispatches)
             if record is None:
