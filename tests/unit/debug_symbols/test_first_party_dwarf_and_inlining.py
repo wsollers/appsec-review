@@ -30,6 +30,7 @@ from appsec_review.jobs.job_debug_symbol_indexing.job import (
     _effective_extraction_workers,
     build_job,
 )
+from appsec_review.debug_symbols import inlining
 from appsec_review.jobs.job_independent_review_club.manager import (
     build_inline_binary_dissection_context,
 )
@@ -704,6 +705,98 @@ def test_package_view_and_hunt_club_pre_inline_compiled_debug_layouts(tmp_path: 
     assert set(seeded_view.labels.values()) <= set(pkg["retrieval"]["entity_ids"])
     assert audit_scanner_blind_leakage(dict(blind_view.document)) == ()
 
+    # 4. A lookup that ran out of time is reported to the job, never to the model
+    assert seeded_view.lookup_gaps == ()
+    monkeypatch.setattr(inlining, "COMPILED_DEBUG_LOOKUP_SECONDS", -1.0)
+    late_view = build_view(pkg, core, ViewLimits(48 * 1024, 160, 6), scanner_blind=False)
+    assert len(late_view.lookup_gaps) == 1 and "time budget" in late_view.lookup_gaps[0]
+    assert "time budget" not in json.dumps(late_view.document, default=str)
+
+
+
+def _shared_layout_core(tmp_path: Path, monkeypatch) -> tuple[RetrievalCore, dict[str, Any]]:
+    records, _ = parse_dwarf(_sample_dwarf_text(), {"max_records": 10_000, "max_depth": 128})
+    ctx, _arts, _src_ids, inputs = _setup_job_env(tmp_path, [("build/camera-api", ELF_BASE + b"g", "executable")])
+    _selected, published = _run_pipeline(
+        monkeypatch, ctx, inputs, lambda *_a, **_kw: Extraction(tuple(records), (), "llvm_dwarfdump")
+    )
+    manifest_ref = published["index_manifest"]
+    core = RetrievalCore(
+        tmp_path, RUN_ID, manifest_sha256=manifest_ref["sha256"], manifest_path=ctx.run_root / manifest_ref["path"]
+    )
+    return core, dict(core.indexes[INDEX_NAME][0])
+
+
+class _TwoShards:
+    """The real shard first, then a second one whose opening is up to the test."""
+
+    def __init__(self, core: RetrievalCore, shard: dict[str, Any], open_second) -> None:
+        self.indexes = {INDEX_NAME: [shard, {**shard, "shard_id": "second"}]}
+        self._real, self._open_second = core, open_second
+
+    def _database(self, shard: Any, deadline: float) -> sqlite3.Connection:
+        return self._open_second() if shard["shard_id"] == "second" else self._real._database(shard, deadline)
+
+
+def _unreadable() -> sqlite3.Connection:
+    raise ValueError("index integrity mismatch")
+
+
+def test_layout_lookup_names_a_shard_it_could_not_open_and_keeps_the_others(tmp_path: Path, monkeypatch) -> None:
+    core, shard = _shared_layout_core(tmp_path, monkeypatch)
+    expected = build_compiled_debug_layouts(core, source_paths=("src/endpoint.cpp",))
+    assert expected[0]
+
+    gaps: list[str] = []
+    found = build_compiled_debug_layouts(
+        _TwoShards(core, shard, _unreadable), source_paths=("src/endpoint.cpp",), gaps_out=gaps
+    )
+    assert found == expected
+    assert gaps == ["debug symbol shard second could not be opened (ValueError)"]
+
+    club_gaps: list[str] = []
+    build_inline_binary_dissection_context(
+        _TwoShards(core, shard, _unreadable), ("src/endpoint.cpp",), gaps_out=club_gaps
+    )
+    assert club_gaps == gaps
+
+
+@pytest.mark.parametrize("where", ["opening", "query"])
+def test_layout_lookup_out_of_time_keeps_what_it_found_and_says_so(tmp_path: Path, monkeypatch, where: str) -> None:
+    core, shard = _shared_layout_core(tmp_path, monkeypatch)
+    expected = build_compiled_debug_layouts(core, source_paths=("src/endpoint.cpp",))
+
+    def second() -> sqlite3.Connection:
+        if where == "opening":
+            monkeypatch.setattr(inlining.time, "monotonic", lambda: float("inf"))
+            raise ValueError("opening was interrupted")
+        database = core._database(shard, float("inf"))
+        database.set_progress_handler(lambda: 1, 1)
+        return database
+
+    gaps: list[str] = []
+    found = build_compiled_debug_layouts(
+        _TwoShards(core, shard, second), source_paths=("src/endpoint.cpp",), gaps_out=gaps
+    )
+    assert found == expected
+    assert len(gaps) == 1 and "time budget" in gaps[0]
+
+
+def test_layout_lookup_returns_a_record_matched_in_several_ways_once(tmp_path: Path, monkeypatch) -> None:
+    core, shard = _shared_layout_core(tmp_path, monkeypatch)
+    database = core._database(shard, float("inf"))
+    kinds = ("compilation_unit", "symbol", "type_layout", "inline_frame")
+    rows = database.execute(
+        "SELECT d.identity, d.artifact_identity, d.record_kind, d.source_identity, d.parent_key, e.name, l.path "
+        "FROM debug_symbol_records d JOIN entities e ON e.identity = d.identity "
+        "LEFT JOIN locations l ON l.entity_id = d.identity"
+    ).fetchall()
+    row = next(r for r in rows if all(r[3:]) and r[2] in kinds)
+    match = {"sources": [row[3]], "paths": [row[6]], "names": [row[5]], "parents": [row[4]]}
+    where, args = inlining._matching_records(kinds, **match, artifacts=inlining._shard_artifacts(database))
+    found = [r[0] for r in database.execute(f"SELECT d.identity FROM debug_symbol_records d WHERE {where}", args)]
+    expected = [r[0] for r in rows if r[2] in kinds and (r[3] == row[3] or r[4] == row[4] or r[5] == row[5] or r[6] == row[6])]
+    assert sorted(found) == sorted(expected) and row[0] in found
 
 
 def test_hunt_club_followup_lookup_and_type_error_propagation(tmp_path: Path, monkeypatch) -> None:
