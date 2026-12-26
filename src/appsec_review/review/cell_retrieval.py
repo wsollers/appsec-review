@@ -292,6 +292,9 @@ def sanitize_retrieval_response(
         )
         cleaned["results"] = filtered
         if len(filtered) != len(raw_results):
+            pagination = response.get("pagination")
+            if response.get("next_cursor") or (isinstance(pagination, Mapping) and pagination.get("next_cursor")):
+                cleaned["truncated"] = True  # the later pages are dropped with the cursor
             if isinstance(cleaned.get("pagination"), Mapping):
                 cleaned["pagination"] = {**cleaned["pagination"], "next_cursor": None}
             if "next_cursor" in cleaned:

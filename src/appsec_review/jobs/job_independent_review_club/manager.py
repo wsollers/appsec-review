@@ -34,6 +34,7 @@ from appsec_review.debug_symbols.inlining import (
     MAX_COMPILED_DEBUG_RECORDS,
     build_compiled_debug_layouts,
 )
+from appsec_review.graph.bounds import compiled_function_has_no_guard
 from appsec_review.guidance.compose import compose_bundle, load_registry, pin_bundle, render_prompt
 from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest
 from appsec_review.inference.cyber_filter import is_cyber_policy_rejection, is_cyber_refusal_exception
@@ -2701,7 +2702,9 @@ def build_inline_binary_dissection_context(
                     "has_stack_canary": has_canary,
                     "has_ibt_endbr": has_ibt,
                     "local_buffers": local_buffers,
-                    "dominating_guards": dominating_guards,
+                    "dominating_guards": (
+                        dominating_guards if dominating_guards or compiled_function_has_no_guard(payload) else None
+                    ),
                     "decompiled_pseudo_c": pseudo_c,
                 }
                 sort_key = (src_file, src_line or 0, fn_name, eid)

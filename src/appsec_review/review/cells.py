@@ -2540,6 +2540,9 @@ def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCa
         bounded["coverage_gaps"] = fresh_gaps
         if omitted_gaps:
             bounded["gaps_truncated"] = True
+    if response.get("status") == "timeout":
+        # A gap already shown is not repeated, so without this a later timeout would read as "there is none".
+        bounded["timed_out"] = True
     seen = _harvest_envelope_identities(
         bounded,
         response,

@@ -1687,7 +1687,7 @@ def build_diagram_3c(
         )
 
     preconds = dossier.get("preconditions")
-    guard_detail = "Missing or insufficient guard before vulnerable operation"
+    guard_detail = "Guard state not shown: no control-flow blocks were available"
     if isinstance(preconds, Sequence) and not isinstance(preconds, (str, bytes)) and preconds:
         guard_detail = sanitize_report_text(preconds[0], code=True, max_len=140) or guard_detail
     reason_note = (
@@ -1704,7 +1704,7 @@ def build_diagram_3c(
             ),
             edges=(
                 FlowEdge("cfg_entry", "cfg_guard", "enters", "solid"),
-                FlowEdge("cfg_guard", "cfg_sink", "unguarded path", "dashed"),
+                FlowEdge("cfg_guard", "cfg_sink", "guard not verified", "dashed"),
             ),
             caption=f"Intra-location control summary fallback from gate-bound dossier ({reason_note})",
             lane_badge="dossier_cfg_fallback",

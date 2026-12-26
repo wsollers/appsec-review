@@ -44,6 +44,7 @@ from appsec_review.debug_symbols.inlining import (
     MAX_COMPILED_DEBUG_RECORDS,
     build_compiled_debug_layouts,
 )
+from appsec_review.graph.bounds import compiled_function_has_no_guard
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.labels import LabelTable
@@ -1555,8 +1556,10 @@ def _format_peelf_summary(item: Mapping[str, Any], payload: Mapping[str, Any]) -
                 guard_tokens.append(rendered)
     if total_guards > 0 and guard_tokens:
         guards_token = f"guards={total_guards} ({'; '.join(guard_tokens)})"
-    else:
+    elif total_guards > 0 or compiled_function_has_no_guard(payload):
         guards_token = f"guards={total_guards}"
+    else:
+        guards_token = "guards=unknown"
     assembled = f"{fn_name} {frame_token} {canary_token} {buffers_token} {guards_token}"
     cleaned = " ".join(redact_source_line(assembled, assignments=False).replace(_TOOL_OBS_PREFIX, "").split())
     return cleaned[:MAX_PEELF_SUMMARY_CHARS]

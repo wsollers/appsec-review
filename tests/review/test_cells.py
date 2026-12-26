@@ -361,6 +361,31 @@ def test_tool_errors_are_coverage_gaps_not_failures(tmp_path: Path) -> None:
     assert [gap.gap_class for gap in outcome.gaps] == [GapClass.COVERAGE_GAP]
 
 
+def test_a_lookup_that_times_out_says_so_every_time(tmp_path: Path) -> None:
+    class SlowCore(FakeCore):
+        def search(self, **parameters):
+            return {**self._envelope("search", []), "status": "timeout", "truncated": True,
+                    "coverage_gaps": ["query execution-time budget exceeded"]}
+
+    infer = ScriptedInfer(retrieve({"tool": "search", "parameters": {"query": "copy"}}),
+                          retrieve({"tool": "search", "parameters": {"query": "guard"}}), final())
+    run(tmp_path, infer, core=SlowCore())
+    answers = [reply for entry in infer.requests[-1].transcript for reply in entry.get("responses", ())]
+    assert [(reply["timed_out"], reply["truncated"], reply["results"]) for reply in answers] == [(True, True, [])] * 2
+
+
+def test_a_blind_reply_that_loses_its_cursor_is_marked_truncated() -> None:
+    from appsec_review.review.cell_retrieval import sanitize_retrieval_response
+
+    rows = [{"identity": SPAN, "kind": "source_span", "payload": {}}, {"identity": LEAD, "kind": "tool_observation", "payload": {}}]
+    for cursor, truncated in (("next", True), (None, False)):
+        reply = sanitize_retrieval_response("find", {
+            "results": rows, "pagination": {"next_cursor": cursor}, "coverage_gaps": [], "truncated": False,
+        }, scanner_blind=True)
+        assert [row["identity"] for row in reply["results"]] == [SPAN]
+        assert reply["truncated"] is truncated and reply["pagination"]["next_cursor"] is None
+
+
 def test_at_the_turn_cap_the_next_turn_must_be_final(tmp_path: Path) -> None:
     search = {"tool": "search", "parameters": {"query": "copy"}}
     infer = ScriptedInfer(retrieve(search), retrieve(search), retrieve(search))

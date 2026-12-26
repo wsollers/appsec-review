@@ -23,6 +23,7 @@ import threading
 from typing import TYPE_CHECKING, Any
 
 from appsec_review.config.inference_review import InferenceSecurityReviewSettings
+from appsec_review.graph.bounds import compiled_function_has_no_guard
 from appsec_review.guidance.compose import compose_bundle, load_registry, pin_bundle, render_prompt
 from appsec_review.inference import ModelResult, ReviewModelRequest
 from appsec_review.inference.execution import CallContext
@@ -66,6 +67,7 @@ from appsec_review.review.cell_retrieval import bind_cell_core
 from appsec_review.review.cells import CellOutcome, CellSpec, cell_fingerprint, run_cell
 from appsec_review.review.compact import expand_verifier
 from appsec_review.review.evidence import (
+    read_all_pages,
     read_sinks,
     resolve_relation,
     resolve_warranted_relation,
@@ -341,6 +343,25 @@ def _is_active_range_fact(row: Mapping[str, Any]) -> bool:
     return True
 
 
+# What the CFG lookups say when a file or line simply has no modelled function or guard. Every other gap means that
+# a guard may exist that the lookup could not show.
+_EMPTY_CFG_ANSWER_PREFIXES = (
+    "no accepted job_tree_sitter_ast analysis shards available",
+    "no matching intra-procedural CFG function in accepted analysis shards",
+    "no matching CFG guard-dominated block found",
+    "CFG coverage is page-local; ",
+)
+
+
+def _cfg_function_outline(record: Mapping[str, Any]) -> dict[str, Any]:
+    """What the zero-guard check needs from a function's CFG, without its blocks and edges."""
+    return {
+        **{key: record.get(key) for key in ("function_id", "function_name", "qualified_name", "start_line", "end_line")},
+        "guarded": int(record.get("guard_count") or 0) > 0 or any(
+            node.get("guard_dominators") or node.get("guard_expression") for node in record.get("nodes") or ()),
+    }
+
+
 def _tool_confirms_zero_bounds_guard(
     blind_raw_core: Any,
     rel: EvidenceRelation,
@@ -351,6 +372,9 @@ def _tool_confirms_zero_bounds_guard(
     Graph facts confirm only when the claim's sinks are shown unguarded by their own facts
     (:func:`~appsec_review.review.evidence.sinks_shown_unguarded`). The other tools cannot tell which sink a guard
     belongs to, so any guard or range fact in the function stops them from confirming.
+
+    A lookup that failed, timed out, was cut short or reports a coverage gap is not an empty answer: nothing that
+    depends on it can confirm.
     """
     if blind_raw_core is None or not rel.complete or rel.entity_id.startswith(TOOL_OBSERVATION_PREFIX):
         return False
@@ -360,13 +384,33 @@ def _tool_confirms_zero_bounds_guard(
     q_limit = max(1, min(64, int(raw_max))) if isinstance(raw_max, int) and not isinstance(raw_max, bool) else 64
 
     path, start_line, end_line = _parse_locator_span(rel.locator)
-    cited_row: Mapping[str, Any] | None = None
-    with contextlib.suppress(Exception):
-        with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
-            found = blind.find(identity=rel.entity_id, limit=1)
-        rows = found.get("results", ()) if isinstance(found, Mapping) else ()
-        if rows and isinstance(rows[0], Mapping):
-            cited_row = rows[0]
+
+    def read_all(query: Callable[..., Mapping[str, Any]], **parameters: Any) -> list[Mapping[str, Any]] | None:
+        try:
+            with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
+                return read_all_pages(query, **parameters)
+        except Exception:
+            return None
+
+    def read_cfg(query: Callable[..., Mapping[str, Any]], shape: Callable[[Mapping[str, Any]], Any],
+                 **parameters: Any) -> tuple[list[Any] | None, bool]:
+        """All rows as ``shape`` keeps them (a CFG page is large), and whether the replies named a coverage gap."""
+        gaps: list[str] = []
+
+        def shaped(**kwargs: Any) -> Mapping[str, Any]:
+            reply = query(**kwargs)
+            gaps.extend(str(gap) for gap in reply.get("coverage_gaps") or ())
+            if reply.get("gaps_truncated"):
+                gaps.append("further coverage gaps were left out")
+            return {**reply, "results": [shape(row) for row in reply.get("results") or ()]}
+
+        rows = read_all(shaped, limit=q_limit, **parameters)
+        return rows, any(not gap.startswith(_EMPTY_CFG_ANSWER_PREFIXES) for gap in gaps)
+
+    cited = read_all(blind.find, identity=rel.entity_id, limit=1)
+    cited_row: Mapping[str, Any] | None = cited[0] if cited else None
+    # Whether everything the function-wide checks depend on was read.
+    evidence_complete = cited_row is not None
 
     cited_payload = (
         cited_row.get("payload")
@@ -375,11 +419,9 @@ def _tool_confirms_zero_bounds_guard(
     )
     binary_zero_guards = False
     if rel.entity_kind == "binary_function":
-        dom_guards = cited_payload.get("dominating_guards")
-        if isinstance(dom_guards, Sequence) and not isinstance(dom_guards, (str, bytes, bytearray)):
-            if len(dom_guards) > 0:
-                return False
-            binary_zero_guards = True
+        if cited_payload.get("dominating_guards"):
+            return False
+        binary_zero_guards = compiled_function_has_no_guard(cited_payload)
 
     if cited_row is not None:
         c_loc = cited_row.get("location")
@@ -431,17 +473,11 @@ def _tool_confirms_zero_bounds_guard(
 
     has_cfg_coverage = False
     if has_analysis_idx:
-        cfg_rows: Sequence[Any] = ()
-        with contextlib.suppress(Exception):
-            with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
-                cfg_resp = blind.query_cfg_function(path=path, limit=q_limit)
-            if isinstance(cfg_resp, Mapping):
-                cfg_rows = cfg_resp.get("results") or ()
+        cfg_rows, _ = read_cfg(blind.query_cfg_function, _cfg_function_outline, path=path)
+        evidence_complete = evidence_complete and cfg_rows is not None
 
         matched_cfgs: list[tuple[int, int, Mapping[str, Any]]] = []
-        for cfg_rec in cfg_rows:
-            if not isinstance(cfg_rec, Mapping):
-                continue
+        for cfg_rec in cfg_rows or ():
             c_start = _pos_int(cfg_rec.get("start_line"))
             c_end = _pos_int(cfg_rec.get("end_line"))
             if c_start is None:
@@ -471,37 +507,26 @@ def _tool_confirms_zero_bounds_guard(
                     val = cfg_rec.get(key)
                     if isinstance(val, str) and val.strip():
                         enclosing_fn_names.add(val.strip())
-                if int(cfg_rec.get("guard_count") or 0) > 0:
+                if cfg_rec["guarded"]:
                     return False
-                for node in cfg_rec.get("nodes") or ():
-                    if isinstance(node, Mapping) and (node.get("guard_dominators") or node.get("guard_expression")):
-                        return False
+                if evidence_complete:
+                    # The file-wide reply mixes in the gaps of every other function, so ask about this one alone.
+                    own, has_gap = read_cfg(
+                        blind.query_cfg_function, _cfg_function_outline, path=path, subject=cfg_rec["function_id"])
+                    evidence_complete = bool(own) and not has_gap
 
         if start_line is not None:
-            with contextlib.suppress(Exception):
-                with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
-                    dom_resp = blind.query_guard_dominators(path=path, line=start_line, limit=min(20, q_limit))
-                if isinstance(dom_resp, Mapping) and dom_resp.get("results"):
-                    return False
+            dominators, has_gap = read_cfg(blind.query_guard_dominators, dict, path=path, line=start_line)
+            if dominators:
+                return False
+            evidence_complete = evidence_complete and dominators is not None and not has_gap
 
     if has_graph_idx:
-        facts_truncated = False
-        guard_rows: Sequence[Any] = ()
-        range_rows: Sequence[Any] = ()
-        graph_rows: Sequence[Any] = ()
-        with contextlib.suppress(Exception):
-            with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
-                guard_resp = blind.find(kind="guard_fact", path=path, indexes=("graph",), limit=q_limit)
-                range_resp = blind.find(kind="range_fact", path=path, indexes=("graph",), limit=q_limit)
-                graph_resp = blind.find(path=path, indexes=("graph",), limit=q_limit)
-            if isinstance(guard_resp, Mapping):
-                facts_truncated = bool(guard_resp.get("truncated"))
-                guard_rows = guard_resp.get("results") or ()
-            if isinstance(range_resp, Mapping):
-                facts_truncated = facts_truncated or bool(range_resp.get("truncated"))
-                range_rows = range_resp.get("results") or ()
-            if isinstance(graph_resp, Mapping):
-                graph_rows = graph_resp.get("results") or ()
+        read_rows = read_all(blind.find, path=path, indexes=("graph",), limit=q_limit)
+        graph_complete = read_rows is not None
+        graph_rows = read_rows or ()
+        guard_rows = [row for row in graph_rows if row.get("kind") == "guard_fact"]
+        range_rows = [row for row in graph_rows if row.get("kind") == "range_fact"]
 
         sym_spans: dict[str, tuple[int, int, str]] = {}
         for grow in graph_rows:
@@ -551,16 +576,16 @@ def _tool_confirms_zero_bounds_guard(
 
         with contextlib.suppress(Exception):
             with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
-                sinks = read_sinks(blind, path) or ()
-                named = [sink for sink in sinks if str(sink.get("identity") or "") in named_sinks]
-                if sinks_shown_unguarded(blind, named or [
-                    sink for sink in sinks if _fact_in_enclosing_function(
-                        sink, fn_start, fn_end, enclosing_symbols, enclosing_fn_names, enclosing_sinks
-                    )
-                ]):
+                sinks = read_sinks(blind, path)
+                graph_complete = graph_complete and sinks is not None
+                judged = [sink for sink in sinks or () if str(sink.get("identity") or "") in named_sinks]
+                # Without the cited row and every graph row, the function's set of sinks is not known.
+                if not judged and graph_complete and cited_row is not None:
+                    judged = [sink for sink in sinks or () if _fact_in_enclosing_function(
+                        sink, fn_start, fn_end, enclosing_symbols, enclosing_fn_names, enclosing_sinks)]
+                if sinks_shown_unguarded(blind, judged):
                     return True
-        if facts_truncated:
-            return False
+        evidence_complete = evidence_complete and graph_complete
 
         for gf in guard_rows:
             if isinstance(gf, Mapping) and _fact_in_enclosing_function(
@@ -577,7 +602,7 @@ def _tool_confirms_zero_bounds_guard(
             ):
                 return False
 
-    return bool(binary_zero_guards or has_cfg_coverage)
+    return evidence_complete and (binary_zero_guards or has_cfg_coverage)
 
 
 _API_ROUTE_TOKEN_RE = re.compile(

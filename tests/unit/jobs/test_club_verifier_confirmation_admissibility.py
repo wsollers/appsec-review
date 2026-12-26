@@ -10,6 +10,7 @@ from typing import Any, Mapping
 
 import pytest
 
+from appsec_review.graph.bounds import compiled_function_has_no_guard
 from appsec_review.config.inference_review import parse_inference_review_settings
 from appsec_review.inference import ModelResult, ReviewModelRequest
 from appsec_review.jobs.artifacts import INDEPENDENT_CLUB_VERIFICATION
@@ -942,7 +943,8 @@ def test_numeric_cwe120_without_graph_or_cfg_coverage_fails_closed(tmp_path: Pat
                 "bin:0",
                 "raw_bin_copy",
                 "raw_bin_copy",
-                {"producer": "peelf_dissection", "dominating_guards": []},
+                {"producer": "peelf_dissection", "dominating_guards": [],
+                 "cfg_summary": {"block_count": 1, "edge_count": 0, "cyclomatic_complexity": 1}},
                 None,
             ),
             EntityRecord(
@@ -1304,16 +1306,17 @@ def test_tool_confirms_zero_bounds_guard_checks_cfg_guards_and_range_facts() -> 
 
         def find(self, *, identity: str | None = None, kind: str | None = None, path: str | None = None, **_kw: Any) -> dict[str, Any]:
             if identity is not None:
-                return {"results": [{"identity": sym_id, "kind": "symbol", "index": "analysis", "location": {"path": "app/src/cfg_only_target.cpp", "start_line": 10, "end_line": 16}}], "truncated": False}
-            if kind == "range_fact" and path == "app/src/cfg_only_target.cpp":
-                return {"results": list(self._range_rows), "truncated": False}
-            return {"results": [], "truncated": False}
+                return {"results": [{"identity": sym_id, "kind": "symbol", "index": "analysis", "location": {"path": "app/src/cfg_only_target.cpp", "start_line": 10, "end_line": 16}}], "truncated": False, "status": "ok"}
+            if kind is None and path == "app/src/cfg_only_target.cpp":
+                return {"results": list(self._range_rows), "truncated": False, "status": "ok"}
+            return {"results": [], "truncated": False, "status": "ok"}
 
         def query_cfg_function(self, *, path: str | None = None, **_kw: Any) -> dict[str, Any]:
             assert path == "app/src/cfg_only_target.cpp"
             return {
                 "results": [
                     {
+                        "function_id": "cfgfn:write_payload",
                         "path": "app/src/cfg_only_target.cpp",
                         "function_name": "write_payload",
                         "start_line": 10,
@@ -1323,10 +1326,11 @@ def test_tool_confirms_zero_bounds_guard_checks_cfg_guards_and_range_facts() -> 
                     }
                 ],
                 "truncated": False,
+                "status": "ok",
             }
 
         def query_guard_dominators(self, **_kw: Any) -> dict[str, Any]:
-            return {"results": list(self._dom_results), "truncated": False}
+            return {"results": list(self._dom_results), "truncated": False, "status": "ok"}
 
     assert _tool_confirms_zero_bounds_guard(_StubCfgCore(guard_count=0, dom_results=[], range_rows=[]), rel, claim) is True
     assert _tool_confirms_zero_bounds_guard(_StubCfgCore(guard_count=1, dom_results=[], range_rows=[]), rel, claim) is False
@@ -1353,3 +1357,39 @@ def test_tool_confirms_zero_bounds_guard_checks_cfg_guards_and_range_facts() -> 
         rel,
         claim,
     ) is False
+
+    # A lookup that did not answer in full is not an answer of "no guard".
+    def broken(tool: str, **changes: Any) -> _StubCfgCore:
+        core = _StubCfgCore(guard_count=0, dom_results=[], range_rows=[])
+        answer = getattr(core, tool)
+
+        def reply(**kwargs: Any) -> dict[str, Any]:
+            if "raises" in changes:
+                raise changes["raises"]
+            return {**answer(**kwargs), **changes}
+
+        setattr(core, tool, reply)
+        return core
+
+    timeout = {"status": "timeout", "results": [], "truncated": True,
+               "coverage_gaps": ["query execution-time budget exceeded"]}
+    for tool in ("find", "query_cfg_function", "query_guard_dominators"):
+        assert _tool_confirms_zero_bounds_guard(broken(tool), rel, claim) is True
+        for failure in (timeout, {"raises": RuntimeError("shard unavailable")}, {"truncated": True}):
+            assert _tool_confirms_zero_bounds_guard(broken(tool, **failure), rel, claim) is False, (tool, failure)
+    for tool in ("query_cfg_function", "query_guard_dominators"):
+        gap = {"coverage_gaps": ["app/src/cfg_only_target.cpp: cfgfn:write_payload: cfg_node_limit_reached"]}
+        assert _tool_confirms_zero_bounds_guard(broken(tool, **gap), rel, claim) is False, tool
+
+
+@pytest.mark.parametrize("payload,expected", [
+    ({"dominating_guards": [], "cfg_summary": {"block_count": 3, "cyclomatic_complexity": 1}}, True),
+    ({"dominating_guards": [], "cfg_summary": {"block_count": 4, "cyclomatic_complexity": 2}}, False),
+    ({"dominating_guards": [], "cfg_summary": {"block_count": 0, "cyclomatic_complexity": 0}}, False),
+    ({"dominating_guards": [], "cfg_summary": {}}, False),
+    ({"dominating_guards": []}, False),
+    ({"cfg_summary": {"block_count": 3, "cyclomatic_complexity": 1}}, False),
+    ({"dominating_guards": ["cmp"], "cfg_summary": {"block_count": 1, "cyclomatic_complexity": 1}}, False),
+])
+def test_an_empty_compiled_guard_list_needs_a_read_control_flow(payload: dict[str, Any], expected: bool) -> None:
+    assert compiled_function_has_no_guard(payload) is expected
