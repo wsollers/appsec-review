@@ -704,16 +704,75 @@ entry:
     assert all(output["projects"][sc.CASE]["checkpoint_reused"] for output in repeated)
 
 
-def test_cpp_constructor_abi_variants_are_not_joined_by_display_name(tmp_path):
+@pytest.mark.parametrize("name,kind,ir_linkage,ast_linkage", [
+    ("X", "CXXConstructorDecl", "_ZN1XC2Ev", "_ZN1XC1Ev"),
+    ("~X", "CXXDestructorDecl", "_ZN1XD2Ev", "_ZN1XD1Ev"),
+    ("~X", "CXXDestructorDecl", "_ZN1XD0Ev", "_ZN1XD1Ev"),
+    ("X", "CXXConstructorDecl", "_ZN1XC2IdEET_", "_ZN1XC1IdEET_"),
+], ids=["constructor", "destructor", "deleting-destructor", "constructor-template"])
+def test_a_constructor_the_ir_defines_as_its_base_variant_is_found_in_the_ast(
+        tmp_path, name, kind, ir_linkage, ast_linkage):
+    """Clang's AST only ever prints the complete-object name; the IR often defines only the base one."""
+    staged = sc.stage(tmp_path, observations=[sc.observation("proj/src/util.cpp", 4)])
+    executor = CannedExecutor(staged, ir={"util": _canned_ir([(ir_linkage, name, 3, (), False)])}, ast=json.dumps({
+        "id": "0x1", "kind": kind, "name": name, "mangledName": ast_linkage,
+        "loc": {"file": "/scratch/source/src/util.cpp", "line": 3, "col": 1}}))
+    _, ast = _pair(staged, executor)
+    result = ast["projects"][sc.CASE]
+    assert result["seeded"]["resolved_seed_count"] == 1
+    assert not any("ast_function_unavailable" in gap for gap in result["gaps"])
+    assert [json.loads(row[5])["mangled_name"] for row in _rows(staged, ast)] == [ast_linkage]
+
+
+@pytest.mark.parametrize("ast_linkage", ["_ZN1XC1Ei", "_ZN1YC1Ev"], ids=["other-overload", "other-class"])
+def test_cpp_constructors_are_not_joined_by_display_name(tmp_path, ast_linkage):
     staged = sc.stage(tmp_path, observations=[sc.observation("proj/src/util.cpp", 4)])
     ir_text = _canned_ir([("_ZN1XC2Ev", "X", 3, (), False)])
-    ast_text = json.dumps({"kind": "CXXConstructorDecl", "name": "X", "mangledName": "_ZN1XC1Ev",
+    ast_text = json.dumps({"kind": "CXXConstructorDecl", "name": "X", "mangledName": ast_linkage,
                            "loc": {"file": "/scratch/source/src/util.cpp", "line": 3, "col": 1}})
     _, ast = _pair(staged, CannedExecutor(staged, ir={"util": ir_text}, ast=ast_text))
     result = ast["projects"][sc.CASE]
     assert result["seeded"]["resolved_seed_count"] == 0
     assert result["entity_count"] == 0 and result["checkpointable"] is False
     assert any("ast_function_unavailable" in gap and "_ZN1XC2Ev" in gap for gap in result["gaps"])
+
+
+@pytest.mark.parametrize("name,linkage", [
+    ("go", "_ZN3abC2goEv"), ("operator()", "_ZZN1AC2EvENKUlvE_clEv"), ("main", "main"),
+], ids=["name-contains-variant", "lambda-in-constructor", "c-function"])
+def test_only_a_functions_own_constructor_variant_is_respelled(name, linkage):
+    assert seeded.source_linkage(name, linkage) == linkage
+
+
+def test_index_content_hash_equals_the_hash_of_the_whole_document(tmp_path):
+    from dataclasses import asdict
+
+    from appsec_review.retrieval import IndexBuilder
+    from appsec_review.storage import canonical_json
+
+    staged = sc.stage(tmp_path)
+    builder = IndexBuilder(tmp_path / "index.sqlite", name="compiled", fingerprint="f" * 64,
+                           target_snapshot=sc.SNAPSHOT)
+    captured = []
+    original = cpp_job._index_content_sha256
+
+    def capture(built, inputs, gaps):
+        value = original(built, inputs, gaps)
+        captured.append((value, hashlib.sha256(canonical_json({
+            "inputs": inputs, "entities": [asdict(item) for item in built.entities],
+            "relations": [asdict(item) for item in built.relations],
+            "coverage": built.coverage, "gaps": gaps})).hexdigest(), len(built.entities), len(built.relations)))
+        return value
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(cpp_job, "_index_content_sha256", capture)
+        _run(staged, sc.FixtureExecutor(staged.run_root), "ir")
+    original_empty = original(builder, "in", ["caf\u00e9 \\n gap"])
+    assert original_empty == hashlib.sha256(canonical_json({
+        "inputs": "in", "entities": [], "relations": [], "coverage": builder.coverage,
+        "gaps": ["caf\u00e9 \\n gap"]})).hexdigest()
+    assert captured and all(value == whole for value, whole, _, _ in captured)
+    assert any(entities and relations for _, _, entities, relations in captured)
 
 
 @pytest.mark.parametrize("has_second", [True, False], ids=["bounded-second", "missing-second"])

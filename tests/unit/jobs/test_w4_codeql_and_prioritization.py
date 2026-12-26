@@ -81,6 +81,15 @@ def test_python_guards_ql_preserves_exact_column_contract_and_anchors_local_flow
     assert "exportedSinkOperand(sinkNode, operand, _)" in guard_state_body
 
 
+def test_codeql_seed_selection_takes_one_seed_per_file_in_turn() -> None:
+    candidates = [seeding.Seed(path, line, line, (), rank=2)
+                  for path in ("src/client/a.cpp", "src/server/z.cpp") for line in (1, 2, 3)]
+    kept, dropped = codeql_job.select_codeql_seeds(candidates, seed_limit=3)
+    assert [seed.key for seed in kept] == [
+        ("src/client/a.cpp", 1, 1), ("src/client/a.cpp", 2, 2), ("src/server/z.cpp", 1, 1)]
+    assert dropped == 3
+
+
 def test_codeql_seed_selection_orders_non_test_1p_ahead_of_tests_and_defaults_to_400(
     tmp_path: Path,
 ) -> None:

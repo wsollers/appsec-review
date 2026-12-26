@@ -143,7 +143,7 @@
       "query_suite": "graph-export.qls",
       "query_suite_sha256": "2fd390012848e76aaa07c8e1baf152f5ef8353063b5f29843d71dcd7aab0080b",
       "query_pack_sha256": "7d0808d772fe1feeb5ed03f996d7793aa2884cdf2404a898fcac770ffce33fa7",
-      "tree_sha256": "762e51267a4dfccd8dda60f29a3c625d5c265f685a3d8e3a6b89b564005a5e1d",
+      "tree_sha256": "dbf2a9684fed4468aa771e0fcc4619e35178d6824b8a7b00c090d4b984e03cfb",
       "file_count": 12,
       "columns_path": "rules/codeql-graph-export/columns.json",
       "columns_sha256": "0d348a16effd03131810589626065274e86175883084631b29478bb6a462c2a3",

@@ -101,8 +101,10 @@ re-runs the export. The seed set (sorted `path,start_line,end_line`) is part of 
   project-source graph facts; the same path rule governs seed resolution.
 * Normalization: a seed is the pair of lines `[start_line, end_line]` of the location (a point has
   `start_line == end_line`). Duplicates collapse. Order is deterministic (path, start, end). When
-  more than `seed_limit` distinct seeds exist the highest severity wins, ties broken by path and
-  line, and the dropped count is the gap `seed_limit_exceeded: N of M seeds dropped`.
+  more than `seed_limit` distinct seeds exist the highest severity wins; seeds of equal severity are
+  taken one per file in turn, files in path order and lines in ascending order, so the limit trims
+  the busiest files rather than every file late in the alphabet. The dropped count is the gap
+  `seed_limit_exceeded: N of M seeds dropped`.
 * Per-seed ledger status: `resolved` (a function definition contains the lines), `unresolved`
   (the lines lie in no function body: file scope, macro, generated), `file_not_in_database`
   (no scope contains the path), `over_limit`. Only `resolved` seeds seed the neighborhood.

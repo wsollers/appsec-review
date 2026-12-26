@@ -121,6 +121,20 @@ def test_seeds_map_to_database_relative_paths_dedupe_and_keep_bounded_sorted_sou
                                   "scope and cannot seed a neighborhood"]
 
 
+def test_seed_limit_spreads_equal_severity_over_the_files_instead_of_the_alphabet(tmp_path: Path) -> None:
+    paths = ("client/a.cpp", "client/b.cpp", "server/z.cpp")
+    scope = _scope(".", paths)
+    observations = [_observation("client/a.cpp", line) for line in (10, 20, 30, 40)]
+    observations += [_observation("client/b.cpp", line) for line in (10, 20)]
+    observations += [_observation("server/z.cpp", line) for line in (10, 20)]
+    observations += [_observation("server/z.cpp", 99, severity="CRITICAL")]
+    kept = _extract(tmp_path, observations, [scope], limit=5).for_scope(scope.scope_id)
+    assert [seed.key for seed in kept.seeds] == [
+        ("client/a.cpp", 10, 10), ("client/a.cpp", 20, 20), ("client/b.cpp", 10, 10),
+        ("server/z.cpp", 10, 10), ("server/z.cpp", 99, 99)]
+    assert (kept.total, kept.dropped) == (9, 4)
+
+
 def test_seed_limit_keeps_the_highest_severity_then_path_and_line_and_names_the_drop(tmp_path: Path) -> None:
     scope = _scope(".", ("a.cpp", "b.cpp"))
     observations = [

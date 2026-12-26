@@ -137,8 +137,8 @@ AST_CALLABLE_KINDS = frozenset({"FunctionDecl", "CXXMethodDecl", "CXXConversionD
                                "CXXConstructorDecl", "CXXDestructorDecl"})
 AST_ENTITY_KINDS = AST_CALLABLE_KINDS | {"VarDecl", "RecordDecl", "CallExpr", "DeclRefExpr",
                                         "FieldDecl", "ParmVarDecl", "TypedefDecl"}
-BRANCH_IDENTITY = {"compiled": "cpp-compiled-index/5", "ast": "clang-ast/8",
-                   "ir": "llvm-ir/5",
+BRANCH_IDENTITY = {"compiled": "cpp-compiled-index/5", "ast": "clang-ast/9",
+                   "ir": "llvm-ir/6",
                    "infer": "infer-cpp-adapter/6",
                    "binary": "elf-symbols/5"}
 BINARY_SYMBOL_LIMIT = 250_000
@@ -2664,16 +2664,37 @@ def _new_builder(unit: UnitContext, name: str, case_id: str, branch: str,
     return builder, path, fingerprint, shard
 
 
+def _index_content_sha256(builder: IndexBuilder, inputs: str, gaps: list[str]) -> str:
+    """SHA-256 of the canonical JSON of one index's records, encoded a record at a time.
+
+    A review-sized AST index holds over half a million records; encoding them as one document needs a
+    second and third copy of them all in memory.
+    """
+    digest = hashlib.sha256()
+
+    def value(item: Any) -> bytes:
+        return canonical_json(item).rstrip(b"\n")
+
+    def array(items: Any) -> None:
+        digest.update(b"[")
+        for position, item in enumerate(items):
+            digest.update((b"," if position else b"") + value(asdict(item)))
+        digest.update(b"]")
+
+    digest.update(b'{"coverage":' + value(builder.coverage) + b',"entities":')
+    array(builder.entities)
+    digest.update(b',"gaps":' + value(gaps) + b',"inputs":' + value(inputs) + b',"relations":')
+    array(builder.relations)
+    digest.update(b"}\n")
+    return digest.hexdigest()
+
+
 def _finish_index(unit: UnitContext, builder: IndexBuilder, path: Path, fingerprint: str,
                   shard: str, name: str, branch: str, gaps: list[str],
                   seeded: Mapping[str, Any] | None = None) -> Mapping[str, Any]:
     # Outcomes and late parse/location gaps are semantic inputs too. A retry must not select an
     # earlier shard merely because the executor's receipt and compile command did not change.
-    fingerprint = hashlib.sha256(canonical_json({
-        "inputs": fingerprint, "entities": [asdict(item) for item in builder.entities],
-        "relations": [asdict(item) for item in builder.relations],
-        "coverage": builder.coverage, "gaps": gaps,
-    })).hexdigest()
+    fingerprint = _index_content_sha256(builder, fingerprint, gaps)
     path = path.with_name(f"{fingerprint}-{hashlib.sha256(shard.encode()).hexdigest()[:16]}.sqlite")
     builder.path, builder.fingerprint = path, fingerprint
     sha, reused = builder.build_or_reuse()

@@ -232,7 +232,10 @@ def select_codeql_seeds(
     *,
     seed_limit: int = DEFAULT_CODEQL_SEED_LIMIT,
 ) -> tuple[tuple[seeding.Seed, ...], int]:
-    """Select up to ``seed_limit`` seeds, sorting non-test 1P production files strictly ahead of test/3P files."""
+    """Select up to ``seed_limit`` seeds, sorting non-test 1P production files strictly ahead of test/3P files.
+
+    Seeds of equal tier and severity are taken one per file in turn (``seeding.spread_over_files``).
+    """
     if seed_limit < 1:
         raise ValueError("seed_limit must be a positive integer")
     deduped: dict[tuple[str, int, int], seeding.Seed] = {}
@@ -240,9 +243,10 @@ def select_codeql_seeds(
         existing = deduped.get(seed.key)
         if existing is None or (seed.rank, seed.sources) < (existing.rank, existing.sources):
             deduped[seed.key] = seed
-    ranked = sorted(
-        deduped.values(),
-        key=lambda item: (codeql_seed_path_tier(item.path), item.rank, item.key),
+    ranked = seeding.spread_over_files(
+        sorted(deduped.values(), key=lambda item: (codeql_seed_path_tier(item.path), item.rank, item.key)),
+        group=lambda item: (codeql_seed_path_tier(item.path), item.rank),
+        path=lambda item: item.path,
     )
     kept = ranked[:seed_limit]
     chosen = tuple(sorted(kept, key=lambda item: item.key))

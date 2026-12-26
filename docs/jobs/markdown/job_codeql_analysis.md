@@ -348,7 +348,7 @@ flowchart LR
 
 | Key | Default Value |
 | --- | --- |
-| `asset_lock_sha256` | `1ebd5fed77e92a2ba453f0784a85ee2ee0fa8a87507963a7a97944ef3c3e90c8` |
+| `asset_lock_sha256` | `da91dd5c15dc4312d503c93f005aebbe84ccecb3ea92788e1c48931dc34fe20f` |
 | `cli_sha256` | `5c905275695b4efcaa02ea380f6e60b01310fa3dff0fa8c442bf0638bb46055a` |
 | `commit` | `b47b3e59262c95aff4eeb84ac72d09e25a9c37e9` |
 | `concurrency` | `4` |

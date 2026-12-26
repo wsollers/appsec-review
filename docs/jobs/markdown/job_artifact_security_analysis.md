@@ -384,7 +384,7 @@ flowchart LR
 | `parser_input_limit_bytes` | `67108864` |
 | `scanner_identities` | `{6 keys}` |
 | `stream_limit_bytes` | `8388608` |
-| `timeout_seconds` | `600` |
+| `timeout_seconds` | `1800` |
 
 ### Epistemic Gaps & Fail Gates
 

@@ -23,12 +23,12 @@ from __future__ import annotations
 import csv
 import hashlib
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, is_dataclass
 import io
 import json
 from pathlib import Path, PurePosixPath
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
 from appsec_review.indexing.store import ShardSet
 from appsec_review.retrieval.observations import (
@@ -37,7 +37,7 @@ from appsec_review.retrieval.observations import (
 from appsec_review.retrieval.index import MANIFEST_SCHEMA
 from appsec_review.storage import canonical_json, file_sha256
 
-
+_T = TypeVar("_T")
 
 CODEQL_JOB = "job_codeql_analysis"
 CLANG_STATIC_JOB = "job_clang_static_analysis"
@@ -625,6 +625,25 @@ def prepare_seeds(
     )
 
 
+def spread_over_files(ranked: Iterable[_T], *, group: Callable[[_T], Hashable],
+                      path: Callable[[_T], str]) -> list[_T]:
+    """Reorder ``ranked`` so each group takes one seed per file in turn, not one file after another.
+
+    ``ranked`` is already sorted, with every group contiguous. A limit then drops the later seeds of the
+    busiest files; cutting a path-sorted list instead drops every file late in the alphabet.
+    """
+    items = list(ranked)
+    groups: dict[Hashable, int] = {}
+    turns: Counter[tuple[Hashable, str]] = Counter()
+    order: list[tuple[int, int, int]] = []
+    for position, item in enumerate(items):
+        key = group(item)
+        owner = (key, path(item))
+        order.append((groups.setdefault(key, len(groups)), turns[owner], position))
+        turns[owner] += 1
+    return [items[position] for _, _, position in sorted(order)]
+
+
 def extract_seeds(
     run_root: Path,
     manifests: Iterable[Mapping[str, Any]],
@@ -674,9 +693,10 @@ def extract_seeds(
 
     selected: dict[str, ScopeSeeds] = {}
     for scope_id, found in collected.items():
-        ranked = sorted(
-            found.items(),
-            key=lambda item: (seed_path_tier(item[0][0]), item[1].rank, item[0]),
+        ranked = spread_over_files(
+            sorted(found.items(), key=lambda item: (seed_path_tier(item[0][0]), item[1].rank, item[0])),
+            group=lambda item: (seed_path_tier(item[0][0]), item[1].rank),
+            path=lambda item: item[0][0],
         )
         kept = ranked[:seed_limit]
         chosen: dict[tuple[str, int, int], Seed] = {

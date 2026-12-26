@@ -13,7 +13,7 @@ from .ledger import (
     ScopeSeeds, Seed, SeedIntegrityError, SeedPlan, SeedScope, SeedSource, UNRESOLVED,
     bounded_seed_accounting, bounded_seed_sources, completeness_gaps, database_path,
     extract_seeds, identity_fragment, observation_shards, prepare_seeds, scope_csv,
-    seed_path_tier, seeded_section, seeds_csv, skipped_section, unresolved_seed_gap,
+    seed_path_tier, seeded_section, seeds_csv, skipped_section, spread_over_files, unresolved_seed_gap,
     whole_program_section,
 )
 from .plan import project_scope, seed_plan, source_reader

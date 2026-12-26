@@ -339,7 +339,11 @@ module GraphExport {
     exists(NoSqlExecution e | sinkNode = e and operand = e.getQuery()) and model = "NoSqlExecution"
   }
 
-  /** The positional index of `operand` in the call `sinkNode`, else -1 (keyword or not a call). */
+  /**
+   * The positional index of `operand` in the call `sinkNode`, else -1 (keyword or not a call).
+   * Both nodes must be bound by the caller: unbound, the -1 case pairs every node with every other.
+   */
+  bindingset[sinkNode, operand]
   int argumentIndex(DataFlow::Node sinkNode, DataFlow::Node operand) {
     result = min(int i | operand = sinkNode.(DataFlow::CallCfgNode).getArg(i))
     or

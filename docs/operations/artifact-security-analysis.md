@@ -482,7 +482,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.osv_memory` | `"3g"` | execution | 512m..64g; positive integer m/g |
 | `settings.parser_input_limit_bytes` | `67108864` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.stream_limit_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.timeout_seconds` | `600` | execution | positive integer; exact parser/cross-field bounds† |
+| `settings.timeout_seconds` | `1800` | execution | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_artifact_security_analysis/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

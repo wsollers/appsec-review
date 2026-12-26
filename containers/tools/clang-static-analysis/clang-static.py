@@ -31,7 +31,7 @@ MAX_DIAGNOSTICS = 100000
 MAX_TRACE = 256
 MAX_RANGES = 16
 DEFAULT_WORKERS = 4
-PER_UNIT_TIMEOUT_SECONDS = float(os.environ.get("APPSEC_CLANG_UNIT_TIMEOUT_SECONDS", "90"))
+PER_UNIT_TIMEOUT_SECONDS = float(os.environ.get("APPSEC_CLANG_UNIT_TIMEOUT_SECONDS", "180"))
 DIAGNOSTIC = re.compile(
     r"^(?P<path>.+?):(?P<line>\d+):(?P<column>\d+):\s+"
     r"(?P<severity>warning|error|note):\s+(?P<message>.*?)(?:\s+\[(?P<rule>[^\]]+)\])?$"

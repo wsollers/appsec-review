@@ -2110,6 +2110,8 @@ def build_job(
                               _case_catalog(unit, case_id).get("mapping", {}).get("family") or "native",
                     "model_settings": dict(unit.job.config.settings["model"]),
                     **({"peelf_fn_index_v": 1} if has_peelf_dissection else {}),
+                    # Identical archives at two paths each own their members.
+                    "archive_member_identity": 2,
                 })
             shard_id = f"build-security-{case_id}"
             shard_suffix = hashlib.sha256(shard_id.encode()).hexdigest()[:16]
@@ -2165,7 +2167,8 @@ def build_job(
                          "producer": "job_cpp_compiled_analysis", "shard": shard_id}))
                     for member in record.get("archive_members", ()):
                         member_id = LogicalIdentity.derive(EntityKind.OBJECT_FILE, unit.job.source_fingerprint,
-                            {"archive": record["sha256"], "member": member.get("name"),
+                            {"case": case_id, "artifact": record["artifact_id"],
+                             "archive": record["sha256"], "member": member.get("name"),
                              "size": member.get("size"), "index": member.get("index")})
                         builder.add_entity(EntityRecord(member_id, str(member.get("name")), str(member.get("name")),
                             "archive member", {"archive": record["artifact_id"], "member": dict(member),

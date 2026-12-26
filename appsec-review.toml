@@ -1789,7 +1789,9 @@ name = "artifact_security_analysis"
 workers = 8
 
 [jobs.job_artifact_security_analysis.settings]
-timeout_seconds = 600
+# Each scanner also keeps the limit of its own tool.toml; only cve-bin-tool allows itself this long,
+# in its [execution] section.
+timeout_seconds = 1800
 stream_limit_bytes = 8388608
 diagnostic_tail_bytes = 32768
 parser_input_limit_bytes = 67108864
@@ -2249,7 +2251,7 @@ version = "2.27.0"
 commit = "b47b3e59262c95aff4eeb84ac72d09e25a9c37e9"
 cli_sha256 = "5c905275695b4efcaa02ea380f6e60b01310fa3dff0fa8c442bf0638bb46055a"
 license_sha256 = "d0d6cfdc857c1e0153bbd2b6f0d4ab42dfc38acec9b97b2f7f55c1f51ffe9fbf"
-asset_lock_sha256 = "1ebd5fed77e92a2ba453f0784a85ee2ee0fa8a87507963a7a97944ef3c3e90c8"
+asset_lock_sha256 = "da91dd5c15dc4312d503c93f005aebbe84ccecb3ea92788e1c48931dc34fe20f"
 runtime_user = "10001:10001"
 retention = "run-owned"
 concurrency = 4
@@ -2506,7 +2508,7 @@ query_pack_version = "1.0.0"
 query_suite = "graph-export.qls"
 query_suite_sha256 = "2fd390012848e76aaa07c8e1baf152f5ef8353063b5f29843d71dcd7aab0080b"
 query_pack_sha256 = "7d0808d772fe1feeb5ed03f996d7793aa2884cdf2404a898fcac770ffce33fa7"
-tree_sha256 = "762e51267a4dfccd8dda60f29a3c625d5c265f685a3d8e3a6b89b564005a5e1d"
+tree_sha256 = "dbf2a9684fed4468aa771e0fcc4619e35178d6824b8a7b00c090d4b984e03cfb"
 file_count = 12
 columns_path = "rules/codeql-graph-export/columns.json"
 columns_sha256 = "0d348a16effd03131810589626065274e86175883084631b29478bb6a462c2a3"
