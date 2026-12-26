@@ -26,7 +26,7 @@ from appsec_review.review.team_contracts import (
     sast_incomplete_disposition,
 )
 
-EXPECTED_DEFAULT_SEMANTIC_SHA256 = "70a8320bae626be177d172531f59d51163f6add6e966af3b9fc02998ca4bc856"
+EXPECTED_DEFAULT_SEMANTIC_SHA256 = "ba903b13b4a112672b0ff5f284c3c20df4722e45281093941adbd7a145ee93e8"
 
 
 def _raw_inference_settings() -> dict:

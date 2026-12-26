@@ -95,7 +95,7 @@ from appsec_review.runtime.artifacts import flip_current_symlink, write_instance
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-EXPECTED_DEFAULT_SEMANTIC_SHA256 = "70a8320bae626be177d172531f59d51163f6add6e966af3b9fc02998ca4bc856"
+EXPECTED_DEFAULT_SEMANTIC_SHA256 = "ba903b13b4a112672b0ff5f284c3c20df4722e45281093941adbd7a145ee93e8"
 SNAPSHOT = "a" * 64
 FINGERPRINT = "b" * 64
 LEDGER_HEAD = "d" * 64
