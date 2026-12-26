@@ -770,6 +770,8 @@ RETIRED_OPERATIONAL_SETTINGS: tuple[OperationalSetting, ...] = (
 _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str] = {
     ('jobs', 'job_codeql_analysis', 'settings', 'minimum_codeql_query_level'): "HIGH",
     ('jobs', 'job_artifact_security_analysis', 'settings', 'blint_memory'): "4g",
+    ('jobs', 'job_debug_symbol_indexing', 'settings', 'reader', 'max_dump_bytes'): 2147483648,
+    ('jobs', 'job_debug_symbol_indexing', 'settings', 'reader', 'max_records_total'): 4000000,
     ('jobs', 'job_debug_symbol_indexing', 'settings', 'reader', 'memory'): "4g",
     ('runtime', 'operation_progress_interval_seconds'): 60.0,
     ('runtime', 'operation_sample_interval_seconds'): 1.0,

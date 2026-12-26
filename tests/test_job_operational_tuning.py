@@ -901,3 +901,11 @@ def test_codeql_export_query_tree_and_asset_lock_digests_are_operational_coverag
     with pytest.raises(MaterialConfigurationChange, match="export_queries"):
         operational_changes(before, material_pack)
 
+
+
+def test_a_run_frozen_before_a_debug_symbol_reader_setting_existed_can_still_restart() -> None:
+    after = json.loads(load_config("appsec-review.toml").resolved_json)
+    before = deepcopy(after)
+    reader = before["jobs"]["job_debug_symbol_indexing"]["settings"]["reader"]
+    del reader["max_dump_bytes"], reader["max_records_total"]
+    assert operational_changes(before, after) == []
