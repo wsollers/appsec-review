@@ -65,7 +65,7 @@ from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from appsec_review.storage.atomic import copy_file
 from appsec_review.codeql.scheduler import ready_scopes
 from appsec_review.observability.spans import operation_span
-from appsec_review.runtime.resources import Reservation, ResourceAdmission
+from appsec_review.runtime.resources import ImagePreparationUnavailable, Reservation, ResourceAdmission
 from appsec_review.runtime import execution_safety as safety
 
 from . import batch_export, source_coverage
@@ -2799,11 +2799,10 @@ def build_job() -> Job:
             inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
             if inventory.get("schema") != "appsec-review/codeql-extractor-inventory/1":
                 raise FrameworkIntegrityError("pinned CodeQL extractor inventory is invalid")
-        except RuntimeError as exc:
+        except ImagePreparationUnavailable as exc:
+            # Any other runtime failure propagates: an empty inventory would plan no analysis at all.
             safety.fail(f"CodeQL runtime failed: {type(exc).__name__}", action="codeql.inventory")
-            from appsec_review.runtime.resources import ImagePreparationUnavailable
-            runtime_gaps.append(str(exc) if isinstance(exc, ImagePreparationUnavailable) else
-                                f"CodeQL runtime dependency is unavailable ({type(exc).__name__})")
+            runtime_gaps.append(str(exc))
             inventory = {"schema": "appsec-review/codeql-extractor-inventory/1", "languages": [],
                          "roots": {}, "extractors": {}, "query_packs": {}, "prerequisites": {},
                          "gap": runtime_gaps[0]}
@@ -3218,5 +3217,5 @@ def build_job() -> Job:
     return Job("job_codeql_analysis", "codeql_analysis", UnitExecutor(units).execute,
                input_validators=(_validate_config,), schema_identity=SCHEMA,
                implementation_identity=implementation, validation_identity=validation, units=units,
-               external_input_identity=external_input_identity,
+               stop_on_fault=True, external_input_identity=external_input_identity,
                produces=PRODUCES, consumes=CONSUMES, schedule_after=SCHEDULE_AFTER)

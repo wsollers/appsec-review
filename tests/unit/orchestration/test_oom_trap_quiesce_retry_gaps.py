@@ -47,6 +47,7 @@ from appsec_review.runtime.oom_guard import (
     OOM_SCORE_ADJ_TARGET,
     OOM_WORKER_START_METHOD_ENV,
     REDUCED_CONCURRENCY_ENV,
+    JobStoppedByFaultError,
     in_isolated_worker,
     quiesce_for_retry,
     sample_memory_telemetry,
@@ -587,6 +588,58 @@ workers = 1
         inst == "default" and gap.schema == GAP_SCHEMA and gap.retryable is False
         for inst, gap in observed_consumer["upstream_gaps"]
     )
+
+
+@pytest.mark.parametrize("stop_on_fault", [False, True])
+def test_a_second_fault_stops_only_jobs_the_review_cannot_do_without(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stop_on_fault: bool,
+) -> None:
+    monkeypatch.setenv(OOM_QUIESCE_MAX_SECONDS_ENV, "0.05")
+    monkeypatch.setenv(OOM_QUIESCE_POLL_SECONDS_ENV, "0.01")
+    monkeypatch.setenv(OOM_WORKER_START_METHOD_ENV, "fork")
+    cfg = _load_minimal_config(
+        tmp_path,
+        job_blocks="""
+[jobs.job_essential]
+name = "essential"
+workers = 1
+""",
+    )
+    calls_path = tmp_path / "calls.log"
+
+    def failing_unit(_unit_ctx: UnitContext) -> dict[str, Any]:
+        with calls_path.open("a", encoding="utf-8") as handle:
+            handle.write("attempt\n")
+        raise ValueError("planning rejected the inventory")
+
+    units = (Unit("plan.inventory", failing_unit),)
+    job = Job(
+        "job_essential",
+        "essential",
+        UnitExecutor(units).execute,
+        units=units,
+        target_access=TargetAccess.NONE,
+        stop_on_fault=stop_on_fault,
+    )
+    runner = JobRunner(cfg, oom_guard=True)
+    claim = runner.begin_attempt(job)
+    run_root = runner.runs.resolve(str(claim["run_id"]))
+
+    if stop_on_fault:
+        with pytest.raises(JobStoppedByFaultError, match="job_essential.plan.inventory.*rejected the inventory"):
+            runner.execute_unit(job, claim, "plan.inventory")
+        assert read_instance_status(run_root, "job_essential", "default") is None
+    else:
+        runner.execute_unit(job, claim, "plan.inventory")
+        outcome = runner.finalize_attempt(job, claim)
+        assert outcome["status"]["terminal_status"] == ProducerStatus.COMPLETED_WITH_GAPS.value
+
+    assert calls_path.read_text(encoding="utf-8").splitlines() == ["attempt", "attempt"]
+    outcomes = [event for event in _read_pipeline_events(run_root)
+                if event["event_type"] == "EXECUTION_RETRY_OUTCOME"]
+    assert [("stopping the review" in event["message"]) for event in outcomes] == [stop_on_fault]
 
 
 @pytest.mark.parametrize(

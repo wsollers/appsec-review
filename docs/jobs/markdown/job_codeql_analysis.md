@@ -191,9 +191,9 @@ flowchart LR
    `job_language_build` outputs via `Job.consumes` (`ctx.inputs(...)`, `ctx.read_json_inputs(...)`,
    `ctx.dir_inputs(...)`) from `jobs/<upstream>/*/current/out/<artifact>/`; verify their snapshot
    against this run and the actual target fingerprint. Load the locked CodeQL assets.
-2. Resolve the configured runtime and invoke bounded extractor inventory. A runtime operational
-   failure can produce an empty inventory with a reason; invalid capability/asset identity is a
-   framework-integrity failure, not a successful empty inventory.
+2. Resolve the configured runtime and invoke bounded extractor inventory. A host with no
+   approved image builder produces an empty inventory with a reason; any other runtime failure, or
+   an invalid capability/asset identity, fails the job.
 3. Build scopes from accepted source, materialized build environments (`SUCCEEDED` or
    `COMPLETED_WITH_GAPS` build receipts carrying a `build_workspaces` or `windows_msvc_replay`
    clump and replayable command set, propagating build gaps into the planned scope) and exact

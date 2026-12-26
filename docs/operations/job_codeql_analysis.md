@@ -32,8 +32,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3085) |
-| `execution` | `execution.scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2906) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3084) |
+| `execution` | `execution.scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2905) |
 | `plan` | `plan.inventory` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2776) |
 
 ### Accepted input declarations
@@ -419,9 +419,9 @@ Source: [handler graph](../../src/appsec_review/jobs/job_codeql_analysis/job.py)
    `job_language_build` outputs via `Job.consumes` (`ctx.inputs(...)`, `ctx.read_json_inputs(...)`,
    `ctx.dir_inputs(...)`) from `jobs/<upstream>/*/current/out/<artifact>/`; verify their snapshot
    against this run and the actual target fingerprint. Load the locked CodeQL assets.
-2. Resolve the configured runtime and invoke bounded extractor inventory. A runtime operational
-   failure can produce an empty inventory with a reason; invalid capability/asset identity is a
-   framework-integrity failure, not a successful empty inventory.
+2. Resolve the configured runtime and invoke bounded extractor inventory. A host with no
+   approved image builder produces an empty inventory with a reason; any other runtime failure, or
+   an invalid capability/asset identity, fails the job.
 3. Build scopes from accepted source, materialized build environments (`SUCCEEDED` or
    `COMPLETED_WITH_GAPS` build receipts carrying a `build_workspaces` or `windows_msvc_replay`
    clump and replayable command set, propagating build gaps into the planned scope) and exact
@@ -519,7 +519,7 @@ normally non-retryable, not advisory classification.
   exact replay command set, Rust manifest/lock prerequisites, missing extractor, unsupported source
   languages and Swift policy/coverage limitations. Processing reason codes are not canonical
   producer-gap codes.
-- Tooling failure: runtime/image preparation, admission timeout, database/query/export operational
+- Tooling failure: no approved image builder, admission timeout, database/query/export operational
   exception or timeout/nonzero exit, custom-pack compilation failure and invalid bounded
   SARIF/export output. Query/export skips retain the failed database cause. Arbitrary
   `database_file_limit` and `database_bytes_limit` caps are retired under [T-5275](../TODO.md).

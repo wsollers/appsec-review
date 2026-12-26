@@ -387,6 +387,8 @@ class Job:
     always_execute: bool = False
     propagate_handoff: bool = True
     strict_gaps: bool = True
+    # A second fault fails this job, so the review stops, instead of sealing it with gaps.
+    stop_on_fault: bool = False
     input_validators: tuple[JobValidator, ...] = ()
     output_validators: tuple[JobValidator, ...] = ()
     schema_identity: str = "appsec-review/job-result/1"

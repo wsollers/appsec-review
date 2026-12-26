@@ -1386,6 +1386,7 @@ class JobRunner:
             unit_id=unit.unit_id,
             trigger=context.trigger,
             orchestrator=str(orchestration.get("system") or "dagster"),
+            stop_on_fault=job.stop_on_fault,
             cleanup_dirs=(unit_root,),
             scratch_root=unit_root / ".oom_guard",
         )
@@ -1667,6 +1668,7 @@ class JobRunner:
             unit_id="job.handler",
             trigger=context.trigger,
             orchestrator=str(orchestration.get("system") or "dagster"),
+            stop_on_fault=job.stop_on_fault,
             cleanup_dirs=(context.attempt_root,),
         )
         if not guarded.degraded:
@@ -1858,6 +1860,7 @@ class JobRunner:
             unit_id="finalize",
             trigger=context.trigger,
             orchestrator=str(orchestration.get("system") or "dagster"),
+            stop_on_fault=job.stop_on_fault,
             cleanup_dirs=(context.attempt_root,),
         )
         if not guarded.degraded:

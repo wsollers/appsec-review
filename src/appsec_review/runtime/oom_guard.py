@@ -64,6 +64,7 @@ _FAIL_CLOSED_CLASS_SUFFIXES = (
     "AdmissionError",
     "PolicyError",
     "UnitOutputContractError",
+    "JobStoppedByFaultError",
 )
 
 _FAIL_CLOSED_VALUE_ERROR_SUBSTRINGS = (
@@ -1079,6 +1080,10 @@ def _split_step_task(unit_id: str) -> tuple[str | None, str | None]:
     return unit_id or None, None
 
 
+class JobStoppedByFaultError(RuntimeError):
+    """A job the review cannot do without faulted, was retried once, and faulted again."""
+
+
 def execute_with_oom_guard(
     fn: Callable[[], Any],
     *,
@@ -1098,8 +1103,12 @@ def execute_with_oom_guard(
     clock_fn: Callable[[], float] = time.monotonic,
     max_quiesce_seconds: float | None = None,
     poll_quiesce_seconds: float | None = None,
+    stop_on_fault: bool = False,
 ) -> GuardedExecutionOutcome:
-    """Execute ``fn`` with Layer-1 fault trap, graceful quiesce, reduced-concurrency retry, and gap fallback."""
+    """Execute ``fn`` with Layer-1 fault trap, graceful quiesce, reduced-concurrency retry, and gap fallback.
+
+    With ``stop_on_fault`` a second fault raises instead of reporting a degraded outcome.
+    """
     step_id, task_id = _split_step_task(unit_id)
     pipeline = PipelineLog(run_root)
     effective_cleanup = tuple(cleanup_dirs) or (attempt_root,)
@@ -1262,7 +1271,8 @@ def execute_with_oom_guard(
         orchestrator=orchestrator,
         message=(
             f"Retry faulted again in {job_id}.{unit_id} "
-            f"(exit_code={fault_2.exit_code}, signal={fault_2.signal_name}); proceeding with gaps"
+            f"(exit_code={fault_2.exit_code}, signal={fault_2.signal_name}); "
+            + ("stopping the review" if stop_on_fault else "proceeding with gaps")
         ),
         details={
             **fault_2.telemetry_details(
@@ -1275,6 +1285,11 @@ def execute_with_oom_guard(
             "duration_ms": retry_duration_ms,
         },
     )
+    if stop_on_fault:
+        raise JobStoppedByFaultError(
+            f"{job_id}.{unit_id} failed twice, and the review cannot continue without this job: "
+            f"{fault_2.error_summary}"
+        )
     return GuardedExecutionOutcome(
         degraded=True,
         value=None,

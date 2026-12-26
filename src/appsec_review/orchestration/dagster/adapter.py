@@ -672,6 +672,7 @@ def _build_dagster_graph(
                                 unit_id=selected_unit.unit_id,
                                 trigger=str(correlated.get("trigger", "manual")),
                                 orchestrator="dagster",
+                                stop_on_fault=selected_job.stop_on_fault,
                                 cleanup_dirs=(unit_root,),
                                 scratch_root=unit_root / ".oom_guard",
                             )
@@ -765,6 +766,7 @@ def _build_dagster_graph(
                             unit_id="finalize",
                             trigger=str(correlated.get("trigger", "manual")),
                             orchestrator="dagster",
+                            stop_on_fault=selected.stop_on_fault,
                             cleanup_dirs=(attempt_root,),
                         )
                         if not guarded.degraded:
