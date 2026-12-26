@@ -457,6 +457,7 @@ class _Normalizer:
         self.sinks: dict[Key6, GraphFact] = {}
         self.entries: dict[Key5, GraphFact] = {}
         self.guards_by_sink: dict[str, list[str]] = defaultdict(list)
+        self.left_out: dict[Family, dict[str, int]] = defaultdict(lambda: defaultdict(int))
 
     # -- helpers ------------------------------------------------------------------------------
     def available(self, family: Family) -> bool:
@@ -720,11 +721,13 @@ class _Normalizer:
             state = str(row["guard_state"])
             if state not in _GUARD_RANK:
                 self.family_gap(family, f"unknown_guard_state: {state!r} at {key[0]}:{key[1]} was not published")
+                self.left_out[family][sink.identity.value] += 1
                 continue
             vocabulary = self.guard_vocabulary_error(row)
             if vocabulary:
                 self.family_gap(family, f"unknown_guard_vocabulary: {vocabulary} at {key[0]}:{key[1]} was not "
                                         "published")
+                self.left_out[family][sink.identity.value] += 1
                 continue
             polarity = str(row["polarity"]) if row["polarity"] in {item.value for item in GuardPolarity} \
                 else GuardPolarity.UNKNOWN.value
@@ -741,6 +744,8 @@ class _Normalizer:
                 mapped = self.locator.span(self.key5(row, "condition"))
                 if mapped.location is None:
                     self.unmapped(family, "guard condition", self.key5(row, "condition"))
+                    if state == GuardState.DOMINATING.value:
+                        self.left_out[family][sink.identity.value] += 1
                     continue
                 if row["in_macro"] == "true":
                     mapped = _macro(mapped)
@@ -784,6 +789,8 @@ class _Normalizer:
                 if fact.identity.value in unique:
                     self.family_gap(family, f"guard_state_collision: one condition of sink {sink_id} has several "
                                             "states; the least protective one is published")
+                    if fact.payload["result"]["guard_state"] == GuardState.DOMINATING.value:
+                        self.left_out[family][sink_id] += 1
                     continue
                 unique[fact.identity.value] = fact
             ordered = sorted(unique.values(), key=lambda item: (_GUARD_RANK[item.payload["result"]["guard_state"]],
@@ -888,6 +895,8 @@ class _Normalizer:
                              exact=exact, gaps=gaps)
             if self.add(fact):
                 self.relation(RelationKind.DERIVED_FROM, fact.identity.value, sink.identity.value)
+            else:
+                self.left_out[family][sink.identity.value] += 1
 
     def build_calls(self) -> None:
         family = Family.CALL_SITE
@@ -1160,7 +1169,8 @@ class _Normalizer:
         The CodeQL database still compiles the whole unit, so a first-party call into vendored code keeps its
         vendored callee ``symbol`` as a boundary; the vendored function's own facts are excluded. A path is kept
         when its source or its sink is first-party, and the sink site a kept path reaches stays published as
-        its boundary. Each exclusion is a per-family ``excluded_<disposition>`` count, never a gap.
+        its boundary. Each exclusion is a per-family ``excluded_<disposition>`` count, never a coverage gap; the
+        remaining facts of a sink that lost a guard or range fact say so (:meth:`mark_left_out`).
         """
         dispositions = self.dispositions
         if dispositions is None or not dispositions.configured:
@@ -1192,8 +1202,26 @@ class _Normalizer:
         for family, groups in excluded.items():
             for kind, identities in groups.items():
                 for identity in identities:
-                    del self.facts[family][identity]
+                    result = self.facts[family].pop(identity).payload["result"]
+                    if family is Family.RANGE_FACT or result.get("guard_state") == GuardState.DOMINATING.value:
+                        self.left_out[family][result["sink"]["sink_site"]] += 1
                 self.counts[family][f"excluded_{kind}"] += len(identities)
+
+    def mark_left_out(self) -> None:
+        """Name, on a sink's published guard and range facts, how many others that could bound it are missing.
+
+        The facts themselves stay complete; only a reader inferring that no guard exists needs this.
+        """
+        for family, noun in ((Family.GUARD_FACT, "guards"), (Family.RANGE_FACT, "ranges")):
+            counts = self.left_out[family]
+            for identity, fact in self.facts[family].items():
+                omitted = counts.get(fact.payload["result"]["sink"]["sink_site"], 0)
+                if omitted:
+                    payload = dict(fact.payload)
+                    payload["gaps"] = [*payload["gaps"],
+                                       f"{noun}_left_out: {omitted} {noun} of this sink were not published"]
+                    validate_payload(payload)
+                    self.facts[family][identity] = replace(fact, payload=payload)
 
     def run(self) -> NormalizedScope:
         builders = (
@@ -1212,6 +1240,7 @@ class _Normalizer:
             self.truncated_exports(family)
             build()
         self.apply_dispositions()
+        self.mark_left_out()
         # Bound each family deterministically by identity.
         cap = self.settings.max_facts_per_family_per_scope
         for family in Family:
@@ -1220,8 +1249,10 @@ class _Normalizer:
                 dropped = sorted(bucket)[cap:]
                 for identity in dropped:
                     del bucket[identity]
-                self.family_gap(family, f"max_facts_per_family_per_scope: {len(dropped)} {family.value} facts beyond "
-                                        f"{cap} were not published")
+                # First, because published gap lists are cut at the end and this loss names no sink.
+                self.gaps[family].insert(0, f"max_facts_per_family_per_scope: {len(dropped)} {family.value} facts "
+                                            f"beyond {cap} were not published")
+                self.partial[family] = True
         facts = sorted((fact for bucket in self.facts.values() for fact in bucket.values()),
                        key=lambda item: item.identity.value)
         symbols = sorted(self.symbols.values(), key=lambda item: item.identity.value)

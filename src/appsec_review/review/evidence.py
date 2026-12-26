@@ -20,8 +20,8 @@ re-check clean. ``flow_summary`` and every ineligible fact are ``INDIRECT``. The
 the ``find`` result inside :func:`resolve_relation`; nothing a model writes can set it.
 
 A cited sink, or a symbol, span or AST node containing sinks, supports ``missing_or_ineffective_guard``
-directly only when the guard and range coverage rows of the sinks' scopes are ``complete``, each sink has
-its own guard and range facts, and none of them bounds it. A missing fact is a gap, never support.
+directly only when each sink's own guard and range facts were published, none of them bounds it, and none
+could have been lost unnoticed (:func:`sinks_shown_unguarded`). A missing fact is a gap, never support.
 """
 from __future__ import annotations
 
@@ -39,6 +39,7 @@ from appsec_review.graph.bounds import (
     guard_bounds_destination,
     sink_destination_bytes,
 )
+from appsec_review.graph.normalize import RANGE_ANALYSIS_METHODS
 from appsec_review.retrieval.core import RetrievalCore, RetrievalGap, RetrievalIntegrityError
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 from appsec_review.review.identity import make_id, sha256_hex
@@ -224,8 +225,17 @@ def _is_target_sca_reachability_signal(entity: Mapping[str, Any]) -> bool:
 
 _BENIGN_PARTIAL_GUARD_GAP_PREFIXES: tuple[str, ...] = (
     "truncated_guards:",
+    "guards_left_out:",
     "constrains_sink_operand_unknown:",
     "post_dominating_only:",
+)
+_LEFT_OUT_FACT_GAP_PREFIXES: tuple[str, ...] = ("truncated_guards:", "guards_left_out:", "ranges_left_out:")
+_UNNAMED_FACT_LOSS_GAP_PREFIXES: tuple[str, ...] = (
+    "export_truncated: guards ",
+    "export_truncated: ranges ",
+    "export_unavailable: guards",
+    "export_unavailable: ranges",
+    "max_facts_per_family_per_scope:",
 )
 _MASK_ASSIGN_RE = re.compile(
     r"\b(?P<var>[A-Za-z_]\w*)\s*=\s*[^;=]+?&\s*(?P<mask>0x[0-9a-fA-F]+|\d+)[uUlL]*\s*;"
@@ -289,12 +299,19 @@ def _read_all_pages(query: Callable[..., Mapping[str, Any]], **parameters: Any) 
             return None
 
 
-def _sink_facts_show_no_bound(core: RetrievalCore, sink_id: str) -> bool:
-    """True only when the sink's own guard and range facts were read and none of them bounds it.
+def _performs_range_analysis(sink: Mapping[str, Any]) -> bool:
+    language = ((sink.get("payload") or {}).get("scope") or {}).get("language")
+    return RANGE_ANALYSIS_METHODS.get(str(language)) != "not-performed"
 
-    The export records at least one ``none`` or ``dominating`` guard row and one range row for every
-    sink it analysed, so a sink without them was not analysed. That is a gap, not an unguarded sink.
+
+def _sink_facts_show_no_bound(core: RetrievalCore, sink: Mapping[str, Any]) -> bool:
+    """True only when the sink's own guard and range facts were read, none is missing and none bounds it.
+
+    The export records at least one ``none`` or ``dominating`` guard row for every sink it analysed and,
+    where the language has range analysis, one range row per sink operand. A sink without them was not
+    analysed: that is a gap, not an unguarded sink.
     """
+    sink_id = str(sink["identity"])
     related = core.trace(identity=sink_id, relations=("GUARDS", "DERIVED_FROM"), depth=1,
                          limit=min(100, core.limits.max_results))
     if related.get("status") != "ok" or related.get("truncated"):
@@ -312,55 +329,69 @@ def _sink_facts_show_no_bound(core: RetrievalCore, sink_id: str) -> bool:
         f_res = f_pl.get("result") if isinstance(f_pl.get("result"), Mapping) else None
         if f_ent.get("kind") not in {EntityKind.GUARD_FACT.value, EntityKind.RANGE_FACT.value}:
             continue
-        if f_res is None:
+        if f_res is None or any(str(gap).startswith(_LEFT_OUT_FACT_GAP_PREFIXES) for gap in f_pl.get("gaps") or ()):
             return False
         (guard_results if f_ent["kind"] == EntityKind.GUARD_FACT.value else range_results).append(f_res)
-    if not range_results or not any(g.get("guard_state") in {"none", "dominating"} for g in guard_results):
+    if not any(g.get("guard_state") in {"none", "dominating"} for g in guard_results):
+        return False
+    if not range_results and _performs_range_analysis(sink):
         return False
     for g_res in guard_results:
         if guard_bounds_destination(g_res).bounds:
             return False
-        if g_res.get("guard_state") == "dominating" and g_res.get("constrains_sink_operand") is True:
+        if g_res.get("guard_state") == "dominating":
+            constrains = g_res.get("constrains_sink_operand")
             comp = g_res.get("comparison")
-            if isinstance(comp, Mapping) and comp.get("operator") in {"<", "<=", ">", ">="}:
+            if not isinstance(constrains, bool):
+                return False
+            if constrains and isinstance(comp, Mapping) and comp.get("operator") in {"<", "<=", ">", ">="}:
                 return False
     dest = sink_destination_bytes(guard_results)
     return not any(fact_bounds_destination("range_fact", r_res, dest).bounds for r_res in range_results)
 
 
-def _guard_and_range_coverage_complete(core: RetrievalCore, scope_ids: Collection[str]) -> bool:
-    """True when every scope publishes ``complete`` guard and range coverage rows and nothing weaker."""
+def _scope_loses_no_unnamed_facts(core: RetrievalCore, sinks: Collection[Mapping[str, Any]]) -> bool:
+    """True when no guard or range fact of ``sinks`` can be missing without its own facts saying so.
+
+    Seeded scopes are always ``partial``, so the status alone decides nothing. Only a missing export, or a
+    gap that drops facts without naming their sink, hides a guard. The normalizer lists those gaps first,
+    where a shortened gap list keeps them.
+    """
     shards = _read_all_pages(core.coverage, indexes=("graph",), limit=min(100, core.limits.max_results))
     if shards is None:
         return False
-    statuses: dict[str, set[Any]] = {}
+    rows: dict[str, list[tuple[Any, str]]] = {}
     for shard in shards:
         for row in shard.get("coverage") or ():
-            statuses.setdefault(str(row.get("area")), set()).add(row.get("status"))
-    return all(
-        statuses.get(f"graph:{scope_id}:{family.value}") == {Coverage.COMPLETE.value}
-        for scope_id in scope_ids
-        for family in (Family.GUARD_FACT, Family.RANGE_FACT)
-    )
+            rows.setdefault(str(row.get("area")), []).append((row.get("status"), str(row.get("gap") or "")))
+    for sink in sinks:
+        families = [Family.GUARD_FACT] + ([Family.RANGE_FACT] if _performs_range_analysis(sink) else [])
+        for family in families:
+            published = rows.get(f"graph:{sink['payload']['scope']['scope_id']}:{family.value}")
+            if not published:
+                return False
+            for status, text in published:
+                if status not in {Coverage.COMPLETE.value, Coverage.PARTIAL.value} or str(sink["identity"]) in text:
+                    return False
+                if any(gap.startswith(_UNNAMED_FACT_LOSS_GAP_PREFIXES) for gap in text.split("; ")):
+                    return False
+    return True
 
 
-def _sinks_shown_unguarded(core: RetrievalCore, sinks: Collection[Mapping[str, Any]]) -> bool:
-    """True only when complete guard and range evidence shows that no fact bounds any of ``sinks``.
+def sinks_shown_unguarded(core: RetrievalCore, sinks: Collection[Mapping[str, Any]]) -> bool:
+    """True only when each sink's own guard and range facts show that nothing bounds it.
 
-    Missing, partial, truncated or unreadable evidence never shows that a guard is absent.
+    A fact that is missing, unreadable or could have been lost never shows that a guard is absent.
     """
-    scope_ids: set[str] = set()
     for sink in sinks:
         scope = (sink.get("payload") or {}).get("scope")
-        scope_id = scope.get("scope_id") if isinstance(scope, Mapping) else None
-        if not isinstance(scope_id, str) or not scope_id:
+        if not isinstance(scope, Mapping) or not isinstance(scope.get("scope_id"), str) or not scope["scope_id"]:
             return False
-        scope_ids.add(scope_id)
     try:
         return (
             bool(sinks)
-            and all(_sink_facts_show_no_bound(core, str(sink["identity"])) for sink in sinks)
-            and _guard_and_range_coverage_complete(core, scope_ids)
+            and all(_sink_facts_show_no_bound(core, sink) for sink in sinks)
+            and _scope_loses_no_unnamed_facts(core, sinks)
         )
     except RetrievalIntegrityError:
         raise
@@ -715,7 +746,7 @@ def _verifier_target_has_no_effective_guard(core: RetrievalCore, entity: Mapping
         payload = entity.get("payload") if isinstance(entity.get("payload"), Mapping) else None
         if not _is_direct_eligible_graph_payload(EntityKind.SINK_SITE, payload):
             return False
-        return _sinks_shown_unguarded(core, (entity,))
+        return sinks_shown_unguarded(core, (entity,))
     if ekind not in {EntityKind.SYMBOL.value, EntityKind.SOURCE_SPAN.value, EntityKind.AST_NODE.value} or not path:
         return False
     start_ln = loc.get("start_line") if isinstance(loc.get("start_line"), int) else None
@@ -757,7 +788,7 @@ def _verifier_target_has_no_effective_guard(core: RetrievalCore, entity: Mapping
         enc_sym = (s_res.get("enclosing_function") or {}).get("symbol") if isinstance(s_res.get("enclosing_function"), Mapping) else None
         if enc_sym == ent_id or (s_ln is not None and end_ln is not None and start_ln <= s_ln <= end_ln):
             matched_sinks.append(s)
-    return _sinks_shown_unguarded(core, matched_sinks)
+    return sinks_shown_unguarded(core, matched_sinks)
 
 
 def _infer_supply_chain_tool_predicates(entity: Mapping[str, Any]) -> tuple[Predicate, ...]:

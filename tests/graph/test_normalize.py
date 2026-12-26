@@ -508,6 +508,45 @@ def test_max_guards_per_sink_bounds_by_state_then_identity() -> None:
     assert result.coverage_for("guard_fact").status is c.Coverage.PARTIAL
 
 
+def _facts_of_sink(result, family: str, at: tuple[int, int]) -> list[c.GraphFact]:
+    [sink] = [fact for fact in _family(result, "sink_site") if _at(fact) == at]
+    return [fact for fact in _family(result, family)
+            if fact.payload["result"]["sink"]["sink_site"] == sink.identity.value]
+
+
+@pytest.mark.parametrize("excluded", [True, False], ids=["non-first-party-file", "unmapped-condition"])
+def test_a_sinks_remaining_guards_say_that_a_dominating_guard_was_left_out(synthetic, excluded: bool) -> None:
+    from appsec_review.review.dispositions import SourceDispositions
+    exports = _exports()
+    rows = _rows(exports["guards"])
+    [moved] = [row for row in rows if row["sink_start_line"] == 34 and row["guard_state"] == "dominating"]
+    moved["condition_path"] = "vendor/check.cpp"
+    _set_rows(exports["guards"], rows)
+    exports["guards"]["rows"].sort()
+    sources = SOURCES | ({"src/vendor/check.cpp": SOURCE} if excluded else {})
+    result = normalize_scope(exports, scope=SCOPE, target_snapshot=SNAPSHOT, sources=sources, catalog=CATALOG,
+                             settings=c.GraphSettings(), tool_version="2.27.0", export_pack_sha256="e" * 64,
+                             dispositions=SourceDispositions(vendored=("**/vendor/**",)))
+    [kept] = _facts_of_sink(result, "guard_fact", (34, 5))
+    [before] = [fact for fact in _facts_of_sink(synthetic, "guard_fact", (34, 5)) if fact.identity == kept.identity]
+    assert [gap for gap in kept.payload["gaps"] if gap not in before.payload["gaps"]] == [
+        "guards_left_out: 1 guards of this sink were not published"]
+    assert kept.payload["admissibility"] == before.payload["admissibility"]
+    assert not [fact for at in ((37, 5), (43, 5)) for fact in _facts_of_sink(result, "guard_fact", at)
+                if any("left_out" in gap for gap in fact.payload["gaps"])]
+
+
+def test_a_family_cap_is_named_first_so_a_shortened_gap_list_keeps_it() -> None:
+    exports = _exports()
+    rows = _rows(exports["guards"])
+    rows[0]["sink_start_line"] = 1
+    _set_rows(exports["guards"], rows)
+    exports["guards"]["rows"].sort()
+    row = _normalize(exports, settings=c.GraphSettings(max_facts_per_family_per_scope=2)).coverage_for("guard_fact")
+    assert row.gaps[0].startswith("max_facts_per_family_per_scope:") and len(row.gaps) > 1
+    assert row.status is c.Coverage.PARTIAL
+
+
 def test_range_facts_publish_unknown_bounds_and_sign_changing_conversions(synthetic) -> None:
     ranges = {_at(fact): fact for fact in _family(synthetic, "range_fact")}
     unknown = ranges[(45, 20)].payload["result"]
