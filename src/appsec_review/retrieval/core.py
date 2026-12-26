@@ -1183,10 +1183,12 @@ class RetrievalCore:
         self.close()
 
     def prepare_graph_lookup(self) -> None:
-        """Build the run's graph lookup index if it is missing, outside every query deadline."""
+        """Build the run's graph and CFG lookup indexes if they are missing, outside every query deadline."""
+        from appsec_review.retrieval.cfg_index import prepare_cfg_lookup
         from appsec_review.retrieval.cpg_index import prepare_graph_lookup
 
         prepare_graph_lookup(self)
+        prepare_cfg_lookup(self)
 
     def warm_shard_digests(self, *, max_workers: int = 4) -> None:
         """Pre-verify shard digests and snapshot counts in an active ``validation_scope`` outside per-query deadlines."""

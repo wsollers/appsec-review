@@ -8,6 +8,8 @@ import tomllib
 from types import SimpleNamespace
 from typing import Any, Mapping
 
+import pytest
+
 from appsec_review.config.inference_review import parse_inference_review_settings
 from appsec_review.inference import ModelResult, ReviewModelRequest
 from appsec_review.jobs.artifacts import INDEPENDENT_CLUB_VERIFICATION
@@ -1214,7 +1216,7 @@ def test_dfd_peer_route_lookup_grants_backend_motd_entities_and_confirms_cwe79(t
     assert api_sym.value in cited_eids
 
 
-def test_tool_confirms_zero_bounds_guard_checks_cfg_guards_and_range_facts() -> None:
+def _cfg_only_claim() -> tuple[str, Claim, EvidenceRelation]:
     sym_id = LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, {"cfg": "fn_sym"}).value
     claim = Claim(
         claim_id=claim_identity((sym_id,), "CWE-787", SecurityPredicate.MEMORY_CORRUPTION),
@@ -1241,6 +1243,11 @@ def test_tool_confirms_zero_bounds_guard_checks_cfg_guards_and_range_facts() -> 
         producing_cell_id="cell-" + "9" * 64,
         retrieval_receipt_sha256="a" * 64,
     )
+    return sym_id, claim, rel
+
+
+def test_tool_confirms_zero_bounds_guard_checks_cfg_guards_and_range_facts() -> None:
+    sym_id, claim, rel = _cfg_only_claim()
 
     class _StubCfgCore:
         scanner_blind = True
@@ -1302,3 +1309,71 @@ def test_tool_confirms_zero_bounds_guard_checks_cfg_guards_and_range_facts() -> 
         rel,
         claim,
     ) is False
+
+
+class _PagedCore:
+    """Answers each zero-guard lookup with its pages; an exception among them is raised."""
+
+    def __init__(self, sym_id: str, **pages: list[Any]) -> None:
+        location = {"path": "app/src/cfg_only_target.cpp", "start_line": 10, "end_line": 16}
+        self.indexes = {"analysis": [{}], "graph": [{}]}
+        self.pages: dict[str, list[Any]] = {
+            "cited": [{"results": [{"identity": sym_id, "kind": "symbol", "index": "analysis", "location": location}]}],
+            "query_cfg_function": [{"results": [
+                {**location, "function_name": "write_payload", "guard_count": 0, "nodes": []}]}],
+            "query_guard_dominators": [{"results": []}],
+            "guard_fact": [{"results": []}], "range_fact": [{"results": []}], "graph": [{"results": []}],
+            **pages,
+        }
+
+    def _page(self, lookup: str, cursor: str | None) -> dict[str, Any]:
+        number = int(cursor or 0)
+        page = self.pages[lookup][number]
+        if isinstance(page, Exception):
+            raise page
+        more = str(number + 1) if number + 1 < len(self.pages[lookup]) else None
+        return {"status": "ok", "truncated": False, "pagination": {"next_cursor": more}, **page}
+
+    def find(self, *, identity: str | None = None, kind: str | None = None, cursor: str | None = None,
+             **_kw: Any) -> dict[str, Any]:
+        return self._page("cited" if identity else kind or "graph", cursor)
+
+    def query_cfg_function(self, *, cursor: str | None = None, **_kw: Any) -> dict[str, Any]:
+        return self._page("query_cfg_function", cursor)
+
+    def query_guard_dominators(self, *, cursor: str | None = None, **_kw: Any) -> dict[str, Any]:
+        return self._page("query_guard_dominators", cursor)
+
+
+_NO_ANSWER = {
+    "error": RuntimeError("shard is unreadable"),
+    "timeout": {"status": "timeout", "truncated": True, "results": []},
+    # What a lookup without its index returns: status ok, and a gap that may have been cut from the list.
+    "no index": {"truncated": True, "results": []},
+}
+
+
+@pytest.mark.parametrize("answer", list(_NO_ANSWER))
+@pytest.mark.parametrize(
+    "lookup", ["cited", "query_cfg_function", "query_guard_dominators", "guard_fact", "range_fact", "graph"])
+def test_a_lookup_without_an_answer_never_confirms_a_missing_guard(lookup: str, answer: str) -> None:
+    sym_id, claim, rel = _cfg_only_claim()
+    assert _tool_confirms_zero_bounds_guard(_PagedCore(sym_id), rel, claim) is True
+    unanswered = _PagedCore(sym_id, **{lookup: [_NO_ANSWER[answer]]})
+    assert _tool_confirms_zero_bounds_guard(unanswered, rel, claim) is False
+
+
+def test_a_guard_on_a_later_page_is_found_behind_a_page_of_scanner_rows() -> None:
+    sym_id, claim, rel = _cfg_only_claim()
+    location = {"path": "app/src/cfg_only_target.cpp", "start_line": 12, "end_line": 12}
+    scanner_row = {"identity": TOOL_OBSERVATION_PREFIX + "c" * 64, "kind": "tool_observation",
+                   "index": "observations", "location": location, "payload": {}}
+    guard = {"identity": LogicalIdentity.derive(EntityKind.GUARD_FACT, SNAPSHOT, {"cfg": "gf"}).value,
+             "kind": "guard_fact", "index": "graph", "location": location,
+             "payload": {"result": {"guard_state": "dominating", "condition": {"text": "n < size"}}}}
+    unguarded = _PagedCore(sym_id, guard_fact=[{"results": [scanner_row]}, {"results": []}])
+    guarded = _PagedCore(sym_id, guard_fact=[{"results": [scanner_row]}, {"results": [guard]}])
+    cut_short = _PagedCore(sym_id, guard_fact=[{"results": []}, {"truncated": True, "results": []}])
+    assert _tool_confirms_zero_bounds_guard(unguarded, rel, claim) is True
+    assert _tool_confirms_zero_bounds_guard(guarded, rel, claim) is False
+    assert _tool_confirms_zero_bounds_guard(cut_short, rel, claim) is False

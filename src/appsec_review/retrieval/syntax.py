@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import closing
-from typing import TYPE_CHECKING, Any, Callable, Mapping
+from contextlib import ExitStack, closing, contextmanager
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping
 
+from ._query_work import _QUERY, read_packed
+from .cfg_index import ORDER, find_functions, syntax_shards
+from .cpg_index import GraphLookupUnavailable
 from .model import EntityKind, LogicalIdentity, canonical_json, normalize_relative_path
 from .syntax_contract import (
     CFG_SCHEMA,
@@ -169,10 +172,11 @@ def _cfg_coverage(
     gaps = [f"{label}: {reason}" for reason in dict.fromkeys(reasons)]
     areas = (path, "cfg:" + str(cfg.get("source_identity", "")),
              "cfg-ast-projection:" + str(cfg.get("function_id", "")))
-    for row in database.execute("SELECT area,status,gap FROM coverage WHERE area IN (?,?,?) ORDER BY area,status,gap", areas):
-        if row["status"] != "complete":
-            gaps.append(f"{row['area']}: coverage {row['status']}: {row['gap'] or 'coverage incomplete'}")
-            if row["area"] == path:
+    rows = read_packed(database, "area, status, gap || ''", "coverage WHERE area IN (?,?,?)", areas)
+    for area, status, gap in sorted(rows, key=lambda row: (row[0], row[1], row[2] or "")):
+        if status != "complete":
+            gaps.append(f"{area}: coverage {status}: {gap or 'coverage incomplete'}")
+            if area == path:
                 complete = False
     return gaps, complete
 
@@ -248,13 +252,6 @@ def _sanitize_cfg_function_record(
     }
 
 
-_CFG_ORDER = (
-    "l.path", "json_extract(e.payload_json, '$.cfg.start_line')",
-    "json_extract(e.payload_json, '$.cfg.end_line')",
-    "json_extract(e.payload_json, '$.cfg.function_id')",
-)
-
-
 def _cfg_page_state(core: "RetrievalCore", cursor: str | None, request_hash: str, *, compact: bool = False):
     state = core._cursor_state(cursor, request_hash)
     position = state.get("position", {"function": None, "block": None})
@@ -274,53 +271,66 @@ def _cfg_page_state(core: "RetrievalCore", cursor: str | None, request_hash: str
     return state["offset"], position
 
 
-def _cfg_candidates(core: "RetrievalCore", deadline: float, filters, position, bound: int):
-    """Merge a bounded metadata page; do not bring CFG payloads across the SQLite boundary."""
+def _cfg_candidates(core: "RetrievalCore", deadline: float, filters, position, bound: int, *,
+                    read_rows: bool = False):
+    """Merge a bounded metadata page from the shards' CFG lookup indexes, without reading a CFG.
+
+    ``filters`` gets an open shard only with ``read_rows``.
+    """
     found = {}
-    for shard in core.indexes.get("analysis", ()):
-        if shard.get("producer", {}).get("job") != "job_tree_sitter_ast":
-            continue
-        core._check_deadline(deadline)
-        with closing(core._database(shard, deadline)) as database:
+    for shard in syntax_shards(core):
+        with core._routed_read(shard, deadline, read_rows=read_rows) as (_, database):
             selected = filters(database)
             if selected is None:
                 continue
             clauses, values, context = selected
-            clauses = ["e.kind='ast_node'", "json_extract(e.payload_json, '$.cfg.schema')=?", *clauses]
-            values = [CFG_SCHEMA, *values]
             if position["function"] is not None:
                 comparison = ">=" if position["block"] is not None else ">"
-                clauses.append(f"({','.join(_CFG_ORDER)}) {comparison} (?,?,?,?)")
-                values.extend(position["function"])
-            sql = ("SELECT e.identity, " + ", ".join(
-                f"{expression} AS k{index}" for index, expression in enumerate(_CFG_ORDER)
-            ) + " FROM entities e JOIN locations l ON l.entity_id=e.identity WHERE " +
-                " AND ".join(clauses) + " ORDER BY " + ",".join(_CFG_ORDER) + ",e.identity LIMIT ?")
-            for row in database.execute(sql, [*values, bound + 1]):
-                core._check_deadline(deadline)
-                key = tuple(row[f"k{index}"] for index in range(4))
-                found.setdefault(key, (shard, row["identity"], context))
-            found = {key: found[key] for key in sorted(found)[:bound + 1]}
+                clauses = [*clauses, f"({ORDER}) {comparison} (?,?,?,?)"]
+                values = [*values, *position["function"]]
+            for key, identity in find_functions(core, shard, deadline, clauses, values, bound + 1):
+                found.setdefault(key, (shard, identity, context))
+        found = {key: found[key] for key in sorted(found)[:bound + 1]}
     return [(key, *found[key]) for key in sorted(found)]
 
 
-def _load_cfg(core: "RetrievalCore", deadline: float, shard, identity, *, compact=False):
-    core._check_deadline(deadline)
-    with closing(core._database(shard, deadline)) as database:
-        row = database.execute(
-            "SELECT e.identity,e.payload_json,l.path,l.file_sha256 FROM entities e "
-            "JOIN locations l ON l.entity_id=e.identity WHERE e.identity=?", (identity,),
-        ).fetchone()
-        rel_path = normalize_relative_path(row["path"])
-        payload = json.loads(row["payload_json"])
-        gaps, complete = _cfg_coverage(database, payload, rel_path)
-        record = _sanitize_cfg_function_record(
-            payload, ast_identity=identity, rel_path=rel_path, file_sha256=row["file_sha256"],
-            shard_id=str(shard.get("shard_id", "default")), guards_complete=complete)
-        if compact:
-            for count in ("node_count", "edge_count"):
-                record[count] = payload["cfg"].get(count, record[count])
-        return record, gaps
+def _cfg_lookup_unavailable(exc: GraphLookupUnavailable, offset: int):
+    """An empty page that names the gap. ``truncated`` marks it even where the gap list was cut."""
+    work = _QUERY.get()
+    if work is not None:
+        work.diagnostics = {**(work.diagnostics or {}), "graph_lookup": "unavailable"}
+    return [], [str(exc)], False, offset, True, None
+
+
+@contextmanager
+def _page_reader(core: "RetrievalCore", deadline: float) -> Iterator[Callable[..., Any]]:
+    """Loads the CFGs of one page. It opens each shard once, because opening one checks its whole custody."""
+    opened: dict[str, sqlite3.Connection] = {}
+    with ExitStack() as stack:
+        def load(shard, identity, *, compact=False):
+            core._check_deadline(deadline)
+            place = str(shard["relative_path"])
+            if place not in opened:
+                opened[place] = stack.enter_context(closing(core._database(shard, deadline)))
+            return _load_cfg(opened[place], shard, identity, compact=compact)
+        yield load
+
+
+def _load_cfg(database: sqlite3.Connection, shard, identity, *, compact=False):
+    row = database.execute(
+        "SELECT e.identity,e.payload_json,l.path,l.file_sha256 FROM entities e "
+        "JOIN locations l ON l.entity_id=e.identity WHERE e.identity=?", (identity,),
+    ).fetchone()
+    rel_path = normalize_relative_path(row["path"])
+    payload = json.loads(row["payload_json"])
+    gaps, complete = _cfg_coverage(database, payload, rel_path)
+    record = _sanitize_cfg_function_record(
+        payload, ast_identity=identity, rel_path=rel_path, file_sha256=row["file_sha256"],
+        shard_id=str(shard.get("shard_id", "default")), guards_complete=complete)
+    if compact:
+        for count in ("node_count", "edge_count"):
+            record[count] = payload["cfg"].get(count, record[count])
+    return record, gaps
 
 
 _CFG_SUMMARY = ("schema", "ast_identity", "function_id", "function_name", "qualified_name", "source_identity",
@@ -363,7 +373,8 @@ def _compact_cfg_node(node: Mapping[str, Any]) -> dict[str, Any]:
 def _compact_cfg_page(core, candidate, later_functions, position, offset, request_hash, block_limit,
                       edge_limit, deadline, cell_fits):
     key, shard, identity, _ = candidate
-    rec, gaps = _load_cfg(core, deadline, shard, identity, compact=True)
+    with _page_reader(core, deadline) as load_cfg:
+        rec, gaps = load_cfg(shard, identity, compact=True)
     nodes, edges = rec["nodes"], rec["edges"]
     n, e = position["block"] or (0, 0)
     if position["block"] is not None and (tuple(position["function"]) != key or n > len(nodes) or e > len(edges)
@@ -527,27 +538,29 @@ def query_cfg_function(
         def filters(_database):
             clauses, values = [], []
             if subject_kind == "source_file":
-                clauses.append("json_extract(e.payload_json, '$.cfg.source_identity')=?")
+                clauses.append("f.source_identity=?")
                 values.append(subject)
             elif subject_kind == "ast_node":
-                clauses.append("e.identity=?")
+                clauses.append("f.identity=?")
                 values.append(subject)
             elif subject_kind == "cfgfn":
-                clauses.append("json_extract(e.payload_json, '$.cfg.function_id')=?")
+                clauses.append("f.function_id=?")
                 values.append(subject)
             if _cell_line is not None:
-                clauses.append("l.start_line<=? AND l.end_line>=?")
+                clauses.append("f.location_start<=? AND f.location_end>=?")
                 values.extend([_cell_line, _cell_line])
             if norm_path is not None:
-                clauses.append("l.path=?")
+                clauses.append("f.path=?")
                 values.append(norm_path)
             if function_name is not None:
-                clauses.append("(json_extract(e.payload_json, '$.cfg.function_name')=? "
-                               "OR json_extract(e.payload_json, '$.cfg.qualified_name')=?)")
+                clauses.append("(f.function_name=? OR f.qualified_name=?)")
                 values.extend([function_name, function_name])
             return clauses, values, None
 
-        candidates = _cfg_candidates(core, deadline, filters, position, 1 if compact else limit)
+        try:
+            candidates = _cfg_candidates(core, deadline, filters, position, 1 if compact else limit)
+        except GraphLookupUnavailable as exc:
+            return _cfg_lookup_unavailable(exc, offset)
         if compact and candidates:
             return _compact_cfg_page(core, candidates[0], len(candidates) > 1, position, offset, request_hash,
                                      block_limit, edge_limit, deadline, _cell_fits)
@@ -555,12 +568,13 @@ def query_cfg_function(
         # There is no continuation for a withheld first full record: replaying
         # the same request/position under the same budget could never progress.
         cursors = [None]
-        for key, shard, identity, _ in candidates[:limit]:
-            record, coverage_gaps = _load_cfg(core, deadline, shard, identity)
-            results.append(record)
-            gaps.extend(coverage_gaps)
-            cursors.append(core._cursor(offset + len(results), request_hash,
-                                        position={"function": key, "block": None}))
+        with _page_reader(core, deadline) as load_cfg:
+            for key, shard, identity, _ in candidates[:limit]:
+                record, coverage_gaps = load_cfg(shard, identity)
+                results.append(record)
+                gaps.extend(coverage_gaps)
+                cursors.append(core._cursor(offset + len(results), request_hash,
+                                            position={"function": key, "block": None}))
         more = len(candidates) > limit
         if more:
             gaps.append("CFG coverage is page-local; continue with the cursor for remaining functions")
@@ -652,45 +666,49 @@ def query_guard_dominators(
 
             clauses, values = [], []
             if target_source_id is not None:
-                clauses.append("json_extract(e.payload_json, '$.cfg.source_identity')=?")
+                clauses.append("f.source_identity=?")
                 values.append(target_source_id)
             if norm_path is not None:
-                clauses.append("l.path=?")
+                clauses.append("f.path=?")
                 values.append(norm_path)
             if target_line is not None:
-                clauses.append("l.start_line<=? AND l.end_line>=?")
+                clauses.append("f.location_start<=? AND f.location_end>=?")
                 values.extend([target_line, target_line])
             if node_id is not None:
-                clauses.append("EXISTS (SELECT 1 FROM json_each(e.payload_json, '$.cfg_nodes') n "
-                               "WHERE json_extract(n.value, '$.node_id')=?)")
+                clauses.append("f.id IN (SELECT n.function FROM nodes n WHERE n.node_id=?)")
                 values.append(node_id)
             return clauses, values, (occurrence_block_id, target_span, target_line)
 
         bound = core.limits.max_results
-        candidates = _cfg_candidates(core, deadline, filters, position, bound)
+        try:
+            candidates = _cfg_candidates(core, deadline, filters, position, bound,
+                                         read_rows=subject_kind == "ast_node")
+        except GraphLookupUnavailable as exc:
+            return _cfg_lookup_unavailable(exc, offset)
         more = len(candidates) > bound
-        for index, (key, shard, identity, context) in enumerate(candidates[:bound]):
-            rec, coverage_gaps = _load_cfg(core, deadline, shard, identity)
-            gaps.extend(coverage_gaps)
-            rows = _guard_rows(rec, *context, node_id=node_id, polarity=polarity)
-            if position["block"] is not None and tuple(position["function"]) == key:
-                rows = [row for row in rows if _guard_key(row) > tuple(position["block"])]
-            for row_index, row in enumerate(rows):
-                core._check_deadline(deadline)
-                results.append(row)
-                cursors.append(core._cursor(offset + len(results), request_hash,
-                                            position={"function": key, "block": _guard_key(row)}))
+        with _page_reader(core, deadline) as load_cfg:
+            for index, (key, shard, identity, context) in enumerate(candidates[:bound]):
+                rec, coverage_gaps = load_cfg(shard, identity)
+                gaps.extend(coverage_gaps)
+                rows = _guard_rows(rec, *context, node_id=node_id, polarity=polarity)
+                if position["block"] is not None and tuple(position["function"]) == key:
+                    rows = [row for row in rows if _guard_key(row) > tuple(position["block"])]
+                for row_index, row in enumerate(rows):
+                    core._check_deadline(deadline)
+                    results.append(row)
+                    cursors.append(core._cursor(offset + len(results), request_hash,
+                                                position={"function": key, "block": _guard_key(row)}))
+                    if len(results) == limit:
+                        more = row_index + 1 < len(rows) or index + 1 < len(candidates)
+                        break
                 if len(results) == limit:
-                    more = row_index + 1 < len(rows) or index + 1 < len(candidates)
+                    # When this function is exhausted, the next page must not reload it.
+                    if row_index + 1 == len(rows):
+                        cursors[-1] = core._cursor(offset + len(results), request_hash,
+                                                   position={"function": key, "block": None})
                     break
-            if len(results) == limit:
-                # When this function is exhausted, the next page must not reload it.
-                if row_index + 1 == len(rows):
-                    cursors[-1] = core._cursor(offset + len(results), request_hash,
-                                               position={"function": key, "block": None})
-                break
-            cursors[-1] = core._cursor(offset + len(results), request_hash,
-                                       position={"function": key, "block": None})
+                cursors[-1] = core._cursor(offset + len(results), request_hash,
+                                           position={"function": key, "block": None})
 
         if more:
             gaps.append("CFG coverage is page-local; candidate/result bound reached, continue with the cursor "

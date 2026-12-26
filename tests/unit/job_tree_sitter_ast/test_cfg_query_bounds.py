@@ -1,8 +1,11 @@
 """CFG paging bounds apply to materialized payloads, not just returned rows (T-5212)."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 import hashlib
 import json
+import shutil
 import sqlite3
 
 import pytest
@@ -10,7 +13,7 @@ import pytest
 from appsec_review.jobs.job_tree_sitter_ast.cfg import flatten_syntax_tree
 from appsec_review.jobs.job_tree_sitter_ast.model import GrammarLock, Scope
 from appsec_review.jobs.job_tree_sitter_ast.normalize import normalize_scope
-from appsec_review.retrieval import RetrievalCore
+from appsec_review.retrieval import RetrievalCore, cpg_index
 from appsec_review.retrieval.index import write_manifest
 
 
@@ -70,7 +73,9 @@ def _core(tmp_path, *, count=12, paths=("page.js",), unguarded=0, statements=1):
         indexes.append(identity)
     manifest = run_root / "manifest.json"
     write_manifest(manifest, run_id=run_id, target_snapshot="a" * 64, target_root=run_root, indexes=indexes)
-    return RetrievalCore(tmp_path, run_id, manifest_path=manifest)
+    core = RetrievalCore(tmp_path, run_id, manifest_path=manifest)
+    core.prepare_graph_lookup()
+    return core
 
 
 def _observe_payload_reads(monkeypatch, core):
@@ -160,6 +165,15 @@ def test_guard_candidate_budget_advances_even_through_empty_pages(monkeypatch, t
     assert len({row["node_id"] for row in rows}) == len(rows)
 
 
+def test_a_page_opens_its_shard_once_however_many_functions_it_reads(monkeypatch, tmp_path):
+    core = _core(tmp_path, count=12, unguarded=9)
+    reads = _observe_payload_reads(monkeypatch, core)
+    opened, database = [], core._database
+    monkeypatch.setattr(core, "_database", lambda *arguments: opened.append(arguments[0]) or database(*arguments))
+    assert core.query_guard_dominators(path="page.js", limit=1)["results"]
+    assert len(reads) > 9 and len(opened) == 1
+
+
 def test_cfg_byte_withholding_resumes_at_the_last_returned_function(tmp_path):
     core = _core(tmp_path, count=3)
     first = core.query_cfg_function(path="page.js", limit=2)
@@ -193,3 +207,118 @@ def test_guard_pages_preserve_all_occurrences_and_replay_deterministically(monke
     reads.clear()
     absent = core.query_guard_dominators(node_id="cfg:absent", limit=1)
     assert not reads and not absent["results"] and absent["coverage_gaps"]
+
+
+def _index_files(core):
+    return sorted((core.run_root / "data/indexing/cfg-lookup").glob("*.sqlite"))
+
+
+def _scan(core):
+    """Every shard's CFG functions as the JSON payloads hold them, the first shard's record of a key first."""
+    functions = {}
+    for shard in core.indexes["analysis"]:
+        with closing(sqlite3.connect(core.run_root / shard["relative_path"])) as database:
+            for identity, path, first, last, payload in database.execute(
+                    "SELECT e.identity, l.path, l.start_line, l.end_line, e.payload_json FROM entities e "
+                    "JOIN locations l ON l.entity_id=e.identity WHERE e.kind='ast_node' ORDER BY e.identity"):
+                record = json.loads(payload)
+                cfg = record.get("cfg")
+                if cfg:
+                    key = (path, cfg["start_line"], cfg["end_line"], cfg["function_id"])
+                    functions.setdefault(key, {
+                        "identity": identity, "lines": (first, last), "cfg": cfg,
+                        "nodes": {node["node_id"] for node in record["cfg_nodes"]}})
+    return dict(sorted(functions.items()))
+
+
+def test_lookups_select_the_functions_a_scan_of_all_payloads_selects(tmp_path):
+    core = _core(tmp_path, count=3, paths=("z.js", "a.js", "a.js"))
+    functions = _scan(core)
+    assert len(functions) == 6 and len(_index_files(core)) == 3
+
+    def ids(tool, **arguments):
+        found, cursor = [], None
+        while True:
+            page = getattr(core, tool)(limit=1, cursor=cursor, **arguments)
+            assert page["status"] == "ok" and not page["truncated"]
+            found += [row["function_id"] for row in page["results"]]
+            cursor = page["pagination"]["next_cursor"]
+            if not cursor:
+                return found
+
+    def expected(matches):
+        return [key[3] for key, function in functions.items() if matches(key, function)]
+
+    for (path, _, _, function_id), function in functions.items():
+        cfg = function["cfg"]
+        assert ids("query_cfg_function", path=path) == expected(lambda key, _: key[0] == path)
+        assert ids("query_cfg_function", function_name=cfg["function_name"]) == expected(
+            lambda _, f: cfg["function_name"] in (f["cfg"]["function_name"], f["cfg"]["qualified_name"]))
+        assert ids("query_cfg_function", subject=cfg["source_identity"]) == expected(
+            lambda _, f: f["cfg"]["source_identity"] == cfg["source_identity"])
+        assert ids("query_cfg_function", subject=function["identity"]) == [function_id]
+        assert ids("query_cfg_function", subject=function_id) == expected(lambda key, _: key[3] == function_id)
+        guarded = next(node for node in core.query_cfg_function(subject=function_id)["results"][0]["nodes"]
+                       if node["guard_dominators"])
+        line = guarded["start_line"]
+        assert guarded["node_id"] in function["nodes"]
+        assert ids("query_guard_dominators", node_id=guarded["node_id"]) == expected(
+            lambda _, f: guarded["node_id"] in f["nodes"]) == [function_id]
+        assert set(ids("query_guard_dominators", path=path, line=line)) == set(expected(
+            lambda key, f: key[0] == path and f["lines"][0] <= line <= f["lines"][1])) == {function_id}
+
+
+@pytest.mark.parametrize("fault", ["missing", "damaged", "other shard"])
+def test_a_lookup_names_an_unusable_index_at_once_and_a_preparation_replaces_it(monkeypatch, tmp_path, fault):
+    core = _core(tmp_path, count=2, paths=("a.js", "z.js"))
+    lookups = [("query_cfg_function", {"path": "z.js"}), ("query_guard_dominators", {"path": "z.js"})]
+    answers = [getattr(core, tool)(**arguments) for tool, arguments in lookups]
+    broken, other = _index_files(core)
+    broken.unlink()
+    if fault == "damaged":
+        broken.write_bytes(b"not a database" * 100)
+    elif fault == "other shard":
+        shutil.copy(other, broken)
+    with monkeypatch.context() as patched:
+        patched.setattr(cpg_index, "_build", lambda *_: pytest.fail("a lookup built an index"))
+        for tool, arguments in lookups:
+            page = getattr(core, tool)(**arguments)
+            assert page["status"] == "ok" and page["results"] == [] and page["truncated"]
+            assert page["pagination"]["next_cursor"] is None
+            assert any("CFG lookup index" in gap for gap in page["coverage_gaps"])
+    core.prepare_graph_lookup()
+    for (tool, arguments), answer in zip(lookups, answers):
+        page = getattr(core, tool)(**arguments)
+        assert page["results"] == answer["results"] and not page["truncated"]
+
+
+def test_concurrent_preparations_build_each_index_once_and_a_failed_build_is_an_error(monkeypatch, tmp_path):
+    core = _core(tmp_path, count=2, paths=("a.js", "z.js"))
+    for path in _index_files(core):
+        path.unlink()
+    build, built = cpg_index._build, []
+
+    def counted(*arguments):
+        built.append(arguments[2])
+        return build(*arguments)
+
+    monkeypatch.setattr(cpg_index, "_build", counted)
+    cores = [RetrievalCore(tmp_path, core.run_id, manifest_path=core.run_root / "manifest.json") for _ in range(4)]
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda item: item.prepare_graph_lookup(), cores))
+    assert sorted(built) == _index_files(core)
+
+    broken = _index_files(core)[0]
+    broken.unlink()
+    monkeypatch.setattr(cpg_index, "_insert", lambda *_: (_ for _ in ()).throw(OSError("no space left")))
+    with pytest.raises(cpg_index.GraphLookupBuildError, match="CFG lookup index could not be built"):
+        core.prepare_graph_lookup()
+    assert not broken.exists() and not list(broken.parent.glob(".tmp-*"))
+
+
+def test_a_syntax_shard_without_a_cfg_is_indexed_as_empty(tmp_path):
+    core = _core(tmp_path, count=0, paths=("empty.js",))
+    assert len(_index_files(core)) == 1
+    page = core.query_cfg_function(path="empty.js")
+    assert page["status"] == "ok" and page["results"] == [] and not page["truncated"]
+    assert not any("lookup index" in gap for gap in page["coverage_gaps"])

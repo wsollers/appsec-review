@@ -63,7 +63,7 @@ from appsec_review.review.capability import (
     CellCapability,
     tool_has_granted_index,
 )
-from appsec_review.review.cell_retrieval import bind_cell_core
+from appsec_review.review.cell_retrieval import bind_cell_core, filter_retrieval_rows
 from appsec_review.review.cells import CellOutcome, CellSpec, cell_fingerprint, run_cell
 from appsec_review.review.compact import expand_verifier
 from appsec_review.review.evidence import resolve_relation, resolve_warranted_relation
@@ -337,6 +337,46 @@ def _is_active_range_fact(row: Mapping[str, Any]) -> bool:
     return True
 
 
+def _zero_guard_answer(lookup: Callable[..., Any], **arguments: Any) -> Mapping[str, Any] | None:
+    """A lookup's answer, or None when it failed, timed out, had no index or was cut without a next page.
+
+    None says nothing about what the target holds, so it must never be read as "no guard".
+    """
+    try:
+        with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
+            answer = lookup(**arguments)
+    except Exception:
+        return None
+    if not isinstance(answer, Mapping) or answer.get("status", "ok") != "ok":
+        return None
+    if answer.get("truncated") and not (answer.get("pagination") or {}).get("next_cursor"):
+        return None
+    return answer
+
+
+def _zero_guard_rows(blind: Any, tool: str, **arguments: Any) -> list[Mapping[str, Any]] | None:
+    """The scanner-blind rows of every page of a lookup, or None when one page has no answer.
+
+    Pages come from the wrapped core, because the wrapper drops the cursor of a page it removes a row from.
+    """
+    rows: list[Mapping[str, Any]] = []
+    cursors: set[str] = set()
+    page: dict[str, Any] = {}
+    while True:
+        answer = _zero_guard_answer(getattr(blind._core, tool), **arguments, **page)
+        if answer is None:
+            return None
+        rows.extend(filter_retrieval_rows(
+            answer.get("results") or (), tool=tool, capability=blind._capability, scanner_blind=True))
+        cursor = (answer.get("pagination") or {}).get("next_cursor")
+        if not cursor:
+            return rows
+        if cursor in cursors:
+            return None
+        cursors.add(cursor)
+        page = {"cursor": cursor}
+
+
 def _tool_confirms_zero_bounds_guard(
     blind_raw_core: Any,
     rel: EvidenceRelation,
@@ -348,16 +388,16 @@ def _tool_confirms_zero_bounds_guard(
 
     blind = bind_cell_core(blind_raw_core, scanner_blind=True)
     raw_max = getattr(getattr(blind_raw_core, "limits", None), "max_results", 64)
-    q_limit = max(1, min(64, int(raw_max))) if isinstance(raw_max, int) and not isinstance(raw_max, bool) else 64
+    q_limit = max(1, raw_max) if isinstance(raw_max, int) and not isinstance(raw_max, bool) else 64
 
     path, start_line, end_line = _parse_locator_span(rel.locator)
     cited_row: Mapping[str, Any] | None = None
-    with contextlib.suppress(Exception):
-        with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
-            found = blind.find(identity=rel.entity_id, limit=1)
-        rows = found.get("results", ()) if isinstance(found, Mapping) else ()
-        if rows and isinstance(rows[0], Mapping):
-            cited_row = rows[0]
+    found = _zero_guard_answer(blind.find, identity=rel.entity_id, limit=1)
+    rows = (found or {}).get("results") or ()
+    if found is None or (found.get("truncated") and not rows):
+        return False
+    if rows and isinstance(rows[0], Mapping):
+        cited_row = rows[0]
 
     cited_payload = (
         cited_row.get("payload")
@@ -421,17 +461,12 @@ def _tool_confirms_zero_bounds_guard(
 
     has_cfg_coverage = False
     if has_analysis_idx:
-        cfg_rows: Sequence[Any] = ()
-        with contextlib.suppress(Exception):
-            with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
-                cfg_resp = blind.query_cfg_function(path=path, limit=q_limit)
-            if isinstance(cfg_resp, Mapping):
-                cfg_rows = cfg_resp.get("results") or ()
-
+        # Whole CFGs are large: short pages keep each lookup well inside its time limit.
+        cfg_rows = _zero_guard_rows(blind, "query_cfg_function", path=path, limit=min(20, q_limit))
+        if cfg_rows is None:
+            return False
         matched_cfgs: list[tuple[int, int, Mapping[str, Any]]] = []
         for cfg_rec in cfg_rows:
-            if not isinstance(cfg_rec, Mapping):
-                continue
             c_start = _pos_int(cfg_rec.get("start_line"))
             c_end = _pos_int(cfg_rec.get("end_line"))
             if c_start is None:
@@ -468,36 +503,39 @@ def _tool_confirms_zero_bounds_guard(
                         return False
 
         if start_line is not None:
-            with contextlib.suppress(Exception):
-                with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
-                    dom_resp = blind.query_guard_dominators(path=path, line=start_line, limit=min(20, q_limit))
-                if isinstance(dom_resp, Mapping) and dom_resp.get("results"):
-                    return False
+            dominator_rows = _zero_guard_rows(
+                blind, "query_guard_dominators", path=path, line=start_line, limit=min(20, q_limit))
+            if dominator_rows is None or dominator_rows:
+                return False
 
     has_graph_coverage = False
     if has_graph_idx:
-        guard_rows: Sequence[Any] = ()
-        range_rows: Sequence[Any] = ()
-        graph_rows: Sequence[Any] = ()
-        with contextlib.suppress(Exception):
-            with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
-                guard_resp = blind.find(kind="guard_fact", path=path, indexes=("graph",), limit=q_limit)
-                range_resp = blind.find(kind="range_fact", path=path, indexes=("graph",), limit=q_limit)
-                graph_resp = blind.find(path=path, indexes=("graph",), limit=q_limit)
-            if isinstance(guard_resp, Mapping):
-                if guard_resp.get("truncated"):
-                    return False
-                guard_rows = guard_resp.get("results") or ()
-            if isinstance(range_resp, Mapping):
-                if range_resp.get("truncated"):
-                    return False
-                range_rows = range_resp.get("results") or ()
-            if isinstance(graph_resp, Mapping):
-                graph_rows = graph_resp.get("results") or ()
+        in_graph: dict[str, Any] = {"path": path, "indexes": ("graph",), "limit": q_limit}
+        guard_rows = _zero_guard_rows(blind, "find", kind="guard_fact", **in_graph)
+        if guard_rows is None:
+            return False
+        range_rows = _zero_guard_rows(blind, "find", kind="range_fact", **in_graph)
+        if range_rows is None:
+            return False
+
+        def in_function(fact: Any) -> bool:
+            return isinstance(fact, Mapping) and _fact_in_enclosing_function(
+                fact, fn_start, fn_end, enclosing_symbols, enclosing_fn_names, enclosing_sinks)
+
+        def guarded() -> bool:
+            return (any(in_function(fact) and _is_active_guard_fact(fact) for fact in guard_rows)
+                    or any(in_function(fact) and _is_active_range_fact(fact) for fact in range_rows))
+
+        # The file's other rows only widen a known function, so a guard found here saves reading them.
+        if fn_start is not None and guarded():
+            return False
+        graph_rows = _zero_guard_rows(blind, "find", **in_graph)
+        if graph_rows is None:
+            return False
 
         sym_spans: dict[str, tuple[int, int, str]] = {}
         for grow in graph_rows:
-            if not isinstance(grow, Mapping) or str(grow.get("kind") or "") != "symbol":
+            if str(grow.get("kind") or "") != "symbol":
                 continue
             sid = str(grow.get("identity") or "")
             gs, ge = _row_line_span(grow)
@@ -545,21 +583,9 @@ def _tool_confirms_zero_bounds_guard(
                     fn_start = gs if fn_start is None else min(fn_start, gs)
                     fn_end = ge if fn_end is None else max(fn_end, ge)
 
-        for gf in guard_rows:
-            if isinstance(gf, Mapping) and _fact_in_enclosing_function(
-                gf, fn_start, fn_end, enclosing_symbols, enclosing_fn_names, enclosing_sinks
-            ):
-                if _is_active_guard_fact(gf):
-                    return False
-                has_graph_coverage = True
-
-        for rf in range_rows:
-            if (
-                isinstance(rf, Mapping)
-                and _fact_in_enclosing_function(rf, fn_start, fn_end, enclosing_symbols, enclosing_fn_names, enclosing_sinks)
-                and _is_active_range_fact(rf)
-            ):
-                return False
+        if guarded():
+            return False
+        has_graph_coverage = has_graph_coverage or any(map(in_function, guard_rows))
 
     return bool(binary_zero_guards or has_cfg_coverage or has_graph_coverage)
 

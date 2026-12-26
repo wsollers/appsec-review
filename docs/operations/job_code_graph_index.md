@@ -497,6 +497,13 @@ It says only how nodes and edges connect: returned records still come from the p
 the same shard filters and index selection apply. A failed build fails the job. A missing or
 different index makes a lookup answer with a named gap, never with "no path".
 
+The same step builds one file per syntax shard of `job_tree_sitter_ast`, at
+`data/indexing/cfg-lookup/<shard sha256>.v1.sqlite`, for `query_cfg_function` and
+`query_guard_dominators`. It holds the path, lines, names and node IDs that these lookups select
+functions by; the CFG still comes from the shard. A shard without a CFG has an empty file, so "no
+function" and "not indexed" stay apart. The rules above apply: here the gap means "not known", never
+"no guard".
+
 ## Dataflow
 
 ```mermaid
