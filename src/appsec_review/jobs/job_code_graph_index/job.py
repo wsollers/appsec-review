@@ -416,7 +416,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
             if analyzer_shards:
                 analyzer_set = ShardSet(run_root, analyzer_shards)
                 analyzer = apply_analyzer_sinks(
-                    result.facts, list(analyzer_set.entities(analyzer_set.shards, kinds=("tool_observation",))),
+                    result.facts, analyzer_set.entities(analyzer_set.shards, kinds=("tool_observation",)),
                     [{"index": ref["name"], "shard_id": ref["shard_id"], "sha256": ref["sha256"]}
                      for ref in map(s.shard_ref, analyzer_shards)], target_snapshot=unit.job.source_fingerprint,
                     scope=_scope_block(scope))

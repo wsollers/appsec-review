@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+from dataclasses import replace
+import tracemalloc
+
 import pytest
 
 from appsec_review.graph import contract as c
 from appsec_review.graph.crosscheck import (
     METHOD_AST_NAME, METHOD_CLANGD_SPAN, METHOD_IR_NAME, METHOD_TREE_SITTER_SPAN, CrossCheckInputs, SourceFile,
-    cross_check, link_symbols,
+    cross_check, link_symbols, read_secondary,
 )
-from appsec_review.retrieval import IndexBuilder
+from appsec_review.indexing.store import ShardSet
+from appsec_review.retrieval import EntityKind, EntityRecord, IndexBuilder, LogicalIdentity
 from appsec_review.retrieval.model import RelationKind
 from tests.fixtures.graph.secondary.builder import SCOPE, SNAPSHOT, build_secondary
 
@@ -344,3 +348,31 @@ def test_tree_sitter_shard_for_other_files_leaves_every_fact_not_covered_with_th
             assert fact.payload["cross_check"]["state"] == "not_covered"
             assert _producer(fact, "tree-sitter")["detail"] == "no syntax call expression at this span"
     assert result.summary["secondary_only"] == {}
+
+
+def test_memory_does_not_grow_with_the_syntax_rows_no_comparison_uses(tmp_path) -> None:
+    fixture = build_secondary(tmp_path)
+    facts = _facts(fixture)
+    builder = IndexBuilder(tmp_path / "large.sqlite", name="analysis", fingerprint="f" * 64,
+                           target_snapshot=SNAPSHOT, shard_id="large")
+    # Other syntax in the file CodeQL exported calls in, and calls in a file it exported none in.
+    rows = [("identifier", fixture.location("src/net.c", "helper(n)")),
+            ("call_expression", replace(fixture.location("src/net.c", "helper(n)"), path="src/io.c"))]
+    for ordinal in range(3000):
+        category, location = rows[ordinal % 2]
+        builder.add_entity(EntityRecord(
+            LogicalIdentity.derive(EntityKind.AST_NODE, SNAPSHOT, {"ordinal": ordinal}), str(ordinal), category, "",
+            {"syntax": {"category": category, "written_name": "helper"}, "padding": "x" * 4096}, location))
+    builder.build()
+    shard = {"name": "analysis", "shard_id": "large", "sha256": "e" * 64, "relative_path": "large.sqlite"}
+    tracemalloc.start()
+    try:
+        large = read_secondary(ShardSet(tmp_path, [shard]), shard, c.Producer.TREE_SITTER)
+        shards = (fixture.read("tree_sitter"), large)
+        result = _run(fixture, facts, tree_sitter=shards)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 3_000_000  # the shard holds more than 12 MB of payload
+    held = tuple(replace(item, entities=tuple(item.entities), relations=tuple(item.relations)) for item in shards)
+    assert _run(fixture, facts, tree_sitter=held) == result
