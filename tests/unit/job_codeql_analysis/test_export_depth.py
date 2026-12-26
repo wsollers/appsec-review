@@ -71,14 +71,14 @@ class FakeCodeQL:
 
 
 def _export(tmp_path: Path, fake: FakeCodeQL, *, max_functions: int | None = 100,
-            row_limit: int = 1000) -> tuple[dict, Path]:
+            row_limit: int = 1000, seeds: str = "a.cpp,1,1\n") -> tuple[dict, Path]:
     scratch = tmp_path / "scratch"
     (scratch / "database").mkdir(parents=True)
     shutil.copytree(PACK_ROOT / "cpp", scratch / "pack")
     shutil.copyfile(PACK_ROOT / "columns.json", scratch / "columns.json")
     shutil.copyfile(ROOT / "containers" / "tools" / "codeql" / "assets.lock.json", scratch / "lock.json")
     (scratch / "scope.csv").write_text("seeded,3\n", encoding="utf-8")
-    (scratch / "seeds.csv").write_text("a.cpp,1,1\n", encoding="utf-8")
+    (scratch / "seeds.csv").write_text(seeds, encoding="utf-8")
     argv = ["--database", "database", "--pack", "pack", "--columns", "columns.json", "--asset-lock", "lock.json",
             "--language", "cpp", "--output-dir", "exports", "--scope-file", "scope.csv", "--seeds-file", "seeds.csv",
             "--row-limit", str(row_limit), "--max-bytes", str(1 << 24), "--threads", "2", "--ram", "2048",
@@ -145,3 +145,48 @@ def test_queries_left_by_a_timed_out_batch_share_one_second_pass(tmp_path: Path)
     assert [row["query"] for row in metrics["queries"] if row["status"] == "TIMED_OUT"] == [
         query["query_id"] for query in QUERIES if query["query_file"] == "Guards.ql"]
     assert metrics["expected_query_count"] == len(QUERIES)
+
+
+class TemplateSeeds(FakeCodeQL):
+    """``List.h:7`` matches ``instances`` functions; every other seed line matches one."""
+
+    def __init__(self, by_depth: dict[int, int], instances: int) -> None:
+        super().__init__(by_depth)
+        self.instances = instances
+        self.seeds: list[list[list[str]]] = []
+
+    def rows(self, query: dict, depth: int) -> list[list]:
+        if query["query_id"] != "seed_functions":
+            return super().rows(query, depth)
+        rows = []
+        for path, line, _ in self.seeds[-1]:
+            for index in range(self.instances if path == "List.h" else 1):
+                values = {"seed_path": path, "seed_start_line": int(line), "seed_end_line": int(line)}
+                rows.append([values.get(column["name"], index if column["type"] == "int" else f"f{index}")
+                             for column in query["columns"]])
+        return rows
+
+    def run(self, argv, **kwargs) -> None:
+        seeds = [value for value in argv if value.startswith("--external=exportSeed=")]
+        if seeds:
+            with open(seeds[0].split("=", 2)[2], newline="", encoding="utf-8") as stream:
+                self.seeds.append(list(csv.reader(stream)))
+        super().run(argv, **kwargs)
+
+
+@pytest.mark.parametrize(("by_depth", "instances", "used"), [
+    ({0: 200, 1: 400}, 200, ["a.cpp"]),
+    ({0: 200, 1: 400}, 100, ["a.cpp", "List.h"]),
+    ({0: 5, 1: 10, 2: 400}, 200, ["a.cpp", "List.h"]),
+], ids=["too-large", "narrow-seeds", "fits-after-depth"])
+def test_template_seed_lines_are_left_out_only_when_one_step_is_too_large(
+        tmp_path: Path, by_depth: dict, instances: int, used: list) -> None:
+    fake = TemplateSeeds(by_depth, instances)
+    manifest, exports = _export(tmp_path, fake, seeds="a.cpp,1,1\nList.h,7,7\n")
+
+    assert [row[0] for row in fake.seeds[0]] == ["a.cpp", "List.h"]
+    assert [row[0] for row in fake.seeds[-1]] == used
+    broad = [gap for gap in manifest["gaps"] if gap.startswith("broad_seeds_left_out: 1 seed lines")]
+    assert bool(broad) == (used == ["a.cpp"])
+    assert manifest["scope"]["seed_count"] == 2
+    assert not [path for path in exports.iterdir() if path.name.startswith(".")]

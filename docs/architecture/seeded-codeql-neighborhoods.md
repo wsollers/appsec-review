@@ -70,6 +70,11 @@ fits, never below one step, and the export records the gap `seed_depth_reduced` 
 functions left out. If the neighborhood cannot be measured in time, one step is used. Smaller
 programs keep the configured depth and the two measured results.
 
+A seed line inside a C++ template matches every instance of that template, sometimes thousands. If
+one call step is still over the limit, seed lines that match more than `BROAD_SEED_FUNCTIONS` (100,
+in `batch_export.py`) functions are left out and the export records the gap `broad_seeds_left_out`.
+Instances used near another seed stay in the export, because they lie within one call step of it.
+
 ## 4. Seed extraction (`job_codeql_analysis`, before the export action)
 
 * Source: `tool_observation` entities in the observation shards named by the plan's

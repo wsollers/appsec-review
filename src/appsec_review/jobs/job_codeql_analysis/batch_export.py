@@ -38,6 +38,7 @@ EXPORT_SCOPE_MODES = ("whole_program", "seeded")
 DEFAULT_BATCH_TIMEOUT_FRACTION = 0.9
 MEASURE_TIMEOUT_FRACTION = 0.5
 MINIMUM_REDUCED_DEPTH = 1
+BROAD_SEED_FUNCTIONS = 100
 SEEDED_REQUIRED_REPORTS = frozenset({"seed_functions", "neighborhood"})
 _COLUMN_TYPES: dict[str, type] = {"string": str, "int": int}
 
@@ -579,6 +580,28 @@ def _reduced_depth(
     return value
 
 
+def broad_seeds(query: dict[str, Any], tuples: Sequence[Any]) -> dict[tuple[str, int, int], int]:
+    """Seed lines that match more than ``BROAD_SEED_FUNCTIONS`` functions, with their counts."""
+    names = [column["name"] for column in query["columns"]]
+    key_columns = [names.index(name) for name in ("seed_path", "seed_start_line", "seed_end_line")]
+    counts: dict[tuple[str, int, int], int] = {}
+    for row in tuples:
+        if not isinstance(row, list) or len(row) != len(names):
+            raise ValueError("CodeQL seed function row does not match its columns")
+        path, start, end = (row[index] for index in key_columns)
+        counts[(path, start, end)] = counts.get((path, start, end), 0) + 1
+    return {seed: count for seed, count in sorted(counts.items()) if count > BROAD_SEED_FUNCTIONS}
+
+
+def _without_seeds(seeds_path: Path, dropped: Sequence[tuple[str, int, int]]) -> list[list[str]]:
+    with seeds_path.open(newline="", encoding="utf-8") as stream:
+        return [
+            row
+            for row in csv.reader(stream)
+            if row and (row[0], int(row[1]), int(row[2])) not in dropped
+        ]
+
+
 def export(
     args: argparse.Namespace,
     scratch: Path | None = None,
@@ -593,7 +616,10 @@ def export(
 
     With ``--max-functions``, a seeded export first runs only its two report queries. When the
     configured depth reaches more functions than that, every query runs at the largest depth that
-    fits and the reduction is a named gap; otherwise the two results are kept.
+    fits and the reduction is a named gap; otherwise the two results are kept. When even one call
+    step reaches too many, seed lines that match over ``BROAD_SEED_FUNCTIONS`` functions are left
+    out too. Such a line sits in a template with thousands of instances; the instances that other
+    seeds use stay within one call step of those seeds.
 
     A batch that times out keeps every finished ``.bqrs``, then gives all unfinished queries the
     whole remaining time in one second pass, because separate processes would each recompute the
@@ -705,6 +731,7 @@ def export(
     batch_fallback = False
     reduced_depth: dict[str, Any] | None = None
     reduced_scope_path = output / ".scope.csv"
+    reduced_seeds_path = output / ".seeds.csv"
     pending_files = list(query_files)
 
     if max_functions is not None and scope["mode"] == "seeded" and scope["depth"] > MINIMUM_REDUCED_DEPTH:
@@ -734,43 +761,45 @@ def export(
             )
             if valid_info is not None:
                 measured[file] = valid_info
-        neighborhood = next((query for query in queries if query["query_id"] == "neighborhood"), None)
-        counts: dict[int, int] | None = None
-        if neighborhood is not None and neighborhood["query_file"] in measured:
+
+        def measured_rows(query_id: str) -> tuple[dict[str, Any], list[Any]] | None:
+            query = next((item for item in queries if item["query_id"] == query_id), None)
+            if query is None or query["query_file"] not in measured:
+                return None
             total = next(
                 item["rows"]
-                for item in measured[neighborhood["query_file"]]["result-sets"]
-                if item.get("name") == neighborhood["result_set"]
+                for item in measured[query["query_file"]]["result-sets"]
+                if item.get("name") == query["result_set"]
             )
-            measured_path = output / ".neighborhood.measured.json"
-            if total:
-                effective_decode_run(
-                    [
-                        resolved_codeql,
-                        "bqrs",
-                        "decode",
-                        "--format=json",
-                        "--result-set",
-                        neighborhood["result_set"],
-                        "--rows",
-                        str(total),
-                        "--output",
-                        str(measured_path),
-                        "--",
-                        str(results / _safe_relative(neighborhood["query_file"]).with_suffix(".bqrs")),
-                    ],
-                    cwd=scratch_root,
-                    environment=environment,
-                )
-                counts = functions_by_depth(
-                    neighborhood,
-                    decoded_tuples(
-                        json.loads(measured_path.read_text(encoding="utf-8")), neighborhood["result_set"]
-                    ),
-                )
-                measured_path.unlink()
-            else:
-                counts = {}
+            if not total:
+                return query, []
+            measured_path = output / f".{query_id}.measured.json"
+            effective_decode_run(
+                [
+                    resolved_codeql,
+                    "bqrs",
+                    "decode",
+                    "--format=json",
+                    "--result-set",
+                    query["result_set"],
+                    "--rows",
+                    str(total),
+                    "--output",
+                    str(measured_path),
+                    "--",
+                    str(results / _safe_relative(query["query_file"]).with_suffix(".bqrs")),
+                ],
+                cwd=scratch_root,
+                environment=environment,
+            )
+            rows = decoded_tuples(
+                json.loads(measured_path.read_text(encoding="utf-8")), query["result_set"]
+            )
+            measured_path.unlink()
+            return query, rows
+
+        neighborhood = measured_rows("neighborhood")
+        counts = None if neighborhood is None else functions_by_depth(*neighborhood)
         used_depth = scope["depth"]
         if counts is not None:
             used_depth = depth_within_limit(
@@ -789,6 +818,21 @@ def export(
             fallback_gaps.append(reduced_depth["gap"])
             reduced_scope_path.write_bytes(f"{scope['mode']},{used_depth}\n".encode("ascii"))
             external[0] = f"--external=exportScope={reduced_scope_path}"
+        if counts is not None and sum(
+            count for level, count in counts.items() if level <= used_depth
+        ) > max_functions:
+            seed_functions = measured_rows("seed_functions")
+            broad = {} if seed_functions is None else broad_seeds(*seed_functions)
+            kept_seeds = _without_seeds(seeds_path, tuple(broad))
+            if broad and kept_seeds:
+                fallback_gaps.append(
+                    f"broad_seeds_left_out: {len(broad)} seed lines each match more than "
+                    f"{BROAD_SEED_FUNCTIONS} functions ({sum(broad.values())} in total); only the "
+                    "functions within the export depth of another seed are exported"
+                )
+                with reduced_seeds_path.open("w", newline="", encoding="utf-8") as stream:
+                    csv.writer(stream, lineterminator="\n").writerows(kept_seeds)
+                external[1] = f"--external=exportSeed={reduced_seeds_path}"
         keep = measured if used_depth == scope["depth"] else {}
         for file in report_files:
             bqrs = results / _safe_relative(file).with_suffix(".bqrs")
@@ -1095,6 +1139,7 @@ def export(
         )
 
     reduced_scope_path.unlink(missing_ok=True)
+    reduced_seeds_path.unlink(missing_ok=True)
     published_ids = {item["query_id"] for item in rows_manifest}
     if not rows_manifest:
         raise RuntimeError("CodeQL graph export produced no valid query outputs")
