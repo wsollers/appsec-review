@@ -2627,7 +2627,10 @@ class RetrievalCore:
         parameters = {"identity": identity, "kind": kind, "name": name, "path": path,
                       "indexes": names, "limit": limit, "cursor": cursor}
         request_hash = self._request_hash("find", parameters)
-        offset = self._offset(cursor, request_hash)
+        state = self._cursor_state(cursor, request_hash)
+        offset, position = state["offset"], state.get("position")
+        if identity is None and offset and position is None:
+            raise ValueError("invalid find cursor; restart pagination")
 
         def operation(deadline: float):
             if identity is not None:
@@ -2652,12 +2655,20 @@ class RetrievalCore:
                         values.append(value)
                 join_kind = "INNER JOIN" if path is not None else "LEFT JOIN"
                 order_col = "l.entity_id" if path is not None else "e.identity"
+                if path is not None and kind is not None:
+                    # An identity starts with its kind, so this skips the file's rows of other kinds.
+                    clauses.append("l.entity_id>=? AND l.entity_id<?")
+                    values.extend((f"asr:{kind}:", f"asr:{kind};"))
+                if position is not None:
+                    # Continue after the last returned row: an offset would read every earlier row again.
+                    clauses.append(order_col + ">=?")
+                    values.append(position[0])
                 sql = (
                     f"SELECT e.*, l.* FROM entities e {join_kind} locations l "
                     "ON l.entity_id=e.identity WHERE " + " AND ".join(clauses)
                 )
                 sql += f" ORDER BY {order_col} LIMIT ?"
-                values.append(offset + limit + 1)
+                values.append(limit + 2)  # the last returned identity may be read again
                 use_router = self._can_use_router_cache()
                 for shard in self.indexes[index_name]:
                     shard_id_val = str(shard.get("shard_id", "default"))
@@ -2692,8 +2703,17 @@ class RetrievalCore:
                     if not use_router:
                         gaps.extend(f"{index_name}/{shard_id_val}: {gap}"
                                     for gap in shard.get("gaps", ()))
-            found.sort(key=lambda item: (item["identity"], item["index"], item["shard_id"]))
-            return found[offset:offset + limit], gaps, len(found) > offset + limit, offset
+            def place(item: Mapping[str, Any]) -> list[str]:
+                return [item["identity"], item["index"], item["shard_id"]]
+
+            if position is not None:
+                found = [item for item in found if place(item) > position]
+            found.sort(key=place)
+            page = found[:limit]
+            page_cursors = [self._cursor(offset, request_hash, position=position)]
+            page_cursors.extend(self._cursor(offset + ordinal, request_hash, position=place(item))
+                                for ordinal, item in enumerate(page, 1))
+            return page, gaps, len(found) > limit, offset, False, page_cursors
         return self._execute("find", parameters, operation)
 
     @staticmethod
