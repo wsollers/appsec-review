@@ -22,10 +22,11 @@ from appsec_review.retrieval.index import (
     INDEX_SCHEMA,
     _SHARD_INDEXES,
     _SHARD_TABLES,
+    _SORTED_JSON_ENCODER,
     _SYNTAX_LOOKUP,
+    _make_fast_sanitizer,
     _relation_rank,
 )
-from appsec_review.retrieval.model import sanitize_producer_data
 from appsec_review.storage import file_sha256
 from appsec_review.storage.atomic import timed_fsync
 
@@ -157,6 +158,9 @@ class _StreamingAnalysisIndexBuilder(IndexBuilder):
     ) -> None:
         from appsec_review.observability.spans import operation_phase
 
+        sanitize = _make_fast_sanitizer()
+        encode = _SORTED_JSON_ENCODER.encode
+
         def _cached_payload_json(
             payload: Mapping[str, Any] | None,
             cache: dict[int, tuple[Mapping[str, Any], str]],
@@ -166,7 +170,7 @@ class _StreamingAnalysisIndexBuilder(IndexBuilder):
             cached = cache.get(key)
             if cached is not None and cached[0] is actual:
                 return cached[1]
-            encoded = json.dumps(sanitize_producer_data(actual), sort_keys=True)
+            encoded = encode(sanitize(actual))
             if len(cache) < 16_384:
                 cache[key] = (actual, encoded)
             return encoded
@@ -176,10 +180,13 @@ class _StreamingAnalysisIndexBuilder(IndexBuilder):
         try:
             database.isolation_level = None
             for pragma in (
-                "PRAGMA page_size=4096",
+                # Entity rows run past the quarter-page limit a 4 KiB page keeps inline, so each one
+                # took a whole overflow page and the shard doubled in size.
                 "PRAGMA journal_mode=OFF",
                 "PRAGMA synchronous=OFF",
                 "PRAGMA locking_mode=EXCLUSIVE",
+                "PRAGMA temp_store=MEMORY",
+                "PRAGMA cache_size=-65536",
             ):
                 database.execute(pragma)
             database.execute("BEGIN")
@@ -233,7 +240,7 @@ class _StreamingAnalysisIndexBuilder(IndexBuilder):
                         record.location.end_line,
                         record.location.start_column,
                         record.location.end_column,
-                        json.dumps(sanitize_producer_data(record.location.producer_location), sort_keys=True),
+                        encode(sanitize(record.location.producer_location)),
                         record.location.mapping_method,
                         record.location.confidence,
                         int(record.location.ambiguous),

@@ -422,6 +422,15 @@ def unlink_job_current_symlinks(run_root: Path, job_id: str) -> list[str]:
     return invalidated
 
 
+def _gap_text(value: Any) -> str:
+    """Escape control characters, so a hostile file name in a gap cannot make the gap itself invalid."""
+    text = "".join(
+        char if char.isprintable() or char in "\n\t" else char.encode("unicode_escape", "backslashreplace").decode("ascii")
+        for char in str(value)
+    )
+    return text.strip()
+
+
 def coerce_producer_gap(
     gap: ProducerGap | Mapping[str, Any] | str,
     *,
@@ -435,7 +444,7 @@ def coerce_producer_gap(
     if isinstance(gap, ProducerGap):
         return gap
     if isinstance(gap, str):
-        reason = gap.strip() or "unspecified producer gap"
+        reason = _gap_text(gap) or "unspecified producer gap"
         resolved_code = code or GapCode.PRODUCER_REPORTED_GAP.value
         gap_id = hashlib.sha256(
             f"{job_id}\0{unit_id or ''}\0{scope_id or ''}\0{resolved_code}\0{reason}".encode("utf-8")
@@ -449,7 +458,7 @@ def coerce_producer_gap(
             retryable=bool(retryable),
         )
     if isinstance(gap, Mapping):
-        reason = str(gap.get("reason") or gap.get("message") or gap.get("detail") or "unspecified producer gap").strip()
+        reason = _gap_text(gap.get("reason") or gap.get("message") or gap.get("detail") or "") or "unspecified producer gap"
         resolved_code = str(gap.get("code") or code or GapCode.PRODUCER_REPORTED_GAP.value)
         if resolved_code not in {member.value for member in GapCode}:
             resolved_code = GapCode.PRODUCER_REPORTED_GAP.value

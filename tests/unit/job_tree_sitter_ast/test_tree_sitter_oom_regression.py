@@ -21,6 +21,7 @@ from appsec_review.jobs.job_tree_sitter_ast.job import _grammar_locks
 import appsec_review.jobs.job_tree_sitter_ast.normalize as normalize_mod
 import appsec_review.jobs.job_tree_sitter_ast.scope_execution as scope_execution_mod
 from appsec_review.jobs.job_tree_sitter_ast.normalize import normalize_scope
+from appsec_review.jobs.job_tree_sitter_ast.normalize_process import normalize_in_process
 from appsec_review.observability import EventLog
 from appsec_review.review.dispositions import SourceDispositions
 from appsec_review.storage import atomic_json, file_sha256
@@ -245,6 +246,41 @@ def test_streaming_jsonl_and_progressive_release_match_baseline_bytes(
             return {tbl: list(conn.execute(f"SELECT * FROM {tbl}").fetchall()) for tbl in tables}
 
     assert _dump_sqlite(stream_root / rel_sqlite) == _dump_sqlite(base_root / rel_sqlite)
+
+    monkeypatch.setenv("PYTHONPATH", str(ROOT / "src"))
+    process_root = tmp_path / "process"
+    co_process, sb_process = _make_payload()
+    prepared_sha = "cd" * 32
+    original_sha = co_process["records"][0]["sha256"]
+    co_process["records"][0]["sha256"] = prepared_sha
+    co_process["scope_id"] = "the-scope-that-first-parsed-these-files"
+    output_path = tmp_path / "output.json"
+    atomic_json(output_path, co_process)
+    request: dict[str, Any] = {
+        "output_path": output_path,
+        "neutralized": {"pkg/b_mod.py": (prepared_sha, original_sha)},
+        "cfg_limits": (None, None, None),
+        "arguments": {
+            "run_root": process_root,
+            "target_snapshot": "snap-1",
+            "scope": scope,
+            "grammar": grammar,
+            "fingerprint": fp,
+            "producer": producer,
+            "artifact_path": process_root / rel_jsonl,
+            "index_path": process_root / rel_sqlite,
+            "source_bytes": sb_process,
+            "dispositions": SourceDispositions(),
+            "cfg_dir": process_root / rel_cfg,
+            "consume_input": True,
+        },
+    }
+    assert normalize_in_process(**request) == (art_base, ident_base, counts_base)
+    assert (process_root / rel_jsonl).read_bytes() == (base_root / rel_jsonl).read_bytes()
+    assert file_sha256(process_root / rel_sqlite) == file_sha256(base_root / rel_sqlite)
+
+    with pytest.raises(ValueError, match="does not match prepared input"):
+        normalize_in_process(**{**request, "neutralized": {"pkg/b_mod.py": ("ef" * 32, original_sha)}})
 
 
 def test_sorted_jsonl_writer_cleans_up_spills_on_mid_scope_validation_error(tmp_path: Path) -> None:
