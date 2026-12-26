@@ -377,7 +377,7 @@ refuses if the Windows engine, image ID, network, memory or free disk is not as 
 
 Windows and WSL share the host's memory, and WSL keeps files it has read in memory. Set
 `APPSEC_REVIEW_WSL_CACHE_LIMIT` in `deploy/dagster/.env` and run `scripts/configure-wsl-cache-limit.sh` so that
-WSL gives this memory back.
+WSL gives this memory back while Windows containers run or Windows is short of memory.
 
 ## Graph export step
 
