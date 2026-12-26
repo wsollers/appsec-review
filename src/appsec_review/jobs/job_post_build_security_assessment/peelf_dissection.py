@@ -182,7 +182,8 @@ _SECURITY_SYMBOL_RE = re.compile(
     r"copy|buf|alloc|checkout|receipt|order|policy)"
 )
 
-_MAX_JSON_OUTPUT_BYTES = 16 * 1024 * 1024
+# A 169 MB symbol file produced a 105 MiB audit; the published summary stays bounded.
+_MAX_JSON_OUTPUT_BYTES = 128 * 1024 * 1024
 _MAX_DISSECT_FUNCTIONS = 16
 _MAX_TRACE_SINKS = 8
 _MAX_LOCALS_PER_FUNCTION = 10
@@ -1767,15 +1768,29 @@ def _load_bound_catalog(
     return catalog
 
 
-def _find_companion_debug_files(binary_path: Path, run_root: Path) -> list[Path]:
-    resolved_run = run_root.resolve()
+def _companion_debug_candidates(binary_path: Path) -> list[Path]:
     parent = binary_path.parent
-    candidates = [
+    return [
         parent / f"{binary_path.name}.debug",
         parent / f"{binary_path.stem}.debug",
         parent / f"{binary_path.stem}.pdb",
         parent / ".debug" / f"{binary_path.name}.debug",
     ]
+
+
+def has_companion_debug_file(binary_path: Path) -> bool:
+    """Whether the build left symbols beside this binary, of any size."""
+    return any(cand.is_file() and not cand.is_symlink() for cand in _companion_debug_candidates(binary_path))
+
+
+# The largest symbol file the viewer has processed within the tool's 1 GiB limit is 161 MiB.
+_MAX_COMPANION_DEBUG_BYTES = 170 * 1024 * 1024
+
+
+def _find_companion_debug_files(
+        binary_path: Path, run_root: Path, failures: list[str] | None = None) -> list[Path]:
+    resolved_run = run_root.resolve()
+    candidates = _companion_debug_candidates(binary_path)
     found: list[Path] = []
     seen: set[Path] = set()
     for cand in candidates:
@@ -1784,7 +1799,10 @@ def _find_companion_debug_files(binary_path: Path, run_root: Path) -> list[Path]
         resolved = cand.resolve()
         if resolved_run not in resolved.parents or resolved in seen:
             continue
-        if resolved.stat().st_size > 256 * 1024 * 1024:
+        if resolved.stat().st_size > _MAX_COMPANION_DEBUG_BYTES:
+            if failures is not None:
+                failures.append("binary dissection ran without a companion symbol file larger than "
+                                f"{_MAX_COMPANION_DEBUG_BYTES // (1024 * 1024)} MiB")
             continue
         seen.add(resolved)
         found.append(resolved)
@@ -1817,8 +1835,14 @@ def harvest_peelf_binary_dissection(
     resolved_config_sha256: str | None = None,
     executor_factory: ExecutorFactory | None = None,
     dissection_cache: MutableMapping[Any, dict[str, Any]] | None = None,
+    failures: list[str] | None = None,
 ) -> dict[str, Any] | None:
-    """Run ``tool-exe-viewer`` on ``binary_path`` when available, returning a bounded summary."""
+    """Run ``tool-exe-viewer`` on ``binary_path`` when available, returning a bounded summary.
+
+    ``failures`` receives a message when the tool ran but its result could not be used. An
+    unavailable tool or an ineligible binary adds nothing.
+    """
+    failures = [] if failures is None else failures
     fmt = str(record.get("format") or "")
     kind = str(record.get("kind") or "")
     if fmt not in {"ELF", "PE", "PE/COFF", "Mach-O"} or kind in {"object", "archive", "unsupported", "malformed"}:
@@ -1845,7 +1869,7 @@ def harvest_peelf_binary_dissection(
     except (ImageUnavailableError, KeyError, OSError, RuntimeError, ValueError):
         return None
 
-    all_debug = list(debug_files) or _find_companion_debug_files(binary_path, run_root)
+    all_debug = list(debug_files) or _find_companion_debug_files(binary_path, run_root, failures)
     valid_debug: list[Path] = []
     debug_stamp: list[tuple[int, int, str]] = []
     for dbg in all_debug[:2]:
@@ -1935,7 +1959,13 @@ def harvest_peelf_binary_dissection(
             return loaded if isinstance(loaded, Mapping) else None
 
         audit_doc = _run_json(("--clr", "--rtti", "--no-builtin-rules"), "audit.json")
+        if audit_doc is None and debug_argv:
+            debug_argv.clear()
+            audit_doc = _run_json(("--clr", "--rtti", "--no-builtin-rules"), "audit.json")
+            if audit_doc is not None:
+                failures.append("binary dissection ran without the companion symbol file, which the viewer could not process")
         if audit_doc is None:
+            failures.append("binary dissection failed or exceeded its limits")
             return None
 
         trace_doc: Mapping[str, Any] | None = None
@@ -1981,7 +2011,8 @@ def harvest_peelf_binary_dissection(
                     while len(_DISSECTION_CACHE) > _DISSECTION_CACHE_MAX:
                         _DISSECTION_CACHE.popitem(last=False)
         return summary
-    except (OSError, RuntimeError, ValueError, json.JSONDecodeError):
+    except (OSError, RuntimeError, ValueError, json.JSONDecodeError) as exc:
+        failures.append(f"binary dissection failed ({type(exc).__name__})")
         return None
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)

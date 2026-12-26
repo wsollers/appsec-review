@@ -835,3 +835,46 @@ def test_peelf_dissection_harvests_clr_rtti_trace_and_function_posture_and_degra
     assert case_rollup is not None
     assert case_rollup["inspected_binary_count"] == 1
     assert case_rollup["binaries"][0]["artifact_id"] == "art-svc-01"
+
+
+@pytest.mark.parametrize("symbols_only", [True, False])
+def test_failed_dissection_retries_without_symbols_and_reports_the_loss(tmp_path: Path, symbols_only: bool) -> None:
+    import json
+    from appsec_review.container_runtime.executor import CommandOutcome, ContainerExecutor
+    from appsec_review.jobs.job_post_build_security_assessment.peelf_dissection import harvest_peelf_binary_dissection
+
+    run_root = tmp_path / "runs" / "2026-12-14-0001"
+    binary = run_root / "data" / "game"
+    binary.parent.mkdir(parents=True)
+    _write_rich_elf64_pie(binary)
+    (binary.parent / "game.pdb").write_bytes(b"symbols")
+    used_symbols: list[bool] = []
+
+    class FakeExec(ContainerExecutor):
+        def _docker_bind_source(self, path: Path) -> Path:
+            return path
+
+    def factory(catalog, root):
+        def runner(argv, timeout):
+            if argv[1:3] == ("image", "inspect"):
+                return CommandOutcome(0, b"sha256:" + b"cd" * 32, b"")
+            if "run" in argv:
+                used_symbols.append("--debug-file" in argv)
+                if used_symbols[-1] or not symbols_only:
+                    return CommandOutcome(1, b"", b"")
+                spec = next(item for item in argv if "dst=/scratch" in item)
+                scratch = Path(spec.split("src=", 1)[1].split(",dst=")[0])
+                (scratch / Path(argv[argv.index("--output") + 1]).name).write_text(
+                    json.dumps({"schema_version": 1, "imports": [], "symbols": []}), encoding="utf-8")
+            return CommandOutcome(0, b"", b"")
+
+        return FakeExec(catalog, root, runner=runner)
+
+    failures: list[str] = []
+    summary = harvest_peelf_binary_dissection(
+        binary, record={**inspect_binary(binary), "artifact_id": "a1"}, run_root=run_root,
+        repository_root=Path(__file__).resolve().parents[3], scratch_parent=run_root / "scratch",
+        executor_factory=factory, failures=failures)
+    assert used_symbols[:2] == [True, False] and not any(used_symbols[1:])
+    assert (summary is not None) is symbols_only
+    assert len(failures) == 1 and ("without the companion symbol file" in failures[0]) is symbols_only

@@ -51,7 +51,18 @@ skipping compiler/STL boilerplate). Dissected functions are indexed into `build_
 `BINARY_FUNCTION` (`asr:binary_function:<sha256>`) entities and surfaced downstream as `M*` rows in
 `PackageView`, `module_binary_dissection` in Independent Review Club Turn-1 context,
 `compiled_functions` in `PocBrief`, `compiled_binary_facts` in remediation planning, and automatic
-`binary-evidence` skill attachment. The built-in bounded parsers extract
+`binary-evidence` skill attachment. Up to eight binaries per case are dissected, those with symbol
+files beside them first, and a case stops after eight failures. When the viewer cannot process a
+symbol file it is run again without it, and a symbol file over 170 MiB is not given to the viewer; a
+failed or symbol-less dissection is a named gap on that binary, and binaries left undissected after
+the failure limit are a named gap on the case.
+
+A Linux native build reaches this job through the C/C++ lane with its captured compile flags. That
+lane cannot replay a Windows build, so a successful Windows native build is inspected from its
+produced PE files instead, without requested-versus-actual flag checks. A successful Windows build
+that left no binary to inspect is a named gap.
+
+The built-in bounded parsers extract
 the facts they can prove and name gaps for facts that require unavailable pinned tooling. Rules are
 selected by compiler, platform, artifact kind, configuration, and observed capability. Unknown or
 irrelevant properties are respectively `UNKNOWN` or `NOT_APPLICABLE`, never `PASS`.

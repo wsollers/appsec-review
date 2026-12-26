@@ -17,6 +17,7 @@ from typing import Any
 import zipfile
 
 from appsec_review.indexing.store import accepted_handoff
+from appsec_review.config.windows_msvc import uses_windows_container
 from appsec_review.jobs.artifacts import (
     ANALYSIS_PLAN,
     ANALYSIS_PLAN_DOCUMENTS,
@@ -78,6 +79,7 @@ from .peelf_dissection import (
     ExecutorFactory as DissectionExecutorFactory,
     extract_indexable_dissected_functions,
     harvest_peelf_binary_dissection,
+    has_companion_debug_file,
     summarize_case_peelf_dissection,
 )
 
@@ -194,6 +196,7 @@ def _job_write_bytes(job_ctx: Any, artifact_spec: Any, filename: str, payload: b
 
 MAX_BINARY_INSPECTION_WORKERS = 4
 _PEELF_DISSECTION_CAP = 8
+_PEELF_FAILURE_CAP = 8
 
 
 def _job_record_gap(job_ctx: Any, gap: Mapping[str, Any], *, unit_id: str | None = None) -> None:
@@ -630,10 +633,12 @@ def _is_managed_pe(path: Path) -> bool:
 
 
 def family_build_cases(language: Mapping[str, Any], run_root: Path) -> dict[str, dict[str, Any]]:
-    """Accepted non-native builds whose produced binaries need ELF/PE/Mach-O inspection.
+    """Accepted builds outside the C/C++ lane whose binaries need ELF/PE/Mach-O inspection.
 
-    Native units and mixed units whose own build compiled ``native_components`` reach this job
-    through the C/C++ lane, with their captured compile flags. Every other successful build
+    Linux native units and mixed units whose own build compiled ``native_components`` reach this
+    job through the C/C++ lane, with their captured compile flags. That lane cannot replay a
+    Windows build, so a Windows native unit is a case here, judged on its binaries alone. Every
+    other successful build
     (Go and Rust executables, .NET native AOT output, prebuilt extension modules inside wheels)
     is a family case judged by its family's documented hardening expectations.
     Managed .NET assemblies (PE images with a CLR runtime header) carry IL, not native code, and
@@ -643,12 +648,14 @@ def family_build_cases(language: Mapping[str, Any], run_root: Path) -> dict[str,
     for receipt in language.get("receipts", ()):
         family = str(receipt.get("family") or receipt.get("source_family") or "")
         database = receipt.get("native_compile_database")
+        windows = uses_windows_container(receipt)
         if receipt.get("terminal_status") in {"SKIPPED_NA", "SKIPPED_POLICY"}:
             continue
         # Products-exist question. Provenance gaps do not remove admitted binaries from inspection.
         if (not build_succeeded(receipt) or receipt.get("terminal_status") not in {
-                "SUCCEEDED", "COMPLETED_WITH_GAPS"} or family in {"", "native"} or
-                (isinstance(database, Mapping) and int(database.get("entry_count", 0)) > 0)):
+                "SUCCEEDED", "COMPLETED_WITH_GAPS"} or (not windows and (
+                    family in {"", "native"} or
+                    (isinstance(database, Mapping) and int(database.get("entry_count", 0)) > 0)))):
             continue
         if receipt.get("terminal_status") != "SUCCEEDED" and receipt.get("artifacts"):
             from appsec_review.jobs.job_artifact_indexing.job import _validate_receipts
@@ -666,11 +673,39 @@ def family_build_cases(language: Mapping[str, Any], run_root: Path) -> dict[str,
         if artifacts:
             case_id = f"family-{receipt['build_unit_id']}"
             cases[case_id] = {"terminal_status": receipt["terminal_status"], "source": "language-build",
-                              "family": family, "build_unit_id": receipt["build_unit_id"],
+                              "family": family or "native", "build_unit_id": receipt["build_unit_id"],
                               "root": receipt.get("root"), "artifacts": artifacts,
                               "gaps": [gap_text(gap) for gap in receipt.get("gaps", ())],
                               "image_id": str(receipt.get("image", {}).get("image_id", "unknown"))}
     return cases
+
+
+def _admit_family_cases(cases: dict[str, dict[str, Any]], catalogs: Mapping[str, Any],
+                        language: Mapping[str, Any], run_root: Path) -> list[str]:
+    """Add the family cases, replacing the C/C++ lane's unfinished case for the same Windows unit."""
+    family_cases = family_build_cases(language, run_root)
+    inspected = {str(case["build_unit_id"]) for case in family_cases.values()}
+    gaps = []
+    for receipt in language.get("receipts", ()):
+        if not uses_windows_container(receipt) or receipt.get("terminal_status") in {"SKIPPED_NA", "SKIPPED_POLICY"}:
+            continue
+        unit_id = str(receipt["build_unit_id"])
+        if unit_id not in inspected:
+            if build_succeeded(receipt) and str(receipt.get("family") or "native") == "native":
+                gaps.append(f"{unit_id}: the Windows build succeeded but no binary was available to inspect")
+            continue
+        family_case = family_cases[f"family-{unit_id}"]
+        for case_id, catalog in catalogs.items():
+            mapping = catalog.get("mapping")
+            project_id = mapping.get("project_id") if isinstance(mapping, Mapping) else None
+            if unit_id not in {case_id, catalog.get("project_key"), project_id}:
+                continue
+            if cases.get(case_id, {}).get("terminal_status") in {None, "SUCCEEDED", "NOT_APPLICABLE"}:
+                continue
+            family_case["gaps"] = list(dict.fromkeys(
+                [*family_case["gaps"], *(gap_text(gap) for gap in cases.pop(case_id)["gaps"])]))
+    cases.update(family_cases)
+    return gaps
 
 
 def _family_provenance(unit: UnitContext, case_id: str, catalog: Mapping[str, Any]) -> dict[str, Any]:
@@ -717,7 +752,9 @@ def _family_provenance(unit: UnitContext, case_id: str, catalog: Mapping[str, An
     document = {"schema": PROVENANCE_SCHEMA, "case_id": _display(case_id), "family": catalog["family"],
                 "actions": [], "artifacts": artifacts, "relationships_exact": False,
                 "relationship_count": 0,
-                "action_source": "no captured C/C++ compiles; family hardening expectations apply",
+                "action_source": ("compile commands were not replayed; binaries are judged on their own headers"
+                                  if catalog["family"] == "native" else
+                                  "no captured C/C++ compiles; family hardening expectations apply"),
                 "gaps": list(dict.fromkeys(gaps))}
     artifact = _artifact(unit.job.run_root, _case_doc_path(unit, case_id, "build-command-provenance.json"), document)
     unit.job.events.write("BUILD_COMMAND_PROVENANCE_CAPTURED", case_id=_display(case_id),
@@ -1156,7 +1193,7 @@ def build_job(
         if (resolve_artifact_inputs(unit.job.run_root, replace(LANGUAGE_BUILD_RECEIPTS, optional=True))
                 or accepted_handoff(unit.job.run_root, "job_language_build") is not None):
             language = load_accepted_language_build(unit.job.run_root)
-            cases.update(family_build_cases(language, unit.job.run_root))
+            load_gaps.extend(_admit_family_cases(cases, catalogs, language, unit.job.run_root))
             load_gaps.extend(gap_text(gap) for gap in language.get("gaps", ()))
             load_gaps.extend(
                 gap_text(gap)
@@ -1638,20 +1675,27 @@ def build_job(
                 for ordinal, _artifact, path, record in accepted_items
                 if _peelf_eligible(path, record)
             ]
+            # Binaries shipped with their own symbols are this build's code, not redistributables.
+            eligible.sort(key=lambda entry: not has_companion_debug_file(entry[1]))
             dissected_count = 0
+            failed_count = 0
             cursor = 0
-            while dissected_count < _PEELF_DISSECTION_CAP and cursor < len(eligible):
+            while (dissected_count < _PEELF_DISSECTION_CAP and failed_count < _PEELF_FAILURE_CAP
+                   and cursor < len(eligible)):
                 need = _PEELF_DISSECTION_CAP - dissected_count
                 batch = eligible[cursor : cursor + need]
                 cursor += len(batch)
 
-                def _dissect_one(entry: tuple[int, Path, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+                def _dissect_one(
+                    entry: tuple[int, Path, dict[str, Any]],
+                ) -> tuple[dict[str, Any], dict[str, Any] | None, list[str]]:
                     ordinal, bin_path, rec_snapshot = entry
                     scratch_parent = (
                         unit.unit_root
                         / "peelf-work"
                         / f"art-{ordinal:04d}-{str(rec_snapshot.get('artifact_id') or bin_path.name)[:16]}"
                     )
+                    failures: list[str] = []
                     dissection = harvest_peelf_binary_dissection(
                         bin_path,
                         record=rec_snapshot,
@@ -1660,8 +1704,9 @@ def build_job(
                         scratch_parent=scratch_parent,
                         resolved_config_sha256=unit.job.resolved_config_sha256,
                         executor_factory=executor_factory,
+                        failures=failures,
                     )
-                    return rec_snapshot, dissection
+                    return rec_snapshot, dissection, failures
 
                 if len(batch) <= 1 or binary_workers <= 1:
                     batch_outcomes = [_dissect_one(entry) for entry in batch]
@@ -1671,10 +1716,18 @@ def build_job(
                         thread_name_prefix="postbuild-peelf",
                     ) as pool:
                         batch_outcomes = _await_ordered_futures([pool.submit(_dissect_one, entry) for entry in batch])
-                for rec_target, dissection in batch_outcomes:
+                for rec_target, dissection, failures in batch_outcomes:
+                    if failures:
+                        rec_target["gaps"] = [*rec_target.get("gaps", ()), *failures]
+                    if failures and dissection is None:
+                        failed_count += 1
                     if dissection is not None and dissected_count < _PEELF_DISSECTION_CAP:
                         rec_target["peelf_binary_dissection"] = dissection
                         dissected_count += 1
+
+            if failed_count >= _PEELF_FAILURE_CAP and cursor < len(eligible):
+                gaps.append(f"binary dissection stopped after {failed_count} failures; "
+                            f"{len(eligible) - cursor} binaries were not dissected")
 
             for _ordinal, artifact, _path, record in accepted_items:
                 records.append(record)
