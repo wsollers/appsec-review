@@ -1,0 +1,33 @@
+# escape=`
+# Native Windows counterpart of the Linux CodeQL analysis image: the same codeql_runner.py, the same
+# CodeQL release and the same CERT pack, for databases captured in Windows containers.
+ARG CODEQL_SOURCE_IMAGE=audit-codeql-windows:custom-2.27.0
+FROM ${CODEQL_SOURCE_IMAGE}
+
+ARG PYTHON_EMBED_SHA256=4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3
+USER ContainerAdministrator
+SHELL ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe","-NoLogo","-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-Command"]
+
+COPY python-embed-amd64.zip C:/tmp/python-embed-amd64.zip
+COPY codeql_runner.py C:/appsec/codeql_runner.py
+
+RUN $ErrorActionPreference = 'Stop'; `
+    $actual = (Get-FileHash -LiteralPath 'C:\tmp\python-embed-amd64.zip' -Algorithm SHA256).Hash.ToLowerInvariant(); `
+    if ($actual -ne $env:PYTHON_EMBED_SHA256.ToLowerInvariant()) { throw \"Python SHA-256 mismatch: $actual\" }; `
+    Expand-Archive -LiteralPath 'C:\tmp\python-embed-amd64.zip' -DestinationPath 'C:\python'; `
+    Remove-Item -LiteralPath 'C:\python\python312._pth' -Force; `
+    Copy-Item -LiteralPath 'C:\python\python.exe' -Destination 'C:\python\python3.exe'; `
+    Remove-Item -LiteralPath 'C:\tmp' -Recurse -Force; `
+    New-Item -ItemType Directory -Force -Path 'C:\scratch', 'C:\codeql-cache' | Out-Null; `
+    & 'C:\python\python.exe' 'C:\appsec\codeql_runner.py' --help | Out-Null; `
+    if ($LASTEXITCODE -ne 0) { throw \"codeql_runner.py does not start: exit $LASTEXITCODE\" }; `
+    if (-not (Test-Path -LiteralPath 'C:\codeql\custom-queries\cert-cpp\codeql-suites\cert-cpp-default.qls' -PathType Leaf)) { throw 'Missing CERT C++ suite in the source image' }
+
+# The CodeQL Python extractor starts `python` from PATH and needs PYTHONPATH, which python312._pth disables.
+ENV PATH="C:\\codeql;C:\\python;C:\\Windows\\System32;C:\\Windows;C:\\Windows\\System32\\Wbem;C:\\Windows\\System32\\WindowsPowerShell\\v1.0"
+ENV CODEQL_ALLOW_INSTALLATION_ANYWHERE="true" PYTHONDONTWRITEBYTECODE="1"
+# Supported extractor option: use the pinned interpreter; the image has no `py` launcher.
+ENV CODEQL_EXTRACTOR_PYTHON_OPTION_PYTHON_EXECUTABLE_NAME="python"
+LABEL org.appsec-review.codeql-role="windows-analysis"
+WORKDIR C:\scratch
+ENTRYPOINT ["C:\\python\\python.exe", "C:\\appsec\\codeql_runner.py"]

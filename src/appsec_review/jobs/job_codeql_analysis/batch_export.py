@@ -3,8 +3,8 @@
 
 This module uses only the Python standard library so it can both be imported
 directly by ``appsec_review.jobs.job_codeql_analysis`` (and offline unit tests)
-and be executed standalone inside the read-only CodeQL runtime container at
-``/scratch/export/_batch_export_runner.py``.
+and be executed standalone inside the CodeQL runtime container at
+``/scratch/export/_batch_export_runner.py`` (``C:\\scratch\\export`` in the Windows container).
 """
 
 from __future__ import annotations
@@ -27,7 +27,10 @@ import time
 from typing import Any
 
 
-CODEQL = "/opt/codeql/codeql"
+WINDOWS = os.name == "nt"
+CODEQL = r"C:\codeql\codeql.exe" if WINDOWS else "/opt/codeql/codeql"
+SCRATCH_ROOT = Path(r"C:\scratch" if WINDOWS else "/scratch")
+COMPILE_CACHE = Path(r"C:\codeql-cache" if WINDOWS else "/codeql-cache")
 EXPORT_SCHEMA = "appsec-review/codeql-graph-export/1"
 EXPORT_MANIFEST_SCHEMA = "appsec-review/codeql-graph-export-manifest/1"
 EXPORT_COLUMNS_SCHEMA = "appsec-review/codeql-graph-export-columns/1"
@@ -86,17 +89,24 @@ def _duration_ms(token: str) -> int | None:
 
 def _environment(scratch_root: Path | None = None) -> dict[str, str]:
     value = dict(os.environ)
-    home = (scratch_root / ".codeql-home") if scratch_root is not None else Path("/scratch/.codeql-home")
+    home = (scratch_root or SCRATCH_ROOT) / ".codeql-home"
     value.update(
         {"HOME": str(home), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TZ": "UTC"}
     )
+    if WINDOWS:
+        value["USERPROFILE"] = str(home)
     home.mkdir(parents=True, exist_ok=True)
-    cache = Path("/codeql-cache")
+    cache = COMPILE_CACHE
     if cache.is_dir():
         link = home / ".codeql" / "compile-cache"
         link.parent.mkdir(parents=True, exist_ok=True)
-        if not link.exists() and not link.is_symlink():
-            link.symlink_to(cache)
+        if not os.path.lexists(link):
+            if WINDOWS:
+                import _winapi
+
+                _winapi.CreateJunction(str(cache), str(link))
+            else:
+                link.symlink_to(cache)
     return value
 
 
@@ -151,7 +161,11 @@ def _terminate_process_group(
 ) -> None:
     """Terminate and reap the CodeQL CLI and child JVM process group (SIGTERM -> SIGKILL)."""
     pgid: int | None = None
-    if os.name != "nt" and hasattr(os, "killpg"):
+    if WINDOWS:
+        # terminate() ends only the launcher and would leave its JVM holding the database.
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], check=False,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif hasattr(os, "killpg"):
         try:
             pgid = os.getpgid(process.pid)
             os.killpg(pgid, signal.SIGTERM)
@@ -213,7 +227,7 @@ def _run_process(
             text = line.strip()
             evaluated = _EVALUATED.match(text)
             if evaluated is not None:
-                raw_target = evaluated.group(4).rstrip(".")
+                raw_target = evaluated.group(4).rstrip(".").replace("\\", "/")
                 dur = _duration_ms(evaluated.group(3))
                 if dur is not None:
                     stem = PurePosixPath(raw_target).stem
@@ -222,7 +236,7 @@ def _run_process(
                 continue
             cached = _CACHED.match(text)
             if cached is not None:
-                raw_target = cached.group(3).rstrip(".")
+                raw_target = cached.group(3).rstrip(".").replace("\\", "/")
                 if raw_target.endswith(".bqrs"):
                     stem = PurePosixPath(raw_target).stem
                     timings_by_name[f"{stem}.ql"] = 0
@@ -508,7 +522,7 @@ def export(
     effective_compile = compile_fn or _run_compile
     effective_capture = capture_fn or _capture
     effective_decode_run = run_fn or _run
-    scratch_root = (scratch or Path("/scratch")).resolve(strict=True)
+    scratch_root = (scratch or SCRATCH_ROOT).resolve(strict=True)
     effective_env = env_fn or (lambda: _environment(scratch_root))
     database_path = _scratch_path(scratch_root, args.database, strict=True)
     pack = _scratch_path(scratch_root, args.pack, strict=True)
@@ -980,6 +994,9 @@ def _positive_seconds(raw: str) -> int | float:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    if WINDOWS:
+        for stream in (sys.stdout, sys.stderr):
+            stream.reconfigure(encoding="utf-8", errors="replace", newline="\n")
     parsed = parser().parse_args(argv)
     if parsed.action == "export":
         export(parsed)

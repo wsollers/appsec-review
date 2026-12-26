@@ -9,6 +9,7 @@ from types import MappingProxyType
 from typing import Any
 
 from .assurance import ComponentReleases
+from .windows_build_script import FORBIDDEN_DOCKER_NETWORKS
 from appsec_review.review.dispositions import SourceDispositions
 
 
@@ -324,6 +325,77 @@ class ExternalCodeQLDatabase:
             raise ValueError("CodeQL external database min_compiled_files must be a non-negative integer")
 
 
+WINDOWS_ANALYSIS_KEYS = frozenset({
+    "enabled", "docker_context", "docker_host", "docker_network", "docker_image", "docker_image_id",
+    "isolation", "concurrency", "cpu_count", "memory_overhead_mb", "disk_gb",
+})
+_WINDOWS_ANALYSIS_BOUNDS = MappingProxyType({
+    "concurrency": (1, 16), "cpu_count": (0, 64), "memory_overhead_mb": (1024, 65536), "disk_gb": (20, 1024),
+})
+
+
+@dataclass(frozen=True, slots=True)
+class CodeQLWindowsAnalysisSettings:
+    """Windows container that runs captured and buildless CodeQL scopes in place of the Linux image.
+
+    ``cpu_count`` 0 follows the action's thread count. Container memory is the action's CodeQL RAM
+    plus ``memory_overhead_mb``.
+    """
+
+    enabled: bool
+    docker_image: str
+    docker_image_id: str
+    docker_network: str
+    docker_context: str = ""
+    docker_host: str = ""
+    isolation: str = "process"
+    concurrency: int = 1
+    cpu_count: int = 0
+    memory_overhead_mb: int = 3072
+    disk_gb: int = 120
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.enabled, bool):
+            raise ValueError("CodeQL windows_analysis.enabled must be true or false")
+        for name in ("docker_image", "docker_image_id", "docker_network", "docker_context", "docker_host",
+                     "isolation"):
+            if not isinstance(getattr(self, name), str):
+                raise ValueError(f"CodeQL windows_analysis.{name} must be a string")
+        if not re.fullmatch(r"[a-z0-9][A-Za-z0-9._/:-]{0,254}", self.docker_image):
+            raise ValueError("CodeQL windows_analysis.docker_image must be an image tag")
+        if not _IMAGE.fullmatch(self.docker_image_id):
+            raise ValueError("CodeQL windows_analysis.docker_image_id must be sha256:<64 hex>")
+        if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", self.docker_network)
+                or self.docker_network.lower() in FORBIDDEN_DOCKER_NETWORKS):
+            raise ValueError("CodeQL windows_analysis.docker_network must be a private network")
+        if self.docker_context and self.docker_host:
+            raise ValueError("CodeQL windows_analysis takes docker_context or docker_host, not both")
+        if self.docker_context and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", self.docker_context):
+            raise ValueError("CodeQL windows_analysis.docker_context is invalid")
+        if self.docker_host and not re.fullmatch(r"(?:tcp|npipe|ssh)://[!-~]{1,250}", self.docker_host):
+            raise ValueError("CodeQL windows_analysis.docker_host is invalid")
+        if self.isolation not in {"process", "hyperv"}:
+            raise ValueError("CodeQL windows_analysis.isolation must be process or hyperv")
+        for name, (low, high) in _WINDOWS_ANALYSIS_BOUNDS.items():
+            value = getattr(self, name)
+            if type(value) is not int or not low <= value <= high:
+                raise ValueError(f"CodeQL windows_analysis.{name} must be from {low} to {high}")
+
+
+def parse_windows_analysis(value: object) -> CodeQLWindowsAnalysisSettings | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise ValueError("CodeQL windows_analysis must be a table")
+    unknown = set(value) - WINDOWS_ANALYSIS_KEYS
+    if unknown:
+        raise ValueError("CodeQL windows_analysis has unknown settings: " + ", ".join(sorted(map(str, unknown))))
+    missing = {"enabled", "docker_image", "docker_image_id", "docker_network"} - set(value)
+    if missing:
+        raise ValueError("CodeQL windows_analysis requires: " + ", ".join(sorted(missing)))
+    return CodeQLWindowsAnalysisSettings(**dict(value))
+
+
 @dataclass(frozen=True, slots=True)
 class CodeQLAnalysisSettings:
     enabled: bool
@@ -359,6 +431,7 @@ class CodeQLAnalysisSettings:
     # "derive": a wholly undeclared environment uses the bounded derived-image path.
     preinstalled_undeclared: str = "fail"
     external_databases: tuple[ExternalCodeQLDatabase, ...] = ()
+    windows_analysis: CodeQLWindowsAnalysisSettings | None = None
 
     @property
     def export_timeout_seconds(self) -> int:
@@ -442,6 +515,9 @@ class CodeQLAnalysisSettings:
             or any(not isinstance(item, ExternalCodeQLDatabase) for item in self.external_databases)
         ):
             raise ValueError("CodeQL external_databases requires at most 64 typed declarations")
+        if (self.windows_analysis is not None
+                and not isinstance(self.windows_analysis, CodeQLWindowsAnalysisSettings)):
+            raise ValueError("CodeQL windows_analysis must be typed")
         seen_external_databases: set[tuple[str, str]] = set()
         for item in self.external_databases:
             ext_key = (item.language, item.id)
@@ -461,6 +537,7 @@ def parse_codeql_settings(value: Mapping[str, Any]) -> CodeQLAnalysisSettings:
         "sarif_bytes_limit", "result_limit", "threads", "ram_mb", "max_paths", "languages",
         "export_queries", "preinstalled_runtimes", "preinstalled_undeclared", "source_dispositions",
         "external_databases",
+        "windows_analysis",
     }
     unknown = set(value) - allowed
     if unknown:
@@ -561,6 +638,7 @@ def parse_codeql_settings(value: Mapping[str, Any]) -> CodeQLAnalysisSettings:
         preinstalled_runtimes=_preinstalled_runtimes(value.get("preinstalled_runtimes", [])),
         preinstalled_undeclared=_preinstalled_undeclared(value.get("preinstalled_undeclared", "fail")),
         external_databases=_external_databases(value.get("external_databases", [])),
+        windows_analysis=parse_windows_analysis(value.get("windows_analysis")),
     )
 
 

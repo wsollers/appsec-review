@@ -94,6 +94,14 @@ container limit at every `lifecycle.py start` or `reload`. Keep the container be
 the services slice within the root slice; do not change limits with `docker update` or
 `systemctl set-property`, because the next reload or WSL restart discards them.
 
+### WSL disk cache limit
+
+On a host that also runs Windows containers, the WSL disk cache can take most of the memory. Set
+`APPSEC_REVIEW_WSL_CACHE_LIMIT` (whole gibibytes, for example `12G`) in `deploy/dagster/.env` and run
+`scripts/configure-wsl-cache-limit.sh`. It installs a service that drops the cache whenever it grows past the
+limit, also after a WSL restart. Remove the value and run the script again to remove the service. `--check` reports
+whether the service matches the setting.
+
 ### Host capacity files
 
 A lost `.env` value falls back to its default, and a long run is then killed when memory runs out. A host

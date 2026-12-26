@@ -338,6 +338,43 @@ Escaping, dangling, cyclic, and unpinned links still fail; manifest paths cannot
 Integrity errors identify the scope and offending link. No target or retained build workspace is
 modified. Regression coverage lives in `tests/test_codeql_analysis.py`.
 
+## Windows analysis container
+
+A host with a Windows Docker engine can run the CodeQL steps in a Windows container. The job, queries,
+coverage checks, receipts and outputs are the same as with the Linux image. Each step's files are copied
+into a new container with no internet access and the results are copied back; the container is then removed.
+
+It covers databases imported from a Windows build, databases that need no build (for example Python and
+JavaScript), the tool inventory, all query sets, and graph export with its query compilation. A scope that
+replays a captured Linux build stays on the Linux image, because its compiler runs there. The Linux image is
+therefore still required.
+
+Turn it on for one host in the untracked `APPSEC_REVIEW_EXCLUSIONS_FILE` (`data/local-exclusions.toml`):
+
+```toml
+[jobs.job_codeql_analysis.settings.windows_analysis]
+enabled = true
+docker_context = "windows-codeql"
+docker_network = "appsec-build-offline"
+docker_image = "audit-codeql-windows-analysis:custom-2.27.0"
+docker_image_id = "sha256:<image ID on this host>"
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `isolation` | `process` | Windows container isolation: `process` or `hyperv` |
+| `concurrency` | 1 | Windows CodeQL containers at the same time |
+| `cpu_count` | 0 | CPUs per container; 0 uses the step's thread count |
+| `memory_overhead_mb` | 3072 | Memory added to CodeQL's own `ram_mb` |
+| `disk_gb` | 120 | Container disk size, and the free space needed per container |
+
+The settings may change when a run is restarted; the change is recorded as a `coverage` change. `review-start`
+refuses if the Windows engine, image ID, network, memory or free disk is not as configured.
+
+Windows and WSL share the host's memory, and WSL keeps files it has read in memory. Set
+`APPSEC_REVIEW_WSL_CACHE_LIMIT` in `deploy/dagster/.env` and run `scripts/configure-wsl-cache-limit.sh` so that
+WSL gives this memory back.
+
 ## Graph export step
 
 The export action inside `execution.scopes` runs the supplied graph export pack
@@ -545,7 +582,9 @@ scripts/compile-codeql-queries.sh --ram 6000 --threads 4 graph-export-cpp
 
 Everything runs on Linux Docker. On Windows the PowerShell twin always runs the bash script inside
 WSL (`-Distro`, else the distribution of a `\\wsl.localhost\<distro>\` checkout, else the WSL
-default); Windows-native Docker is not supported. Under `pwsh` on Linux it runs the bash script
+default); this script does not use Windows-native Docker. The [Windows analysis
+container](#windows-analysis-container) has its own compile cache and compiles the graph-export pack in its first
+review, in a few minutes. Under `pwsh` on Linux it runs the bash script
 directly. Per-pack logs go to `runs/container-builds/<timestamp>-packs-<pid>/logs/<pack>.warm.log`.
 Exit codes: `0` compiled or cached, `1` a pack failed, `2` usage error, `3` refused because another
 compile is running.

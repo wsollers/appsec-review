@@ -116,6 +116,8 @@ several sessions share one Docker daemon and one Dagster stack.
    so a recreate never changes what a stack reviews. Change them only with the options below.
 6. **Evidence.** `review-stop` and `review-stop-id` end runs with `recover_runs.py`, which writes
    `runs/metadata/dagster-recovery/<timestamp>.json`.
+   They then remove the tool containers of processes that no longer exist and release their resource
+   leases, waiting up to a minute for the canceled steps to exit.
 7. **Model login before a launch.** `review-start` and `review_run.py submit` run the same bounded
    model probe as `stack-start`, for the run's selected profile, after every other guard and before
    the submission intent is written or Dagster is called. An unanswered probe refuses the launch
@@ -247,7 +249,9 @@ differ would silently clamp every concurrent run. When a run is active or the le
 run's tags, defaulting to the container's selection) and with every recorded lease. It refuses
 (exit 3) on any difference and names the conflicts. `--force` does not override this: wait for the
 other runs or choose a matching selection. Capacity overlays can set `review_policy.resources.*`;
-the guard also covers leases from other launchers.
+the guard also covers leases from other launchers. Before this check, `review-start` releases the leases
+of processes that no longer exist and removes their Linux and Windows containers. A lease whose owner is still
+running, or whose container cannot be confirmed gone, stays. `--dry-run` only reports what it would release.
 
 **Host capacity guard.** An overlay named `<name>-capacity-overlay.toml` can have a matching file
 `deploy/dagster/capacity/<name>.toml` with the least memory the host must have. `review-start` then refuses
@@ -257,6 +261,10 @@ when the actions slice is smaller than the run's memory budget. This also applie
 also for `lifecycle.py start`, `reload` and `status`. Without a required capacity, `review-start` only warns when
 the actions slice is smaller than the budget. It also warns when the Windows system drive has less than 10 GiB free.
 See [host capacity files](../../deploy/dagster/README.md#host-capacity-files).
+
+**Windows CodeQL guard.** When the host runs CodeQL in Windows containers, `review-start` checks the Windows Docker
+engine, image ID, network, memory and free disk, and refuses (exit 3) with the reason if one is wrong. See
+[Windows analysis container](codeql-analysis.md#windows-analysis-container).
 
 `--purge-volumes` is separate and explicit. It prints the project's containers and volumes (the
 PostgreSQL database and the Dagster storage, with every run's history), refuses without `--yes`, and

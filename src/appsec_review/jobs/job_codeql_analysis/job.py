@@ -28,10 +28,12 @@ import stat
 import time
 from appsec_review.codeql import CodeQLExecutor, CodeQLImageResolver, load_sarif
 from appsec_review.codeql import execution_metrics
+from appsec_review.codeql.windows_runtime import windows_image
+from appsec_review.application_paths import application_asset
 from appsec_review.codeql.runtime import (
     CodeQLExecutor as _RuntimeCodeQLExecutor,
     CodeQLImage, EXPORT_MANIFEST_NAME, EXPORT_MANIFEST_SCHEMA, GraphExportIntegrityError,
-    RUNNER_CONTAINER_PATH,
+    RUNNER_ASSET, RUNNER_CONTAINER_PATH,
     action_resources, action_timeout, batch_export_timeout_seconds, compile_cache_volume,
     graph_compile_arguments, graph_export_arguments, load_asset_lock,
     load_graph_exports,
@@ -155,6 +157,8 @@ def _normalize_codeql_candidate_path(raw_path: str | None) -> tuple[tuple[str, .
     raw = raw.replace("\\", "/")
     trailing_slash = raw.endswith("/")
     for prefix in (
+        "/C:/scratch/workspace/",
+        "C:/scratch/workspace/",
         "/scratch/workspace/",
         "scratch/workspace/",
         "/workspace/",
@@ -1036,21 +1040,43 @@ def _emit_unexecuted(unit: UnitContext, event_type: str, scope: CodeQLScope, *, 
                           reason=reason, **_metrics_scope(scope), **_metrics_pack(profile))
 
 
+def _windows_enabled(settings: Any) -> bool:
+    windows = getattr(settings, "windows_analysis", None)
+    return windows is not None and windows.enabled
+
+
+def _uses_windows(settings: Any, scope: CodeQLScope) -> bool:
+    """A manual scope replays Linux build commands, so it always stays on the Linux image."""
+    return _windows_enabled(settings) and scope.mode != "manual"
+
+
+def _windows_image(unit: UnitContext) -> CodeQLImage:
+    candidate = unit.job.repository_root / RUNNER_ASSET
+    return windows_image(
+        _settings(unit), releases=_policy(unit).releases.values,
+        runner_sha256=file_sha256(candidate if candidate.is_file() else application_asset(RUNNER_ASSET)))
+
+
 def _resolve_image(unit: UnitContext, *, build_image_tag: str, build_image_id: str,
                    runtime_user: str, scope_id: str | None = None,
                    build_image_derived_from: str | None = None,
-                   build_image_metadata: Mapping[str, Any] | None = None) -> tuple[CodeQLImage, bytes, bytes]:
+                   build_image_metadata: Mapping[str, Any] | None = None,
+                   windows: bool = False) -> tuple[CodeQLImage, bytes, bytes]:
     settings = _settings(unit)
     with operation_span(unit.job.events, "codeql.runtime_resolution",
                         unit_id=unit.unit_id, scope_id=scope_id) as span:
-        resolver = CodeQLImageResolver(
-            repository_root=unit.job.repository_root, metadata_root=unit.job.metadata_root,
-            settings=settings, timeout_seconds=settings.database_timeout_seconds,
-            output_bytes=settings.output_bytes, releases=_policy(unit).releases,
-            run_root=getattr(unit.job, "run_root", None))
-        result = resolver.resolve(build_image_tag=build_image_tag, build_image_id=build_image_id,
-                                  runtime_user=runtime_user, build_image_derived_from=build_image_derived_from,
-                                  build_image_metadata=build_image_metadata)
+        if windows:
+            result = (_windows_image(unit), b"", b"")
+        else:
+            resolver = CodeQLImageResolver(
+                repository_root=unit.job.repository_root, metadata_root=unit.job.metadata_root,
+                settings=settings, timeout_seconds=settings.database_timeout_seconds,
+                output_bytes=settings.output_bytes, releases=_policy(unit).releases,
+                run_root=getattr(unit.job, "run_root", None))
+            result = resolver.resolve(build_image_tag=build_image_tag, build_image_id=build_image_id,
+                                      runtime_user=runtime_user,
+                                      build_image_derived_from=build_image_derived_from,
+                                      build_image_metadata=build_image_metadata)
         image = result[0]
         if image.preinstalled:
             span.count("preinstalled_runtimes")
@@ -1060,7 +1086,8 @@ def _resolve_image(unit: UnitContext, *, build_image_tag: str, build_image_id: s
             image_id=image.image_id, image_identity=image.identity, build_image_id=image.build_image_id,
             runtime_user=image.runtime_user, requested_runtime_user=runtime_user,
             runner_source=image.runner_source, runner_release_id=image.runner_release_id,
-            preparation_kind="preinstalled" if image.preinstalled else "derived",
+            preparation_kind=("windows" if image.platform == "windows" else
+                              "preinstalled" if image.preinstalled else "derived"),
             image_build_performed=image.image_build_performed, checkpoint_reused=image.reused)
         return result
 
@@ -1092,8 +1119,10 @@ def _import_predecessor_databases(unit: UnitContext, scopes: Sequence[CodeQLScop
             "image_id": settings.source_image_id, "user": settings.runtime_user}
         if not isinstance(image, Mapping):
             raise FrameworkIntegrityError("selected predecessor database lacks its environment image")
-        identity = resolver.declared_identity(
-            build_image_id=str(image["image_id"]), runtime_user=str(image.get("user") or settings.runtime_user))
+        identity = (_windows_image(unit).identity if _uses_windows(settings, scope) else
+                    resolver.declared_identity(
+                        build_image_id=str(image["image_id"]),
+                        runtime_user=str(image.get("user") or settings.runtime_user)))
         replay = _accepted_replay(unit, receipt) if scope.mode == "manual" and receipt is not None else None
         expected[scope.scope_id] = _database_identity(
             unit, scope, image_identity=identity, replay=replay, settings=settings, asset_lock={})
@@ -1143,6 +1172,8 @@ def _preflight_runtime_environments(unit: UnitContext, scopes: Sequence[CodeQLSc
         return
     environments: dict[tuple[str, str], list[str]] = {}
     for scope in scopes:
+        if _uses_windows(settings, scope):
+            continue
         _tag, build_image_id, runtime_user = _scope_runtime_environment(scope, receipts, settings)
         environments.setdefault((build_image_id, runtime_user), []).append(scope.scope_id)
     resolver = CodeQLImageResolver(
@@ -1271,6 +1302,8 @@ def _scope_source_prefixes(
             detected = source_coverage.database_source_location_prefix(db_dir)
             if detected and detected not in prefixes:
                 prefixes.append(detected)
+    elif _uses_windows(_settings(unit), scope):
+        prefixes.append("C:/scratch/workspace/")
     return tuple(prefixes)
 
 
@@ -1302,6 +1335,7 @@ def _database_imported_one(
         scope_id=scope.scope_id,
         build_image_derived_from=derived_base_image_id(scope_image),
         build_image_metadata=scope_image,
+        windows=_uses_windows(settings, scope),
     )
     scope_instance = sanitize_instance_slug(scope.scope_id)
     root = _scope_scratch_root(unit, scope.scope_id)
@@ -1460,7 +1494,7 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
         build_image_tag=build_image_tag, build_image_id=build_image_id,
         runtime_user=runtime_user, scope_id=scope.scope_id,
         build_image_derived_from=derived_base_image_id(scope_image),
-        build_image_metadata=scope_image)
+        build_image_metadata=scope_image, windows=_uses_windows(settings, scope))
     del language
     scope_instance = sanitize_instance_slug(scope.scope_id)
     root = _scope_scratch_root(unit, scope.scope_id)
@@ -2373,7 +2407,8 @@ def _precompile_export_pack(unit: UnitContext, image: Any, executor: Any, scope_
     """
     release = _policy(unit).releases.values.get(f"export_{language}")
     cacheable = bool(image.component_release_id and image.runner_release_id and release)
-    key = f"{compile_cache_volume(image, unit.job.run_root)}:{language}:{release}"
+    key = (f"{getattr(image, 'platform', 'linux')}:"
+           f"{compile_cache_volume(image, unit.job.run_root)}:{language}:{release}")
     with _PRECOMPILE_GUARD:
         lock = _PRECOMPILE_LOCKS.setdefault(key, threading.Lock())
     with lock:
@@ -2742,7 +2777,8 @@ def build_job() -> Job:
         runtime_gaps: list[str] = []
         try:
             image, _stdout, _stderr = _resolve_image(unit, build_image_tag=settings.source_image_tag,
-                build_image_id=settings.source_image_id, runtime_user=settings.runtime_user)
+                build_image_id=settings.source_image_id, runtime_user=settings.runtime_user,
+                windows=_windows_enabled(settings))
             executor = CodeQLExecutor(image=image, run_root=unit.job.run_root, settings=settings)
             result = executor.execute("inventory", ("--asset-lock", "assets.lock.json",
                                       "--output", "extractor-inventory.json"), scratch_root=root)
@@ -2874,6 +2910,12 @@ def build_job() -> Job:
                 (1, 1) if action == "normalize" else action_resources(effective_settings, action)
             )
             overhead = 0 if action == "normalize" else 1024
+            if action in {"database", "query", "export"} and _windows_enabled(settings):
+                scope_value = args[1] if action == "database" else _scope_from(
+                    (args[1] if action == "query" else args[0])["scope"])
+                if _uses_windows(settings, scope_value):
+                    # The Windows container holds its own memory; only the transfer runs here.
+                    threads, ram = 1, 0
             request = Reservation(threads, ram + overhead + budget.staging_memory_mb)
             queue_headroom = max(1, int(getattr(settings, "concurrency", 2)))
             reserve_timeout = max(

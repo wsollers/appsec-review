@@ -924,6 +924,18 @@ def _canonical(value: Any) -> bytes:
                       ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
+_CODEQL_WINDOWS_ANALYSIS = ("jobs", "job_codeql_analysis", "settings", "windows_analysis")
+
+
+def _require_windows_analysis(value: Any) -> None:
+    from .codeql import parse_windows_analysis
+    try:
+        parse_windows_analysis(value)
+    except ValueError as exc:
+        raise MaterialConfigurationChange(
+            f"operational setting must be valid: {'.'.join(_CODEQL_WINDOWS_ANALYSIS)}: {exc}") from exc
+
+
 def _development(path: tuple[str, ...]) -> bool:
     """``jobs.<job>.development``: loader-validated, development-profile-only input overrides."""
     return len(path) >= 3 and path[0] == "jobs" and path[2] == "development"
@@ -1011,6 +1023,9 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
                             raise MaterialConfigurationChange(
                                 "operational setting must retain sha256: " + ".".join((*path, "document", *key)))
                     continue
+                if key[:4] == _CODEQL_WINDOWS_ANALYSIS:
+                    # The effective table is validated and recorded below.
+                    continue
                 if (len(key) == 6
                         and key[:4] == ("jobs", "job_codeql_analysis", "settings", "languages")
                         and key[5] == "export_queries"
@@ -1049,6 +1064,12 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
             changes.append({"job_id": "job_codeql_analysis", "path": ["settings", "asset_lock_sha256"],
                             "category": "coverage", "before": left, "after": right})
             return
+        if path == _CODEQL_WINDOWS_ANALYSIS:
+            for present in (left, right):
+                _require_windows_analysis(present)
+            changes.append({"job_id": "job_codeql_analysis", "path": ["settings", "windows_analysis"],
+                            "category": "coverage", "before": left, "after": right})
+            return
         if (len(path) == 6
                 and path[:4] == ("jobs", "job_codeql_analysis", "settings", "languages")
                 and path[5] == "export_queries"):
@@ -1078,6 +1099,8 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
                 if key not in left or key not in right:
                     if not path and key in ("configuration_profile", "configuration_overlay", "configuration_exclusions"):
                         compare(left.get(key, {}), right.get(key, {}), (key,))
+                    elif child_path == _CODEQL_WINDOWS_ANALYSIS:
+                        compare(left.get(key), right.get(key), child_path)
                     elif _development(child_path):
                         compare(left.get(key), right.get(key), child_path)
                     elif child_path in _IMPLICIT_OPERATIONAL_DEFAULTS and child_path in declarations:

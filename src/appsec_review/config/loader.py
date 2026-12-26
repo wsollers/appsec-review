@@ -1809,15 +1809,19 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                             raise ValueError(f"local exclusions filters.{cat} must be a list of strings")
                         keys.add(f"jobs.job_source_history_analysis.settings.filters.{cat}")
                 elif job_id == "job_codeql_analysis":
-                    allowed_cql = {"external_databases", "export_queries", *_CODEQL_TUNING_INT_KEYS}
+                    allowed_cql = {"external_databases", "export_queries", "windows_analysis", *_CODEQL_TUNING_INT_KEYS}
                     if not isinstance(jset, Mapping) or not jset or (set(jset) - allowed_cql):
                         raise ValueError(
                             "local exclusions [jobs.job_codeql_analysis.settings] may set only external_databases, "
-                            "export_queries, and timeout/thread/RAM bounds"
+                            "export_queries, windows_analysis, and timeout/thread/RAM bounds"
                         )
                     if "external_databases" in jset:
                         _validate_codeql_external_databases(jset["external_databases"])
                         keys.add("jobs.job_codeql_analysis.settings.external_databases")
+                    if "windows_analysis" in jset:
+                        from .codeql import parse_windows_analysis
+                        parse_windows_analysis(jset["windows_analysis"])
+                        keys.add("jobs.job_codeql_analysis.settings.windows_analysis")
                     for tk in sorted(set(jset) & _CODEQL_TUNING_INT_KEYS):
                         tv = jset[tk]
                         if type(tv) is not int or tv <= 0:
@@ -1945,6 +1949,8 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                         jsettings["external_databases"] = [
                             copy.deepcopy(dict(item)) for item in job_in["settings"]["external_databases"]
                         ]
+                    if "windows_analysis" in job_in["settings"]:
+                        jsettings["windows_analysis"] = copy.deepcopy(dict(job_in["settings"]["windows_analysis"]))
                     for tk in set(job_in["settings"]) & _CODEQL_TUNING_INT_KEYS:
                         jsettings[tk] = job_in["settings"][tk]
                     if "export_queries" in job_in["settings"]:

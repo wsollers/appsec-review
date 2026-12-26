@@ -76,6 +76,20 @@ docker -H npipe:////./pipe/docker_windows build --isolation=process `
   --tag <windows-codeql-build-image> containers\tools\codeql
 ```
 
+### Analysis image
+
+`Dockerfile.windows-analysis` adds a pinned Python and the same `codeql_runner.py` and export runner as
+the Linux image to `audit-codeql-windows:custom-2.27.0`. It runs database creation, inventory, queries, query
+compilation and graph export. Build it on each Windows host:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass `
+  -File containers/tools/codeql/build-windows-analysis-image.ps1 -StageDirectory <folder>
+```
+
+Rebuild it after a change to `codeql_runner.py`, `batch_export.py` or the source image. The script prints the image
+ID for the review settings; see [CodeQL operations](../../../docs/operations/codeql-analysis.md#windows-analysis-container).
+
 ### Header paths of 260 or more characters
 
 The C++ extractor cannot open a header whose joined path, before `..` is resolved, has 260 or more

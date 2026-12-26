@@ -166,6 +166,7 @@ class CodeQLImage:
     preinstalled: bool = False
     image_build_performed: bool | None = None
     runner_source: str = "image"
+    platform: str = "linux"
 
 
 @dataclass(frozen=True, slots=True)
@@ -536,6 +537,12 @@ class CodeQLExecutor:
         scratch = scratch_root.resolve()
         if scratch != self.run_root and self.run_root not in scratch.parents:
             raise ValueError("CodeQL scratch must be run-owned")
+        if self.image.platform == "windows":
+            from .windows_runtime import execute_windows
+            try:
+                return execute_windows(self, action, argv, scratch=scratch, database_source=database_source)
+            finally:
+                _close_write_window(scratch)
         from appsec_review.runtime.resources import reserve_execution
         threads, ram_mb = action_resources(self.settings, action)
         with reserve_execution(cpu=str(threads), memory=f"{ram_mb + 1024}m",
