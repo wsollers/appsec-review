@@ -256,6 +256,7 @@ def test_the_launch_guard_refuses_a_budget_that_would_clamp_even_with_force(chec
     with pytest.raises(ops.OpsError, match="lease-1") as refused:
         ops.guard_resource_budget([], code, "dev", "")
     assert refused.value.code == ops.REFUSED and "--force does not override" in str(refused.value)
+    ops.guard_resource_budget([], code, "dev", "", released=("lease-1",))  # a dry run would release it first
 
 
 def test_the_launch_guard_compares_active_runs_by_their_tags(checkout: Path, monkeypatch) -> None:

@@ -75,6 +75,7 @@ from .assessment import (
     inspect_binary, normalize_action, parse_post_build_bounds, shard_fingerprint,
     validate_inference,
 )
+from .build_configuration import recorded_build_configuration
 from .peelf_dissection import (
     ExecutorFactory as DissectionExecutorFactory,
     extract_indexable_dissected_functions,
@@ -675,6 +676,7 @@ def family_build_cases(language: Mapping[str, Any], run_root: Path) -> dict[str,
             cases[case_id] = {"terminal_status": receipt["terminal_status"], "source": "language-build",
                               "family": family or "native", "build_unit_id": receipt["build_unit_id"],
                               "root": receipt.get("root"), "artifacts": artifacts,
+                              "build_configuration": recorded_build_configuration(receipt),
                               "gaps": [gap_text(gap) for gap in receipt.get("gaps", ())],
                               "image_id": str(receipt.get("image", {}).get("image_id", "unknown"))}
     return cases
@@ -769,6 +771,10 @@ def _case_catalog(unit: UnitContext, case_id: str) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
         raise ValueError(f"accepted C++ catalog is unavailable for {case_id}")
     return value
+
+
+def _build_configuration(catalog: Mapping[str, Any]) -> str:
+    return str(catalog.get("build_configuration") or recorded_build_configuration(catalog.get("build_receipt")))
 
 
 def _validate_config(context, _result) -> None:
@@ -1422,7 +1428,7 @@ def build_job(
                 normalized = normalize_action(timed_row, action_id=action_id, run_id=_job_run_id(unit.job),
                     target_snapshot=unit.job.source_fingerprint,
                     project=str(mapping.get("root", case_id)),
-                    build_root=f"data/cpp/projects/{case_id}/build", configuration="accepted-recipe",
+                    build_root=f"data/cpp/projects/{case_id}/build", configuration=_build_configuration(catalog),
                     producer={"job": "job_language_build", "task": "execute.native"},
                     toolchain={"executable": PurePosixPath(argv[0].replace("\\", "/")).name,
                                "tool_id": "generic-native-build",
@@ -2146,6 +2152,7 @@ def build_job(
                 isinstance(r.get("peelf_binary_dissection"), Mapping)
                 for r in inspection_value.get("records", ())
             )
+            build_configuration = _build_configuration(_case_catalog(unit, case_id))
             fingerprint = shard_fingerprint(command_artifacts=[item.get("protected_argv_artifact", {})
                 for item in provenance_value.get("actions", ())],
                 binary_hashes=[item["sha256"] for item in inspection_value.get("records", ())],
@@ -2162,6 +2169,7 @@ def build_job(
                     "family": _case_catalog(unit, case_id).get("family") or
                               _case_catalog(unit, case_id).get("mapping", {}).get("family") or "native",
                     "model_settings": dict(unit.job.config.settings["model"]),
+                    "build_configuration": build_configuration,
                     **({"peelf_fn_index_v": 1} if has_peelf_dissection else {}),
                 })
             shard_id = f"build-security-{case_id}"
@@ -2214,7 +2222,7 @@ def build_job(
                         PurePosixPath(str(record["run_path"])).name, f"{record.get('format', 'unsupported')} {record.get('kind', 'unknown')}",
                         {**dict(record), "project": case_id,
                          "build_root": case_build_rel,
-                         "configuration": "RelWithDebInfo", "linked_artifact": record["artifact_id"],
+                         "configuration": build_configuration, "linked_artifact": record["artifact_id"],
                          "producer": "job_cpp_compiled_analysis", "shard": shard_id}))
                     for member in record.get("archive_members", ()):
                         member_id = LogicalIdentity.derive(EntityKind.OBJECT_FILE, unit.job.source_fingerprint,
@@ -2372,7 +2380,7 @@ def build_job(
                 first_action = next(iter(provenance_value.get("actions", ())), {})
                 common_scope = {"project": first_action.get("project", case_id),
                                 "build_root": first_action.get("build_root", case_build_rel),
-                                "configuration": first_action.get("configuration", "RelWithDebInfo"),
+                                "configuration": build_configuration,
                                 "shard": shard_id}
                 for check in deterministic_value.get("checks", ()):
                     check_identity = LogicalIdentity.derive(EntityKind.TOOL_OBSERVATION, unit.job.source_fingerprint,
@@ -2392,7 +2400,7 @@ def build_job(
                         {"case": case_id, "observation": observation["observation_id"]})
                     builder.add_entity(EntityRecord(identity, observation["observation_id"],
                         observation["check_id"], observation["claim"], {**dict(observation), "project": case_id,
-                        "configuration": "RelWithDebInfo", "producer": "bounded_inference", "shard": shard_id}))
+                        "configuration": build_configuration, "producer": "bounded_inference", "shard": shard_id}))
                     for evidence_id in observation.get("evidence_ids", ()):
                         endpoint = evidence_entity(str(evidence_id), str(observation.get("scope")))
                         if endpoint:

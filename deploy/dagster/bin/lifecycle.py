@@ -26,7 +26,9 @@ from host import (EFFECTIVE_MEMORY_MAX_VARIABLE, IMAGE_SERVICES, IMAGE_VARIABLE,
                   read_environment, reject_native_environment, reject_other_deployments,
                   resolve_effective_memory_max_bytes, validate_deployment)
 from image_signing import IMAGE_ID, Runner, SigningError, SigningSettings, sign_image, sign_modules, verify_image
-from ops_readiness import CGROUP_ROOT, CgroupSliceReadiness, check_cgroup_slice_memory_envelopes
+from ops_readiness import (CGROUP_ROOT, CODE_LOCATION_MEMORY_VARIABLE, CgroupSliceReadiness, ReadinessError,
+                           capacity_budget_mb, capacity_refusal, check_cgroup_slice_memory_envelopes,
+                           check_host_capacity, required_capacities)
 
 
 deployment = Path(__file__).resolve().parents[1]
@@ -55,6 +57,26 @@ def check_host_slice_readiness(
         return CgroupSliceReadiness(ok=True, checks=(), errors=())
     root = CGROUP_ROOT if cgroup_root is None else cgroup_root
     return check_cgroup_slice_memory_envelopes(cgroup_root=root)
+
+
+def check_host_capacity_readiness(platform: str, environ: Mapping[str, str]) -> tuple[tuple[str, ...], str | None]:
+    """Names of the host capacities the overlay or ``.env`` requires, and why the host does not meet them."""
+    values = read_environment(environment_file) if environment_file.is_file() else {}
+    overlay = {**values, **environ}.get("APPSEC_REVIEW_CONFIG_OVERLAY", "")
+    # Compose lets the shell override the container limit; the slice values are only ever read from the file.
+    if CODE_LOCATION_MEMORY_VARIABLE in environ:
+        values[CODE_LOCATION_MEMORY_VARIABLE] = environ[CODE_LOCATION_MEMORY_VARIABLE]
+    names = []
+    try:
+        for capacity in required_capacities(repository, values, overlay=overlay):
+            errors = check_host_capacity(capacity, values, platform=platform, cgroup_root=CGROUP_ROOT,
+                                         budget_mb=capacity_budget_mb(repository, capacity.name))
+            if errors:
+                return (), capacity_refusal(capacity.name, errors)
+            names.append(capacity.name)
+    except ReadinessError as error:
+        return (), str(error)
+    return tuple(names), None
 
 
 def benchmark_catalog(root: Path) -> str:
@@ -222,6 +244,12 @@ def run_action(action: str, platform: str, profile: str, environ: Mapping[str, s
             return REFUSED
         if any(item.present for item in slice_readiness.checks):
             print(f"cgroup slices ready: {slice_readiness.summary()}", flush=True)
+        capacities, problem = check_host_capacity_readiness(platform, environ)
+        if problem is not None:
+            print(f"refusing to {action}: {problem}", file=sys.stderr, flush=True)
+            return REFUSED
+        if capacities:
+            print(f"host capacity ready: {', '.join(capacities)}", flush=True)
         # Compose mounts exactly the trust anchors and envelopes the host verification used; only actions
         # that create containers fix the code-location's GITHUB_TOKEN.
         environment = {**compose_environment(environ), **settings.compose_environment(), **modules,
@@ -263,6 +291,12 @@ def run_action(action: str, platform: str, profile: str, environ: Mapping[str, s
             return FAILED if result == OK else result
         if any(item.present for item in slice_readiness.checks):
             print(f"cgroup slices ready: {slice_readiness.summary()}", flush=True)
+        capacities, problem = check_host_capacity_readiness(platform, environ)
+        if problem is not None:
+            print(f"host capacity FAILED: {problem}", file=sys.stderr, flush=True)
+            return FAILED if result == OK else result
+        if capacities:
+            print(f"host capacity ready: {', '.join(capacities)}", flush=True)
     if action in LAUNCHING and result == OK:
         record_image(environment_file, image_id)
     return result

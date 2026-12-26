@@ -19,8 +19,14 @@ import sys
 import time
 
 
-CODEQL = "/opt/codeql/codeql"
-SCRATCH_ROOT = Path("/scratch")
+# The same runner drives the Linux image and the native Windows image; only these locations differ.
+WINDOWS = os.name == "nt"
+CODEQL = r"C:\codeql\codeql.exe" if WINDOWS else "/opt/codeql/codeql"
+SCRATCH_ROOT = Path(r"C:\scratch" if WINDOWS else "/scratch")
+COMPILE_CACHE = Path(r"C:\codeql-cache" if WINDOWS else "/codeql-cache")
+# Suites are configured by their Linux image path; each image keeps the same tree below its own root.
+CUSTOM_QUERIES = "/opt/codeql/custom-queries"
+CUSTOM_QUERIES_ROOT = Path(r"C:\codeql\custom-queries" if WINDOWS else CUSTOM_QUERIES)
 CGROUP_MEMORY_EVENTS = Path("/sys/fs/cgroup/memory.events")
 MANUAL_LANGUAGES = {"cpp", "go", "java", "csharp"}
 NONE_LANGUAGES = {"javascript", "python", "ruby", "rust", "actions"}
@@ -209,23 +215,35 @@ def _run_compile(argv: list[str], *, cwd: Path, environment: dict[str, str]) -> 
     return seconds
 
 
+def _link_directory(link: Path, target: Path) -> None:
+    if WINDOWS:
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target)
+
+
 def _environment() -> dict[str, str]:
     value = dict(os.environ)
-    value.update({"HOME": "/tmp/codeql-home", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TZ": "UTC"})
+    home = str(SCRATCH_ROOT / ".codeql-home") if WINDOWS else "/tmp/codeql-home"
+    value.update({"HOME": home, "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TZ": "UTC"})
+    if WINDOWS:
+        value["USERPROFILE"] = home
     Path(value["HOME"]).mkdir(parents=True, exist_ok=True)
-    cache = Path("/codeql-cache")
+    cache = COMPILE_CACHE
     if cache.is_dir():
         # Persistent, content-addressed compilation cache mounted by the executor.
         link = Path(value["HOME"]) / ".codeql" / "compile-cache"
         link.parent.mkdir(parents=True, exist_ok=True)
-        if not link.exists() and not link.is_symlink():
-            link.symlink_to(cache)
+        if not os.path.lexists(link):
+            _link_directory(link, cache)
     if value.get("ANDROID_SDK_ROOT") or value.get("ANDROID_HOME"):
         # Android's Gradle plugin needs mutable dependency and preference homes during the
         # traced replay. Keep both under the run-owned scratch mount; the derived CodeQL image
         # and its Android SDK remain immutable.
-        value["GRADLE_USER_HOME"] = "/scratch/.codeql-cache/gradle"
-        value["ANDROID_USER_HOME"] = "/scratch/.codeql-cache/android"
+        value["GRADLE_USER_HOME"] = str(SCRATCH_ROOT / ".codeql-cache" / "gradle")
+        value["ANDROID_USER_HOME"] = str(SCRATCH_ROOT / ".codeql-cache" / "android")
         Path(value["GRADLE_USER_HOME"]).mkdir(parents=True, exist_ok=True)
         Path(value["ANDROID_USER_HOME"]).mkdir(parents=True, exist_ok=True)
     return value
@@ -257,7 +275,7 @@ def _copy_database_tree(source: Path, destination: Path) -> None:
 
 
 def inventory(args: argparse.Namespace) -> None:
-    scratch = Path("/scratch").resolve(strict=True)
+    scratch = SCRATCH_ROOT.resolve(strict=True)
     output = (scratch / _safe_relative(args.output)).resolve()
     lock_path = (scratch / _safe_relative(args.asset_lock)).resolve(strict=True)
     if scratch not in output.parents or scratch not in lock_path.parents:
@@ -281,7 +299,7 @@ def inventory(args: argparse.Namespace) -> None:
                                   "languages": sorted(value), "roots": value,
                                   "assurance": "capability_availability_only",
                                   "platform_payload_verification": "excluded"},
-                                 sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+                                 sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
 
 
 def database(args: argparse.Namespace) -> None:
@@ -357,11 +375,19 @@ def database(args: argparse.Namespace) -> None:
         "schema": "appsec-review/codeql-database-summary/2", "language": args.language,
         "mode": args.mode, "command_count": len(summaries), "commands": summaries,
         "database": args.database, "workspace": args.workspace, "source_root": args.source_subroot,
-    }, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+    }, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
+
+
+def _suite_path(value: str) -> Path:
+    """Locate a configured suite in this image's custom-query tree."""
+    logical = PurePosixPath(value)
+    if WINDOWS and logical.is_relative_to(CUSTOM_QUERIES):
+        return CUSTOM_QUERIES_ROOT / _safe_relative(str(logical.relative_to(CUSTOM_QUERIES)))
+    return Path(value)
 
 
 def query(args: argparse.Namespace) -> None:
-    scratch = Path("/scratch").resolve(strict=True)
+    scratch = SCRATCH_ROOT.resolve(strict=True)
     database_path = (scratch / _safe_relative(args.database)).resolve(strict=True)
     output_path = (scratch / _safe_relative(args.output)).resolve()
     if scratch not in database_path.parents or scratch not in output_path.parents:
@@ -375,8 +401,8 @@ def query(args: argparse.Namespace) -> None:
         _copy_database_tree(source, database_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if args.suite_path is not None:
-        custom_root = Path("/opt/codeql/custom-queries").resolve(strict=True)
-        suite_path = Path(args.suite_path).resolve(strict=True)
+        custom_root = CUSTOM_QUERIES_ROOT.resolve(strict=True)
+        suite_path = _suite_path(args.suite_path).resolve(strict=True)
         if (custom_root not in suite_path.parents or suite_path.is_symlink() or
                 not suite_path.is_file() or suite_path.suffix != ".qls" or
                 any(value is not None for value in (args.pack, args.pack_version, args.suite))):
@@ -413,6 +439,7 @@ def _duration_ms(token: str) -> int | None:
 
 
 def _query_key(value: str) -> str:
+    value = value.replace("\\", "/")
     return value[:-len(".bqrs")] if value.endswith(".bqrs") else value
 
 
@@ -451,7 +478,7 @@ def _run_analyze(argv: list[str], *, cwd: Path, environment: dict[str, str], tim
         timings.write_text(json.dumps({
             "schema": QUERY_TIMINGS_SCHEMA, "expected_query_count": expected,
             "queries": queries, "truncated": truncated,
-        }, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+        }, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
     if code != 0:
         raise RuntimeError(f"CodeQL child process exited {code}")
 
@@ -589,7 +616,7 @@ def _compile_pack(pack: Path, query_files: list[str], *, threads: int, ram: int,
 
 def compile_export(args: argparse.Namespace, scratch: Path | None = None) -> None:
     """Warm the compilation cache for the hash-pinned export pack without touching a database."""
-    scratch = (scratch or Path("/scratch")).resolve(strict=True)
+    scratch = (scratch or SCRATCH_ROOT).resolve(strict=True)
     pack = _scratch_path(scratch, args.pack, strict=True)
     columns_path = _scratch_path(scratch, args.columns, strict=True)
     lock_path = _scratch_path(scratch, args.asset_lock, strict=True)
@@ -616,7 +643,7 @@ def export(args: argparse.Namespace, scratch: Path | None = None) -> None:
     against the asset lock. ``run-queries`` writes BQRS into the (disposable) database copy;
     each export is ``bqrs info`` for the true row count, then ``bqrs decode --rows <bound>``.
     """
-    scratch = (scratch or Path("/scratch")).resolve(strict=True)
+    scratch = (scratch or SCRATCH_ROOT).resolve(strict=True)
     database_path = _scratch_path(scratch, args.database, strict=True)
     pack = _scratch_path(scratch, args.pack, strict=True)
     columns_path = _scratch_path(scratch, args.columns, strict=True)
@@ -758,7 +785,9 @@ def parser() -> argparse.ArgumentParser:
 
 def _make_host_accessible() -> None:
     """Expose and make disposable non-root CodeQL outputs removable by the run owner."""
-    scratch = Path("/scratch")
+    if WINDOWS:
+        return
+    scratch = SCRATCH_ROOT
     for path in (scratch, *scratch.rglob("*")):
         if path.is_symlink():
             continue
@@ -775,6 +804,9 @@ def _make_host_accessible() -> None:
 
 if __name__ == "__main__":
     exit_code = 0
+    if WINDOWS:
+        for stream in (sys.stdout, sys.stderr):
+            stream.reconfigure(encoding="utf-8", errors="replace", newline="\n")
     try:
         parsed = parser().parse_args()
         {"inventory": inventory, "database": database, "query": query,

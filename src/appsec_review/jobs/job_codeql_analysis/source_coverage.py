@@ -32,6 +32,7 @@ _ARCHIVE_NAME = "src.zip"
 _DATABASE_YML_NAME = "codeql-database.yml"
 _DATABASE_YML_MAX_BYTES = 64 * 1024
 _ARCHIVE_WORKSPACE = "scratch/workspace/"
+_WINDOWS_ARCHIVE_WORKSPACE = "C_/scratch/workspace/"
 _ARCHIVE_INDEX_BYTES = 32 * 1024 * 1024
 _BUILD_WORKSPACE = "/workspace/"
 _EXTRACTED_FILES_QUERY = "/diagnostics/successfully-extracted-files"
@@ -114,7 +115,7 @@ def database_source_location_prefix(database: Path) -> str | None:
 
 
 def _archive_prefixes(*raw_prefixes: str | None) -> tuple[str, ...]:
-    prefixes: list[str] = [_ARCHIVE_WORKSPACE]
+    prefixes: list[str] = [_ARCHIVE_WORKSPACE, _WINDOWS_ARCHIVE_WORKSPACE]
     for raw in raw_prefixes:
         if not raw or not isinstance(raw, str):
             continue
@@ -383,7 +384,8 @@ def _strip_listed_uri_prefixes(uri: str, source_prefixes: Sequence[str]) -> str 
         return None
     if not PurePosixPath(decoded).is_absolute() and not _WINDOWS_DRIVE_RE.match(decoded):
         return decoded
-    candidates: list[str] = ["/scratch/workspace/", "/workspace/"]
+    candidates: list[str] = [
+        "/scratch/workspace/", "/workspace/", "/C:/scratch/workspace/", "C:/scratch/workspace/"]
     for raw in source_prefixes:
         if not raw:
             continue

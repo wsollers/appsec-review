@@ -69,6 +69,7 @@ if str(DEPLOY_BIN) not in sys.path:
 
 import host as dagster_host  # noqa: E402
 import lifecycle  # noqa: E402
+import ops  # noqa: E402
 import ops_readiness  # noqa: E402
 
 SNAPSHOT = "target-sha256:" + "7" * 64
@@ -311,6 +312,114 @@ def test_cgroup_slice_helper_and_lifecycle_flag_drifted_8g_services_slice(
     with pytest.raises(ops_readiness.ReadinessError, match="configure-wsl-slices.sh") as exc_info:
         ops_readiness.step_host(host_obj, argparse.Namespace(docker_context="default"))
     assert exc_info.value.code == ops_readiness.REFUSED
+
+
+# -- Host capacity: the limits a large native target needs ------------------------------------------
+
+LARGE_OVERLAY = "/opt/app/test/acceptance/large-native-capacity-overlay.toml"
+LARGE_ENV = {
+    "APPSEC_REVIEW_CODE_LOCATION_MEMORY": "26g",
+    "APPSEC_REVIEW_SLICE_MEMORY": "42G",
+    "APPSEC_REVIEW_SERVICES_SLICE_MEMORY": "32G",
+    "APPSEC_REVIEW_ACTIONS_SLICE_MEMORY": "21G",
+}
+
+
+def _slices(root: Path, *, services: str = "32G", actions: str = "21G") -> Path:
+    for name, value in ((".", "42G"), ("appsecreview-services.slice", services), ("appsecreview-actions.slice", actions)):
+        directory = root / "appsecreview.slice" / name
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "memory.max").write_text(value + "\n", encoding="utf-8")
+    return root
+
+
+def _capacity_errors(values: dict[str, str], cgroup_root: Path, unit_dir: Path, **kwargs: Any) -> tuple[str, ...]:
+    (capacity,) = ops_readiness.required_capacities(REPO_ROOT, values, overlay=LARGE_OVERLAY)
+    budget = ops_readiness.capacity_budget_mb(REPO_ROOT, capacity.name)
+    return ops_readiness.check_host_capacity(capacity, values, cgroup_root=cgroup_root, unit_dir=unit_dir,
+                                             **{"platform": "wsl", "budget_mb": budget, **kwargs})
+
+
+def test_large_native_capacity_accepts_a_host_with_its_limits_and_an_idle_actions_slice(tmp_path: Path) -> None:
+    units = tmp_path / "units"
+    units.mkdir()
+    cgroups = _slices(tmp_path / "cgroup")
+    assert _capacity_errors(LARGE_ENV, cgroups, units) == ()
+
+    actions = cgroups / "appsecreview.slice" / "appsecreview-actions.slice"
+    (actions / "memory.max").unlink()
+    (missing,) = _capacity_errors(LARGE_ENV, cgroups, units)
+    assert "appsecreview-actions.slice is not installed" in missing
+    unit = units / "appsecreview-actions.slice"
+    unit.write_text("[Slice]\nMemoryMax=21G\n", encoding="utf-8")
+    assert _capacity_errors(LARGE_ENV, cgroups, units) == ()
+    unit.write_text("[Slice]\nMemoryMax=10G\n", encoding="utf-8")
+    assert "10.00 GiB" in " ".join(_capacity_errors(LARGE_ENV, cgroups, units))
+    assert _capacity_errors(LARGE_ENV, tmp_path / "absent", tmp_path / "absent", platform="windows") == ()
+
+
+@pytest.mark.parametrize("variable", sorted(LARGE_ENV))
+def test_large_native_capacity_refuses_a_lost_env_value(tmp_path: Path, variable: str) -> None:
+    values = {key: value for key, value in LARGE_ENV.items() if key != variable}
+    (error,) = _capacity_errors(values, _slices(tmp_path / "cgroup"), tmp_path)
+    assert error.startswith(f"{variable} is not set, so the default ")
+
+
+def test_capacity_refuses_an_actions_slice_below_the_review_budget(tmp_path: Path) -> None:
+    errors = _capacity_errors(LARGE_ENV, _slices(tmp_path / "cgroup"), tmp_path, budget_mb=21 * 1024 + 1)
+    assert len(errors) == 1 and "review_policy.resources.memory_mb = 21505" in errors[0]
+    assert "APPSEC_REVIEW_ACTIONS_SLICE_MEMORY" in errors[0]
+
+
+def test_lifecycle_enforces_the_capacity_recorded_in_env_and_nothing_else(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = tmp_path / ".env"
+    monkeypatch.setattr(lifecycle, "environment_file", env)
+    monkeypatch.setattr(lifecycle, "CGROUP_ROOT", _slices(tmp_path / "cgroup", services="20G"))
+    env.write_text("APPSEC_REVIEW_CONFIG_OVERLAY=/opt/app/test/acceptance/prod-capacity-overlay.toml\n", encoding="utf-8")
+    assert lifecycle.check_host_capacity_readiness("wsl", {}) == ((), None)
+
+    recorded = "".join(f"{key}={value}\n" for key, value in LARGE_ENV.items())
+    env.write_text(recorded + "APPSEC_REVIEW_CAPACITY=large-native\n", encoding="utf-8")
+    names, problem = lifecycle.check_host_capacity_readiness("wsl", {})
+    assert names == () and problem is not None
+    assert "appsecreview-services.slice" in problem and "20.00 GiB" in problem and "32.00 GiB" in problem
+    assert "scripts/configure-wsl-slices.sh" in problem and "lifecycle.py reload" in problem
+    _slices(tmp_path / "cgroup")
+    assert lifecycle.check_host_capacity_readiness("wsl", {}) == (("large-native",), None)
+
+    env.write_text(recorded + "APPSEC_REVIEW_CAPACITY=no-such-capacity\n", encoding="utf-8")
+    _, problem = lifecycle.check_host_capacity_readiness("wsl", {})
+    assert problem is not None and "deploy/dagster/capacity/no-such-capacity.toml" in problem
+
+
+def test_review_start_enforces_a_required_capacity_and_otherwise_only_warns(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    said: list[str] = []
+    monkeypatch.setattr(ops, "say", said.append)
+    monkeypatch.setattr(ops, "actual_platform", lambda: "wsl")
+    monkeypatch.setattr(ops, "DEPLOYMENT", tmp_path)
+    monkeypatch.setattr(ops, "host_budget", lambda *_: SimpleNamespace(
+        review_policy=SimpleNamespace(resources=SimpleNamespace(memory_mb=19456))))
+    monkeypatch.setattr(ops_readiness, "windows_drive_free_bytes", lambda: 9 * 1024**3)
+    monkeypatch.setattr(ops_readiness, "CGROUP_ROOT", _slices(tmp_path / "cgroup", actions="10G"))
+
+    def code(gib: int) -> ops.Container:
+        return ops.Container("id", "code", "code-location", "running", "healthy", "image", (),
+                             memory_limit=gib * 1024**3)
+
+    ops.guard_host_capacity(code(14), "dev", "")
+    assert len(said) == 2 and "Windows system drive" in said[0] and "memory_mb = 19456" in said[1]
+
+    (tmp_path / ".env").write_text("".join(f"{key}={value}\n" for key, value in LARGE_ENV.items()), encoding="utf-8")
+    with pytest.raises(ops.OpsError, match="appsecreview-actions.slice") as refused:
+        ops.guard_host_capacity(code(26), "dev", LARGE_OVERLAY)
+    assert refused.value.code == ops.REFUSED
+    _slices(tmp_path / "cgroup")
+    with pytest.raises(ops.OpsError, match="running container code is limited to 14.00 GiB"):
+        ops.guard_host_capacity(code(14), "dev", LARGE_OVERLAY)
+    ops.guard_host_capacity(code(26), "dev", LARGE_OVERLAY)
+    assert said[-1] == "host capacity large-native: ok"
 
 
 # -- M2-04: Wire OWASP_WORKBENCH & OWASP_CONTROL_GAPS into job_threat_model_generation ------------

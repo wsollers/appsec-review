@@ -94,7 +94,40 @@ container limit at every `lifecycle.py start` or `reload`. Keep the container be
 the services slice within the root slice; do not change limits with `docker update` or
 `systemctl set-property`, because the next reload or WSL restart discards them.
 
-The unchanged review-action ledger allows 8 CPUs, 10240 MiB, one I/O slot and 512 MiB staging
+### WSL disk cache limit
+
+On a host that also runs Windows containers, the WSL disk cache can take most of the memory. Set
+`APPSEC_REVIEW_WSL_CACHE_LIMIT` (whole gibibytes, for example `12G`) in `deploy/dagster/.env` and run
+`scripts/configure-wsl-cache-limit.sh`. It installs a service that drops the cache whenever it grows past the
+limit, also after a WSL restart. Remove the value and run the script again to remove the service. `--check` reports
+whether the service matches the setting.
+
+### Host capacity files
+
+A lost `.env` value falls back to its default, and a long run is then killed when memory runs out. A host
+capacity file prevents this. `deploy/dagster/capacity/<name>.toml` lists the least memory a host must have
+for the code location and the three slices. The overlay `<name>-capacity-overlay.toml` requires the file with
+the same `<name>`. An overlay without such a file requires nothing of the host.
+
+- `review-start` checks the capacity of the selected overlay, also for `--dry-run` and restarts.
+- `run-readiness --capacity <name>` checks it in the `host` step.
+- `APPSEC_REVIEW_CAPACITY=<name>` in `deploy/dagster/.env` makes it apply to every `lifecycle.py start`,
+  `reload` and `status`, to `run-readiness` and to `review-start`, whatever the overlay. The key is read only
+  from that file, not from the shell. A name without a file is refused.
+
+The check compares the `.env` values and the live slice limits with the file. It also refuses when the actions
+slice is smaller than the overlay's `review_policy.resources.memory_mb`. When a slice is idle and does not exist
+yet, the check reads its unit in `/etc/systemd/system`. `review-start` also checks the memory limit of the running
+code-location container. To fix a refusal, edit `deploy/dagster/.env`, run `scripts/configure-wsl-slices.sh`,
+then run `lifecycle.py reload` while no review is running. A native Windows stack has no slices, so only the
+code-location limit is checked there.
+
+Without a required capacity, `review-start` only warns when the actions slice is smaller than the budget. In WSL,
+`review-start` and `run-readiness` also warn when the Windows system drive has less than 10 GiB free.
+
+### Review budget and capacity overlays
+
+The checked-in review-action budget allows 12 CPUs, 16384 MiB, six I/O slots and 512 MiB staging
 per reservation. The largest configured CodeQL compile reserves 8 CPUs and 9728 MiB
 (8192 MiB tool RAM, 1024 MiB container overhead and 512 MiB staging), within that budget.
 Application/model workers are charged to the separate services slice. SDK peak memory is
@@ -123,6 +156,19 @@ scripts/stack-restart.sh --profile copilot-carbon-prod --target appsec-review-sm
   --overlay WSOLLERS1-capacity-overlay.toml --no-probe
 scripts/review-start.sh --profile copilot-carbon-prod --target appsec-review-smoke-cpp \
   --overlay WSOLLERS1-capacity-overlay.toml
+```
+
+For a large native target on a host with 16 CPUs and at least 47 GiB, select
+[`test/acceptance/large-native-capacity-overlay.toml`](../../test/acceptance/large-native-capacity-overlay.toml).
+It sets `cpu = 16` and `memory_mb = 19456`, so two CodeQL containers can run at once. It requires the limits in
+[`capacity/large-native.toml`](capacity/large-native.toml): code location 26 GiB, root slice 42 GiB, services slice
+32 GiB and actions slice 21 GiB. The services and actions limits add up to more than the root limit, so they cannot
+both be full at once. The actions slice also keeps its limit of 8 CPUs, which the two containers share.
+
+```bash
+scripts/run-readiness.sh --only host --capacity large-native
+scripts/stack-restart.sh --target <name> --overlay large-native-capacity-overlay.toml
+scripts/review-start.sh --target <name> --overlay large-native-capacity-overlay.toml
 ```
 
 The start command alone does not establish authentication or launch safety. Complete the separate

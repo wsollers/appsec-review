@@ -83,7 +83,12 @@ why; steps 6–8 are run by hand.
    (`.gitattributes` pins LF). The readiness implementation requires Python 3.11 or newer and this
    checkout's own installed `.venv`; the documented deployment/quality baseline is 3.12, with
    the advertised-minimum renderer gap tracked by [T-160](../TODO.md). OpenSSL must be available
-   for the configured signing procedure.
+   for the configured signing procedure. For a large native target, add `--capacity large-native`. The step
+   then refuses when the memory limits in `deploy/dagster/.env` or the live slices are below
+   `deploy/dagster/capacity/large-native.toml`, and it prints the fix. Set `APPSEC_REVIEW_CAPACITY=large-native`
+   in that `.env` to make the check permanent on this host
+   ([host capacity files](../../deploy/dagster/README.md#host-capacity-files)). The step also warns when the
+   Windows system drive has less than 10 GiB free.
 2. **Key and anchor** (`docs/operations/signing.md`, "Operator runbook" step 1). Once per operator:
 
    ```bash

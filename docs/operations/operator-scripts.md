@@ -116,6 +116,8 @@ several sessions share one Docker daemon and one Dagster stack.
    so a recreate never changes what a stack reviews. Change them only with the options below.
 6. **Evidence.** `review-stop` and `review-stop-id` end runs with `recover_runs.py`, which writes
    `runs/metadata/dagster-recovery/<timestamp>.json`.
+   They then remove the tool containers of processes that no longer exist and release their resource
+   leases, waiting up to a minute for the canceled steps to exit.
 7. **Model login before a launch.** `review-start` and `review_run.py submit` run the same bounded
    model probe as `stack-start`, for the run's selected profile, after every other guard and before
    the submission intent is written or Dagster is called. An unanswered probe refuses the launch
@@ -247,7 +249,22 @@ differ would silently clamp every concurrent run. When a run is active or the le
 run's tags, defaulting to the container's selection) and with every recorded lease. It refuses
 (exit 3) on any difference and names the conflicts. `--force` does not override this: wait for the
 other runs or choose a matching selection. Capacity overlays can set `review_policy.resources.*`;
-the guard also covers leases from other launchers.
+the guard also covers leases from other launchers. Before this check, `review-start` releases the leases
+of processes that no longer exist and removes their Linux and Windows containers. A lease whose owner is still
+running, or whose container cannot be confirmed gone, stays. `--dry-run` only reports what it would release.
+
+**Host capacity guard.** An overlay named `<name>-capacity-overlay.toml` can have a matching file
+`deploy/dagster/capacity/<name>.toml` with the least memory the host must have. `review-start` then refuses
+(exit 3) when a `deploy/dagster/.env` value, a live slice or the running code-location container is below it, or
+when the actions slice is smaller than the run's memory budget. This also applies to `--dry-run` and restarts, and
+`--force` does not override it. `APPSEC_REVIEW_CAPACITY=<name>` in `.env` requires that capacity for every run, and
+also for `lifecycle.py start`, `reload` and `status`. Without a required capacity, `review-start` only warns when
+the actions slice is smaller than the budget. It also warns when the Windows system drive has less than 10 GiB free.
+See [host capacity files](../../deploy/dagster/README.md#host-capacity-files).
+
+**Windows CodeQL guard.** When the host runs CodeQL in Windows containers, `review-start` checks the Windows Docker
+engine, image ID, network, memory and free disk, and refuses (exit 3) with the reason if one is wrong. See
+[Windows analysis container](codeql-analysis.md#windows-analysis-container).
 
 `--purge-volumes` is separate and explicit. It prints the project's containers and volumes (the
 PostgreSQL database and the Dagster storage, with every run's history), refuses without `--yes`, and
@@ -409,7 +426,7 @@ them; it never changes a running stack. Profile and capacity overlay can instead
 
 | Script | Purpose |
 | --- | --- |
-| `review-start [--target T] [--profile P] [--overlay F] [--recording M] [--run-id ID] [--parent-run-id UUID --restart-from-job JOB] [--stop-on-first-error] [--no-probe] [--id-wait S] [--dry-run] [--force]` | Launch `wave1_review` and return at once. Prints the Dagster run id, the application run id (read back from `runs/<run_id>/run.json` (`appsec-review/run-metadata/1`) for up to `--id-wait` seconds, default 60, else "pending") and the URL. `--profile`/`--overlay` select this run's profile and capacity overlay ([per run](#per-run-profile-and-overlay)); `--target`/`--recording` must match the container. `--run-id` resumes an existing application run (`runs/<run_id>/run.json` must exist) and cannot be combined with first-error mode; pairing `--parent-run-id` and `--restart-from-job` prepares a topological directory restart from `JOB` forward ([recovery](recovery-repair.md)). Refuses when the stack is down, an image pin has moved, CodeQL is enabled without an image builder and the inventory image lacks a matching `preinstalled_runtimes` entry, a run is active (unless `--force`), the selected resource budget differs from an active run's or lease's (even with `--force`), or, last and before anything is recorded, the selected profile's model login does not answer the probe (even with `--force`; `--no-probe` skips the probe, `--dry-run` does not run it). |
+| `review-start [--target T] [--profile P] [--overlay F] [--recording M] [--run-id ID] [--parent-run-id UUID --restart-from-job JOB] [--stop-on-first-error] [--no-probe] [--id-wait S] [--dry-run] [--force]` | Launch `wave1_review` and return at once. Prints the Dagster run id, the application run id (read back from `runs/<run_id>/run.json` (`appsec-review/run-metadata/1`) for up to `--id-wait` seconds, default 60, else "pending") and the URL. `--profile`/`--overlay` select this run's profile and capacity overlay ([per run](#per-run-profile-and-overlay)); `--target`/`--recording` must match the container. `--run-id` resumes an existing application run (`runs/<run_id>/run.json` must exist) and cannot be combined with first-error mode; pairing `--parent-run-id` and `--restart-from-job` prepares a topological directory restart from `JOB` forward ([recovery](recovery-repair.md)). Refuses when the stack is down, an image pin has moved, CodeQL is enabled without an image builder and the inventory image lacks a matching `preinstalled_runtimes` entry, a run is active (unless `--force`), the selected resource budget differs from an active run's or lease's (even with `--force`), the host is below a required [host capacity](#per-run-profile-and-overlay) (even with `--force`), or, last and before anything is recorded, the selected profile's model login does not answer the probe (even with `--force`; `--no-probe` skips the probe, `--dry-run` does not run it). |
 | `review-watch [--run ID] [--once] [--interval S]` | Poll the GraphQL API. Prints one line when each job starts (`[ 12.3 min] started codeql_analysis (14/33 jobs)`), one line per failed step, and a final line. Works for any run, whoever started it; `--run` takes a Dagster uuid or an application run id; without it the active run (else the latest). Exit 0 for `SUCCESS`, 1 for `FAILURE`/`CANCELED`. `--once` prints a snapshot and exits. |
 | `review-status [--limit N]` | Recent runs with status, application run id, start and duration, and for each active run its started and finished jobs and current steps. |
 | `review-stop [--now] [--yes] [--reason TEXT] [--dry-run]` | End the current review: lists every non-terminal run, then terminates them through `recover_runs.py`. Default policy `SAFE_TERMINATE`; `--now` uses `MARK_AS_CANCELED_IMMEDIATELY`, which marks runs canceled without waiting (their tool containers may keep running). Needs `--yes` when more than one run is affected. Nothing active is a no-op, exit 0. |
@@ -758,7 +775,7 @@ order, each idempotent and each logged to `runs/run-readiness/<timestamp>/<step>
 
 | Step | Does | Refuses when |
 | --- | --- | --- |
-| `host` | `docker context show` against `--docker-context` (this machine's one daemon: `default` for an in-WSL engine, `desktop-linux` for Docker Desktop), `docker info`, `findmnt` on the checkout, `git status` (tracked changes refuse; untracked paths are listed and left alone), Python ≥ 3.11, `openssl version`, `.venv/bin/appsec-review` | context differs from the declared daemon; daemon not answering; checkout not on ext4; tracked files modified; no venv |
+| `host` | `docker context show` against `--docker-context` (this machine's one daemon: `default` for an in-WSL engine, `desktop-linux` for Docker Desktop), `docker info`, `findmnt` on the checkout, `git status` (tracked changes refuse; untracked paths are listed and left alone), Python ≥ 3.11, `openssl version`, `.venv/bin/appsec-review`, the memory slices, the host capacity when one is named, free space on the Windows system drive (warning only) | context differs from the declared daemon; daemon not answering; checkout not on ext4; tracked files modified; no venv; a slice below its minimum; host below the named capacity |
 | `key` | `signing keygen` only if the key is absent (never overwritten); `signing export-trust-anchor --into deploy/dagster/trusted-keys`; commits a new anchor (`Trust anchor: <host> operator public key`); `sudo … signing install-trust-anchors` | — |
 | `images` | `containers/build.py validate`, `build --all --jobs N --continue-on-error`, `smoke --all`, `report` | any image failed to build: prints the report and stops before smoke, pin and sign (disable the image in the catalog, record it, `--from images`) |
 | `pin` | `update-image-pins` (plan), `--write` to ignored `deploy/dagster/host-pins.toml`; no tracked edit or commit | missing/uninspectable image or invalid effective configuration; old bindings remain unchanged |
@@ -767,6 +784,8 @@ order, each idempotent and each logged to `runs/run-readiness/<timestamp>/<step>
 
 Options: `--from STEP` (start there, run the rest), `--only STEP`, `--jobs N` (default 4),
 `--docker-context NAME` (default `default`),
+`--capacity NAME` (`-Capacity NAME`; checks the host against `deploy/dagster/capacity/NAME.toml`; default:
+`APPSEC_REVIEW_CAPACITY` in `deploy/dagster/.env`, else no capacity check),
 `--private-key PATH`, `--host-label NAME` (used in the two commit messages; default: the hostname),
 `--dry-run`. The script makes at most two commits and never pushes. The PowerShell twin always runs the
 bash twin inside WSL on Windows, because the review host is WSL.
@@ -774,6 +793,7 @@ bash twin inside WSL on Windows, because the review host is WSL.
 ```bash
 scripts/run-readiness.sh --dry-run
 scripts/run-readiness.sh --host-label "HAL5000 WSL"          # hours: the image build
+scripts/run-readiness.sh --only host --capacity large-native # memory limits for a large native target
 scripts/run-readiness.sh --from pin                          # after disabling a failed image and rebuilding
 ```
 

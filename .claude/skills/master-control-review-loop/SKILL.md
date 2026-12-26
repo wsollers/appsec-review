@@ -476,6 +476,7 @@ You are the **Independent Clean Re-Sign & Fresh Rerun Launcher** for `appsec-rev
 
 2. **Verify Host Systemd Slice Headroom Matches Compose Ceilings:**
    - Inspect `/sys/fs/cgroup/appsecreview.slice/memory.max` (`>= 28 GiB`) and `/sys/fs/cgroup/appsecreview.slice/appsecreview-services.slice/memory.max` (`>= 20 GiB`, `pids.max >= 6400`). If the host slice limits are still at legacy `8G`/`20G` and `scripts/configure-wsl-slices.sh` is available with passwordless `sudo`, apply it; otherwise report the exact `sudo scripts/configure-wsl-slices.sh` command if `sudo` requires interactive authentication.
+   - For a large native target, run `scripts/run-readiness.sh --only host --capacity large-native` instead of comparing the limits by hand. It checks `deploy/dagster/.env` and the live slices, and prints the fix. If `.env` sets `APPSEC_REVIEW_CAPACITY`, `lifecycle.py reload` and `review-start` refuse when a limit is too low. Do not remove that key to get past a refusal.
 
 3. **Apply Requested Prior-Run Cleanup & Post-Review-Run Docker/WSL Space Reclaim (`<CLEANUP_POLICY>`):**
    - Never delete immutable historical runs unless `<CLEANUP_POLICY>` explicitly names a disposable run directory to archive/clean. Clear stale resource-admission leases only through supported operator commands when zero runs are active.

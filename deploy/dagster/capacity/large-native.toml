@@ -1,0 +1,13 @@
+# Host memory limits a review of a large native target needs (review host with 47 GiB of RAM in WSL).
+#
+# Applies when the overlay large-native-capacity-overlay.toml is selected, or when deploy/dagster/.env
+# sets APPSEC_REVIEW_CAPACITY=large-native. These are minimums: set the real limits in
+# deploy/dagster/.env, run scripts/configure-wsl-slices.sh, then lifecycle.py reload.
+#
+# The services and actions slices add up to more than the root slice. That is intended: they rarely
+# peak together, and the root slice is what protects the host.
+
+code_location_memory = "26g"    # APPSEC_REVIEW_CODE_LOCATION_MEMORY
+slice_memory = "42G"            # APPSEC_REVIEW_SLICE_MEMORY (root slice)
+services_slice_memory = "32G"   # APPSEC_REVIEW_SERVICES_SLICE_MEMORY
+actions_slice_memory = "21G"    # APPSEC_REVIEW_ACTIONS_SLICE_MEMORY

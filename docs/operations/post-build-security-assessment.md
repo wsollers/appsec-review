@@ -52,10 +52,23 @@ skipping compiler/STL boilerplate). Dissected functions are indexed into `build_
 `PackageView`, `module_binary_dissection` in Independent Review Club Turn-1 context,
 `compiled_functions` in `PocBrief`, `compiled_binary_facts` in remediation planning, and automatic
 `binary-evidence` skill attachment. Up to eight binaries per case are dissected, those with symbol
-files beside them first, and a case stops after eight failures. When the viewer cannot process a
-symbol file it is run again without it, and a symbol file over 170 MiB is not given to the viewer; a
-failed or symbol-less dissection is a named gap on that binary, and binaries left undissected after
-the failure limit are a named gap on the case.
+files beside them first, and a case stops after eight failures. Each viewer run has a 4 GiB memory
+limit, set on the run itself, not in the tool catalog. When the viewer cannot process a symbol file
+it is run again without it, and a symbol file over 170 MiB is not given to the viewer; a failed or
+symbol-less dissection is a named gap on that binary, and binaries left undissected after the
+failure limit are a named gap on the case.
+
+The audit, sink-trace, and function passes can fail separately. A sink-trace or function pass that
+runs out of memory, time, or output space, or crashes, is repeated once without the symbol file, and
+the passes after it also run without it. If there is still no result, the summary is kept and its
+`gaps` field, like the gap on the binary, names the pass whose results are missing. Read an empty
+`functions` or `sink_traces` as a clean result only when `gaps` is absent. A pass that ends with exit
+code 1, as it does when no requested symbol resolves, is a gap too but is not repeated.
+
+The build configuration on actions, binaries, checks, and observations is the one that the accepted
+build receipt records: the admitted Windows MSVC configuration, or the one that the recipe or the
+Windows build-script command line states. It is `unknown` when the receipt states none, for example
+when a Windows build script sets it internally, or when its commands name different ones.
 
 A Linux native build reaches this job through the C/C++ lane with its captured compile flags. That
 lane cannot replay a Windows build, so a successful Windows native build is inspected from its

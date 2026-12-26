@@ -49,6 +49,8 @@ TERMINAL = frozenset({"SUCCESS", "FAILURE", "CANCELED"})
 FAILED_FINAL = frozenset({"FAILURE", "CANCELED"})
 JOB_NAME = "wave1_review"
 COLLECTION_GRAPH = "wave1_collection"
+CONTAINER_ROOT = "/opt/app"
+STOP_SETTLE_SECONDS = 60  # a canceled step process may take a moment to exit
 CONTAINER_TARGETS = "/opt/app/targets"
 CONTAINER_ACCEPTANCE = "/opt/app/test/acceptance"
 TARGET_VARIABLE = "APPSEC_REVIEW_TARGET"
@@ -174,6 +176,7 @@ class Container:
     config_files: tuple[str, ...]
     settings: dict[str, str] = field(default_factory=dict)
     image_id: str = ""
+    memory_limit: int | None = None  # HostConfig.Memory in bytes; 0 is unlimited, None was not reported
 
     @property
     def healthy(self) -> bool:
@@ -211,7 +214,7 @@ def stack_containers(project: str) -> list[Container]:
             config_files=tuple(part for part in labels.get("com.docker.compose.project.config_files", "").split(",") if part),
             # Only the three non-secret deployment settings are kept; the rest of the environment is never read.
             settings={key: environment[key] for key in DEPLOY_VARIABLES if key in environment},
-            image_id=item.get("Image", "")))
+            image_id=item.get("Image", ""), memory_limit=(item.get("HostConfig") or {}).get("Memory")))
     return sorted(containers, key=lambda item: (ALL_SERVICES.index(item.service) if item.service in ALL_SERVICES
                                                 else 99))
 
@@ -328,8 +331,8 @@ def lifecycle(action: str, settings: dict[str, str], dry_run: bool) -> int:
         return OK
     returncode = subprocess.run(argv, cwd=ROOT, env={**os.environ, **settings}, check=False).returncode
     if returncode == REFUSED and action in {"start", "reload"}:
-        raise OpsError(f"lifecycle {action} refused: the image signature did not verify on this host "
-                       "(scripts/stack-rebuild signs a fresh build with the operator key)", REFUSED)
+        raise OpsError(f"lifecycle {action} refused; the reason is printed above. If the image signature did not verify "
+                       "on this host, scripts/stack-rebuild signs a fresh build with the operator key", REFUSED)
     return returncode
 
 
@@ -1054,11 +1057,84 @@ def host_budget(profile: str, overlay: str, *, collection_only: bool = False,
                        f"to check it against active work: {error}", REFUSED) from error
 
 
-def guard_resource_budget(active: list[dict], code: Container, profile: str, overlay: str) -> None:
+def finished_lease_owners(metadata_root: Path) -> list[list]:
+    """Owners of recorded leases whose process is gone from this host.
+
+    The host sees every container's processes, so matching boot id and start time here is safe for owners
+    in any process namespace. Without ``/proc`` nothing is reported as finished.
+    """
+    if not (metadata_root / "resource-admission").is_dir():
+        return []
+    from appsec_review.runtime import lease_cleanup
+    from appsec_review.runtime.resources import process_identity
+
+    owners = {found for entry in lease_cleanup.recorded_leases(metadata_root).values()
+              if (found := lease_cleanup.owner(entry)) is not None}
+    if not owners or not Path("/proc/self/stat").is_file():
+        return []
+    alive = {process_identity(int(item.name)) for item in Path("/proc").iterdir() if item.name.isdigit()}
+    return [list(item) for item in sorted(owners, key=str) if item[1] not in alive]
+
+
+def release_finished_leases(code: Container, *, dry_run: bool = False) -> tuple[str, ...]:
+    """Remove the containers, then the resource leases, that ended reviews left; return the lease ids."""
+    metadata = Path("runs/metadata")
+    try:
+        owners = finished_lease_owners(ROOT / metadata)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        say(f"warning: cannot read the resource leases: {error}")
+        return ()
+    if not owners:
+        return ()
+    request = json.dumps({"metadata_root": f"{CONTAINER_ROOT}/{metadata.as_posix()}", "owners": owners,
+                          "dry_run": dry_run})
+    result = docker("exec", code.id, "python", "-m", "appsec_review.runtime.lease_cleanup", request, timeout=900)
+    try:
+        if result.returncode != 0:
+            raise ValueError(redact(result.stderr or result.stdout, 600))
+        report = json.loads(result.stdout)
+        released, unconfirmed = report["released"], report["unconfirmed"]
+    except (ValueError, KeyError, TypeError) as error:
+        say(f"warning: leftover resource leases were not released: {error}")
+        return ()
+    if released:
+        say(f"{'would release' if dry_run else 'released'} {len(released)} resource lease(s) of ended work and "
+            "removed their containers")
+    if unconfirmed:
+        say("warning: could not confirm these leftover containers are gone, so their leases stay: "
+            + ", ".join(unconfirmed))
+    return tuple(released)
+
+
+def guard_windows_codeql(code: Container, profile: str, overlay: str) -> None:
+    """Refuse a run whose Windows CodeQL engine, image, network, memory or disk is not ready."""
+    result = docker("exec", code.id, "python", "-m", "appsec_review.codeql.windows_preflight", profile, overlay,
+                    timeout=300)
+    try:
+        if result.returncode != 0:
+            raise ValueError(redact(result.stderr or result.stdout, 600))
+        report = json.loads(result.stdout)
+    except ValueError as error:
+        raise OpsError(f"refusing to start a review: Windows CodeQL is not ready: {error}", REFUSED) from error
+    if not report["enabled"]:
+        return
+    drive = re.match(r"([A-Za-z]):", report["docker_root"])
+    mounted = Path("/mnt") / drive.group(1).lower() if drive else None
+    if mounted is not None and os.path.ismount(mounted):
+        free = shutil.disk_usage(mounted).free // 2**30
+        if free < report["disk_gb"]:
+            raise OpsError(f"refusing to start a review: {report['docker_root']} has {free} GiB free; Windows CodeQL "
+                           f"needs {report['disk_gb']} GiB", REFUSED)
+    say(f"windows codeql: {report['image']} ok")
+
+
+def guard_resource_budget(active: list[dict], code: Container, profile: str, overlay: str, *,
+                          released: tuple[str, ...] = ()) -> None:
     """Refuse (even with --force) a run whose resource budget differs from active runs or recorded leases.
 
     The host lease ledger admits every action against the smallest budget any recorded lease carries, so
-    two budgets cannot coexist without one silently clamping the other.
+    two budgets cannot coexist without one silently clamping the other. ``released`` names leases a dry run
+    would have released first.
     """
     ledger = ROOT / "runs" / "metadata" / "resource-admission" / "leases.json"
     leases: dict = {}
@@ -1081,7 +1157,8 @@ def guard_resource_budget(active: list[dict], code: Container, profile: str, ove
 
     mine = host_budget(profile, overlay)
     budget = mine.review_policy.resources
-    conflicts = budget_conflicts(mine.runtime.metadata_dir, budget)
+    conflicts = [line for line in budget_conflicts(mine.runtime.metadata_dir, budget)
+                 if not any(f" lease {lease_id} " in line for lease_id in released)]
     for run, theirs in others:
         other = host_budget(*theirs).review_policy.resources
         if other != budget:
@@ -1093,6 +1170,48 @@ def guard_resource_budget(active: list[dict], code: Container, profile: str, ove
                        "smallest recorded budget, so one review would be silently clamped. --force does not override "
                        "this: wait for that work to finish, or launch with a profile/overlay that has the same "
                        "budget. Conflicts: " + "; ".join(conflicts), REFUSED)
+
+
+def guard_host_capacity(code: Container, profile: str, overlay: str) -> None:
+    """Refuse a run whose overlay, or this host's ``.env``, requires memory limits the host does not have.
+
+    Without a required capacity this only warns when the actions slice cannot hold the run's memory budget.
+    """
+    import ops_readiness
+
+    warning = ops_readiness.windows_drive_warning(ops_readiness.windows_drive_free_bytes())
+    if warning is not None:
+        say(warning)
+    environment = DEPLOYMENT / ".env"
+    values = read_environment(environment) if environment.is_file() else {}
+    try:
+        capacities = ops_readiness.required_capacities(ROOT, values, overlay=overlay)
+    except ops_readiness.ReadinessError as error:
+        raise OpsError(str(error), REFUSED) from error
+    if not capacities:
+        limits = ops_readiness.slice_limits(ops_readiness.ACTIONS_SLICE_NAME)
+        if any(item.limit_bytes is not None for item in limits) and (ROOT / "appsec-review.toml").is_file():
+            try:
+                budget_mb = host_budget(profile, overlay).review_policy.resources.memory_mb
+            except OpsError:
+                return  # an unusable selection is reported by the checks that need it
+            for line in ops_readiness.actions_budget_errors(limits, budget_mb):
+                say(f"warning: {line}")
+        return
+    budget_mb = host_budget(profile, overlay).review_policy.resources.memory_mb
+    for capacity in capacities:
+        errors = list(ops_readiness.check_host_capacity(capacity, values, platform=actual_platform(),
+                                                        budget_mb=budget_mb))
+        need = capacity.required["code_location_memory"]
+        if code.memory_limit is None:
+            errors.append(f"docker does not report the memory limit of the running container {code.name}")
+        elif 0 < code.memory_limit < need:
+            errors.append(f"the running container {code.name} is limited to {code.memory_limit / 2**30:.2f} GiB; it must "
+                          f"have at least {need / 2**30:.2f} GiB ({ops_readiness.CODE_LOCATION_MEMORY_VARIABLE})")
+        if errors:
+            raise OpsError("refusing to start a review: " + ops_readiness.capacity_refusal(capacity.name, errors),
+                           REFUSED)
+        say(f"host capacity {capacity.name}: ok")
 
 
 def cmd_review_start(args: argparse.Namespace) -> int:
@@ -1177,7 +1296,10 @@ def _review_start(args: argparse.Namespace) -> int:
             raise OpsError("profile changes the deployed collection graph's jobs or dependencies", REFUSED)
         say(f"{graph_name}: {len(selected)} jobs; review not performed. " + ", ".join(selected))
     active = guard_active_runs(args.url, containers, args.force, "start another review")
-    guard_resource_budget(active, code, profile, overlay)
+    released = release_finished_leases(code, dry_run=args.dry_run)
+    guard_resource_budget(active, code, profile, overlay, released=released)
+    guard_host_capacity(code, profile, overlay)
+    guard_windows_codeql(code, profile, overlay)
     configuration = ROOT / "appsec-review.toml"
     if configuration.is_file():
         import review_run  # the documented helper: the image pin preflight stepwise.py also runs
@@ -1478,7 +1600,24 @@ def terminate(args: argparse.Namespace, runs: list[dict], reason: str) -> int:
     if args.dry_run:
         say("dry run: nothing terminated")
         return OK
-    return subprocess.run(command, cwd=ROOT, check=False).returncode
+    returncode = subprocess.run(command, cwd=ROOT, check=False).returncode
+    if returncode == OK:
+        release_after_stop(args.url)
+    return returncode
+
+
+def release_after_stop(url: str) -> None:
+    """Clean up what the stopped run left; the next ``review-start`` does the same if this cannot."""
+    code = by_service(stack_containers(deployment_project())).get("code-location")
+    if code is None or code.state != "running":
+        return
+    leases = ROOT / "runs" / "metadata" / "resource-admission" / "leases"
+    deadline = time.monotonic() + STOP_SETTLE_SECONDS
+    while True:
+        release_finished_leases(code)
+        if not any(leases.glob("*.json")) or active_only(list_runs(url)) or time.monotonic() >= deadline:
+            return
+        time.sleep(5)
 
 
 def describe(run: dict) -> str:
