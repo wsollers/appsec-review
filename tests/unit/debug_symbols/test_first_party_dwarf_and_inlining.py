@@ -14,6 +14,7 @@ from appsec_review.config.compiler_target import CompilerTarget
 from appsec_review.config.debug_symbols import parse_debug_symbol_settings
 from appsec_review.debug_symbols._reader_dwarf import parse_dwarf
 from appsec_review.debug_symbols.contract import Extraction, INDEX_NAME, RecordKind
+from appsec_review.debug_symbols.filtering import is_system_or_builtin_path
 from appsec_review.debug_symbols.inlining import (
     MAX_COMPILED_DEBUG_BYTES,
     MAX_COMPILED_DEBUG_RECORDS,
@@ -477,6 +478,18 @@ def test_duplicate_cmake_build_artifacts_and_static_archives_deduplicated(tmp_pa
     with sqlite3.connect(shard_path) as db:
         ep_count = db.execute("SELECT COUNT(*) FROM entities WHERE name='EndpointRecord'").fetchone()[0]
     assert ep_count == 1
+
+
+@pytest.mark.parametrize(("path", "standard_library"), [
+    ("/rustc/4d91de4e48198da2e33413efdcd9cd2cc0c46688/library/core/src/ptr/mod.rs", True),
+    ("/build/rustc-1.85-HSgzT4/rustc-1.85-1.85.1+dfsg0ubuntu2/library/std/src/sync/once.rs", True),
+    ("/build/rustc-1.85/library/alloc/src/vec/mod.rs", True),
+    ("/DDNet/src/engine/shared/rust_version.rs", False),
+    ("/build/rustc-tools/src/library/loader.rs", False),
+    ("/workspace/rustc/library/loader.rs", False),
+])
+def test_only_the_rust_toolchains_own_library_counts_as_a_system_path(path: str, standard_library: bool) -> None:
+    assert is_system_or_builtin_path(path) is standard_library
 
 
 def test_reduced_concurrency_env_clamps_extraction_workers(monkeypatch) -> None:

@@ -94,7 +94,9 @@ def test_fragmented_artifact_is_a_named_gap_not_an_extraction_abort(tmp_path, mo
 
     ranges = tuple(AddressRange(number * 2, number * 2 + 1) for number in range(501))
     expected = "address_range_limit"
-    if bound != "ranges":
+    if bound == "ranges":
+        monkeypatch.setattr(debug_symbol_index, "MAX_RANGES_PER_RECORD", 500)
+    else:
         ranges = (AddressRange(1, 16),)
         monkeypatch.setattr(debug_symbol_index,
                             "MAX_PREFIXES_PER_RECORD" if bound == "prefixes" else "MAX_LOOKUP_ROWS", 2)
@@ -116,17 +118,21 @@ def test_fragmented_artifact_is_a_named_gap_not_an_extraction_abort(tmp_path, mo
     assert (run.context.run_root / run.result["coverage"]["path"]).is_file()
 
 
-def test_fragmented_dwarf_parser_output_becomes_scoped_coverage(tmp_path, monkeypatch):
+@pytest.mark.parametrize("bound, indexed", [(500, False), (None, True)])
+def test_fragmented_dwarf_parser_output_becomes_scoped_coverage(tmp_path, monkeypatch, bound, indexed):
     from appsec_review.debug_symbols._reader_dwarf import parse_dwarf
+    from appsec_review.retrieval import debug_symbol_index
     from tests.unit.job_debug_symbol_indexing.test_extract import _run
     text = (FIXTURES / "tiny.dwarf.txt").read_text()
     intervals = "\n".join(f"[0x{index * 2:x}, 0x{index * 2 + 1:x})" for index in range(501))
     text = text.replace("DW_AT_high_pc\t(0x000000000040102f)", f"DW_AT_ranges\t(0x00\n{intervals})")
     records, gaps = parse_dwarf(text, {"max_records": 10000, "max_depth": 128})
     assert len(next(record for record in records if record.name == "entry").ranges) == 501
+    if bound is not None:
+        monkeypatch.setattr(debug_symbol_index, "MAX_RANGES_PER_RECORD", bound)
     run = _run(tmp_path, monkeypatch, reader=lambda *a, **k: Extraction(tuple(records), tuple(sorted(gaps))))
-    assert run.result["record_count"] == 0
-    assert any(gap.endswith(": address_range_limit") for gap in run.result["gaps"])
+    assert (run.result["record_count"] > 0) is indexed
+    assert any(gap.endswith(": address_range_limit") for gap in run.result["gaps"]) is not indexed
 
 
 def test_function_overlap_preserves_ambiguity_and_excludes_another_compilation_unit(tmp_path, monkeypatch):
@@ -155,6 +161,8 @@ def test_function_overlap_preserves_ambiguity_and_excludes_another_compilation_u
 
 @pytest.mark.parametrize("case", ["overbound-first", "overbound-last", "unique-overbound", "truncated-second"])
 def test_companion_identity_survives_index_bounds_through_publication(tmp_path, monkeypatch, case):
+    from appsec_review.retrieval import debug_symbol_index
+    monkeypatch.setattr(debug_symbol_index, "MAX_RANGES_PER_RECORD", 500)
     context = job_context(tmp_path)
     root = context.run_root
     # A build-ID-only ELF permits distinct companions with the same verified build ID.
@@ -179,7 +187,7 @@ def test_companion_identity_survives_index_bounds_through_publication(tmp_path, 
     intervals = "\n".join(f"[0x{index * 2:x}, 0x{index * 2 + 1:x})" for index in range(501))
     fragmented_export = native.replace(
         "DW_AT_high_pc\t(0x000000000040102f)", f"DW_AT_ranges\t(0x00\n{intervals})")
-    tool_settings = settings(tmp_path, max_output_bytes=32768)
+    tool_settings = settings(tmp_path, max_output_bytes=32768, max_dump_bytes=32768)
     parsed = []
 
     def reader(binary, debug_file, *, target, settings):

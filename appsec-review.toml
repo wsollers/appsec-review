@@ -96,7 +96,7 @@ approved_first_party_projects = []
 codeql = "codeql-2.27.0-cert-v2.62.0"
 codeql_runner = "appsec-codeql-runner-89568569"
 job_openvex_export = "openvex-export-2"
-job_debug_symbol_indexing = "debug-symbol-readers-3"
+job_debug_symbol_indexing = "debug-symbol-readers-4"
 # Build iterations dispatch and reuse nothing unless platform, build_toolchain and validation
 # resolve (jobs/build_iterations.py). platform and validation are declared only (deployment
 # owner, 2026-11-11): bump them when the application implementation or the validation contracts
@@ -1695,10 +1695,14 @@ max_artifacts = 50000
 
 [jobs.job_debug_symbol_indexing.settings.reader]
 max_input_bytes = 536870912
+# Parsed records of one program, and the raw reader dump they come from, are bounded separately.
 max_output_bytes = 268435456
+max_dump_bytes = 2147483648
 max_records = 750000
+# Records kept for the whole job, after system and third-party records are dropped.
+max_records_total = 1500000
 max_depth = 128
-timeout_seconds = 300
+timeout_seconds = 900
 # Readers run in the accepted compiler image, with the pinned native analysis image
 # as the offline compatibility environment. Host executable paths are not settings.
 

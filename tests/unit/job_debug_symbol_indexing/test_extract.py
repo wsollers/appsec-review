@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -244,7 +245,7 @@ def test_max_records_per_artifact_publishes_named_coverage_and_no_rows(tmp_path,
 
 
 def test_max_records_total_bounds_the_shard_across_artifacts(tmp_path, monkeypatch):
-    run = _run(tmp_path, monkeypatch, settings={"reader": {"max_records": 4}},
+    run = _run(tmp_path, monkeypatch, settings={"reader": {"max_records": 4, "max_records_total": 4}},
                artifacts=[("bin/one", ELF + b"1", "executable"), ("bin/two", ELF + b"2", "executable")])
     assert len(run.calls) == 2 and run.result["record_count"] == 3 and run.result["artifact_count"] == 2
     assert run.result["gaps"] == [f"{run.items[1]['artifact_identity']}: max_records_total"]
@@ -399,17 +400,7 @@ def test_non_elf_build_and_archive_artifacts_are_skipped_without_unsupported_for
 def test_max_records_total_caps_cumulative_job_records_independently_of_per_artifact_max_records(
     tmp_path, monkeypatch,
 ):
-    from appsec_review.config.debug_symbols import parse_debug_symbol_settings as real_parse
-
-    def parse_with_total(raw):
-        parsed = real_parse({k: v for k, v in raw.items() if k != "max_records_total"}
-                            if isinstance(raw, dict) else raw)
-        parsed["reader"]["max_records_total"] = 7
-        return parsed
-
-    monkeypatch.setattr("appsec_review.jobs.job_debug_symbol_indexing.job.parse_debug_symbol_settings",
-                        parse_with_total)
-    context = job_context(tmp_path, settings={"reader": {"max_records": 4}})
+    context = job_context(tmp_path, settings={"reader": {"max_records": 4, "max_records_total": 7}})
     items = [
         artifact(context.run_root, "build/a.cpp.o", ELF + b"a", "object"),
         artifact(context.run_root, "build/b.cpp.o", ELF + b"b", "object"),
@@ -428,3 +419,37 @@ def test_max_records_total_caps_cumulative_job_records_independently_of_per_arti
         (items[1]["artifact_identity"], "complete", None),
         (items[2]["artifact_identity"], "unavailable", "max_records_total"),
     }
+
+
+def test_read_ahead_holds_few_binaries_in_memory_and_reads_each_once(tmp_path, monkeypatch):
+    from appsec_review.debug_symbols import readers
+    from appsec_review.jobs.job_debug_symbol_indexing import job as job_module
+
+    held, peak, read, lock = set(), [], [], threading.Lock()
+
+    def read_symbols(binary, debug_file, **kwargs):
+        with lock:
+            read.append(binary.read_bytes())
+            held.add(read[-1])
+            peak.append(len(held))
+        return Extraction((SymbolRecord("fn", RecordKind.SYMBOL, read[-1].hex()),), (), "reader@1:1")
+
+    def index_symbols(result, **kwargs):
+        with lock:
+            held.discard(bytes.fromhex(result.records[0].name))
+        return result, {}, [], 0, 0
+
+    read_symbols.__module__ = readers.__name__
+    monkeypatch.setattr(readers, "extract_symbols", read_symbols)
+    monkeypatch.setattr(job_module, "filter_extraction_records", index_symbols)
+    monkeypatch.setattr(job_module, "execution_plan", lambda *args: {})
+    monkeypatch.setattr(job_module, "ContainerExporter",
+                        lambda *args, **kwargs: SimpleNamespace(attempts=[{"outcome": "succeeded"}]))
+    context = job_context(tmp_path)
+    items = [artifact(context.run_root, f"bin/tool-{index}", ELF + bytes([index % 11])) for index in range(13)]
+    job = job_module.build_job()
+    decision = decide(monkeypatch, job, context, accepted_inputs(items, manifest(context.run_root)))
+    result = handlers(job)["extract.clang_dwarf"](unit(context, "extract.clang_dwarf", {"decide.target": decision}))
+    assert result["artifact_count"] == 13 and result["record_count"] == 11
+    assert sorted(read) == sorted({ELF + bytes([index]) for index in range(11)}), "two copies are never read again"
+    assert 1 < max(peak) <= job_module._READ_AHEAD_ARTIFACTS

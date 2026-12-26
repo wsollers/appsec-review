@@ -17,16 +17,19 @@ import time
 from typing import Any, Mapping, Protocol, Sequence
 
 from appsec_review.config.compiler_target import CompilerTarget
-from appsec_review.debug_symbols.contract import Extraction, SymbolIntegrityError, selected_path
+from appsec_review.debug_symbols.contract import (
+    Extraction, RetainedDump, SymbolIntegrityError, selected_path,
+)
 from appsec_review.debug_symbols._reader_binary import ReaderFailure, pdb_identity, pe, verify_elf
 
 
 _DEFAULTS = {
     "max_input_bytes": 536_870_912,
     "max_output_bytes": 268_435_456,
+    "max_dump_bytes": 2_147_483_648,
     "max_records": 750_000,
     "max_depth": 128,
-    "timeout_seconds": 300,
+    "timeout_seconds": 900,
 }
 
 _COMPACT_JSON_ENCODER = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
@@ -59,7 +62,7 @@ class SymbolExporter(Protocol):
     identity: str
 
     def __call__(self, name: str, arguments: Sequence[str], source: Path, *,
-                 timeout_seconds: float, max_output_bytes: int) -> bytes: ...
+                 timeout_seconds: float, max_output_bytes: int) -> RetainedDump | bytes: ...
 
 
 def _limits(settings: Mapping[str, Any]) -> dict[str, int | float]:
@@ -86,6 +89,13 @@ def _read(path: Path, maximum: int) -> bytes:
     if len(data) > maximum:
         raise ReaderFailure("input_limit")
     return data
+
+
+def _retained_text(dump: RetainedDump) -> str:
+    data = dump.path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != dump.sha256:
+        raise SymbolIntegrityError("debug-symbol retained export changed")
+    return data.decode("utf-8", "strict")
 
 
 def _tool(settings: Mapping[str, Any], name: str) -> Path:
@@ -183,6 +193,8 @@ def extract_symbols(
     selected_path(target)
     limits = _limits(settings)
     name = "llvm_dwarfdump" if target is CompilerTarget.CLANG else "llvm_pdbutil"
+    # The DWARF parser streams its dump; the PDB parser holds the whole dump in memory.
+    dump_limit = limits["max_dump_bytes" if target is CompilerTarget.CLANG else "max_output_bytes"]
     started = time.monotonic()
     try:
         format_gaps = set()
@@ -205,29 +217,34 @@ def extract_symbols(
         if exporter is not None:
             output = exporter(name, args, exporter_input.resolve(),
                               timeout_seconds=limits["timeout_seconds"],
-                              max_output_bytes=limits["max_output_bytes"])
+                              max_output_bytes=dump_limit)
             started = time.monotonic()
         else:
             executable = _tool(settings, name)
             output = (runner or _run)(
                 [str(executable), *args, str(exporter_input.resolve())],
                 timeout_seconds=limits["timeout_seconds"],
-                max_output_bytes=limits["max_output_bytes"],
+                max_output_bytes=dump_limit,
             )
         if isinstance(output, str):
             output = output.encode("utf-8")
-        if not isinstance(output, bytes):
+        if not isinstance(output, (bytes, RetainedDump)):
             raise ReaderFailure("malformed_tool_output")
-        if len(output) > limits["max_output_bytes"]:
+        if (len(output) if isinstance(output, bytes) else output.size_bytes) > dump_limit:
             raise ReaderFailure("output_limit")
         if time.monotonic() - started > limits["timeout_seconds"]:
             raise ReaderFailure("tool_timeout")
-        text = output.decode("utf-8", "strict")
         if target is CompilerTarget.CLANG:
             from appsec_review.debug_symbols._reader_dwarf import parse_dwarf
-            records, gaps = parse_dwarf(text, limits)
+            if isinstance(output, RetainedDump):
+                with output.path.open("rb") as stream:
+                    records, gaps = parse_dwarf(stream, limits, expected_sha256=output.sha256)
+            else:
+                records, gaps = parse_dwarf(output.decode("utf-8", "strict"), limits)
         else:
             from appsec_review.debug_symbols._reader_pdb import parse_pdb
+            text = (_retained_text(output) if isinstance(output, RetainedDump)
+                    else output.decode("utf-8", "strict"))
             records, gaps = parse_pdb(text, pe_image, limits, native_pdb=debug)
         gaps.update(format_gaps)
         if time.monotonic() - started > limits["timeout_seconds"]:

@@ -10,6 +10,7 @@ TOOLS = {"llvm_dwarfdump": "/usr/bin/llvm-dwarfdump-18",
          "llvm_pdbutil": "/usr/bin/llvm-pdbutil-18"}
 ARGUMENTS = {"llvm_dwarfdump": ("--debug-info", "--debug-line", "--debug-ranges", "--debug-rnglists"),
              "llvm_pdbutil": ("pdb2yaml", "--all")}
+MAX_DUMP_BYTES = 4294967296
 
 
 def export(name: str, source: Path, output: Path, maximum: int, timeout: float) -> int:
@@ -32,7 +33,7 @@ def export(name: str, source: Path, output: Path, maximum: int, timeout: float) 
 
 if __name__ == "__main__":
     name, maximum, timeout = sys.argv[1:]
-    if name not in TOOLS or not 0 < int(maximum) <= 268435456 or not 0 < float(timeout) <= 1800:
+    if name not in TOOLS or not 0 < int(maximum) <= MAX_DUMP_BYTES or not 0 < float(timeout) <= 1800:
         raise SystemExit(46)
     raise SystemExit(export(name, Path("/target"), Path("/scratch/export.bin"),
                             int(maximum), float(timeout)))

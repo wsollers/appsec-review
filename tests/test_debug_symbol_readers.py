@@ -1061,3 +1061,72 @@ def test_dwarf_type_name_memoization_preserves_signatures_and_depth_bounds():
     # Even after 0x10 is memoized at top level for "first", "second" reaches depth 4 via 0x20 -> 0x10 -> 0x11 -> 0x12 -> 0x13.
     with pytest.raises(ReaderFailure, match="depth_limit"):
         parse_dwarf(dwarf_text, {"max_records": 1000, "max_depth": 4})
+
+
+def test_dwarf_dump_streamed_from_disk_matches_the_text_parse_and_is_hash_checked(tmp_path):
+    from appsec_review.debug_symbols.contract import RetainedDump, SymbolIntegrityError
+
+    data = (FIXTURES / "tiny.dwarf.txt").read_bytes()
+    path = tmp_path / "export.bin"
+    path.write_bytes(data)
+
+    def read(output, **changes):
+        class Exporter:
+            identity = "llvm_dwarfdump@sha256:fixture:2.0.0"
+
+            def __call__(self, name, arguments, source, *, timeout_seconds, max_output_bytes):
+                return output
+
+        return extract_symbols(FIXTURES / "tiny.elf", None, target=CompilerTarget.CLANG,
+                               settings=settings(tmp_path, **changes), exporter=Exporter())
+
+    retained = RetainedDump(path, hashlib.sha256(data).hexdigest(), len(data))
+    streamed = read(retained)
+    assert streamed.records and streamed == read(data)
+    assert read(retained, max_dump_bytes=len(data) - 1).gaps == ("output_limit",)
+    with pytest.raises(SymbolIntegrityError, match="retained export changed"):
+        read(RetainedDump(path, "0" * 64, len(data)))
+
+
+def test_dwarf_dump_limit_does_not_raise_the_parsed_record_limit(tmp_path):
+    result = extract_symbols(FIXTURES / "tiny.elf", None, target=CompilerTarget.CLANG,
+                             settings=settings(tmp_path, max_output_bytes=64, max_dump_bytes=2_000_000),
+                             runner=fixture_runner("tiny.dwarf.txt"))
+    assert (result.records, result.gaps) == ((), ("output_limit",))
+
+
+def test_dwarf_references_resolve_across_compile_units_in_both_directions():
+    from appsec_review.debug_symbols._reader_dwarf import parse_dwarf
+
+    def compile_unit(offset, name, body):
+        return f"""0x{offset:08x}: Compile Unit: length = 0x00000040, format = DWARF32, version = 0x0005, unit_type = DW_UT_compile, abbr_offset = 0x0000, addr_size = 0x08
+
+0x{offset + 12:08x}: DW_TAG_compile_unit
+              DW_AT_name	("{name}")
+
+{body}
+0x{offset + 0x3f:08x}:   NULL
+
+"""
+
+    dump = ("file format elf64-x86-64\n\n.debug_info contents:\n"
+            + compile_unit(0x00, "a.cpp", """0x00000010:   DW_TAG_base_type
+                DW_AT_name	("int")
+                DW_AT_byte_size	(0x04)
+
+0x00000020:   DW_TAG_subprogram
+                DW_AT_name	("forward")
+                DW_AT_type	(0x00000090)
+""")
+            + compile_unit(0x80, "b.cpp", """0x00000090:   DW_TAG_base_type
+                DW_AT_name	("long")
+                DW_AT_byte_size	(0x08)
+
+0x000000a0:   DW_TAG_subprogram
+                DW_AT_name	("backward")
+                DW_AT_type	(0x00000010)
+""")
+            + ".debug_line contents:\n\n.debug_ranges contents:\n\n.debug_rnglists contents:\n")
+    records, _ = parse_dwarf(dump, {"max_records": 100, "max_depth": 8})
+    types = {row.name: row.data["signature"]["return_type"] for row in records if row.kind is RecordKind.SYMBOL}
+    assert types == {"forward": "long", "backward": "int"}

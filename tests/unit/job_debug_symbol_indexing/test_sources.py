@@ -16,10 +16,10 @@ from tests.unit.job_debug_symbol_indexing.support import SNAPSHOT, job_context, 
 CONTENT = b"int main() {\n  return 0;\n}\n"
 
 
-def _sources(tmp_path, shards, *, max_input_bytes=4096, max_records=100):
+def _sources(tmp_path, shards, *, max_input_bytes=4096, max_records=100, path_maps=()):
     context = job_context(tmp_path)
     upstream = manifest(context.run_root, shards)
-    decision = {"upstream_manifest": upstream,
+    decision = {"upstream_manifest": upstream, "source_path_maps": path_maps,
                 "settings": {"reader": {"max_input_bytes": max_input_bytes, "max_records": max_records}}}
     return _Sources(unit(context, "extract.clang_dwarf"), decision), context
 
@@ -162,3 +162,26 @@ def test_workspace_path_resolution_verifies_run_owned_checksumless_spans_and_rej
     assert sources.resolve(SourceSpan("/workspace/src/request.cpp", 99, 1), allow_workspace_path=True) == (
         None, "source_line_out_of_bounds"
     )
+
+
+def test_paths_rewritten_by_compiler_prefix_maps_resolve_only_when_one_accepted_source_fits(tmp_path: Path) -> None:
+    run_root = tmp_path / "2026-11-13-0001"
+    shards = [source_shard(run_root, content, path=path) for path, content in (
+        ("src/game.cpp", b"int game;\n"), ("build/src/generated.cpp", b"int generated;\n"),
+        ("src/twice.cpp", b"int one;\n"), ("build/src/twice.cpp", b"int two;\n"))]
+    sources, _ = _sources(tmp_path, shards, path_maps=[["/workspace", "/DDNet"], ["/workspace/build", "/DDNet"]])
+
+    def resolve(path, comp_dir=None):
+        row, gap = sources.resolve(SourceSpan(path, 1, 1), allow_workspace_path=True, comp_dir=comp_dir)
+        return (row["path"], row["source_mapping"]) if row else gap
+
+    assert resolve("/DDNet/src/game.cpp") == ("src/game.cpp", "workspace-verified")
+    assert resolve("src/game.cpp", "/DDNet") == ("src/game.cpp", "workspace-verified")
+    assert resolve("/DDNet/src/generated.cpp") == ("build/src/generated.cpp", "workspace-verified")
+    assert resolve("/workspace/src/twice.cpp") == ("src/twice.cpp", "workspace-verified")
+    assert resolve("/DDNet/src/twice.cpp") == "source_path_ambiguous"
+    assert resolve("/DDNet/src/missing.cpp") == "source_mapping_unverified: workspace source unavailable"
+    assert resolve("/DDNet_other/src/game.cpp") == "source_mapping_unverified: external source path"
+    assert resolve("/DDNet/../src/game.cpp") == "source_mapping_unverified: external source path"
+    assert sources.resolve(SourceSpan("/DDNet/src/game.cpp", 1, 1), allow_workspace_path=False) == (
+        None, "source_mapping_unverified: checksum unavailable")
