@@ -61,6 +61,10 @@ class _QueryWork:
 _QUERY: ContextVar[_QueryWork | None] = ContextVar("appsec_retrieval_query", default=None)
 
 
+def query_active() -> bool:
+    return _QUERY.get() is not None
+
+
 _DEFAULT_SQLITE_CONNECT = sqlite3.connect
 
 

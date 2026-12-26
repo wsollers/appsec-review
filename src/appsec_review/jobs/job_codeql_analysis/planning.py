@@ -276,6 +276,17 @@ _LANGUAGE_TO_FAMILY: Mapping[str, str] = {
 }
 
 
+def _external_db_path(raw: Any) -> str:
+    """Accept a repository ``data/`` import or a ``run:jobs/`` database captured by this run's own build."""
+    captured = isinstance(raw, str) and raw.startswith("run:")
+    base, minimum = ("jobs", 3) if captured else ("data", 2)
+    if isinstance(raw, str) and raw and "\\" not in raw and "\0" not in raw:
+        path = PurePosixPath(raw.removeprefix("run:") if captured else raw)
+        if not path.is_absolute() and ".." not in path.parts and len(path.parts) >= minimum and path.parts[0] == base:
+            return f"run:{path.as_posix()}" if captured else path.as_posix()
+    raise ValueError("CodeQL external database path must be a relative POSIX path under data/ or run:jobs/")
+
+
 def _external_db_fields(item: Any, index: int) -> tuple[str, str, str, str, str | None, str | None, int]:
     if isinstance(item, Mapping):
         raw_lang = item.get("language")
@@ -295,18 +306,14 @@ def _external_db_fields(item: Any, index: int) -> tuple[str, str, str, str, str 
         raw_min = getattr(item, "min_compiled_files", 0)
     if not isinstance(raw_lang, str) or not raw_lang:
         raise ValueError("CodeQL external database language is invalid")
-    if not isinstance(raw_path, str) or not raw_path or "\\" in raw_path:
-        raise ValueError("CodeQL external database path must be a relative POSIX path under data/")
-    rel_path = PurePosixPath(raw_path)
-    if rel_path.is_absolute() or ".." in rel_path.parts or len(rel_path.parts) < 2 or rel_path.parts[0] != "data":
-        raise ValueError("CodeQL external database path must be a relative POSIX path under data/")
+    ext_path = _external_db_path(raw_path)
     ext_id = str(raw_id) if raw_id is not None else f"{raw_lang}-{index + 1}"
     ext_root = _path(raw_root if raw_root is not None else ".")
     ext_prefix = str(raw_prefix) if isinstance(raw_prefix, str) and raw_prefix.strip() else None
     ext_tree = str(raw_tree) if isinstance(raw_tree, str) and raw_tree.strip() else None
     if type(raw_min) is not int or raw_min < 0:
         raise ValueError("CodeQL external database min_compiled_files must be a non-negative integer")
-    return ext_id, raw_lang, rel_path.as_posix(), ext_root, ext_prefix, ext_tree, raw_min
+    return ext_id, raw_lang, ext_path, ext_root, ext_prefix, ext_tree, raw_min
 
 
 def _scope(*, language: str, source_languages: Iterable[str], mode: str, root: str,

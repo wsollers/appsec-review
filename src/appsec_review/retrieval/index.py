@@ -1219,6 +1219,7 @@ def _load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | N
     sel_identity: str | None = None
     admitted_shard_paths: dict[tuple[str, str], Path] = dict(ancestor_shard_paths)
     external_relations: list[tuple[str, tuple[str, ...], str]] = []
+    pending: list[Mapping[str, Any]] = []
     for raw in document.get("indexes", []):
         count_work("shard_references")
         if selection is not None and (not isinstance(raw, Mapping)
@@ -1243,26 +1244,11 @@ def _load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | N
             )
             database.close()
             continue
-        candidate = _verify_payload_publication(run_root, identity)
-        summary_shard_key = (identity.relative_path, identity.sha256)
-        summary_key = ("shard", canonical_json({
-            "identity": raw, "target_snapshot": document.get("target_snapshot"),
-            "swift_enabled": swift_enabled,
-        }).decode("utf-8"), identity.sha256)
-        if validation is not None and summary_key in validation.records:
-            cached_relations = validation.records[summary_key]
-            admitted_shard_paths[summary_shard_key] = candidate
-            external_relations.extend(cached_relations)
-            continue
-        count_work("shard_validations")
-        uri = f"file:{candidate.as_posix()}?mode=ro&immutable=1"
-        with closing(connect_shard(uri)) as database:
-            shard_relations = _validate_payload_database(
-                run_root, database, identity, document, swift_enabled=swift_enabled)
-            admitted_shard_paths[summary_shard_key] = candidate
-            external_relations.extend(shard_relations)
-            if validation is not None:
-                validation.records[summary_key] = shard_relations
+        pending.append(raw)
+    for shard_path_key, candidate, shard_relations in _verified_shard_payloads(
+            run_root, pending, document, swift_enabled=swift_enabled):
+        admitted_shard_paths[shard_path_key] = candidate
+        external_relations.extend(shard_relations)
     if selection is None and external_relations:
         unresolved_endpoints = _resolve_external_endpoints(admitted_shard_paths.values(), external_relations)
         if unresolved_endpoints:
@@ -1400,9 +1386,68 @@ def _verify_payload_publication(run_root: Path, identity: IndexIdentity) -> Path
     return candidate
 
 
+_SHARD_VALIDATION_WORKERS = 4
+_SHARD_MMAP_BYTES = 2 * 1024 ** 3
+
+_ShardPayload = tuple[tuple[str, str], Path, tuple[tuple[str, tuple[str, ...], str], ...]]
+_ShardVerification = tuple[_ShardPayload, "ValidationContext | None"]
+
+
+def _verified_shard_payload(run_root: Path, raw: Mapping[str, Any], manifest: Mapping[str, Any], *,
+                            swift_enabled: bool) -> _ShardVerification:
+    from appsec_review.observability.spans import count_work
+    from appsec_review.storage.validation import current_validation
+    identity = IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))})
+    candidate = _verify_payload_publication(run_root, identity)
+    path_key = (identity.relative_path, identity.sha256)
+    summary_key = ("shard", canonical_json({
+        "identity": raw, "target_snapshot": manifest.get("target_snapshot"),
+        "swift_enabled": swift_enabled,
+    }).decode("utf-8"), identity.sha256)
+    validation = current_validation(run_root)
+    if validation is not None and summary_key in validation.records:
+        return (path_key, candidate, validation.records[summary_key]), validation
+    count_work("shard_validations")
+    with closing(connect_shard(f"file:{candidate.as_posix()}?mode=ro&immutable=1")) as database:
+        relations = _validate_payload_database(run_root, database, identity, manifest, swift_enabled=swift_enabled)
+    if validation is not None:
+        validation.records[summary_key] = relations
+    return (path_key, candidate, relations), validation
+
+
+def _verified_shard_payloads(run_root: Path, shards: Sequence[Mapping[str, Any]], manifest: Mapping[str, Any], *,
+                             swift_enabled: bool) -> Iterable[_ShardPayload]:
+    """Verify whole shards, several at once, and yield the results in manifest order."""
+    from appsec_review.observability.inventory import inventory_active
+    from appsec_review.retrieval._query_work import query_active
+    from appsec_review.storage.shared import PublicationThreadPoolExecutor
+    from appsec_review.storage.validation import current_validation
+    # The per-query recorders belong to the calling thread.
+    if len(shards) < 2 or inventory_active() or query_active():
+        for raw in shards:
+            yield _verified_shard_payload(run_root, raw, manifest, swift_enabled=swift_enabled)[0]
+        return
+    validation = current_validation(run_root)
+    with PublicationThreadPoolExecutor(max_workers=min(_SHARD_VALIDATION_WORKERS, len(shards)),
+                                       thread_name_prefix="shard-validation") as pool:
+        futures = [pool.submit(_verified_shard_payload, run_root, raw, manifest, swift_enabled=swift_enabled)
+                   for raw in shards]
+        try:
+            for future in futures:
+                payload, worker_validation = future.result()
+                if validation is not None and worker_validation is not None:
+                    validation.adopt(worker_validation)
+                yield payload
+        finally:
+            for future in futures:
+                future.cancel()
+
+
 def _validate_payload_database(run_root: Path, database: sqlite3.Connection, identity: IndexIdentity,
                                manifest: Mapping[str, Any], *, swift_enabled: bool,
                                selection: IndexSelection | None = None, custody_rows=None):
+    # Mapped pages stay in the reclaimable file cache; the default page cache rereads large shards.
+    database.execute(f"PRAGMA mmap_size={_SHARD_MMAP_BYTES}")
     metadata = dict(database.execute("SELECT key, value FROM metadata"))
     if (metadata.get("schema"), metadata.get("name"), metadata.get("fingerprint"),
             metadata.get("shard_id", "default")) != (
@@ -1433,20 +1478,18 @@ def _validate_payload_database(run_root: Path, database: sqlite3.Connection, ide
             reject_swift_derived(json.loads(str(payload_json)), enabled=False,
                                  context=f"index {identity.name}/{identity.shard_id}")
     # The database resolves the endpoints; a set of every identity grows with the shard.
-    entity_count = int(database.execute("SELECT COUNT(DISTINCT identity) FROM entities").fetchone()[0])
-    relation_count = 0
     external_relations: list[tuple[str, tuple[str, ...], str]] = []
     for relation_id, source_id, target_id, source_known, target_known in database.execute(
             "SELECT relation_id, source_id, target_id, "
-            "EXISTS (SELECT 1 FROM entities WHERE identity = relations.source_id), "
-            "EXISTS (SELECT 1 FROM entities WHERE identity = relations.target_id) FROM relations"):
-        relation_count += 1
-        if source_known and target_known:
-            continue
+            "EXISTS (SELECT 1 FROM entities WHERE identity = relations.source_id) AS source_known, "
+            "EXISTS (SELECT 1 FROM entities WHERE identity = relations.target_id) AS target_known "
+            "FROM relations WHERE NOT (source_known AND target_known)"):
         missing = tuple(dict.fromkeys(
             str(endpoint) for endpoint, known in ((source_id, source_known), (target_id, target_known)) if not known))
         external_relations.append((str(relation_id), missing, identity.shard_id))
-    if selection is not None and (entity_count, relation_count) != (
+    if selection is not None and (
+            database.execute("SELECT COUNT(DISTINCT identity) FROM entities").fetchone()[0],
+            database.execute("SELECT COUNT(*) FROM relations").fetchone()[0]) != (
             sum(json.loads(metadata.get("entity_kind_counts", "{}")).values()),
             sum(json.loads(metadata.get("relation_kind_counts", "{}")).values())):
         raise ValueError(f"selected index row counts contradict metadata: {identity.name}/{identity.shard_id}")

@@ -838,7 +838,6 @@ def test_pipeline_skips_unrelated_shard_validation_rehashes_once_and_rejects_con
     )
     claimed_sha = file_sha256(claimed_manifest_path)
 
-    from appsec_review.jobs.job_code_graph_index import job as cg_job
     from appsec_review.retrieval import index as retrieval_index
 
     real_sha256 = validation_mod.file_sha256
@@ -861,7 +860,6 @@ def test_pipeline_skips_unrelated_shard_validation_rehashes_once_and_rejects_con
 
     monkeypatch.setattr(validation_mod, "file_sha256", _counting_sha256)
     monkeypatch.setattr(retrieval_index, "_validate_payload_database", _spy_validate)
-    monkeypatch.setattr(cg_job, "_validate_payload_database", _spy_validate)
 
     outcome = _execute_units(
         staged,

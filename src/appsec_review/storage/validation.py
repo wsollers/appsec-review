@@ -63,6 +63,15 @@ class ValidationContext:
             snapshot=self.snapshot.copy() if self.snapshot is not None else None,
         )
 
+    def adopt(self, worker: "ValidationContext") -> None:
+        """Take over what a worker thread verified in its private copy of this context."""
+        if worker is self:
+            return
+        with self.lock:
+            self.hashes.update(worker.hashes)
+            self.aliases.update(worker.aliases)
+            self.records.update(worker.records)
+
     def _resolved(self, path: Path) -> Path:
         real = os.path.realpath(path)
         if real == self._run_root_real or not real.startswith(self._run_root_prefix):

@@ -492,6 +492,37 @@ def test_build_codeql_plan_creates_distinct_imported_scopes_without_false_gaps()
     assert not any("no matching accepted build receipt" in g for g in plan_with_win.gaps)
 
 
+def _captured_plan(path: str):
+    return build_codeql_plan(
+        source_fingerprint="snap-captured",
+        files=({"path": "src/client.cpp", "sha256": "1" * 64, "size_bytes": 50},),
+        receipts=(),
+        supported_extractors=("cpp",),
+        source_image_id=SOURCE_IMAGE_ID,
+        language_modes={"cpp": "build"},
+        external_databases=({"id": "client", "language": "cpp", "path": path},),
+    )
+
+
+def test_build_codeql_plan_accepts_a_database_captured_by_this_runs_build() -> None:
+    path = "run:jobs/job_project_build/default/attempt_0001/out/client/codeql-db"
+    plan = _captured_plan(path)
+    assert plan.gaps == ()
+    assert [(scope.mode, scope.external_database_path) for scope in plan.scopes] == [("imported", path)]
+    assert tuple(_scope_from(raw) for raw in plan.as_dict()["scopes"]) == plan.scopes
+
+
+@pytest.mark.parametrize(
+    "path",
+    ("run:data/codeql-db", "run:jobs/../data/db", "run:/jobs/build/db", "run:jobs/build",
+     "jobs/build/db", "run:jobs\\build\\db"),
+    ids=("not-jobs", "parent", "absolute", "short", "no-prefix", "backslash"),
+)
+def test_build_codeql_plan_rejects_captured_paths_outside_the_runs_jobs(path: str) -> None:
+    with pytest.raises(ValueError, match="external database path"):
+        _captured_plan(path)
+
+
 def test_database_one_import_accepts_finalized_db_and_rejects_unfinalized_symlinks_and_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

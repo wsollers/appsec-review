@@ -115,11 +115,14 @@ class LoggedList(Sequence[Any]):
     def __init__(self, file: SpillFile, values: Iterable[Any] = ()):
         self._file = file
         self._handles = array("Q")
-        for value in values:
-            self.append(value)
+        self.extend(values)
 
     def append(self, value: Any) -> None:
         self._handles.append(self._file.append(_dumps(value)))
+
+    def extend(self, values: Iterable[Any]) -> None:
+        for value in values:
+            self.append(value)
 
     def __len__(self) -> int:
         return len(self._handles)

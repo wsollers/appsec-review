@@ -32,7 +32,6 @@ from __future__ import annotations
 from functools import partial
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from contextlib import closing
 from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import asdict
 import hashlib
@@ -50,21 +49,19 @@ from appsec_review.graph.normalize import COLUMNS_PATH, EXPORT_UPSTREAM_INDEX, n
 from appsec_review.graph.scorecard import assemble_scorecard, render_scorecard, scope_scorecard
 from appsec_review.graph.settings import RunConfigurationError, run_configuration
 from appsec_review.indexing.store import ShardSet
-from appsec_review.observability.spans import count_work
 from appsec_review.retrieval import IndexIdentity, write_manifest
-from appsec_review.retrieval._query_work import connect_shard
 from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import (
     IndexSelection,
     _resolve_external_endpoints,
-    _validate_payload_database,
+    _verified_shard_payloads,
     _verify_payload_publication,
     load_verified_manifest,
 )
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
-from appsec_review.storage import atomic_json, canonical_json, file_sha256
-from appsec_review.storage.validation import current_validation, validation_scope
+from appsec_review.storage import atomic_json, file_sha256
+from appsec_review.storage.validation import validation_scope
 from appsec_review.swift_policy import swift_enabled_from_run
 
 from . import scopes as s
@@ -162,32 +159,12 @@ def _verify_shards(
     if not shards:
         return
     swift_enabled = swift_enabled_from_run(run_root)
-    validation = current_validation(run_root)
     admitted_paths: dict[tuple[str, str], Path] = {}
     external_relations: list[tuple[str, tuple[str, ...], str]] = []
-    for raw in shards:
-        identity = IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))})
-        candidate = _verify_payload_publication(run_root, identity)
-        summary_shard_key = (identity.relative_path, identity.sha256)
-        summary_key = ("shard", canonical_json({
-            "identity": raw,
-            "target_snapshot": manifest.get("target_snapshot"),
-            "swift_enabled": swift_enabled,
-        }).decode("utf-8"), identity.sha256)
-        if validation is not None and summary_key in validation.records:
-            cached_relations = validation.records[summary_key]
-            admitted_paths[summary_shard_key] = candidate
-            external_relations.extend(cached_relations)
-            continue
-        count_work("shard_validations")
-        uri = f"file:{candidate.as_posix()}?mode=ro&immutable=1"
-        with closing(connect_shard(uri)) as database:
-            shard_relations = _validate_payload_database(
-                run_root, database, identity, manifest, swift_enabled=swift_enabled)
-        admitted_paths[summary_shard_key] = candidate
+    for shard_path_key, candidate, shard_relations in _verified_shard_payloads(
+            run_root, shards, manifest, swift_enabled=swift_enabled):
+        admitted_paths[shard_path_key] = candidate
         external_relations.extend(shard_relations)
-        if validation is not None:
-            validation.records[summary_key] = shard_relations
     if external_relations:
         def _candidate_paths() -> Iterable[Path]:
             yield from admitted_paths.values()
