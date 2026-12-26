@@ -186,7 +186,7 @@ gaps on the `sink_site` coverage row; the per-scope summary is under `cross_chec
 ## Sink classification
 
 `normalize.scopes` classifies every `sink_site` once, through the catalog
-(`rules/codeql-graph-export/catalog.json`, `appsec-review/graph-catalog/1` revision 3): API rules first,
+(`rules/codeql-graph-export/catalog.json`, `appsec-review/graph-catalog/1` revision 4): API rules first,
 then CodeQL model rules. A `dataflow_path` copies its sink site's `sink_class` and `cwe_family` into
 `result.sink` and is `direct_eligible` exactly when that sink site is classified; the path does not
 classify again, so the two can never disagree. Since T-5017 the network and file output sinks `send`,

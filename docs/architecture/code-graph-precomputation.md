@@ -1159,9 +1159,10 @@ is not written, because no live run has happened.
 - **Configured caps.** `RetrievalCore` reads `jobs.job_code_graph_index.settings.graph` from the
   run-bound resolved configuration (`graph/settings.py`), so review cells, scoring and MCP sessions
   enforce the configured `max_call_depth`; defaults apply only when the run binds no such table.
-- **Catalog pin.** `job_code_graph_index` fails its load unit with an `IntegrityError` unless the
-  catalog equals `jobs.job_codeql_analysis.settings.languages.<language>.export_queries.catalog_sha256`
-  of the run-bound configuration for every exported language.
+- **Catalog pin.** `job_code_graph_index` compares the catalog's release id with
+  `review_policy.releases.graph_catalog` of the run-bound configuration (`undeclared` by default) and
+  fails with an `IntegrityError` when they differ or the run has no bound configuration. It does not
+  compare the catalog file's hash with the `export_queries.catalog_sha256` pins.
 - **Dropped secondary shards.** `job_codeql_analysis` publishes a manifest of its own shards only,
   so clangd/IR/AST shards were invisible to the graph job in a real run and cross-check was always
   `not_covered`. The graph job now restores them from the accepted `job_cpp_symbol_index` and

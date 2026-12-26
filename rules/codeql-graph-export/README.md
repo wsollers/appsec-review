@@ -204,7 +204,10 @@ match. A row that no rule matches is `unclassified` and is never `direct_eligibl
 sinks `send`, `sendto`, `sendmsg`, `write` and `writev` are API rules of class `network_output`
 and `fwrite` is `file_write` (catalog revision 2, T-5017). Revision 3 adds the headers in which the
 Microsoft C runtime declares `memcpy`, `memmove` and `memset` (`vcruntime_string.h`) and `write`
-(`corecrt_io.h`, class `file_write`, because sockets are not C runtime file descriptors there).
+(`corecrt_io.h`, class `file_write`, because sockets are not C runtime file descriptors there). Revision 4 adds `corecrt_memory.h`
+(the bounded `memcpy` template), `process.h` (`execv`, `execvp`), `corecrt_io.h` for `open`, `unlink`
+and the `file` source `read`, and `winsock.h` and `winsock2.h` for `send`, `sendto` and the `remote`
+sources `recv` and `recvfrom`.
 Because an API match suppresses every model match on the same call, these rows export with
 `model = "api"` from the pack, and a recording made before revision 2 still classifies them through
 the API tier. The catalog deliberately has no

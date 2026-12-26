@@ -1,6 +1,6 @@
 {
   "schema": "appsec-review/graph-catalog/1",
-  "revision": 3,
+  "revision": 4,
   "attacker_reachable_sources": [
     "argv",
     "environment",
@@ -71,6 +71,7 @@
           "match": {
             "api": "memcpy",
             "declared_in": [
+              "corecrt_memory.h",
               "cstring",
               "string.h",
               "vcruntime_string.h"
@@ -152,6 +153,7 @@
           "match": {
             "api": "execv",
             "declared_in": [
+              "process.h",
               "unistd.h"
             ],
             "argument_index": 0
@@ -164,6 +166,7 @@
           "match": {
             "api": "execvp",
             "declared_in": [
+              "process.h",
               "unistd.h"
             ],
             "argument_index": 0
@@ -189,6 +192,7 @@
           "match": {
             "api": "open",
             "declared_in": [
+              "corecrt_io.h",
               "fcntl.h"
             ],
             "argument_index": 0
@@ -201,6 +205,7 @@
           "match": {
             "api": "unlink",
             "declared_in": [
+              "corecrt_io.h",
               "unistd.h"
             ],
             "argument_index": 0
@@ -275,6 +280,7 @@
             "api": "send",
             "declared_in": [
               "socket.h",
+              "winsock.h",
               "winsock2.h"
             ],
             "argument_index": 1
@@ -288,6 +294,7 @@
             "api": "sendto",
             "declared_in": [
               "socket.h",
+              "winsock.h",
               "winsock2.h"
             ],
             "argument_index": 1
@@ -451,6 +458,7 @@
           "match": {
             "api": "read",
             "declared_in": [
+              "corecrt_io.h",
               "unistd.h"
             ],
             "index": 1
@@ -462,7 +470,9 @@
           "match": {
             "api": "recv",
             "declared_in": [
-              "socket.h"
+              "socket.h",
+              "winsock.h",
+              "winsock2.h"
             ],
             "index": 1
           },
@@ -473,7 +483,9 @@
           "match": {
             "api": "recvfrom",
             "declared_in": [
-              "socket.h"
+              "socket.h",
+              "winsock.h",
+              "winsock2.h"
             ],
             "index": 1
           },
