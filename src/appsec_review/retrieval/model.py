@@ -277,6 +277,28 @@ _SECRET_VALUE_RE = re.compile(
     r"|:\s*['\"][^'\"\r\n]{4,}['\"]))"
 )
 
+# Every match of ``_SECRET_VALUE_RE`` in ASCII text contains one of these, or "://" with "@".
+_SECRET_VALUE_MARKS = (
+    "sk_live_", "sk_test_", "rk_live_", "sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-",
+    "AKIA", "ASIA", "xox", "AIza", "npm_", "pypi-", "eyJ",
+)
+_SECRET_VALUE_WORDS = (
+    "private key", "authorization", "bearer", "api-key", "api_key", "apikey", "password", "passwd", "pwd",
+    "secret", "token", "private-key", "private_key", "privatekey", "access-key", "access_key", "accesskey",
+    "connection-string", "connection_string", "connectionstring",
+)
+
+
+def has_secret_value(value: str) -> bool:
+    """Whether ``_SECRET_VALUE_RE`` matches; text without any mark of a secret skips the slow pattern."""
+    if value.isascii() and not (
+        any(mark in value for mark in _SECRET_VALUE_MARKS) or ("://" in value and "@" in value)
+    ):
+        lowered = value.lower()
+        if not any(word in lowered for word in _SECRET_VALUE_WORDS):
+            return False
+    return _SECRET_VALUE_RE.search(value) is not None
+
 
 def _is_secret_key(name: str) -> bool:
     norm = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
@@ -359,7 +381,7 @@ def sanitize_producer_data(value: Any, *, depth: int = 0) -> Any:
             result.append(sanitize_producer_data(child, depth=depth + 1))
         return result
     if isinstance(value, str):
-        return "<redacted>" if _SECRET_VALUE_RE.search(value) else value[:8192]
+        return "<redacted>" if has_secret_value(value) else value[:8192]
     if value is None or isinstance(value, (bool, int, float)):
         return value
     return str(value)[:8192]

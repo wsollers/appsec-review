@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import ItemsView, Iterable, Iterator, Mapping
+from dataclasses import replace
 from pathlib import Path
 import random
 import sqlite3
@@ -413,3 +414,53 @@ def test_sorted_records_do_not_mix_with_other_records(tmp_path: Path) -> None:
     builder.add_entity(entities[1])
     with pytest.raises(ValueError, match="mixes sorted streams"):
         builder.build()
+
+
+class _DecodedPayload(Mapping[str, object]):
+    """A payload that counts its decodes, as a compressed producer payload does."""
+
+    def __init__(self, data: dict[str, object]) -> None:
+        self._data = data
+        self.decodes = 0
+
+    def __getitem__(self, key: str) -> object:
+        self.decodes += 1
+        return self._data[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def items(self) -> ItemsView[str, object]:
+        self.decodes += 1
+        return self._data.items()
+
+
+def test_sorted_writer_decodes_each_payload_once_and_writes_the_same_shard(tmp_path: Path) -> None:
+    entities, relations = _make_dataset()
+    digests = []
+    payloads: list[_DecodedPayload] = []
+    for lazy in (False, True):
+        builder = IndexBuilder(
+            tmp_path / str(lazy) / "shard.sqlite", name="analysis", fingerprint="1" * 64,
+            target_snapshot=SNAPSHOT, shard_id="unit",
+        )
+        streams: list[list[EntityRecord] | list[RelationRecord]] = []
+        for records, key in ((entities, lambda r: r.identity.value), (relations, lambda r: r.relation_id)):
+            ordered = sorted(records, key=key)
+            if lazy:
+                payloads += [_DecodedPayload(dict(record.payload)) for record in ordered]
+                ordered = [
+                    replace(record, payload=payload)
+                    for record, payload in zip(ordered, payloads[-len(ordered):], strict=True)
+                ]
+            streams.append(ordered)
+        for payload in payloads:
+            payload.decodes = 0
+        builder.add_sorted_records(streams[0], streams[1])
+        digests.append(builder.build())
+
+    assert digests[0] == digests[1]
+    assert {payload.decodes for payload in payloads} == {1}

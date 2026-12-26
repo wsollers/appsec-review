@@ -5529,7 +5529,7 @@ def publish_alternate_cpg(
         name: str, record: Any, label: str, *, path_hint: str | None = None,
     ) -> tuple[dict[str, Any], bool]:
         encoded = json.dumps(record, sort_keys=True, separators=(",", ":"))
-        if sanitize_producer_data(encoded) == encoded:
+        if len(encoded) <= 8192 and sanitize_producer_data(encoded) == encoded:
             return {name + "_json": encoded}, False
         # An opaque JSON string is subject to the index's string limit/redaction. Use
         # structured producer data rather than storing truncated, unparseable JSON.

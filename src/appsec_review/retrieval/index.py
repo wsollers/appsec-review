@@ -186,7 +186,7 @@ def _fast_str_has_no_secret(value: str) -> bool:
 def _make_fast_sanitizer(*, cache_containers: bool = False):
     str_memo: dict[str, str] = {}
     obj_memo: dict[tuple[int, int], tuple[Any, Any]] = {}
-    search_secret = _model._SECRET_VALUE_RE.search
+    has_secret = _model.has_secret_value
     match_flag = _model._CLI_SECRET_FLAG.match
     match_assign = _model._CLI_SECRET_ASSIGN.match
     is_desc = _model._is_run_artifact_descriptor
@@ -200,7 +200,7 @@ def _make_fast_sanitizer(*, cache_containers: bool = False):
         else:
             out = (
                 "<redacted>"
-                if search_secret(value) is not None
+                if has_secret(value)
                 else (value if len(value) <= 8192 else value[:8192])
             )
         if len(str_memo) < 16384:
@@ -292,7 +292,7 @@ def _make_fast_sanitizer(*, cache_containers: bool = False):
                 obj_memo[(depth, id(value))] = (value, result_list)
             return result_list
         if isinstance(value, str):
-            return "<redacted>" if search_secret(value) is not None else value[:8192]
+            return "<redacted>" if has_secret(value) else value[:8192]
         if isinstance(value, (bool, int, float)):
             return value
         return str(value)[:8192]
@@ -735,7 +735,8 @@ class IndexBuilder:
                     last = in_order(last, record.identity.value)
                     kind = record.identity.kind.value
                     entity_kind_counts[kind] += 1
-                    payload = record.payload if type(record.payload) is dict else dict(record.payload)
+                    # ``items`` once: a compressed payload is decoded again for every single key.
+                    payload = record.payload if type(record.payload) is dict else dict(record.payload.items())
                     rows.append((last, kind, record.native_id[:4096], record.name[:4096],
                                  record.text[:MAX_INDEXED_TEXT_CHARS],
                                  encode_sorted(sanitize(payload)) if payload else "{}"))
@@ -769,8 +770,9 @@ class IndexBuilder:
                 for rel in rel_batch:
                     last = in_order(last, _fast_relation_id(rel))
                     relation_kind_counts[rel.kind.value] += 1
+                    payload = rel.payload if type(rel.payload) is dict else dict(rel.payload.items())
                     rows.append((last, rel.kind.value, rel.source_id, rel.target_id, int(rel.exact), rel.confidence,
-                                 rel.ambiguity, encode_sorted(sanitize(rel.payload)) if rel.payload else "{}"))
+                                 rel.ambiguity, encode_sorted(sanitize(payload)) if payload else "{}"))
                 database.executemany("INSERT INTO relations VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
 
             metadata = {

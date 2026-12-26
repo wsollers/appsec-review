@@ -1671,3 +1671,19 @@ def test_find_pages_continue_after_the_last_row(tmp_path, monkeypatch, query):
             assert len(read) <= 3 * shards
             cursor = page["pagination"]["next_cursor"]
         assert (paged, cursor) == (whole, None)
+
+
+@pytest.mark.parametrize("text", [
+    "-----BEGIN RSA PRIVATE KEY-----", "aUTHORIZATION : Negotiate abc", "X-Api-Key: abcdefgh",
+    "BEARER abcdefghijklmnop", "ftp://user:pass@host", "sk_" + "live_abcdefghijkl", "sk-" + "a" * 20,
+    "gho_" + "a" * 20, "github_pat_" + "a" * 20, "glpat-" + "a" * 16, "AKIA" + "A" * 16, "ASIA" + "1" * 16,
+    "xoxb-" + "1" * 16, "AIza" + "a" * 35, "npm_" + "a" * 30, "pypi-" + "a" * 32,
+    "eyJ" + "a" * 10 + ".eyJ" + "b" * 10 + "." + "c" * 10,
+    *(f"my_{word}=abcdef" for word in (
+        "password", "PASSWD", "pwd", "api_key", "apikey", "client-secret", "refresh_token",
+        "Private-Key", "secretkey", "access_key", "AccessKey", "connection-string", "ConnectionString")),
+    "acce\u017f\u017fkey=abcdef",  # A long s matches "s" when case is ignored.
+])
+def test_the_quick_look_for_secrets_never_hides_a_match(text: str) -> None:
+    assert sanitize_producer_data(f"x {text} y") == "<redacted>"
+    assert sanitize_producer_data("std::map<int, Item> items; // no value here") != "<redacted>"
