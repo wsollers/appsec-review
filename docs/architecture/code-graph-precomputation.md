@@ -696,10 +696,12 @@ Rules:
    guard facts (and range facts, where the language's export has range analysis) were published
    and none of them bounds it. The scope may be `partial`, as every seeded scope is. The claim
    stays unproven when nothing shows that the sink was analysed, when a dominating guard's relation
-   to the operand is unknown, or when a fact could have been lost: an unavailable or truncated guard
+   to the operand is unknown, when one checks the operand in any way other than excluding a single
+   value (`n != 0`) and so may bound it, or when a fact could have been lost: an unavailable or truncated guard
    or range export, the per-scope fact cap, or a `truncated_guards`, `guards_left_out` or
    `ranges_left_out` gap on the sink's own facts. The normalizer adds the last two when it drops a
    dominating guard or a range fact of a sink, for example one located in a non-first-party file.
+   The Independent Club verifier applies the same rule to graph facts when it checks a numeric claim.
 
 The triage gate (lane B) counts predicates with direct support in the proposed citations. With
 graph kinds mapped, a hypothesis that cites a `dataflow_path`, its `sink_site` and a `none`

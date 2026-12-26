@@ -299,9 +299,24 @@ def _read_all_pages(query: Callable[..., Mapping[str, Any]], **parameters: Any) 
             return None
 
 
+def read_sinks(core: RetrievalCore, path: str) -> list[Mapping[str, Any]] | None:
+    """Every published ``sink_site`` in ``path``, or ``None`` when some of them could not be read."""
+    try:
+        return _read_all_pages(core.find, kind=EntityKind.SINK_SITE.value, path=path, indexes=("graph",),
+                               limit=min(100, core.limits.max_results))
+    except RetrievalIntegrityError:
+        raise
+    except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
+        return None
+
+
 def _performs_range_analysis(sink: Mapping[str, Any]) -> bool:
     language = ((sink.get("payload") or {}).get("scope") or {}).get("language")
     return RANGE_ANALYSIS_METHODS.get(str(language)) != "not-performed"
+
+
+# ``n != 0`` before a sink leaves its operand unbounded. Any other check of the operand may bound it.
+_ONLY_EXCLUDES_ONE_VALUE = frozenset({("!=", "true_branch"), ("==", "false_branch")})
 
 
 def _sink_facts_show_no_bound(core: RetrievalCore, sink: Mapping[str, Any]) -> bool:
@@ -344,7 +359,8 @@ def _sink_facts_show_no_bound(core: RetrievalCore, sink: Mapping[str, Any]) -> b
             comp = g_res.get("comparison")
             if not isinstance(constrains, bool):
                 return False
-            if constrains and isinstance(comp, Mapping) and comp.get("operator") in {"<", "<=", ">", ">="}:
+            operator = comp.get("operator") if isinstance(comp, Mapping) else None
+            if constrains and (operator, g_res.get("polarity")) not in _ONLY_EXCLUDES_ONE_VALUE:
                 return False
     dest = sink_destination_bytes(guard_results)
     return not any(fact_bounds_destination("range_fact", r_res, dest).bounds for r_res in range_results)
@@ -768,13 +784,7 @@ def _verifier_target_has_no_effective_guard(core: RetrievalCore, entity: Mapping
             if opened and depth <= 0:
                 end_ln = idx + 1
                 break
-    try:
-        sinks = _read_all_pages(core.find, kind=EntityKind.SINK_SITE.value, path=path, indexes=("graph",),
-                                limit=min(100, core.limits.max_results))
-    except RetrievalIntegrityError:
-        raise
-    except (RetrievalGap, LookupError, ValueError, PermissionError, TypeError, OSError):
-        sinks = None
+    sinks = read_sinks(core, path)
     if sinks is None:
         return False
     matched_sinks: list[Mapping[str, Any]] = []

@@ -65,7 +65,12 @@ from appsec_review.review.capability import (
 from appsec_review.review.cell_retrieval import bind_cell_core
 from appsec_review.review.cells import CellOutcome, CellSpec, cell_fingerprint, run_cell
 from appsec_review.review.compact import expand_verifier
-from appsec_review.review.evidence import resolve_relation, resolve_warranted_relation
+from appsec_review.review.evidence import (
+    read_sinks,
+    resolve_relation,
+    resolve_warranted_relation,
+    sinks_shown_unguarded,
+)
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.independence import (
     ActorRecord,
@@ -341,7 +346,12 @@ def _tool_confirms_zero_bounds_guard(
     rel: EvidenceRelation,
     claim: Claim,
 ) -> bool:
-    """Return True iff deterministic SAST-blind tool artifacts cover the enclosing function and record zero guards."""
+    """Return True iff deterministic SAST-blind tool artifacts cover the enclosing function and record zero guards.
+
+    Graph facts confirm only when the claim's sinks are shown unguarded by their own facts
+    (:func:`~appsec_review.review.evidence.sinks_shown_unguarded`). The other tools cannot tell which sink a guard
+    belongs to, so any guard or range fact in the function stops them from confirming.
+    """
     if blind_raw_core is None or not rel.complete or rel.entity_id.startswith(TOOL_OBSERVATION_PREFIX):
         return False
 
@@ -413,6 +423,7 @@ def _tool_confirms_zero_bounds_guard(
                 enclosing_symbols.add(aff_eid)
             elif aff_eid.startswith("asr:sink_site:"):
                 enclosing_sinks.add(aff_eid)
+    named_sinks = set(enclosing_sinks)
 
     blind_indexes = getattr(blind, "indexes", None)
     has_analysis_idx = not isinstance(blind_indexes, Mapping) or "analysis" in blind_indexes
@@ -473,8 +484,8 @@ def _tool_confirms_zero_bounds_guard(
                 if isinstance(dom_resp, Mapping) and dom_resp.get("results"):
                     return False
 
-    has_graph_coverage = False
     if has_graph_idx:
+        facts_truncated = False
         guard_rows: Sequence[Any] = ()
         range_rows: Sequence[Any] = ()
         graph_rows: Sequence[Any] = ()
@@ -484,12 +495,10 @@ def _tool_confirms_zero_bounds_guard(
                 range_resp = blind.find(kind="range_fact", path=path, indexes=("graph",), limit=q_limit)
                 graph_resp = blind.find(path=path, indexes=("graph",), limit=q_limit)
             if isinstance(guard_resp, Mapping):
-                if guard_resp.get("truncated"):
-                    return False
+                facts_truncated = bool(guard_resp.get("truncated"))
                 guard_rows = guard_resp.get("results") or ()
             if isinstance(range_resp, Mapping):
-                if range_resp.get("truncated"):
-                    return False
+                facts_truncated = facts_truncated or bool(range_resp.get("truncated"))
                 range_rows = range_resp.get("results") or ()
             if isinstance(graph_resp, Mapping):
                 graph_rows = graph_resp.get("results") or ()
@@ -529,20 +538,29 @@ def _tool_confirms_zero_bounds_guard(
                 fn_start = s_min if fn_start is None else min(fn_start, s_min)
                 fn_end = s_max if fn_end is None else max(fn_end, s_max)
 
-        coverage_kinds = {"symbol", "sink_site", "call_site", "entry_point", "dataflow_path"}
-        if cited_row is not None and cited_row.get("index") == "graph" and str(cited_row.get("kind") or "") in coverage_kinds:
-            has_graph_coverage = True
-
+        function_kinds = {"symbol", "sink_site", "call_site", "entry_point", "dataflow_path"}
         for grow in graph_rows:
-            if not isinstance(grow, Mapping) or str(grow.get("kind") or "") not in coverage_kinds:
+            if not isinstance(grow, Mapping) or str(grow.get("kind") or "") not in function_kinds:
                 continue
             if _fact_in_enclosing_function(grow, fn_start, fn_end, enclosing_symbols, enclosing_fn_names, enclosing_sinks):
-                has_graph_coverage = True
                 _record_function_links(grow, enclosing_symbols, enclosing_fn_names, enclosing_sinks)
                 gs, ge = _row_line_span(grow)
                 if gs is not None and ge is not None:
                     fn_start = gs if fn_start is None else min(fn_start, gs)
                     fn_end = ge if fn_end is None else max(fn_end, ge)
+
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_zero_guard", if_unset=True):
+                sinks = read_sinks(blind, path) or ()
+                named = [sink for sink in sinks if str(sink.get("identity") or "") in named_sinks]
+                if sinks_shown_unguarded(blind, named or [
+                    sink for sink in sinks if _fact_in_enclosing_function(
+                        sink, fn_start, fn_end, enclosing_symbols, enclosing_fn_names, enclosing_sinks
+                    )
+                ]):
+                    return True
+        if facts_truncated:
+            return False
 
         for gf in guard_rows:
             if isinstance(gf, Mapping) and _fact_in_enclosing_function(
@@ -550,7 +568,6 @@ def _tool_confirms_zero_bounds_guard(
             ):
                 if _is_active_guard_fact(gf):
                     return False
-                has_graph_coverage = True
 
         for rf in range_rows:
             if (
@@ -560,7 +577,7 @@ def _tool_confirms_zero_bounds_guard(
             ):
                 return False
 
-    return bool(binary_zero_guards or has_cfg_coverage or has_graph_coverage)
+    return bool(binary_zero_guards or has_cfg_coverage)
 
 
 _API_ROUTE_TOKEN_RE = re.compile(
