@@ -18,18 +18,20 @@ Span = tuple[str, int, int]
 MAX_FOLDER_ROWS = 64
 OTHER_FOLDERS = "(other folders)"
 
-# Cppcheck reports these at error severity when it could not parse the source. They locate a gap in
-# Cppcheck's own coverage, not a suspected defect, so they rank after every real finding.
-_CPPCHECK_PARSE_FAILURES = frozenset({
-    "cppcheckerror", "internalasterror", "internalerror", "preprocessorerrordirective",
+# Cppcheck reports these at error severity when it could not see the source as compiled, so they rank
+# after every other finding. All but missingReturn are outright parse failures. missingReturn fires on
+# functions that return through an unexpanded macro or end in a call that never returns, and a build's
+# own compiler already diagnoses the real cases.
+_CPPCHECK_BLIND_SPOTS = frozenset({
+    "cppcheckerror", "internalasterror", "internalerror", "missingreturn", "preprocessorerrordirective",
     "syntaxerror", "unknownmacro",
 })
 
 
-def is_parse_failure(scanner: str, rule: str) -> bool:
-    """Whether an observation says the scanner failed to parse, rather than what it found."""
+def is_scanner_blind_spot(scanner: str, rule: str) -> bool:
+    """Whether an observation reflects what the scanner could not see, rather than a suspected defect."""
     return ("cppcheck" in scanner.lower()
-            and rule.lower().removeprefix("cppcheck-") in _CPPCHECK_PARSE_FAILURES)
+            and rule.lower().removeprefix("cppcheck-") in _CPPCHECK_BLIND_SPOTS)
 
 
 def selection_order(items: Iterable[T], *, span: Callable[[T], Span],

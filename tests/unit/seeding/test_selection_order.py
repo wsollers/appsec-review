@@ -7,7 +7,7 @@ import random
 
 from appsec_review import seeding
 from appsec_review.jobs.job_codeql_analysis.job import select_codeql_seeds
-from appsec_review.seeding.selection import MAX_FOLDER_ROWS, OTHER_FOLDERS, is_parse_failure
+from appsec_review.seeding.selection import MAX_FOLDER_ROWS, OTHER_FOLDERS, is_scanner_blind_spot
 
 
 def _seeds(folder: str, count: int, rank: int = 1) -> list[seeding.Seed]:
@@ -49,8 +49,9 @@ def test_folder_counts_start_where_paths_diverge_and_stay_bounded() -> None:
     assert sum(row[1] for row in rows) == len(paths)
 
 
-def test_only_cppcheck_parse_failures_are_demoted() -> None:
-    assert is_parse_failure("tool-cppcheck", "unknownMacro")
-    assert is_parse_failure("cppcheck", "cppcheck-internalAstError")
-    assert not is_parse_failure("cppcheck", "nullPointer")
-    assert not is_parse_failure("semgrep", "syntaxError")
+def test_only_cppcheck_blind_spots_are_demoted() -> None:
+    assert is_scanner_blind_spot("tool-cppcheck", "unknownMacro")
+    assert is_scanner_blind_spot("cppcheck", "cppcheck-internalAstError")
+    assert is_scanner_blind_spot("cppcheck", "missingReturn")
+    assert not is_scanner_blind_spot("cppcheck", "nullPointer")
+    assert not is_scanner_blind_spot("semgrep", "syntaxError")

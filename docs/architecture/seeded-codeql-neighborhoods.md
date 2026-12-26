@@ -105,8 +105,9 @@ re-runs the export. The seed set (sorted `path,start_line,end_line`) is part of 
   then the highest severity wins. Seeds of equal severity take turns between folders, then files,
   then lines, so folders that sort first cannot use up the limit. The dropped count is the gap
   `seed_limit_exceeded: N of M seeds dropped`, and `selection_by_folder` in the ledger lists each
-  folder's candidates and selected seeds. Cppcheck parse failures (such as `unknownMacro`) keep
-  their recorded severity but rank after every real finding: they show what Cppcheck could not read.
+  folder's candidates and selected seeds. Cppcheck parse failures (such as `unknownMacro`) and
+  `missingReturn` keep their recorded severity but rank after every other finding: they mostly show
+  macros and non-returning calls that Cppcheck could not see.
 * Per-seed ledger status: `resolved` (a function definition contains the lines), `unresolved`
   (the lines lie in no function body: file scope, macro, generated), `file_not_in_database`
   (no scope contains the path), `over_limit`. Only `resolved` seeds seed the neighborhood.

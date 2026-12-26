@@ -37,7 +37,7 @@ from appsec_review.retrieval.observations import (
 from appsec_review.retrieval.index import MANIFEST_SCHEMA
 from appsec_review.storage import canonical_json, file_sha256
 
-from .selection import folder_counts, is_parse_failure, selection_order
+from .selection import folder_counts, is_scanner_blind_spot, selection_order
 
 
 
@@ -578,7 +578,7 @@ def _ingest_observations(
         severity = normalize_reported_severity(payload)["value"]
         source = SeedSource(scanner_of(payload), rule_of(payload), severity, str(entity["identity"]),
                             "upstream_observation" if exclude_seeded_producers else "current_observation")
-        rank = (_UNKNOWN_RANK if is_parse_failure(source.scanner, source.rule)
+        rank = (_UNKNOWN_RANK if is_scanner_blind_spot(source.scanner, source.rule)
                 else SEVERITY_ORDER.get(severity, _UNKNOWN_RANK))
         for scope_id, relative in owners:
             collected[scope_id].setdefault((relative, start, end), _Accumulator()).add(rank, source)
