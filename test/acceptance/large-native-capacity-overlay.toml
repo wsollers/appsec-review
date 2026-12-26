@@ -23,3 +23,10 @@ cpu = 16
 memory_mb = 19456
 io_slots = 6
 staging_memory_mb = 512
+
+[review_policy.releases]
+# Without these ids the graph-export queries are compiled again for every database. Raise the id after a
+# change to that language's export queries.
+export_cpp = "graph-export-1"
+export_javascript = "graph-export-1"
+export_python = "graph-export-1"
