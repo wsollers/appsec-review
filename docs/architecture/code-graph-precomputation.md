@@ -691,6 +691,11 @@ Rules:
    reached through a direct contradiction on `source_to_sink_reachability`, which no graph family
    provides, so `not_reachable` remains reserved for future dynamic or deployment evidence. This is
    deliberate: static absence is a gap.
+   The same holds for red: a verifier's cited sink, or a symbol, source span or AST node that
+   contains sinks, directly supports `missing_or_ineffective_guard` only when guard and range
+   coverage is `complete` for every sink's scope, each sink has its own guard and range fact, and
+   none of those facts bounds it. Unavailable, partial, truncated or unreadable coverage, and a
+   sink outside the exported function set, leave the claim unproven.
 
 The triage gate (lane B) counts predicates with direct support in the proposed citations. With
 graph kinds mapped, a hypothesis that cites a `dataflow_path`, its `sink_site` and a `none`
