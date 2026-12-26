@@ -258,6 +258,28 @@ def _direct_reference_assembly(job_ctx: JobContext, settings: Any, pre_outputs: 
     return assembly, ref_manifest, reference
 
 
+@pytest.mark.parametrize("lane", ["lead", "hunt"])
+def test_failed_lane_assembly_publishes_an_empty_lane_with_its_gap(
+    _pre_assembly_template, tmp_path: Path, lane: str
+) -> None:
+    job, job_ctx, _settings, outputs = _clone_case(_pre_assembly_template, tmp_path)
+    unit_id = f"packages.assemble_{lane}_packages"
+    unit = next(item for item in job.units if item.unit_id == unit_id)
+    unit_root = job_ctx.attempt_root / "steps" / "packages" / "tasks" / f"assemble_{lane}_packages"
+    unit_root.mkdir(parents=True)
+    context = UnitContext(job=job_ctx, unit_id=unit_id, step_id="packages",
+                          task_id=f"assemble_{lane}_packages", unit_root=unit_root, outputs=outputs)
+
+    with publication_scope(job_ctx):
+        out = unit.handler.salvage_degraded(context, reason="disk full")
+
+    assert out["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert "disk full" in out["gaps"][0]
+    document = _read(job_ctx.run_root, out["artifact"])
+    assert document["packages"] == []
+    assert not job_mod.package_works(job_ctx.run_root, document)
+
+
 def test_sequential_lane_package_assembly_calls_assemble_and_publish_once(
     _pre_assembly_template, tmp_path: Path, monkeypatch
 ) -> None:
