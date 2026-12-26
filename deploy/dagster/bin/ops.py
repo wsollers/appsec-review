@@ -1901,9 +1901,11 @@ def build_parser() -> argparse.ArgumentParser:
                          help="seconds the resume waits for the application run id (default %(default)s)")
     import ops_clean
     import ops_readiness
+    import ops_restart
     import ops_tests
     ops_clean.register(commands, add, ROOT)
     ops_readiness.register(commands, add, ROOT)
+    ops_restart.register(commands, add, ROOT)
     ops_tests.register(commands, add, ROOT)
     return parser
 

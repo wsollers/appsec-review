@@ -95,6 +95,20 @@ contract, custody, stopped-worker or publication-integrity checks.
 
 ## Targeted parent re-execution
 
+**In normal use, run `review-restart`.** It does this whole procedure for one application run: stop,
+wait for the `wave1_error_state` run, optional update to `origin/main`, choice of the restart jobs,
+reload, reconcile, launch dry run, launch, and the wait until the new run is started. Look at the
+plan first; the dry run changes nothing and works while the run is still active:
+
+```sh
+scripts/review-restart.sh --run-id RUN --dry-run
+scripts/review-restart.sh --run-id RUN --update
+```
+
+See [Restarting the same run after a fix](operator-scripts.md#restarting-the-same-run-after-a-fix)
+for the options, the refusals and when to use `review-recover` instead. The rest of this section
+explains the mechanism and the single commands, for when you must choose the boundary yourself.
+
 Resuming an application run ID and restarting from a specific job are complementary topological
 operations (`runtime/resume.py`, `runtime/repair.py`). `review-start --run-id RUN` (or direct
 `appsec-review resume --run-id RUN --target TARGET`) inspects every `jobs/<job_id>/*/current/status.json`
@@ -278,7 +292,8 @@ appsec-review resume --run-id RUN --target TARGET --restart-from-job JOB
 
 ### Guarded Dagster recovery (`scripts/review-recover` and `scripts/review-start`)
 
-For a Dagster `wave1_review` run, stop any active run (`scripts/review-stop-id.sh`), reload the
+To continue the same run after a code fix, use `scripts/review-restart.sh --run-id RUN`, which does all
+of this in the right order. By hand, for a Dagster `wave1_review` run, stop any active run (`scripts/review-stop-id.sh`), reload the
 code-location container if Python sources changed (`scripts/stack-restart.sh --code-location-only`),
 and either resume from a specific boundary with `scripts/review-start.sh --run-id RUN --parent-run-id
 FAILED_DAGSTER_UUID --restart-from-job JOB` or use the guarded `scripts/review-recover.sh RUN`

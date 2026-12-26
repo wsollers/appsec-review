@@ -45,13 +45,14 @@ for _attr, _val in (
 import ops  # noqa: E402  (tests.operator_support puts deploy/dagster/bin on sys.path)
 import ops_clean  # noqa: E402
 import ops_readiness  # noqa: E402
+import ops_restart  # noqa: E402
 import ops_tests  # noqa: E402
 import review_run  # noqa: E402
 
 SCRIPTS = REPOSITORY / "scripts"
 NAMES = ("stack-start", "stack-stop", "stack-restart", "stack-rebuild", "stack-status", "stack-logs", "review-start",
-         "review-watch", "review-status", "review-stop", "review-stop-id", "review-recover", "clean-temp", "run-tests",
-         "run-readiness")
+         "review-watch", "review-status", "review-stop", "review-stop-id", "review-recover", "review-restart", "clean-temp",
+         "run-tests", "run-readiness")
 APP_ID = "2026-10-21-0007"
 UUID_ONE = "11111111-1111-4111-8111-111111111111"
 UUID_TWO = "22222222-2222-4222-8222-222222222222"
@@ -204,6 +205,7 @@ def test_help_lists_usage_and_the_powershell_twin(name: str) -> None:
 @pytest.mark.parametrize("name,arguments", [
     ("stack-start", ["--bogus"]), ("stack-logs", ["nosuchservice"]), ("review-stop-id", []),
     ("review-stop-id", ["not-an-id"]), ("review-recover", []), ("review-recover", ["not-an-id", "--dry-run"]),
+    ("review-restart", []), ("review-restart", ["--run-id", "latest"]),
     ("run-tests", ["nosuchsuite", "--dry-run"]),
     ("clean-temp", ["--yes", "--dry-run"]), ("clean-temp", ["--older-than", "soon"]), ("review-watch", ["--interval"]),
 ])
@@ -1366,6 +1368,181 @@ def test_review_recover_refuses_runs_it_cannot_recover(box: Sandbox) -> None:
     down = box.run("review-recover", RECOVER_ID, "--yes")
     assert down.returncode == 3 and "stack-start" in down.stderr
     assert exec_calls(box) == []
+
+
+# -- review restart: one command over stop, reload, reconcile and targeted re-execution -------------
+RESTART_JOB = "job_security_tagging"
+OUTSIDE_PLAN = ("job_cpg_analysis", "job_svf_alias_analysis")
+
+
+def seal(run_root: Path, job: str, *, terminal: str = "SUCCEEDED", artifacts: tuple[str, ...] = ("report",),
+         result: dict | None = None) -> None:
+    """A finished default instance of ``job`` as the runtime publishes it."""
+    from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA
+    attempt = run_root / "jobs" / job / "default" / "attempt_0001"
+    for name in artifacts:
+        (attempt / "out" / name).mkdir(parents=True)
+    (attempt / "status.json").write_text(json.dumps({
+        "schema": INSTANCE_STATUS_SCHEMA, "job_id": job, "terminal_status": terminal,
+        "published_artifacts": list(artifacts)}), encoding="utf-8")
+    if result is not None:
+        (attempt / "result.json").write_text(json.dumps(result), encoding="utf-8")
+    (attempt.parent / "current").symlink_to(attempt.name)
+
+
+def restartable(box: Sandbox, status: str = "FAILURE", *, end: float | None = 1_700_000_100.0) -> dict:
+    """A run whose job_security_tagging never finished; every job that does not depend on it is sealed."""
+    from appsec_review.orchestration.topology import wave1_dependencies
+    from appsec_review.runtime.registry import builtin_registry
+    from appsec_review.runtime.repair import transitive_descendants
+
+    graph = wave1_dependencies(set(builtin_registry().job_ids()) - set(OUTSIDE_PLAN))
+    unfinished = {RESTART_JOB, *transitive_descendants(RESTART_JOB, graph)}
+    for job in graph.keys() - unfinished:
+        seal(box.repo / "runs" / APP_ID, job)
+    (box.repo / "runs" / APP_ID).mkdir(exist_ok=True)
+    identity = {"url": box.dagster.url, "application_run_id": None, "target": None, "configuration": {}}
+    review_run.write_submission(box.repo, {
+        "schema": review_run.SUBMISSION_SCHEMA, "dagster_run_id": UUID_ONE, "identity": identity,
+        "identity_sha256": review_run.submission_identity_sha256(identity), "state": "SUBMITTED",
+        "created_at": "2026-10-21T00:00:00+00:00"})
+    parent = run(UUID_ONE, status, app=APP_ID, end=end)
+    parent["tags"] += [{"key": key, "value": value} for key, value in (
+        ("appsec/submission_identity", review_run.submission_identity_sha256(identity)),
+        (ops.PROFILE_TAG, "dev"), (ops.OVERLAY_TAG, ops.NO_OVERLAY), (ops.COMPILER_TARGET_TAG, "clang"))]
+    box.dagster.runs(parent)
+    box.dagster.script("OpsRun", run_data(parent))
+    box.dagster.script("ReviewRun", run_data(parent))
+    keys = [job.removeprefix("job_") + suffix for job in graph for suffix in ("__begin", "__finalize")]
+    box.dagster.script("OpsPlan", {"runOrError": {"__typename": "Run", "executionPlan": {
+        "steps": [{"key": key} for key in keys]}}})
+    return parent
+
+
+def launch_requests(box: Sandbox) -> list[dict]:
+    return [json.loads(call[-1]) for call in exec_calls(box) if '"action":' in call[-1]]
+
+
+def test_restart_plan_picks_the_fewest_roots_and_reruns_placeholder_only_jobs(tmp_path: Path) -> None:
+    graph = {"job_a": (), "job_b": ("job_a",), "job_c": ("job_b",), "job_d": ("job_a",), "job_e": ("job_d", "job_c"),
+             "job_f": ("job_a",)}
+    keys = [job.removeprefix("job_") + suffix for job in graph for suffix in ("__begin", "__finalize", "__cell")]
+    # A disabled job has no boundary steps in the parent plan, so it is never offered as a root.
+    assert ops_restart.plan_job_ids([*keys, "disabled__report", "half__begin"]) == set(graph)
+
+    gaps = {"degraded_after_retry_fault": True, "synthesized_artifacts": ["report"]}
+    seal(tmp_path, "job_a")
+    seal(tmp_path, "job_d", terminal="COMPLETED_WITH_GAPS", result=gaps)
+    seal(tmp_path, "job_e", terminal="COMPLETED_WITH_GAPS", artifacts=("report", "facts"), result=gaps)
+    seal(tmp_path, "job_f", terminal="COMPLETED_WITH_GAPS", result={"synthesized_artifacts": []})
+    from appsec_review.runtime.artifacts import completed_instances
+    assert completed_instances(tmp_path, "job_a") and not completed_instances(tmp_path, "job_b")
+    states = {job: ops_restart.degraded_state(completed_instances(tmp_path, job)) for job in graph}
+    assert states == {"job_a": None, "job_b": None, "job_c": None, "job_d": "placeholder", "job_e": "partial",
+                      "job_f": None}
+
+    sealed = ["job_a", "job_d", "job_e", "job_f"]
+    plan = ops_restart.plan_restart(graph, sealed, {"job_d": ops_restart.PLACEHOLDER})
+    assert plan.roots == ("job_b", "job_d")  # job_c is reached from job_b
+    assert plan.kept == ("job_a", "job_f") and plan.sealed_rerun == ("job_d", "job_e") and plan.uncovered == ()
+    kept_degraded = ops_restart.plan_restart(graph, sealed, {})
+    assert kept_degraded.roots == ("job_b",) and "job_d" in kept_degraded.kept
+    assert ops_restart.plan_restart(graph, graph, {}).roots == ()
+
+
+def test_review_restart_waits_for_the_error_state_run_before_the_reload_and_launches_once(box: Sandbox) -> None:
+    now = time.time()
+    active = restartable(box, "STARTED", end=None)
+    ended = {**active, "status": "CANCELED", "endTime": now}
+    sensor = {**run(UUID_TWO, "STARTED", job="wave1_error_state", start=now),
+              "tags": [{"key": "appsec/source_dagster_run_id", "value": UUID_ONE}]}
+    stop_script(box.dagster, active)
+    box.dagster.script("OpsRuns", runs_data(active), runs_data(active), runs_data(ended), runs_data(ended),
+                       runs_data(sensor, ended), runs_data({**sensor, "status": "SUCCESS"}, ended))
+    box.dagster.script("OpsRun", run_data(active), run_data(ended), run_data({**active, "status": "QUEUED"}),
+                       run_data(active))
+    box.dagster.script("ReviewRun", run_data(ended))
+    preview = _parent_preview()
+    box.state["exec"] = [{"match": '"action": "preview"', "stdout": json.dumps(preview)},
+                         {"match": '"action": "launch"', "stdout": "{}"}, *box.state["exec"]]
+    box.save()
+
+    result = box.run("review-restart", "--run-id", APP_ID, "--interval", "0.05")
+    assert result.returncode == 0, result.stdout + result.stderr
+    order = [result.stdout.index(text) for text in (
+        "step 1/9", "step 2/9", f"waiting for the wave1_error_state run of {UUID_ONE} to appear",
+        f"waiting for {UUID_TWO} to finish", "no wave1_error_state run is active", "step 3/9", "step 4/9",
+        "step 5/9", "step 6/9", "reconciled_dagster_run_id", "step 7/9", "step 8/9", "step 9/9",
+        f"old Dagster run: {UUID_ONE}", "new Dagster run: ")]
+    assert order == sorted(order)
+    assert box.dagster.calls("RecoverRun") == [{"runId": UUID_ONE, "policy": "MARK_AS_CANCELED_IMMEDIATELY"}]
+    assert [call["argv"] for call in box.lifecycle_calls()] == [["reload"]]
+    requests = launch_requests(box)
+    assert [request["action"] for request in requests] == ["preview", "preview", "launch"]
+    assert requests[-1]["plan"] == preview and requests[0]["from_job"] == RESTART_JOB
+    receipts = list((box.repo / "runs" / "metadata" / "review-restart" / APP_ID).glob("*.json"))
+    receipt = json.loads(receipts[0].read_text(encoding="utf-8"))
+    assert len(receipts) == 1 and receipt["state"] == "STARTED" and receipt["roots"] == [RESTART_JOB]
+    assert receipt["parent_dagster_run_id"] == UUID_ONE
+    assert receipt["dagster_run_id"] == requests[-1]["dagster_run_id"] != UUID_ONE
+
+
+def test_review_restart_dry_run_plans_an_active_run_and_changes_nothing(box: Sandbox) -> None:
+    restartable(box, "STARTED", end=None)
+    before = {path: path.read_bytes() for path in (box.repo / "runs").rglob("*") if path.is_file()}
+    result = box.run("review-restart", "--run-id", APP_ID, "--dry-run", "--update")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"stop {UUID_ONE} STARTED" in result.stdout and "git merge --ff-only origin/main" in result.stdout
+    assert f"restart from (1): {RESTART_JOB}" in result.stdout
+    assert f"not in this run's graph, so not restarted (2): {', '.join(OUTSIDE_PLAN)}" in result.stdout
+    assert (f"--profile dev --overlay none --compiler-target clang --run-id {APP_ID} --parent-run-id {UUID_ONE} "
+            f"--restart-from-job {RESTART_JOB} --dry-run") in result.stdout
+    assert "dry run: nothing changed" in result.stdout
+    assert exec_calls(box) == [] and box.lifecycle_calls() == []
+    assert {name for name, _ in box.dagster.requests} == {"OpsRuns", "OpsRun", "OpsPlan"}
+    assert {path: path.read_bytes() for path in (box.repo / "runs").rglob("*") if path.is_file()} == before
+
+
+@pytest.mark.parametrize("arguments,status,reason", [
+    (("--rerun-job", "job_project_build"), "", "would repeat the finished build job(s) job_project_build"),
+    (("--rerun-job", OUTSIDE_PLAN[0]), "", "not in this run's Dagster graph"),
+    (("--compiler-target", "msvc"), "", "differs from the parent run's clang"),
+    ((), " M src/x.py", "uncommitted changes"),
+], ids=["rebuild", "outside-the-graph", "other-configuration", "dirty-checkout"])
+def test_review_restart_refuses_before_the_stop(box: Sandbox, arguments: tuple[str, ...], status: str,
+                                                reason: str) -> None:
+    restartable(box, "STARTED", end=None)
+    result = box.run("review-restart", "--run-id", APP_ID, *arguments, extra={"FAKE_GIT_STATUS": status})
+    assert result.returncode == 3 and reason in result.stderr, result.stdout + result.stderr
+    assert box.dagster.calls("RecoverRun") == [] and box.lifecycle_calls() == [] and exec_calls(box) == []
+
+
+def test_review_restart_repeats_a_finished_build_only_when_allowed(box: Sandbox) -> None:
+    restartable(box)
+    result = box.run("review-restart", "--run-id", APP_ID, "--rerun-job", "job_project_build", "--allow-rebuild",
+                     "--dry-run")
+    assert result.returncode == 0 and "job_project_build  named by --rerun-job" in result.stdout, result.stderr
+
+
+def test_review_restart_names_the_failed_step_and_can_continue(box: Sandbox) -> None:
+    restartable(box)
+    failed = box.run("review-restart", "--run-id", APP_ID, "--update")  # the fake git cannot fetch
+    assert failed.returncode == 1, failed.stdout + failed.stderr
+    assert "step 3/9 (update the checkout) failed: git fetch failed" in failed.stderr
+    assert "run the same review-restart command again" in failed.stderr
+    assert "already ended; nothing to stop" in failed.stdout and box.lifecycle_calls() == []
+    # A launch whose start was not confirmed is waited for, not stopped and launched a second time.
+    receipt = box.repo / "runs" / "metadata" / "review-restart" / APP_ID / "20261021T000000Z-22222222.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text(json.dumps({"schema": ops_restart.RECEIPT_SCHEMA, "state": "SUBMITTED",
+                                   "dagster_run_id": UUID_TWO, "parent_dagster_run_id": UUID_ONE}), encoding="utf-8")
+    queued = run(UUID_TWO, "QUEUED", app=APP_ID)
+    box.dagster.runs(queued)
+    box.dagster.script("OpsRun", run_data(queued), run_data({**queued, "status": "STARTED"}))
+    resumed = box.run("review-restart", "--run-id", APP_ID, "--interval", "0.05")
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert json.loads(receipt.read_text(encoding="utf-8"))["state"] == "STARTED"
+    assert box.dagster.calls("RecoverRun") == [] and launch_requests(box) == [] and box.lifecycle_calls() == []
 
 
 # -- clean-temp -----------------------------------------------------------------------------------

@@ -415,6 +415,7 @@ them; it never changes a running stack. Profile and capacity overlay can instead
 | `review-stop [--now] [--yes] [--reason TEXT] [--dry-run]` | End the current review: lists every non-terminal run, then terminates them through `recover_runs.py`. Default policy `SAFE_TERMINATE`; `--now` uses `MARK_AS_CANCELED_IMMEDIATELY`, which marks runs canceled without waiting (their tool containers may keep running). Needs `--yes` when more than one run is affected. Nothing active is a no-op, exit 0. |
 | `review-stop-id <id> [--now] [--yes] [--reason TEXT] [--dry-run]` | End one review. `<id>` is a Dagster run id (uuid) or an application run id such as `2026-10-21-0007`, resolved through the runs' tags. Refuses (3) a terminal run, answers 4 when nothing matches; needs `--yes` if several active Dagster runs share the application run. A queued run has no application tag yet, so use its Dagster id. |
 | `review-recover <run-id> [--yes] [--no-probe] [--id-wait S] [--dry-run] [--force]` | Recover one failed application run: the existing recovery steps, in their documented order, stopping at the first refusal ([below](#recovering-a-failed-run)). Asks once before admission and resume; `--yes` pre-confirms. Exit 3 on any refusal or a declined confirmation, 4 when the run or its Dagster dispatches are not found, 0 after the resume was submitted or when nothing was accepted and a fresh review is offered instead. |
+| `review-restart --run-id <run-id> [--rerun-job JOB]... [--keep-degraded] [--allow-rebuild] [--update] [--parent-run-id UUID] [--profile P] [--overlay F] [--target T] [--compiler-target C] [--reason TEXT] [--no-probe] [--wait S] [--interval S] [--dry-run]` | Restart one application run after a fix and keep its finished jobs, in one command ([below](#restarting-the-same-run-after-a-fix)). Stops the run if it is active, works out which jobs must run again, reloads the stack, launches a re-execution of the parent Dagster run and waits until it is started. Exit 0 when the new run is started or nothing needs to run again, 1 when a step failed, 2 for wrong arguments, 3 on a refusal, 4 when the run or its Dagster dispatch is not found. |
 
 ```bash
 scripts/review-start.sh --dry-run
@@ -424,12 +425,15 @@ scripts/review-status.sh --limit 5
 scripts/review-stop-id.sh 2026-10-21-0007 --dry-run
 scripts/review-recover.sh 2026-11-11-0001 --dry-run
 scripts/review-recover.sh 2026-11-11-0001
+scripts/review-restart.sh --run-id 2026-11-11-0001 --dry-run
+scripts/review-restart.sh --run-id 2026-11-11-0001 --update
 ```
 
 ```powershell
 .\scripts\review-start.ps1 -Wsl
 .\scripts\review-watch.ps1 -Wsl -Run 2026-10-21-0007 -Once
 .\scripts\review-recover.ps1 -Wsl 2026-11-11-0001 -DryRun
+.\scripts\review-restart.ps1 -Wsl -RunId 2026-11-11-0001 -DryRun
 ```
 
 ### Recovering a failed run
@@ -482,6 +486,72 @@ forced past a refusal, and no step is implied by an earlier one succeeding.
   with `stepwise.py recover`, because a whole-graph resume would bypass its job-by-job acceptance.
 - A refusal after step 2 leaves the submission reconciled and after step 3 leaves the stop receipts;
   running the script again repeats every check.
+
+### Restarting the same run after a fix
+
+Use `review-restart` when a job of a run failed (or produced something you want again), the fix is
+in the code, and the finished jobs are still good:
+
+```bash
+scripts/review-restart.sh --run-id 2026-11-11-0001 --dry-run   # what is kept, what runs again
+scripts/review-restart.sh --run-id 2026-11-11-0001 --update    # do it, on the latest origin/main
+```
+
+| Situation | Command |
+| --- | --- |
+| A fix is ready and the same run must continue, whether it is still active or has ended | `review-restart` |
+| The run has ended, the stack already runs the code you want, and you want the recovery planner to decide what is reused and to resume the whole graph | `review-recover` |
+| You want to choose the parent run and the restart jobs yourself | `review-start --parent-run-id UUID --restart-from-job JOB` |
+| The configuration (profile, overlay, compiler target) or the target must change | a fresh `review-start` |
+
+`review-recover` never stops a run, never reloads the stack and does not link the new Dagster run to
+the old one. `review-restart` does all three. It uses the existing stop, reload, reconcile and
+launch code with their guards, and never uses `--force`.
+
+| Step | What happens |
+| --- | --- |
+| before | Prints the plan and makes every check that can be made in advance. A refusal here changes nothing, and an active run keeps running. |
+| 1 | Stops the run at once (as `review-stop-id --now`) and waits until Dagster reports it ended. Skipped when it has ended. |
+| 2 | Waits for the `wave1_error_state` run that Dagster starts about a minute after a stop or failure, and for its end. A reload during that run would orphan it, and the orphan would block the launch. |
+| 3 | With `--update`: `git fetch origin` and `git merge --ff-only origin/main`. Without it, the checkout is used as it is. When the checkout moved, the command continues in a new process so that it uses the updated code. |
+| 4 | Works out the plan again, because jobs may have finished before the stop. |
+| 5 | Reloads the stack (as `stack-restart --code-location-only`), which signs the current sources. |
+| 6 | Reconciles the old run's submission record, if there is one. |
+| 7 | Runs the launch as a dry run. |
+| 8 | Launches, and waits up to 60 s for the application run id. |
+| 9 | Waits until the new Dagster run is `STARTED` and prints the old and new ids. |
+
+**Which jobs run again.** A job runs again when it has no finished output, when one of its steps
+failed in the parent run, when it finished with placeholder output only, when you name it with
+`--rerun-job`, or when it depends on such a job. Everything else is kept. The command starts from the
+fewest jobs that reach all of them, and prints the kept jobs, the restart jobs, every job that runs
+again with the reason, and the finished jobs among them.
+
+- **Placeholder output.** A job whose worker was killed twice (for example, out of memory) can
+  end as `COMPLETED_WITH_GAPS` with only generated placeholders. Such a job runs again unless you pass `--keep-degraded`. A job with
+  some real output is kept and listed as degraded; add `--rerun-job` to run it again.
+- **Jobs outside the run's graph.** A job that was disabled when the run started has no steps in the
+  parent's Dagster plan and cannot be restarted. These jobs are listed and left out.
+
+**What it refuses, before it stops anything:** repeating a finished `job_project_build` or
+`job_language_build` (accept the cost with `--allow-rebuild`); uncommitted changes to tracked files;
+another active run on the same stack; an option that differs from what the parent run recorded; a
+stack set up for another target or model provider; a submission record that is not this run's; and a
+stepwise walk.
+
+**Defaults.** The parent is the run's latest Dagster dispatch. Profile, overlay, compiler target and
+target come from its Dagster tags, the run folder and the submission record. The application run id
+is always required. `--wait` (default 600 s) limits each wait; step 2 may take 180 s longer.
+`APPSEC_REVIEW_PRODUCT` selects `runs/<product>/` as in the other scripts.
+
+**After a failure**, the message names the step. Fix the cause and run the same command again: every
+step reads the current state, so finished steps are not repeated in a harmful way. If the launch went
+out but its start was not seen, the command waits for that run and does not launch a second one. Once
+the new run is started, running the command again is a new restart and stops it.
+
+The receipt is `runs/metadata/review-restart/<run-id>/<time>-<id>.json`
+(`appsec-review/review-restart/1`): old and new Dagster ids, checkout commit, kept jobs, restart
+jobs, the reason for each repeated job, and the launch state.
 
 ## clean-temp
 
@@ -718,6 +788,8 @@ parser when those tools exist, the help and error output, the arguments each scr
 check that an unanswered probe leaves no submission intent and no launch; for `review-recover` they
 script the container's stop-verification and recovery-step answers and check the
 order of the container and Dagster calls, each refusal stopping the sequence, the confirmation and
-the dry run. The tests never touch the real stack, and they do not exercise the real
+the dry run; for `review-restart` they check the choice of restart jobs, the order (the error-state run
+ends before the reload), the refusals before the stop, continuing after a failed step, and that the dry
+run changes nothing. The tests never touch the real stack, and they do not exercise the real
 recovery planner or stop verifier, which have their own unit tests
 (`tests/test_repair_admission.py`, `tests/test_stepwise_rewind.py`).
