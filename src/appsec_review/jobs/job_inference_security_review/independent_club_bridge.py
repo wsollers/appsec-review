@@ -48,6 +48,7 @@ from appsec_review.jobs.job_independent_review_club.manager import (
     lookup_sast_blind_entity_meta,
     merge_partial_caller_lists,
     model_facing_area_entities,
+    ranges_holding,
     relabel_for_model,
 )
 from appsec_review.jobs.job_inference_security_review.guard_file_facts import (
@@ -103,6 +104,7 @@ from appsec_review.review.independent_club import (
     PROPOSITION_HANDOFF_SCHEMA,
     BlueChallengeDisposition,
     NeutralVerifierProposition,
+    source_ranges_from,
 )
 from appsec_review.review import ship_block
 from appsec_review.review.ledger import (
@@ -2712,6 +2714,31 @@ def preverify_independent_club_propositions(
                 bounce_index=work.bounces_executed,
             )
 
+        split_ranges = tuple(
+            part for item in area_by_id.values() for part in source_ranges_from(item.get("source_ranges"))
+        )
+
+        def _claim_excerpts(
+            prop: NeutralVerifierProposition,
+            area_entry: Mapping[str, Any],
+            labelled_entities: Sequence[Mapping[str, Any]],
+            entity_meta: Mapping[str, Mapping[str, Any]],
+            caller_ids: Sequence[str],
+        ) -> list[dict[str, Any]]:
+            """The source of the claim's area, then the parts of split files that its evidence and callers lie in."""
+            own_ranges = source_ranges_from(area_entry.get("source_ranges"))
+            return build_inline_module_excerpts(
+                blind_raw_core,
+                labelled_entities,
+                own_paths=tuple(str(path) for path in area_entry.get("source_paths", ())),
+                source_ranges=own_ranges,
+                extra_ranges=ranges_holding(
+                    [part for part in split_ranges if part not in own_ranges],
+                    entity_meta,
+                    (*prop.affected_entities, *prop.admitted_evidence_ids, *caller_ids),
+                ),
+            )
+
         def _on_discovery(seed: _PropositionSeedItem, handle: PipelineHandle) -> None:
             prop = seed.prop
             clean_view = prop.verifier_view()
@@ -2778,7 +2805,7 @@ def preverify_independent_club_propositions(
                     )
             seed_paths = tuple(dict.fromkeys((*area_paths, *caller_extra_paths)))
             slice_view, labelled_entities = _build_area_view(base_granted_entities, seed_paths, entity_meta=v_meta)
-            ver_excerpts = build_inline_module_excerpts(blind_raw_core, labelled_entities)
+            ver_excerpts = _claim_excerpts(prop, area_entry, labelled_entities, v_meta, caller_ids)
             peer_ids, peer_excerpts = lookup_sast_blind_dfd_peer_entities(
                 blind_raw_core,
                 seed_paths,
@@ -3674,7 +3701,9 @@ def preverify_independent_club_propositions(
                 merged_paths,
                 entity_meta=v_meta,
             )
-            ver_excerpts = build_inline_module_excerpts(blind_raw_core, labelled_entities)
+            ver_excerpts = _claim_excerpts(
+                prop, area_by_id.get(prop.area_id, {}), labelled_entities, v_meta, (*state.caller_ids, *extra_caller_ids),
+            )
             merged_graph_scopes = state.effective_graph_scopes
             if "graph" in admitted_indexes and prop.graph_scopes:
                 extra_scopes = _lookup_peer_graph_scopes(blind_raw_core, clean_new_ids, area_by_id, new_valid_paths)

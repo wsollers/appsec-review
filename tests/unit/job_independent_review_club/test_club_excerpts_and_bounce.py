@@ -427,7 +427,7 @@ def test_large_1100_line_cpp_file_includes_entity_anchored_tail_window_within_bu
     assert "entity window lines" not in prefix_excerpts[0]["excerpt"]
 
 
-def test_in_origin_followup_on_truncated_file_dispatches_depth1_with_missing_tail_lines(
+def test_in_origin_followup_on_split_file_dispatches_depth1_with_missing_tail_lines(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -447,7 +447,7 @@ def test_in_origin_followup_on_truncated_file_dispatches_depth1_with_missing_tai
         file_lines.append(f"int header_helper_{ln:04d}(int x) {{ return (x * 3) + {ln}; }} // pad_archive_line")
     file_lines.extend([
         "static void write_untrusted_tar_target(const char* root_dir, const char* raw_entry_name, const char* data) {",
-        "    // Unindexed static tail helper beyond 24KB prefix: joins raw_entry_name without '../' check",
+        "    // Unindexed static tail helper in another slice: joins raw_entry_name without '../' check",
         "    char full_dest[512];",
         '    snprintf(full_dest, sizeof(full_dest), "%s/%s", root_dir, raw_entry_name);',
         "}",
@@ -576,9 +576,9 @@ def test_in_origin_followup_on_truncated_file_dispatches_depth1_with_missing_tai
         elif req.role == "club_team_lead" and task_name == "reconcile_readings":
             fup_depth = int(inner.get("followup_depth") or 0)
             if fup_depth == 0:
-                ex0 = (inner.get("module_source_excerpts") or [])[0]
-                assert ex0["truncated"] is True
-                assert "write_untrusted_tar_target" not in ex0["excerpt"]
+                excerpts = [ex for ex in inner["module_source_excerpts"] if ex["path"] == src_path]
+                assert excerpts and all(ex["end_line"] < 700 < ex["file_lines"] for ex in excerpts)
+                assert not any("write_untrusted_tar_target" in ex["excerpt"] for ex in excerpts)
                 payload = {
                     "schema": "appsec-review/club-lead-reconciliation/1",
                     "outcome": "unresolved_missing_evidence",

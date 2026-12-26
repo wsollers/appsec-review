@@ -10,18 +10,20 @@ verification.
 """
 from __future__ import annotations
 
-from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections import Counter, OrderedDict
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import Future
 import contextlib
 import copy
 import functools
 from dataclasses import dataclass, field, replace
+import hashlib
 import json
 import math
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
+import sys
 import threading
 import time
 from types import MappingProxyType
@@ -131,6 +133,7 @@ from appsec_review.review.independent_club import (
     NeutralVerifierProposition,
     ReadingDirection,
     SealedObservation,
+    SourceRange,
     canonical_digest,
     deduplicate_verifier_propositions,
     derive_club_model_inflight_caps,
@@ -158,10 +161,12 @@ from appsec_review.review.streaming_pipeline import (
     sanitize_reanalysis_questions,
 )
 from appsec_review.runtime.execution_safety import ReviewStopped
+from appsec_review.runtime.oom_guard import sample_memory_telemetry
 from appsec_review.runtime.work_accounting import account, unfinished_gap
 from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
+from .area_slices import file_header
 from .coordination import AssignmentLease, ClubCoordinationStore, ExecutionToken, TeamRegistration
 from .dissection_scope import (
     EVALUATOR_ROOTS,
@@ -548,13 +553,18 @@ def _is_declarative_config_path(path: Any) -> bool:
     )
 
 
-_BLIND_SOURCE_MAX_LINES = 3_000
-_BLIND_SOURCE_MAX_CHARS = 120_000
+# Limits of what one turn shows. The board splits its areas so that their own source fits all of them
+# (area_slices.SLICE_FILE_CHARS and SLICE_ITEM_CHARS).
 _INLINE_EXCERPT_DEFAULT_FILE_CHARS = 24_000
 _INLINE_EXCERPT_DEFAULT_TOTAL_CHARS = 64_000
 _RECONCILE_EXCERPT_MAX_FILE_CHARS = 24_000
 _RECONCILE_EXCERPT_MAX_TOTAL_CHARS = 48_000
+_UNSHOWN_SOURCE_REASON = "a turn did not show all of the area's source"
 _ENTITY_WINDOW_CONTEXT_LINES = 18
+# What a follow-up without line numbers or entities reads of the rest of a split file. The rest is
+# reviewed in full in areas of its own.
+_FOLLOWUP_SEARCH_HITS = 40
+_FOLLOWUP_NEIGHBOUR_LINES = 200
 _ENTITY_WINDOW_ANCHOR_KINDS: frozenset[str] = frozenset({
     "symbol",
     "sink_site",
@@ -604,6 +614,64 @@ def _extract_entity_line_span(ent: Mapping[str, Any]) -> tuple[int, int] | None:
             if s_parsed >= 1:
                 return s_parsed, max(s_parsed, e_parsed)
     return None
+
+
+def _requested_line_ranges(*texts: str) -> list[tuple[int, int]]:
+    """The line ranges a follow-up names, e.g. "lines 120-180"."""
+    ranges: list[tuple[int, int]] = []
+    for match in _FOLLOWUP_LINE_RANGE_RE.finditer(" ".join(texts)):
+        first = int(match.group(1))
+        last = int(match.group(2)) if match.group(2) else first
+        if first >= 1 and last >= 1:
+            ranges.append((min(first, last), max(first, last)))
+    return ranges
+
+
+def _wanted_outside_parts(
+    lines: Sequence[str],
+    parts: Sequence[SourceRange],
+    spans: Sequence[tuple[int, int]],
+    question: str,
+    *,
+    search: bool,
+) -> list[tuple[int, int]]:
+    """The lines of a split file outside the area's own ``parts`` that a follow-up is about.
+
+    These are ``spans``, or, if there are none and ``search`` is set, the lines with code names from the question,
+    or else the lines next to the parts.
+    """
+    total = len(lines)
+    if not spans and search:
+        names = {
+            name for name in re.findall(r"[A-Za-z_]\w{3,}", question)
+            if "_" in name or name[1:] != name[1:].lower()
+        }
+        hits = {
+            name: [no for no, line in enumerate(lines, 1) if name in line and not any(p.touches(no) for p in parts)]
+            for name in sorted(names)
+        }
+        numbers = [no for name in sorted(hits, key=lambda name: (len(hits[name]), name)) for no in hits[name]]
+        spans = [(no - 12, no + 12) for no in numbers[:_FOLLOWUP_SEARCH_HITS]]
+        spans = spans or [
+            near
+            for part in parts
+            for near in (
+                (part.start_line - _FOLLOWUP_NEIGHBOUR_LINES, part.start_line - 1),
+                (part.end_line + 1, part.end_line + _FOLLOWUP_NEIGHBOUR_LINES),
+            )
+        ]
+    outside: set[tuple[int, int]] = set()
+    for first, last in spans:
+        rest = [(max(1, first), min(last, total))]
+        for part in parts:
+            rest = [
+                (start, end)
+                for left, right in rest
+                for start, end in ((left, min(right, part.start_line - 1)), (max(left, part.end_line + 1), right))
+                if start <= end
+            ]
+        outside.update(rest)
+    return sorted(outside)
 
 
 def _complete_prefix_line_count(shown_lines: Sequence[str], full_lines: Sequence[str]) -> int:
@@ -657,8 +725,12 @@ def _clip_excerpt_with_entity_windows(
     eff_path: str | None,
     labelled_entities: Sequence[Mapping[str, Any]],
     fallback_meta: Mapping[str, Mapping[str, Any]],
+    first_line: int = 1,
 ) -> tuple[str, bool]:
-    """Slice raw_ex to <= budget chars, preserving ~45% merged +-18-line entity windows past the prefix."""
+    """Slice raw_ex to <= budget chars, preserving ~45% merged +-18-line entity windows past the prefix.
+
+    ``first_line`` is the file line raw_ex starts at.
+    """
     if len(raw_ex) <= budget:
         return raw_ex, False
     if budget < 256 or not eff_path:
@@ -667,6 +739,7 @@ def _clip_excerpt_with_entity_windows(
     total_lines = len(file_lines)
     if total_lines <= 1:
         return raw_ex[:budget], True
+    offset = first_line - 1
 
     naive_full_lines = _complete_prefix_line_count(raw_ex[:budget].splitlines(), file_lines)
     target_variants = set(_norm_area_path_variants(eff_path))
@@ -688,10 +761,10 @@ def _clip_excerpt_with_entity_windows(
         if not ent_path or not (set(_norm_area_path_variants(ent_path)) & target_variants):
             continue
         span = _extract_entity_line_span(ent) or _extract_entity_line_span(fb)
-        if span is None:
+        if span is None or span[1] < first_line or span[0] >= first_line + total_lines:
             continue
-        s_ln = max(1, min(total_lines, span[0]))
-        e_ln = max(s_ln, min(total_lines, span[1]))
+        s_ln = max(1, span[0] - offset)
+        e_ln = max(s_ln, min(total_lines, span[1] - offset))
         entity_spans.append((_ENTITY_WINDOW_KIND_PRIORITY.get(kind, 3), s_ln, e_ln))
 
     has_beyond_naive = any(
@@ -735,13 +808,14 @@ def _clip_excerpt_with_entity_windows(
                 parts.append("\n" + body)
             else:
                 parts.append(
-                    f"\n/* ... [lines {prev_end + 1}-{eff_s - 1} omitted; entity window lines {eff_s}-{w_e}] ... */\n"
+                    f"\n/* ... [lines {offset + prev_end + 1}-{offset + eff_s - 1} omitted; "
+                    f"entity window lines {offset + eff_s}-{offset + w_e}] ... */\n"
                     + body
                 )
             prev_end = w_e
         rendered_core = "".join(parts)
         if prev_end < total_lines:
-            tail_marker = f"\n/* ... [lines {prev_end + 1}-{total_lines} omitted] ... */"
+            tail_marker = f"\n/* ... [lines {offset + prev_end + 1}-{offset + total_lines} omitted] ... */"
             if len(rendered_core) + len(tail_marker) <= budget:
                 rendered_core += tail_marker
         return rendered_core
@@ -784,6 +858,16 @@ def _clip_excerpt_with_entity_windows(
     return raw_ex[:budget], True
 
 
+def _read_whole_source(core: Any, eid: str) -> tuple[Mapping[str, Any] | None, str | None]:
+    """``read_source_lines``, tried again when a busy host used up the time of the lookup."""
+    located, err = None, None
+    for _attempt in range(3):
+        located, err = core.read_source_lines(identity=eid)
+        if err is None or "time budget" not in err:
+            break
+    return located, err
+
+
 def _read_blind_source_text(
     blind: Any,
     eid: str,
@@ -791,7 +875,7 @@ def _read_blind_source_text(
     path_hint: str | None = None,
     caller_kind: str = "club_inline_excerpt",
 ) -> tuple[str, bool, str | None, int]:
-    """Read SAST-blind verified source text, reading full verified source lines up to bounded caps."""
+    """Read SAST-blind verified source text. Source files are read whole; the caller limits what it shows."""
     if not eid or eid.startswith(TOOL_OBSERVATION_PREFIX):
         return "", False, None, 0
     if path_hint is not None and _is_excluded_guidance_or_eval_path(path_hint):
@@ -841,7 +925,7 @@ def _read_blind_source_text(
     if needs_full_lines and hasattr(blind, "read_source_lines"):
         with contextlib.suppress(Exception):
             with retrieval_caller(job_id=JOB_ID, caller_kind=caller_kind, if_unset=True):
-                located, err = blind.read_source_lines(identity=eid)
+                located, err = _read_whole_source(blind, eid)
             if err is None and isinstance(located, Mapping) and isinstance(located.get("lines"), Sequence):
                 loc2 = located.get("location") if isinstance(located.get("location"), Mapping) else {}
                 cand_p2 = loc2.get("path") or resolved_path
@@ -850,19 +934,54 @@ def _read_blind_source_text(
                 norm_p2 = _normalize_rel_path(cand_p2) if cand_p2 else None
                 if norm_p2 and norm_p2 != ".":
                     resolved_path = norm_p2
-                all_lines = [str(ln) for ln in located["lines"]]
-                capped_lines = len(all_lines) > _BLIND_SOURCE_MAX_LINES
-                bounded_lines = all_lines[:_BLIND_SOURCE_MAX_LINES]
-                full_text = "\n".join(bounded_lines)
-                capped_chars = len(full_text) > _BLIND_SOURCE_MAX_CHARS
-                if capped_chars:
-                    full_text = full_text[:_BLIND_SOURCE_MAX_CHARS]
+                full_text = "\n".join(str(ln) for ln in located["lines"])
                 if len(full_text) >= len(raw_ex):
                     out_line_count = len(full_text.splitlines()) if full_text else 0
-                    return full_text, (capped_lines or capped_chars), resolved_path, out_line_count
+                    return full_text, False, resolved_path, out_line_count
 
     line_count = len(raw_ex.splitlines()) if raw_ex else 0
+    if is_source_file and ex_end is not None and loc_end is not None and loc_end > ex_end:
+        ex_trunc = True
     return raw_ex, ex_trunc, resolved_path, line_count
+
+
+@dataclass(slots=True)
+class _ExcerptSource:
+    """Source one excerpt is made from: a whole file, or the lines of ``part``."""
+
+    entity: Mapping[str, Any]
+    text: str
+    truncated: bool
+    path: str | None
+    declarative: bool = False
+    own: bool = True
+    part: SourceRange | None = None
+    header: tuple[str, ...] = ()
+    file_lines: int = 0
+
+
+def _range_text(lines: Sequence[str], part: SourceRange) -> str:
+    if part.end_line > len(lines):
+        return ""
+    if part.end_char:
+        return lines[part.start_line - 1][part.start_char:part.end_char]
+    return "\n".join(lines[part.start_line - 1:part.end_line])
+
+
+def ranges_holding(
+    parts: Sequence[SourceRange], entity_meta: Mapping[str, Mapping[str, Any]], entity_ids: Iterable[str],
+) -> tuple[SourceRange, ...]:
+    """The ``parts`` that hold one of the entities, in the order of the entities. Whole files do not count."""
+    chosen: dict[SourceRange, None] = {}
+    for eid in entity_ids:
+        meta = entity_meta.get(eid)
+        if meta is None or eid.startswith("asr:source_file:"):
+            continue
+        span = _extract_entity_line_span(meta)
+        path = _normalize_rel_path(meta.get("path"))
+        if span is not None:
+            chosen.update((part, None) for part in parts if part.path == path and part.touches(*span))
+    return tuple(chosen)
 
 
 def build_inline_module_excerpts(
@@ -872,23 +991,34 @@ def build_inline_module_excerpts(
     max_file_chars: int = _INLINE_EXCERPT_DEFAULT_FILE_CHARS,
     max_total_chars: int = _INLINE_EXCERPT_DEFAULT_TOTAL_CHARS,
     area_paths: Sequence[str] | None = None,
+    own_paths: Sequence[str] | None = None,
+    source_ranges: Sequence[SourceRange] = (),
+    extra_ranges: Sequence[SourceRange] = (),
 ) -> list[dict[str, Any]]:
-    """Read bounded SAST-blind inline source excerpts for source_file labels in the module slice."""
+    """Read bounded SAST-blind inline source excerpts for source_file labels in the module slice.
+
+    ``own_paths`` are the files the area is assigned (default: all) and ``source_ranges`` the parts of them it
+    holds. They come first and their size is chosen so that they fit; other files and ``extra_ranges``, parts
+    that belong to another area, share what is left. An excerpt of a part names its lines, and one that starts
+    further down repeats the first lines of the file as context.
+    """
     if raw_core is None or max_total_chars <= 0:
         return []
     blind = bind_cell_core(raw_core, scanner_blind=True)
-    allowed_area_paths: set[str] | None = None
-    if area_paths is not None:
-        allowed_area_paths = set()
-        for ap in area_paths:
-            allowed_area_paths.update(_norm_area_path_variants(ap))
+
+    def _variants(paths: Sequence[str] | None) -> set[str] | None:
+        return None if paths is None else {variant for path in paths for variant in _norm_area_path_variants(path)}
+
+    allowed_area_paths = _variants(area_paths)
+    own_path_set = _variants(own_paths)
 
     paths_with_symbols: set[str] = set()
     for ent in labelled_entities:
         if ent.get("kind") in {"symbol", "binary_function", "ast_node"} and isinstance(ent.get("path"), str):
             paths_with_symbols.update(_norm_area_path_variants(ent["path"]))
 
-    loaded: list[tuple[Mapping[str, Any], str, bool, str | None, bool]] = []
+    loaded: list[_ExcerptSource] = []
+    parts_loaded: set[SourceRange] = set()
     for ent in labelled_entities:
         if ent.get("kind") != "source_file":
             continue
@@ -912,9 +1042,25 @@ def build_inline_module_excerpts(
         eff_path = ent_path or resolved_path
         if eff_path and _is_excluded_guidance_or_eval_path(eff_path):
             continue
-        if allowed_area_paths is not None and eff_path:
-            if not (set(_norm_area_path_variants(eff_path)) & allowed_area_paths):
-                continue
+        variants = set(_norm_area_path_variants(eff_path)) if eff_path else set()
+        if allowed_area_paths is not None and eff_path and not variants & allowed_area_paths:
+            continue
+        own = own_path_set is None or bool(variants & own_path_set)
+        parts = [(part, True) for part in source_ranges if own and part.path in variants]
+        parts += [(part, False) for part in extra_ranges if part.path in variants]
+        if parts:
+            lines = raw_ex.split("\n")
+            for part, is_own in parts:
+                text = _range_text(lines, part)
+                if not text or part in parts_loaded:
+                    continue
+                continued = any(other.path == part.path for other in parts_loaded)
+                parts_loaded.add(part)
+                loaded.append(_ExcerptSource(
+                    ent, text, False, eff_path, own=is_own, part=part, file_lines=len(lines),
+                    header=tuple(file_header(lines, part.start_line)) if is_own and not continued else (),
+                ))
+            continue
         norm_eff = _normalize_rel_path(eff_path) if eff_path else None
         has_sym = bool(norm_eff and norm_eff in paths_with_symbols)
         is_small_declarative = (
@@ -922,62 +1068,119 @@ def build_inline_module_excerpts(
             and line_count <= _DECLARATIVE_FULL_MAX_LINES
             and len(raw_ex) <= _DECLARATIVE_FULL_MAX_CHARS
         )
-        loaded.append((ent, raw_ex, ex_trunc, eff_path, is_small_declarative))
+        loaded.append(_ExcerptSource(ent, raw_ex, ex_trunc, eff_path, declarative=is_small_declarative, own=own))
 
     fallback_meta: dict[str, dict[str, Any]] | None = None
-    remaining_reserved = min(
-        max_total_chars,
-        sum(len(raw_ex) for _, raw_ex, _, _, is_decl in loaded if is_decl),
-    )
     excerpts: list[dict[str, Any]] = []
     total_chars = 0
-    for ent, raw_ex, ex_trunc, eff_path, is_decl in loaded:
-        if total_chars >= max_total_chars:
-            break
-        if is_decl:
-            remaining_reserved = max(0, remaining_reserved - len(raw_ex))
-            per_cap = max(max_file_chars, _DECLARATIVE_FULL_MAX_CHARS)
-            avail = max_total_chars - total_chars
-        else:
-            per_cap = max_file_chars
-            avail = max(0, (max_total_chars - total_chars) - remaining_reserved)
-            if avail <= 0:
+    for own_group in (True, False):
+        group = [item for item in loaded if item.own is own_group]
+        remaining_reserved = min(
+            max_total_chars - total_chars,
+            sum(len(item.text) for item in group if item.declarative),
+        )
+        for item in group:
+            if total_chars >= max_total_chars:
+                break
+            if item.declarative:
+                remaining_reserved = max(0, remaining_reserved - len(item.text))
+                per_cap = max(max_file_chars, _DECLARATIVE_FULL_MAX_CHARS)
+                avail = max_total_chars - total_chars
+            else:
+                per_cap = max_file_chars
+                avail = max(0, (max_total_chars - total_chars) - remaining_reserved)
+            budget = min(per_cap, avail)
+            if budget <= 0:
                 continue
-        budget = min(per_cap, avail)
-        if budget <= 0:
-            continue
-        if len(raw_ex) > budget:
-            if fallback_meta is None:
-                missing_span_eids = [
-                    str(item.get("entity_id"))
-                    for item in labelled_entities
-                    if str(item.get("kind") or "") in _ENTITY_WINDOW_ANCHOR_KINDS
-                    and isinstance(item.get("entity_id"), str)
-                    and (_extract_entity_line_span(item) is None or not isinstance(item.get("path"), str))
-                ]
-                fallback_meta = lookup_sast_blind_entity_meta(raw_core, missing_span_eids) if missing_span_eids else {}
-            clipped, clipped_trunc = _clip_excerpt_with_entity_windows(
-                raw_ex,
-                budget,
-                eff_path=eff_path,
-                labelled_entities=labelled_entities,
-                fallback_meta=fallback_meta,
-            )
-        else:
-            clipped = raw_ex
-            clipped_trunc = False
-        total_chars += len(clipped)
-        excerpts.append({
-            "label": str(ent["label"]),
-            "path": eff_path,
-            "truncated": clipped_trunc or ex_trunc,
-            "excerpt": clipped,
-        })
+            header = "\n".join(item.header)
+            if len(item.text) + len(header) > budget:
+                header = ""
+            clipped, clipped_trunc = item.text, False
+            if len(item.text) > budget:
+                if fallback_meta is None:
+                    missing_span_eids = [
+                        str(row.get("entity_id"))
+                        for row in labelled_entities
+                        if str(row.get("kind") or "") in _ENTITY_WINDOW_ANCHOR_KINDS
+                        and isinstance(row.get("entity_id"), str)
+                        and (_extract_entity_line_span(row) is None or not isinstance(row.get("path"), str))
+                    ]
+                    fallback_meta = (
+                        lookup_sast_blind_entity_meta(raw_core, missing_span_eids) if missing_span_eids else {}
+                    )
+                clipped, clipped_trunc = _clip_excerpt_with_entity_windows(
+                    item.text,
+                    budget,
+                    eff_path=item.path,
+                    labelled_entities=labelled_entities,
+                    fallback_meta=fallback_meta,
+                    first_line=item.part.start_line if item.part else 1,
+                )
+            total_chars += len(clipped) + len(header)
+            record: dict[str, Any] = {
+                "label": str(item.entity["label"]),
+                "path": item.path,
+                "truncated": clipped_trunc or item.truncated,
+            }
+            if item.part is not None:
+                record.update(item.part.to_dict(), path=item.path, file_lines=item.file_lines)
+                if header:
+                    record["file_header_context"] = {
+                        "start_line": 1,
+                        "end_line": len(item.header),
+                        "excerpt": header,
+                    }
+            record["excerpt"] = clipped
+            excerpts.append(record)
     return excerpts
 
 
+def unshown_source(
+    raw_core: Any,
+    area: ComponentBoardItem,
+    labelled_entities: Sequence[Mapping[str, Any]],
+    excerpts: Sequence[Mapping[str, Any]],
+    *,
+    recorded: Collection[str] = (),
+) -> list[str]:
+    """The source assigned to ``area`` that ``excerpts`` do not show in full, as ``path`` or ``path:start-end``.
+
+    Empty files, files the club may not see and the ``recorded`` ones, which the board names as unreadable, do not
+    count.
+    """
+    shown = {
+        (variant, ex.get("start_line"), ex.get("end_line"), ex.get("start_char", 0))
+        for ex in excerpts
+        if not ex.get("truncated") and isinstance(ex.get("path"), str)
+        for variant in _norm_area_path_variants(ex["path"])
+    }
+    source_ids: dict[str, str] = {}
+    for ent in labelled_entities:
+        if ent.get("kind") == "source_file" and isinstance(ent.get("path"), str):
+            for variant in _norm_area_path_variants(ent["path"]):
+                source_ids.setdefault(variant, str(ent.get("entity_id") or ""))
+    missing: list[str] = []
+    for path in area.source_paths:
+        variants = _norm_area_path_variants(path)
+        if path in recorded or _is_excluded_guidance_or_eval_path(path):
+            continue
+        parts = area.ranges_for(path)
+        for part in parts:
+            key = (part.start_line, part.end_line, part.start_char)
+            if not any((variant, *key) in shown for variant in variants):
+                missing.append(f"{path}:{part.start_line}-{part.end_line}")
+        if not parts and not any((variant, None, None, 0) in shown for variant in variants):
+            eid = next((source_ids[variant] for variant in variants if variant in source_ids), None)
+            if eid is None or not _is_empty_source(raw_core, eid):
+                missing.append(path)
+    return missing
 
 
+def _is_empty_source(raw_core: Any, eid: str) -> bool:
+    with contextlib.suppress(Exception):
+        located, err = _read_whole_source(bind_cell_core(raw_core, scanner_blind=True), eid)
+        return err is None and located is not None and not any(located["lines"])
+    return False
 
 
 def select_club_specialist_persona(area: ComponentBoardItem, team_index: int = 0) -> str:
@@ -1461,7 +1664,13 @@ def build_area_read_view(
     ]
     dfd_context = build_inline_dfd_threat_context(raw_core, all_paths, area.shared_boundaries)
     inline_excerpts = (
-        build_inline_module_excerpts(raw_core, labelled_entities, area_paths=all_paths)
+        build_inline_module_excerpts(
+            raw_core,
+            labelled_entities,
+            area_paths=all_paths,
+            own_paths=area.source_paths,
+            source_ranges=area.source_ranges,
+        )
         if include_excerpts
         else []
     )
@@ -1640,6 +1849,50 @@ def _clip_route_excerpt(
 
 
 _CORE_MEMO_INIT_LOCK = threading.Lock()
+
+
+_EXCERPT_CACHE_SHARE = 0.05         # of the free memory, or of the job's memory limit when that is smaller
+_EXCERPT_CACHE_UNKNOWN = 64 << 20   # bytes, where neither can be read
+
+
+def _held_bytes(value: Any) -> int:
+    size = sys.getsizeof(value)
+    if isinstance(value, Mapping):
+        return size + sum(_held_bytes(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return size + sum(_held_bytes(item) for item in value)
+    return size
+
+
+def _excerpt_key(*parts: Any) -> str:
+    return hashlib.sha256(repr(parts).encode("utf-8", "surrogatepass")).hexdigest()
+
+
+class _ExcerptCache:
+    """Source excerpts of the turns, within a byte budget; the least recently used go first and are built again."""
+
+    def __init__(self, budget: int | None = None) -> None:
+        if budget is None:
+            memory = sample_memory_telemetry()
+            known = [size for size in (memory.mem_available_bytes, memory.cgroup_memory_max) if size]
+            budget = int(min(known) * _EXCERPT_CACHE_SHARE) if known else _EXCERPT_CACHE_UNKNOWN
+        self.budget, self.used = budget, 0
+        self._held: OrderedDict[str, tuple[Any, int]] = OrderedDict()
+
+    def get(self, key: str) -> Any:
+        entry = self._held.get(key)
+        if entry is None:
+            return None
+        self._held.move_to_end(key)
+        return entry[0]
+
+    def put(self, key: str, value: Any) -> None:
+        self.used -= self._held.pop(key, (None, 0))[1]
+        size = _held_bytes(value)
+        self._held[key] = (value, size)
+        self.used += size
+        while self.used > self.budget:
+            self.used -= self._held.popitem(last=False)[1][1]
 
 
 def _core_singleflight_memo(
@@ -2418,8 +2671,12 @@ def lookup_sast_blind_area_source_spans(
     max_spans: int = _MAX_AREA_SOURCE_SPANS,
     area_id: str | None = None,
     meta_out: dict[str, dict[str, Any]] | None = None,
+    source_ranges: Sequence[SourceRange] = (),
 ) -> tuple[str, ...]:
-    """Discover SAST-blind ``asr:source_span:`` construct entities across area files for tool-free reconcile."""
+    """Discover SAST-blind ``asr:source_span:`` construct entities across area files for tool-free reconcile.
+
+    Of a file with ``source_ranges`` only the spans that touch one of them count.
+    """
     if raw_core is None or not source_paths or max_spans <= 0:
         return ()
     norm_paths = tuple(
@@ -2430,6 +2687,9 @@ def lookup_sast_blind_area_source_spans(
     )
     if not norm_paths:
         return ()
+    parts_by_path: dict[str, list[SourceRange]] = {}
+    for part in source_ranges:
+        parts_by_path.setdefault(part.path, []).append(part)
 
     def _compute() -> tuple[tuple[str, ...], dict[str, dict[str, Any]]]:
         raw_indexes = getattr(raw_core, "indexes", None)
@@ -2451,24 +2711,41 @@ def lookup_sast_blind_area_source_spans(
         )
         found_meta: dict[str, dict[str, Any]] = {}
 
-        def _collect_from_indexes(idx_tuple: tuple[str, ...]) -> dict[str, list[tuple[int, str]]]:
-            by_file: dict[str, list[tuple[int, str]]] = {}
-            seen: set[str] = set()
-            for norm_sp in norm_paths:
+        def _span_rows(norm_sp: str, idx_tuple: tuple[str, ...]) -> list[Mapping[str, Any]]:
+            """The first page of a whole file; every page of a split one, whose spans may be anywhere in it."""
+            rows: list[Mapping[str, Any]] = []
+            cursor: str | None = None
+            while True:
                 resp: Any = None
                 with contextlib.suppress(Exception):
                     with retrieval_caller(job_id=JOB_ID, caller_kind="club_area_source_spans", if_unset=True):
                         resp = blind.find(
-                            kind="source_span",
-                            path=norm_sp,
-                            indexes=idx_tuple,
-                            limit=page_limit,
+                            kind="source_span", path=norm_sp, indexes=idx_tuple, limit=page_limit,
+                            **({"cursor": cursor} if cursor else {}),
                         )
                 if not isinstance(resp, Mapping):
-                    continue
-                for row in resp.get("results", ()) or ():
-                    if not isinstance(row, Mapping):
-                        continue
+                    return rows
+                rows.extend(row for row in resp.get("results", ()) or () if isinstance(row, Mapping))
+                following = resp.get("next_cursor")
+                if (norm_sp not in parts_by_path or not resp.get("has_more")
+                        or not isinstance(following, str) or not following or following == cursor):
+                    return rows
+                cursor = following
+
+        def _split_file_rows(norm_sp: str, idx_tuple: tuple[str, ...]) -> list[Mapping[str, Any]]:
+            """The rows of a split file, looked up once for all of its slices."""
+            memo_key = ("club_split_file_source_spans", norm_sp, idx_tuple, page_limit,
+                        raw_core.__dict__.get("find") if isinstance(raw_core, RetrievalCore) else None)
+            if not isinstance(raw_core, RetrievalCore):
+                return _span_rows(norm_sp, idx_tuple)
+            return _core_singleflight_memo(raw_core, memo_key, lambda: _span_rows(norm_sp, idx_tuple))
+
+        def _collect_from_indexes(idx_tuple: tuple[str, ...]) -> dict[str, list[tuple[int, str]]]:
+            by_file: dict[str, list[tuple[int, str]]] = {}
+            seen: set[str] = set()
+            for norm_sp in norm_paths:
+                parts = parts_by_path.get(norm_sp, ())
+                for row in (_split_file_rows if parts else _span_rows)(norm_sp, idx_tuple):
                     sid = str(row.get("identity") or "")
                     if (
                         not sid.startswith("asr:source_span:")
@@ -2481,6 +2758,9 @@ def lookup_sast_blind_area_source_spans(
                     seen.add(sid)
                     loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
                     s_line = int(loc["start_line"]) if isinstance(loc.get("start_line"), int) else 0
+                    e_line = int(loc["end_line"]) if isinstance(loc.get("end_line"), int) else s_line
+                    if parts and not any(part.touches(s_line, e_line) for part in parts):
+                        continue
                     by_file.setdefault(norm_sp, []).append((s_line, sid))
                     meta_entry = _extract_meta_from_row(row)
                     meta_entry.setdefault("path", norm_sp)
@@ -2517,6 +2797,7 @@ def lookup_sast_blind_area_source_spans(
             "club_area_source_spans",
             area_id or "",
             norm_paths,
+            tuple(source_ranges),
             int(max_spans),
             raw_core.__dict__.get("find"),
             getattr(type(raw_core), "find", None),
@@ -5253,14 +5534,12 @@ class ClubManager:
         self._bin_dissection_cache: dict[tuple[str, ...], tuple[list[dict[str, Any]], tuple[str, ...]]] = {}
         self._area_constructs_cache: dict[str | tuple[str, ...], tuple[str, ...]] = {}
         self._area_source_spans_cache: dict[str | tuple[str, ...], tuple[str, ...]] = {}
-        self._excerpts_cache: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
-        self._raw_seed_excerpts_cache: dict[tuple[tuple[str, ...], tuple[str, ...]], list[dict[str, Any]]] = {}
+        self._excerpts_cache = _ExcerptCache()
         self._dfd_context_cache: dict[tuple[tuple[str, ...], tuple[str, ...]], list[dict[str, Any]]] = {}
         self._doc_drift_cache: dict[tuple[Any, ...], tuple[list[dict[str, Any]], tuple[str, ...]]] = {}
         self._owasp_gaps_cache: dict[tuple[Any, ...], tuple[list[dict[str, Any]], tuple[str, ...]]] = {}
         self._caller_entities_cache: dict[Any, Any] = {}
         self._dfd_route_peers_cache: dict[str | tuple[str, ...], tuple[tuple[str, ...], tuple[dict[str, Any], ...]]] = {}
-        self._contract_excerpts_cache: dict[tuple[str, ...], tuple[list[dict[str, Any]], tuple[str, ...]]] = {}
         self._selecting_areas: set[str] = set()
         self._answering_message_ids: set[str] = set()
         self._stealable_runners: dict[str, tuple[str, Callable[[ExecutionToken, AssignmentLease], _AssignmentOutcome], Future[_AssignmentOutcome]]] = {}
@@ -5365,12 +5644,19 @@ class ClubManager:
         max_file_chars: int | None = None,
         max_total_chars: int | None = None,
         area_paths: tuple[str, ...] | None = None,
+        own_paths: tuple[str, ...] | None = None,
+        source_ranges: tuple[SourceRange, ...] = (),
+        extra_ranges: tuple[SourceRange, ...] = (),
     ) -> list[dict[str, Any]]:
-        key = (
+        key = _excerpt_key(
+            "module_excerpts",
             tuple((str(e.get("entity_id", "")), str(e.get("label", ""))) for e in labelled_entities),
             max_file_chars,
             max_total_chars,
             area_paths,
+            own_paths,
+            source_ranges,
+            extra_ranges,
         )
         with self._lock:
             hit = self._excerpts_cache.get(key)
@@ -5388,35 +5674,52 @@ class ClubManager:
                 kwargs["max_total_chars"] = max_total_chars
             if area_paths is not None:
                 kwargs["area_paths"] = area_paths
+            if own_paths is not None:
+                kwargs["own_paths"] = own_paths
+            if source_ranges:
+                kwargs["source_ranges"] = source_ranges
+            if extra_ranges:
+                kwargs["extra_ranges"] = extra_ranges
             computed = build_inline_module_excerpts(self._core, labelled_entities, **kwargs)
             with self._lock:
-                self._excerpts_cache[key] = computed
+                self._excerpts_cache.put(key, computed)
             return [dict(item) for item in computed]
 
     def _cached_seed_excerpts_for_paths(
         self,
         source_file_eids: tuple[str, ...],
         all_paths: tuple[str, ...],
+        *,
+        own_paths: tuple[str, ...] | None = None,
+        source_ranges: tuple[SourceRange, ...] = (),
+        extra_ranges: tuple[SourceRange, ...] = (),
     ) -> list[dict[str, Any]]:
         if not source_file_eids:
             return []
-        key = (source_file_eids, all_paths)
+        key = _excerpt_key("seed_excerpts", source_file_eids, all_paths, own_paths, source_ranges, extra_ranges)
         with self._lock:
-            hit = self._raw_seed_excerpts_cache.get(key)
+            hit = self._excerpts_cache.get(key)
         if hit is not None:
             return [dict(item) for item in hit]
         with self._key_lock(("seed_excerpts", key)):
             with self._lock:
-                hit = self._raw_seed_excerpts_cache.get(key)
+                hit = self._excerpts_cache.get(key)
             if hit is not None:
                 return [dict(item) for item in hit]
             seed_entities = [
                 {"label": f"S{idx}", "entity_id": eid, "kind": "source_file"}
                 for idx, eid in enumerate(source_file_eids, start=1)
             ]
-            computed = build_inline_module_excerpts(self._core, seed_entities, area_paths=all_paths)
+            computed = build_inline_module_excerpts(
+                self._core,
+                seed_entities,
+                area_paths=all_paths,
+                own_paths=own_paths,
+                source_ranges=source_ranges,
+                extra_ranges=extra_ranges,
+            )
             with self._lock:
-                self._raw_seed_excerpts_cache[key] = computed
+                self._excerpts_cache.put(key, computed)
             return [dict(item) for item in computed]
 
     def _cached_contract_excerpts(
@@ -5425,15 +5728,17 @@ class ClubManager:
         component_id: str,
         area_name: str,
         excerpts: Sequence[Mapping[str, Any]],
+        *,
+        shown_ranges: tuple[SourceRange, ...] = (),
     ) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
-        cache_key = (*all_paths, f"comp:{component_id}")
+        cache_key = _excerpt_key("contract_excerpts", all_paths, component_id, shown_ranges)
         with self._lock:
-            hit = self._contract_excerpts_cache.get(cache_key)
+            hit = self._excerpts_cache.get(cache_key)
         if hit is not None:
             return [dict(item) for item in hit[0]], hit[1]
         with self._key_lock(("contract_excerpts", cache_key)):
             with self._lock:
-                hit = self._contract_excerpts_cache.get(cache_key)
+                hit = self._excerpts_cache.get(cache_key)
             if hit is not None:
                 return [dict(item) for item in hit[0]], hit[1]
             meta_found: dict[str, dict[str, Any]] = {}
@@ -5448,7 +5753,7 @@ class ClubManager:
             with self._lock:
                 if meta_found:
                     self._entity_meta_cache.update(meta_found)
-                self._contract_excerpts_cache[cache_key] = (records, eids)
+                self._excerpts_cache.put(cache_key, (records, eids))
             return [dict(item) for item in records], eids
 
     def _cached_dfd_context(
@@ -5608,15 +5913,19 @@ class ClubManager:
             claimed_total += 1
         return claimed_total
 
-    def _cached_area_constructs(
-        self,
-        all_paths: tuple[str, ...],
-        *,
-        area_id: str | None = None,
-    ) -> tuple[str, ...]:
+    def _cached_area_constructs(self, area: ComponentBoardItem) -> tuple[str, ...]:
+        """The functions, entry points and sinks of an area.
+
+        The board names all of them for a part of a split file; a lookup by path would find other parts' as well.
+        """
+        named = tuple(
+            eid for eid in area.entity_ids
+            if eid.startswith(("asr:symbol:", "asr:ast_node:", "asr:entry_point:", "asr:sink_site:"))
+        )
+        all_paths = area.whole_paths
         if not all_paths:
-            return ()
-        cache_key: str | tuple[str, ...] = f"area:{area_id}" if area_id else all_paths
+            return named
+        cache_key = f"area:{area.area_id}"
         with self._lock:
             hit = self._area_constructs_cache.get(cache_key)
         if hit is not None:
@@ -5626,17 +5935,16 @@ class ClubManager:
                 hit = self._area_constructs_cache.get(cache_key)
             if hit is not None:
                 return hit
-            computed = lookup_sast_blind_area_constructs(
-                self._core,
-                all_paths,
-                area_id=area_id,
-            )
+            computed = tuple(dict.fromkeys((
+                *lookup_sast_blind_area_constructs(self._core, all_paths, area_id=area.area_id),
+                *named,
+            )))
             with self._lock:
                 self._area_constructs_cache[cache_key] = computed
             return computed
 
     def _cached_area_source_spans(self, area: ComponentBoardItem) -> tuple[str, ...]:
-        base_paths = tuple(sorted(set(area.source_paths)))
+        base_paths = area.source_paths
         if not base_paths:
             return ()
         cache_key: str = f"area:{area.area_id}"
@@ -5655,6 +5963,7 @@ class ClubManager:
                 base_paths,
                 area_id=area.area_id,
                 meta_out=meta_found,
+                source_ranges=area.source_ranges,
             )
             with self._lock:
                 if meta_found:
@@ -5957,6 +6266,55 @@ class ClubManager:
             package_sha256=package_sha256,
         )
 
+    def _extra_source_ranges(
+        self,
+        area: ComponentBoardItem,
+        extra_source_paths: Sequence[str],
+        extra_entities: Sequence[str],
+    ) -> tuple[SourceRange, ...]:
+        """The parts of split files outside ``area`` that the extra entities lie in."""
+        if self._core is None:
+            return ()
+        wanted = set(extra_source_paths)
+        parts = [
+            part
+            for item in self._scope.board_items
+            for part in item.source_ranges
+            if part.path in wanted and part not in area.source_ranges
+        ]
+        if not parts:
+            return ()
+        meta = lookup_sast_blind_entity_meta(
+            self._core, extra_entities, cache=self._entity_meta_cache, lock=self._lock
+        )
+        return ranges_holding(parts, meta, extra_entities)
+
+    def _record_unshown_source(self, area: ComponentBoardItem, phase_name: str, missing: Sequence[str]) -> None:
+        """An area whose source a turn did not show in full stays open and is reported as a gap."""
+        if not missing:
+            return
+        with self._lock:
+            if self._area_failures.get(area.area_id) == _UNSHOWN_SOURCE_REASON:
+                return
+            self._area_failures[area.area_id] = _UNSHOWN_SOURCE_REASON
+        named = ", ".join(missing[:8]) + (f" and {len(missing) - 8} more" if len(missing) > 8 else "")
+        self._add_gap(producer_gap(
+            GapCode.TRUNCATED,
+            f"{phase_name} on {area.area_id} did not show all of the area's source, so the area is not "
+            f"reported as reviewed: {named}",
+            unit_id=self._unit_id,
+            scope_id=area.area_id,
+            retryable=False,
+        ))
+
+    def _close_reviewed_area(self, lead: ExecutionToken, area_id: str) -> bool:
+        """Close an area unless a turn missed part of its source."""
+        with self._lock:
+            if self._area_failures.get(area_id) == _UNSHOWN_SOURCE_REASON:
+                return False
+        self._store.close_area(lead, area_id)
+        return True
+
     def _execute_assignment(
         self,
         *,
@@ -6059,8 +6417,9 @@ class ClubManager:
             eff_timeout = max(1, min(model_cfg.timeout_seconds, lease.effective_timeout_seconds))
             all_paths = tuple(sorted(set((*area.source_paths, *extra_source_paths))))
             base_area_paths = tuple(sorted(set(area.source_paths)))
+            extra_ranges = self._extra_source_ranges(area, extra_source_paths, extra_entities)
             area_construct_ids = (
-                self._cached_area_constructs(base_area_paths, area_id=area.area_id)
+                self._cached_area_constructs(area)
                 if phase_name != "select_and_frame_area"
                 else ()
             )
@@ -6077,7 +6436,12 @@ class ClubManager:
                     and LOGICAL_ID_RE.fullmatch(eid)
                     and not eid.startswith(TOOL_OBSERVATION_PREFIX)
                 }))
-                base_seed_excerpts = self._cached_seed_excerpts_for_paths(base_area_src_eids, base_area_paths)
+                base_seed_excerpts = self._cached_seed_excerpts_for_paths(
+                    base_area_src_eids,
+                    base_area_paths,
+                    own_paths=base_area_paths,
+                    source_ranges=area.source_ranges,
+                )
                 area_src_eids = tuple(sorted({
                     *base_area_src_eids,
                     *(
@@ -6090,14 +6454,21 @@ class ClubManager:
                 }))
                 seed_excerpts = (
                     base_seed_excerpts
-                    if area_src_eids == base_area_src_eids and all_paths == base_area_paths
-                    else self._cached_seed_excerpts_for_paths(area_src_eids, all_paths)
+                    if area_src_eids == base_area_src_eids and all_paths == base_area_paths and not extra_ranges
+                    else self._cached_seed_excerpts_for_paths(
+                        area_src_eids,
+                        all_paths,
+                        own_paths=base_area_paths,
+                        source_ranges=area.source_ranges,
+                        extra_ranges=extra_ranges,
+                    )
                 )
                 raw_contract_excerpts, contract_entity_ids = self._cached_contract_excerpts(
                     all_paths,
                     area.component_id,
                     area.name,
                     seed_excerpts,
+                    shown_ranges=(*area.source_ranges, *extra_ranges),
                 )
                 peer_entity_ids, raw_dfd_route_peers = self._cached_dfd_route_peers(
                     base_area_paths,
@@ -6205,18 +6576,21 @@ class ClubManager:
 
             if phase_name == "select_and_frame_area":
                 inline_excerpts = []
-            elif task == TASK_RECONCILE:
-                inline_excerpts = self._cached_module_excerpts(
-                    labelled_entities,
-                    max_file_chars=_RECONCILE_EXCERPT_MAX_FILE_CHARS,
-                    max_total_chars=_RECONCILE_EXCERPT_MAX_TOTAL_CHARS,
-                    area_paths=all_paths,
-                )
             else:
                 inline_excerpts = self._cached_module_excerpts(
                     labelled_entities,
+                    max_file_chars=_RECONCILE_EXCERPT_MAX_FILE_CHARS if task == TASK_RECONCILE else None,
+                    max_total_chars=_RECONCILE_EXCERPT_MAX_TOTAL_CHARS if task == TASK_RECONCILE else None,
                     area_paths=all_paths,
+                    own_paths=base_area_paths,
+                    source_ranges=area.source_ranges,
+                    extra_ranges=extra_ranges,
                 )
+                self._record_unshown_source(area, phase_name, unshown_source(
+                    self._core, area, labelled_entities, inline_excerpts,
+                    recorded={str(gap["scope_id"]) for gap in self._scope.producer_gaps
+                              if gap["code"] == GapCode.INPUT_UNAVAILABLE},
+                ))
             dfd_context = (
                 self._cached_dfd_context(all_paths, area.shared_boundaries)
                 if phase_name != "select_and_frame_area"
@@ -6993,6 +7367,8 @@ class ClubManager:
             max_file_chars=_RECONCILE_EXCERPT_MAX_FILE_CHARS,
             max_total_chars=_RECONCILE_EXCERPT_MAX_TOTAL_CHARS,
             area_paths=tuple(origin_area.source_paths),
+            own_paths=tuple(sorted(set(origin_area.source_paths))),
+            source_ranges=origin_area.source_ranges,
         )
         rec_by_path: dict[str, Mapping[str, Any]] = {}
         for ex in reconcile_excerpts:
@@ -7016,12 +7392,7 @@ class ClubManager:
                 if sp.lower() in q_hay or PurePosixPath(sp).name.lower() in q_hay:
                     explicit_paths.append(sp)
 
-        requested_ranges: list[tuple[int, int]] = []
-        for m in _FOLLOWUP_LINE_RANGE_RE.finditer(f"{question} {missing_desc}"):
-            r_s = int(m.group(1))
-            r_e = int(m.group(2)) if m.group(2) else r_s
-            if r_s >= 1 and r_e >= 1:
-                requested_ranges.append((min(r_s, r_e), max(r_s, r_e)))
+        requested_ranges = _requested_line_ranges(question, missing_desc)
 
         candidate_paths = list(explicit_paths) if explicit_paths else list(src_eid_by_path)
         for ref_eid in referenced_eids:
@@ -7033,6 +7404,29 @@ class ClubManager:
         blind_lookup = bind_cell_core(self._core, scanner_blind=True)
         truncated_targets: list[tuple[str, str, list[str], list[tuple[int, int]]]] = []
         for cp in candidate_paths:
+            own_parts = origin_area.ranges_for(cp)
+            if own_parts:
+                full_text = _read_blind_source_text(
+                    blind_lookup, src_eid_by_path[cp], path_hint=cp, caller_kind="club_depth1_followup",
+                )[0]
+                if not full_text or TOOL_OBSERVATION_PREFIX in full_text:
+                    continue
+                part_lines = full_text.split("\n")
+                asked = cp in explicit_paths
+                spans = [(r_s - 15, r_e + 15) for r_s, r_e in requested_ranges] if asked else []
+                for ref_eid in referenced_eids:
+                    ref_meta = meta_map.get(ref_eid, {})
+                    if ref_eid.startswith("asr:source_file:") or _normalize_rel_path(ref_meta.get("path")) != cp:
+                        continue
+                    span = _extract_entity_line_span(ref_meta)
+                    if span is not None:
+                        spans.append(span)
+                wanted = _wanted_outside_parts(
+                    part_lines, own_parts, spans, f"{question} {missing_desc}", search=asked,
+                )
+                if wanted:
+                    truncated_targets.append((src_eid_by_path[cp], cp, part_lines, wanted))
+                continue
             rec_ex = rec_by_path.get(cp)
             if rec_ex is not None and not bool(rec_ex.get("truncated")):
                 continue
@@ -7206,7 +7600,7 @@ class ClubManager:
                             loc_p = (located.get("location") or {}).get("path") if isinstance(located.get("location"), Mapping) else None
                             if loc_p and _is_excluded_guidance_or_eval_path(loc_p):
                                 continue
-                            verified_lines = [str(ln) for ln in located["lines"][:_BLIND_SOURCE_MAX_LINES]]
+                            verified_lines = [str(ln) for ln in located["lines"]]
                 total_n = len(verified_lines)
                 if total_n == 0:
                     continue
@@ -7385,9 +7779,11 @@ class ClubManager:
             or anchor in origin_eids
             or (norm_anchor_path is not None and norm_anchor_path in origin_paths)
         )
+        requested_ranges = _requested_line_ranges(question, missing_desc)
+        first_line = requested_ranges[0][0] if requested_ranges else None
         target_area: ComponentBoardItem | None = None
         if not direct_in_origin:
-            target_area = resolve_followup_anchor(self._scope, anchor)
+            target_area = resolve_followup_anchor(self._scope, anchor, first_line)
             if target_area is not None and target_area.area_id == origin_area.area_id:
                 direct_in_origin = True
 
@@ -7533,6 +7929,10 @@ class ClubManager:
 
         retrieved_rows: list[dict[str, Any]] = list(matched_rows)
         with retrieval_caller(job_id=JOB_ID, caller_kind="club_depth1_followup", if_unset=True):
+            if requested_ranges and norm_anchor_path in target_area.source_paths:
+                retrieved_rows.extend(
+                    self._requested_line_rows(scoped_core, target_area, norm_anchor_path, requested_ranges)
+                )
             if LOGICAL_ID_RE.fullmatch(anchor):
                 with contextlib.suppress(Exception):
                     r_find = scoped_core.find(identity=anchor, limit=10)
@@ -7580,6 +7980,54 @@ class ClubManager:
 
         self._budget.charge_queries(1, 0, role=Role.CLUB_TEAM_LEAD, team_id=team.team_id)
         return _rec(FollowupResolution.DISPATCHED_DEPTH1, cites=resolved_cites), retrieved_rows[:24]
+
+    def _requested_line_rows(
+        self, core: Any, area: ComponentBoardItem, path: str, ranges: Sequence[tuple[int, int]],
+    ) -> list[dict[str, Any]]:
+        """The requested lines of a file of another area, in the size of one file excerpt."""
+        meta = lookup_sast_blind_entity_meta(
+            self._core,
+            [eid for eid in area.entity_ids if eid.startswith("asr:source_file:")],
+            cache=self._entity_meta_cache,
+            lock=self._lock,
+        )
+        eid = next((eid for eid, row in meta.items() if _normalize_rel_path(row.get("path")) == path), None)
+        if eid is None:
+            return []
+        lines = _read_blind_source_text(core, eid, path_hint=path, caller_kind="club_depth1_followup")[0].split("\n")
+        rows: list[dict[str, Any]] = []
+        left = _RECONCILE_EXCERPT_MAX_FILE_CHARS
+        for first, last in ranges:
+            first, last = max(1, first - 15), min(len(lines), last + 15)
+            if first > last or left <= 0:
+                continue
+            text = "\n".join(lines[first - 1:last])
+            shown = text if len(text) <= left else text[:left].rpartition("\n")[0]
+            if not shown:
+                continue
+            left -= len(shown)
+            end = first + shown.count("\n")
+            rows.append({
+                "identity": eid,
+                "kind": "source_file",
+                "index": "source",
+                "name": path,
+                "location": {"path": path, "start_line": first, "end_line": end},
+                "excerpt": shown,
+                "excerpt_start_line": first,
+                "excerpt_end_line": end,
+                "excerpt_truncated": end < last,
+            })
+        return rows
+
+    def _followup_source_area(
+        self, origin_area: ComponentBoardItem, record: AutonomousFollowupRecord,
+    ) -> ComponentBoardItem | None:
+        """The area whose files a dispatched follow-up adds: of a split file, the part it asks about."""
+        ranges = _requested_line_ranges(record.deciding_question, record.missing_evidence_description)
+        if not ranges and _normalize_rel_path(record.subject_anchor) in origin_area.source_paths:
+            return origin_area
+        return resolve_followup_anchor(self._scope, record.subject_anchor, ranges[0][0] if ranges else None)
 
     def _normalize_verifier_propositions(
         self,
@@ -7780,8 +8228,7 @@ class ClubManager:
             for obs in (task_input.get(obs_k),)
             if isinstance(obs, Mapping)
         )
-        base_area_paths = tuple(sorted(set(area.source_paths)))
-        precomputed_constructs = self._cached_area_constructs(base_area_paths, area_id=area.area_id)
+        precomputed_constructs = self._cached_area_constructs(area)
         rec_expander = _make_reconciliation_expander(
             self._schemas,
             raw_core=self._core,
@@ -8318,7 +8765,7 @@ class ClubManager:
             if f_rec.resolution is FollowupResolution.DISPATCHED_DEPTH1:
                 dispatched_fups.append((rec_pos, f_rec, f_rows))
                 followup_citations.extend(f_rec.resolved_citations)
-                resolved_target = resolve_followup_anchor(self._scope, f_rec.subject_anchor)
+                resolved_target = self._followup_source_area(area, f_rec)
                 if resolved_target is not None:
                     followup_source_paths.extend(resolved_target.source_paths)
                 for frow in f_rows:
@@ -8495,13 +8942,13 @@ class ClubManager:
         if rec_outcome_kind != "propositions_emitted" or not props_list:
             with self._lock:
                 self._zero_proposition_blue_skips += 1
-            self._store.close_area(team.lead, area.area_id)
+            closed = self._close_reviewed_area(team.lead, area.area_id)
             dur_ms = max(0, (self._clock_ns() - area_started_ns) // 1_000_000)
             self._budget.record_area_turnaround(
                 team_id=team.team_id,
                 area_id=area.area_id,
                 duration_ms=dur_ms,
-                closed=True,
+                closed=closed,
             )
             self._record_settled_spool({
                 "area_id": area.area_id,
@@ -8655,7 +9102,7 @@ class ClubManager:
                     "resolved_citations": list(f_rec.resolved_citations),
                     "rows": f_rows,
                 })
-                resolved_target = resolve_followup_anchor(self._scope, f_rec.subject_anchor)
+                resolved_target = self._followup_source_area(state.area, f_rec)
                 if resolved_target is not None:
                     new_paths.extend(resolved_target.source_paths)
                 for frow in f_rows:
@@ -8741,13 +9188,13 @@ class ClubManager:
                 self._propositions_emitted += len(normalized_props)
                 self._propositions.extend(normalized_props)
 
-        self._store.close_area(team.lead, area.area_id)
+        closed = self._close_reviewed_area(team.lead, area.area_id)
         dur_ms = max(0, (self._clock_ns() - state.area_started_ns) // 1_000_000)
         self._budget.record_area_turnaround(
             team_id=team.team_id,
             area_id=area.area_id,
             duration_ms=dur_ms,
-            closed=True,
+            closed=closed,
         )
         self._record_settled_spool({
             "area_id": area.area_id,
@@ -9832,7 +10279,6 @@ class ClubManager:
                     if sealed_pair is not None
                     else ()
                 )
-                target_base_paths = tuple(sorted(set(target_area.source_paths)))
                 ans_expander = _make_reconciliation_expander(
                     self._schemas,
                     raw_core=self._core,
@@ -9841,10 +10287,7 @@ class ClubManager:
                     reader_observations=ans_reader_obs,
                     entity_meta_cache=self._entity_meta_cache,
                     meta_lock=self._lock,
-                    precomputed_area_constructs=self._cached_area_constructs(
-                        target_base_paths,
-                        area_id=target_area.area_id,
-                    ),
+                    precomputed_area_constructs=self._cached_area_constructs(target_area),
                     tool_free=True,
                 )
                 primary_ans_outcome = self._execute_assignment(

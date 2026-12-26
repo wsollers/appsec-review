@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import random
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -13,8 +12,6 @@ from appsec_review.jobs.job_independent_review_club.dissection_scope import (
     DISSECTION_INDEXES,
     EVALUATOR_ROOTS,
     _is_excluded_target_path,
-    _AreaSymbols,
-    _select_area_symbols_round_robin,
     assemble_dissection_board,
     audit_board_sast_leakage,
     is_dissection_admissible_shard,
@@ -845,24 +842,3 @@ def test_publish_club_artifacts_converts_wal_sqlite_for_sealed_readonly_open_and
     finally:
         os.chmod(store_dir, 0o755)
         os.chmod(published_db, 0o644)
-
-
-@pytest.mark.parametrize("seed", range(6))
-def test_symbols_kept_while_reading_a_large_area_give_the_selection_of_the_whole_list(seed: int) -> None:
-    rng = random.Random(seed)
-    symbols: dict[str, list[tuple[int, int, str]]] = {}
-    nodes: dict[str, list[tuple[int, str]]] = {}
-    kept = _AreaSymbols()
-    tiers = [(1, 2, 3), (2, 3), (3,)][seed % 3]
-    for number in range(6000):
-        path = f"src/f{int(rng.paretovariate(1)) % 300:03d}.c"
-        tier, line = rng.choice(tiers), rng.randrange(1, 4000)
-        symbols.setdefault(path, []).append((tier, line, f"s{number}"))
-        kept.add_symbol(path, tier, line, f"s{number}")
-        node_path = f"src/n{int(rng.paretovariate(1)) % 300:03d}.c"
-        nodes.setdefault(node_path, []).append((line, f"n{number}"))
-        kept.add_callable_node(node_path, line, f"n{number}")
-
-    assert kept.selected() == _select_area_symbols_round_robin(symbols, nodes)
-    held = [*kept._symbols.values(), kept._callable_nodes]
-    assert all(group._count <= 2 * group._limit for group in held)

@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from appsec_review.retrieval.source_text import decode_source_text
 from appsec_review.storage import canonical_json
 from appsec_review.storage.shared import safe_path
 
@@ -26,6 +27,11 @@ PREFIX = "data/treesitter/sources/"
 BINARY_PREFIX = "data/binary-evidence/sources/"
 _HASH = re.compile(r"[0-9a-f]{64}")
 _BINARY_PATH = re.compile(r"@binary/([0-9a-f]{64})/(0x[0-9a-f]{1,16})\.c")
+
+
+def source_lines(data: bytes) -> list[str]:
+    """The lines of a source file; ``SourceEncodingError`` for binary data."""
+    return decode_source_text(data).text.splitlines()
 
 
 def run_binding(run_root: Path) -> str:

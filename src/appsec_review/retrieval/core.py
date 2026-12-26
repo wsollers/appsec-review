@@ -2948,6 +2948,7 @@ class RetrievalCore:
         (``source_text``), and byte bound. Generated paths never fall back to the target tree. Review-package
         spans are therefore always read through an accepted, resolving entity.
         """
+        from .source_resolution import source_lines
         parsed = LogicalIdentity.parse(identity)
         found = self._find_for_excerpt(identity, parsed)
         if found["status"] == "timeout":
@@ -2965,7 +2966,7 @@ class RetrievalCore:
         except (OSError, ValueError) as exc:
             return None, str(exc)
         try:
-            lines = decode_source_text(data).text.splitlines()
+            lines = source_lines(data)
         except SourceEncodingError:
             return None, "source excerpt is not decodable text"
         return {"location": dict(location), "lines": lines}, None
