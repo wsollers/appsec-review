@@ -1,6 +1,6 @@
 {
   "schema": "appsec-review/graph-catalog/1",
-  "revision": 2,
+  "revision": 3,
   "attacker_reachable_sources": [
     "argv",
     "environment",
@@ -72,7 +72,8 @@
             "api": "memcpy",
             "declared_in": [
               "cstring",
-              "string.h"
+              "string.h",
+              "vcruntime_string.h"
             ],
             "argument_index": 2
           },
@@ -85,7 +86,8 @@
             "api": "memmove",
             "declared_in": [
               "cstring",
-              "string.h"
+              "string.h",
+              "vcruntime_string.h"
             ],
             "argument_index": 2
           },
@@ -98,7 +100,8 @@
             "api": "memset",
             "declared_in": [
               "cstring",
-              "string.h"
+              "string.h",
+              "vcruntime_string.h"
             ],
             "argument_index": 2
           },
@@ -314,6 +317,18 @@
             "argument_index": 1
           },
           "sink_class": "network_output",
+          "cwe_family": "CWE-200"
+        },
+        {
+          "rule_id": "cpp.sink.api.write.corecrt_io",
+          "match": {
+            "api": "write",
+            "declared_in": [
+              "corecrt_io.h"
+            ],
+            "argument_index": 1
+          },
+          "sink_class": "file_write",
           "cwe_family": "CWE-200"
         },
         {

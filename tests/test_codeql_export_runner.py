@@ -504,7 +504,8 @@ def test_catalog_validates_against_its_schema_and_the_closed_vocabularies() -> N
             assert "model" in match or match["declared_in"]
         matches = [json.dumps(rule["match"], sort_keys=True) for rule in _rules(kind)]
         assert len(matches) == len(set(matches)), f"duplicate {kind} match"
-        api_keys = [rule["match"]["api"] for rule in _rules(kind) if "api" in rule["match"]]
+        api_keys = [(rule["match"]["api"], name) for rule in _rules(kind) if "api" in rule["match"]
+                    for name in rule["match"]["declared_in"]]
         assert len(api_keys) == len(set(api_keys))
 
 

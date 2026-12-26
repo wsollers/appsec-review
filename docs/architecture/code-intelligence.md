@@ -78,7 +78,7 @@ explicitly not a clean classification. Manual database creation uses admitted re
 identities rather than inventing a build command.
 
 The [graph producer](../../src/appsec_review/jobs/job_code_graph_index/job.py) reads accepted exports,
-normalizes them with the graph catalog (`appsec-review/graph-catalog/1` revision 2, classifying
+normalizes them with the graph catalog (`appsec-review/graph-catalog/1` revision 3, classifying
 `send`/`sendto`/`sendmsg`/`write`/`writev` as `network_output` and `fwrite` as `file_write`, with
 each `dataflow_path` copying its sink site's classification under [T-5017](../TODO.md)) and source
 mapping, drops non-`first_party` facts with per-family `excluded_<disposition>` counts while

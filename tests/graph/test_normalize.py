@@ -606,12 +606,29 @@ def test_catalog_loads_validates_and_rejects_contract_drift() -> None:
     ({"api": "write", "declared_in": "unistd.h", "argument_index": 1, "model": "RemoteFlowSinkFunction"},
      ("network_output", 1)),
     ({"api": "fwrite", "declared_in": "stdio.h", "argument_index": 0, "model": "api"}, ("file_write", 1)),
+    ({"api": "memcpy", "declared_in": "vcruntime_string.h", "argument_index": 2, "model": "api"}, ("memory_write", 1)),
+    ({"api": "memmove", "declared_in": "vcruntime_string.h", "argument_index": 2, "model": "api"}, ("memory_write", 1)),
+    ({"api": "memset", "declared_in": "vcruntime_string.h", "argument_index": 2, "model": "api"}, ("memory_write", 1)),
+    ({"api": "write", "declared_in": "corecrt_io.h", "argument_index": 1, "model": "api"}, ("file_write", 1)),
+    ({"api": "send", "declared_in": "WinSock2.h", "argument_index": 1, "model": "api"}, ("network_output", 1)),
+    ({"api": "memcpy", "declared_in": "my_vcruntime_string.h", "argument_index": 2, "model": "api"},
+     ("unclassified", 4)),
     ({"api": "sendfile", "declared_in": "sendfile.h", "argument_index": 2, "model": "RemoteFlowSinkFunction"},
      ("unclassified", 4)),
 ])
 def test_sink_classification_tiers(row, expected) -> None:
     result = CATALOG.language("cpp").classify_sink(row)
     assert (result.klass, result.tier) == expected
+
+
+def test_only_cpp_header_names_ignore_case() -> None:
+    java = CATALOG.language("java")
+    match = next(rule["match"] for rule in java.sinks
+                 if any(name != name.lower() for name in rule["match"].get("declared_in", ())))
+    name = next(name for name in match["declared_in"] if name != name.lower())
+    row = {"api": match["api"], "argument_index": match["argument_index"], "model": "api"}
+    assert java.classify_sink({**row, "declared_in": name}).classified
+    assert not java.classify_sink({**row, "declared_in": name.lower()}).classified
 
 
 @pytest.mark.parametrize(("row", "expected"), [
