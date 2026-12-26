@@ -919,16 +919,22 @@ class ShardSet:
                  "sha256": str(shard["sha256"])} for shard in sorted(shards, key=shard_key)]
 
     def entities(self, shards: Iterable[Mapping[str, Any]], *, kinds: Sequence[str] = (),
-                 limit: int | None = None) -> Iterator[dict[str, Any]]:
-        """Yield entity rows in (shard, identity) order; ``limit`` bounds the total rows returned."""
-        return self._entity_rows(shards, kinds=kinds, limit=limit)
+                 limit: int | None = None, paths: Sequence[str] | None = None) -> Iterator[dict[str, Any]]:
+        """Yield entity rows in (shard, identity) order; ``limit`` bounds the total rows returned.
+
+        ``paths`` returns only entities located in those files, found through the path index.
+        """
+        if paths is not None and limit is not None:
+            raise ValueError("entity rows cannot be bounded by both paths and limit")
+        return self._entity_rows(shards, kinds=kinds, limit=limit, paths=paths)
 
     def behavior_assignments(self, shard: Mapping[str, Any], limit: int) -> Iterator[dict[str, Any]]:
         """Page the qualified assignments, without spending the behavior bound on unrelated tags."""
         return self._entity_rows((shard,), kinds=("tag_assignment",), limit=limit, behavior_only=True)
 
     def _entity_rows(self, shards: Iterable[Mapping[str, Any]], *, kinds: Sequence[str],
-                     limit: int | None, behavior_only: bool = False) -> Iterator[dict[str, Any]]:
+                     limit: int | None, behavior_only: bool = False,
+                     paths: Sequence[str] | None = None) -> Iterator[dict[str, Any]]:
         sorted_shards = sorted(shards, key=shard_key)
         if limit is not None and limit <= 0:
             return
@@ -947,6 +953,12 @@ class ShardSet:
 
         if limit is None:
             sql = base_select
+            if paths is not None:
+                # CROSS JOIN fixes the join order: the few wanted locations first, then their entities.
+                sql = sql.replace("FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity",
+                                  "FROM locations l CROSS JOIN entities e ON e.identity = l.entity_id")
+                base_clauses.append("l.path IN (SELECT value FROM json_each(?))")
+                base_params.append(json.dumps(list(paths)))
             if base_clauses:
                 sql += " WHERE " + " AND ".join(base_clauses)
             sql += " ORDER BY e.identity"

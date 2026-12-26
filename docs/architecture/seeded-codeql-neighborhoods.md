@@ -93,6 +93,8 @@ programs keep the configured depth and the two measured results.
   is `null`, not an invented low/info vulnerability severity. Observation severity ranks and
   structural score/complexity ordering still select the same spans. Every tier selects query
   scope, never confirmed findings or new evidence authority.
+  Structural shards are read only for scopes with fewer observation seeds than `seed_limit`, and only
+  for those scopes' files; a scope that already fills the limit can never use a fallback.
 * Shared preparation: the first export prepares one immutable candidate snapshot inside the
   execution attempt. It performs the admitted observation and structural passes once, retaining
   their actual read receipts; later scope exports combine it with only their own normalized shards.

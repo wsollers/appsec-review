@@ -314,6 +314,10 @@ indices so alternative flows are not concatenated; observations normalized witho
 language CodeQL does not cover (PHP), and an absent CodeQL handoff make `semantic_path` missing for
 those files.
 
+Each ranked file and function carries the CodeQL gaps that apply to it. A long list of reasons for a
+scope or for the whole run appears there as one line with a count; the full reasons are recorded once,
+in the semantic evidence document (`codeql.scopes`, `codeql.global_gaps` and `codeql.gaps`).
+
 ### History from composed sources
 
 The accepted history publication may bind several repository-specific documents under

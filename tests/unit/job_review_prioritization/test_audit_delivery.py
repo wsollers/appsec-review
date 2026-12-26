@@ -80,6 +80,31 @@ def test_failed_codeql_scope_never_becomes_observed_zero(tmp_path: Path) -> None
             assert item["features"]["semantic_path"] is None
 
 
+def test_long_run_wide_codeql_gaps_are_kept_once_and_counted_on_each_ranked_item(tmp_path: Path) -> None:
+    run, target, snapshot, pins = _seed_upstream_run(
+        tmp_path, golden_paths=("go/server/handler.go", "go/store/store.go"))
+    scope_gaps = [f"CodeQL result {number}: no uniquely mapped source location" for number in range(200)]
+    run_gaps = [f"build-unit-{number}: was not built" for number in range(100)]
+    scopes = [{"scope_id": "go", "root": "go", "language": "go", "query_profile": "security",
+               "terminal_status": "SUCCEEDED", "gaps": scope_gaps}]
+    pins["job_codeql_analysis"] = _codeql(run, target, snapshot, scopes, gaps=[*scope_gaps, *run_gaps])
+    result = build_job().execute(_job_context(
+        tmp_path, run, target, snapshot, pins, settings_override={"sources": _sources("codeql")}))
+    ranking = read_json(run, result["outputs"]["prioritize.score"]["artifact"])
+    items = [*ranking["files"], *ranking["functions"]]
+    assert items
+    for item in items:
+        carried = [gap for gap in item["gaps"] if gap.startswith("semantic_paths_partial")]
+        assert len(carried) == 2 and sum(map(len, carried)) < 600
+        assert any("scope go" in gap and "200 reasons" in gap for gap in carried)
+        assert any("100 run-wide reasons" in gap for gap in carried)
+        assert item["semantic_path_lower_bound"] is True
+        assert item["features"]["semantic_path"] is None
+    evidence = read_json(run, result["outputs"]["extract.semantic_evidence"]["artifact"])
+    recorded = "\n".join(evidence["codeql"]["gaps"])
+    assert all(gap in recorded for gap in (*scope_gaps, *run_gaps))
+
+
 @pytest.mark.parametrize("case", [
     "complete", "path-cap", "step-cap", "unbound", "missing-scopes", "partial-profile", "outside-scope",
 ])

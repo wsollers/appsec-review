@@ -36,6 +36,7 @@ from appsec_review.retrieval.observations import (
 )
 from appsec_review.retrieval.index import MANIFEST_SCHEMA
 from appsec_review.storage import canonical_json, file_sha256
+from appsec_review.storage.validation import verified_digest
 
 from .selection import folder_counts, is_scanner_blind_spot, selection_order
 
@@ -51,6 +52,7 @@ SEEDED_PRODUCER_SCANNERS = frozenset({"codeql"})
 OBSERVATION_INDEX = "observations"
 MAX_SOURCES_PER_SEED = 8
 MAX_FUNCTIONS_PER_SEED = 8
+MAX_PATH_LOOKUPS = 1000
 RESOLVED, UNRESOLVED = "resolved", "unresolved"
 FILE_NOT_IN_DATABASE, OVER_LIMIT = "file_not_in_database", "over_limit"
 LEDGER_STATUSES = (RESOLVED, UNRESOLVED, FILE_NOT_IN_DATABASE, OVER_LIMIT)
@@ -412,8 +414,10 @@ def _structural_shards(run_root: Path, manifests: Iterable[Mapping[str, Any]]) -
             shard_path = (root / str(shard.get("relative_path", ""))).resolve()
             if root not in shard_path.parents or not shard_path.is_file() or shard_path.is_symlink():
                 raise SeedIntegrityError("seed structural shard is unavailable")
-            if file_sha256(shard_path) != shard.get("sha256"):
-                raise SeedIntegrityError("seed structural shard identity changed")
+            try:
+                verified_digest(root, shard_path, str(shard.get("sha256")))
+            except ValueError as exc:
+                raise SeedIntegrityError("seed structural shard identity changed") from exc
             _add_shard(found, (str(shard["name"]), str(shard.get("shard_id", "default"))), shard)
     return [found[key] for key in sorted(found)]
 
@@ -432,7 +436,9 @@ def _structural_fallback_seeds(
     if not shards:
         return {scope_id: [] for scope_id in scope_ids}
     store = ShardSet(run_root, shards)
-    for entity in store.entities(store.shards, kinds=("hotspot", "ast_node", "symbol")):
+    # A few files are found through the path index; for many, one ordered scan is cheaper than sorting them.
+    paths = sorted(by_path) if len(by_path) <= MAX_PATH_LOOKUPS else None
+    for entity in store.entities(store.shards, kinds=("hotspot", "ast_node", "symbol"), paths=paths):
         kind = str(entity.get("kind") or "")
         payload = entity["payload"] if isinstance(entity.get("payload"), Mapping) else {}
         location = entity.get("location")
@@ -592,8 +598,13 @@ def prepare_seeds(
     *,
     include_structural_fallbacks: bool = False,
     eligible_suffixes: Iterable[str] | None = None,
+    fallback_below: int | None = None,
 ) -> PreparedSeeds:
-    """Read shared evidence once under the caller's admitted read scope; retain only immutable candidates."""
+    """Read shared evidence once under the caller's admitted read scope; retain only immutable candidates.
+
+    ``fallback_below`` is the caller's seed limit: a scope that already has that many observation seeds
+    can never use a structural fallback, so none is read for it.
+    """
     manifest_list = list(manifests)
     allowed_suffixes = _resolve_eligible_suffixes(scopes, eligible_suffixes)
     by_path = _scope_paths(scopes)
@@ -606,8 +617,11 @@ def prepare_seeds(
         exclude_seeded_producers=True,
         allowed_suffixes=allowed_suffixes,
     )
-    fallbacks = (_structural_fallback_seeds(run_root, manifest_list, by_path, [s.scope_id for s in scopes])
-                 if include_structural_fallbacks else {})
+    short = [scope for scope in scopes
+             if fallback_below is None or len(collected[scope.scope_id]) < fallback_below]
+    fallbacks = (_structural_fallback_seeds(run_root, manifest_list, _scope_paths(short),
+                                            [scope.scope_id for scope in short])
+                 if include_structural_fallbacks and short else {})
     observations = tuple((scope_id, tuple(
         Seed(*span, tuple(sorted(value.sources.values(), key=SeedSource.key)[:MAX_SOURCES_PER_SEED]), value.rank)
         for span, value in sorted(found.items()))) for scope_id, found in sorted(collected.items()))
@@ -652,6 +666,7 @@ def extract_seeds(
             scopes,
             include_structural_fallbacks=include_structural_fallbacks,
             eligible_suffixes=allowed_suffixes,
+            fallback_below=seed_limit,
         )
     elif (
         prepared.run_root != run_root.resolve()

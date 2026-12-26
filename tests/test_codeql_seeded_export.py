@@ -673,6 +673,46 @@ def test_mixed_seed_origins_and_nonadditive_counts_survive_compaction_and_card(t
     assert all(section["accounting"]["meaning"] == "query_seeds_not_findings" for section in sections)
 
 
+def test_structural_fallbacks_are_read_only_for_scopes_short_of_the_seed_limit(tmp_path, monkeypatch):
+    from appsec_review.seeding import ledger
+
+    run = tmp_path / "run"
+    full, short = _scope("full", ("full/a.cpp",), "a"), _scope("short", ("short/b.cpp",), "b")
+    upstream = _shard(tmp_path, "upstream", "job_evidence_collection", [
+        *(_observation("full/a.cpp", line) for line in (3, 5, 7)), _observation("short/b.cpp", 4)])
+    path = run / "data/indices/analysis/structural.sqlite"
+    builder = IndexBuilder(path, name="analysis", fingerprint="c" * 64, target_snapshot=SNAPSHOT,
+                           shard_id="structural")
+    for name in ("full/a.cpp", "short/b.cpp", "elsewhere.cpp"):
+        for line in (50, 60, 70):
+            builder.add_entity(EntityRecord(
+                LogicalIdentity.derive(EntityKind.AST_NODE, SNAPSHOT, {"path": name, "line": line}), str(line),
+                "fixture", "fixture", {"cfg": {"cyclomatic_complexity": line}},
+                SourceLocation(SNAPSHOT, name, "a" * 64, 0, 10, line, line, 1, 1, {}, "exact", 1.0)))
+    structural = IndexIdentity("analysis", INDEX_SCHEMA, builder.build(), "c" * 64,
+                               path.relative_to(run).as_posix(), {"job": "job_tree_sitter_ast"}, (), "structural")
+    manifests = [_manifest(tmp_path, "observations", upstream), _manifest(tmp_path, "structure", structural)]
+
+    everything = seeding.prepare_seeds(run, manifests, [full, short], include_structural_fallbacks=True)
+    needed = seeding.prepare_seeds(run, manifests, [full, short], include_structural_fallbacks=True,
+                                   fallback_below=3)
+    assert dict(needed.structural) == {short.scope_id: dict(everything.structural)[short.scope_id]}
+    chosen = [seeding.extract_seeds(run, manifests, [full, short], seed_limit=3,
+                                    include_structural_fallbacks=True, prepared=prepared)
+              for prepared in (everything, needed)]
+    for scope, lines in ((full, [3, 5, 7]), (short, [4, 60, 70])):
+        kept = [plan.for_scope(scope.scope_id) for plan in chosen]
+        assert kept[0] == kept[1]
+        assert [seed.start_line for seed in kept[1].seeds] == lines
+
+    def refuse(*_args):
+        raise AssertionError("structural shards were read although no scope needed them")
+
+    monkeypatch.setattr(ledger, "_structural_shards", refuse)
+    assert seeding.prepare_seeds(run, manifests, [full], include_structural_fallbacks=True,
+                                 fallback_below=3).structural == ()
+
+
 @pytest.mark.parametrize("changed", ["manifest", "scope", "run", "structural"])
 def test_prepared_candidates_cannot_cross_admitted_input_boundaries(tmp_path, changed):
     scope = _scope(".", ("a.cpp",))

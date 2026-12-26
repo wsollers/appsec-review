@@ -3111,6 +3111,7 @@ def build_job() -> Job:
                                     unit.output("plan.inventory").get("upstream_manifests", ()),
                                     plan_value.scopes,
                                     include_structural_fallbacks=True,
+                                    fallback_below=_effective_seed_limit(settings.export_queries),
                                 ),
                                 plan_value,
                                 export_languages=export_languages,
