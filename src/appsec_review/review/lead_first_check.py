@@ -924,8 +924,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
     doubts = Counter(row["not_real"]["outcome"] for row in rows if "not_real" in row)
     counts = {"in_scope_leads": len(rows), **{state: states[state] for state in FIRST_CHECK_STATES},
               "asked": len(first), "same_as_another_lead": sum(1 for row in rows if "same_as" in row),
-              "answered_by_another_model": sum(1 for row in rows
-                                               if row.get("answered_by") not in (None, profile.model)),
+              "answered_by_another_model": sum(1 for row in rows if _first_model(row) not in (None, profile.model)),
               "second_looks": len(second), "second_opinions_asked": len(opinions),
               **{f"not_real_{outcome}": doubts[outcome] for outcome in (CONFIRMED, DISPUTED, MISSING)},
               "set_aside_critical_type": sum(1 for row in rows if row.get("critical_types")),
@@ -987,6 +986,12 @@ def _said(entry: _Entry) -> dict[str, Any]:
     """An answer beside the one that the row holds."""
     return {**{key: entry.answer[key] for key in ("answer", "reason", "evidence", "answered_by")},
             "origin": entry.origin, "batch_id": entry.batch_id, "fingerprint": entry.fingerprint}
+
+
+def _first_model(row: Mapping[str, Any]) -> str | None:
+    """Who answered the first question. A disputed row holds the second answer, which another model gives on purpose."""
+    doubt = row.get("not_real") or {}
+    return (doubt["other_answer"] if doubt.get("outcome") == DISPUTED else row).get("answered_by")
 
 
 def _unasked_row(lead: Lead) -> dict[str, Any]:

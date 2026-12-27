@@ -184,7 +184,8 @@ With all levels vetted, or with `admit_not_real = true`, one answer is enough.
 
 Leads with the same rule and message on the same line, as two scanners with one rule set report them, are asked about
 once. Each has its own row, and `same_as` names the lead that was asked. `answered_by` names the model that gave the
-answer.
+answer. `counts.answered_by_another_model` counts the leads whose first question went to the outage model; second
+opinions are not part of it.
 
 A lead answered `needs_more_context` gets one second look, unless the accepted indexes hold no further source for it.
 The application supplies the material, because a lead without a review package has no retrieval capability: the whole

@@ -1106,6 +1106,7 @@ def test_a_serious_report_stays_out_as_unreal_only_when_a_second_conversation_sa
         "missing": None}[outcome]
     assert {key: counts[f"not_real_{key}"] for key in ("confirmed", "disputed", "missing")} == {
         "confirmed": 0, "disputed": 0, "missing": 0, outcome: 1}
+    assert counts["answered_by_another_model"] == 0       # no outage: the second conversation goes there by design
     assert counts["second_opinions_asked"] == checked.document["estimate"]["second_opinions_at_most"] == 1
     assert len(checked.gaps) == (state in {"undecided", "unchecked"})
 
