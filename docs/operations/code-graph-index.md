@@ -53,6 +53,12 @@ calls a named function only by writing its name, so a different name must be a m
 `partial` when the written name is itself a function the scope calls and no source in the scope defines it
 as a macro, and when CodeQL resolved a function pointer.
 
+The syntactic C++ models (`graph-syntactic-models/1`) record a `remote` HTTP entry point only on evidence in the
+same file. A route call such as `svr.Get("/path", handler)` needs a receiver declared or constructed as an HTTP
+server, or a handler that takes the framework's request type. A framework type or function written without its
+namespace counts only when the file names that framework. A server declared in another file, with a handler
+whose parameters do not name the request type, is therefore not found.
+
 ## First-party scoping
 
 The graph producers spend their budgets on first-party code first and keep every exclusion as a count
