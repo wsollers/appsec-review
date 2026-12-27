@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import heapq
+import random
 import threading
 from types import SimpleNamespace
 
@@ -9,7 +11,7 @@ import pytest
 
 from appsec_review.config.capacity import CapacitySettings, parse_capacity
 from appsec_review.inference import _copilot_worker as worker
-from appsec_review.inference.errors import ProviderError
+from appsec_review.inference.errors import ModelTimeout, ProviderError
 from appsec_review.runtime import capacity
 from appsec_review.runtime.capacity import MIB, CapacityExecutor, Dispatcher, Room
 from appsec_review.runtime.oom_guard import REDUCED_CONCURRENCY_ENV
@@ -153,6 +155,104 @@ def test_a_provider_that_refuses_for_a_quarter_of_an_hour_is_an_outage():
 
     with pytest.raises(ProviderError):
         dispatcher.send(send, _request(), 60)
+
+
+@dataclass
+class Provider:
+    """Hours of calls on a virtual clock: ``wanted`` at once, each ``seconds`` long, some of them refused."""
+
+    wanted: int = 60
+    seconds: float = 30.0
+    overload_every: float = 0.0
+    """Seconds between overloads. For 4 seconds the provider then refuses 7 of 10 new calls."""
+    takes: int = 10**9
+    """How many calls it answers at once."""
+    takes_later: int | None = None
+    """The same from the second hour on."""
+    refuses_after: float = 0.5
+
+    def work(self, hours: int = 1) -> tuple[int, int]:
+        """Answered and refused calls."""
+        clock, chance = Clock(), random.Random(1)
+        dispatcher, _, _ = _dispatcher(clock, start=12)
+        lane, start = dispatcher._lane("openai", "m"), clock.now
+        waiting: list[capacity._Ticket] = []
+        running: list[tuple[float, int, capacity._Ticket, bool, float]] = []
+        order = answering = answered = refused = 0
+        while clock.now < start + 3600 * hours:
+            while len(waiting) + len(running) < self.wanted:
+                order += 1
+                waiting.append(capacity._Ticket(lane, order))
+                dispatcher._waiting.append(waiting[-1])
+            dispatcher._waiting.sort(key=lambda ticket: ticket.order)
+            dispatcher._admit()
+            since = clock.now - start
+            takes = self.takes if self.takes_later is None or since < 3600 else self.takes_later
+            overloaded = self.overload_every and since > self.overload_every and since % self.overload_every < 4
+            for ticket in [ticket for ticket in waiting if ticket.granted]:
+                waiting.remove(ticket)
+                no = answering >= takes or bool(overloaded and chance.random() < 0.7)
+                answering += not no
+                ends = clock.now + (self.refuses_after if no else self.seconds * chance.uniform(0.5, 1.5))
+                heapq.heappush(running, (ends, ticket.order, ticket, no, clock.now))
+            clock.now = min(clock.now + 1, *(item[0] for item in running[:1]))
+            while running and running[0][0] <= clock.now:
+                _, _, ticket, no, sent = heapq.heappop(running)
+                refused, answered, answering = refused + no, answered + (not no), answering - (not no)
+                dispatcher._settle(ticket, seconds=clock.now - sent, tokens=500, role="hunt",
+                                   **({"error": _refused(), "refused": True} if no else {}))
+        return answered, refused
+
+
+@pytest.mark.parametrize(("every", "seconds", "refuses_after", "hours"),
+                         [(180, 30, 0.5, 1), (90, 30, 0.5, 1), (90, 240, 0.5, 4), (180, 30, 12, 2), (180, 30, 30, 2)])
+def test_short_overloads_cost_little_more_than_the_time_they_take(every, seconds, refuses_after, hours):
+    undisturbed, _ = Provider(seconds=seconds).work(hours)
+    answered, refused = Provider(seconds=seconds, overload_every=every, refuses_after=refuses_after).work(hours)
+    assert refused and answered > 0.88 * undisturbed
+
+
+@pytest.mark.parametrize(("takes", "refuses_after"),
+                         [(4, 0.5), (20, 0.5), (20, 5), *((n, s) for n in (12, 60, 150) for s in (12, 30, 60))])
+def test_a_provider_that_takes_only_so_many_calls_is_used_fully_and_rarely_asked_for_more(takes, refuses_after):
+    answered, refused = Provider(wanted=takes + 40, takes=takes, refuses_after=refuses_after).work()
+    assert answered > 0.95 * takes * 3600 / 30 and refused < 0.05 * answered
+
+
+def test_a_provider_that_takes_far_fewer_calls_than_before_and_refuses_late_is_not_flooded():
+    answered, refused = Provider(takes=60, takes_later=10, refuses_after=30).work(3)
+    assert answered > 0.9 * (60 + 2 * 10) * 3600 / 30 and refused < 0.1 * answered
+
+
+def test_a_refusal_while_one_call_runs_cuts_the_limit_and_not_that_one_call():
+    dispatcher, _, events = _dispatcher(Clock(step=0.5), start=12)
+    replies = iter([_refused(), _answer()])
+
+    def send(request, *, timeout_seconds):
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    dispatcher.send(send, _request(), 60)
+    assert [(item["reason"], item["before"], item["after"]) for item in events[:1]] == [("provider_refused", 12, 8)]
+
+
+def test_timeouts_cut_from_the_calls_that_ran_and_not_from_an_unused_limit():
+    clock = Clock()
+    dispatcher, _, events = _dispatcher(clock, start=12)
+    calls = Calls(dispatcher)
+    calls.start(6)
+    assert calls.started(6)
+
+    def send(request, *, timeout_seconds):
+        raise ModelTimeout("no answer")
+
+    for _ in range(2):
+        with pytest.raises(ModelTimeout):
+            dispatcher.send(send, _request(), 60)
+    assert [(item["reason"], item["before"], item["after"]) for item in events] == [("calls_timed_out", 12, 4)]
+    calls.end()
 
 
 def test_other_errors_are_not_retried():
