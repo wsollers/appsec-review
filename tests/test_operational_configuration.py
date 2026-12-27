@@ -396,6 +396,22 @@ def test_a_run_frozen_without_the_first_check_continues_with_it_and_can_switch_i
     assert [item["category"] for item in operational_changes(after, switched)] == ["coverage"]
 
 
+def test_a_run_frozen_without_the_score_before_vetting_continues_and_can_change_it():
+    from pathlib import Path
+
+    after = json.loads(load_config(Path(__file__).resolve().parents[1] / "appsec-review.toml").resolved_json)
+    before = deepcopy(after)
+    assert before["jobs"]["job_inference_security_review"]["settings"].pop("pre_vetting")
+    assert operational_changes(before, after) == []
+
+    for name, value in (("batch_size", 10), ("model_profile", "planner")):
+        changed = deepcopy(after)
+        changed["jobs"]["job_inference_security_review"]["settings"]["pre_vetting"][name] = value
+        for frozen in (before, after):
+            assert ("coverage", name) in {
+                (item["category"], item["path"][-1]) for item in operational_changes(frozen, changed)}
+
+
 def test_all_other_new_job_tunables_load_and_validate_ranges():
     from pathlib import Path
     from appsec_review.config.cbmc import CbmcSettings

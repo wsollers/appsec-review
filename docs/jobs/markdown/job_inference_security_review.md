@@ -349,9 +349,12 @@ flowchart LR
    configured off, publish the disabled triage record without invoking a model.
 2. Otherwise collect in-scope unknown-severity leads, resolve bounded accepted source lines and run the
    audited severity triager with pinned CWE context and guidance.
-3. With `first_check` on, ask about every in-scope lead that admission would leave out
-   ([first check](../../operations/lead-severity-triage.md#first-check-of-the-leads-left-out)): one that looks real is admitted, one that needs more
-   context gets a second look and is admitted when it stays undecided, one without an answer is recorded as unchecked and admitted. Excluded test and style leads are not sent.
+3. With `first_check` on, ask about every in-scope lead whether it looks real and how bad it is if it does
+   ([first check](../../operations/lead-severity-triage.md#first-check-of-every-lead)). A rating below `[vetting] severities`
+   sets the lead aside: it gets no lead package and keeps its row with the score. Of the leads that admission
+   would leave out, one that looks real is admitted; one that needs more context gets a second look and is
+   admitted when it stays undecided; one without an answer is recorded as unchecked and admitted. Excluded test
+   and style leads are not sent.
 4. Reuse only valid triage receipts. Unresolved leads stay unknown with a named coverage gap;
    triage affects routing, not claim confirmation.
 
@@ -723,7 +726,8 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
 
 [lead_triager](../../generated/guidance.md#roles-lead_triager) uses
 [generalist](../../generated/guidance.md#personas-generalist) for unknown-severity routing;
-[lead_first_checker](../../generated/guidance.md#roles-lead_first_checker) takes the first look at the leads admission leaves out.
+[lead_first_checker](../../generated/guidance.md#roles-lead_first_checker) checks and rates every lead before packages are built, and
+[pre_vetting_scorer](../../generated/guidance.md#roles-pre_vetting_scorer) rates every candidate issue before it is vetted.
 [red_team_analyst](../../generated/guidance.md#roles-red_team_analyst) uses the package's routed
 persona/stack for lead lenses; [hypothesis_hunter](../../generated/guidance.md#roles-hypothesis_hunter)
 uses deterministic strategy/persona panel pairs for hunts. Selection follows accepted CWE/tags,

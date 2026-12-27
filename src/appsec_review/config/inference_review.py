@@ -539,7 +539,7 @@ class InferenceSecurityReviewSettings:
     verification: VerificationSettings = VerificationSettings()
     # Lead severity triage (``settings.triage``, review/lead_triage.py); semantic. Absent means off.
     triage: TriageSettings = TriageSettings()
-    # First check of the leads admission leaves out (``settings.first_check``, review/lead_first_check.py);
+    # First check of the leads in scope (``settings.first_check``, review/lead_first_check.py);
     # semantic. Absent means off.
     first_check: FirstCheckSettings = FirstCheckSettings()
     # Quick rating of the candidate issues before they are vetted (``settings.pre_vetting``, review/pre_vetting.py).

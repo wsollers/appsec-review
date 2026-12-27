@@ -22,6 +22,7 @@ from appsec_review.review import pre_vetting
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.issue_scores import combined, score_counts, settled
 from appsec_review.review.lead_first_check import LeadCheckOutageError
+from appsec_review.review.lead_triage import request_sha256
 from appsec_review.review.references import CweConsequence, CweEntry, CweReference
 from appsec_review.review.pre_vetting import (
     IssueLocation, PreVettingScore, ScoringIssue, SourceExcerpt, issues_from_package, score_issues,
@@ -116,7 +117,7 @@ def _network() -> ProviderError:
 
 def test_each_issue_gets_one_rating_and_a_range_keeps_both_ends(tmp_path, settings) -> None:
     ratings = {1: "critical", 2: "low", 3: {"severity": "medium", "ceiling": "high", "depends_on": "who calls it"},
-               4: {"severity": "high", "ceiling": "low", "depends_on": "who calls it"}}
+               4: {"severity": "low", "ceiling": "low"}}
     model = _Model(ratings.__getitem__)
 
     scores = score_issues(_context(tmp_path, settings, model), settings, scope_id="package-1", lane="hunt",
@@ -124,7 +125,7 @@ def test_each_issue_gets_one_rating_and_a_range_keeps_both_ends(tmp_path, settin
 
     assert {key: (score.floor, score.ceiling) for key, score in scores.items()} == {
         "claim-001": ("critical", "critical"), "claim-002": ("low", "low"), "claim-003": ("medium", "high"),
-        "claim-004": ("low", "high")}
+        "claim-004": ("low", "low")}
     assert {(score.status, score.model) for score in scores.values()} == {("scored", MAIN)}
     request, = model.requests
     assert request.role == "pre_vetting_scorer"
@@ -139,9 +140,9 @@ def test_a_restart_sends_exactly_the_same_requests_in_batches_of_one_package(tmp
         model = _Model()
         context = _context(tmp_path / attempt, settings, model, attempt)
         for scope in (first, "package-2" if first == "package-1" else "package-1"):
-            _score(context, settings, numbers, scope)
+            _score(context, settings, [number + 100 * (scope == "package-2") for number in numbers], scope)
         assert "attempt_000" not in "".join(json.dumps(r.task_input) + r.cell_id for r in model.requests)
-        return sorted(json.dumps([request.cell_id, request.guidance_text, request.task_input], sort_keys=True)
+        return sorted(json.dumps([request.cell_id, request_sha256(request), request.task_input], sort_keys=True)
                       for request in model.requests)
 
     numbers = list(range(45))
@@ -151,7 +152,27 @@ def test_a_restart_sends_exactly_the_same_requests_in_batches_of_one_package(tmp
     assert sorted(len(json.loads(text)[2]["issues"]) for text in before) == [5, 5, 20, 20, 20, 20]
 
 
-@pytest.mark.parametrize("wrong", [None, {"severity": "severe"}, {"reason": "  "}])
+def test_a_later_attempt_asks_only_about_new_and_changed_issues(tmp_path, settings) -> None:
+    def attempt(name: str, issues: list[ScoringIssue]) -> tuple[list[tuple[str, list[int]]], dict[str, PreVettingScore]]:
+        model = _Model(lambda _number: "medium")
+        scores = score_issues(_context(tmp_path, settings, model, name), settings, scope_id="package-1", lane="hunt",
+                              issues=issues)
+        return [(request.model, _numbers(request)) for request in model.requests], scores
+
+    issues = [_issue(1, reported="high"), _issue(2), _issue(3)]
+    asked, before = attempt("attempt_0001", issues)
+    assert asked == [(MAIN, [1, 2, 3]), (SECOND, [1])]
+
+    issues[2] = replace(issues[2], excerpts=(replace(EXCERPT, lines=(*EXCERPT.lines[:2], "12| stop();")),))
+    asked, after = attempt("attempt_0002", [_issue(0), *issues])
+
+    assert asked == [(MAIN, [0, 3])]            # not the second opinion on issue 1 either
+    assert [after[key] for key in ("claim-001", "claim-002")] == [before[key] for key in ("claim-001", "claim-002")]
+    assert _events(tmp_path, "PRE_VETTING_ESTIMATED")[-1]["stored_answers"] == 2
+
+
+@pytest.mark.parametrize("wrong", [None, {"severity": "severe"}, {"reason": "  "},
+                                   {"severity": "high", "ceiling": "low", "depends_on": "who calls it"}])
 def test_an_issue_without_a_valid_answer_is_asked_again_and_then_unscored(wrong, tmp_path, settings) -> None:
     model = _Model(lambda number: wrong if number == 2 else "low")
 
@@ -270,8 +291,8 @@ def test_the_log_has_an_estimate_before_the_calls_and_counts_per_source_afterwar
     estimate, counted = rows[0], rows[-1]
     assert counted["details"].pop("duplicate_ids") == 0
     assert (estimate["event_type"], counted["event_type"]) == ("PRE_VETTING_ESTIMATED", "PRE_VETTING_SCORED")
-    assert estimate["details"] == {"package_id": "package-1", "lane": "hunt", "issues": 4, "second_opinions_at_most": 1,
-                                   "questions_at_most": 5, "calls": 1, "calls_at_most": 2}
+    assert estimate["details"] == {"package_id": "package-1", "lane": "hunt", "issues": 4, "stored_answers": 0,
+                                   "second_opinions_at_most": 1, "questions_at_most": 5, "calls": 1, "calls_at_most": 2}
     counts = {key: value for key, value in counted["details"].items() if value}
     assert counts == {"package_id": "package-1", "lane": "hunt", "issues": 4, "critical": 1, "high": 1, "low": 1,
                       "unscored": 1, "ranges": 1, "second_opinions": 1}
@@ -346,7 +367,7 @@ def test_the_second_model_answers_while_the_first_is_gone(tmp_path, settings) ->
 
     context = _context(tmp_path, settings, _failing(model, gone))
     for package in range(12):
-        scores = _score(context, settings, (1, 2), f"package-{package}")
+        scores = _score(context, settings, (2 * package, 2 * package + 1), f"package-{package}")
         assert {score.model for score in scores.values()} == {SECOND}
     # After GONE_AFTER lost conversations the second model is asked first and the first one costs no time any more.
     assert tried[SECOND] == 12
@@ -361,10 +382,10 @@ def test_both_models_gone_stops_the_job(answered: int, tmp_path, settings, monke
     context = _context(tmp_path, settings,
                        _failing(model, lambda _request: _network() if len(model.requests) >= answered else None))
     for package in range(answered):
-        assert _score(context, settings, (1,), f"package-{package}")["claim-001"].status == "scored"
+        assert _score(context, settings, (package,), f"package-{package}")[f"claim-00{package}"].status == "scored"
 
     with pytest.raises(LeadCheckOutageError, match=f"{MAIN}, {SECOND}"):
-        _score(context, settings, (1, 2), "package-last")
+        _score(context, settings, (8, 9), "package-last")
     assert waits
 
 

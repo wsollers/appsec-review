@@ -105,8 +105,9 @@ Unchanged in shape; two policies decided on 2026-11-15 already apply (T-5029, T-
   catalogued rule CWE, and the model pass covers only leads reported unknown). An unassessed unknown lead is recorded with
   `residual_coverage: unassessed_unknown`, a `lead_admission` skipped gap, and reaches the hunter's unit
   selection (section 4.1) rather than being reviewed blind. Since then a
-  [first check](../operations/lead-severity-triage.md#first-check-of-the-leads-left-out) asks a cheap model about
-  every lead these rules leave out, admits those that look real, and records its result as the `residual_coverage`.
+  [first check](../operations/lead-severity-triage.md#first-check-of-every-lead) asks a cheap model about every lead in
+  scope. It sets aside those rated below `[vetting] severities`, admits those left out by these rules that look real,
+  and records its result as the `residual_coverage`.
 - Leads of one defect site share one package: same path, within `packages.lead_cluster_lines` of a member,
   the same enclosing function where graph facts know it, and the same defect (a shared `sink_site` fact or the
   same weakness class; different classes within the window are separate packages). The package's neighborhood

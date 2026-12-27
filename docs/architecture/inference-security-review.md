@@ -318,8 +318,8 @@ The lead-lane assembly task also publishes `excluded-leads.json` beside `lead-pa
 (`review/excluded_leads.py`, `inference-review-excluded-leads/1`): every lead the manifest did not admit to
 lane A, with its scanner, rule, location, reported, assessed (with the assessment's source) and effective
 severity, the admission basis, the reason (a scope exclusion such as `vendored` or `stylistic`,
-`first_check_does_not_look_real`, or where the settings keep them out `first_check_true_but_harmless` and
-`first_check_undecided`; without a first check
+`first_check_rated_below_vetting`, `first_check_does_not_look_real`, `first_check_true_but_harmless`, or where the
+settings keep them out `first_check_undecided`; without a first check
 `outside_admission_policy`, `unassessed_unknown`, or the exploration cutoff), and whether a lane B hunt menu
 still lists it, so an operator can tell "reported medium, assessed high, admitted" from "reported medium,
 assessed medium, excluded". Messages are omitted so a secret lead's literal never leaves the redacted
@@ -411,6 +411,45 @@ For ship-blocking findings, `ship-block-policy/1` additionally requires the veri
 different model profile than the red cells (decision 2). That requirement never changes the claim
 state: a confirmed finding verified on the red cells' model is published as
 `ship_blocking_pending_distinct_verification` (see [R6](#r6-independence)).
+
+### Score before vetting
+
+`review/pre_vetting.py` rates every candidate issue before refuter, verifier and judge look at it, so that
+[`[vetting] severities`](../operations/job-tuning.md#which-issues-are-vetted) can decide which issues they get. The
+worker is told to assume that the issue is real and to say how bad it is then; it does not judge whether it is real. Its
+levels have the meaning of the technical severity in `review/scoring/`.
+
+`issues_from_package` builds the neutral `ScoringIssue` records from a review package: weakness, statement, the finder's
+reasoning, locations and numbered source excerpts. `score_issues` takes the issues of one scope (a package or a club
+scope), asks in batches of `pre_vetting.batch_size` and returns a `PreVettingScore` for each issue id. The requests hold
+nothing that differs between attempts. Each valid answer is stored in the run (namespace `pre-vetting-score`) under the
+issue's own text and source, the model and the guidance, so a later attempt asks only about new and changed issues, also
+when their batches are put together differently. A severity that a tool reported is not shown to the worker.
+
+An answer is one severity, or a range when the evidence shown leaves it open. An issue whose range reaches a vetted level
+is vetted. A range whose upper end lies below its lower end is an invalid answer. `review/issue_scores.py` holds the rules for a rating that would keep an issue out:
+
+- It names lines of the source that was shown (`path:line`). Otherwise the worker is asked once more, and then the issue
+  counts as unscored.
+- When a tool reported the issue as critical or high, or its CWE usually has that impact, the other model is asked in a
+  second conversation that doesn't mention the first one. The higher rating counts. Without a second answer the issue is
+  unscored.
+- An issue known to be exploited (KEV) is never rated below high.
+- A score with the basis `cvss`, the published score of a known library vulnerability, stands without cited lines and
+  without a second answer.
+
+An unscored issue stays in scope; it is never treated as low. Missing or invalid items are asked again in smaller
+batches and then left unscored. A rate limit is waited out. After a refusal the other model is asked once. When the
+configured model can't be reached, `first_check.outage_fallback_model` answers the rest; when neither can be reached the
+job stops with `LeadCheckOutageError`, because an outage says nothing about an issue. Two issues with one id are each
+rated, the higher rating counts for the id, and the run log names it (`PRE_VETTING_DUPLICATE_ISSUE`).
+
+The run log has `PRE_VETTING_ESTIMATED` before the first call of a scope (issues, questions, calls) and
+`PRE_VETTING_SCORED` afterwards: issues per source and severity, unscored ones, ranges, and second opinions asked for,
+missing or higher than the first. Calls and cost appear under the task `pre_vetting_score`.
+
+The scanner leads get the same kind of rating before review packages exist, in the
+[first check of every lead](../operations/lead-severity-triage.md#first-check-of-every-lead).
 
 ### Evidence-qualified adjudication
 
@@ -668,8 +707,10 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
   admission list and `excluded-leads.json` carry both severities beside every lead. An unknown lead without
   an assessment is not admitted: the manifest records it with `residual_coverage: unassessed_unknown` and a
   `lead_admission` skipped gap, and it reaches lane B through its unit. Adding `unknown` to the policy admits
-  unassessed leads too. Every lead these rules leave out gets a
-  [first check](../operations/lead-severity-triage.md#first-check-of-the-leads-left-out); one that looks real is
+  unassessed leads too. Every lead in scope then gets a
+  [first check](../operations/lead-severity-triage.md#first-check-of-every-lead), which rates it. A rating below
+  the vetting setting sets the lead aside (`first_check_rated_below_vetting`), also when these rules admit it for its
+  severity. Of the leads left out by these rules, one that looks real is
   admitted with the reason `first_check_looks_real`, one that is right without a visible effect with
   `first_check_true_but_harmless`, one without a judgement with `first_check_undecided`, `first_check_no_source` or
   `first_check_unchecked`; the others carry the result as `residual_coverage`, or are admitted with
@@ -2831,7 +2872,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.decision_audit.shard_bytes` | `8388608` | coverage | 4096..8388608; cross-field checks apply |
 | `settings.decision_audit.shard_records` | `5000` | coverage | 1..5000; cross-field checks apply |
 | `settings.first_check.admit_not_real` | `false` | coverage | true/false |
-| `settings.first_check.admit_true_but_harmless` | `true` | coverage | true/false |
+| `settings.first_check.admit_true_but_harmless` | `false` | coverage | true/false |
 | `settings.first_check.admit_undecided` | `true` | coverage | true/false |
 | `settings.first_check.batch_size` | `10` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.first_check.enabled` | `true` | coverage | true/false |
@@ -2895,6 +2936,8 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.packages.max_view_source_lines` | `160` | coverage | 10..2000; cross-field checks apply |
 | `settings.packages.max_view_type_declarations` | `6` | coverage | 0..32; cross-field checks apply |
 | `settings.packages.unit_max_files` | `200` | coverage | 1..100000; cross-field checks apply |
+| `settings.pre_vetting.batch_size` | `20` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.pre_vetting.model_profile` | `first_check` | coverage | name of a `settings.models` profile |
 | `settings.red_output.max_chain_seeds` | `4` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.red_output.max_chain_steps` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.red_output.max_evidence_refs` | `64` | coverage | positive integer; exact parser/cross-field bounds† |

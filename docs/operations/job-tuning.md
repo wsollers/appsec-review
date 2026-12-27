@@ -142,6 +142,19 @@ The list goes from `critical` downwards without a gap: `critical`, `high`, `medi
 vet everything. Add `medium` for a small target or before a release; the cost grows with the number of
 vetted issues. A continued run accepts a changed value and keeps its finished jobs.
 
+The score comes from a cheap model before the vetting starts:
+
+| Setting under `jobs.job_inference_security_review.settings` | Default | Meaning |
+| --- | --- | --- |
+| `pre_vetting.model_profile` | `first_check` | which entry of `settings.models` scores the candidate issues |
+| `pre_vetting.batch_size` | 20 | how many issues of one package go into one question; more are split, none is dropped |
+| `models.first_check.*` | Haiku; `gemini-4-hydrogen` in `copilot-dev` | provider, model, reasoning and limits, shared with the first check of the leads |
+| `first_check.outage_fallback_model` | empty; `claude-haiku-5.5` in `copilot-dev` | the model that takes over when the first one can't be reached; it also gives the second opinion |
+| `first_check.admit_true_but_harmless` | `false` | only matters when all five levels are vetted, see [the first check](lead-severity-triage.md#configuration-and-recovery) |
+
+A continued run accepts changes to all of them. How the score works, and when it isn't used, is described in
+[Score before vetting](../architecture/inference-security-review.md#score-before-vetting).
+
 ## Global controls
 
 Exact global declarations cover the [shared timeouts](#shared-timeouts) and runtime observation intervals; existing named Dagster

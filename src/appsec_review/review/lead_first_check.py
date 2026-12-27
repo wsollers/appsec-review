@@ -57,8 +57,8 @@ from appsec_review.review import advisories as advisory_reference
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.issue_scores import (
-    CVSS, SCORED, SECOND_COPY, UNSCORED, PreVettingScore, combined, needs_second_opinion, rating_of, score_counts,
-    settled, with_second_opinion,
+    CVSS, SCORED, SECOND_COPY, UNSCORED, PreVettingScore, combined, needs_second_opinion, rating_of, reversed_range,
+    score_counts, settled, with_second_opinion,
 )
 from appsec_review.review.lead_families import (
     ADVISORY_FAMILIES, FIRST_CHECK_ADMITTED, FIRST_CHECK_HARMLESS, FIRST_CHECK_HARMLESS_SET_ASIDE,
@@ -322,6 +322,10 @@ def read_answers(proposal: Any, entries: Sequence[_Entry], *, schemas: Any, prob
         if item["answer"] in DECIDED and rating["severity"] is None:
             problems[lead_id] = "invalid_item"
             errors.append(f"severity is null for lead {_short(lead_id, 80)}; rate how bad it is if the report is true")
+            continue
+        if reversed_range(rating["severity"], rating["ceiling"]):
+            problems[lead_id] = "invalid_item"
+            errors.append(f"ceiling is below severity for lead {_short(lead_id, 80)}; it is the higher level or null")
             continue
         if _unbacked({"answer": item["answer"], **rating}, wanted[lead_id], vetting):
             problems[lead_id] = "unbacked_rating"

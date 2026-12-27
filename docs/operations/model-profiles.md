@@ -89,7 +89,8 @@ model, inference `default`/`triage`/`first_check`/`planner`/`verifier`, PoC writ
 `copilot-dev` runs inference `first_check` on `gemini-4-hydrogen` and continues with `claude-haiku-5.5` when that can't
 be reached. In every other profile it stays on Haiku (`claude-haiku-5.5` through `copilot-sdk` in the `copilot-*`
 files). In a uniform profile the
-first check costs correspondingly more: one call for every ten leads that admission leaves out. Except in a uniform
+first check costs correspondingly more: one call for every ten leads in scope, and the
+[score before vetting](../architecture/inference-security-review.md#score-before-vetting) uses the same profile. Except in a uniform
 profile, the first check keeps the base limits (128000 input and 32000 output tokens), not the per-call limits below.
 The base has no optional `strong` profile; these comparisons do not introduce one or remap roles.
 The actual resolved `configured_models` inventory is checked in offline regressions.
@@ -386,6 +387,7 @@ rejected with a message that names the key.
 | `jobs.job_inference_security_review.settings.red_output` | `max_result_bytes`, `max_proposals`, `max_obligations`, `max_taint_paths`, `max_path_nodes`, `max_chain_seeds`, `max_chain_steps`, `max_evidence_refs`, `max_evidence_requests`, `max_gaps`, `max_text_chars` |
 | `jobs.job_inference_security_review.settings.budgets` | `budget_team_packages`, `max_model_turns`, `max_input_tokens`, `max_output_tokens`, `max_retrieval_queries` (each a positive integer or `"all"`), `timeout_seconds`, `page_size` |
 | `jobs.job_inference_security_review.settings.first_check` | `enabled`, `admit_true_but_harmless`, `admit_undecided`, `admit_not_real`, `outage_fallback_model`, `batch_size`, `model_profile`, `max_function_lines`, `max_excerpt_lines`, `max_context_lines` |
+| `jobs.job_inference_security_review.settings.pre_vetting` | `model_profile`, `batch_size` |
 | `jobs.job_inference_security_review.settings.lanes` | `exploration_enabled` (Boolean), `exploration_reserve` (positive integer) |
 | `jobs.job_inference_security_review.settings.teams` | `review_teams` (integer 1-64 or `"auto"`, capacity only) |
 | `jobs.job_inference_security_review.settings.rounds` | `max_active_claims` (integer 1-100,000), `selective_followup_enabled` (Boolean), `max_reanalysis_bounces` (integer 0-4) |

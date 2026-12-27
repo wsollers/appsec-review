@@ -195,7 +195,7 @@ tasks. `0` disables those refuters. Hunt teams use the configured prefix of sele
 strategy/persona pairs over consolidated sibling-operation packages (`max_operations_per_hunt_package = 10`,
 unclamped multi-wave `hunt_plan` areas), while Lead packages consolidate up to `max_leads_per_package = 16`
 after parallel `lead_triage` (`binary-hardening-rules/1` + YAML/HCL/Dockerfile/JSON
-manifest excerpts) and the first check of every lead that admission would leave out
+manifest excerpts) and the first check of every lead in scope
 (`lead_first_check`; see [Lead severity triage](../operations/lead-severity-triage.md)). Selected judges see anonymized red/blue positions. Their verdicts and cited
 relations are retained, but judges do not set claim state.
 

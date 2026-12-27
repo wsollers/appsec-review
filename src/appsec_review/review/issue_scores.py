@@ -50,6 +50,11 @@ def unscored(score: PreVettingScore, reason: str, **values: Any) -> PreVettingSc
     return replace(score, status=UNSCORED, floor=None, ceiling=None, reason=reason, **values)
 
 
+def reversed_range(severity: str | None, ceiling: str | None) -> bool:
+    """Whether an answer names a ceiling below its severity. It contradicts itself, so it counts as invalid."""
+    return None not in (severity, ceiling) and SEVERITY_LEVELS.index(ceiling) > SEVERITY_LEVELS.index(severity)
+
+
 def rating_of(severity: str, ceiling: str | None, *, known_exploited: bool = False) -> tuple[str, str]:
     """Floor and ceiling of an answer. What is known to be exploited is never rated below high."""
     ends = sorted((severity, ceiling or severity), key=SEVERITY_LEVELS.index)
