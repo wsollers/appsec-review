@@ -29,7 +29,7 @@ from appsec_review.review.lead_families import (
 from appsec_review.review.excluded_leads import excluded_leads_document
 from appsec_review.review.package_view import ViewLimits, build_view
 from appsec_review.review.packages import (
-    OBLIGATIONS, PackageSettings, assemble_packages, publish_packages, reviewable_leads,
+    OBLIGATIONS, PackageSettings, assemble_packages, cluster_leads, publish_packages, reviewable_leads,
 )
 from appsec_review.review.repeated_patterns import MIN_GROUP_SIZE, group_repeated_patterns
 from appsec_review.review.risk_exceptions import ExceptionPolicy
@@ -519,3 +519,82 @@ def test_repeated_pattern_groups_need_a_clear_size_and_ignore_input_order(repeat
              for lead in leads]
     names.update({lead.observation_id: str(lead.message).split()[0] for lead in other})
     assert [pattern.scanner for pattern in group_repeated_patterns([*leads, *other], lines)] == ["codeql", "semgrep"]
+
+
+# -- CodeQL names its weaknesses only in the rule's tags ----------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def tagged_run(tmp_path_factory):
+    """CodeQL results as the normalizer stores them: the rule object with its tags and no CWE field."""
+    fixture = build_accepted_index_set(tmp_path_factory.mktemp("lead-coverage-tags"), omit=("scanner_correlation",))
+    pointer = json.loads((fixture.run_root / "data/indices/accepted.json").read_text(encoding="utf-8"))
+    manifest = json.loads((fixture.run_root / pointer["manifest_path"]).read_text(encoding="utf-8"))
+    identities = [IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))}) for raw in manifest["indexes"]]
+    database = fixture.run_root / "data/indices/observations/tagged.sqlite"
+    builder = IndexBuilder(database, name="observations", fingerprint="8" * 64, target_snapshot=SNAPSHOT,
+                           shard_id="tagged")
+    path = "native/src/tagged.cpp"
+    file = fixture.target / path
+    file.write_text("\n".join(["void Update() {", *["  Step();"] * 9, "}", ""]), encoding="utf-8", newline="\n")
+    ids = {}
+    for key, line, rule, tags in (
+            ("overflow", 4, "cpp/integer-multiplication-cast-to-long", ["security", "external/cwe/cwe-190"]),
+            ("freed", 4, "cpp/cert/do-not-access-freed-memory",
+             ["external/cert/id/mem50-cpp", "external/cert/severity/high", "external/cert/obligation/rule"]),
+            ("both", 9, "cpp/both", ["external/cwe/cwe-457", "external/cert/id/mem50-cpp"]),
+            ("no-guideline", 10, "cpp/cert/range-check-string-element-access", ["external/cert/id/str53-cpp"])):
+        identity = LogicalIdentity.derive(EntityKind.TOOL_OBSERVATION, SNAPSHOT, {"tagged": key})
+        ids[key] = identity.value
+        builder.add_entity(EntityRecord(identity, rule, rule, key, {
+            "record_kind": "finding", "scanner": "codeql", "tool_id": "codeql", "observation_class": "codeql",
+            "category": "sast", "rule_id": rule, "native_rule_id": rule, "severity": "high", "native_severity": "8.8",
+            "message": key, "gaps": [], "rule": {"id": rule, "properties": {"tags": tags}}, "properties": {},
+        }, SourceLocation(SNAPSHOT, path, file_sha256(file), 0, file.stat().st_size, line, line, 1, 1,
+                          {"fixture": path}, "fixture-exact", 1.0)))
+    builder.add_coverage("tagged", "complete")
+    identities.append(IndexIdentity(
+        "observations", "appsec-review/retrieval-index/2", builder.build(), "8" * 64,
+        database.relative_to(fixture.run_root).as_posix(), {"job": "job_codeql_analysis"}, (), "tagged"))
+    published = fixture.run_root / "data/indices/manifests/tagged-manifest.json"
+    write_manifest(published, run_id=fixture.run_id, target_snapshot=SNAPSHOT, target_root=fixture.target,
+                   indexes=identities, upstream_manifests=manifest.get("upstream_manifests", ()))
+    scope = accept_manifest(fixture.run_root, manifest_path=published, manifest_sha256=file_sha256(published))
+    return scope, collect_leads(scope), ids
+
+
+def test_a_codeql_lead_takes_its_cwe_from_the_rule_tags_or_from_its_cert_rule(tagged_run) -> None:
+    _scope, collection, ids = tagged_run
+    leads = {lead.observation_id: lead for lead in collection.leads}
+    found = {key: (leads[identity].rule_cwe, leads[identity].mapped_cwe) for key, identity in ids.items()}
+    assert found == {
+        "overflow": (("CWE-190",), ()),
+        # The CERT page of MEM50-CPP lists both; the CWE is marked as mapped because the scanner did not state it.
+        "freed": (("CWE-415", "CWE-416"), ("CWE-415", "CWE-416")),
+        "both": (("CWE-457",), ()),
+        "no-guideline": ((), ()),
+    }
+    assert collection.cert_rules_without_cwe == {"cert-cpp:str53-cpp": 1}
+
+
+def test_codeql_leads_with_different_weaknesses_on_one_line_are_not_grouped(tagged_run) -> None:
+    """Both rule ids say nothing about the weakness class, so without a CWE the two leads were one defect."""
+    _scope, collection, ids = tagged_run
+    leads = {lead.observation_id: lead for lead in collection.leads}
+    site = [leads[ids["overflow"]], leads[ids["freed"]]]
+    grouped = cluster_leads(site, lambda _path, _line: set(), 8)
+    assert sorted(len(group) for group in grouped) == [1, 1]
+
+
+def test_the_cert_map_repeats_the_reviewed_sei_mapping_and_refuses_changed_bytes(tmp_path, monkeypatch) -> None:
+    from appsec_review.review import cert_weaknesses
+    from appsec_review.review.models import IntegrityError
+    pack = json.loads((ROOT / "rules/sei-cert/mappings/cpp.json").read_text(encoding="utf-8"))
+    official = {f"cert-cpp:{rule['id'].lower()}": tuple(rule["cwe"]) for rule in pack["rules"] if rule["cwe"]}
+    del official["cert-cpp:ctr53-cpp"]          # CWE-119 is a label of that page, not a related guideline
+    assert dict(cert_weaknesses.cert_cwe_map()) == official
+
+    changed = tmp_path / "cert-cwe.json"
+    changed.write_bytes(cert_weaknesses.CERT_CWE_PATH.read_bytes().replace(b"CWE-416", b"CWE-787"))
+    monkeypatch.setattr(cert_weaknesses, "CERT_CWE_PATH", changed)
+    with pytest.raises(IntegrityError, match="pinned SHA-256"):
+        cert_weaknesses.cert_cwe_map.__wrapped__()
