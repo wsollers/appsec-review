@@ -25,6 +25,7 @@ from appsec_review.retrieval import RetrievalCore
 from appsec_review.retrieval.model import EntityKind, EntityRecord, LogicalIdentity
 from appsec_review.retrieval.workers import open_worker_core
 from appsec_review.review import lead_first_check, lead_triage
+from appsec_review.review.advisories import context_for
 from appsec_review.review.issue_scores import SCORED, UNSCORED, PreVettingScore
 from appsec_review.review.lead_families import FIRST_CHECK_REASONS, FIRST_CHECK_RESIDUALS, Lead
 from appsec_review.review.lead_first_check import (
@@ -1122,6 +1123,29 @@ def test_a_library_vulnerability_is_rated_by_its_published_score_and_not_by_a_mo
     row = _rows(outcome)["adv"]
     assert (row["state"], row["score"]["basis"], row["score"]["severity_floor"]) == (state, "cvss", floor)
     assert row["score"]["second_opinion"] is None and model.asked == [] and outcome.gaps == ()
+
+
+def test_the_published_score_of_an_advisory_lead_is_read_by_the_module_for_library_vulnerabilities() -> None:
+    def lead(lead_id: str, line: int, base_score: float | None, listed: bool = False) -> Lead:
+        metrics = [] if base_score is None else [{"version": "3.1", "vector": "CVSS:3.1/AV:N", "base_score": base_score}]
+        fact = {"fact_id": f"fact-{lead_id}", "gaps": [], "result": {
+            "advisory": "CVE-2099-0001", "package": "parcelkit", "version": "2.1.3", "cve_ids": ["CVE-2099-0001"],
+            "nvd": [{"cve_id": "CVE-2099-0001", "status": "Analyzed", "description": "A label overflows the parser.",
+                     "cwes": ["CWE-787"], "cvss": metrics}],
+            "kev": [{"cve_id": "CVE-2099-0001", "listed": listed}], "epss": [],
+            "intelligence": {"advisory_known": True, "summary": "Summary.", "withdrawn": None}}}
+        return replace(_advisory(lead_id, path="conanfile.txt", line=line), advisory=context_for([fact]))
+
+    leads = [lead("medium", 1, 5.3), lead("critical", 2, 9.8), lead("exploited", 3, 5.3, True), lead("unknown", 4, None)]
+    model = _Model(YES)
+
+    outcome = _run(leads, model, admitted={lead.observation_id: ["reported_severity"] for lead in leads}, vetting=VETTED)
+
+    assert {lead_id: (row["state"], row["score"]["basis"], row["score"]["severity_ceiling"])
+            for lead_id, row in _rows(outcome).items()} == {
+        "medium": ("rated_below_vetting", "cvss", "medium"), "critical": ("admitted_rated", "cvss", "critical"),
+        "exploited": ("admitted_rated", "cvss", "high"), "unknown": ("admitted_unrated", "cvss", None)}
+    assert "CVSS 3.1 5.3" in _rows(outcome)["medium"]["score"]["reason"] and model.asked == []
 
 
 def test_a_left_out_library_vulnerability_is_asked_about_only_when_its_score_lets_it_back(monkeypatch) -> None:
