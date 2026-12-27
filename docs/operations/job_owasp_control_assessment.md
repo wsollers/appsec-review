@@ -446,7 +446,22 @@ The [handler](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py) 
    (`max_discovery_files = 100000`, `max_tag_records = 500000`, `max_components = 10000`,
    `max_batches = 10000`). Record discovery, ownership, language, byte, subject and excerpt
    omissions without converting missing evidence into N/A.
-3. In `characterization.classify_components`, derive roles from accepted metadata and eligible
+3. Bind each source file to components (`owasp_workbench/project_files.py`, `EvidenceResolver.path_owners`):
+   - The accepted `.vcxproj`, `.vcproj`, `.csproj`, `.vbproj` and `.fsproj` manifests are read once and checked
+     against their accepted hash; a changed manifest fails the job. Their source lists, including wildcards and
+     imported `.vcxitems`, match accepted paths exactly, or without case when only one file fits.
+   - A listed file belongs to every project that lists it. The closest folder's component also keeps it unless
+     that component's own project states all its sources (CMake, SDK-style and package manifests do not).
+   - An unlisted file belongs to every component with the closest root.
+   - A file with neither is unassessed and counted in one limitation. Unreadable manifests and entries that use
+     build macros, exclusions or unavailable shared items are counted too.
+   - A tag or index record marked `shared`, `ambiguous` or `unowned` takes the owners of its first-party source.
+     It stays rejected when the source was excluded by disposition or is not in the accepted inventory.
+4. Read each component's sources in this order: supported language, indexed subject, accepted review-priority
+   rank, path. Files left unread at `max_discovery_bytes` (per component) are counted in one limitation. An index
+   location that ends after its hash-verified source is omitted and counted; one that names other source bytes
+   fails the job, because it means mixed or altered publications.
+5. In `characterization.classify_components`, derive roles from accepted metadata and eligible
    routing tags. Retain ambiguity when unresolved. The handler does not pass the helper's optional
    inference callback; component classification is deterministic here.
 
@@ -580,7 +595,7 @@ and the bound workbench result in `out/owasp_documents/` and `out/owasp_control_
 | Pinned abridged fixture; synthetic qualification input | Standards/input mode cannot establish customer target safety. Assessment rejects fixtures. |
 | Unresolved component purpose/trust role or applicability | Component/control routing remains uncertain. |
 | No reviewed versioned proof procedure; dynamic/runtime/manual evidence not authorized or no accepted environment-bound adapter | Control dimension unsupported, not satisfied or N/A by absence. |
-| Discovery scan/file/byte caps; ambiguous/conflicting/unresolved ownership or location (sources whose closest root is shared by several components are assessed under each of them); unsupported language; Python parse failure; subject/evidence bounds | Named component/file/subject population omitted, with known or explicitly unknown counts. |
+| Discovery scan/file/byte caps; ambiguous/conflicting/unresolved ownership or location (a source belongs to every accepted Visual Studio project that lists it, otherwise to every component with the closest root, and is assessed under each); unsupported language; Python parse failure; subject/evidence bounds | Named component/file/subject population omitted, with known or explicitly unknown counts. |
 | Source lines outside the subject, excerpt/character caps, structured metadata and routing-only evidence notices | The evidence establishes only its stated scope; tags/priority/graph context are not control proof. |
 | Worker failed; `batch not launched: max_batches cap; row remains accounted and unresolved` | Failed/capped batch still needs terminal rows. |
 | `worker: <status>`, `reviewer: <status>` | Missing evidence, transport, timeout, invalid answer or bounded protocol failure; inspect the retained model receipt. |

@@ -364,14 +364,15 @@ def test_structured_check_resolves_original_accepted_record_and_pointer(publicat
 
 
 @pytest.mark.parametrize("flavor", [
-    "mapping", "shared", "declared-build", "declared-shared",
+    "mapping", "shared", "declared-build", "declared-excluded",
     "unknown-build", "unknown-component",
 ])
 def test_ambiguous_shared_and_conflicting_ownership_fails_closed(publication, flavor):
-    if flavor in {"declared-build", "declared-shared", "unknown-build", "unknown-component"}:
+    if flavor in {"declared-build", "declared-excluded", "unknown-build", "unknown-component"}:
         payload = {
             "declared-build": {"component_id": COMPONENT, "build_unit_id": "native-main"},
-            "declared-shared": {"subject": {"component_ownership": "shared", "component_id": COMPONENT}},
+            "declared-excluded": {"subject": {"component_ownership": "unowned", "component_id": COMPONENT,
+                                              "component_ownership_basis": "source-disposition:third_party"}},
             "unknown-build": {"build_unit_id": "unknown"},
             "unknown-component": {"component_id": "unknown"},
         }[flavor]

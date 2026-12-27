@@ -48,11 +48,10 @@ def test_changed_unsupported_source_identity_invalidates_component_coverage(acce
     assert not boundary.reads
 
 
-@pytest.mark.parametrize("damage", ["hash", "line"])
-def test_corrupt_index_source_binding_is_integrity_failure(accepted, settings, damage):
+def test_index_record_of_other_source_bytes_is_integrity_failure(accepted, settings):
     boundary = accepted({"app.py": SQL}, hints=(("app.py", 1, 2),))
     hint = next(row for row in boundary.rows if row["kind"] == "symbol")
-    hint["location"]["file_sha256" if damage == "hash" else "end_line"] = "f" * 64 if damage == "hash" else 99
+    hint["location"]["file_sha256"] = "f" * 64
     with pytest.raises(ValueError, match="index location disagrees"):
         select(boundary, settings)
 
