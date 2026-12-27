@@ -14,13 +14,17 @@ import os
 from pathlib import Path
 import posixpath
 import re
-import resource
 import shutil
 import sqlite3
 import struct
 import sys
 import time
 from typing import Any, NamedTuple
+
+try:
+    import resource
+except ModuleNotFoundError:         # Windows
+    resource = None                 # type: ignore[assignment]
 
 CORE_VERSION = "reachability-core/1"
 FORMAT = "appsec-review/reachability-program/1"
@@ -187,7 +191,8 @@ class Meter:
         self.report(name, 0)
         started = time.monotonic()
         yield
-        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+        peak = 0 if resource is None else (
+            resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024))
         self.phases[name] = {"seconds": round(time.monotonic() - started, 3), "peak_memory_bytes": peak}
 
 
@@ -225,9 +230,11 @@ def packed(values: Iterable[int]) -> bytes:
 
 
 def publish(partial: Path, destination: Path) -> None:
-    with partial.open("rb") as stream:
+    with partial.open("r+b") as stream:
         os.fsync(stream.fileno())
     os.replace(partial, destination)
+    if os.name == "nt":             # a folder can't be opened there
+        return
     folder = os.open(destination.parent, os.O_RDONLY)
     try:
         os.fsync(folder)
