@@ -431,14 +431,14 @@ def test_profile_team_capacity_is_overridable_without_changing_claim_policy(tmp_
 def test_a_profile_sets_what_the_first_check_admits_and_its_second_model(tmp_path) -> None:
     from appsec_review.config import semantic_settings_sha256, semantic_settings_view
 
-    path = _checkout(tmp_path, profile_text=f"[jobs.{JOB}.settings.first_check]\nadmit_true_but_harmless = false\n"
+    path = _checkout(tmp_path, profile_text=f"[jobs.{JOB}.settings.first_check]\nadmit_true_but_harmless = true\n"
                                             "admit_not_real = true\noutage_fallback_model = 'model-b'\n")
     dev, changed = _review(load_config(path, profile="dev")), _review(load_config(path, profile="prod"))
 
     assert (dev.first_check.admit_true_but_harmless, dev.first_check.admit_not_real,
-            dev.first_check.outage_fallback_model) == (True, False, "")
+            dev.first_check.outage_fallback_model) == (False, False, "")
     assert changed == replace(dev, first_check=replace(
-        dev.first_check, admit_true_but_harmless=False, admit_not_real=True, outage_fallback_model="model-b"))
+        dev.first_check, admit_true_but_harmless=True, admit_not_real=True, outage_fallback_model="model-b"))
     # The defaults leave the hash of the settings as it was before these existed.
     assert not {"admit_not_real", "outage_fallback_model"} & set(semantic_settings_view(dev)["settings"]["first_check"])
     assert semantic_settings_sha256(dev) != semantic_settings_sha256(changed)

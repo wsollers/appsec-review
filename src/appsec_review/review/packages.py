@@ -84,8 +84,8 @@ from appsec_review.review.dispositions import DISPOSITION_RULE, FIRST_PARTY
 from appsec_review.review.fact_summary import SUMMARY_RULE, summarize_fact
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_families import (
-    FAMILIES, FAMILY_RULES, FIRST_CHECK_REASONS, FIRST_CHECK_RESIDUALS, Lead, LeadCollection, collect_leads,
-    lead_manifest_group_key,
+    FAMILIES, FAMILY_RULES, FIRST_CHECK_RATED_BELOW, FIRST_CHECK_REASONS, FIRST_CHECK_RESIDUALS, Lead, LeadCollection,
+    collect_leads, lead_manifest_group_key,
 )
 from appsec_review.review.memory_context import C_FAMILY_SUFFIXES, MEMORY_CONTEXT_RULE, MemoryContext
 from appsec_review.review.models import (
@@ -598,10 +598,12 @@ def severity_admission(lead: Lead, settings: PackageSettings) -> list[str]:
 
 def admission_reasons(lead: Lead, settings: PackageSettings) -> list[str]:
     """Why lane A admits ``lead``: reported and/or assessed severity, a KEV listing, the first check, or nothing."""
+    if lead.first_check == FIRST_CHECK_RATED_BELOW:     # the first check keeps what another reason admits
+        return []
     reasons = severity_admission(lead, settings)
     if settings.admit_kev and lead.kev_listed is True:
         reasons.append("kev_listed")
-    if lead.first_check in FIRST_CHECK_REASONS:         # only leads the rules above leave out are checked
+    if lead.first_check in FIRST_CHECK_REASONS:         # only leads the rules above leave out have such a state
         reasons.append(FIRST_CHECK_REASONS[lead.first_check])
     if not reasons and settings.exploration_enabled and lead.effective_severity in {"medium", "low"}:
         reasons.append("exploration_reserve")

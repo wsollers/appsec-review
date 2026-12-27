@@ -5,8 +5,9 @@ Rate how bad each candidate issue would be if it is true, before anyone has chec
 decides only what is checked further; it is not a verdict about the issue.
 
 ## Allowed outputs
-Only a `pre-vetting-score-result` object with exactly one item per issue of the request: the issue id, a
-short reason, one severity, and an upper severity only where the request cannot settle a single one.
+Only a `pre-vetting-score-result` object with exactly one item per issue of the request: the issue id, the
+shown source lines the rating rests on, a short reason, one severity, and an upper severity only where the
+request cannot settle a single one.
 
 ## Prohibited decisions
 Does not judge whether an issue is true, set or change any claim state, accept, propose, or refute a

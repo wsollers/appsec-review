@@ -170,16 +170,20 @@ class TriageSettings:
 class FirstCheckSettings:
     """``settings.first_check``. Absent from a configuration means the first check is off.
 
-    There is deliberately no lead limit: the batches run until every left-out lead has an answer or a named cause
-    why it has none. The line bounds limit one lead's evidence, and a shortened excerpt is recorded.
+    There is deliberately no lead limit: the batches run until every lead has an answer or a named cause why it has
+    none. The line bounds limit one lead's evidence, and a shortened excerpt is recorded.
+
+    Where ``job.vetting`` leaves severities out, a lead's rating decides whether it gets the full review: at a vetted
+    level, or without a usable rating, it does. The three switches concern the answer to whether the report holds:
 
     ``admit_true_but_harmless`` sends the leads whose report holds without a visible effect to the full review. Off, they
-    stay out with that reason on record.
+    stay out with that reason on record. It decides only where every severity is vetted.
 
     ``admit_undecided`` concerns only the leads whose own code was shown whole and that the model still could not
     decide. Undecided leads without source text, or with only a part of it, are admitted in any case.
 
-    ``admit_not_real`` sends the leads whose evidence speaks against the report to the full review as well.
+    ``admit_not_real`` sends the leads whose evidence speaks against the report to the full review as well, by the same
+    rule for their rating.
 
     ``outage_fallback_model`` answers the remaining leads when the profile's model cannot be reached any more, with the
     profile's other values. Empty means none: the job stops then.
@@ -192,7 +196,7 @@ class FirstCheckSettings:
     max_excerpt_lines: int = 80    # window around the cited line when no function of that size is known
     max_context_lines: int = 400   # second look: lines of the function, and again for callees, callers and types
     admit_undecided: bool = True
-    admit_true_but_harmless: bool = True
+    admit_true_but_harmless: bool = False
     admit_not_real: bool = False
     outage_fallback_model: str = ""
 

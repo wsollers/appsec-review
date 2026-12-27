@@ -22,6 +22,7 @@
         "additionalProperties": false,
         "required": [
           "issue_id",
+          "lines",
           "reason",
           "severity",
           "ceiling",
@@ -31,6 +32,15 @@
           "issue_id": {
             "type": "string",
             "pattern": "^I[1-9][0-9]{0,2}$"
+          },
+          "lines": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "string",
+              "pattern": "^S[1-9][0-9]{0,3}:[1-9][0-9]{0,6}$"
+            },
+            "description": "The shown source lines the rating rests on, as source label and line number. Empty only for an issue without sources."
           },
           "reason": {
             "type": "string",

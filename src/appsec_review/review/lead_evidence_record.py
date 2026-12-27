@@ -4,7 +4,7 @@ A dependency advisory, a property of a built file or a finding without a line is
 The first check judges such a lead from its producer's own record instead: the affected package and version, the
 advisory's text and fixed versions, whether the program uses the package, or the checked property and its value. The
 record is bounded: identities, hashes and provenance are left out, credentials are redacted, and fields that do not fit
-are named.
+are named. How severe the scanner calls the finding is left out too: the first check rates it on its own.
 """
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ Find = Callable[..., tuple[list[Mapping[str, Any]], str | None]]
 _NAMED_IDS = frozenset({"advisory_id", "check_id", "cve_id", "cve_ids", "rule_id"})
 _BOOKKEEPING = re.compile(r"(?:^|_)(?:sha256|digest|identity|identities|ids?|schema|ms|bytes)$"
                           r"|^(?:common|observation|provenance)")
+_RATING = re.compile(r"severity|cvss|priority|(?:^|_)scores?(?:_|$)", re.IGNORECASE)
 _RANGE = re.compile(r"version|range|fixed", re.IGNORECASE)
 
 
@@ -36,7 +37,7 @@ def _bounded(value: Any, depth: int = 0) -> Any:
         if depth >= MAX_DEPTH:
             return None
         return {str(key): kept for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
-                if (key in _NAMED_IDS or not _BOOKKEEPING.search(str(key)))
+                if (key in _NAMED_IDS or not (_BOOKKEEPING.search(str(key)) or _RATING.search(str(key))))
                 and (kept := _bounded(item, depth + 1)) not in (None, "", [], {})}
     if isinstance(value, Sequence):
         kept = [item for item in (_bounded(item, depth + 1) for item in value[:MAX_ITEMS])
@@ -96,7 +97,7 @@ def evidence_record(lead: Lead, find: Find) -> tuple[dict[str, Any] | None, str 
     payload = next((row["payload"] for row in rows if isinstance(row.get("payload"), Mapping)), None)
     if payload is None:
         return None, cut
-    record: dict[str, Any] = {"reported_severity": lead.reported_severity}
+    record: dict[str, Any] = {}
     package = package_name(lead, payload)
     if package is not None:
         record["package"] = package

@@ -1,4 +1,4 @@
-"""The first check asks about every in-scope lead that admission leaves out, and never turns a failure into a no."""
+"""The first check asks about every in-scope lead, and never turns a failure into a no."""
 from __future__ import annotations
 
 from collections import Counter
@@ -9,12 +9,15 @@ from dataclasses import replace
 import hashlib
 import os
 from pathlib import Path
+import sys
 import threading
+from types import ModuleType
 from typing import Any
 
 import pytest
 
 from appsec_review.config.inference_review import ModelProfileSettings
+from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings
 from appsec_review.inference import ModelResult
 from appsec_review.inference.errors import ModelTimeout, ProviderError
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
@@ -22,6 +25,7 @@ from appsec_review.retrieval import RetrievalCore
 from appsec_review.retrieval.model import EntityKind, EntityRecord, LogicalIdentity
 from appsec_review.retrieval.workers import open_worker_core
 from appsec_review.review import lead_first_check, lead_triage
+from appsec_review.review.issue_scores import SCORED, UNSCORED, PreVettingScore
 from appsec_review.review.lead_families import FIRST_CHECK_REASONS, FIRST_CHECK_RESIDUALS, Lead
 from appsec_review.review.lead_first_check import (
     RESULT_SCHEMA, FirstCheckAccountingError, LeadCheckOutageError, check_accounting, first_check_states,
@@ -30,6 +34,8 @@ from appsec_review.review.lead_first_check import (
 from appsec_review.review.lead_first_check_sources import AcceptedLookSources, Look, SourceBlock
 from appsec_review.review.lead_triage import TriageGuidance, run_queue
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
+from appsec_review.review.packages import PackageSettings, admission_reasons
+from appsec_review.review.references import CweConsequence, CweEntry, CweReference
 from appsec_review.runtime import capacity
 from appsec_review.runtime.oom_guard import is_fail_closed_exception
 from appsec_review.stall import StallClock
@@ -68,11 +74,16 @@ class _Sources:
 
 
 class _Model:
-    """Answers each lead with ``answer(lead_id, stage)``; ``None`` leaves the item out."""
+    """Answers each lead with ``answer(lead_id, stage)``; ``None`` leaves the item out.
 
-    def __init__(self, answer: Callable[[str, str], str | None]) -> None:
-        self.answer = answer
+    ``rate(lead_id, request)`` gives the severity, or values that replace those of the item.
+    """
+
+    def __init__(self, answer: Callable[[str, str], str | None],
+                 rate: Callable[[str, Any], str | dict[str, Any]] = lambda _lead_id, _request: "high") -> None:
+        self.answer, self.rate = answer, rate
         self.asked: list[tuple[str, tuple[str, ...]]] = []
+        self.requests: list[Any] = []
         self._lock = threading.Lock()
 
     def __call__(self, request: Any, *, timeout_seconds: int) -> ModelResult:
@@ -81,19 +92,28 @@ class _Model:
         lead_ids = tuple(finding["lead_id"] for finding in request.task_input["findings"])
         with self._lock:
             self.asked.append((stage, lead_ids))
-        items = [{"lead_id": lead_id, "answer": answer, "evidence": ["O1", finding["sources"][-1]],
-                  "reason": "The size is not checked before the copy."}
-                 for lead_id, finding in zip(lead_ids, request.task_input["findings"])
-                 if (answer := self.answer(lead_id, stage)) is not None]
+            self.requests.append(request)
+        items = []
+        for lead_id, finding in zip(lead_ids, request.task_input["findings"]):
+            answer = self.answer(lead_id, stage)
+            if answer is None:
+                continue
+            item = {"lead_id": lead_id, "answer": answer, "evidence": ["O1", *finding["sources"][-1:]], "lines": [],
+                    "reason": "The size is not checked before the copy.", "severity": None, "ceiling": None}
+            if answer != "needs_more_context":
+                rating = self.rate(lead_id, request)
+                item.update(rating if isinstance(rating, dict) else {
+                    "severity": rating, "lines": [f"{label}:2" for label in finding["sources"][:1]]})
+            items.append(item)
         return ModelResult({"schema": RESULT_SCHEMA, "items": items}, input_tokens=100, output_tokens=10)
 
 
 def _run(leads, model, *, admitted=None, sources=None, batch_size=4, shared=None, at_once=1, profile=PROFILE,
-         **switches):
+         vetting=None, reference=None, on_estimate=None, **switches):
     return run_first_check(
         leads, admitted or {}, settings=FirstCheckSettings(True, batch_size, **switches), profile=profile, infer=model,
-        sources=sources or _Sources(), reference=None, guidance=GUIDANCE, schemas=SCHEMAS, shared=shared,
-        slots=lambda _live, _waiting: at_once)
+        sources=sources or _Sources(), reference=reference, guidance=GUIDANCE, schemas=SCHEMAS, shared=shared,
+        slots=lambda _live, _waiting: at_once, vetting=vetting, on_estimate=on_estimate)
 
 
 def _states(outcome) -> dict[str, str]:
@@ -398,7 +418,7 @@ def test_the_second_model_takes_over_in_the_second_look(monkeypatch) -> None:
                    profile=HYDROGEN, outage_fallback_model=PROFILE.model)
 
     assert {(row["first_look"]["answered_by"], row["answered_by"], row["state"]) for row in outcome.document["leads"]} == {
-        ("gemini-4-hydrogen", "claude-haiku-5.5", "true_but_harmless")}
+        ("gemini-4-hydrogen", "claude-haiku-5.5", "true_but_harmless_not_admitted")}
     assert {stage for stage, _lead_ids in haiku.asked} == {"second_look"}
 
 
@@ -786,6 +806,7 @@ def _advisory(identifier: str, *, path: str | None = None, line: int | None = No
 RECORDS = (
     {"identity": "adv", "payload": {
         "package_name": "parcelkit", "package_version": "2.1.3", "raw_sha256": "c" * 64, "provenance": {"tool": "x"},
+        "severity_hint": "high", "cvss_score": 7.5,
         "matched_row": {"versionEndExcluding": "2.4.0"}}},
     {"identity": "adv-other", "kind": "tool_observation", "name": "CVE-2099-0001", "payload": {
         "package_name": "ParcelKit", "description": "A long label overflows the parser."}},
@@ -812,7 +833,8 @@ def test_a_dependency_lead_without_source_is_judged_from_its_record_and_admitted
     def infer(request: Any, *, timeout_seconds: int) -> ModelResult:
         seen.append(request.task_input)
         return ModelResult({"schema": RESULT_SCHEMA, "items": [
-            {"lead_id": "adv", "answer": "needs_more_context", "evidence": ["R1"], "reason": "Usage is not clear."}]},
+            {"lead_id": "adv", "answer": "needs_more_context", "evidence": ["R1"], "lines": [],
+             "reason": "Usage is not clear.", "severity": None, "ceiling": None}]},
             input_tokens=100, output_tokens=10)
 
     for admit_undecided in (True, False):       # the setting concerns only leads whose code was shown whole
@@ -853,9 +875,9 @@ def test_the_setting_keeps_out_only_undecided_leads_whose_code_was_shown_whole(k
 
 
 @pytest.mark.parametrize("switches, state, reason", [
-    ({}, "true_but_harmless", "first_check_true_but_harmless"),
-    ({"admit_true_but_harmless": False}, "true_but_harmless_not_admitted", None)])
-def test_a_harmless_lead_is_admitted_unless_the_setting_keeps_it_out(switches, state, reason) -> None:
+    ({"admit_true_but_harmless": True}, "true_but_harmless", "first_check_true_but_harmless"),
+    ({}, "true_but_harmless_not_admitted", None)])
+def test_a_harmless_lead_stays_out_unless_the_setting_admits_it(switches, state, reason) -> None:
     answers = {"lead-0": "true_but_harmless", "lead-1": "does_not_look_real", "lead-2": "looks_real"}
     leads = [*(_lead(lead_id) for lead_id in answers), replace(_lead("lead-3"), message="message of lead-0")]
 
@@ -878,7 +900,7 @@ def test_a_lead_that_does_not_look_real_stays_out_unless_the_setting_admits_it(s
 
     outcome = _run([_lead(lead_id) for lead_id in answers], _Model(lambda lead_id, _stage: answers[lead_id]), **switches)
 
-    assert _states(outcome) == {"lead-0": state, "lead-1": "true_but_harmless"}
+    assert _states(outcome) == {"lead-0": state, "lead-1": "true_but_harmless_not_admitted"}
     assert outcome.document["counts"][state] == 1 and outcome.gaps == ()
     check_accounting(outcome.document, list(answers))
     assert (FIRST_CHECK_REASONS.get(state), FIRST_CHECK_RESIDUALS.get(state)) == (reason, residual)
@@ -899,8 +921,8 @@ def test_leads_with_the_same_statement_are_asked_once_and_each_gets_a_row() -> N
         "lead-b", "lead-other-line", "lead-other-message"]
     rows = {row["lead_id"]: row for row in outcome.document["leads"]}
     assert {lead_id: (row["state"], row.get("same_as")) for lead_id, row in rows.items()} == {
-        "lead-a": ("true_but_harmless", "lead-b"), "lead-b": ("true_but_harmless", None),
-        "lead-c": ("true_but_harmless", "lead-b"), "lead-other-line": ("looks_real", None),
+        "lead-a": ("true_but_harmless_not_admitted", "lead-b"), "lead-b": ("true_but_harmless_not_admitted", None),
+        "lead-c": ("true_but_harmless_not_admitted", "lead-b"), "lead-other-line": ("looks_real", None),
         "lead-other-message": ("looks_real", None)}
     assert rows["lead-a"]["effective_severity"] == "low" and outcome.document["counts"]["same_as_another_lead"] == 2
     astray = copy.deepcopy(outcome.document)
@@ -943,3 +965,225 @@ def test_accounting_that_does_not_cover_the_scope_is_an_error() -> None:
     with pytest.raises(FirstCheckAccountingError):
         run_first_check(leads, {"lead-of-another-scope": ("high",)}, settings=FirstCheckSettings(True), profile=PROFILE,
                         infer=None, sources=_Sources(), reference=None, guidance=GUIDANCE, schemas=SCHEMAS)
+
+
+# ---------------------------------------------------------------------------------- the rating and what it decides
+
+VETTED = VettingSettings()                  # critical and high
+CWE_787 = CweReference("mitre_catalog", {"CWE-787": CweEntry("CWE-787", "Out-of-bounds Write", "Base", (
+    CweConsequence(1, ("Integrity",), ("Execute Unauthorized Code or Commands",)),))},
+    snapshot_id="cwe", consequences_indexed=True)
+YES = lambda _lead_id, _stage: "looks_real"  # noqa: E731
+
+
+def _rows(outcome) -> dict[str, dict[str, Any]]:
+    return {row["lead_id"]: row for row in outcome.document["leads"]}
+
+
+def test_every_lead_is_rated_and_one_that_severity_admitted_is_set_aside_when_it_is_rated_lower() -> None:
+    admitted = {"by-label": ["reported_severity"], "serious": ["assessed_severity"],
+                "kev": ["reported_severity", "kev_listed"], "sample": ["exploration_reserve"]}
+    leads = [*(_lead(lead_id, "medium", line=number) for number, lead_id in enumerate(admitted, 1)),
+             _lead("left-out", line=3, path="src/z.c")]
+    model = _Model(YES, lambda lead_id, _request: "critical" if lead_id == "serious" else "low")
+
+    outcome = _run(leads, model, admitted=admitted, vetting=VETTED)
+
+    rows = _rows(outcome)
+    assert {lead_id: row["state"] for lead_id, row in rows.items()} == {
+        "by-label": "rated_below_vetting", "serious": "admitted_rated", "kev": "admitted_rated",
+        "sample": "admitted_rated", "left-out": "rated_below_vetting"}
+    row = rows["by-label"]
+    assert (row["path"], row["line"], row["answer"], row["reasons"], row["reason"]) == (
+        "src/a.c", 1, "looks_real", ["reported_severity"], "The size is not checked before the copy.")
+    assert row["score"] == {
+        "status": "scored", "severity_floor": "low", "severity_ceiling": "low", "model": PROFILE.model,
+        "reason": row["reason"], "lines": ["src/a.c:2"], "second_opinion": None, "basis": "model"}
+    counts = outcome.document["counts"]
+    assert (counts["asked"], counts["rated_below_vetting"], counts["score_low"], counts["score_critical"]) == (5, 2, 4, 1)
+    check_accounting(outcome.document, list(rows))
+
+    policy = PackageSettings(admit_severities=("medium",), exploration_enabled=True, exploration_reserve=5)
+    assert {lead.observation_id: admission_reasons(replace(lead, first_check=rows[lead.observation_id]["state"]), policy)
+            for lead in leads if lead.observation_id in {"by-label", "serious", "left-out"}} == {
+        "by-label": [], "serious": ["reported_severity"], "left-out": []}
+    assert FIRST_CHECK_RESIDUALS["rated_below_vetting"] == "first_check_rated_below_vetting"
+
+
+@pytest.mark.parametrize("vetting", [None, VettingSettings(SEVERITY_LEVELS)])
+def test_nothing_is_rated_away_and_admitted_leads_are_not_asked_when_every_severity_is_vetted(vetting) -> None:
+    model = _Model(YES, lambda _lead_id, _request: {"severity": "info"})    # without lines: it decides nothing
+
+    outcome = _run([_lead("admitted", "high"), _lead("left-out", "high")], model,
+                   admitted={"admitted": ["reported_severity"]}, vetting=vetting)
+
+    assert _states(outcome) == {"admitted": "admitted_without_check", "left-out": "looks_real"}
+    assert model.asked == [("first_look", ("left-out",))]
+
+
+@pytest.mark.parametrize("answer, rating", [
+    (None, "low"), ("needs_more_context", None), ("looks_real", {"severity": "low", "lines": []}),
+    ("looks_real", {"severity": "low", "lines": ["S1:99"]})])
+def test_an_admitted_lead_without_a_usable_rating_keeps_its_admission(answer, rating) -> None:
+    model = _Model(lambda _lead_id, _stage: answer, lambda _lead_id, _request: rating)
+
+    outcome = _run([_lead("lead", "medium")], model, admitted={"lead": ["reported_severity"]}, vetting=VETTED)
+
+    row = _rows(outcome)["lead"]
+    assert (row["state"], row["score"]["status"], row["score"]["severity_floor"]) == ("admitted_unrated", "unscored", None)
+    assert len(outcome.gaps) == 1 and "go to the full review" in outcome.gaps[0]
+
+
+def test_a_low_rating_without_a_shown_line_is_repaired_once_more() -> None:
+    model = _Model(YES, lambda _lead_id, request: {
+        "severity": "low", "lines": ["S1:2"] if request.repair_errors else ["S9:2"]})
+
+    outcome = _run([_lead("lead", "medium")], model, admitted={"lead": ["reported_severity"]}, vetting=VETTED)
+
+    assert _states(outcome) == {"lead": "rated_below_vetting"}
+    assert len(model.asked) == 2 and "`lines`" in " ".join(model.requests[1].repair_errors)
+
+
+@pytest.mark.parametrize("second, state, floor, opinion", [
+    ("low", "rated_below_vetting", "low", "confirmed"), ("high", "admitted_rated", "high", "raised"),
+    (None, "admitted_unrated", None, "missing")])
+@pytest.mark.parametrize("reported, reference", [("high", None), ("medium", CWE_787)])
+def test_a_second_opinion_decides_before_a_serious_report_is_set_aside(
+        second, state, floor, opinion, reported, reference) -> None:
+    def rate(_lead_id: str, request: Any) -> dict[str, Any]:
+        doubted = "copy" in request.task_input
+        return {"severity": second if doubted else "low", "lines": ["S1:2"],
+                "reason": "Second view." if doubted else "Only a menu is affected."}
+
+    asked_again = lambda: [request for request in model.requests if "copy" in request.task_input]  # noqa: E731
+    model = _Model(YES, rate)
+    outcome = _run([_lead("lead", reported)], model, admitted={"lead": ["reported_severity"]}, vetting=VETTED,
+                   reference=reference, outage_fallback_model=HYDROGEN.model)
+
+    row = _rows(outcome)["lead"]
+    assert (row["state"], row["score"]["severity_floor"], row["score"]["second_opinion"]) == (state, floor, opinion)
+    assert outcome.document["counts"]["second_opinions_asked"] == 1
+    assert asked_again()[0].model == HYDROGEN.model and asked_again()[0].task_input["copy"] == "B"
+    assert "Only a menu" not in str(asked_again()[0].task_input)
+    assert "reported" not in str([request.task_input for request in model.requests])
+
+
+@pytest.mark.parametrize("answer, rating, source, state", [
+    ("does_not_look_real", "critical", True, "does_not_look_real"),
+    ("true_but_harmless", "high", True, "true_but_harmless"),
+    ("true_but_harmless", "low", True, "true_but_harmless_not_admitted"),
+    ("true_but_harmless", "low", False, "true_but_harmless"),
+    ("looks_real", "low", False, "looks_real")])
+def test_a_left_out_lead_comes_back_only_when_it_is_rated_high_or_cannot_be_rated(answer, rating, source, state) -> None:
+    class NoSource(_Sources):
+        def first_look(self, lead: Lead) -> Look:
+            return Look(unavailable="no line")
+
+    outcome = _run([_lead("lead")], _Model(lambda *_args: answer, lambda *_args: rating), vetting=VETTED,
+                   sources=_Sources() if source else NoSource())
+
+    assert _states(outcome) == {"lead": state}
+    assert _rows(outcome)["lead"]["score"]["status"] == ("scored" if source or rating == "critical" else "unscored")
+
+
+def _library(monkeypatch, scores: dict[str, tuple[str, str] | None]) -> None:
+    """A stand-in for ``review.library_scores``: it gives the CVSS range by advisory id, ``None`` for no usable score."""
+    module = ModuleType("appsec_review.review.library_scores")
+
+    def library_scores(rows: list[tuple[str, dict[str, Any]]]) -> dict[str, PreVettingScore]:
+        found = {}
+        for lead_id, context in rows:
+            levels = scores[context["advisories"][0]["advisory_id"]]
+            if levels and context["summary"]["kev_listed"]:
+                levels = tuple(level if level in ("critical", "high") else "high" for level in levels)
+            found[lead_id] = PreVettingScore(lead_id, SCORED if levels else UNSCORED, *(levels or (None, None)), None,
+                                             "published score" if levels else "no usable score")
+        return found
+
+    module.from_advisory_context = lambda lead_id, context: (lead_id, context)
+    module.library_scores = library_scores
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+
+
+@pytest.mark.parametrize("levels, kev, state, floor", [
+    (("medium", "medium"), False, "rated_below_vetting", "medium"), (("medium", "medium"), True, "admitted_rated", "high"),
+    (("medium", "high"), False, "admitted_rated", "medium"), (None, False, "admitted_unrated", None)])
+def test_a_library_vulnerability_is_rated_by_its_published_score_and_not_by_a_model(
+        monkeypatch, levels, kev, state, floor) -> None:
+    _library(monkeypatch, {"CVE-2099-0001": levels})
+    lead = replace(_advisory("adv"), reported_severity="high")
+    lead.advisory["summary"]["kev_listed"] = kev
+    model = _Model(YES)
+
+    outcome = _run([lead], model, admitted={"adv": ["reported_severity"]}, vetting=VETTED)
+
+    row = _rows(outcome)["adv"]
+    assert (row["state"], row["score"]["basis"], row["score"]["severity_floor"]) == (state, "cvss", floor)
+    assert row["score"]["second_opinion"] is None and model.asked == [] and outcome.gaps == ()
+
+
+def test_a_left_out_library_vulnerability_is_asked_about_only_when_its_score_lets_it_back(monkeypatch) -> None:
+    _library(monkeypatch, {"CVE-2099-0001": ("high", "high"), "CVE-2099-0002": ("low", "low")})
+    minor = _advisory("minor")
+    minor = replace(minor, rule_id="CVE-2099-0002", advisory={
+        **minor.advisory, "advisories": [{"advisory_id": "CVE-2099-0002", "package": "parcelkit"}]})
+    model = _Model(YES, lambda *_args: "info")
+
+    outcome = _run([_advisory("serious"), minor], model, vetting=VETTED)
+
+    assert _states(outcome) == {"serious": "looks_real", "minor": "rated_below_vetting"}
+    assert model.asked == [("first_look", ("serious",))]
+    assert "7.5" not in str(model.requests[0].task_input)
+
+
+@pytest.mark.parametrize("own, published, state, floor", [
+    ("low", ("high", "critical"), "admitted_rated", "high"), ("critical", ("low", "low"), "admitted_rated", "critical"),
+    ("low", ("medium", "medium"), "rated_below_vetting", "medium"), ("low", None, "admitted_unrated", None)])
+def test_a_claim_about_own_code_with_an_advisory_gets_the_higher_of_the_two_ratings(
+        monkeypatch, own, published, state, floor) -> None:
+    _library(monkeypatch, {"CVE-2099-0001": published})
+    lead = replace(_lead("both", "medium"), advisory=_advisory("adv").advisory)
+
+    outcome = _run([lead], _Model(YES, lambda *_args: own), admitted={"both": ["reported_severity"]}, vetting=VETTED)
+
+    row = _rows(outcome)["both"]
+    assert (row["state"], row["score"]["severity_floor"]) == (state, floor)
+
+
+def test_the_size_of_the_work_is_announced_before_the_first_question() -> None:
+    model, seen = _Model(YES, lambda *_args: "low"), []
+
+    outcome = _run([_lead("a", "high"), _lead("b", "high", line=3), _lead("c", line=1)], model, batch_size=2,
+                   admitted={"a": ["reported_severity"], "b": ["reported_severity"]}, vetting=VETTED,
+                   on_estimate=lambda estimate: seen.append((len(model.asked), dict(estimate))))
+
+    assert seen == [(0, {"leads": 3, "rated_by_cvss": 0, "issues": 3, "stored_answers": 0, "second_opinions_at_most": 2,
+                         "questions_at_most": 5, "calls": 2, "calls_at_most": 3})]
+    assert outcome.document["estimate"] == seen[0][1] and len(model.asked) == 3
+
+
+def test_leads_that_say_the_same_share_one_rating_and_each_keeps_its_own_admission() -> None:
+    twins = [replace(_lead(lead_id, severity), message="the size is not checked")
+             for lead_id, severity in (("by-label", "medium"), ("kev", "medium"), ("left-out", "low"))]
+    model = _Model(YES, lambda *_args: "low")
+
+    outcome = _run(twins, model, admitted={"by-label": ["reported_severity"], "kev": ["kev_listed"]}, vetting=VETTED)
+
+    assert _states(outcome) == {"by-label": "rated_below_vetting", "kev": "admitted_rated", "left-out": "rated_below_vetting"}
+    assert len(model.asked) == 1 and outcome.document["counts"]["same_as_another_lead"] == 2
+
+
+def test_a_restart_rates_with_the_stored_answers_and_asks_nothing(tmp_path) -> None:
+    shared = _shared(tmp_path)
+
+    def run(model: _Model):
+        return _run([_lead("lead", "high")], model, admitted={"lead": ["reported_severity"]}, vetting=VETTED,
+                    shared=shared)
+
+    first, second = _Model(YES, lambda *_args: "low"), _Model(YES, lambda *_args: "critical")
+    with publication_scope_for_owner(shared):
+        before, after = run(first), run(second)
+
+    assert (len(first.asked), len(second.asked)) == (2, 0)
+    assert _rows(before)["lead"]["score"] == _rows(after)["lead"]["score"]
+    assert after.document["estimate"]["stored_answers"] == 1 and _states(after) == {"lead": "rated_below_vetting"}

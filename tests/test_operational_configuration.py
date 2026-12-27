@@ -377,9 +377,10 @@ def test_a_run_frozen_without_the_first_check_continues_with_it_and_can_switch_i
     assert {(item["job_id"], item["category"]) for item in changes} == {("job_inference_security_review", "coverage")}
     assert any("first_check" in item["path"] and "enabled" in item["path"] for item in changes)
 
-    # A run frozen before these existed behaves like their defaults; only another value is a change.
-    for name, value in (("admit_true_but_harmless", False), ("admit_not_real", True),
-                        ("outage_fallback_model", "claude-haiku-5.5")):
+    # A run frozen before these existed behaves like their first defaults; only another value is a change.
+    for name, first, value in (("admit_true_but_harmless", True, False), ("admit_not_real", False, True),
+                               ("outage_fallback_model", "", "claude-haiku-5.5")):
+        after["jobs"]["job_inference_security_review"]["settings"]["first_check"][name] = first
         earlier, changed = deepcopy(after), deepcopy(after)
         del earlier["jobs"]["job_inference_security_review"]["settings"]["first_check"][name]
         assert operational_changes(earlier, after) == []

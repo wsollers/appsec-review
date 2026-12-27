@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import json
 from pathlib import Path
 import threading
@@ -13,11 +14,13 @@ from typing import Any
 import pytest
 
 from appsec_review.config.inference_review import parse_inference_review_settings
+from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings
 from appsec_review.inference import ModelResult
 from appsec_review.inference.errors import ModelTimeout, ProviderError
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.review import pre_vetting
 from appsec_review.review.budget import JobBudget
+from appsec_review.review.issue_scores import combined, score_counts, settled
 from appsec_review.review.lead_first_check import LeadCheckOutageError
 from appsec_review.review.references import CweConsequence, CweEntry, CweReference
 from appsec_review.review.pre_vetting import (
@@ -58,7 +61,7 @@ def _context(tmp_path: Path, settings: Any, infer: Callable[..., ModelResult], a
 
 def _issue(number: int, **values: Any) -> ScoringIssue:
     return ScoringIssue(f"claim-{number:03d}", **{
-        "weakness": "CWE-787", "statement": f"statement {number}", "locations": (IssueLocation("src/a.c", 11, 11),),
+        "weakness": None, "statement": f"statement {number}", "locations": (IssueLocation("src/a.c", 11, 11),),
         "excerpts": (EXCERPT,), **values})
 
 
@@ -75,8 +78,9 @@ class _Model:
         for issue in request.task_input["issues"]:
             rated = self.rate(int(issue["statement"].split()[-1]))
             if rated is not None:
-                items.append({"issue_id": issue["issue_id"], "reason": "It writes outside the buffer.",
-                              "severity": "high", "ceiling": None, "depends_on": None,
+                items.append({"issue_id": issue["issue_id"], "lines": [f"{label}:11" for label in issue["sources"]],
+                              "reason": "It writes outside the buffer.", "severity": "high", "ceiling": None,
+                              "depends_on": None,
                               **(rated if isinstance(rated, dict) else {"severity": rated})})
         return ModelResult({"schema": RESULT, "items": items}, input_tokens=100, output_tokens=10)
 
@@ -97,6 +101,15 @@ def _numbers(request: Any) -> list[int]:
     return [int(issue["statement"].split()[-1]) for issue in request.task_input["issues"]]
 
 
+def _events(run_root: Path, name: str) -> list[dict[str, Any]]:
+    rows = map(json.loads, (run_root / "data/logs/pipeline.jsonl").read_text().splitlines())
+    return [row["details"] for row in rows if row["event_type"] == name]
+
+
+def _refusal() -> ProviderError:
+    return ProviderError("no", retryable=False, code="content_filter")
+
+
 def _network() -> ProviderError:
     return ProviderError("connection failed", retryable=True, code="network")
 
@@ -106,7 +119,8 @@ def test_each_issue_gets_one_rating_and_a_range_keeps_both_ends(tmp_path, settin
                4: {"severity": "high", "ceiling": "low", "depends_on": "who calls it"}}
     model = _Model(ratings.__getitem__)
 
-    scores = _score(_context(tmp_path, settings, model), settings, (3, 1, 4, 2))
+    scores = score_issues(_context(tmp_path, settings, model), settings, scope_id="package-1", lane="hunt",
+                          issues=[_issue(1, weakness="CWE-787"), *(_issue(number) for number in (4, 3, 2))])
 
     assert {key: (score.floor, score.ceiling) for key, score in scores.items()} == {
         "claim-001": ("critical", "critical"), "claim-002": ("low", "low"), "claim-003": ("medium", "high"),
@@ -149,10 +163,172 @@ def test_an_issue_without_a_valid_answer_is_asked_again_and_then_unscored(wrong,
     assert sum(_numbers(request) == [2] for request in model.requests) >= 1
 
 
+@pytest.mark.parametrize(("lines", "repaired", "status"), [
+    (["S1:11"], None, "scored"), ([], ["S1:11"], "scored"), (["S1:99"], ["S2:11"], "unscored"), ([], [], "unscored")])
+def test_a_rating_that_keeps_an_issue_out_needs_a_shown_source_line(lines, repaired, status, tmp_path, settings) -> None:
+    asked = Counter()
+
+    def rate(number: int) -> dict[str, Any]:
+        asked[number] += 1
+        return {"severity": "medium", "lines": lines if asked[number] == 1 or repaired is None else repaired}
+
+    score = _score(_context(tmp_path, settings, _Model(rate)), settings, (1,))["claim-001"]
+
+    assert (score.status, score.ceiling, score.lines) == (
+        ("scored", "medium", ("src/a.c:11",)) if status == "scored" else ("unscored", None, ()))
+    assert (asked[1] == 1) == (repaired is None)
+
+
+def test_a_low_rating_without_any_shown_source_is_no_rating_and_a_high_one_is(tmp_path, settings) -> None:
+    model = _Model(lambda number: "low" if number == 1 else "high")
+
+    scores = score_issues(_context(tmp_path, settings, model), settings, scope_id="package-1", lane="club",
+                          issues=[_issue(number, excerpts=()) for number in (1, 2)])
+
+    assert [scores[f"claim-00{number}"].status for number in (1, 2)] == ["unscored", "scored"]
+    assert len(model.requests) == 1             # nothing it could cite, so asking again would not help
+
+
+@pytest.mark.parametrize("serious", [{"reported": "High"}, {"weakness": "CWE-787"}])
+@pytest.mark.parametrize(("second", "ceiling", "opinion"), [
+    ("low", "medium", "confirmed"), ("critical", "critical", "raised"), (None, None, "missing"),
+    ({"severity": "low", "lines": []}, None, "missing")])
+def test_a_low_rating_of_what_a_tool_or_its_type_calls_serious_needs_a_second_model(
+        second, ceiling, opinion, serious, tmp_path, settings) -> None:
+    model = _Model()
+    model.rate = lambda _number: "medium" if model.requests[-1].model == MAIN and len(model.requests) == 1 else second
+
+    issues = [_issue(1, **serious), _issue(2, reported="medium")]
+    scores = score_issues(_context(tmp_path, settings, model), settings, scope_id="package-1", lane="club", issues=issues)
+
+    assert (scores["claim-001"].ceiling, scores["claim-001"].second_opinion) == (ceiling, opinion)
+    assert (scores["claim-002"].ceiling, scores["claim-002"].second_opinion) == ("medium", None)
+    first, again = model.requests[:2]
+    assert (_numbers(first), _numbers(again), again.model) == ([1, 2], [1], SECOND)
+    assert again.task_input["copy"] == "B" and again.cell_id != first.cell_id
+    assert again.task_input["issues"] == first.task_input["issues"][:1]       # nothing about the first answer
+    assert again.task_input.keys() - first.task_input.keys() == {"copy"}
+    assert "reported" not in json.dumps([first.task_input, again.task_input])
+
+
+def test_a_rating_that_reaches_the_setting_or_a_setting_with_all_levels_asks_no_second_time(tmp_path, settings) -> None:
+    for name, vetting, rated in (("a", VettingSettings(), "high"), ("b", VettingSettings(SEVERITY_LEVELS), "info")):
+        model = _Model(lambda _number, rated=rated: {"severity": rated, "lines": []})
+        scores = score_issues(_context(tmp_path / name, settings, model), settings, scope_id="package-1", lane="lead",
+                              issues=[_issue(1, reported="critical")], vetting=vetting)
+        assert (scores["claim-001"].ceiling, len(model.requests)) == (rated, 1)
+
+
+def test_a_known_exploited_issue_is_never_rated_below_high(tmp_path, settings) -> None:
+    model = _Model(lambda _number: {"severity": "low", "lines": []})
+
+    score = score_issues(_context(tmp_path, settings, model), settings, scope_id="package-1", lane="lead",
+                         issues=[_issue(1, reported="critical", known_exploited=True)])["claim-001"]
+
+    assert (score.floor, score.ceiling, len(model.requests)) == ("high", "high", 1)
+    assert "exploited" not in json.dumps(model.requests[0].task_input)
+
+
+def _given(severity: str, **values: Any) -> PreVettingScore:
+    return PreVettingScore("CVE-1", "scored", severity, severity, None, "A reason.", **values)
+
+
+def test_a_cvss_score_stands_without_lines_and_without_a_second_opinion() -> None:
+    vetting = VettingSettings()
+
+    left_out = settled(_given("medium", basis="cvss"), vetting, reported="high")
+    assert (left_out.status, left_out.ceiling, vetting.admits(left_out.floor, left_out.ceiling)) == ("scored", "medium", False)
+    assert settled(_given("medium"), vetting, reported="high").status == "unscored"
+    assert settled(_given("medium", lines=("src/a.c:1",)), vetting, reported="high").second_opinion == "missing"
+    assert settled(_given("medium", lines=("src/a.c:1",)), vetting, reported="low").ceiling == "medium"
+    assert settled(_given("medium", lines=("src/a.c:1",)), vetting, usual_impact="critical").second_opinion == "missing"
+    known = settled(_given("medium", basis="cvss"), vetting, known_exploited=True)
+    assert (known.floor, known.ceiling, known.basis) == ("high", "high", "cvss")
+    assert known.document()["basis"] == "cvss" and _given("low").document()["basis"] == "model"
+    with pytest.raises(ValueError, match="basis"):
+        _given("medium", basis="guess")
+
+
+def test_a_claim_with_a_library_vulnerability_gets_the_higher_of_both_scores() -> None:
+    claim, library = _given("low", lines=("src/a.c:1",)), _given("high", basis="cvss")
+
+    both = combined(claim, library)
+    assert (both.floor, both.ceiling, both.basis, both.lines) == ("high", "high", "cvss", claim.lines)
+    assert combined(replace(claim, ceiling="critical"), library).ceiling == "critical"
+    missing = PreVettingScore("CVE-1", "unscored", None, None, None, "The advisory was withdrawn.", basis="cvss")
+    assert [combined(*pair).status for pair in ((claim, missing), (missing, library))] == ["unscored"] * 2
+
+
+def test_the_log_has_an_estimate_before_the_calls_and_counts_per_source_afterwards(tmp_path, settings) -> None:
+    ratings = {1: "critical", 2: "low", 3: None, 4: {"severity": "medium", "ceiling": "high", "depends_on": "the caller"}}
+    model = _Model(ratings.__getitem__)
+
+    scores = score_issues(_context(tmp_path, settings, model), settings, scope_id="package-1", lane="hunt",
+                          issues=[_issue(number, reported="high" if number == 2 else None) for number in ratings])
+
+    rows = [json.loads(line) for line in (tmp_path / "data/logs/pipeline.jsonl").read_text().splitlines()]
+    estimate, counted = rows[0], rows[-1]
+    assert counted["details"].pop("duplicate_ids") == 0
+    assert (estimate["event_type"], counted["event_type"]) == ("PRE_VETTING_ESTIMATED", "PRE_VETTING_SCORED")
+    assert estimate["details"] == {"package_id": "package-1", "lane": "hunt", "issues": 4, "second_opinions_at_most": 1,
+                                   "questions_at_most": 5, "calls": 1, "calls_at_most": 2}
+    counts = {key: value for key, value in counted["details"].items() if value}
+    assert counts == {"package_id": "package-1", "lane": "hunt", "issues": 4, "critical": 1, "high": 1, "low": 1,
+                      "unscored": 1, "ranges": 1, "second_opinions": 1}
+    totals = score_counts([("hunt", score) for score in scores.values()] + [("lead", _given("high", basis="cvss"))])
+    assert (totals["hunt"]["issues"], totals["lead"]["high"], totals["lead"]["from_cvss"]) == (4, 1, 1)
+
+
+@pytest.mark.parametrize(("others", "asked", "status", "ceiling"), [
+    (({},), 1, "scored", "low"),
+    (({"statement": "statement 2"},), 2, "scored", "critical"),
+    (({"statement": "statement 3"}, {}), 2, "unscored", None),
+    (({"known_exploited": True},), 1, "scored", "high")])
+def test_an_id_that_comes_twice_is_rated_per_content_and_never_lost(others, asked, status, ceiling, tmp_path, settings) -> None:
+    model = _Model({1: "low", 2: "critical", 3: None, 9: "low"}.__getitem__)
+    issues = [_issue(1), *(_issue(1, **values) for values in others), _issue(9)]
+
+    scores = score_issues(_context(tmp_path, settings, model), settings, scope_id="package-1", lane="club", issues=issues)
+
+    assert (scores["claim-001"].issue_id, scores["claim-001"].status, scores["claim-001"].ceiling) == (
+        "claim-001", status, ceiling)
+    assert (list(scores), scores["claim-009"].ceiling) == (["claim-001", "claim-009"], "low")
+    assert len(_numbers(model.requests[0])) == asked + 1
+    assert _events(tmp_path, "PRE_VETTING_DUPLICATE_ISSUE") == [{
+        "package_id": "package-1", "lane": "club", "issue_id": "claim-001", "rows": len(others) + 1,
+        "different_contents": asked}]
+    assert _events(tmp_path, "PRE_VETTING_SCORED")[0]["duplicate_ids"] == 1
+
+
+def test_what_one_model_refuses_the_other_one_rates(tmp_path, settings, monkeypatch) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr(pre_vetting._Questions, "_wait", lambda _self, seconds, _begun: waits.append(seconds))
+    model, asked = _Model(), Counter()
+
+    def fails(request: Any) -> Exception | None:
+        asked[request.model] += 1
+        if request.model == MAIN:
+            return _refusal()
+        return ProviderError("too many requests", retryable=True, code="rate_limit") if len(waits) < 2 else None
+
+    scores = _score(_context(tmp_path, settings, _failing(model, fails)), settings, (1, 2))
+
+    assert {(score.status, score.model) for score in scores.values()} == {("scored", SECOND)}
+    assert (asked[MAIN], len(waits)) == (1, 2)      # the rate limit was waited for, and the refusal is not bought again
+
+
+def test_refusals_while_the_other_model_is_gone_do_not_stop_the_job(tmp_path, settings) -> None:
+    context = _context(tmp_path, settings, _failing(
+        _Model(), lambda request: _refusal() if request.model == MAIN else _network()))
+
+    for package in range(8):
+        score = _score(context, settings, (1,), f"package-{package}")["claim-001"]
+        assert (score.status, score.reason) == ("unscored", pre_vetting.CAUSES["refused"])
+
+
 def test_one_refused_issue_does_not_cost_its_neighbours_their_rating(tmp_path, settings) -> None:
     model = _Model()
-    infer = _failing(model, lambda request: ProviderError("no", retryable=False, code="content_filter")
-                     if 3 in _numbers(request) else None)
+    infer = _failing(model, lambda request: _refusal() if 3 in _numbers(request) else None)
 
     scores = _score(_context(tmp_path, settings, infer), settings, range(8))
 
@@ -254,12 +430,40 @@ def test_an_issue_too_large_for_a_request_keeps_the_source_at_its_own_place(tmp_
     assert [row["path"] for row in model.requests[0].task_input["sources"].values()] == ["src/a.c"]
 
 
+def test_a_low_rating_of_an_issue_whose_source_did_not_fit_keeps_it_in_scope(tmp_path, settings) -> None:
+    wide = SourceExcerpt("src/a.c", 1, 9000, tuple(f"{n}| filler(value_{n}, value_{n}, value_{n}, value_{n});" for n in range(1, 9001)))
+    model = _Model(lambda _number: {"severity": "low", "lines": ["S1:11"]})
+
+    score = score_issues(_context(tmp_path, settings, model), settings, scope_id="package-1", lane="lead",
+                         issues=[_issue(1, excerpts=(wide,))])["claim-001"]
+
+    assert [request.task_input["sources"] for request in model.requests] == [{}]
+    assert (score.status, score.lines, VettingSettings().admits(score.floor, score.ceiling)) == ("unscored", (), True)
+    assert "without a source line" in score.reason
+
+
+@pytest.mark.parametrize(("lane", "named", "reported", "exploited"), [
+    ("lead", ("lead:1",), "medium", False), ("lead", ("lead:2",), "high", True), ("lead", ("function:x",), "high", True),
+    ("hunt", ("function:x",), None, False)])
+def test_issues_carry_what_tools_reported_about_them(lane, named, reported, exploited) -> None:
+    claim = SimpleNamespace(claim_id="claim-1", statement="The size is not checked.", weakness_cwe="CWE-787",
+                            security_predicate=None, affected_entities=named)
+    context = SimpleNamespace(location=lambda _entity: None, package_view=lambda _work: SimpleNamespace(document={
+        "source": [], "lane": lane, "leads": [{"ref": "lead:1", "severity": "medium"},
+                                              {"ref": "lead:2", "severity": "high", "admission": ["kev_listed"]}]}))
+
+    issue, = issues_from_package(context, object(), [(claim, [])])
+
+    assert (issue.reported, issue.known_exploited) == (reported, exploited)
+
+
 def test_issues_hold_what_the_finder_said_once_and_the_places_of_the_claim() -> None:
     proposal = {"mechanism": "The size is\nnot checked.", "trigger": "not stated by the analyst",
                 "suspected_consequence": "The copy leaves the buffer.",
                 "attacker_entry": {"control": "the size field", "entity_id": None, "preconditions": ["a connection"]},
                 "poc_basis": {"preconditions": ["a connection"], "trigger": [{"field": "size", "constraint": "> 64"}],
-                              "expected_observation": "a crash"}, "affected_entities": ["function:x"]}
+                              "expected_observation": "a crash"}, "affected_entities": ["function:x"], "evidence_ids": [],
+                "counterevidence_ids": [], "taint_path_ids": []}
     claim = SimpleNamespace(claim_id="claim-1", statement="The size is not checked.", weakness_cwe="CWE-787",
                             security_predicate="memory_corruption", affected_entities=("function:x", "function:gone"))
     context = SimpleNamespace(
