@@ -926,7 +926,13 @@ def classify_syntactic_sink(callee_name: str, language: str = "") -> str | None:
     return None
 
 
-def _is_entrypoint_route_signal(row: Mapping[str, Any]) -> bool:
+def _is_entrypoint_route_signal(row: Mapping[str, Any], language: str = "") -> bool:
+    """Whether a prioritization row or an explicit route makes the function it lies in an entry point.
+
+    In C and C++ the ``ingress`` signals are calls such as ``fgets`` or ``getenv``, and the ``public_api``
+    signals are header declarations. Neither says that input from outside arrives at this function, so
+    there only a route counts. The signals themselves stay in the priority index.
+    """
     kind = row.get("kind")
     payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else row
     if any(
@@ -943,6 +949,12 @@ def _is_entrypoint_route_signal(row: Mapping[str, Any]) -> bool:
         )
     ):
         return True
+    if kind in {"review_signal", "priority_item"}:
+        loc = row.get("location") if isinstance(row.get("location"), Mapping) else payload
+        if (language or canonical_cpg_language(payload.get("language") or row.get("language"),
+                                               str(loc.get("path") or row.get("path") or ""))) == "cpp":
+            return (payload.get("category") in {"route", "entrypoint"}
+                    or payload.get("surface") in {"route", "route_handler", "request_binding"})
     if kind == "review_signal":
         return (
             payload.get("category") in {"ingress", "public_api", "route", "entrypoint"}
@@ -1293,8 +1305,12 @@ def synthesize_alternate_cpg(
     consume_inputs: bool = False,
     dispositions: SourceDispositions | None = None,
     spill: SpillArea | None = None,
+    uncompiled_files: Collection[str] = frozenset(),
 ) -> dict[str, Any]:
     """Build the universal Alternate CPG across all 9 target languages.
+
+    A C or C++ function in one of ``uncompiled_files`` (see ``build_membership.uncompiled_files``) is kept,
+    but neither its name nor a route signal makes it an entry point.
 
     With ``spill`` the graph is kept in scratch files and ``nodes``/``edges`` of the result are
     read-only sequences over them, valid while the scratch directory exists. Each source file must
@@ -1427,6 +1443,8 @@ def synthesize_alternate_cpg(
             if qname == name:
                 boundary_by_lang_name[(lang, simple)].append(entry)
 
+    uncompiled_entries: set[str] = set()
+
     def _register_function(
         *,
         name: str,
@@ -1509,8 +1527,10 @@ def synthesize_alternate_cpg(
                     if not boundary and existing_id not in fns_by_lang_qname[(lang, qname)]:
                         fns_by_lang_qname[(lang, qname)].append(existing_id)
                 if not boundary and node_kind == "function" and is_syntactic_entrypoint(simple, qname, norm_path, decorators_text, lang):
-                    existing["is_entrypoint"] = True
-                    if "syntactic_entrypoint" not in existing["entrypoint_sources"]:
+                    if lang == "cpp" and norm_path in uncompiled_files:
+                        uncompiled_entries.add(existing_id)
+                    else:
+                        existing["is_entrypoint"] = True
                         existing["entrypoint_sources"] = sorted(
                             {*existing["entrypoint_sources"], "syntactic_entrypoint"}
                         )
@@ -1544,6 +1564,9 @@ def synthesize_alternate_cpg(
             and node_kind == "function"
             and is_syntactic_entrypoint(simple, qname, norm_path, decorators_text, lang)
         )
+        if ep_flag and lang == "cpp" and norm_path in uncompiled_files:
+            uncompiled_entries.add(fn_id)
+            ep_flag = False
         node = {
             "schema": ALTERNATE_CPG_SCHEMA,
             "record_type": "cpg_node",
@@ -3375,6 +3398,12 @@ def synthesize_alternate_cpg(
                 target_fn = cands[0]
         if target_fn is not None:
             fn_n = nodes_by_id[target_fn]
+            if fn_n["language"] == "cpp":
+                if not _is_entrypoint_route_signal(route, "cpp"):
+                    continue
+                if rpath in uncompiled_files or fn_n["path"] in uncompiled_files:
+                    uncompiled_entries.add(target_fn)
+                    continue
             fn_n["is_entrypoint"] = True
             fn_n["entrypoint_sources"] = sorted({*fn_n["entrypoint_sources"], "framework_route"})
             ep_id = _cpg_digest(
@@ -3423,6 +3452,11 @@ def synthesize_alternate_cpg(
                 line=fn_n["start_line"],
                 location=route_loc,
             )
+
+    uncompiled_count = sum(not nodes_by_id[fid]["is_entrypoint"] for fid in uncompiled_entries)
+    if uncompiled_count:
+        gaps.append(f"alternate_cpg_entry_functions_not_compiled: {uncompiled_count} function(s) with a program entry "
+                    "name or a route signal in files no scope's build compiled are not entry points of this graph")
 
     for fid in list(nodes_by_id):
         _release()
@@ -5310,6 +5344,7 @@ def build_run_alternate_cpg(
     settings: AlternateCpgSettings | None = None,
     dispositions: SourceDispositions | None = None,
     spill: SpillArea | None = None,
+    uncompiled_files: Collection[str] = frozenset(),
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """Harvest accepted shards from a run and synthesize the universal Alternate CPG.
 
@@ -5450,6 +5485,7 @@ def build_run_alternate_cpg(
             consume_inputs=True,
             dispositions=dispositions,
             spill=spill,
+            uncompiled_files=uncompiled_files,
         )
     if input_file is not None:
         input_file.close()

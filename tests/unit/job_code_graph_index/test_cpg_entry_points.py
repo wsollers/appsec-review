@@ -70,6 +70,62 @@ def test_entry_point_facts_mark_their_function_unless_no_build_compiled_the_file
         "are not entry points of this graph"]
 
 
+def test_a_program_entry_name_counts_only_in_a_file_some_build_may_have_compiled() -> None:
+    old, new = "old/tool.cpp", "src/tool.cpp"
+    names = ("main", "WinMain", "DllMain", "draw")
+    # The second declaration of each function reaches the branch that merges it into the existing node.
+    symbols = [{**row, "producer": producer} for producer in ("clangd", "codeql-export") for path in (old, new)
+               for row in _symbols(*names, path=path, language="cpp")]
+    cpg = synthesize_alternate_cpg(symbol_declarations=symbols, uncompiled_files={old})
+
+    functions = [node for node in cpg["nodes"] if node["node_kind"] == "function"]
+    assert {(node["path"], node["name"]) for node in functions} == {(path, name) for path in (old, new) for name in names}
+    assert {(node["path"], node["name"]) for node in functions if node["is_entrypoint"]} == {
+        (new, name) for name in names[:3]}
+    assert {node["path"] for node in cpg["nodes"] if node["node_kind"] == "entrypoint"} == {new}
+    assert [gap for gap in cpg["gaps"] if "not_compiled" in gap] == [
+        "alternate_cpg_entry_functions_not_compiled: 3 function(s) with a program entry name or a route signal in "
+        "files no scope's build compiled are not entry points of this graph"]
+
+
+def _signal(path: str, line: int, language: str, kind: str = "review_signal", **payload: Any) -> dict[str, Any]:
+    return {"identity": f"{kind}:{path}:{line}", "kind": kind, "name": "signal",
+            "location": {"path": path, "start_line": line, "end_line": line},
+            "payload": {"language": language, **payload}}
+
+
+def _signals(path: str, language: str) -> list[dict[str, Any]]:
+    return [_signal(path, 2, language, category="ingress", surface="untrusted_input"),
+            _signal(path, 5, language, category="public_api", surface="exported_api"),
+            _signal(path, 8, language, "priority_item", features={"ingress": 1, "public_api": 1})]
+
+
+@pytest.mark.parametrize(("path", "language", "signal_language"), [
+    ("src/store.cpp", "cpp", "cpp"), ("src/store.c", "c", "c"),
+    # The row names neither a language nor a known extension; the function it lies in does.
+    ("src/store.inl", "cpp", "")])
+def test_reading_a_file_or_being_declared_in_a_header_is_no_native_route(path, language, signal_language) -> None:
+    names = ("load_settings", "store_version", "read_line", "answer")
+    route = _signal(path, 11, signal_language, "entrypoint_inventory", route="/answer")
+    inputs = {"symbol_declarations": _symbols(*names, path=path, language=language),
+              "route_entrypoints": [*_signals(path, signal_language), route]}
+
+    assert _sources(synthesize_alternate_cpg(**inputs)) == {"answer": ["framework_route"]}
+    cpg = synthesize_alternate_cpg(**inputs, uncompiled_files={path})
+    assert _sources(cpg) == {}
+    assert sum("alternate_cpg_entry_functions_not_compiled: 1 " in gap for gap in cpg["gaps"]) == 1
+
+
+@pytest.mark.parametrize(("path", "language"), [
+    ("app/shop.py", "python"), ("src/shop.js", "javascript"), ("shop.go", "go"), ("Shop.cs", "csharp"),
+    ("src/Shop.java", "java"), ("shop.php", "php")])
+def test_the_same_signals_still_make_entry_points_in_other_languages(path: str, language: str) -> None:
+    names = ("load", "version", "read")
+    cpg = synthesize_alternate_cpg(symbol_declarations=_symbols(*names, path=path, language=language),
+                                   route_entrypoints=_signals(path, language), uncompiled_files={path})
+    assert _sources(cpg) == {name: ["framework_route"] for name in names}
+
+
 @pytest.mark.parametrize("spilled", [False, True])
 def test_stored_paths_start_at_codeql_entry_points_before_other_evidence_and_names(tmp_path, monkeypatch, spilled) -> None:
     """In location order, a path limit would keep the name match and drop the function that reads a socket."""
