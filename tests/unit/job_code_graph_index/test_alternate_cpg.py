@@ -2042,6 +2042,36 @@ def test_a_shard_a_process_cannot_read_fails_the_build(tmp_path: Path, reader_ch
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hand an open file to another process")
+def test_an_error_in_a_reading_process_is_raised_and_the_item_not_read_again(
+        tmp_path: Path, monkeypatch, reader_choices) -> None:
+    from appsec_review.jobs.job_code_graph_index.cpg_spill import SpillArea, read_in_processes
+
+    # A module of its own, so that a new process can import the function too.
+    (tmp_path / "reader_failing_once.py").write_text(
+        "def read(path):\n"
+        "    with open(path, 'a+') as calls:\n"
+        "        calls.write('called ')\n"
+        "        calls.seek(0)\n"
+        "        first = calls.read() == 'called '\n"
+        "    yield 1\n"
+        "    if first:\n"
+        "        raise ValueError('only the first time')\n"
+        "    yield 2\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path), prepend=os.pathsep)
+    from reader_failing_once import read
+
+    calls = tmp_path / "calls"
+    values = []
+    with SpillArea(tmp_path) as spill, pytest.raises(ValueError, match="only the first time"):
+        for value in read_in_processes(read, [str(calls)], spill, workers=2, pool="shard-readers"):
+            values.append(value)
+    assert values == [1]
+    assert calls.read_text(encoding="utf-8") == "called "
+    assert reader_choices == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hand an open file to another process")
 def test_a_reading_process_that_dies_is_an_error_and_not_a_wait(tmp_path: Path) -> None:
     from appsec_review.jobs.job_code_graph_index.cpg_spill import SpillArea, read_in_processes
 

@@ -466,7 +466,9 @@ class _Reader:
                 yield decode_record(source.read(length))
         if error is not None:
             raised = unpacked_error(error)
-            raise _TooLittleMemory from raised if isinstance(raised, MemoryError) else raised
+            if isinstance(raised, MemoryError):
+                raise _TooLittleMemory from raised
+            raise raised
 
     def _ended(self) -> RuntimeError:
         try:
