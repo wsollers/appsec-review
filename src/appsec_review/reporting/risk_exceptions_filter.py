@@ -253,15 +253,9 @@ def _fresh_output(run_root: Path, output: Path) -> Path:
     return output
 
 
-def filter_run_reports(run_root: Path, output: Path, *, exceptions_file: Path | None = None,
-                       suppress_rules: Iterable[str] = (), suppress_findings: Iterable[str] = (),
-                       as_of: str | None = None, repository_root: Path | None = None,
-                       executor_factory: Any = None) -> dict[str, Any]:
-    """Write the run's reports as they read without what is listed; return a short summary.
-
-    ``as_of`` matters only when an entry of ``exceptions_file`` expires; it defaults to the list's own
-    ``evaluation_date``, else the run's date.
-    """
+def _filter(run_root: Path, output: Path, *, exceptions_file: Path | None, suppress_rules: Iterable[str],
+            suppress_findings: Iterable[str], as_of: str | None, repository_root: Path | None,
+            executor_factory: Any) -> dict[str, Any]:
     from appsec_review.container_runtime.executor import ContainerExecutor
     from appsec_review.jobs.job_final_publication_gate.verify import load_accepted_gate
     from appsec_review.jobs.job_final_report_publication.job import SCHEMA_ROOT
@@ -317,6 +311,23 @@ def filter_run_reports(run_root: Path, output: Path, *, exceptions_file: Path | 
             "files": {path.relative_to(output).as_posix(): file_sha256(path)
                       for path in sorted(output.rglob("*")) if path.is_file()},
             "record": str(output / RECORD_NAME)}
+
+
+def filter_run_reports(run_root: Path, output: Path, *, exceptions_file: Path | None = None,
+                       suppress_rules: Iterable[str] = (), suppress_findings: Iterable[str] = (),
+                       as_of: str | None = None, repository_root: Path | None = None,
+                       executor_factory: Any = None) -> dict[str, Any]:
+    """Write the run's reports as they read without what is listed; return a short summary.
+
+    ``as_of`` matters only when an entry of ``exceptions_file`` expires; it defaults to the list's own
+    ``evaluation_date``, else the run's date.
+    """
+    from appsec_review.storage.shard_receipts import read_only_run
+
+    with read_only_run(run_root):
+        return _filter(run_root, output, exceptions_file=exceptions_file, suppress_rules=suppress_rules,
+                       suppress_findings=suppress_findings, as_of=as_of, repository_root=repository_root,
+                       executor_factory=executor_factory)
 
 
 __all__ = ["filter_run_reports", "load_list"]

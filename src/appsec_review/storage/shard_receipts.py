@@ -8,6 +8,7 @@ it says nothing about the reviewed target. Anything that doesn't match leads to 
 """
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -39,6 +40,19 @@ _POLL_SECONDS = 0.1
 
 FileStamp = tuple[int, int, int, int, int]
 T = TypeVar("T")
+# Runs a command of this process only reads. Every thread must see it: shards are checked in a pool.
+_READ_ONLY_RUNS: Counter[str] = Counter()
+
+
+@contextmanager
+def read_only_run(run_root: Path) -> Iterator[None]:
+    """Write no receipt and no lock into this run; the receipts it already has still count."""
+    root = os.path.realpath(run_root)
+    _READ_ONLY_RUNS[root] += 1
+    try:
+        yield
+    finally:
+        _READ_ONLY_RUNS[root] -= 1
 
 
 def _stamp(status: os.stat_result) -> FileStamp:
@@ -183,7 +197,7 @@ def checked_once(check: ShardCheck, perform: Callable[[], T], *,
         return perform()
     if (known := earlier()) is not None:
         return known[0]
-    if check.kind != DIGEST and check.digest_stamp is None:
+    if (check.kind != DIGEST and check.digest_stamp is None) or _READ_ONLY_RUNS[os.path.realpath(check.run_root)] > 0:
         return perform()
     with check.turn(stamp):
         if (known := earlier()) is not None:

@@ -30,7 +30,7 @@ from appsec_review.reporting.executive_candidates import _short_id
 from appsec_review.reporting.live_issue_trackers import render_issue_tracker_artifacts
 from appsec_review.retrieval.core import RetrievalCore
 from appsec_review.review.risk_exceptions import ExceptionPolicy, build_record, gate_view, write_record
-from appsec_review.storage import file_sha256
+from appsec_review.storage import file_sha256, shard_receipts
 from tests.fixtures.inference_review.builder import build_accepted_index_set
 from tests.risk_exceptions_fixture import BLINT, BUILD_RULES, BUNDLED, publish_binaries
 from tests.reporting.test_live_issue_trackers import _build_club_fixture
@@ -162,7 +162,14 @@ def absent(output: Path, finding: dict) -> None:
             assert finding["finding_package_id"] not in text and finding["claim_id"] not in text, path.name
 
 
-def test_a_rule_on_the_command_line_needs_no_file_and_no_metadata(finished, capsys) -> None:
+def test_a_rule_on_the_command_line_needs_no_file_and_no_metadata(finished, monkeypatch, capsys) -> None:
+    # Treat the small shards as a real run's large sealed ones, which earn a validation receipt.
+    monkeypatch.setattr(shard_receipts, "RECEIPT_MIN_BYTES", 0)
+    monkeypatch.setattr(shard_receipts, "_SETTLED_NS", 0)
+    shards = sorted(finished.root.rglob("*.sqlite"))
+    assert shards
+    for path in shards:
+        path.chmod(0o444)
     before = digests(finished.root)
     one = finished.apply("one", "--suppress-rule", "pe.guard_cf")
     result = json.loads(capsys.readouterr().out)
