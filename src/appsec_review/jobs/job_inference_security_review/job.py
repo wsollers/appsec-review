@@ -58,6 +58,7 @@ from appsec_review.jobs.artifacts import (
     DOCUMENT_VALIDATION_SNAPSHOT,
     INDEPENDENT_CLUB_VERIFICATION,
     INFERENCE_REVIEW_PACKAGES,
+    ISSUE_GATE,
     LEAD_TRIAGE,
     OWASP_CONTROL_GAPS,
     OWASP_DOCUMENTS,
@@ -90,6 +91,7 @@ from appsec_review.review.sast_accounting import build_sast_alert_accounting
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.identity import sha256_hex
+from appsec_review.review.issue_stream import LANES as ISSUE_LANES, merge_records
 from appsec_review.review.lead_families import collect_leads, with_triage
 from appsec_review.review.lead_first_check import first_check_states, load_first_check_guidance, run_first_check
 from appsec_review.review.lead_first_check_sources import AcceptedLookSources, secret_paths
@@ -156,6 +158,7 @@ PRODUCES: tuple[Artifact, ...] = (
     REVIEW_DECISION_BASES,
     REVIEW_AUDIT_CONTINUATIONS,
     SCORES_AND_FINDINGS,
+    ISSUE_GATE,
 )
 
 CONSUMES: tuple[Artifact, ...] = dedup_artifacts(
@@ -1876,6 +1879,12 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             irc_verification = independent_club_bridge.verify_independent_club_propositions(
                 unit=unit, scope=scope, settings=settings, repository_root=repo(unit),
                 infer=infer or _default_infer(), schemas=schemas, projection=projection)
+        # The club verification is the last step that decides about an issue.
+        issue_gate = merge_records(unit.job.attempt_root, unit.job.output_dir(ISSUE_GATE),
+                                   vetting=unit.job.config.vetting)
+        if issue_gate is not None:
+            unit.job.events.write("INFERENCE_REVIEW_ISSUES_FILTERED", total=issue_gate["total"],
+                                  **{lane: issue_gate["lanes"][lane] for lane in ISSUE_LANES})
         handoff = stages.build_handoff(
             run_id=unit.job.run_id, manifest_sha256=accepted["manifest_sha256"],
             configuration_sha256=semantic_settings_sha256(settings), projection=projection, accounting=accounting,

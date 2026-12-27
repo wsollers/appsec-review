@@ -3374,6 +3374,22 @@ SCORES_AND_FINDINGS = Artifact(
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
     description='Confirmed and corroborated security findings with CVSS/severity scores.',
 )
+ISSUE_GATE = Artifact(
+    job='job_inference_security_review',
+    name='issue_gate',
+    pattern='*.json*',
+    kind='json',
+    optional=True,
+    schema='appsec-review/issue-gate/1',
+    step='publication',
+    family='inference_review',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Every potential issue with its severity score, reachability and whether it is vetted.',
+)
 
 # 43a. job_source_only_judgment
 SOURCE_ONLY_JUDGMENT_SUMMARY = Artifact(
@@ -4842,6 +4858,7 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         REVIEW_DECISION_BASES,
         REVIEW_AUDIT_CONTINUATIONS,
         SCORES_AND_FINDINGS,
+        ISSUE_GATE,
     ),
     "job_source_only_judgment": (
         SOURCE_ONLY_JUDGMENT_SUMMARY,
