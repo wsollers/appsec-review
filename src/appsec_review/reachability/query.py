@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Any
 
 from .store import CORE_VERSION, Meter, Program, Progress, publish, short_name
-from .sweep import (CERTAIN, CLOSED, DATA, GAP, HANDED_BACK, HOLDS, JUDGED, NOTHING, POSSIBLE, PROGRAM, UNCOVERED, Graph,
-                    Judgments, Pass, Sweep, sweep)
+from .sweep import (CERTAIN, CLOSED, DATA, GAP, HANDED_BACK, HOLDS, JUDGED, NOTHING, OUTSIDE, POINTED, POSSIBLE, PROGRAM,
+                    UNCOVERED, Graph, Judgments, Pass, Sweep, sweep)
 
 ANSWER, PAIR = "appsec-review/reachability-answer/1", "appsec-review/reachability-pair/1"
 RESULTS = ("reachable", "unknown", "not_reachable")
@@ -33,11 +33,16 @@ MEANING = {
         "not_reachable": "No call path leads from the first function to the second.",
     },
 }
+NOT_HERE = frozenset(("source_file_not_compiled", "function_without_body", "file_not_in_program", "line_not_in_a_function"))
+NOT_IN_ANY_BUILD = "No analysed build has the code of this place, so nothing was checked. This doesn't say that it is safe."
+# The export is really incomplete: what may lead to a function isn't known, and there is nothing to show about it.
+_INCOMPLETE = frozenset(("calls_incomplete", "caller_files_missing", "calls_cut_by_limit", "producer_gap"))
 _ROOT = """SELECT r.kind,r.basis,r.source,r.detail,p.path,r.line FROM roots r JOIN files p ON p.id=r.file WHERE r.function=?
 ORDER BY r.kind<>'untrusted_input',r.basis<>'data_flow',
   CASE r.source WHEN 'network' THEN 0 WHEN 'ipc' THEN 1 WHEN 'file' THEN 2 ELSE 3 END,r.rowid LIMIT 1"""
 Item = Mapping[str, Any]
 Answer = dict[str, Any]
+Located = tuple[list[tuple[int, str]], list[str]]
 
 
 class View:
@@ -52,14 +57,31 @@ class View:
         self.judgments, self.marks = judgments, marks
         self.function = lru_cache(100_000)(program.function)
         self.step = lru_cache(100_000)(self._step)
+        # Files with a compile error, or missing: these names are used there.
+        self.damaged = {row[0] for row in program.store.execute(
+            "SELECT DISTINCT p.path FROM gaps g JOIN files p ON p.id=g.file WHERE g.kind='callers_not_recorded' AND p.path<>''")}
+
+    def edge(self, source: int, target: int, calls_only: bool = False) -> Answer | None:
+        """The strongest edge between two functions, or the unresolved call that has the target's name."""
+        found = self.program.edge(source, target, calls_only)
+        if found is not None:
+            return found
+        store = self.program.store
+        short, = store.execute("SELECT short FROM functions WHERE id=?", (target,)).fetchone()
+        row = store.execute(
+            "SELECT p.path,u.line FROM unresolved u JOIN files p ON p.id=u.file WHERE u.function=? AND u.short<>'' AND "
+            "(u.short=? OR (u.short GLOB '~*' AND ? GLOB '~*')) ORDER BY u.short<>?,p.path,u.line LIMIT 1",
+            (source, short, short, short)).fetchone()
+        return None if row is None else {"edge": "call_by_name", "certain": False, "via": None, "call_path": row[0] or None,
+                                         "call_line": row[1] or None}
 
     def _step(self, source: int, target: int) -> Answer:
         if self.judgments is not None:
             return self._judged_step(source, target, self.judgments)
-        found = self.program.edge(source, target, self.pair)
+        found = self.edge(source, target, self.pair)
         if found is not None:
             return found
-        call = self.program.edge(target, source, True)  # nothing is recorded: the core assumed that input is handed back
+        call = self.edge(target, source, True)  # nothing is recorded: the core assumed that input is handed back
         assert call is not None
         return {**call, "edge": "input_returned_assumed", "certain": False, "via": None}
 
@@ -68,8 +90,8 @@ class View:
         a, b = self.function(source)["key"], self.function(target)["key"]
         returns, call = judgments.returns.get(a), judgments.calls.get((a, b))
         found = [{**edge, "judged": None if edge["certain"] else returns if edge["edge"].startswith("input_returned") else call}
-                 for calls_only in (False, True) if (edge := self.program.edge(source, target, calls_only)) is not None]
-        back = self.program.edge(target, source, True)
+                 for calls_only in (False, True) if (edge := self.edge(source, target, calls_only)) is not None]
+        back = self.edge(target, source, True)
         if back is not None and (not found or self.marks[source] & HOLDS):
             runs = True if back["certain"] else judgments.calls.get((b, a))
             both = False if False in (returns, runs) else True if returns and runs else None
@@ -124,13 +146,18 @@ class View:
         return []
 
     def kept_open(self, number: int) -> set[str]:
-        """Gaps because of which no judgment can set this function aside (only with judgments)."""
+        """Why judgments about single steps can't set this function aside (only with judgments). One about itself can."""
         found = {*self.anywhere, *self.not_shown} - {"input_path_not_shown"}
-        if self.order[number] == UNCOVERED or self.marks[number] & GAP:
+        if self.order[number] == UNCOVERED or self.marks[number] & (GAP | OUTSIDE | POINTED):
             found.add("caller_not_covered")
         if self.order[number] == NOTHING:
             found |= {*self.reasons(number, NOTHING, None)}
         return found
+
+    def incomplete(self, number: int) -> set[str]:
+        """Why nothing can be said about what leads to this function: no judgment at all can set it aside."""
+        found = _INCOMPLETE.intersection(self.anywhere)
+        return found | {"callers_not_recorded"} if self.function(number)["path"] in self.damaged else found
 
     def root(self, number: int, order: int) -> Answer:
         function = self.function(number)
@@ -146,13 +173,16 @@ class View:
                 "line": line or function["start_line"]}
 
     def gaps(self, number: int, function: Answer) -> list[str]:
-        """Why callers of a function may be missing: its own gaps, or else a call that isn't resolved."""
+        """Why callers of a function may be missing: its own gaps, or else a call that isn't resolved.
+
+        In the pass over the program that is the call of a virtual function from a library that isn't in the program.
+        """
         places = number, f"file {function['path']}", f"name {short_name(function['name'])}"
         found = {kind for place in places for kind in self.program.caller_gaps.get(place, ())}
-        return sorted(found) or self.open_calls
+        return sorted(found - {"source_file_not_compiled"}) or (self.open_calls if self.pair else []) or ["unresolved_calls"]
 
 
-def locate(program: Program, place: Item) -> tuple[list[tuple[int, str]], list[str]]:
+def locate(program: Program, place: Item) -> Located:
     """The functions an item names, with their short names, or the reasons why there is none."""
     key, path, line = place.get("function"), place.get("path"), place.get("line")
     if key:
@@ -164,16 +194,18 @@ def locate(program: Program, place: Item) -> tuple[list[tuple[int, str]], list[s
     files = program.files(path)
     if len(files) > 1:
         return [], ["path_ambiguous"]
+    incomplete = [] if program.meta["complete"] else ["calls_incomplete"]
     if not files:
-        return [], ["file_not_in_program"]
+        return [], [*incomplete, "file_not_in_program"]
     found = program.at_line(files[0], line)
     if found:
         return found, []
     store = program.store
-    reasons = sorted({kind for kind, in store.execute("SELECT kind FROM gaps WHERE file=? AND function<0 AND name=''", files)})
+    reasons = sorted({kind for kind, in store.execute(
+        "SELECT kind FROM gaps WHERE file=? AND (kind='callers_not_recorded' OR (function<0 AND name=''))", files)})
     if store.execute("SELECT 1 FROM functions WHERE file=? AND start_line>0", files).fetchone():
         reasons.append("line_not_in_a_function")
-    return [], reasons or ["file_not_in_program"]
+    return [], sorted({*incomplete, *(reasons or ["file_not_in_program"])})
 
 
 def _nothing(reasons: list[str]) -> Answer:
@@ -195,8 +227,8 @@ def _judge_all(judge: Callable[[int], Answer], found: list[tuple[int, str]]) -> 
 
 def _combine(schema: str, item: Item, builds: list[Answer]) -> Answer:
     reachable = [build for build in builds if build["result"] == "reachable"]
-    present = any(build["function"] for build in builds)
-    counted = [build for build in builds if not present or build["function"] or build["reasons"] != ["source_file_not_compiled"]]
+    here = [build for build in builds if not not_here(build["reasons"])]
+    counted = here or builds
     result = min((build["result"] for build in counted), key=RESULTS.index)
     basis = None
     if reachable:
@@ -204,7 +236,13 @@ def _combine(schema: str, item: Item, builds: list[Answer]) -> Answer:
     reasons = sorted({reason for build in counted for reason in build["reasons"]}) if result == "unknown" else []
     return {"schema": schema, "core_version": CORE_VERSION, "item": item.get("item"), "result": result, "basis": basis,
             "reasons": reasons, "reachable_in": [build["build"] for build in reachable],
-            "meaning": MEANING[schema][basis or result], "builds": builds}
+            "in_no_build": not here, "meaning": MEANING[schema][basis or result] if here else NOT_IN_ANY_BUILD, "builds": builds}
+
+
+def not_here(reasons: Iterable[str]) -> bool:
+    """Whether a build doesn't have the code at all, so that it says nothing against what other builds say."""
+    reasons = set(reasons)
+    return bool(reasons) and reasons <= NOT_HERE
 
 
 def open_programs(stores: Sequence[Path | str], stack: ExitStack) -> list[Program]:
@@ -221,19 +259,21 @@ def _write(answers: Iterable[Answer], output: Path | str, meter: Meter) -> dict[
     partial = output.with_name(f".{output.name}.{os.getpid()}.partial")
     results: Counter[str] = Counter()
     reasons: Counter[str] = Counter()
+    nowhere = 0
     try:
         with partial.open("w", encoding="utf-8", newline="\n") as stream:
             for number, answer in enumerate(answers, 1):
                 stream.write(json.dumps(answer) + "\n")
                 results[answer["result"]] += 1
                 reasons.update(answer["reasons"])
+                nowhere += answer["in_no_build"]
                 if number % 1000 == 0:
                     meter.report("answer", number)
         publish(partial, output)
     finally:
         partial.unlink(missing_ok=True)
     return {"items": results.total(), "results": {result: results[result] for result in RESULTS},
-            "unknown_by_reason": dict(sorted(reasons.items()))}
+            "in_no_build": nowhere, "unknown_by_reason": dict(sorted(reasons.items()))}
 
 
 def view_of(program: Program, found: Sweep, judgments: Judgments | None = None) -> View:
@@ -287,20 +327,20 @@ def query_pairs(stores: Sequence[Path | str], pairs: Iterable[Item], output: Pat
         for program in open_programs(stores, stack):
             with meter.phase(f"load {program.build}"):
                 program.verify()
-                graph = Graph(program, meter)
+                places = [(locate(program, pair.get("from") or {}), locate(program, pair.get("to") or {})) for pair in pairs]
+                graph = Graph(program, meter, {number for (sources, _), _ in places for number, _ in sources})
             with meter.phase(f"sweep {program.build}"):
-                sweeps[program.build] = _sweep_pairs(graph, pairs, builds, meter)
+                sweeps[program.build] = _sweep_pairs(graph, places, builds, meter)
             del graph
         with meter.phase("answer"):
             counts = _write((_combine(PAIR, pair, found) for pair, found in zip(pairs, builds, strict=True)), output, meter)
     return {"core_version": CORE_VERSION, **counts, "sweeps": sweeps, "phases": meter.phases}
 
 
-def _sweep_pairs(graph: Graph, pairs: list[Item], builds: list[list[Answer]], meter: Meter) -> int:
+def _sweep_pairs(graph: Graph, places: list[tuple[Located, Located]], builds: list[list[Answer]], meter: Meter) -> int:
     program = graph.program
     groups: dict[tuple[int, ...], list[tuple[int, list[tuple[int, str]]]]] = {}
-    for index, pair in enumerate(pairs):
-        (sources, from_reasons), (targets, to_reasons) = (locate(program, pair.get(end) or {}) for end in ("from", "to"))
+    for index, ((sources, from_reasons), (targets, to_reasons)) in enumerate(places):
         reasons = {*from_reasons, *to_reasons}
         if len({short for _, short in sources}) > 1:
             reasons.add("several_functions_match")

@@ -14,9 +14,9 @@ READ_LOOP = [("main", "loop"), ("loop", "reader", "direct_call", "loop.cpp", 4),
              ("parse", "copy", "virtual_call", "parse.cpp", 7)]
 
 
-def judged(store, *items, returns=None, calls=None, **options):
+def judged(store, *items, returns=None, calls=None, gaps=None, **options):
     with Program(store) as program:
-        judgments = {program.sha256: Judgments(returns or {}, calls or {})}
+        judgments = {program.sha256: Judgments(returns or {}, calls or {}, gaps or {})}
     return ask(store, *items, judgments=judgments, **options)
 
 
@@ -46,6 +46,19 @@ def test_a_no_never_closes_a_certain_step_and_never_hides_a_gap(tmp_path):
     assert result(a) == ("reachable", "call_path", [])
     assert b["result"] == "unknown"
     assert {"caller_not_covered", "ruled_out_by_model"} <= {*b["reasons"]}
+
+
+def test_a_gap_that_was_ruled_out_leaves_the_function_in_scope_but_no_longer_uncovered(tmp_path):
+    store = build(tmp_path / "s", [("hidden", "below"), ("odd", "below"), ("reader", "parse")], gaps=[
+        Gap("callers_not_recorded", "hidden", "macro.cpp", line=12), Gap("callers_not_recorded", name="ns::odd")])
+    keys = "hidden", "below"
+    assert [result(answer) for answer in judged(store, *keys, gaps={"hidden": True})] == [
+        ("unknown", None, ["callers_not_recorded"]), ("unknown", None, ["caller_not_covered"])]
+    assert [result(answer) for answer in judged(store, *keys, gaps={"hidden": False})] == [
+        ("unknown", None, ["ruled_out_by_model"]), ("unknown", None, ["caller_not_covered"])]
+    assert [result(answer) for answer in judged(store, *keys, gaps={"hidden": False, "odd": False})] == [
+        ("unknown", None, ["ruled_out_by_model"])] * 2
+    assert Judgments().sha256 == Judgments({}, {}, {}).sha256 != Judgments(gaps={"hidden": False}).sha256
 
 
 def test_a_function_that_is_only_ruled_out_does_not_hide_one_that_is_open(tmp_path):
@@ -87,10 +100,12 @@ def test_no_judgment_turns_a_function_into_not_reachable(tmp_path):
         edges = [(*dice.sample(names, 2), dice.choice(["direct_call", "virtual_call", "pointer_call", "input_returned_possible"]))
                  for _ in range(16)]
         roots = [Root(dice.choice(names), "untrusted_input"), Root(dice.choice(names), "main")]
-        store = build(tmp_path / f"s{case}", edges, roots, functions=[Function(name, name, "x.cpp", 1, 9, True, False)
-                                                                      for name in names])
+        gaps = [Gap("callers_not_recorded", name) for name in dice.sample(names, 3)]
+        store = build(tmp_path / f"g{case}", edges, roots, gaps=gaps, functions=[
+            Function(name, name, "x.cpp", 1, 9, True, dice.random() < .2) for name in names])
         judgments = Judgments({name: dice.random() < .5 for name in dice.sample(names, 4)},
-                              {tuple(edge[:2]): dice.random() < .5 for edge in dice.sample(edges, 6)})
+                              {tuple(edge[:2]): dice.random() < .5 for edge in dice.sample(edges, 6)},
+                              {gap.function: dice.random() < .3 for gap in gaps})
         with Program(store) as program:
             plain, changed = sweep(program), sweep(program, judgments=judgments)
         assert not [number for number, order in enumerate(plain.order) if order and not changed.order[number]], case
