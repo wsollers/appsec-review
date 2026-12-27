@@ -118,6 +118,7 @@ def test_every_sqlite_shard_belongs_to_one_owning_job():
         "job_artifact_indexing",
         "job_binary_evidence_indexing",
         "job_dependency_intelligence",
+        "job_library_reachability",
         "job_threat_model_generation",
         "job_review_data_indexing",
     }

@@ -137,8 +137,8 @@ redacted, bounded events to `runs/<run-id>/data/logs/pipeline.jsonl`:
 
 ## 3. Global call-site and boundary coverage matrix
 
-All **13 model-calling jobs** (out of 55 registered jobs; `job_model_connectivity` performs
-catalog/availability checks without structured task generation, and the remaining 41 jobs are
+All **13 model-calling jobs** (out of 56 registered jobs; `job_model_connectivity` performs
+catalog/availability checks without structured task generation, and the remaining 42 jobs are
 deterministic) plus schema-validated publication boundaries are wired to the shared contract,
 input verifier, and 3-attempt remediation engine:
 

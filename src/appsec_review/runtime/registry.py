@@ -102,6 +102,7 @@ def builtin_registry(*, validate: bool = False) -> JobRegistry:
     from appsec_review.jobs.job_independent_review_club import build_job as build_independent_review_club
     from appsec_review.jobs.job_inference_security_review import build_job as build_inference_review
     from appsec_review.jobs.job_language_build import build_job as build_language_build
+    from appsec_review.jobs.job_library_reachability import build_job as build_library_reachability
     from appsec_review.jobs.job_model_connectivity import build_job as build_model_connectivity
     from appsec_review.jobs.job_openvex_export.job import build_job as build_openvex_export
     from appsec_review.jobs.job_owasp_control_assessment import build_job as build_owasp_control_assessment
@@ -189,6 +190,7 @@ def builtin_registry(*, validate: bool = False) -> JobRegistry:
     registry.register("job_review_prioritization", build_review_prioritization)
     registry.register("job_threat_model_generation", build_threat_model_generation)
     registry.register("job_threat_model_report", build_threat_model_report)
+    registry.register("job_library_reachability", build_library_reachability)
     registry.register("job_review_data_indexing", build_review_data_indexing)
     registry.register("job_review_package_assembly", build_review_package_assembly)
     registry.register("job_document_issue_analysis", build_document_issue_analysis)

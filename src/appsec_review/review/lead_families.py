@@ -201,6 +201,9 @@ OBSERVATION_PRODUCERS: tuple[ProducerDecision, ...] = (
     ProducerDecision("job_dependency_intelligence", "*", None,
                      "native dependency evidence rows (header literals, manifest and build fields) are SBOM "
                      "provenance indexed in the inventory shard, not findings"),
+    ProducerDecision("job_library_reachability", "library-reachability", "dependency_advisory",
+                     "known CVE of a bundled library that is reachable, or present with unknown reachability; a match whose "
+                     "vulnerable code is absent or fixed is a diagnostic row"),
 )
 # Observation class -> family for a scanner the table does not name (fail toward review, not toward silence);
 # classes that are never findings.

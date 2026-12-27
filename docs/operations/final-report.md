@@ -387,6 +387,14 @@ The verdict takes part in no decision. `final-report.json` stays an exact projec
 contain it. With the job switched off, the section is one line that says so. With the job on but without an
 accepted summary, the section names that as a gap.
 
+### Known vulnerabilities in bundled libraries
+
+When the gate certified the results of [`job_library_reachability`](job_library_reachability.md), the reports have a
+section with one row per CVE and copy of a library in a binary: status, score, version, linkage and reason, worst
+first, at most 200 rows. The rows aren't findings of the review and take part in no decision. Risk exceptions don't
+filter them. With the job on but without an accepted result, the section names that as a gap. With the job off, there
+is no section.
+
 ### Results left out by a risk exception
 
 A host can name rules or findings it already knows about. The reports leave them out and list them in

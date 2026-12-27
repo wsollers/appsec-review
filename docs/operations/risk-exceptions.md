@@ -193,6 +193,9 @@ Not affected:
 - OpenVEX output is unchanged. An accepted risk is not a statement that a product is unaffected.
 - Finding metrics see a hidden finding as absent.
 
+Exceptions don't change the list of [known vulnerabilities in bundled libraries](job_library_reachability.md). It
+lists CVEs, not findings of the review.
+
 ## Changing the list for an existing run
 
 A restart accepts a new or changed list.

@@ -359,6 +359,10 @@
           "dependency_context",
           "dependency_intelligence_handoff",
           "feed_sync_work",
+          "library_reachability_observations",
+          "library_reachability_summary",
+          "library_traces",
+          "library_vulnerabilities",
           "native_advisory_lookup",
           "native_advisory_observations",
           "native_component_curation",
@@ -401,6 +405,7 @@
         "state": "declared",
         "values": [
           "job_dependency_intelligence",
+          "job_library_reachability",
           "job_third_party_data_sync"
         ]
       },
@@ -4965,6 +4970,221 @@
       "stage": "artifact_only",
       "store": "retrieval",
       "target_access": "checkout"
+    },
+    {
+      "access": "indexed_evidence",
+      "authority": "producer_evidence",
+      "bucket": "dependencies_and_advisories",
+      "dataset": "library_reachability_observations",
+      "description": "Retrieval index shard with one observation per CVE and library version.",
+      "family": "scanner_findings",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_observations; query_precomputed query_set=dependency_advisories",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "query_observations",
+          "query_precomputed"
+        ]
+      },
+      "producer": "job_library_reachability",
+      "producer_languages": {
+        "basis": "job_library_reachability: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.indexes",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "observations"
+        ]
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "hypothesis_hunter",
+          "red_team_analyst"
+        ]
+      },
+      "schema": "appsec-review/retrieval-index/2",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_library_reachability.datasets",
+      "stage": "indexed",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "dependencies_and_advisories",
+      "dataset": "library_reachability_summary",
+      "description": "Bundled libraries with version, linkage and evidence, feed dates, gaps and metrics of the known-vulnerability analysis.",
+      "family": "scanner_findings",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_library_reachability",
+      "producer_languages": {
+        "basis": "job_library_reachability: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/library-reachability/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_library_reachability.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "dependencies_and_advisories",
+      "dataset": "library_traces",
+      "description": "Reverse call trees of vulnerable functions with typed edges, joined from binaries and source, with whatever was cut short.",
+      "family": "scanner_findings",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_library_reachability",
+      "producer_languages": {
+        "basis": "job_library_reachability: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/library-trace/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_library_reachability.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "dependencies_and_advisories",
+      "dataset": "library_vulnerabilities",
+      "description": "One row per CVE and library instance: status, reason, confidence, score, vulnerable functions and patch state.",
+      "family": "scanner_findings",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_library_reachability",
+      "producer_languages": {
+        "basis": "job_library_reachability: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/library-vulnerability/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_library_reachability.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
     },
     {
       "access": "sanitized_metadata_only",
@@ -18800,10 +19020,15 @@
         "job_dependency_intelligence/native_sbom_provenance",
         "job_dependency_intelligence/native_spdx",
         "job_dependency_intelligence/sca_reachability",
-        "job_dependency_intelligence/scorecard_responses"
+        "job_dependency_intelligence/scorecard_responses",
+        "job_library_reachability/library_reachability_observations",
+        "job_library_reachability/library_reachability_summary",
+        "job_library_reachability/library_traces",
+        "job_library_reachability/library_vulnerabilities"
       ],
       "unbound_producers": [
-        "job_dependency_intelligence"
+        "job_dependency_intelligence",
+        "job_library_reachability"
       ]
     },
     {
@@ -18882,10 +19107,15 @@
         "job_dependency_intelligence/native_sbom_provenance",
         "job_dependency_intelligence/native_spdx",
         "job_dependency_intelligence/sca_reachability",
-        "job_dependency_intelligence/scorecard_responses"
+        "job_dependency_intelligence/scorecard_responses",
+        "job_library_reachability/library_reachability_observations",
+        "job_library_reachability/library_reachability_summary",
+        "job_library_reachability/library_traces",
+        "job_library_reachability/library_vulnerabilities"
       ],
       "unbound_producers": [
-        "job_dependency_intelligence"
+        "job_dependency_intelligence",
+        "job_library_reachability"
       ]
     },
     {
@@ -18964,10 +19194,15 @@
         "job_dependency_intelligence/native_sbom_provenance",
         "job_dependency_intelligence/native_spdx",
         "job_dependency_intelligence/sca_reachability",
-        "job_dependency_intelligence/scorecard_responses"
+        "job_dependency_intelligence/scorecard_responses",
+        "job_library_reachability/library_reachability_observations",
+        "job_library_reachability/library_reachability_summary",
+        "job_library_reachability/library_traces",
+        "job_library_reachability/library_vulnerabilities"
       ],
       "unbound_producers": [
-        "job_dependency_intelligence"
+        "job_dependency_intelligence",
+        "job_library_reachability"
       ]
     },
     {
@@ -19046,10 +19281,15 @@
         "job_dependency_intelligence/native_sbom_provenance",
         "job_dependency_intelligence/native_spdx",
         "job_dependency_intelligence/sca_reachability",
-        "job_dependency_intelligence/scorecard_responses"
+        "job_dependency_intelligence/scorecard_responses",
+        "job_library_reachability/library_reachability_observations",
+        "job_library_reachability/library_reachability_summary",
+        "job_library_reachability/library_traces",
+        "job_library_reachability/library_vulnerabilities"
       ],
       "unbound_producers": [
-        "job_dependency_intelligence"
+        "job_dependency_intelligence",
+        "job_library_reachability"
       ]
     },
     {
@@ -19128,10 +19368,15 @@
         "job_dependency_intelligence/native_sbom_provenance",
         "job_dependency_intelligence/native_spdx",
         "job_dependency_intelligence/sca_reachability",
-        "job_dependency_intelligence/scorecard_responses"
+        "job_dependency_intelligence/scorecard_responses",
+        "job_library_reachability/library_reachability_observations",
+        "job_library_reachability/library_reachability_summary",
+        "job_library_reachability/library_traces",
+        "job_library_reachability/library_vulnerabilities"
       ],
       "unbound_producers": [
-        "job_dependency_intelligence"
+        "job_dependency_intelligence",
+        "job_library_reachability"
       ]
     },
     {
@@ -19210,10 +19455,15 @@
         "job_dependency_intelligence/native_sbom_provenance",
         "job_dependency_intelligence/native_spdx",
         "job_dependency_intelligence/sca_reachability",
-        "job_dependency_intelligence/scorecard_responses"
+        "job_dependency_intelligence/scorecard_responses",
+        "job_library_reachability/library_reachability_observations",
+        "job_library_reachability/library_reachability_summary",
+        "job_library_reachability/library_traces",
+        "job_library_reachability/library_vulnerabilities"
       ],
       "unbound_producers": [
-        "job_dependency_intelligence"
+        "job_dependency_intelligence",
+        "job_library_reachability"
       ]
     },
     {
@@ -19292,10 +19542,15 @@
         "job_dependency_intelligence/native_sbom_provenance",
         "job_dependency_intelligence/native_spdx",
         "job_dependency_intelligence/sca_reachability",
-        "job_dependency_intelligence/scorecard_responses"
+        "job_dependency_intelligence/scorecard_responses",
+        "job_library_reachability/library_reachability_observations",
+        "job_library_reachability/library_reachability_summary",
+        "job_library_reachability/library_traces",
+        "job_library_reachability/library_vulnerabilities"
       ],
       "unbound_producers": [
-        "job_dependency_intelligence"
+        "job_dependency_intelligence",
+        "job_library_reachability"
       ]
     },
     {
@@ -19374,10 +19629,15 @@
         "job_dependency_intelligence/native_sbom_provenance",
         "job_dependency_intelligence/native_spdx",
         "job_dependency_intelligence/sca_reachability",
-        "job_dependency_intelligence/scorecard_responses"
+        "job_dependency_intelligence/scorecard_responses",
+        "job_library_reachability/library_reachability_observations",
+        "job_library_reachability/library_reachability_summary",
+        "job_library_reachability/library_traces",
+        "job_library_reachability/library_vulnerabilities"
       ],
       "unbound_producers": [
-        "job_dependency_intelligence"
+        "job_dependency_intelligence",
+        "job_library_reachability"
       ]
     },
     {
@@ -19456,10 +19716,15 @@
         "job_dependency_intelligence/native_sbom_provenance",
         "job_dependency_intelligence/native_spdx",
         "job_dependency_intelligence/sca_reachability",
-        "job_dependency_intelligence/scorecard_responses"
+        "job_dependency_intelligence/scorecard_responses",
+        "job_library_reachability/library_reachability_observations",
+        "job_library_reachability/library_reachability_summary",
+        "job_library_reachability/library_traces",
+        "job_library_reachability/library_vulnerabilities"
       ],
       "unbound_producers": [
-        "job_dependency_intelligence"
+        "job_dependency_intelligence",
+        "job_library_reachability"
       ]
     },
     {
@@ -19538,10 +19803,15 @@
         "job_dependency_intelligence/native_sbom_provenance",
         "job_dependency_intelligence/native_spdx",
         "job_dependency_intelligence/sca_reachability",
-        "job_dependency_intelligence/scorecard_responses"
+        "job_dependency_intelligence/scorecard_responses",
+        "job_library_reachability/library_reachability_observations",
+        "job_library_reachability/library_reachability_summary",
+        "job_library_reachability/library_traces",
+        "job_library_reachability/library_vulnerabilities"
       ],
       "unbound_producers": [
-        "job_dependency_intelligence"
+        "job_dependency_intelligence",
+        "job_library_reachability"
       ]
     },
     {
@@ -19620,10 +19890,15 @@
         "job_dependency_intelligence/native_sbom_provenance",
         "job_dependency_intelligence/native_spdx",
         "job_dependency_intelligence/sca_reachability",
-        "job_dependency_intelligence/scorecard_responses"
+        "job_dependency_intelligence/scorecard_responses",
+        "job_library_reachability/library_reachability_observations",
+        "job_library_reachability/library_reachability_summary",
+        "job_library_reachability/library_traces",
+        "job_library_reachability/library_vulnerabilities"
       ],
       "unbound_producers": [
-        "job_dependency_intelligence"
+        "job_dependency_intelligence",
+        "job_library_reachability"
       ]
     },
     {
@@ -19702,10 +19977,15 @@
         "job_dependency_intelligence/native_sbom_provenance",
         "job_dependency_intelligence/native_spdx",
         "job_dependency_intelligence/sca_reachability",
-        "job_dependency_intelligence/scorecard_responses"
+        "job_dependency_intelligence/scorecard_responses",
+        "job_library_reachability/library_reachability_observations",
+        "job_library_reachability/library_reachability_summary",
+        "job_library_reachability/library_traces",
+        "job_library_reachability/library_vulnerabilities"
       ],
       "unbound_producers": [
-        "job_dependency_intelligence"
+        "job_dependency_intelligence",
+        "job_library_reachability"
       ]
     },
     {
@@ -19784,10 +20064,15 @@
         "job_dependency_intelligence/native_sbom_provenance",
         "job_dependency_intelligence/native_spdx",
         "job_dependency_intelligence/sca_reachability",
-        "job_dependency_intelligence/scorecard_responses"
+        "job_dependency_intelligence/scorecard_responses",
+        "job_library_reachability/library_reachability_observations",
+        "job_library_reachability/library_reachability_summary",
+        "job_library_reachability/library_traces",
+        "job_library_reachability/library_vulnerabilities"
       ],
       "unbound_producers": [
-        "job_dependency_intelligence"
+        "job_dependency_intelligence",
+        "job_library_reachability"
       ]
     },
     {
@@ -19866,10 +20151,15 @@
         "job_dependency_intelligence/native_sbom_provenance",
         "job_dependency_intelligence/native_spdx",
         "job_dependency_intelligence/sca_reachability",
-        "job_dependency_intelligence/scorecard_responses"
+        "job_dependency_intelligence/scorecard_responses",
+        "job_library_reachability/library_reachability_observations",
+        "job_library_reachability/library_reachability_summary",
+        "job_library_reachability/library_traces",
+        "job_library_reachability/library_vulnerabilities"
       ],
       "unbound_producers": [
-        "job_dependency_intelligence"
+        "job_dependency_intelligence",
+        "job_library_reachability"
       ]
     },
     {
@@ -19948,10 +20238,15 @@
         "job_dependency_intelligence/native_sbom_provenance",
         "job_dependency_intelligence/native_spdx",
         "job_dependency_intelligence/sca_reachability",
-        "job_dependency_intelligence/scorecard_responses"
+        "job_dependency_intelligence/scorecard_responses",
+        "job_library_reachability/library_reachability_observations",
+        "job_library_reachability/library_reachability_summary",
+        "job_library_reachability/library_traces",
+        "job_library_reachability/library_vulnerabilities"
       ],
       "unbound_producers": [
-        "job_dependency_intelligence"
+        "job_dependency_intelligence",
+        "job_library_reachability"
       ]
     },
     {
@@ -20030,10 +20325,15 @@
         "job_dependency_intelligence/native_sbom_provenance",
         "job_dependency_intelligence/native_spdx",
         "job_dependency_intelligence/sca_reachability",
-        "job_dependency_intelligence/scorecard_responses"
+        "job_dependency_intelligence/scorecard_responses",
+        "job_library_reachability/library_reachability_observations",
+        "job_library_reachability/library_reachability_summary",
+        "job_library_reachability/library_traces",
+        "job_library_reachability/library_vulnerabilities"
       ],
       "unbound_producers": [
-        "job_dependency_intelligence"
+        "job_dependency_intelligence",
+        "job_library_reachability"
       ]
     },
     {
@@ -20112,10 +20412,15 @@
         "job_dependency_intelligence/native_sbom_provenance",
         "job_dependency_intelligence/native_spdx",
         "job_dependency_intelligence/sca_reachability",
-        "job_dependency_intelligence/scorecard_responses"
+        "job_dependency_intelligence/scorecard_responses",
+        "job_library_reachability/library_reachability_observations",
+        "job_library_reachability/library_reachability_summary",
+        "job_library_reachability/library_traces",
+        "job_library_reachability/library_vulnerabilities"
       ],
       "unbound_producers": [
-        "job_dependency_intelligence"
+        "job_dependency_intelligence",
+        "job_library_reachability"
       ]
     },
     {

@@ -81,10 +81,10 @@ mechanisms:
 ### Registered Job Inventory and Dispatch Boundaries
 
 The central registry (`src/appsec_review/runtime/registry.py`) and typed configuration
-([`appsec-review.toml`](../appsec-review.toml)) register **55 semantic jobs** across three dispatch
+([`appsec-review.toml`](../appsec-review.toml)) register **56 semantic jobs** across three dispatch
 classes:
 
-- **`review_graph` (53 jobs; 49 enabled by default, 4 opt-in):** Projected directly from
+- **`review_graph` (54 jobs; 49 enabled by default, 5 opt-in):** Projected directly from
   each job's Python `Artifact` `PRODUCES`/`CONSUMES` declarations and `schedule_after` barriers
   into the composite `wave1_review` DAG (`src/appsec_review/orchestration/topology.py`), including
   asynchronous baseline `job_lean_formalization` and forked post-review
@@ -94,6 +94,9 @@ classes:
   default graph; both remain available for opt-in seeded C/C++ runs. `job_cbmc_analysis` opts
   in via `--cbmc` or `APPSEC_REVIEW_CBMC=true`. `job_results_repository_push` sends the finished
   reports to a repository you configure ([guide](operations/job_results_repository_push.md)).
+  [`job_library_reachability`](operations/job_library_reachability.md) finds the libraries inside a native
+  product, looks up their known CVEs and traces who can reach the vulnerable functions. The same analysis also
+  runs on a finished run with `scripts/library-reachability.sh`.
 - **`internal_transaction` (1 job):** `job_build_iteration` executes bounded internal build-probe
   iterations on behalf of project build discovery rather than as a standalone top-level review node.
 - **`maintenance` (1 job):** `job_third_party_data_sync` refreshes offline NVD, CISA KEV, OSV,

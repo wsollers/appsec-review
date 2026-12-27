@@ -584,6 +584,22 @@
       "acceptance": [],
       "live": []
     },
+    "job_library_reachability": {
+      "unit": [
+        "tests/unit/job_library_reachability/test_consumers.py",
+        "tests/unit/job_library_reachability/test_job.py",
+        "tests/unit/test_library_fix_commits.py",
+        "tests/unit/test_library_reachability.py",
+        "tests/unit/test_library_reachability_evidence.py",
+        "tests/unit/test_library_reachability_fixes.py",
+        "tests/unit/test_library_reachability_rules.py",
+        "tests/unit/test_library_reachability_walk.py",
+        "tests/unit/test_library_reachability_workers.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": []
+    },
     "job_model_connectivity": {
       "unit": [
         "tests/unit/job_model_connectivity/test_contract.py",
@@ -1260,6 +1276,7 @@
         "job_image_pin_verification",
         "job_inference_security_review",
         "job_language_build",
+        "job_library_reachability",
         "job_model_connectivity",
         "job_openvex_export",
         "job_owasp_control_assessment",
@@ -1332,6 +1349,7 @@
         "job_image_pin_verification",
         "job_inference_security_review",
         "job_language_build",
+        "job_library_reachability",
         "job_model_connectivity",
         "job_openvex_export",
         "job_owasp_control_assessment",

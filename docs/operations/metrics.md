@@ -3,7 +3,7 @@ title: "Review metrics"
 kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
-jobs: ["job_inference_security_review", "job_source_only_judgment"]
+jobs: ["job_inference_security_review", "job_library_reachability", "job_source_only_judgment"]
 last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Review metrics
@@ -70,7 +70,9 @@ inclusive process resource samples must not be added across overlapping spans.
 The current summary schema is `appsec-review/run-metrics/7`. `/7` adds `triage_reduction` (see
 [triage reduction](#triage-reduction)); historical `/6` summaries lack it, and its absence is not
 zero reduction. Newer `/7` summaries also have `source_only_judgment` (see
-[judgment from the source alone](#judgment-from-the-source-alone)); its absence says nothing about agreement. `/6` added `operation_progress`,
+[judgment from the source alone](#judgment-from-the-source-alone)); its absence says nothing about agreement. The
+`library_reachability` section is described under
+[known vulnerabilities of bundled libraries](#known-vulnerabilities-of-bundled-libraries). `/6` added `operation_progress`,
 `operation_hotspots` and the `resource_spans` `phases`, `expected`, `thread_states` and
 `progress_count` fields (see [operation progress and hotspots](#operation-progress-and-hotspots)).
 Historical `/5` summaries lack them, and their absence is not zero; `/4` summaries also lack
@@ -178,6 +180,20 @@ reads only the accepted summary of that job and names it with its hash in `sourc
 Agreement compares two opinions. It doesn't show that either of them is right. A run without an accepted
 summary has `available: false`, null counts and `integrity_gap_codes: ["summary_unavailable"]`, never zeros.
 A run with the job switched off has `status: "disabled"`.
+
+## Known vulnerabilities of bundled libraries
+
+The `library_reachability` section (`appsec-review/library-reachability-metrics/1`) repeats the counts of the accepted
+summary of [`job_library_reachability`](job_library_reachability.md#telemetry), named with its hash in `source`:
+`libraries`, `versions`, `linkage`, `cves`, `vulnerable_functions`, `binaries`, `paths`, `statuses` and `confidence`.
+
+- `answered_share`: share of the rows with an answer other than "present, reachability unknown". Null without rows.
+- `steps`: time, peak memory, bytes read, items in and out and cache hits of each step.
+- `gap_counts`: gaps by name.
+
+A low count of CVEs with many gaps says little about the product. `enabled: false` means that the job was off. A run
+without an accepted summary has `available: false`, null counts and `integrity_gap_codes: ["summary_unavailable"]`,
+never zeros.
 
 ## Operation progress and hotspots
 

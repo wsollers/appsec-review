@@ -61,6 +61,7 @@ SCANNER_JOBS: tuple[str, ...] = (
     "job_codeql_analysis",
     "job_artifact_security_analysis",
     "job_dependency_intelligence",
+    "job_library_reachability",
 )
 
 # How the accounting (reason) and the package manifest (residual coverage) name a lead that the severity
@@ -97,6 +98,8 @@ def scanner_owner_job(scanner_name: str) -> str:
         return "job_threat_model_generation"
     if low == "native-advisory-lookup":
         return "job_dependency_intelligence"
+    if low == "library-reachability":
+        return "job_library_reachability"
     if low == "deterministic-build-security-rules":
         return "job_post_build_security_assessment"
     return "job_evidence_collection"

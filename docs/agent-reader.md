@@ -74,6 +74,9 @@ Relevant bounded procedures and design references:
   and [`operations/job_lean_finding_verification.md`](operations/job_lean_finding_verification.md).
 - [`operations/job_source_only_judgment.md`](operations/job_source_only_judgment.md) — one blind verdict per finding
   from its text and the source alone: what the agent may see, the switch, the gaps, and where the verdict appears.
+- [`operations/job_library_reachability.md`](operations/job_library_reachability.md) — known vulnerabilities in bundled
+  libraries: how to run it in a review or on a finished run, statuses, gaps and metrics; design in
+  [`architecture/library-reachability.md`](architecture/library-reachability.md).
 - [`operations/independent-review-club.md`](operations/independent-review-club.md) — `job_independent_review_club` configuration, profile parity, read-only CLI inspection and telemetry; design in [`architecture/independent-review-club.md`](architecture/independent-review-club.md).
 - [`operations/inference-security-review.md`](operations/inference-security-review.md) — model selection and upgrade, local capacity overlay, and outcomes for the inference security review; design in [`architecture/inference-security-review.md`](architecture/inference-security-review.md).
 - [`operations/lead-severity-triage.md`](operations/lead-severity-triage.md) — deterministic-first severity ordering for scanner leads that reported no severity, its bounded Haiku fallback, audit artifact, and recovery.

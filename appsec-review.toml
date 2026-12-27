@@ -2055,6 +2055,34 @@ workers = 2
 workers = 1
 [jobs.job_svf_alias_analysis.steps.acceptance.tasks.publish_handoff]
 
+# Known vulnerabilities of bundled libraries, and whether the product's own code reaches them
+# (docs/operations/job_library_reachability.md). Off by default: a run frozen without this job can be
+# restarted only while it stays off. Reads finished evidence; builds and runs nothing.
+[jobs.job_library_reachability]
+name = "library_reachability"
+workers = 1
+
+[jobs.job_library_reachability.settings]
+enabled = false
+# The measured free memory and cores decide how many readers run; this is the most.
+processes = 8
+memory_mib = 4096
+# Example paths kept per vulnerable function and binary. All paths count towards the answer.
+max_paths = 5
+cache_root = "data/caches/library-reachability"
+# Official releases as <library>/<version>/, for the comparison with the captured source. Optional.
+releases_root = "data/library-releases"
+# CVSS 3 environmental metrics of the product, such as ["CR:H", "AR:L"].
+environment = []
+
+[jobs.job_library_reachability.steps.analyse]
+workers = 1
+[jobs.job_library_reachability.steps.analyse.tasks.libraries]
+
+[jobs.job_library_reachability.steps.acceptance]
+workers = 1
+[jobs.job_library_reachability.steps.acceptance.tasks.publish_handoff]
+
 # AddressSanitizer/UndefinedBehaviorSanitizer rebuild of the accepted native build units
 # (docs/operations/sanitizer-build.md). It runs build tools only; no produced binary is ever
 # loaded or executed, and no other job consumes the instrumented tree. CFLAGS, CXXFLAGS and LDFLAGS
