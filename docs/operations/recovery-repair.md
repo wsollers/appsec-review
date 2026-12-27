@@ -250,6 +250,11 @@ selects the union of their transitive DAG descendant closures (`Job.consumes` an
 not their successful common ancestor. Run the Linux Dagster wrapper over the configured WSL SSH
 connection from Windows; the native PowerShell wrapper does not expose `--parent-run-id`.
 
+The new plan must have the same steps as the parent run. A step that repeats may depend on another
+step that also repeats, for example after a repair that makes one unit wait for a second one; the
+dry-run plan lists these under `changed_steps`. A change to a kept step, or a repeated step that
+would read an output of a kept step it didn't read before, is refused.
+
 When `--restart-from-job <job_id>` runs, `runtime.repair.prepare_topological_restart` enforces clean
 directory-level invalidation:
 

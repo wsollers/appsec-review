@@ -70,6 +70,33 @@ def snapshot_shape(snapshot) -> dict:
     }
 
 
+def snapshot_dependencies(shape: dict) -> dict[str, set[str]]:
+    return {
+        key: {step_key for _name, _type, handles in step["inputs"] for step_key, _output, _mapping in handles}
+        for key, step in shape.items()
+    }
+
+
+def changed_repeated_steps(old: dict, new: dict, selected: set[str]) -> list[str]:
+    """The steps whose shape changed; every one repeats and reads nothing new from a kept step."""
+    refusal = "execution graph or I/O types changed; inspect a new dependency plan"
+    if old.keys() != new.keys():
+        raise ValueError(f"{refusal}: steps {sorted(old.keys() ^ new.keys())[:8]}")
+    changed = sorted(key for key in old if old[key] != new[key])
+    outside = [key for key in changed if key not in selected]
+    if outside:
+        raise ValueError(f"{refusal}: kept steps {outside[:8]}")
+
+    def kept_inputs(shape: dict, key: str) -> set:
+        return {(name, kind, *handle) for name, kind, handles in shape[key]["inputs"]
+                for handle in handles if handle[0] not in selected}
+
+    widened = [key for key in changed if kept_inputs(old, key) != kept_inputs(new, key)]
+    if widened:
+        raise ValueError(f"{refusal}: repeated steps read other kept outputs {widened[:8]}")
+    return changed
+
+
 def retained_outputs(instance, snapshot, selected: set[str], known_state) -> list[dict]:
     handles = {
         handle for step in snapshot.steps if step.key in selected
@@ -340,17 +367,18 @@ def execute_request(request: dict) -> dict:
         old = instance.get_execution_plan_snapshot(parent.execution_plan_snapshot_id)
         full = location.get_execution_plan(
             remote_job, parent.run_config, step_keys_to_execute=None, known_state=None, instance=instance)
-        shape = snapshot_shape(old)
-        if shape != snapshot_shape(full.execution_plan_snapshot):
-            raise ValueError("execution graph or I/O types changed; inspect a new dependency plan")
-        dependencies = {
-            step.key: {handle.step_key for item in step.inputs for handle in item.upstream_output_handles}
-            for step in old.steps
-        }
+        old_shape = snapshot_shape(old)
+        shape = snapshot_shape(full.execution_plan_snapshot)
+        dependencies = snapshot_dependencies(shape)
         from_steps = list(request.get("from_steps") or ())
         selected = selected_steps(dependencies, request["from_job"],
                                   additional_jobs=request.get("additional_jobs", ()),
                                   from_steps=from_steps)
+        changed_steps = changed_repeated_steps(old_shape, shape, set(selected))
+        if changed_steps and selected != selected_steps(
+                snapshot_dependencies(old_shape), request["from_job"],
+                additional_jobs=request.get("additional_jobs", ()), from_steps=from_steps):
+            raise ValueError("changed dependencies select other steps than the parent run; inspect a new plan")
         stats = instance.get_run_step_stats(parent.run_id)
         outside_failures = [step.step_key for step in stats
                             if step.status.value == "FAILURE" and step.step_key not in selected]
@@ -420,6 +448,8 @@ def execute_request(request: dict) -> dict:
             plan["additional_jobs"] = request["additional_jobs"]
         if from_steps:
             plan["from_steps"] = from_steps
+        if changed_steps:
+            plan["changed_steps"] = changed_steps
         plan["sha256"] = hashlib.sha256(canonical(plan)).hexdigest()
         if request["action"] == "preview":
             return plan

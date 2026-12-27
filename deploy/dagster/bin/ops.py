@@ -1248,6 +1248,8 @@ def _review_start(args: argparse.Namespace) -> int:
         say(f"parent:    {parent_run_id}; restart from {', '.join(restart_jobs)}")
         say(f"steps:     {len(reexecution['step_keys'])} selected; "
             f"{reexecution['retained_step_count']} retained from the parent")
+        if reexecution.get("changed_steps"):
+            say("repeated steps with changed dependencies: " + ", ".join(reexecution["changed_steps"]))
         say(f"re-execution plan: {reexecution['sha256']}")
         if reexecution.get("source_repair") is not None:
             repair = reexecution["source_repair"]

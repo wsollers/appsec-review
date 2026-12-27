@@ -834,3 +834,35 @@ def test_reexecute_selected_steps_from_steps_salvages_completed_units() -> None:
             "job_inference_security_review",
             from_steps=("report_writing__begin",),
         )
+
+
+def _plan_shape(**inputs: tuple[str, ...]) -> dict:
+    return {
+        key: {
+            "inputs": [(source, "Any", [(source, "result", None)]) for source in sources],
+            "outputs": [("result", "Any", False)],
+        }
+        for key, sources in inputs.items()
+    }
+
+
+def test_a_repeated_step_may_wait_for_another_repeated_step() -> None:
+    reexec = _load_reexecute_module()
+    old = _plan_shape(kept=(), hunts=(), leads=(), review=("kept", "hunts"))
+    new = _plan_shape(kept=(), hunts=(), leads=(), review=("kept", "hunts", "leads"))
+
+    assert reexec.changed_repeated_steps(old, new, {"hunts", "leads", "review"}) == ["review"]
+    assert reexec.changed_repeated_steps(old, old, {"review"}) == []
+
+
+@pytest.mark.parametrize(("new", "reason"), [
+    (_plan_shape(kept=("other",), other=(), review=("kept",)), "kept steps"),
+    (_plan_shape(kept=(), other=(), review=("kept", "other")), "read other kept outputs"),
+    (_plan_shape(kept=(), review=("kept",)), "steps"),
+], ids=["kept-step-changed", "new-kept-input", "step-removed"])
+def test_a_plan_change_that_reaches_kept_work_is_refused(new: dict, reason: str) -> None:
+    reexec = _load_reexecute_module()
+    old = _plan_shape(kept=(), other=(), review=("kept",))
+
+    with pytest.raises(ValueError, match=f"I/O types changed.*{reason}"):
+        reexec.changed_repeated_steps(old, new, {"review"})
