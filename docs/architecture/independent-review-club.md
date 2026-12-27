@@ -55,6 +55,27 @@ issues worker capabilities (`appsec-review/cell-capability/1`) with `scanner_bli
 | Withheld SAST, scanner, and advisory inputs | `job_evidence_collection`, `job_codeql_analysis` SARIF alert shards, `job_clang_static_analysis`, `job_cbmc_analysis`, `job_artifact_security_analysis`, `job_dependency_intelligence` advisory leads, `lead_hints`, answer keys | Excluded from `IndexSelection`; `CellCapability` forbids `observations`, `query_observations`, `query_codeql`, and `asr:tool_observation:` parameters |
 | PII metadata-only anchor (`PiiMetadataRef`) | `job_security_tagging` privacy/data-classification metadata (`entity_id`, `classification_kind`, `category`, `resolving_source_id`) | Carries structural classification, read, and movement metadata only—never personal values, sample payloads, or value hashes; privacy-tag `read_excerpt` calls return metadata-only gaps |
 
+### Files without a single owner
+
+The folder of a first-party file can belong to several components alike, for example to two solutions in one folder. The
+club reviews such a file once, in an area of its own. It is not withheld.
+
+| Case | Component ID of the area |
+| --- | --- |
+| Exactly one readable project file lists the file | `partition:listed-by:<project component id>` |
+| Several projects list it, or none does | `partition:ownership-unresolved:<closest shared folder>` |
+
+- Large areas are split into `:m01`, `:m02` and so on, like all others. A file that is already part of another first-party
+  area, such as a manifest, is not repeated.
+- `shared_boundaries` of the area names the candidate owners as `ownership-unresolved:<id> (<name>)`, and the single
+  listing project as `listed-by:<id> (<name>)`. It names up to 16 and counts the rest. These names do not affect the
+  review order.
+- The club reads the accepted project files as target source. It does not open the tagging documents, because they also
+  hold classes derived from scanner results. A project file that cannot be read is an `input_unavailable` gap.
+- The areas of all other files, with their IDs and evidence, are the same as without these files. The lead's selection
+  prompt lists all open areas, so it does change.
+- `max_areas` limits the whole board. The areas are ranked first, and a `truncated` gap states how many were left out.
+
 ## Roles and information boundaries
 
 Opaque runtime identifiers prevent role or model identity leakage across audit and verification
