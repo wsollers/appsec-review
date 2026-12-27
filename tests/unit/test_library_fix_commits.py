@@ -8,7 +8,7 @@ import subprocess
 import pytest
 
 from appsec_review.library_reachability import fix_commits
-from appsec_review.library_reachability.fix_commit_refresh import _library, _osv_commits, commit_ids, file_kind
+from appsec_review.library_reachability.fix_commit_refresh import _library, _osv_commits, changed_functions, commit_ids, file_kind
 from appsec_review.library_reachability.fix_commits import function_hash
 from appsec_review.library_reachability.inventory import load_signatures
 
@@ -111,3 +111,13 @@ def _texts(value: object) -> list[str]:
         return [value]
     items = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
     return [text for item in items for text in _texts(item)]
+
+
+@pytest.mark.parametrize("head,name", [
+    ("static PACKET_CALLBACK(on_reply)", "on_reply"),
+    ("int READ_ALL(void)", "READ_ALL"),
+    ("static void NOTE_SIZE(size_t size)", "NOTE_SIZE"),
+    ("void Reader::Fill(Buffer)", "Reader::Fill"),
+])
+def test_a_macro_that_names_a_function_is_not_the_name(head: str, name: str) -> None:
+    assert [item["name"] for item in changed_functions("a.c", f"{head} {{ return 1; }}", f"{head} {{ return 2; }}")] == [name]

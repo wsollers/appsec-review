@@ -21,7 +21,7 @@ import zipfile
 
 from .workers import start as start_worker
 
-READER_VERSION = "library-source-graph/2"
+READER_VERSION = "library-source-graph/3"
 NAME, AMBIGUOUS, TABLE, INFERRED, GRAPH = "name", "ambiguous", "table", "inferred", "code_graph"
 _SYSTEM = re.compile(r"(?i)^(?:usr/(?:include|lib|lib64|local/include|share)/|opt/|proc/|sys/|"
                      r"(?:[a-z]_/)?(?:program files(?: \(x86\))?|buildtools|msvc|vctools)/|.*/(?:windows kits|vc/tools/msvc)/)")
@@ -112,6 +112,8 @@ alignas decltype typeid defined noexcept requires __attribute__ __declspec __pra
 reinterpret_cast void int char short long float double unsigned signed bool const volatile struct class union enum operator
 _Static_assert __asm asm __asm__""".split())
 _AFTER = frozenset(("&", ",", "(", "=", "{", ":", "return"))
+_NAMING_MACRO = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
+_LOWER_NAME = re.compile(r"[A-Za-z_]\w*[a-z]\w*")
 _GUARD = re.compile(r"_(?:H|HH|HPP|INCLUDED|H_INCLUDED)_*$")
 
 
@@ -308,6 +310,9 @@ class _Reader:
                     chosen = index - 2  # int API(name) (parameters)
         if chosen is None:
             return None
+        inner = [item[0] for item in tokens[chosen + 1:]]
+        if len(inner) == 3 and _NAMING_MACRO.fullmatch(tokens[chosen][0]) and inner[1] not in _KEYWORDS and _LOWER_NAME.fullmatch(inner[1]):
+            return inner[1], "", static, tokens[0][2]  # static CALLBACK_MACRO(name) {
         name = tokens[chosen][0]
         at = chosen - 1
         if at >= 0 and tokens[at][0] == "~":
