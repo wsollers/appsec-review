@@ -308,9 +308,10 @@ system can drop them. The publishing process itself reads an item that needs mor
 The same kind of process prepares the node and edge records of the finished graph, from 20,000 nodes and
 200,000 edges on, and joins the edges between the same two nodes into one relation, from 60,000 edges on. A
 process gets one batch at a time: up to 1,024 nodes or 8,192 edges, or fewer once their records reach 8 MiB.
-All edges of one relation stay in one batch, which can make it larger. The publishing process looks up edge
-ends and stores the results in order, so this part gains less than the number of processes suggests. The pools
-run one after the other, never together.
+All edges of one relation stay in one batch, which can make it larger. The publishing process only hands out the
+batches and stores the results in order, but it does that alone, so these pools gain less than the number of
+processes suggests. The edge record processes look up the kinds of the nodes themselves, in a table in a scratch
+file that they all map into memory. The pools run one after the other, never together.
 
 The decision is a `WORKERS_CHOSEN` entry in the pipeline log ([telemetry](../architecture/telemetry.md#memory-and-worker-counts)).
 A worker count changes only the time a step takes. It is not part of a job's configuration, input
