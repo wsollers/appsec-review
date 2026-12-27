@@ -391,12 +391,19 @@ OPEN, LIGHT = ("desk.h", "Desk::Open", "receiver_type"), ("desk.h", "Lamp::Light
     ("(static_cast<Desk*>(raw))->Open(1);", OPEN),
     ("static_cast<Desk*>(raw)->Open(1);", OPEN),
     ("Shelf::Main().Lift(1);", ("shelf.h", "Shelf::Lift", "receiver_type")),
+    ("Rack::Only().Lift(1);", ("rack.h", "Rack::Lift", "receiver_type")),
+    ("Bench::Single().Lift(1);", ("bench.h", "Bench::Lift", "receiver_type")),
 ])
 def test_call_behind_a_call_leads_to_the_class_of_the_value(body: str, expected: tuple[str, str, str]) -> None:
     graph = _graph({
         "main.cpp": f"void caller(Desk* desk, void* raw) {{\n  {body}\n}}\n", "desk.h": DESK, "other.h": OTHER,
         "single.h": "template <class T> struct Single {\n  static T& Main() {\n  }\n  void Lift(int a) {\n  }\n};\n",
-        "shelf.h": "struct Shelf : Single<Shelf> {\n  void Lift(int a) {\n  }\n};\n"})
+        "shelf.h": "struct Shelf : Single<Shelf> {\n  void Lift(int a) {\n  }\n};\n",
+        "sole.h": "template <class T> struct Sole {\n  typedef T Held;\n  static Held& Only() {\n  }\n};\n",
+        "pool.h": "template <class U> struct Pool {\n  typedef U* Held;\n};\n",
+        "mode.h": "struct Mode {\n  enum class Held : int {\n    kOn\n  };\n};\n",
+        "bench.h": "struct Bench {\n  static Bench& Single() {\n  }\n  void Lift(int a) {\n  }\n};\n",
+        "rack.h": "struct Rack : Sole<Rack> {\n  void Lift(int a) {\n  }\n};\n"})
     links = _links(graph)
     assert expected in links
     assert not [link for link in links if link[0] == "other.h"]
