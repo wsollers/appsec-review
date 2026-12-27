@@ -1766,10 +1766,10 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
 
     if not isinstance(document, Mapping) or not document:
         raise ValueError("local exclusions document must be a non-empty table")
-    unknown_top = set(document) - {"exclusions", "jobs"}
+    unknown_top = set(document) - {"exclusions", "jobs", "timeouts"}
     if unknown_top:
         raise ValueError(
-            "local exclusions may only set [exclusions], supported [jobs.<job>.exclusions], "
+            "local exclusions may only set [exclusions], [timeouts], supported [jobs.<job>.exclusions], "
             "[jobs.job_inference_security_review.settings.source_dispositions], and "
             "[jobs.job_source_history_analysis.settings.filters]; rejected: "
             + ", ".join(sorted(str(k) for k in unknown_top))
@@ -1792,6 +1792,16 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
             if not isinstance(classes, list) or not classes or not all(isinstance(item, Mapping) for item in classes):
                 raise ValueError("local exclusions [[exclusions.asset_classes]] must be a non-empty list of tables")
             keys.add("exclusions.asset_classes")
+    if "timeouts" in document:
+        table = document["timeouts"]
+        if not isinstance(table, Mapping) or not table:
+            raise ValueError("local exclusions [timeouts] must be a non-empty table")
+        # The values are checked with the other layers' ones, in parse_timeouts.
+        unknown_timeouts = set(table) - set(TimeoutSettings.__dataclass_fields__)
+        if unknown_timeouts:
+            raise ValueError("local exclusions [timeouts] rejected keys: "
+                             + ", ".join(sorted(str(k) for k in unknown_timeouts)))
+        keys.update(f"timeouts.{key}" for key in table)
     if "jobs" in document:
         jobs = document["jobs"]
         if not isinstance(jobs, Mapping) or not jobs:
@@ -1970,6 +1980,11 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                     by_name[cname] = len(cur_classes)
                     cur_classes.append(cloned)
             base_exc["asset_classes"] = cur_classes
+    if "timeouts" in exclusions_doc:
+        base_timeouts = document.setdefault("timeouts", {})
+        if not isinstance(base_timeouts, dict):
+            raise ValueError("[timeouts] must be a table")
+        base_timeouts.update(exclusions_doc["timeouts"])
     if "jobs" in exclusions_doc:
         if "jobs" not in document and set(exclusions_doc["jobs"]) <= {"job_results_repository_push"}:
             document["jobs"] = {}

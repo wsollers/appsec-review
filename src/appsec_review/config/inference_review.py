@@ -1061,6 +1061,10 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
         raise ValueError(f"{_PREFIX}.models must be a table with a default profile")
     models = {_str(name, f"{_PREFIX}.models profile name", _PROFILE): _model_profile(name, profile)
               for name, profile in sorted(models_value.items())}
+    slow = [name for name, profile in models.items() if profile.timeout_seconds >= budgets.stage_stall_seconds]
+    if budgets.stage_stall_seconds and slow:
+        raise ValueError(f"{_PREFIX}.models: timeout_seconds must be shorter than budgets.stage_stall_seconds: "
+                         + ", ".join(slow))
 
     roles_value = settings["roles"]
     if not isinstance(roles_value, Mapping):

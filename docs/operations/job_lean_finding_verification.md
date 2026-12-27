@@ -176,7 +176,7 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
       "provider": "claude-cli",
       "reasoning": "high",
       "thinking_min_output_tokens": 2048,
-      "timeout_seconds": 240
+      "timeout_seconds": "quick_model"
     }
   },
   "retry": {

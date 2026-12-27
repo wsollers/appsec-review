@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import itertools
 import math
+import os
+import signal
 import threading
 
 import pytest
 
+from appsec_review import stall
 from appsec_review.config.capacity import CapacitySettings
 from appsec_review.config.inference_review import BudgetSettings
 from appsec_review.inference import ModelRequest, ModelResult
@@ -120,6 +123,18 @@ def test_work_of_one_lane_keeps_the_other_lane_alive(tmp_path, now):
     now.seconds += LIMIT
     assert not leads.reserve(Lane.LEAD)
     assert hunt.snapshot().exhausted == leads.snapshot().exhausted == "stage_stall_seconds"
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+@pytest.mark.filterwarnings("ignore:.*multi-threaded.*fork.*:DeprecationWarning")
+def test_a_forked_child_does_not_wait_for_a_lock_of_the_parent():
+    with stall._CLOCKS_LOCK:
+        child = os.fork()
+        if child == 0:
+            signal.alarm(5)
+            work_finished()
+            os._exit(0)
+    assert os.waitpid(child, 0)[1] == 0
 
 
 def test_work_without_a_budget_of_its_own_counts(tmp_path, now):

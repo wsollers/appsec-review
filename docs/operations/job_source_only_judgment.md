@@ -159,7 +159,7 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
       "model": "claude-sonnet-5-5",
       "provider": "claude-cli",
       "reasoning": "high",
-      "timeout_seconds": 600
+      "timeout_seconds": "quick_model"
     }
   },
   "retry": {

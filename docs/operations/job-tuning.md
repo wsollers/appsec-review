@@ -119,6 +119,19 @@ stage starts no new work and records what is left as unfinished. A fixed limit f
 possible: set `deadlines.club_deadline_seconds` or `budgets.timeout_seconds` to a number of seconds. Both
 are 0 by default, which means no such limit.
 
+**One host only.** The untracked `APPSEC_REVIEW_EXCLUSIONS_FILE` (`data/local-exclusions.toml`) takes a
+`[timeouts]` table as well, with any of the seven settings. It wins over the base file and the profile, but
+not over a number that a job setting states itself:
+
+```toml
+[timeouts]
+detailed_model_seconds = 2700
+lookup_seconds = 120
+```
+
+Keep `stage_stall_seconds` longer than all attempts of one model call together (attempts times
+`detailed_model_seconds`). Otherwise the last call of a stage can end the stage while it is still retried.
+
 A changed `[timeouts]` value is an operational change: a continued run accepts it and keeps its finished
 jobs. A frozen run configuration without the table is read with the defaults above. Waiting for a free place
 at the provider isn't part of a model call's limit.
