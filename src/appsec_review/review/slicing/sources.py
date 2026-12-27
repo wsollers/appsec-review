@@ -1,7 +1,8 @@
 """``SliceSources`` over an accepted scope: the read-only data the slice strategies may use.
 
 ``AcceptedSliceSources`` answers the four ``contract.SliceSources`` questions from accepted, verified inputs
-only. Every answer is bounded per file and cached per ``(path, file_sha256)`` / ``path``:
+only. Every answer is bounded per file and cached per ``(path, file_sha256)`` / ``path``; the syntax rows, the
+largest answers, are cached within ``syntax_cache_bytes`` and read again when they had to go:
 
 * ``source_lines(path, sha)``: every line of the accepted ``source_file`` entity of ``path``, read through
   ``RetrievalCore.read_source_lines`` (target or run-bound generated-source custody, digest-verified), and
@@ -22,7 +23,7 @@ composer as inherited gaps. A ``None`` answer makes the strategy report ``not_ap
 """
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 import json
 from typing import Any
@@ -36,6 +37,8 @@ from appsec_review.review.slicing.contract import GAP_TRUNCATED
 PRODUCERS_KIND = "producer_neighborhood"
 TREE_SITTER_JOB = "job_tree_sitter_ast"
 MAX_SYNTAX_ROWS = 20000
+SYNTAX_CACHE_BYTES = 256 * 1024 * 1024
+_SYNTAX_ROW_BYTES = 5700                # one row without its text and payload text, measured
 MAX_IR_FLOWS = 2000
 _SVF_LINE_KINDS = ("points_to_set", "indirect_call_targets")
 
@@ -51,17 +54,20 @@ class AcceptedSliceSources:
     """``SliceSources`` backed by the accepted scope; ``read_source`` and ``core`` are injectable for tests."""
 
     def __init__(self, scope: AcceptedScope, *, core: Any = None, read_source: ReadSource | None = None,
-                 max_syntax_rows: int = MAX_SYNTAX_ROWS):
+                 max_syntax_rows: int = MAX_SYNTAX_ROWS, syntax_cache_bytes: int = SYNTAX_CACHE_BYTES):
         if max_syntax_rows < 1:
             raise ValueError("max_syntax_rows must be positive")
         self.scope = scope
         self._core = core
         self._read_source = read_source
         self.max_syntax_rows = max_syntax_rows
+        self.syntax_cache_bytes = syntax_cache_bytes
         self._gaps: dict[str, set[str]] = defaultdict(set)
         self._lines: dict[tuple[str, str], tuple[tuple[str, ...] | None, str | None]] = {}
         self._flows: dict[str, list[dict[str, Any]]] = {}
-        self._syntax: dict[str, list[dict[str, Any]] | None] = {}
+        self._syntax: OrderedDict[str, tuple[list[dict[str, Any]], int]] = OrderedDict()
+        self._syntax_used = 0
+        self._syntax_too_large: set[str] = set()
         self._svf: dict[str, Any] | None = None
         self._producer_shards = tuple(sorted(scope.select(
             lambda shard: shard["name"] == GRAPH_INDEX
@@ -174,19 +180,35 @@ class AcceptedSliceSources:
     def syntax_rows(self, path: str) -> Sequence[Mapping[str, Any]] | None:
         if not self._syntax_shards:
             return None
-        if path not in self._syntax:
-            self._syntax[path] = self._load_syntax(path)
-        return self._syntax[path]
+        if path in self._syntax_too_large:
+            return None
+        if path in self._syntax:
+            self._syntax.move_to_end(path)
+            return self._syntax[path][0]
+        rows, size = self._load_syntax(path)
+        if rows is None:
+            self._syntax_too_large.add(path)
+        elif size <= self.syntax_cache_bytes:
+            self._syntax[path] = rows, size
+            self._syntax_used += size
+            while self._syntax_used > self.syntax_cache_bytes:
+                self._syntax_used -= self._syntax.popitem(last=False)[1][1]
+        return rows
 
-    def _load_syntax(self, path: str) -> list[dict[str, Any]] | None:
+    def _load_syntax(self, path: str) -> tuple[list[dict[str, Any]] | None, int]:
+        """The rows and about how many bytes they take."""
         rows: dict[str, dict[str, Any]] = {}
+        size = 0
+        # CROSS JOIN keeps SQLite from starting at ``entities``: it would walk every node of the shard to save the
+        # sort, instead of the file's rows, which locations(path, entity_id) already returns in this order.
         sql = ("SELECT e.identity, e.kind, e.native_id, e.name, e.text, e.payload_json, "
                + ", ".join(f"l.{name}" for name in _LOCATION)
-               + " FROM entities e JOIN locations l ON l.entity_id = e.identity"
-               " WHERE e.kind = 'ast_node' AND l.path = ? ORDER BY e.identity LIMIT ?")
+               + " FROM locations l CROSS JOIN entities e ON e.identity = l.entity_id"
+               " WHERE l.path = ? AND e.kind = 'ast_node' ORDER BY l.entity_id LIMIT ?")
         for shard in self._syntax_shards:
             with open_shard(self.scope.run_root, shard) as database:
                 for row in database.execute(sql, (path, self.max_syntax_rows + 1)):
+                    size += _SYNTAX_ROW_BYTES + len(row["text"]) + len(row["payload_json"])
                     rows.setdefault(str(row["identity"]), {
                         "identity": row["identity"], "kind": row["kind"], "native_id": row["native_id"],
                         "name": row["name"], "text": row["text"], "payload": json.loads(row["payload_json"]),
@@ -194,8 +216,8 @@ class AcceptedSliceSources:
             if len(rows) > self.max_syntax_rows:
                 self._gaps[path].add(f"{GAP_TRUNCATED}: tree_sitter rows for {path} exceed {self.max_syntax_rows}; the "
                                "syntax strategy does not read the file")
-                return None
-        return [rows[key] for key in sorted(rows)]
+                return None, 0
+        return [rows[key] for key in sorted(rows)], size
 
 
 class UnavailableSliceSources:
