@@ -112,7 +112,8 @@ If the validation code has changed, the repair request differs and is asked live
   again because they had failed.
 - An answer that can't be recorded, for example because the disk is full, never fails the call. The log shows
   `MODEL_RECORDING_FAULT`, and that answer is asked again after a restart.
-- An answer belongs to its job and unit. A run started with `appsec-review` and one started with Dagster don't share
+- An answer belongs to its job and unit. The validation and verification cells of `job_owasp_control_assessment`
+  use each other's answers, because the cell that starts first asks for all of them. A run started with `appsec-review` and one started with Dagster don't share
   answers for jobs with units.
 - `job_independent_review_club` reuses almost nothing, because its requests contain IDs that are new in every attempt.
   Once it has finished, it is kept as a whole like any other job.

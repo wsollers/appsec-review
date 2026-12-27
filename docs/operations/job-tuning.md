@@ -333,7 +333,8 @@ A number keeps a fixed pool of that size.
 | `job_source_only_judgment` `settings.parallel_findings` | Findings judged at once. |
 | `job_lean_finding_verification` `settings.formulation_workers` | Obligation writers running at once. `settings.workers` still limits the Lean containers. |
 
-PoC writers, remediation planning and the remediation reviewers always follow the dispatcher. Their
+PoC writers, remediation planning, the remediation reviewers and both passes of `job_owasp_control_assessment`
+always follow the dispatcher. Their
 `workers` settings limit only local work: compile checks, patch application and sandbox runs.
 
 `max_candidates` of PoC generation, Lean finding verification and both remediation jobs is `"all"`. A number

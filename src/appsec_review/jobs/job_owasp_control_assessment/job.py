@@ -22,9 +22,12 @@ from appsec_review.inference import Infer
 from appsec_review.interchange import CoverageDisposition, GapCode, ProducerStatus, producer_gap
 from appsec_review.observability import PipelineLog
 from appsec_review.observability.events import MAX_RECORD_BYTES
+from appsec_review.inference.recording import share_answers_with
 from appsec_review.retrieval.core import RetrievalCore, resolve_context_manifest
 from appsec_review.retrieval.index import IndexSelection
 from appsec_review.runtime import DispatchClass, Job, TargetAccess, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.capacity import CapacityExecutor, model_slots
+from appsec_review.runtime.oom_guard import is_fail_closed_exception
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.storage.atomic import timed_fsync
 from appsec_review.owasp_workbench import (
@@ -91,11 +94,11 @@ from appsec_review.owasp_workbench.assessment import (
 )
 from appsec_review.owasp_workbench.engine import (
     DEFAULT_MAX_WORKERS,
+    MAX_OPEN_BATCHES,
     UNRESOLVED_OUTCOMES,
     batch_requires_independent_review,
     review_batches,
 )
-from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from appsec_review.owasp_workbench.evidence import EvidenceResolver, accepted_inputs
 from appsec_review.owasp_workbench.versions import implemented_parser_versions
 from appsec_review.review.scope import accept_manifest
@@ -225,9 +228,30 @@ VERIFICATION_TASKS = (*VERIFY_CELLS, "independent_review")
 DEFAULT_DAGSTER_CELL_MAX_WORKERS = 3
 DEFAULT_VERIFY_CELL_MAX_WORKERS = 4
 REDUCED_VERIFY_CELL_MAX_WORKERS = 2
-DEFAULT_VERIFY_MAX_WORKERS = 10
 REDUCED_VERIFY_MAX_WORKERS = 4
-DEFAULT_DYNAMIC_POOL_WORKERS = DYNAMIC_POOL_MAX_WORKERS
+DEFAULT_DYNAMIC_POOL_WORKERS = DYNAMIC_POOL_MAX_WORKERS  # the most an explicit `max_workers` gives
+# Upper bound for the threads of one part pool, whatever the shared capacity allows.
+MAX_PART_THREADS = 96
+# The first Dagster cell to start leads the work of all cells, so any of them may have asked.
+ANSWER_UNITS = frozenset(f"{step}.{cell}" for step in ("validation", "verification") for cell in CELLS)
+
+
+def _call_slots(live: int, waiting: int) -> int:
+    return min(MAX_PART_THREADS, model_slots(live, waiting))
+
+
+def _part_pool(limit: int | None, prefix: str) -> CapacityExecutor:
+    """Threads for model-call parts: a fixed `limit`, or as many as the shared capacity has calls for."""
+    return CapacityExecutor(_call_slots if limit is None else max(1, limit), thread_name_prefix=prefix)
+
+
+def _tightest(*limits: int | None) -> int | None:
+    fixed = [limit for limit in limits if limit is not None]
+    return max(1, min(fixed)) if fixed else None
+
+
+def _same_lane(first: Mapping[str, Any], second: Mapping[str, Any]) -> bool:
+    return all(first.get(key) == second.get(key) for key in ("provider", "model"))
 
 
 def _reduced_concurrency() -> bool:
@@ -733,6 +757,168 @@ def _read_spool_record(
     return dict(doc)
 
 
+def _claim_batch(claim_path: Path) -> bool:
+    """Take one batch for this process; the claim of a process that is gone may be taken over."""
+    claim_path.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            fd = os.open(claim_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            if _batch_claimed(claim_path):
+                return False
+            claim_path.unlink(missing_ok=True)
+            continue
+        try:
+            os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+        finally:
+            os.close(fd)
+        return True
+    return False
+
+
+def _batch_claimed(claim_path: Path) -> bool:
+    try:
+        raw = claim_path.read_text(encoding="ascii").strip()
+        if not raw:  # its owner may be between creating and writing it
+            return (time.time() - claim_path.stat().st_mtime) < 2.0
+        return _pid_alive(int(raw))
+    except (OSError, ValueError):
+        return False
+
+
+def _reviewed_result(record: Mapping[str, Any] | None,
+                     validated: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The result of a verification record, if it reviewed exactly this first pass."""
+    if record is None:
+        return None
+    result = record["result"]
+    if validated is not None and canonical_json(result.get("worker")) != canonical_json(validated.get("worker")):
+        return None
+    return dict(result)
+
+
+class _EarlyReviews:
+    """The leader's independent reviews of batches whose first pass it has just finished.
+
+    A review reads the original evidence and never the first pass's answer, so it needs nothing but
+    its own batch. The result goes to the verification spool, where the verification cells pick it
+    up; a review that fails here is left to them. A claim keeps them off a batch meanwhile.
+    """
+
+    def __init__(self, unit: UnitContext, *, settings: Mapping[str, Any], typed: Any, infer: Infer,
+                 batches: Sequence[Mapping[str, Any]],
+                 packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
+                 key_sha: str, spool_dir: Path) -> None:
+        self._unit, self._settings, self._typed, self._infer = unit, settings, typed, infer
+        self._batches, self._packages, self._key_sha = batches, packages_by_batch, key_sha
+        self._records, self._claims = spool_dir / "batches", spool_dir / "claims"
+        self._lock = threading.Lock()
+        self._held: set[int] = set()
+        self._futures: list[Any] = []
+        self._threads: ThreadPoolExecutor | None = None
+        self._parts: CapacityExecutor | None = None
+        self._own_parts: CapacityExecutor | None = None
+        self._resolver: Any = None
+        self._stopped = threading.Event()
+
+    def open(self, resolver: Any, part_pool: CapacityExecutor | None, *, limit: int | None) -> None:
+        if part_pool is None:
+            return
+        self._resolver = resolver
+        reviewer = self._settings["models"][self._typed.reviewer_profile]
+        if _same_lane(self._settings["model"], reviewer):
+            self._parts = part_pool  # queued behind the first passes that wait there
+        else:
+            self._parts = self._own_parts = _part_pool(limit, "owasp-rev-part")
+        self._threads = ThreadPoolExecutor(
+            max_workers=MAX_OPEN_BATCHES if limit is None else limit, thread_name_prefix="owasp-early-review")
+
+    def _claim_path(self, pos: int) -> Path:
+        return self._claims / f"batch_{pos:06d}.claim"
+
+    def claim(self, pos: int, record: Mapping[str, Any]) -> bool:
+        if self._threads is None or not record["launched"] or not batch_requires_independent_review(record["result"]):
+            return False
+        if not _claim_batch(self._claim_path(pos)):
+            return False
+        with self._lock:
+            self._held.add(pos)
+        return True
+
+    def _release(self, pos: int) -> None:
+        with self._lock:
+            if pos not in self._held:
+                return
+            self._held.discard(pos)
+        self._claim_path(pos).unlink(missing_ok=True)
+
+    def start(self, pos: int, record: Mapping[str, Any]) -> None:
+        assert self._threads is not None
+        self._futures.append(_submit_without_worker_scope(self._threads, self._review, pos, record["result"]))
+
+    def _review(self, pos: int, validated: Mapping[str, Any]) -> None:
+        batch = self._batches[pos]
+        path = self._records / f"batch_{pos:06d}.json"
+        try:
+            if self._stopped.is_set() or _reviewed_result(_read_spool_record(
+                    path, key_sha=self._key_sha, pos=pos, batch_id=batch["batch_id"],
+                    schema=_VERIFICATION_BATCH_SPOOL_SCHEMA), validated) is not None:
+                return
+            resolver = _clone_resolver(self._resolver)
+            try:
+                reviewed = _independent_review(
+                    self._unit, batch=batch, packages=self._packages[batch["batch_id"]], validated=validated,
+                    settings=self._settings, typed=self._typed, resolver=resolver, infer=self._infer,
+                    part_pool=self._parts, unit_id=f"verification.{CELLS[pos % len(CELLS)]}")
+            finally:
+                _close_resolver_thread_pool(resolver)
+            _atomic_spool_json(path, {
+                "schema": _VERIFICATION_BATCH_SPOOL_SCHEMA, "key_sha256": self._key_sha, "position": pos,
+                "batch_id": batch["batch_id"], "launched": True, "result": reviewed})
+        except Exception as error:
+            if is_fail_closed_exception(error):
+                raise
+            PipelineLog(self._unit.job.run_root).write(
+                "OWASP_EARLY_REVIEW_LEFT_TO_VERIFICATION", run_id=self._unit.job.run_id,
+                job_id="job_owasp_control_assessment", attempt_id=self._unit.job.attempt_id,
+                step_id="validation", task_id="independent_review",
+                details={"batch_id": batch["batch_id"], "error_class": type(error).__name__})
+        finally:
+            self._release(pos)
+
+    def finish(self) -> None:
+        """Wait for the started reviews; only a failure that must stop the review is raised."""
+        for future in list(self._futures):
+            future.result()
+
+    def close(self) -> None:
+        self._stopped.set()
+        try:
+            if self._threads is not None:
+                self._threads.shutdown(wait=True)
+        finally:
+            try:
+                if self._own_parts is not None:
+                    self._own_parts.shutdown(wait=True)
+            finally:
+                with self._lock:
+                    held = sorted(self._held)
+                for pos in held:
+                    self._release(pos)
+
+
+def _independent_review(unit: UnitContext, *, batch: Mapping[str, Any], packages: Sequence[Mapping[str, Any]],
+                        validated: Mapping[str, Any], settings: Mapping[str, Any], typed: Any, resolver: Any,
+                        infer: Infer, part_pool: CapacityExecutor | None, unit_id: str) -> dict[str, Any]:
+    reviewer = settings["models"][typed.reviewer_profile]
+    return run_batch(
+        repository_root=unit.job.repository_root, run_root=unit.job.run_root, batch=batch, packages=packages,
+        settings=typed, worker_profile=settings["model"], reviewer_profile=reviewer, fallback_profile=reviewer,
+        resolver=resolver, infer=infer, worker_result=validated["worker"],
+        validation_retrieval=validated["metrics"].get("retrieval"), part_pool=part_pool,
+        attempt_id=unit.job.attempt_id, unit_id=unit_id)
+
+
 def batch_lpt_priority(
     batch: Mapping[str, Any],
     packages: Sequence[Mapping[str, Any]] | None = None,
@@ -1201,6 +1387,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
     ):
         raise ValueError("max_workers must be a positive integer")
     cell_max_workers = DEFAULT_DYNAMIC_POOL_WORKERS if max_workers is None else max_workers
+    # None: calls in flight follow the shared model-call capacity.
+    call_limit = None if max_workers is None else min(DEFAULT_DYNAMIC_POOL_WORKERS, max_workers)
     validation_state_lock = threading.Lock()
     validation_states: dict[str, _ValidationCoordState] = {}
     def transport():
@@ -1308,6 +1496,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
 
     def make_cell(cell_id: str):
         def cell(unit: UnitContext) -> Mapping[str, Any]:
+            share_answers_with(ANSWER_UNITS)
             settings = unit.job.config.settings
             typed = parse_settings(settings)
             work = unit.output("batching.partition_work")["work"]
@@ -1337,7 +1526,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 base_resolver: Any,
                 *,
                 key_sha: str = "",
-                part_pool: PublicationThreadPoolExecutor | None = None,
+                part_pool: CapacityExecutor | None = None,
             ) -> dict[str, Any]:
                 batch = batches[pos]
                 canonical_cell = CELLS[pos % len(CELLS)]
@@ -1372,35 +1561,12 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 return {"schema": _VALIDATION_BATCH_SPOOL_SCHEMA, "key_sha256": key_sha,
                         "position": pos, "batch_id": batch["batch_id"], "launched": launched, "result": result}
 
-            def _try_claim_multiprocess(claim_path: Path) -> bool:
-                claim_path.parent.mkdir(parents=True, exist_ok=True)
-                for _ in range(2):
-                    try:
-                        fd = os.open(claim_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-                    except FileExistsError:
-                        try:
-                            owner_pid = int(claim_path.read_text(encoding="ascii").strip() or "0")
-                        except (OSError, ValueError):
-                            owner_pid = 0
-                        if owner_pid > 0 and _pid_alive(owner_pid):
-                            return False
-                        claim_path.unlink(missing_ok=True)
-                        continue
-                    try:
-                        os.write(fd, f"{os.getpid()}\n".encode("ascii"))
-                    finally:
-                        os.close(fd)
-                    return True
-                return False
-
             def _execute_work_stealing(
-                positions: Sequence[int], *, worker_limit: int, batches_dir: Path | None = None,
+                positions: Sequence[int], *, batches_dir: Path | None = None,
                 claims_dir: Path | None = None, key_sha: str = "", multiprocess: bool = False,
+                reviews: "_EarlyReviews | None" = None,
             ) -> dict[int, dict[str, Any]]:
-                if _reduced_concurrency():
-                    effective_limit = 1
-                else:
-                    effective_limit = min(DEFAULT_DYNAMIC_POOL_WORKERS, max(1, worker_limit))
+                limit = 1 if _reduced_concurrency() else call_limit
                 outcomes: dict[int, dict[str, Any]] = {}
                 remaining_positions: list[int] = []
                 for pos in positions:
@@ -1416,19 +1582,18 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     return outcomes
                 remaining_launched = sum(1 for pos in remaining_positions if _is_launched(pos))
                 base_resolver = None
-                shared_part_pool: PublicationThreadPoolExecutor | None = None
+                shared_part_pool: CapacityExecutor | None = None
                 if remaining_launched > 0 and typed.mode is AssessmentMode.ASSESSMENT:
                     base_resolver = _resolver(unit)
                     _warm_resolver(base_resolver)
-                    shared_part_pool = PublicationThreadPoolExecutor(
-                        max_workers=effective_limit,
-                        thread_name_prefix="owasp-val-part",
-                    )
+                    shared_part_pool = _part_pool(limit, "owasp-val-part")
                 try:
-                    worker_count = min(len(remaining_positions), effective_limit)
+                    worker_count = min(len(remaining_positions), MAX_OPEN_BATCHES if limit is None else limit)
                     use_pool = (typed.mode is AssessmentMode.ASSESSMENT
                                 and remaining_launched > 1
                                 and worker_count > 1)
+                    if reviews is not None and use_pool:
+                        reviews.open(base_resolver, shared_part_pool, limit=limit)
 
                     def _process_one(pos: int) -> dict[str, Any] | None:
                         if batches_dir is not None:
@@ -1439,14 +1604,19 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                                 return existing
                         claim_path = (claims_dir / f"batch_{pos:06d}.claim"
                                       if (multiprocess and claims_dir is not None) else None)
-                        if claim_path is not None and not _try_claim_multiprocess(claim_path):
+                        if claim_path is not None and not _claim_batch(claim_path):
                             return None
                         try:
                             record = _evaluate_position(
                                 pos, base_resolver, key_sha=key_sha, part_pool=shared_part_pool,
                             )
+                            # Claimed before the first pass is visible, so that no verification cell
+                            # starts the same review.
+                            review = reviews is not None and reviews.claim(pos, record)
                             if batches_dir is not None:
                                 _atomic_spool_json(batches_dir / f"batch_{pos:06d}.json", record)
+                            if review:
+                                reviews.start(pos, record)
                             return record
                         finally:
                             if claim_path is not None:
@@ -1509,19 +1679,25 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                                     outcomes[pos] = rec
                                     break
                                 time.sleep(0.02)
+                        if reviews is not None:
+                            reviews.finish()
                     return outcomes
                 finally:
                     try:
-                        if shared_part_pool is not None:
-                            shared_part_pool.shutdown(wait=True)
+                        if reviews is not None:
+                            reviews.close()
                     finally:
-                        if base_resolver is not None:
-                            _close_resolver_core(base_resolver)
+                        try:
+                            if shared_part_pool is not None:
+                                shared_part_pool.shutdown(wait=True)
+                        finally:
+                            if base_resolver is not None:
+                                _close_resolver_core(base_resolver)
 
             attempt_root = getattr(unit.job, "attempt_root", None)
             if attempt_root is None:
                 lpt_assigned = lpt_sort_positions(assigned_positions, batches, packages_by_batch)
-                local_outcomes = _execute_work_stealing(lpt_assigned, worker_limit=cell_max_workers)
+                local_outcomes = _execute_work_stealing(lpt_assigned)
                 cell_records = [local_outcomes[pos] for pos in assigned_positions]
             else:
                 orchestration = getattr(unit.job, "orchestration", None) or {}
@@ -1540,11 +1716,11 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     range(len(batches)), batches, packages_by_batch
                 )
                 if is_multiprocess:
-                    mp_worker_limit = (
-                        DEFAULT_DYNAMIC_POOL_WORKERS
-                        if max_workers is None
-                        else min(DEFAULT_DYNAMIC_POOL_WORKERS, max(1, cell_max_workers))
-                    )
+                    reviews = None if _reduced_concurrency() or typed.mode is not AssessmentMode.ASSESSMENT else (
+                        _EarlyReviews(
+                            unit, settings=settings, typed=typed, infer=transport(), batches=batches,
+                            packages_by_batch=packages_by_batch, key_sha=key_sha,
+                            spool_dir=Path(attempt_root) / "metadata" / "verification-spool" / key_sha[:24]))
                     leader_lock_path = spool_dir / "leader.lock"
                     spool_key = str(spool_dir.resolve())
                     assigned_outcomes: dict[int, dict[str, Any]] = {}
@@ -1567,11 +1743,11 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                             try:
                                 mp_outcomes = _execute_work_stealing(
                                     ordered_positions,
-                                    worker_limit=mp_worker_limit,
                                     batches_dir=batches_dir,
                                     claims_dir=claims_dir,
                                     key_sha=key_sha,
                                     multiprocess=True,
+                                    reviews=reviews,
                                 )
                                 for pos in assigned_positions:
                                     if pos in mp_outcomes:
@@ -1640,8 +1816,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                                 all_records = tuple(reused_records)
                             else:
                                 sp_outcomes = _execute_work_stealing(
-                                    ordered_positions, worker_limit=cell_max_workers,
-                                    batches_dir=None, key_sha=key_sha, multiprocess=False)
+                                    ordered_positions, batches_dir=None, key_sha=key_sha, multiprocess=False)
                                 all_records = tuple(sp_outcomes[pos] for pos in range(len(batches)))
                                 _atomic_spool_json(stamp_path, {
                                     "schema": _VALIDATION_STAMP_SCHEMA, "key_sha256": key_sha,
@@ -1697,7 +1872,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         unit: UnitContext,
         batches_to_review: Sequence[Mapping[str, Any]],
         *,
-        worker_cap: int,
+        worker_cap: int | None,
     ) -> tuple[list[dict[str, Any]], tuple[dict[str, Any], ...]]:
         settings = unit.job.config.settings
         typed = parse_settings(settings)
@@ -1715,16 +1890,13 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 for idx, item in enumerate(all_work_batches)
             }
             packages_by_batch = unit.output("batching.build_packages")["packages"]
-            verify_workers = max(1, worker_cap if max_workers is None else min(max_workers, worker_cap))
+            verify_workers = _tightest(worker_cap, max_workers)
             needs_review = any(batch_requires_independent_review(batch) for batch in items)
             base_resolver = _resolver(unit) if needs_review else None
-            review_part_pool: PublicationThreadPoolExecutor | None = None
+            review_part_pool: CapacityExecutor | None = None
             if base_resolver is not None:
                 _warm_resolver(base_resolver)
-                review_part_pool = PublicationThreadPoolExecutor(
-                    max_workers=max(1, verify_workers),
-                    thread_name_prefix="owasp-rev-part",
-                )
+                review_part_pool = _part_pool(verify_workers, "owasp-rev-part")
             try:
                 def review(batch: Mapping[str, Any]) -> Mapping[str, Any]:
                     if not batch_requires_independent_review(batch):
@@ -1732,23 +1904,10 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     bid = batch["batch_id"]
                     batch_resolver = _clone_resolver(base_resolver)
                     try:
-                        return run_batch(
-                            repository_root=unit.job.repository_root,
-                            run_root=unit.job.run_root,
-                            batch=batches_by_id[bid],
-                            packages=packages_by_batch[bid],
-                            settings=typed,
-                            worker_profile=settings["model"],
-                            reviewer_profile=settings["models"][typed.reviewer_profile],
-                            fallback_profile=settings["models"][typed.reviewer_profile],
-                            resolver=batch_resolver,
-                            infer=transport(),
-                            worker_result=batch["worker"],
-                            validation_retrieval=batch["metrics"].get("retrieval"),
-                            part_pool=review_part_pool,
-                            attempt_id=unit.job.attempt_id,
-                            unit_id=unit.unit_id,
-                        )
+                        return _independent_review(
+                            unit, batch=batches_by_id[bid], packages=packages_by_batch[bid], validated=batch,
+                            settings=settings, typed=typed, resolver=batch_resolver, infer=transport(),
+                            part_pool=review_part_pool, unit_id=unit.unit_id)
                     finally:
                         _close_resolver_thread_pool(batch_resolver)
 
@@ -1763,7 +1922,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 lpt_reviewed = review_batches(
                     [items[idx] for idx in lpt_indices],
                     reviewer=review,
-                    max_workers=verify_workers,
+                    max_workers=MAX_OPEN_BATCHES if verify_workers is None else verify_workers,
                     use_worker_scope=False,
                 )
                 reviewed_by_idx = dict(zip(lpt_indices, lpt_reviewed, strict=True))
@@ -1791,7 +1950,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         all_work_batches: Sequence[Mapping[str, Any]],
         assigned_positions: Sequence[int],
         own_val_batches: Sequence[Mapping[str, Any]],
-        worker_cap: int,
+        worker_cap: int | None,
     ) -> list[dict[str, Any]]:
         settings = unit.job.config.settings
         typed = parse_settings(settings)
@@ -1817,7 +1976,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         ver_claims_dir = ver_spool_dir / "claims"
         ver_leader_lock = ver_spool_dir / "leader.lock"
         ver_spool_key = str(ver_spool_dir.resolve())
-        verify_workers = max(1, worker_cap if max_workers is None else min(max_workers, worker_cap))
+        verify_workers = _tightest(worker_cap, max_workers)
         ordered_positions = lpt_sort_positions(
             range(len(all_work_batches)), all_work_batches, packages_by_batch
         )
@@ -1834,23 +1993,27 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             )
             return doc["result"] if doc is not None else None
 
+        def _validated(pos: int) -> bool:
+            return pos in own_by_pos or (val_batches_dir / f"batch_{pos:06d}.json").is_file()
+
+        def _read_review(pos: int, val_b: Mapping[str, Any]) -> dict[str, Any] | None:
+            return _reviewed_result(_read_spool_record(
+                ver_batches_dir / f"batch_{pos:06d}.json", key_sha=key_sha, pos=pos,
+                batch_id=all_work_batches[pos]["batch_id"], schema=_VERIFICATION_BATCH_SPOOL_SCHEMA), val_b)
+
+        def _review_in_progress(pos: int) -> bool:
+            return _batch_claimed(ver_claims_dir / f"batch_{pos:06d}.claim")
+
         def _read_ready_assigned(target_outcomes: dict[int, dict[str, Any]]) -> None:
             for pos in assigned_positions:
                 if pos in target_outcomes:
                     continue
-                bid = all_work_batches[pos]["batch_id"]
-                cached = _read_spool_record(
-                    ver_batches_dir / f"batch_{pos:06d}.json",
-                    key_sha=key_sha,
-                    pos=pos,
-                    batch_id=bid,
-                    schema=_VERIFICATION_BATCH_SPOOL_SCHEMA,
-                )
+                val_b = own_by_pos[pos]
+                cached = _read_review(pos, val_b)
                 if cached is not None:
-                    target_outcomes[pos] = dict(cached["result"])
+                    target_outcomes[pos] = cached
                     continue
-                val_b = _load_val_batch(pos)
-                if val_b is not None and not batch_requires_independent_review(val_b):
+                if not batch_requires_independent_review(val_b):
                     target_outcomes[pos] = dict(val_b)
 
         assigned_outcomes: dict[int, dict[str, Any]] = {}
@@ -1858,59 +2021,28 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         if len(assigned_outcomes) == len(assigned_positions):
             return [assigned_outcomes[pos] for pos in assigned_positions]
 
-        def _try_claim(claim_path: Path) -> bool:
-            claim_path.parent.mkdir(parents=True, exist_ok=True)
-            for _ in range(2):
-                try:
-                    fd = os.open(claim_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-                except FileExistsError:
-                    try:
-                        owner_pid = int(claim_path.read_text(encoding="ascii").strip() or "0")
-                    except (OSError, ValueError):
-                        owner_pid = 0
-                    if owner_pid > 0 and _pid_alive(owner_pid):
-                        return False
-                    claim_path.unlink(missing_ok=True)
-                    continue
-                try:
-                    os.write(fd, f"{os.getpid()}\n".encode("ascii"))
-                finally:
-                    os.close(fd)
-                return True
-            return False
-
         def _run_as_verification_leader() -> dict[int, dict[str, Any]]:
             res_lock = threading.Lock()
             base_resolver_box: list[Any] = []
-            part_pool_box: list[PublicationThreadPoolExecutor] = []
+            part_pool_box: list[CapacityExecutor] = []
 
-            def _ensure_resources() -> tuple[Any, PublicationThreadPoolExecutor]:
+            def _ensure_resources() -> tuple[Any, CapacityExecutor]:
                 with res_lock:
                     if not base_resolver_box:
                         res = _resolver(unit)
                         _warm_resolver(res)
-                        pool = PublicationThreadPoolExecutor(
-                            max_workers=max(1, verify_workers),
-                            thread_name_prefix="owasp-rev-part",
-                        )
                         base_resolver_box.append(res)
-                        part_pool_box.append(pool)
+                        part_pool_box.append(_part_pool(verify_workers, "owasp-rev-part"))
                     return base_resolver_box[0], part_pool_box[0]
 
             def _process_one(pos: int) -> dict[str, Any] | None:
                 bid = all_work_batches[pos]["batch_id"]
-                existing = _read_spool_record(
-                    ver_batches_dir / f"batch_{pos:06d}.json",
-                    key_sha=key_sha,
-                    pos=pos,
-                    batch_id=bid,
-                    schema=_VERIFICATION_BATCH_SPOOL_SCHEMA,
-                )
-                if existing is not None:
-                    return dict(existing["result"])
                 val_b = _load_val_batch(pos)
                 if val_b is None:
                     return None
+                existing = _read_review(pos, val_b)
+                if existing is not None:
+                    return existing
                 if not batch_requires_independent_review(val_b):
                     passthrough = dict(val_b)
                     _atomic_spool_json(
@@ -1926,39 +2058,20 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     )
                     return passthrough
                 claim_path = ver_claims_dir / f"batch_{pos:06d}.claim"
-                if not _try_claim(claim_path):
+                if not _claim_batch(claim_path):
                     return None
                 try:
-                    recheck = _read_spool_record(
-                        ver_batches_dir / f"batch_{pos:06d}.json",
-                        key_sha=key_sha,
-                        pos=pos,
-                        batch_id=bid,
-                        schema=_VERIFICATION_BATCH_SPOOL_SCHEMA,
-                    )
+                    recheck = _read_review(pos, val_b)
                     if recheck is not None:
-                        return dict(recheck["result"])
+                        return recheck
                     base_res, part_pool = _ensure_resources()
                     batch_res = _clone_resolver(base_res)
                     canonical_cell = CELLS[pos % len(CELLS)]
                     try:
-                        reviewed = run_batch(
-                            repository_root=unit.job.repository_root,
-                            run_root=unit.job.run_root,
-                            batch=batches_by_id[bid],
-                            packages=packages_by_batch[bid],
-                            settings=typed,
-                            worker_profile=settings["model"],
-                            reviewer_profile=settings["models"][typed.reviewer_profile],
-                            fallback_profile=settings["models"][typed.reviewer_profile],
-                            resolver=batch_res,
-                            infer=transport(),
-                            worker_result=val_b["worker"],
-                            validation_retrieval=val_b["metrics"].get("retrieval"),
-                            part_pool=part_pool,
-                            attempt_id=unit.job.attempt_id,
-                            unit_id=f"verification.{canonical_cell}",
-                        )
+                        reviewed = _independent_review(
+                            unit, batch=batches_by_id[bid], packages=packages_by_batch[bid], validated=val_b,
+                            settings=settings, typed=typed, resolver=batch_res, infer=transport(),
+                            part_pool=part_pool, unit_id=f"verification.{canonical_cell}")
                     finally:
                         _close_resolver_thread_pool(batch_res)
                     _atomic_spool_json(
@@ -1979,28 +2092,15 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             try:
                 outcomes: dict[int, dict[str, Any]] = {}
                 queued_or_done: set[int] = set()
-                for pos in ordered_positions:
-                    bid = all_work_batches[pos]["batch_id"]
-                    cached = _read_spool_record(
-                        ver_batches_dir / f"batch_{pos:06d}.json",
-                        key_sha=key_sha,
-                        pos=pos,
-                        batch_id=bid,
-                        schema=_VERIFICATION_BATCH_SPOOL_SCHEMA,
-                    )
-                    if cached is not None:
-                        outcomes[pos] = dict(cached["result"])
-                        queued_or_done.add(pos)
-
                 if len(queued_or_done) < len(all_work_batches):
-                    if verify_workers <= 1:
+                    if verify_workers == 1:
                         while True:
                             val_alive = _spool_leader_alive(val_leader_lock)
                             progressed = False
                             for pos in ordered_positions:
                                 if pos in outcomes:
                                     continue
-                                if _load_val_batch(pos) is None:
+                                if _review_in_progress(pos):
                                     continue
                                 rec = _process_one(pos)
                                 if rec is not None:
@@ -2024,7 +2124,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                             for pos in ordered_positions:
                                 if pos in queued_or_done:
                                     continue
-                                if _load_val_batch(pos) is not None:
+                                if not _review_in_progress(pos) and _validated(pos):
                                     queued_or_done.add(pos)
                                     ready_queue.append(pos)
                                     added += 1
@@ -2057,7 +2157,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                                         cond.notify_all()
                                     raise
 
-                        pool_size = min(max(1, len(all_work_batches) - len(outcomes)), verify_workers)
+                        pool_size = min(max(1, len(all_work_batches) - len(outcomes)),
+                                        MAX_OPEN_BATCHES if verify_workers is None else verify_workers)
                         with ThreadPoolExecutor(
                             max_workers=pool_size, thread_name_prefix="owasp-verify"
                         ) as pool:
@@ -2149,6 +2250,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
 
     def make_verify_cell(cell_id: str):
         def verify_cell(unit: UnitContext) -> Mapping[str, Any]:
+            share_answers_with(ANSWER_UNITS)
             settings = unit.job.config.settings
             typed = parse_settings(settings)
             own_val_batches = list(unit.output(f"validation.{cell_id}")["batch_results"])
@@ -2157,7 +2259,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             if _reduced_concurrency():
                 cell_verify_cap = REDUCED_VERIFY_CELL_MAX_WORKERS if is_multiprocess else 1
             else:
-                cell_verify_cap = DEFAULT_DYNAMIC_POOL_WORKERS
+                cell_verify_cap = None
             attempt_root = getattr(unit.job, "attempt_root", None)
             all_work_batches = list(unit.output("batching.partition_work")["work"]["batches"])
             index = CELLS.index(cell_id)
@@ -2243,7 +2345,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                         extra_gap_reasons.append(reason)
         else:
             batches = [batch for cell in CELLS for batch in unit.output(f"validation.{cell}")["batch_results"]]
-            verify_cap = REDUCED_VERIFY_MAX_WORKERS if _reduced_concurrency() else DEFAULT_VERIFY_MAX_WORKERS
+            verify_cap = REDUCED_VERIFY_MAX_WORKERS if _reduced_concurrency() else None
             reviewed_batches, verified = _verify_batch_slice(
                 unit,
                 batches,

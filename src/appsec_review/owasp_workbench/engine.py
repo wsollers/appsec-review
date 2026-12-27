@@ -729,6 +729,9 @@ def assess_batch(batch: Mapping[str, Any], packages: Sequence[Mapping[str, Any]]
 
 
 DEFAULT_MAX_WORKERS = 6
+# Batches open at one time. Their threads only plan parts and wait for them: the model calls are
+# limited by the part pool and the shared model-call capacity, not by this number.
+MAX_OPEN_BATCHES = 24
 
 
 def _reduced_concurrency() -> bool:
@@ -799,7 +802,7 @@ def review_batches(
     if use_worker_scope:
         effective_workers = min(max_workers, 2 if _reduced_concurrency() else 6)
     else:
-        effective_workers = min(max_workers, 4 if _reduced_concurrency() else 10)
+        effective_workers = min(max_workers, 4 if _reduced_concurrency() else MAX_OPEN_BATCHES)
     items = list(batch_results)
     if not items:
         return []

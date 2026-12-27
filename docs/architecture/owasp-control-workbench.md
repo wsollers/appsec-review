@@ -205,7 +205,7 @@ component, while the `copilot-prod-neon*`, `copilot-prod-hybrid` and `copilot-pr
 `max_source_lines = 800`, `max_queries = 24`, `max_evidence_per_component = 400`, and `max_subjects_per_control = 32` over
 slimmed package context and right-sized Gemini slices, execute split request parts in parallel,
 rescue timed-out Gemini batches onto `gpt-6.3-astra`, dispatch `validation` cells over a dynamic
-work-stealing `deque`, run the blinded reviewer on up to `10` parallel workers, and record
+work-stealing `deque`, review each batch as soon as its own first pass is done, and record
 assessor/reviewer dissent only when the two roles hold opposing polarities. A Copilot request that the
 model refuses goes to the [refusal fallback models](review-inference-and-guidance.md), not to the rescue model.
 The existing source-line, evidence and subject limits still bound dispatched work.
@@ -351,7 +351,16 @@ result with zero assessed target controls and an empty production control-gap pr
 ## Publication, downstream use and resumability
 
 Four configured worker cells receive deterministic batch partitions across the `owasp_validator` pool, followed
-by independent review, exactly-once join and immutable publication. Every selected control ×
+by independent review, exactly-once join and immutable publication. Under Dagster the first validation cell to
+start leads the work of all four. It keeps up to `24` batches open (`MAX_OPEN_BATCHES`; their threads only plan
+request parts and wait), and the number of parts sent at once follows the
+[shared model-call capacity](../operations/job-tuning.md#how-many-calls-and-workers-run-at-once): it grows while
+calls succeed and drops when a provider refuses, and a refused part is sent again by the dispatcher, not lost.
+The leader also starts the independent review of a batch when that batch's first pass is done, behind the first
+passes still waiting for the same model. The reviewer reads the original evidence and never the first answer, so
+the order changes nothing in its request. The verification cells pick up these reviews from the attempt's
+verification spool, accept one only for exactly the first pass they have, and do what is missing themselves.
+Results are ordered by row, never by completion. Every selected control ×
 component row must occur exactly once; a missing, duplicate or unexpected row blocks the join.
 A failed cell retains named gaps without erasing successful siblings.
 After request splitting, each model attempt records its part and row membership. Row dispatch and

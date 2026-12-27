@@ -4,7 +4,8 @@ APPSEC_REVIEW_MODEL_RECORDING selects what happens to the model calls of a job u
 
 - empty: nothing is recorded or reused.
 - `reuse`: every answer is recorded, and a request that is exactly identical to one of an earlier
-  attempt of the same run, job and unit gets that answer instead of a provider call. Files hold the
+  attempt of the same run, job and unit gets that answer instead of a provider call. Units that take
+  work from a common queue may use each other's answers (`share_answers_with`). Files hold the
   answer and the request's hash: <run>/data/inference-recordings/<job>/<2 hex>/<key>.<ordinal>.json.
 - `renew`: like `reuse`, but no answer of an earlier attempt is used, now or by any later attempt.
 - `record`: like `reuse`, but each file also holds the full request, directly in the job folder,
@@ -38,7 +39,7 @@ usage. Failed replay requests belong to the replaying run, not the immutable sou
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
@@ -142,6 +143,7 @@ class _Scope:
     attempt_id: str
     unit_id: str
     events: Callable[..., None] | None
+    peers: frozenset[str] = frozenset()
     counts: Counter = field(default_factory=Counter)
     replay_root: Path | None = None
     origins: dict[Path, str | None] = field(default_factory=dict)
@@ -222,6 +224,17 @@ def _current() -> _Scope | None:
         with _lock:
             scope = _active[0] if len(_active) == 1 else None
     return scope
+
+
+def share_answers_with(unit_ids: Iterable[str]) -> None:
+    """The current unit may also use answers that these units of its own job recorded.
+
+    For units that take work from a common queue: which of them asks a question is chance, so a
+    restarted attempt would otherwise find only the answers of the unit that happens to lead again.
+    """
+    scope = _scope.get()
+    if scope is not None:
+        scope.peers = frozenset(unit_ids)
 
 
 def answer_rejected(reason: str = "invalid") -> None:
@@ -666,8 +679,10 @@ def _usable(scope: _Scope, store: _Store, shard: _Shard, path: Path, key: str,
         return None
     if not _seal_holds(document):
         raise ExecutionContractError("model recording was changed after publication")
-    if (document["run_id"], document["job_id"], document["unit_id"], document["key"], document["sequence"],
-            document["origin"]) != (scope.run_id, scope.job_id, scope.unit_id, key, sequence, store.origin):
+    if (document["run_id"], document["job_id"], document["key"], document["sequence"],
+            document["origin"]) != (scope.run_id, scope.job_id, key, sequence, store.origin):
+        return None
+    if document["unit_id"] != scope.unit_id and document["unit_id"] not in scope.peers:
         return None
     if (_attempt_number(document["attempt_id"]) < store.first_attempt or path in shard.rejected
             or document["redacted"]):
