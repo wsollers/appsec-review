@@ -670,7 +670,7 @@ def test_a_receipt_replaces_the_hash_until_the_file_changes(tmp_path: Path, monk
 def test_projection_counts_only_located_ast_rows_with_a_block() -> None:
     import sqlite3
 
-    from appsec_review.retrieval.core import _projection_counts
+    from appsec_review.retrieval.shard_counts import projection_counts
     from appsec_review.retrieval.syntax_contract import CFG_SCHEMA, SCHEMA as SYNTAX_SCHEMA
 
     cfg, syntax = {"schema": CFG_SCHEMA}, {"schema": SYNTAX_SCHEMA, "source_identity": "s"}
@@ -693,4 +693,4 @@ def test_projection_counts_only_located_ast_rows_with_a_block() -> None:
             if located:
                 database.execute("INSERT INTO locations VALUES (?)", (str(number),))
         shard = {"name": "analysis", "producer": {"job": "job_tree_sitter_ast"}}
-        assert _projection_counts(database, shard) == (("cfg_function", 2), ("syntax", 2))
+        assert projection_counts(database, shard) == (("cfg_function", 2), ("syntax", 2))

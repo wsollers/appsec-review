@@ -56,6 +56,7 @@ from appsec_review.retrieval.router import (
     make_cached_query_entry,
     summarize_shard_coverage_gaps,
 )
+from appsec_review.retrieval.shard_counts import shard_counts
 from appsec_review.retrieval.source_text import SourceEncodingError, decode_source_text
 from appsec_review.stall import work_finished
 from appsec_review.storage import RunStore, file_sha256
@@ -889,31 +890,6 @@ class _PooledConnectionProxy:
         setattr(self._require_open(), name, value)
 
 
-def _projection_counts(database: sqlite3.Connection, shard: Mapping[str, Any]) -> tuple[tuple[str, int], ...]:
-    # Count queryable rows, not generic AST or inventory entities from a different producer.
-    from .syntax_contract import CFG_SCHEMA, SCHEMA as SYNTAX_SCHEMA
-
-    name = shard["name"]
-    if name == "analysis" and shard.get("producer", {}).get("job") == "job_tree_sitter_ast":
-        # Nearly every row is an AST node and few carry either block: read the table once in its own order
-        # (the "+" keeps the kind index out) and look up the location of a matching row only.
-        cfg, syntax = database.execute(
-            "SELECT count(*) FILTER (WHERE json_extract(e.payload_json, '$.cfg.schema')=?1), "
-            "count(*) FILTER (WHERE json_extract(e.payload_json, '$.syntax.schema')=?2 "
-            "AND json_type(e.payload_json, '$.syntax.source_identity')='text') "
-            "FROM entities e CROSS JOIN locations l ON e.identity=l.entity_id WHERE +e.kind='ast_node' "
-            "AND (json_extract(e.payload_json, '$.cfg.schema')=?1 "
-            "OR json_extract(e.payload_json, '$.syntax.schema')=?2)",
-            (CFG_SCHEMA, SYNTAX_SCHEMA)).fetchone()
-        return (("cfg_function", cfg), ("syntax", syntax))
-    if name == "inventory":
-        count, = database.execute(
-            "SELECT count(*) FROM entities WHERE json_extract(payload_json, '$.job_id')='job_sanitizer_build' "
-            "AND json_extract(payload_json, '$.record_type')='sanitizer_readiness'").fetchone()
-        return (("sanitizer_readiness", count),)
-    return ()
-
-
 class RetrievalCore:
     """Read immutable shards for exactly one accepted run and manifest set."""
 
@@ -1250,8 +1226,11 @@ class RetrievalCore:
                         with closing(self._database(shard, deadline)) as database:
                             prepare_unresolved_sites(self, shard, database)
 
-    def warm_shard_digests(self, *, max_workers: int = 4) -> None:
-        """Pre-verify shard digests and snapshot counts in an active ``validation_scope`` outside per-query deadlines."""
+    def warm_shard_digests(self, *, max_workers: int = 4, counts: bool = True) -> None:
+        """Pre-verify shard digests and snapshot counts in an active ``validation_scope`` outside per-query deadlines.
+
+        Only the dataset inventory needs the counts. A caller that never asks for it passes ``counts=False``.
+        """
         from appsec_review.storage.shared import PublicationThreadPoolExecutor, safe_path
         from appsec_review.storage.validation import current_validation
 
@@ -1263,7 +1242,7 @@ class RetrievalCore:
         if all(
             (c := self._shard_cache.get(_shard_key(shard))) is not None
             and c.snapshot is not None
-            and c.snapshot.kind_counts is not None
+            and (not counts or c.snapshot.kind_counts is not None)
             for shard in shards
         ):
             for shard in shards:
@@ -1283,7 +1262,7 @@ class RetrievalCore:
             if not path.is_file():
                 return
             try:
-                with self._routed_read(shard, self.clock() + OPEN_LIMIT_S, counts=True):
+                with self._routed_read(shard, self.clock() + OPEN_LIMIT_S, counts=counts):
                     pass
             finally:
                 if workers > 1:
@@ -1671,9 +1650,8 @@ class RetrievalCore:
                 if build_counts:
                     assert database is not None
                     with phase("sqlite"), activity("sqlite.read", path=path):
-                        kinds = tuple((k, n) for k, n in database.execute(
-                            "SELECT kind, count(*) FROM entities GROUP BY kind ORDER BY kind"))
-                        snapshot = replace(snapshot, kind_counts=kinds, projection_counts=_projection_counts(database, shard))
+                        kinds, projections = shard_counts(self.run_root, path, shard, database, wait=work is None)
+                        snapshot = replace(snapshot, kind_counts=kinds, projection_counts=projections)
                 self._check_deadline(deadline, shard=shard)
                 with activity("file.metadata", path=path):
                     if before != _file_stamp(path):

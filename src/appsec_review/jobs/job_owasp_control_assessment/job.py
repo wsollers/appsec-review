@@ -636,7 +636,7 @@ def _warm_resolver(resolver: Any) -> None:
     core = getattr(resolver, "core", None)
     warm = getattr(core, "warm_shard_digests", None)
     if callable(warm):
-        warm()
+        warm(counts=False)  # The assessment never asks for the dataset inventory.
 
 
 def _close_resolver_core(resolver: Any) -> None:
