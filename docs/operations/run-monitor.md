@@ -105,6 +105,13 @@ status command, names its observation time and resolves conflicting evidence exp
   jobs do not become new token usage. No subscription pricing or token-to-credit multiplier is used.
   A pre-dispatch refusal/cancellation stays in its hash-only execution receipt and is not a fresh
   model call; the monitor does not traverse those receipts to invent a provider call count.
+- "Inference review cost so far" splits the cost of `job_inference_security_review` by lane: first check,
+  lead review, hunt review, attack chains, club verification, and `other` (hunt planner, comparison of
+  approved questions). It is `effectiveness_funnel.costs.inference_lanes` in the JSON. Each poll adds it up
+  from the run's completed model calls, which are logged as each call ends, so a crash loses nothing
+  and the review waits for nothing. Prices are the rate card in `observability/funnel.py`, not a bill,
+  for the model that answered. All attempts of the run count; calls still running do not. A `+` means
+  that some calls reported no usage or have no price, so the real cost is higher.
 - Input/output/cache/reasoning usage is included only when explicitly measured as nonnegative
   integers. Missing values remain null with measured/missing counts and reasons. `known_sum` is
   a lower bound whenever calls or usage are incomplete; zero is not manufactured for no measurements.
