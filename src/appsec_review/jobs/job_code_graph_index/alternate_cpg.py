@@ -57,6 +57,9 @@ from appsec_review.graph.contract import SourceClass
 from appsec_review.config.declared_entry_points import DeclaredEntryPoint
 from appsec_review.jobs.artifacts import TREE_SITTER_ACCEPTANCE
 from appsec_review.jobs.job_code_graph_index.build_membership import NOT_COMPILED
+from appsec_review.jobs.job_code_graph_index.call_targets import (
+    COMPILER, FREE_FUNCTION, MAX_TARGETS, NAME_ONLY, QUALIFIED, CallTargets, plain_name,
+)
 from appsec_review.jobs.job_code_graph_index.cpg_spill import (
     BucketSpill,
     DigestTable,
@@ -1343,12 +1346,17 @@ def synthesize_alternate_cpg(
     uncompiled_files: Collection[str] = frozenset(),
     declared_entries: Sequence[DeclaredEntryPoint] = (),
     read_declared_source: Callable[[str], bytes] | None = None,
+    source_files: Collection[str] = (),
+    builds_of_file: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """Build the universal Alternate CPG across all 9 target languages.
 
     A C or C++ function in one of ``uncompiled_files`` (see ``build_membership.uncompiled_files``) is kept,
     but neither its name nor a route signal makes it an entry point, and neither does an entry of the
     operator's list. ``declared_entries`` is that list; ``read_declared_source`` returns the bytes of a source file.
+
+    ``source_files`` are the files it can return. Those in C and C++ are read to find the target of a call
+    that no compiler-based tool resolved. ``builds_of_file`` is explained at ``build_membership.builds_of_files``.
 
     With ``spill`` the graph is kept in scratch files and ``nodes``/``edges`` of the result are
     read-only sequences over them, valid while the scratch directory exists. Each source file must
@@ -1745,6 +1753,7 @@ def synthesize_alternate_cpg(
         occurrence: str | None = None,
         evidence: Mapping[str, Any] | None = None,
         store: Any = None,
+        also: Sequence[str] = (),
     ) -> str:
         key_payload: dict[str, Any] = {
             "kind": edge_kind,
@@ -1767,7 +1776,7 @@ def synthesize_alternate_cpg(
         ]
         if edge_id in store:
             existing = store[edge_id]
-            existing["producers"] = sorted({*existing["producers"], producer})
+            existing["producers"] = sorted({*existing["producers"], producer, *also})
             existing["resolution_tier"] = _merge_tier(existing["producers"])
             if evidence and dict(evidence) not in existing["evidence"]:
                 existing["evidence"].append(dict(evidence))
@@ -1796,9 +1805,9 @@ def synthesize_alternate_cpg(
             "line": edge_line,
             "variable": variable,
             "callee_name": callee_name,
-            "resolution_tier": _merge_tier([producer]),
+            "resolution_tier": _merge_tier([producer, *also]),
             "guard_dominators": cleaned_doms,
-            "producers": [producer],
+            "producers": sorted({producer, *also}),
             "location": dict(location) if location else None,
             "occurrence": occurrence,
             "evidence": [dict(evidence)] if evidence else [],
@@ -1809,6 +1818,7 @@ def synthesize_alternate_cpg(
             calls_edge_index[(source_id, target_id, norm_p)].append(edge_id)
         return edge_id
 
+    call_targets = CallTargets(nodes_by_id, fns_by_lang_name, fns_by_path, read_declared_source, builds_of_file)
     ts_cfg_node_map: dict[str, str] = {}
     route_lines_by_path: dict[str, set[int]] = defaultdict(set)
     for ts_file in _consume_seq(tree_sitter_files):
@@ -2964,6 +2974,11 @@ def synthesize_alternate_cpg(
                     "location": fact_loc_clean,
                     "guard_dominators": doms, "is_entrypoint": False,
                 }
+                dispatch = callee.get("dispatch")
+                if fact_producer in {"codeql", "clangd"} and callee_name and (
+                        dispatch == "external_undefined" or (callee.get("symbol") and dispatch != "unresolved_indirect")):
+                    call_targets.settle(fpath, sline, loc_sc, _simple_symbol(plain_name(callee_name)), fact_producer,
+                                        display=callee_name)
                 unres_site = (
                     f"{fpath}:{sline}" + (f" ({fid})" if fid else "")
                     if fpath and fpath != "unknown"
@@ -3219,6 +3234,11 @@ def synthesize_alternate_cpg(
                 calls_at_site[(call_target, *call_site)].append((call_id, call_edge["source_id"]))
         if call_edge.get("line") and any(p in {"codeql", "clangd"} for p in call_edge["producers"]):
             sem_calls_by_path_line[(call_edge.get("path"), int(call_edge["line"]))].append(call_id)
+            if call_edge.get("path"):
+                call_targets.settle(
+                    call_edge["path"], int(call_edge["line"]), _loc_coords(call_edge.get("location"))[2],
+                    _simple_symbol(plain_name(call_edge["callee_name"] or _facts_of(call_target)[1])),
+                    "codeql" if "codeql" in call_edge["producers"] else "clangd", target=call_target)
     disputed_sites.clear()
     unlocated_targets.clear()
     for crel_item in contradict_rels:
@@ -3458,8 +3478,10 @@ def synthesize_alternate_cpg(
             cands = fns_by_lang_name.get((rlang, _simple_symbol(hname))) or fns_by_name.get(
                 _simple_symbol(hname), []
             )
-            if cands:
+            if len({_facts_of(fid)[2] for fid in cands}) == 1:
                 target_fn = cands[0]
+            elif cands:
+                gaps.append(f"ambiguous_route_handler: {rpath}:{rline}: {len(cands)} functions have the handler's name")
         if target_fn is not None:
             fn_n = nodes_by_id[target_fn]
             if fn_n["language"] == "cpp":
@@ -3646,6 +3668,8 @@ def synthesize_alternate_cpg(
             if not _first_party(tpath):
                 _materialize_boundary(path=tpath, name=cname, line=tline if tline >= 1 else None)
             cands = fns_by_path_name.get((tpath, cname), [])
+            if tline >= 1:
+                cands = [fid for fid in cands if fn_lines[fid][0] <= tline <= fn_lines[fid][1]] or cands
             if not cands and tline >= 1:
                 enc, _, _ = _enclosing_fn_and_guards(tpath, tline)
                 if enc and nodes_by_id[enc].get("node_kind") == "function" and _simple_symbol(nodes_by_id[enc]["name"]) == cname:
@@ -3683,6 +3707,13 @@ def synthesize_alternate_cpg(
                 yield call
             _finish(file_nodes, file_edges)
 
+    if read_declared_source is not None:
+        unread = call_targets.read_declarations(sorted(
+            path for path in source_files if canonical_cpg_language("", path) == "cpp" and _first_party(path)))
+        if unread:
+            gaps.append(f"call_target_source_unavailable: {unread} C or C++ file(s) could not be read to find call targets")
+    name_only_calls = omitted_calls = 0
+    omitted_by_caller: dict[str, list[int]] = {}   # First line, calls, most candidates
     for call_item in _pending_calls():
         caller_fn = call_item["caller_fn_id"]
         blk_id = call_item["block_id"]
@@ -3696,45 +3727,51 @@ def synthesize_alternate_cpg(
             continue
 
         targets: list[str] = []
-        omitted_first_party = False
+        also: tuple[str, ...] = ()
         if (cpath, cline, simple_callee) in symref_targets:
-            targets = list(symref_targets[(cpath, cline, simple_callee)])
-        elif (cpath, simple_callee) in fns_by_path_name:
-            targets = [fid for fid in fns_by_path_name[(cpath, simple_callee)] if fid != caller_fn]
-        if not targets and (clang, raw_callee) in fns_by_lang_qname:
-            targets = [fid for fid in fns_by_lang_qname[(clang, raw_callee)] if fid != caller_fn]
-        if not targets and (clang, simple_callee) in fns_by_lang_name:
-            cands = [fid for fid in fns_by_lang_name[(clang, simple_callee)] if fid != caller_fn]
-            if len(cands) <= 4:
-                targets = sorted(cands, key=lambda fid: (node_facts[fid][2], fn_lines[fid][0]))
-            else:
-                omitted_first_party = True
-                gaps.append(f"syntactic_call_candidates_omitted: {cpath}:{cline}: {len(cands)} candidates")
-        if not targets and not omitted_first_party:
-            decls = boundary_by_lang_qname.get((clang, raw_callee), ())
-            if not decls and "." not in raw_callee and "->" not in raw_callee:
-                decls = boundary_by_lang_name.get((clang, simple_callee), ())
-            if decls and all(
-                (decl.path, decl.start_line, decl.qualified_name)
-                == (decls[0].path, decls[0].start_line, decls[0].qualified_name)
-                for decl in decls
-            ):
-                bfn_id: str | None = None
-                for decl in decls:
-                    bfn_id = _register_function(**values.get(decl.spec), boundary=True)
-                if bfn_id and bfn_id != caller_fn:
-                    targets = [bfn_id]
+            how, omitted = COMPILER, 0
+            targets = [fid for fid in symref_targets[(cpath, cline, simple_callee)] if fid != caller_fn][:MAX_TARGETS]
+        else:
+            links = call_targets.resolve(
+                call_item, _simple_symbol(plain_name(raw_callee)) if clang == "cpp" else simple_callee)
+            how, omitted, also = links.how, links.omitted, links.producers
+            found = [one for one in links.targets if caller_fn not in one.ids]
+            targets = [fid for one in found for fid in (one.ids if len(found) <= MAX_TARGETS else one.ids[:1])]
+            if len(found) > 1 and how != COMPILER:
+                gaps.append(f"ambiguous_syntactic_call: {cpath}:{cline}: {len(found)} candidates")
+            if omitted:
+                lost = omitted_by_caller.setdefault(caller_fn, [cline, 0, 0])
+                lost[1:] = lost[1] + 1, max(lost[2], omitted)
+            if not links.targets and not omitted:
+                # A tool named a function that has no node, or nothing is known but the name.
+                written = links.display if how == COMPILER else raw_callee
+                decls = boundary_by_lang_qname.get((clang, written), ())
+                how = COMPILER if how == COMPILER else (
+                    NAME_ONLY if not decls else QUALIFIED if "::" in written else FREE_FUNCTION)
+                if not decls and how != COMPILER and "." not in raw_callee and "->" not in raw_callee and (
+                        "::" not in raw_callee or clang != "cpp"):
+                    decls = boundary_by_lang_name.get((clang, simple_callee), ())
+                if decls and all(
+                    (decl.path, decl.start_line, decl.qualified_name)
+                    == (decls[0].path, decls[0].start_line, decls[0].qualified_name)
+                    for decl in decls
+                ):
+                    bfn_id: str | None = None
+                    for decl in decls:
+                        bfn_id = _register_function(**values.get(decl.spec), boundary=True)
+                    if bfn_id and bfn_id != caller_fn:
+                        targets = [bfn_id]
 
         if targets:
-            if len(targets) > 1:
-                gaps.append(f"ambiguous_syntactic_call: {cpath}:{cline}: {len(targets)} candidates")
-            if len(targets) > 4:
-                gaps.append(f"syntactic_call_candidates_omitted: {cpath}:{cline}: {len(targets) - 4}")
+            how_known: dict[str, Any] = {"call_resolution": how}
+            if how == NAME_ONLY:
+                name_only_calls += 1
+                how_known["name_only"] = True
             occ_key = call_item.get("occurrence") or blk_id
             blk_start, blk_end = file_blocks[blk_id][:2] if blk_id else (cline, cline)
             call_loc_item = call_item.get("location")
             c_sb, c_eb, c_sc, c_ec = _loc_coords(call_loc_item)
-            for tgt_fn in sorted(targets)[:4]:
+            for tgt_fn in sorted(targets):
                 upgraded = False
                 for ex_id in calls_edge_index.get((caller_fn, tgt_fn, cpath), ()):
                     ex_edge = edges_by_id[ex_id]
@@ -3785,6 +3822,8 @@ def synthesize_alternate_cpg(
                         guard_dominators=doms,
                         location=call_loc_item,
                         occurrence=occ_key,
+                        evidence=how_known,
+                        also=also,
                     )
                 callee_params = nodes_by_id[tgt_fn].get("parameters", ())
                 if callee_params and (call_item["uses"] or nodes_by_id[caller_fn].get("parameters")):
@@ -3806,6 +3845,8 @@ def synthesize_alternate_cpg(
                         guard_dominators=doms,
                         location=call_loc_item,
                         occurrence=occ_key,
+                        evidence=how_known,
+                        also=also,
                     )
 
         sink_class = classify_syntactic_sink(raw_callee, clang)
@@ -3884,6 +3925,16 @@ def synthesize_alternate_cpg(
                     location=call_item.get("location"),
                 )
 
+    for lost_fn, (first_line, lost_calls, most) in omitted_by_caller.items():
+        omitted_calls += lost_calls
+        gaps.append(f"syntactic_call_candidates_omitted: {_facts_of(lost_fn)[2]}:{first_line}: {lost_calls} call(s) to "
+                    f"up to {most}")
+    if omitted_calls:
+        gaps.append(f"alternate_cpg_unlinked_calls: {omitted_calls} call(s) in {len(omitted_by_caller)} function(s) are not "
+                    f"linked, as more than {MAX_TARGETS} functions can be meant")
+    if name_only_calls:
+        gaps.append(f"alternate_cpg_name_only_calls: {name_only_calls} call(s) are linked to functions by name only; "
+                    "their edges carry name_only")
     sorted_nodes: Sequence[dict[str, Any]]
     sorted_edges: Sequence[dict[str, Any]]
     if spill is None:
@@ -3917,6 +3968,7 @@ def synthesize_alternate_cpg(
     boundary_by_path_name.clear()
     boundary_by_path.clear()
     symref_targets.clear()
+    del call_targets
     semantic_sink_locs.clear()
     if consume_inputs:
         _reclaim_heap()
@@ -5490,6 +5542,7 @@ def build_run_alternate_cpg(
     uncompiled_files: Collection[str] = frozenset(),
     declared_entries: Sequence[DeclaredEntryPoint] = (),
     target_root: Path | None = None,
+    builds_of_file: Mapping[str, int] | None = None,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """Harvest accepted shards from a run and synthesize the universal Alternate CPG.
 
@@ -5559,7 +5612,7 @@ def build_run_alternate_cpg(
                     loc.get("path") or sf.get("name"),
                     loc.get("file_sha256") or (sf.get("payload") or {}).get("sha256"),
                 )
-                if declared_entries and loc.get("path") and loc.get("file_sha256"):
+                if loc.get("path") and loc.get("file_sha256"):
                     sources[_safe_rel_path(loc["path"])] = loc
             symbol_decls.extend(_located_entities(cat_set, kinds=("symbol",)))
 
@@ -5603,7 +5656,7 @@ def build_run_alternate_cpg(
         for row in rows:
             loc = row.get("location") or {}
             _record_verified_sha(loc.get("path"), loc.get("file_sha256"))
-            if declared_entries and loc.get("path") and loc.get("file_sha256"):
+            if loc.get("path") and loc.get("file_sha256"):
                 sources.setdefault(_safe_rel_path(loc["path"]), loc)
 
     def _read_source(path: str) -> bytes:
@@ -5646,6 +5699,8 @@ def build_run_alternate_cpg(
             uncompiled_files=uncompiled_files,
             declared_entries=declared_entries,
             read_declared_source=_read_source,
+            source_files=sources,
+            builds_of_file=builds_of_file,
         )
     if input_file is not None:
         input_file.close()
