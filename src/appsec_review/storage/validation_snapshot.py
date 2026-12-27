@@ -19,6 +19,7 @@ from pathlib import Path, PurePosixPath
 import re
 import sqlite3
 import stat
+import time
 import threading
 from typing import TYPE_CHECKING, Any
 
@@ -119,6 +120,16 @@ def _normalize_rel_posix(raw: str) -> str | None:
         return None
     normalized = "/".join(pure.parts)
     return normalized if normalized == raw else None
+
+
+_REHASHED_STAMPS: dict[tuple[str, str], tuple[int, ...]] = {}
+# File times move in coarse ticks: a change in the tick of the last one leaves the stamp the same. A
+# stamp counts only when the file was last touched this long before it was read.
+_SETTLED_NS = 2_000_000_000
+
+
+def _full_stamp(st: os.stat_result) -> tuple[int, ...]:
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode)
 
 
 @dataclass(frozen=True, slots=True)
@@ -554,9 +565,14 @@ class ValidationSnapshot:
             return returned_path, rec
 
         # Stamp differed (e.g. cross-mount st_dev difference or post-gather tampering):
-        # verify exact size and full SHA-256 fail-closed.
+        # verify exact size and full SHA-256 fail-closed. One full read is enough while this process
+        # keeps seeing the same new stamp; a shard can be tens of GB and is verified on many lookups.
+        proof = (str(concrete), rec.sha256)
+        if _REHASHED_STAMPS.get(proof) == _full_stamp(st):
+            return returned_path, rec
         if st.st_size != rec.size_bytes:
             raise ValueError(f"accepted file size changed: {rec.path}")
+        settled = time.time_ns() - max(st.st_mtime_ns, st.st_ctime_ns) > _SETTLED_NS
         digest = hashlib.sha256()
         read_size = 0
         with concrete.open("rb") as stream:
@@ -565,6 +581,8 @@ class ValidationSnapshot:
                 read_size += len(chunk)
         if read_size != rec.size_bytes or digest.hexdigest() != rec.sha256:
             raise ValueError(f"accepted file digest changed: {rec.path}")
+        if settled and _full_stamp(concrete.lstat()) == _full_stamp(st):
+            _REHASHED_STAMPS[proof] = _full_stamp(st)
         return returned_path, rec
 
     def verify_run_file(
