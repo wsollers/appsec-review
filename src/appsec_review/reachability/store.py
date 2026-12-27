@@ -1,0 +1,645 @@
+"""The program store: one SQLite file with the functions, calls, roots and gaps of one build."""
+from __future__ import annotations
+
+from array import array
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from functools import cached_property, lru_cache
+import hashlib
+from itertools import groupby, islice
+import json
+from operator import itemgetter
+import os
+from pathlib import Path
+import posixpath
+import re
+import resource
+import shutil
+import sqlite3
+import struct
+import sys
+import time
+from typing import Any, NamedTuple
+
+CORE_VERSION = "reachability-core/1"
+FORMAT = "appsec-review/reachability-program/1"
+
+# The position is the stored code. Certain kinds come first, and handed-back input first in each class: the sweep
+# relies on both.
+KINDS = ("input_returned", "direct_call", "constructor_call", "destructor_call", "virtual_call_single", "inlined_call",
+         "import_call", "thread_start",
+         "input_returned_possible", "virtual_call", "pointer_call", "callback", "address_taken", "thread_start_possible",
+         "data_table")
+CODES = {kind: code for code, kind in enumerate(KINDS)}
+RETURNED, RETURNED_POSSIBLE = CODES["input_returned"], CODES["input_returned_possible"]
+FIRST_POSSIBLE = RETURNED_POSSIBLE
+BY_SITE = len(KINDS)
+_STAGED = {**CODES, "virtual_call_by_site": BY_SITE}
+_HANDS_BACK = frozenset(range(1, CODES["thread_start"]))  # certain calls whose caller gets what the function returns
+
+ROOTS = ("untrusted_input", "main", "entry_point", "export", "thread_start", "static_initialiser",
+         "address_in_global_data", "local_input")
+SOURCES = ("network", "ipc", "file", "command_line", "environment", "")
+# What a gap hides: calls to the named functions, calls that could go anywhere, calls through pointers, or facts about input.
+OWN, ANY, POINTER, INPUT = "own", "any", "pointer", "input"
+GAPS = {"source_file_not_compiled": OWN, "callers_not_recorded": OWN, "caller_files_missing": ANY,
+        "calls_cut_by_limit": ANY, "producer_gap": ANY, "pointer_targets_missing": POINTER, "input_facts_missing": INPUT}
+
+REASONS = {
+    "only_through_possible_calls": "the best path uses a call that may go elsewhere",
+    "input_return_not_proved": "the best path needs a function to hand its input to another one, which nobody proved",
+    "input_path_not_shown": "the code runs, but no path from untrusted input is known; it could get input through "
+                            "stored data, a queue or another thread",
+    "no_untrusted_input_roots": "no function of this build is marked as handling untrusted input",
+    "input_facts_missing": "a query about untrusted input is missing or didn't finish",
+    "caller_not_covered": "a function that leads here may have callers that aren't recorded",
+    "unresolved_calls": "a call without a known target may call this function",
+    "pointer_targets_missing": "the targets of calls through pointers are missing or partial, and such a call may call this function",
+    "caller_files_missing": "functions of this build that may call this function couldn't be exported",
+    "callers_not_recorded": "the producer says that calls to this function may be missing",
+    "calls_cut_by_limit": "the producer cut calls that may lead here",
+    "calls_incomplete": "the producer didn't state that the store is complete",
+    "no_program_roots": "the store has no root besides untrusted input, so unused code can't be told apart",
+    "producer_gap": "another gap that the producer reported",
+    "source_file_not_compiled": "the file isn't part of this build",
+    "function_without_body": "only the declaration is in the program",
+    "function_not_in_program": "the key isn't in the store",
+    "file_not_in_program": "no function of that file is in the store",
+    "line_not_in_a_function": "the file is known, but the line is outside every function",
+    "path_ambiguous": "several files differ only in case",
+    "several_functions_match": "different functions hold this line, and their answers differ",
+    "item_has_no_location": "the item has neither a key nor a path and line",
+}
+
+Progress = Callable[[str, int], None]
+_RAW = struct.Struct("=IIBIII")      # source, target, kind, file, line, via; ids in order of arrival
+_SORTED = struct.Struct(">IBIIII")   # source, kind, target, file, line, via; final ids, sorts as bytes
+_ROWS = 50_000
+_CHUNK = 1 << 18
+_BUCKET = 1_000_000
+
+_SCHEMA = """
+CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, folded TEXT NOT NULL);
+CREATE TABLE vias(id INTEGER PRIMARY KEY, text TEXT NOT NULL);
+CREATE TABLE functions(id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, name TEXT NOT NULL, short TEXT NOT NULL,
+  file INTEGER NOT NULL, start_line INTEGER NOT NULL, end_line INTEGER NOT NULL, has_body INTEGER NOT NULL,
+  is_virtual INTEGER NOT NULL);
+CREATE TABLE calls(source INTEGER PRIMARY KEY, certain INTEGER NOT NULL, targets BLOB NOT NULL, kinds BLOB NOT NULL,
+  sites BLOB NOT NULL);
+CREATE TABLE unresolved(function INTEGER NOT NULL, short TEXT NOT NULL, target TEXT NOT NULL, file INTEGER NOT NULL,
+  line INTEGER NOT NULL);
+CREATE TABLE roots(function INTEGER NOT NULL, kind TEXT NOT NULL, basis TEXT NOT NULL, source TEXT NOT NULL,
+  detail TEXT NOT NULL, file INTEGER NOT NULL, line INTEGER NOT NULL);
+CREATE TABLE gaps(kind TEXT NOT NULL, function INTEGER NOT NULL, file INTEGER NOT NULL, name TEXT NOT NULL,
+  detail TEXT NOT NULL);
+"""
+_INDEXES = """
+CREATE INDEX files_folded ON files(folded);
+CREATE INDEX functions_line ON functions(file, start_line);
+CREATE INDEX functions_short ON functions(short);
+CREATE INDEX unresolved_function ON unresolved(function);
+CREATE INDEX roots_function ON roots(function);
+"""
+_STAGE = """
+CREATE TABLE functions(key TEXT PRIMARY KEY, id INTEGER, rank INTEGER, path TEXT, start_line INTEGER, end_line INTEGER,
+  name TEXT, is_virtual INTEGER) WITHOUT ROWID;
+CREATE TABLE unresolved(key TEXT, target TEXT, path TEXT, line INTEGER, PRIMARY KEY(key, target, path, line)) WITHOUT ROWID;
+CREATE TABLE roots(key TEXT, kind TEXT, basis TEXT, source TEXT, detail TEXT, path TEXT, line INTEGER,
+  PRIMARY KEY(key, kind, basis, source, detail, path, line)) WITHOUT ROWID;
+CREATE TABLE gaps(kind TEXT, key TEXT, path TEXT, name TEXT, detail TEXT,
+  PRIMARY KEY(kind, key, path, name, detail)) WITHOUT ROWID;
+CREATE TABLE outputs(key TEXT, via TEXT, PRIMARY KEY(key, via)) WITHOUT ROWID;
+"""
+
+
+class StoreError(ValueError):
+    """The store can't be read or doesn't match its content hash."""
+
+
+class Function(NamedTuple):
+    key: str
+    name: str
+    path: str = ""
+    start_line: int = 0
+    end_line: int = 0
+    has_body: bool = True
+    is_virtual: bool | None = None
+
+
+class Edge(NamedTuple):
+    source: str
+    target: str
+    kind: str = "direct_call"
+    path: str = ""
+    line: int = 0
+    via: str = ""
+
+
+class Unresolved(NamedTuple):
+    function: str
+    target: str = ""
+    path: str = ""
+    line: int = 0
+
+
+class Output(NamedTuple):
+    function: str
+    via: str = "return"
+    source: str = ""
+    path: str = ""
+    line: int = 0
+
+
+class Root(NamedTuple):
+    function: str
+    kind: str
+    basis: str = "call_path"
+    source: str = ""
+    detail: str = ""
+    path: str = ""
+    line: int = 0
+
+
+class Gap(NamedTuple):
+    kind: str
+    function: str = ""
+    path: str = ""
+    name: str = ""
+    detail: str = ""
+
+
+class Meter:
+    """Seconds and the highest memory use so far, per phase."""
+
+    def __init__(self, progress: Progress | None = None):
+        self.phases: dict[str, dict[str, float]] = {}
+        self._progress = progress
+
+    def report(self, phase: str, done: int) -> None:
+        if self._progress is not None:
+            self._progress(phase, done)
+
+    @contextmanager
+    def phase(self, name: str) -> Iterator[None]:
+        self.report(name, 0)
+        started = time.monotonic()
+        yield
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+        self.phases[name] = {"seconds": round(time.monotonic() - started, 3), "peak_memory_bytes": peak}
+
+
+def clean_path(path: str) -> str:
+    path = path.replace("\\", "/")
+    return posixpath.normpath(path) if path else ""
+
+
+def short_name(text: str) -> str:
+    """The last name in a qualified name, signature or call expression: ``a::B<int>::run(char*)`` gives ``run``."""
+    before = None
+    while before != text:
+        before, text = text, re.sub(r"\([^()]*\)|<[^<>]*>|\[[^\[\]]*\]", " ", text)
+    names = re.findall(r"~?\w+", text)
+    return names[-1] if names else ""
+
+
+def numbers(values: Iterable[int] | bytes) -> array[int]:
+    """32-bit numbers from a list, or from the little-endian bytes of the store."""
+    result = array("I")
+    if isinstance(values, bytes):
+        result.frombytes(values)
+        if sys.byteorder == "big":
+            result.byteswap()
+    else:
+        result.extend(values)
+    return result
+
+
+def packed(values: Iterable[int]) -> bytes:
+    result = numbers(values)
+    if sys.byteorder == "big":
+        result.byteswap()
+    return result.tobytes()
+
+
+def publish(partial: Path, destination: Path) -> None:
+    with partial.open("rb") as stream:
+        os.fsync(stream.fileno())
+    os.replace(partial, destination)
+    folder = os.open(destination.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
+
+
+def _batches(rows: Iterable[Any]) -> Iterator[list[Any]]:
+    iterator = iter(rows)
+    while batch := list(islice(iterator, _ROWS)):
+        yield batch
+
+
+def _known(value: str, known: Iterable[str], what: str) -> str:
+    if value not in known:
+        raise ValueError(f"unknown {what}: {value!r}")
+    return value
+
+
+class Builder:
+    """Collects rows in any order and publishes a sorted store. Use it in a ``with`` block and call ``finish``."""
+
+    def __init__(self, destination: Path | str, *, build: str, producer: str, origin: str = "", windows_paths: bool = False,
+                 progress: Progress | None = None):
+        self.destination = Path(destination)
+        self._identity = {"format": FORMAT, "build": build, "producer": producer, "origin": origin,
+                          "windows_paths": windows_paths}
+        self._meter = Meter(progress)
+        self._ids: dict[bytes, int] = {}  # digest of the key: smaller than the keys
+        self._degree = array("I")
+        self._new: list[tuple[Any, ...]] = []
+        self._files = {"": 0}
+        self._spellings = {"": 0}
+        self._vias = {"": 0}
+        self._folder = self.destination.with_name(f".{self.destination.name}.{os.getpid()}.partial")
+        shutil.rmtree(self._folder, ignore_errors=True)
+        self._folder.mkdir(parents=True)
+        self._stage = sqlite3.connect(self._folder / "stage.sqlite", isolation_level=None)
+        self._stage.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-262144;"
+                                  "PRAGMA temp_store=MEMORY;" + _STAGE + "BEGIN;")
+        self._edges = (self._folder / "edges").open("w+b")
+        self._edge_count = 0
+
+    def __enter__(self) -> Builder:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._edges.close()
+        self._stage.close()
+        shutil.rmtree(self._folder, ignore_errors=True)
+
+    def _id(self, key: str, declared: bool = False) -> int:
+        digest = hashlib.blake2b(key.encode(), digest_size=16).digest()
+        number = self._ids.get(digest)
+        if number is None:
+            if not key:
+                raise ValueError("empty function key")
+            number = self._ids[digest] = len(self._ids)
+            self._degree.append(0)
+            if not declared:
+                self._new.append((key, number, 2, "", 0, 0, "", -1))
+        return number
+
+    def _file(self, path: str) -> int:
+        number = self._spellings.get(path)
+        if number is None:
+            clean = clean_path(path)
+            number = self._spellings[path] = self._files.setdefault(clean, len(self._files))
+        return number
+
+    def _path(self, path: str) -> str:
+        self._file(path)
+        return clean_path(path)
+
+    def _flush(self) -> None:
+        # The best row of a key wins, whatever the order: a body, then a declaration, then a mere mention.
+        self._new.sort()
+        self._stage.executemany(
+            "INSERT INTO functions VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET rank=excluded.rank,"
+            "path=excluded.path,start_line=excluded.start_line,end_line=excluded.end_line,name=excluded.name,"
+            "is_virtual=excluded.is_virtual WHERE (excluded.rank,excluded.path,excluded.start_line,excluded.end_line,"
+            "excluded.name,-excluded.is_virtual)<(rank,path,start_line,end_line,name,-is_virtual)", self._new)
+        self._new.clear()
+
+    def add_functions(self, rows: Iterable[tuple[Any, ...]]) -> None:
+        for batch in _batches(rows):
+            for key, name, path, start, end, has_body, is_virtual in batch:
+                self._new.append((key, self._id(key, True), 0 if has_body else 1, self._path(path), int(start), int(end), name,
+                                  -1 if is_virtual is None else int(is_virtual)))
+            self._flush()
+            self._meter.report("add_functions", len(self._ids))
+
+    def add_edges(self, rows: Iterable[tuple[Any, ...]]) -> None:
+        for batch in _batches(rows):
+            data = bytearray()
+            for source, target, kind, path, line, via in batch:
+                code = _STAGED.get(kind)
+                if code is None:
+                    raise ValueError(f"unknown edge kind: {kind!r}")
+                caller = self._id(source)
+                self._degree[caller] += 1
+                data += _RAW.pack(caller, self._id(target), code, self._file(path), line,
+                                  self._vias.setdefault(via, len(self._vias)))
+            self._edges.write(data)
+            self._edge_count += len(batch)
+            self._flush()
+            self._meter.report("add_edges", self._edge_count)
+
+    def add_unresolved(self, rows: Iterable[tuple[Any, ...]]) -> None:
+        for batch in _batches(rows):
+            self._insert("unresolved", [(self._key(key), target, self._path(path), int(line))
+                                        for key, target, path, line in batch])
+
+    def add_outputs(self, rows: Iterable[tuple[Any, ...]]) -> None:
+        for batch in _batches(rows):
+            self._insert("outputs", [(self._key(key), via) for key, via, *_ in batch])
+            self.add_roots(Root(key, "untrusted_input", "data_flow", source, f"hands back input: {via}", path, line)
+                           for key, via, source, path, line in batch)
+
+    def add_roots(self, rows: Iterable[tuple[Any, ...]]) -> None:
+        for batch in _batches(rows):
+            self._insert("roots", [(self._key(key), _known(kind, ROOTS, "root kind"),
+                                    _known(basis, ("data_flow", "call_path"), "basis"), _known(source, SOURCES, "source"),
+                                    detail, self._path(path), int(line))
+                                   for key, kind, basis, source, detail, path, line in batch])
+
+    def add_gaps(self, rows: Iterable[tuple[Any, ...]]) -> None:
+        for batch in _batches(rows):
+            self._insert("gaps", [(_known(kind, GAPS, "gap kind"), self._key(key) if key else "", self._path(path), name, detail)
+                                  for kind, key, path, name, detail in batch])
+
+    def _key(self, key: str) -> str:
+        self._id(key)
+        return key
+
+    def _insert(self, table: str, rows: list[tuple[Any, ...]]) -> None:
+        self._flush()
+        self._stage.executemany(f"INSERT OR IGNORE INTO {table} VALUES({','.join('?' * len(rows[0]))})", rows)  # noqa: S608
+
+    def finish(self, *, complete: bool = False) -> dict[str, Any]:
+        """Publish the store. ``complete`` states that only the listed gaps are missing."""
+        self._identity["complete"] = complete
+        partial = self._folder / "program.sqlite"
+        store = sqlite3.connect(partial, isolation_level=None)
+        try:
+            store.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-131072;"
+                                "PRAGMA temp_store=MEMORY;" + _SCHEMA + "BEGIN;")
+            with self._meter.phase("write_functions"):
+                self._ids.clear()
+                self._spellings.clear()
+                files = _ranks(self._files)
+                vias = _ranks(self._vias)
+                store.executemany("INSERT INTO files VALUES(?,?,?)",
+                                  ((number, path, path.lower()) for number, path in enumerate(sorted(self._files))))
+                ids, counts = self._write_functions(store, files)
+            with self._meter.phase("write_edges"):
+                edges = self._write_edges(store, ids, files, vias)
+            with self._meter.phase("write_facts"):
+                store.executemany("INSERT INTO vias VALUES(?,?)", enumerate(sorted(self._vias)))
+                counts |= {"edges": {KINDS[code]: edges[code] for code in sorted(edges)}, **self._write_facts(store, ids, files)}
+                for statement in _INDEXES.strip().splitlines():
+                    store.execute(statement)
+                meta = {**self._identity, "counts": counts}
+                store.executemany("INSERT INTO meta VALUES(?,?)", ((key, json.dumps(value)) for key, value in meta.items()))
+            with self._meter.phase("hash"):
+                digest = content_hash(store, meta)
+                store.execute("INSERT INTO meta VALUES('content_sha256',?)", (json.dumps(digest),))
+            store.execute("COMMIT")
+        finally:
+            store.close()
+        publish(partial, self.destination)
+        return {"program_sha256": digest, **counts, "rows_added": self._edge_count,
+                "store_bytes": self.destination.stat().st_size, "phases": self._meter.phases}
+
+    def _write_functions(self, store: sqlite3.Connection, files: array[int]) -> tuple[array[int], dict[str, Any]]:
+        ids = array("I", bytes(4 * len(self._degree)))
+        bodies = 0
+
+        def rows() -> Iterator[tuple[Any, ...]]:
+            nonlocal bodies
+            for number, (key, staged, rank, path, start, end, name, is_virtual) in enumerate(self._stage.execute(
+                    "SELECT * FROM functions ORDER BY key")):
+                ids[staged] = number
+                bodies += rank == 0
+                name = name or key
+                yield number, key, name, short_name(name), files[self._files[path]], start, end, rank == 0, is_virtual
+
+        store.executemany("INSERT INTO functions VALUES(?,?,?,?,?,?,?,?,?)", rows())
+        return ids, {"files": len(self._files) - 1, "functions": len(ids), "functions_with_body": bodies}
+
+    def _write_edges(self, store: sqlite3.Connection, ids: array[int], files: array[int], vias: array[int]) -> Counter[int]:
+        """Split the edges by source into parts that fit in memory, then sort and write each part."""
+        texts: dict[str, list[str]] = {}
+        for key, via in self._stage.execute("SELECT key,via FROM outputs ORDER BY key,via"):
+            if not via.startswith("field"):
+                texts.setdefault(key, []).append(via)
+        outputs = {}
+        for key, found in texts.items():
+            text = ", ".join(found)
+            staged = self._stage.execute("SELECT id FROM functions WHERE key=?", (key,)).fetchone()[0]
+            outputs[ids[staged]] = self._vias.setdefault(text, len(self._vias))
+        if outputs:
+            vias[:] = _ranks(self._vias)
+        degree = array("I", bytes(4 * len(ids)))
+        for staged, number in enumerate(ids):
+            degree[number] = self._degree[staged]
+        bucket = array("I", degree)
+        part = size = 0
+        for number, count in enumerate(degree):
+            if size and size + count > _BUCKET:
+                part, size = part + 1, 0
+            size += count
+            bucket[number] = part
+        parts = [self._folder / f"part{number}" for number in range(part + 1)]
+        self._edges.seek(0)
+        done = 0
+        while data := self._edges.read(_RAW.size * _CHUNK):
+            held: list[bytearray] = [bytearray() for _ in parts]
+            for source, target, kind, file, line, via in _RAW.iter_unpack(data):
+                source, target, file = ids[source], ids[target], files[file]
+                held[bucket[source]] += _SORTED.pack(source, kind, target, file, line, vias[via])
+                if target in outputs and kind not in (RETURNED, RETURNED_POSSIBLE):
+                    held[bucket[target]] += _SORTED.pack(target, RETURNED if kind in _HANDS_BACK else RETURNED_POSSIBLE,
+                                                         source, file, line, vias[outputs[target]])
+            for path, block in zip(parts, held, strict=True):
+                if block:
+                    with path.open("ab") as stream:
+                        stream.write(block)
+            done += len(data) // _RAW.size
+            self._meter.report("split_edges", done)
+        self._edges.truncate(0)
+        counts: Counter[int] = Counter()
+        for path in parts:
+            if path.exists():
+                data = path.read_bytes()
+                path.unlink()
+                records = sorted(data[at:at + _SORTED.size] for at in range(0, len(data), _SORTED.size))
+                store.executemany("INSERT INTO calls VALUES(?,?,?,?,?)", _call_rows(records, counts))
+                self._meter.report("write_edges", counts.total())
+        return counts
+
+    def _write_facts(self, store: sqlite3.Connection, ids: array[int], files: array[int]) -> dict[str, Any]:
+        counts: dict[str, Any] = {"roots": Counter(), "gaps": Counter(), "unresolved_calls": 0}
+
+        def file(path: str) -> int:
+            return files[self._files[path]]
+
+        def unresolved() -> Iterator[tuple[Any, ...]]:
+            for staged, target, path, line in self._stage.execute(
+                    "SELECT f.id,u.target,u.path,u.line FROM unresolved u LEFT JOIN functions f USING(key) "
+                    "ORDER BY u.key,u.target,u.path,u.line"):
+                counts["unresolved_calls"] += 1
+                yield ids[staged], short_name(target), target, file(path), line
+
+        def roots() -> Iterator[tuple[Any, ...]]:
+            for staged, kind, basis, source, detail, path, line in self._stage.execute(
+                    "SELECT f.id,r.kind,r.basis,r.source,r.detail,r.path,r.line FROM roots r LEFT JOIN functions f USING(key) "
+                    "ORDER BY r.key,r.kind,r.basis,r.source,r.detail,r.path,r.line"):
+                counts["roots"][kind] += 1
+                yield ids[staged], kind, basis, source, detail, file(path), line
+
+        def gaps() -> Iterator[tuple[Any, ...]]:
+            for kind, staged, path, name, detail in self._stage.execute(
+                    "SELECT g.kind,f.id,g.path,g.name,g.detail FROM gaps g LEFT JOIN functions f USING(key) "
+                    "ORDER BY g.kind,g.key,g.path,g.name,g.detail"):
+                counts["gaps"][kind] += 1
+                yield kind, -1 if staged is None else ids[staged], file(path), name, detail
+
+        store.executemany("INSERT INTO unresolved VALUES(?,?,?,?,?)", unresolved())
+        store.executemany("INSERT INTO roots VALUES(?,?,?,?,?,?,?)", roots())
+        store.executemany("INSERT INTO gaps VALUES(?,?,?,?,?)", gaps())
+        return counts
+
+
+def _ranks(numbers_by_text: dict[str, int]) -> array[int]:
+    """The final id of each number: the rank of its text."""
+    ranks = array("I", bytes(4 * len(numbers_by_text)))
+    for rank, text in enumerate(sorted(numbers_by_text)):
+        ranks[numbers_by_text[text]] = rank
+    return ranks
+
+
+def _call_rows(records: list[bytes], counts: Counter[int]) -> Iterator[tuple[Any, ...]]:
+    for source, group in groupby(map(_SORTED.unpack, records), key=itemgetter(0)):
+        edges = [item[1:] for item in group]
+        if edges[-1][0] == BY_SITE:
+            edges = _by_site(edges)
+        targets, kinds, sites = [], bytearray(), []
+        last = None
+        for kind, target, *site in edges:
+            if (kind, target) != last:
+                last = kind, target
+                kinds.append(kind)
+                targets.append(target)
+                sites += site
+        counts.update(kinds)
+        yield source, sum(kind < FIRST_POSSIBLE for kind in kinds), packed(targets), bytes(kinds), packed(sites)
+
+
+def _by_site(edges: list[tuple[int, ...]]) -> list[tuple[int, ...]]:
+    """A virtual call is certain if its line has one possible target. Without a line there is no telling."""
+    targets: dict[tuple[int, int], set[int]] = {}
+    for kind, target, file, line, _ in edges:
+        if kind == BY_SITE:
+            targets.setdefault((file, line), set()).add(target)
+    single, several = CODES["virtual_call_single"], CODES["virtual_call"]
+    return sorted((single if line and len(targets[file, line]) == 1 else several, target, file, line, via)
+                  if kind == BY_SITE else (kind, target, file, line, via) for kind, target, file, line, via in edges)
+
+
+def content_hash(store: sqlite3.Connection, meta: dict[str, Any]) -> str:
+    digest = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
+    for table in ("files", "vias", "functions", "unresolved", "roots", "gaps"):
+        digest.update(table.encode())
+        cursor = store.execute(f"SELECT * FROM {table} ORDER BY rowid")  # noqa: S608
+        while rows := cursor.fetchmany(1000):
+            digest.update(json.dumps(rows).encode())
+    for source, certain, targets, kinds, sites in store.execute("SELECT * FROM calls ORDER BY source"):
+        digest.update(struct.pack("<III", source, certain, len(kinds)) + targets + kinds + sites)
+    return digest.hexdigest()
+
+
+class Program:
+    """A published store, opened read-only."""
+
+    def __init__(self, path: Path | str):
+        self.path = Path(path)
+        self.text = lru_cache(10_000)(self._text)
+        if not self.path.is_file():
+            raise StoreError(f"no program store at {self.path}")
+        self.store = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            self.meta = {key: json.loads(value) for key, value in self.store.execute("SELECT key,value FROM meta")}
+            if self.meta["format"] != FORMAT:
+                raise StoreError(f"unknown store format: {self.meta['format']}")
+            self.build: str = self.meta["build"]
+            self.sha256: str = self.meta["content_sha256"]
+            self.count: int = self.meta["counts"]["functions"]
+        except (sqlite3.DatabaseError, KeyError, ValueError) as exc:
+            self.store.close()
+            raise exc if isinstance(exc, StoreError) else StoreError(f"not a program store: {self.path}") from exc
+
+    def __enter__(self) -> Program:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.store.close()
+
+    def verify(self) -> None:
+        meta = {key: value for key, value in self.meta.items() if key != "content_sha256"}
+        try:
+            matches = content_hash(self.store, meta) == self.sha256
+        except sqlite3.DatabaseError as exc:
+            raise StoreError(f"damaged program store: {self.path}") from exc
+        if not matches:
+            raise StoreError(f"the content of {self.path} doesn't match its hash")
+
+    def function(self, number: int) -> dict[str, Any]:
+        row = self.store.execute("SELECT f.key,f.name,p.path,f.start_line,f.end_line FROM functions f JOIN files p ON p.id=f.file "
+                                 "WHERE f.id=?", (number,)).fetchone()
+        return dict(zip(("key", "name", "path", "start_line", "end_line"), row, strict=True))
+
+    @cached_property
+    def caller_gaps(self) -> dict[int | str, set[str]]:
+        """Why callers may be missing, by function id, "file <path>" or "name <short name>"."""
+        found: dict[int | str, set[str]] = {}
+        for kind, function, path, name in self.store.execute(
+                "SELECT DISTINCT g.kind,g.function,p.path,g.name FROM gaps g JOIN files p ON p.id=g.file"):
+            if name and GAPS[kind] in (OWN, ANY):
+                found.setdefault(f"name {short_name(name)}", set()).add(kind)
+            elif not name and GAPS[kind] == OWN:
+                found.setdefault(function if function >= 0 else f"file {path}", set()).add(kind)
+        return found
+
+    def by_key(self, key: str) -> int | None:
+        row = self.store.execute("SELECT id FROM functions WHERE key=?", (key,)).fetchone()
+        return None if row is None else row[0]
+
+    def files(self, path: str) -> list[int]:
+        """The file with this path; in a Windows build also the files that differ only in case."""
+        path = clean_path(path)
+        found = [row[0] for row in self.store.execute("SELECT id FROM files WHERE path=?", (path,))]
+        if not found and self.meta["windows_paths"]:
+            found = [row[0] for row in self.store.execute("SELECT id FROM files WHERE folded=? ORDER BY id", (path.lower(),))]
+        return found
+
+    def at_line(self, file: int, line: int) -> list[tuple[int, str]]:
+        """Id and short name of the innermost functions that hold the line; functions with a body first."""
+        rows = self.store.execute("SELECT has_body,end_line-start_line,id,short FROM functions WHERE file=? AND "
+                                  "start_line BETWEEN 1 AND ? AND end_line>=?", (file, line, line)).fetchall()
+        if not rows:
+            return []
+        best = min((-body, span) for body, span, _, _ in rows)
+        return sorted((number, short) for body, span, number, short in rows if (-body, span) == best)
+
+    def edge(self, source: int, target: int, calls_only: bool = False) -> dict[str, Any] | None:
+        """The strongest edge between two functions."""
+        row = self.store.execute("SELECT certain,targets,kinds,sites FROM calls WHERE source=?", (source,)).fetchone()
+        if row is None:
+            return None
+        certain, targets, kinds = row[0], numbers(row[1]), row[2]
+        at = -1
+        try:
+            while True:
+                at = targets.index(target, at + 1)
+                if not calls_only or kinds[at] not in (RETURNED, RETURNED_POSSIBLE):
+                    break
+        except ValueError:
+            return None
+        file, line, via = struct.unpack_from("<III", row[3], 12 * at)
+        return {"edge": KINDS[kinds[at]], "certain": at < certain, "via": self.text("vias", "text", via) or None,
+                "call_path": self.text("files", "path", file) or None, "call_line": line or None}
+
+    def _text(self, table: str, column: str, number: int) -> str:
+        found: str = self.store.execute(f"SELECT {column} FROM {table} WHERE id=?", (number,)).fetchone()[0]  # noqa: S608
+        return found
