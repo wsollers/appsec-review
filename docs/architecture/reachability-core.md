@@ -305,8 +305,41 @@ call the second. These are judgments and never proof:
   with the reason `ruled_out_by_model`. It never becomes `not_reachable`.
 - a certain step can't be ruled out, and no judgment removes a gap.
 
-The hash of the judgments is part of the name and the content of the cached sweep. The step that asks a model is
-`appsec_review.review.reach_judgments`.
+The hash of the judgments is part of the name and the content of the cached sweep.
+
+### Questions to a model
+
+`appsec_review.review.reach_judgments.judge_reachability` asks a small model about the items that stay `unknown`. It
+takes the program stores and the items in scope, runs the queries itself, and writes one decision per item. It works in
+rounds:
+
+1. For each unknown item, find the first step on its best path that nobody proved. Many items share such a step, so it is
+   asked about once. The question is either "does this function hand untrusted input on, and through what?" or "can this
+   call happen?". It shows the functions' source and where the input comes from. Steps that most items wait for go first.
+2. Give the answers to the core as judgments and sweep again. A yes about a function makes its callers the next step.
+3. Stop when a round changes no judgment. There is no limit on rounds or questions.
+4. An item that is still unknown, and that no gap keeps in, gets one question about its own function.
+
+A `yes` or `no` must cite a line that was shown and isn't empty, or it counts as `cannot_tell`. A `no` counts only if the
+source was shown whole and a second request, which doesn't mention the first one, also says `no`. If the model can't be
+reached, the budget is spent or an answer is invalid, the items that wait stay `unknown` and in scope; the summary counts
+them in `unanswered`. Answers are stored by the content of the question, so a restart doesn't pay for them again.
+
+| `state` | `decision` | Meaning |
+|---|---|---|
+| `reachable` | `goes_on` | shown by the code |
+| `model_judged` | `goes_on` | reached with at least one cited yes |
+| `unknown` | `goes_on` | not settled; `reasons` and `open` say why |
+| `set_aside_by_model` | `set_aside` | confirmed noes closed every way in, or the item's own question got one, and no gap keeps it in |
+| `not_reachable` | `set_aside` | the core's own answer |
+
+Beside the output are `<name>.estimate.json` (written before the first call), `<name>.judgments.jsonl` (each question with
+both answers and their citations) and `<name>.summary.json`. The settings are in
+`[jobs.job_inference_security_review.settings.reach_judgments]`. With `enabled = false` the decisions are the core's answers
+and no call is made; that is also what runs with an older configuration get.
+
+Two answers of one model can share a mistake, and a citation shows which line an answer rests on, not that it is right.
+`set_aside_by_model` items are therefore listed with their questions and can be checked.
 
 ### Pairs
 

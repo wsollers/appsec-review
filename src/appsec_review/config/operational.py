@@ -341,6 +341,11 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_inference_security_review', ('settings', 'packages', 'unit_max_files'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'pre_vetting', 'batch_size'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'pre_vetting', 'model_profile'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_inference_security_review', ('settings', 'reach_judgments', 'batch_size'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'reach_judgments', 'enabled'), category='coverage', value_type='boolean'),
+    OperationalSetting('job_inference_security_review', ('settings', 'reach_judgments', 'max_function_lines'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'reach_judgments', 'model_profile'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_inference_security_review', ('settings', 'reach_judgments', 'outage_fallback_model'), category='coverage', value_type='identifier_or_empty'),
     OperationalSetting('job_inference_security_review', ('settings', 'red_output', 'max_chain_seeds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'red_output', 'max_chain_steps'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'red_output', 'max_evidence_refs'), category='coverage', value_type='positive_integer'),
@@ -980,6 +985,13 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             "max_requests_per_turn": 12,
             "max_window_lines": 120,
             "response_remediation_attempts": 3,
+        },
+        ("jobs", "job_inference_security_review", "settings", "reach_judgments"): {
+            "enabled": False,       # a run frozen without the section never asked these questions
+            "batch_size": 10,
+            "model_profile": "first_check",
+            "max_function_lines": 400,
+            "outage_fallback_model": "",
         },
         ("jobs", "job_target_analysis_plan", "settings", "proposal_bounds"): {
             "max_proposals": 256,

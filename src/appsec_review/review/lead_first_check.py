@@ -224,15 +224,35 @@ def read_answers(proposal: Any, entries: Sequence[_Entry], *, schemas: Any, prob
     An item counts only when it is complete, names a lead of the request exactly once and cites labels of that lead.
     ``problems`` gets the cause for each lead without an answer.
     """
+    labels = source_labels(entries)
+    wanted = {entry.lead.observation_id: entry for entry in entries}
+
+    def accept(lead_id: str, item: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str]:
+        known = citations(wanted[lead_id], labels)
+        cited = list(dict.fromkeys(item["evidence"]))
+        unknown = [label for label in cited if label not in known]
+        if unknown:
+            problems[lead_id] = "uncited_item"
+            return None, (f"evidence {_short(', '.join(unknown), 80)} is not supplied for lead {_short(lead_id, 80)} "
+                          f"(supplied: {', '.join(known)})")
+        return {"answer": item["answer"], "evidence": [known[label] for label in cited]}, ""
+
+    return read_items(proposal, list(wanted), accept, schemas=schemas, schema=RESULT_SCHEMA,
+                      schema_name=RESULT_SCHEMA_NAME, problems=problems)
+
+
+def read_items(proposal: Any, wanted: Sequence[str],
+               accept: Callable[[str, Mapping[str, Any]], tuple[dict[str, Any] | None, str]], *, schemas: Any,
+               schema: str, schema_name: str, problems: dict[str, str]
+               ) -> tuple[list[dict[str, Any] | None] | None, list[str]]:
+    """The valid items of a reply for ``wanted``, in order. ``accept`` turns an item into its answer, or says what is wrong."""
     if not isinstance(proposal, Mapping):
         return None, ["the reply is not a JSON object"]
     items = proposal.get("items")
-    errors = list(schemas.errors(RESULT_SCHEMA_NAME, dict(proposal), limit=10))
-    if proposal.get("schema") != RESULT_SCHEMA or not isinstance(items, list):
-        return None, (errors or ["the reply is not a first-check result"])[:20]
+    errors = list(schemas.errors(schema_name, dict(proposal), limit=10))
+    if proposal.get("schema") != schema or not isinstance(items, list):
+        return None, (errors or [f"the reply is not a {schema_name} object"])[:20]
     sound = not errors
-    labels = source_labels(entries)
-    wanted = {entry.lead.observation_id: entry for entry in entries}
     named = Counter(item["lead_id"] for item in items
                     if isinstance(item, Mapping) and isinstance(item.get("lead_id"), str))
     errors.extend(f"lead_id is not a lead of this request: {_short(lead_id, 80)}"
@@ -246,21 +266,16 @@ def read_answers(proposal: Any, entries: Sequence[_Entry], *, schemas: Any, prob
             problems[lead_id] = "duplicate_item"
             errors.append(f"lead_id appears {named[lead_id]} times: {_short(lead_id, 80)}")
             continue
-        if not sound and schemas.errors(RESULT_SCHEMA_NAME, {"schema": RESULT_SCHEMA, "items": [item]}, limit=1):
+        if not sound and schemas.errors(schema_name, {"schema": schema, "items": [item]}, limit=1):
             problems[lead_id] = "invalid_item"
             continue
-        known = citations(wanted[lead_id], labels)
-        cited = list(dict.fromkeys(item["evidence"]))
-        unknown = [label for label in cited if label not in known]
         reason = " ".join(str(item["reason"]).split())
-        if unknown or not reason:
-            problems[lead_id] = "uncited_item" if unknown else "invalid_item"
-            errors.append(f"evidence {_short(', '.join(unknown), 80)} is not supplied for lead {_short(lead_id, 80)} "
-                          f"(supplied: {', '.join(known)})" if unknown
-                          else f"reason is empty for lead {_short(lead_id, 80)}")
+        answer, error = accept(lead_id, item)
+        if answer is None or not reason:
+            problems.setdefault(lead_id, "invalid_item")
+            errors.append(error or f"reason is empty for lead {_short(lead_id, 80)}")
             continue
-        found[lead_id] = {"lead_id": lead_id, "answer": item["answer"], "reason": reason[:MAX_REASON_CHARS],
-                          "evidence": [known[label] for label in cited]}
+        found[lead_id] = {"lead_id": lead_id, "reason": reason[:MAX_REASON_CHARS], **answer}
     for lead_id in wanted:
         if lead_id not in found and lead_id not in problems:
             problems[lead_id] = "missing_item"
@@ -287,7 +302,15 @@ def statement_key(lead: Lead) -> tuple[Any, ...]:
 
 @dataclass(slots=True)
 class _Check:
-    """One first check. ``ask`` runs a stage; the entries carry the result."""
+    """One first check. ``ask`` runs a stage; the entries carry the result.
+
+    ``review.reach_judgments`` asks its own questions in the same way: it replaces the constants, ``request`` and ``read``.
+    """
+
+    rule = RULE
+    result_schema = RESULT_SCHEMA
+    object_schema = OBJECT_SCHEMA
+    namespace = CACHE_NAMESPACE
 
     settings: FirstCheckSettings
     profiles: list[Any]         # the configured model and the one for its outage; the first one left is asked
@@ -317,7 +340,7 @@ class _Check:
 
     def _fingerprint(self, evidence_sha256: str, profile: Any) -> str:
         return sha256_hex({
-            "rule": RULE, "evidence_sha256": evidence_sha256,
+            "rule": self.rule, "evidence_sha256": evidence_sha256,
             "profile": {"provider": profile.provider, "model": profile.model, "reasoning": profile.reasoning},
             "guidance_bundle_sha256": self.guidance.bundle_sha256, "prompt_sha256": self.guidance.prompt_sha256})
 
@@ -374,6 +397,13 @@ class _Check:
         return build_request(entries, stage=stage, guidance=self.guidance, profile=self.profile, catalog=self.catalog,
                              batch_id=batch_id, **repair)
 
+    def read(self, proposal: Any, entries: Sequence[_Entry], problems: dict[str, str]
+             ) -> tuple[list[dict[str, Any] | None] | None, list[str]]:
+        return read_answers(proposal, entries, schemas=self.schemas, problems=problems)
+
+    def batch_prefix(self, stage: str) -> str:
+        return "check" if stage == FIRST_LOOK else "look"
+
     def ask(self, entries: Sequence[_Entry], stage: str, *, size: int) -> None:
         """Every entry ends with an answer or a cause. When the model is gone, the next one takes over what is left."""
         self._ask(entries, stage, size)
@@ -398,7 +428,7 @@ class _Check:
             for profile in self.profiles:           # an earlier attempt may have stored either model's answer
                 fingerprint = self._fingerprint(entry.evidence_sha256, profile)
                 hit = cache_read(None, fingerprint, entry.lead.observation_id, shared=self.shared,
-                                 namespace=CACHE_NAMESPACE, object_schema=OBJECT_SCHEMA)
+                                 namespace=self.namespace, object_schema=self.object_schema)
                 if hit is not None:
                     entry.fingerprint, entry.answer = fingerprint, dict(hit["item"])
                     entry.origin, entry.batch_id = "cache", hit.get("batch_id")
@@ -414,7 +444,7 @@ class _Check:
                 used = 0
             groups[-1].append(entry)
             used += entry.tokens
-        prefix = ("check" if stage == FIRST_LOOK else "look") + ("-fallback" if self.current else "")
+        prefix = self.batch_prefix(stage) + ("-fallback" if self.current else "")
         planned = [(f"{prefix}-{number:05d}", group) for number, group in enumerate(groups, start=1)]
         for records, calls in run_queue(lambda pair: self._batch(pair[0], pair[1], stage), planned,
                                         slots=self.slots, name="lead-first-check"):
@@ -450,13 +480,13 @@ class _Check:
 
             def validate(proposal: Any) -> tuple[list[Any] | None, list[str]]:
                 problems.clear()
-                return read_answers(proposal, entries, schemas=self.schemas, problems=problems)
+                return self.read(proposal, entries, problems)
 
             begun = self.limits.begin()
             answers, attempts, gap, used = _converse(
                 request, entries, infer=self.infer, profile=self.profile, settings=self.settings,
                 guidance=self.guidance, name=self.settings.model_profile, catalog=self.catalog, schemas=self.schemas,
-                batch_id=current_id, accounting=self.accounting, schema=RESULT_SCHEMA, role=ROLE, validate=validate,
+                batch_id=current_id, accounting=self.accounting, schema=self.result_schema, role=ROLE, validate=validate,
                 rebuild=lambda **repair: self.request(entries, stage, current_id, **repair), **self.turn)
             calls += used
             answers = answers if answers is not None else [None] * len(entries)
@@ -484,7 +514,7 @@ class _Check:
                     entry.answer = {**answer, "answered_by": attempts[-1].get("model", self.profile.model)}
                     entry.batch_id = current_id
                     cache_write(None, entry.fingerprint, entry.lead.observation_id, entry.answer, record,
-                                shared=self.shared, namespace=CACHE_NAMESPACE, object_schema=OBJECT_SCHEMA)
+                                shared=self.shared, namespace=self.namespace, object_schema=self.object_schema)
             if not missing:
                 continue
             if cause in BUSY and self.stopped is None and not safety.active():

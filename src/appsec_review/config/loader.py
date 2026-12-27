@@ -1236,7 +1236,8 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
         settings = table(
             job["settings"],
             f"{field}.settings",
-            {"models", "roles", "budgets", "lanes", "teams", "rounds", "first_check", "pre_vetting", "red_output",
+            {"models", "roles", "budgets", "lanes", "teams", "rounds", "first_check", "pre_vetting", "reach_judgments",
+             "red_output",
              "retry", "verification"},
         )
         if "first_check" in settings:
@@ -1249,6 +1250,12 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             section = table(settings["pre_vetting"], f"{field}.settings.pre_vetting")
             PreVettingSettings.from_mapping(section, f"configuration profile {field}.settings.pre_vetting")
             keys += [f"{field}.settings.pre_vetting.{key}" for key in section]
+        if "reach_judgments" in settings:
+            from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
+            section = table(settings["reach_judgments"], f"{field}.settings.reach_judgments")
+            ReachJudgmentSettings.from_mapping({"enabled": True, **section},
+                                               f"configuration profile {field}.settings.reach_judgments")
+            keys += [f"{field}.settings.reach_judgments.{key}" for key in section]
         if "retry" in settings:
             keys += typed(
                 settings["retry"],
@@ -1406,7 +1413,8 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
                 roles.setdefault(name, {}).update(values)
             continue
         review = ("jobs", job_id, "settings")
-        for section in ("lanes", "teams", "rounds", "first_check", "pre_vetting", "red_output", "retry", "verification"):
+        for section in ("lanes", "teams", "rounds", "first_check", "pre_vetting", "reach_judgments", "red_output", "retry",
+                        "verification"):
             if section in settings:
                 base_table((*review, section)).update(settings[section])
         for name, values in settings.get("models", {}).items():

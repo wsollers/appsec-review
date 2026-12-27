@@ -778,6 +778,30 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
 
+    # 3d. Questions about unknown reachability
+    if schema == "appsec-review/reach-judgment-result/1":
+        enums = _load_schema_enums("inference-security-review/reach-judgment-result.schema.json")
+        expected_format = {
+            "required": ["schema", "items"],
+            "additionalProperties": False,
+            "skeleton": {
+                "schema": schema,
+                "items": [{
+                    "lead_id": "L1",
+                    "answer": "yes",
+                    "through": "<what carries the input, or null>",
+                    "evidence": [{"source": "S1", "line": 1}],
+                    "reason": "<one plain sentence>",
+                }],
+            },
+        }
+        invariants = (
+            "Exact `lead_id` bijection: `items` MUST contain one entry per supplied `lead_id` in `findings`, with no duplicates and no missing entries.",
+            "`yes` and `no` MUST cite at least one line. Each citation names a label from that finding's `sources` and a line number that is shown in that source and isn't empty.",
+            "An open question is `cannot_tell`, never `no`.",
+        )
+        return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
+
     # 4. Hunt campaign plan
     if schema in {"appsec-review/hunt-plan/1", "appsec-review/hunting-campaign-plan/1"}:
         enums = _load_schema_enums("inference-security-review/hunting-campaign-plan.schema.json")

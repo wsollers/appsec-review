@@ -25,6 +25,7 @@ from appsec_review.review.dispositions import SourceDispositions
 from appsec_review.review.lead_filters import LeadFilters
 from appsec_review.review.hunt_plan_settings import HuntingSettings
 from appsec_review.review.lead_triage_settings import FirstCheckSettings, PreVettingSettings, TriageSettings
+from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
 from appsec_review.review.red_discovery import LEAD_ACCOUNTING_CEILING, RED_ROLES, RedOutputLimits
 from appsec_review.review.scoring.cwe_impact import MAX_REASON_CHARS as MAX_OVERRIDE_REASON, ImpactOverride
 from appsec_review.review.scoring.risk_model import DEFAULT_MODEL_DOCUMENT, DimensionModel, RiskModel
@@ -544,6 +545,9 @@ class InferenceSecurityReviewSettings:
     first_check: FirstCheckSettings = FirstCheckSettings()
     # Quick rating of the candidate issues before they are vetted (``settings.pre_vetting``, review/pre_vetting.py).
     pre_vetting: PreVettingSettings = PreVettingSettings()
+    # Model answers about unknown reachability (``settings.reach_judgments``, review/reach_judgments.py); semantic.
+    # Absent means off.
+    reach_judgments: ReachJudgmentSettings = ReachJudgmentSettings()
     # Hunting campaign planner (``settings.hunting``, review/hunt_plan.py; T-5030 first piece); semantic. Absent
     # means the deterministic rank selects hunt units.
     hunting: HuntingSettings = HuntingSettings()
@@ -614,6 +618,8 @@ class InferenceSecurityReviewSettings:
             del document["first_check"]  # Same: a configuration without the section keeps its identities.
         if self.pre_vetting == PreVettingSettings():
             del document["pre_vetting"]
+        if self.reach_judgments == ReachJudgmentSettings():
+            del document["reach_judgments"]
         return document
 
 
@@ -900,7 +906,7 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
                       {"ranking", "red_output", "ship_block", "verification", "triage", "poc_candidates",
                        "attack_chains", "result_cache", "decision_audit", "source_dispositions",
                        "lead_filters", "warrant_policy", "hunting", "bounded_club", "first_check",
-                       "pre_vetting"})
+                       "pre_vetting", "reach_judgments"})
 
     field = f"{_PREFIX}.rounds"
     rounds_value = _table(settings["rounds"], field, {"max_rounds", "stable_rounds_required",
@@ -1104,6 +1110,13 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
         if models[pre_vetting.model_profile].max_queries != 0:
             raise ValueError(f"{_PREFIX}.models.{pre_vetting.model_profile}.max_queries must be 0: the rating before "
                              "vetting grants no retrieval")
+    reach_judgments = ReachJudgmentSettings.from_mapping(settings.get("reach_judgments"), f"{_PREFIX}.reach_judgments")
+    if reach_judgments.enabled and reach_judgments.model_profile not in models:
+        raise ValueError(f"{_PREFIX}.reach_judgments.model_profile names an unconfigured model profile: "
+                         f"{reach_judgments.model_profile}")
+    if reach_judgments.enabled and models[reach_judgments.model_profile].max_queries != 0:
+        raise ValueError(f"{_PREFIX}.models.{reach_judgments.model_profile}.max_queries must be 0: the reachability "
+                         "questions grant no retrieval")
     hunting = HuntingSettings.from_mapping(settings.get("hunting"), f"{_PREFIX}.hunting")
     if hunting.enabled and hunting.planner_profile not in models:
         raise ValueError(f"{_PREFIX}.hunting.planner_profile names an unconfigured model profile: "
@@ -1123,6 +1136,7 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
         triage=triage,
         first_check=first_check,
         pre_vetting=pre_vetting,
+        reach_judgments=reach_judgments,
         hunting=hunting,
         poc_candidates=PocCandidateSettings.from_mapping(settings.get("poc_candidates"), f"{_PREFIX}.poc_candidates"),
         attack_chains=AttackChainSettings.from_mapping(settings.get("attack_chains")),

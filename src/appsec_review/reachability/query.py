@@ -207,7 +207,7 @@ def _combine(schema: str, item: Item, builds: list[Answer]) -> Answer:
             "meaning": MEANING[schema][basis or result], "builds": builds}
 
 
-def _open(stores: Sequence[Path | str], stack: ExitStack) -> list[Program]:
+def open_programs(stores: Sequence[Path | str], stack: ExitStack) -> list[Program]:
     programs = [stack.enter_context(Program(path)) for path in stores]
     if not programs or len({program.build for program in programs}) < len(programs):
         raise ValueError("give at least one store, and each build once")
@@ -266,7 +266,7 @@ def query(stores: Sequence[Path | str], items: Iterable[Item], output: Path | st
     with ExitStack() as stack:
         views = []
         metrics = {}
-        for program in _open(stores, stack):
+        for program in open_programs(stores, stack):
             judged = None if judgments is None else judgments.get(program.sha256, Judgments())
             found = sweep(program, cache, progress, judgments=judged)
             metrics[program.build] = found.metrics
@@ -284,7 +284,7 @@ def query_pairs(stores: Sequence[Path | str], pairs: Iterable[Item], output: Pat
     builds: list[list[Answer]] = [[] for _ in pairs]
     sweeps = {}
     with ExitStack() as stack:
-        for program in _open(stores, stack):
+        for program in open_programs(stores, stack):
             with meter.phase(f"load {program.build}"):
                 program.verify()
                 graph = Graph(program, meter)

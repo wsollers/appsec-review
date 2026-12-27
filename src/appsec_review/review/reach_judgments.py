@@ -1,0 +1,704 @@
+"""Ask a small model about reachability answers that stayed ``unknown``, one call level at a time.
+
+``judge_reachability`` takes the items in scope, asks the reachability core about them, and looks at the paths of the
+unknown ones. Each such path has a first step that nobody proved: a function that is assumed to hand untrusted input on
+(``hand_back``), or a call that may not happen (``call``). Many items share these steps, so the model judges a step once.
+Its answers go back into the core as judgments (``reachability.Judgments``), the core sweeps again, and the next open
+steps are asked about, until no item depends on a step without an answer. There is no limit on rounds or questions. Items
+that are still unknown then, and that no gap keeps in, get one question about their function (``item``).
+
+A yes keeps an item in scope with the basis ``model_judged``. A no counts only when the evidence was shown whole, a second
+request that doesn't mention the first answer says no as well, and both cite lines that were shown. Everything else, also
+an outage, a spent budget or an invalid answer, leaves the item ``unknown`` and in scope. See
+docs/architecture/reachability-core.md.
+
+Requests, workers, waiting, retries, the outage model and stored answers are those of the first check of leads.
+"""
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import ExitStack
+from dataclasses import dataclass, field, replace
+from itertools import pairwise
+import json
+import logging
+import os
+from pathlib import Path
+import time
+from types import SimpleNamespace
+from typing import Any, Protocol
+
+from appsec_review.reachability.query import BASES, View, answer_items, locate, open_programs, view_of
+from appsec_review.reachability.store import Meter, Program, Progress, publish
+from appsec_review.reachability.sweep import (CERTAIN, HANDED_BACK, HOLDS, POSSIBLE, PROGRAM, Graph, Judgments, run,
+                                              sweep)
+from appsec_review.review.budget import JobBudget
+from appsec_review.review.identity import sha256_hex
+from appsec_review.review.lead_first_check import _Check, _Entry, read_items
+from appsec_review.review.lead_first_check_sources import Look, SourceBlock
+from appsec_review.review.lead_triage import (ROLE, UNTRUSTED_NOTICE, TriageGuidance, _TriageCallAccounting,
+                                              estimated_tokens, load_triage_guidance, run_queue)
+from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
+from appsec_review.runtime.capacity import Slots, model_slots
+from appsec_review.storage.shared import SharedArtifacts
+
+DECISION = "appsec-review/reachability-decision/1"
+SUMMARY = "appsec-review/reachability-decision-summary/1"
+ESTIMATE = "appsec-review/reachability-decision-estimate/1"
+JUDGMENT = "appsec-review/reachability-judgment/1"
+RESULT_SCHEMA = "appsec-review/reach-judgment-result/1"
+RESULT_SCHEMA_NAME = "reach-judgment-result"
+GUIDANCE_ROLE = "reach_judge"               # its calls are made, counted and priced as ``lead_triager`` calls
+TASK = "judge_reachability_step"
+YES, NO, CANNOT_TELL = ANSWERS = ("yes", "no", "cannot_tell")
+HAND_BACK, CALL, ITEM = "hand_back", "call", "item"
+STATES = ("reachable", "model_judged", "unknown", "set_aside_by_model", "not_reachable")
+ASKED_REASON_CHARS = 240
+
+# What one question shows. A no about evidence with something left out doesn't count.
+READERS, SIGNATURE_LINES, PLACES, PLACES_LOOKED_AT, CALLERS = 8, 8, 6, 200, 6
+PATH_SOURCES, PATH_SOURCE_LINES, PATH_STEPS = 6, 80, 40
+
+RELATION = {
+    "virtual_call": "a virtual call that may run this override",
+    "pointer_call": "a call through a pointer that may hold this function",
+    "callback": "the target is passed on as a callback here",
+    "address_taken": "the target's address is taken here",
+    "thread_start_possible": "a thread is started here that may run the target",
+    "data_table": "a table that holds the target is used here",
+}
+OPEN_ORDERS = (POSSIBLE, HANDED_BACK)
+Subject = tuple[int, str, tuple[str, ...]]      # number of the build, kind of question, keys of the functions
+Read = Callable[[], SourceBlock | None]
+_LOG = logging.getLogger(__name__)
+
+
+class FunctionSources(Protocol):
+    """Source lines by path, as ``reach_judgment_sources.AcceptedFunctionSources`` gives them. Called from several threads."""
+
+    def block(self, path: str, first: int, last: int, *, name: str, limit: int, around: int | None = None
+              ) -> SourceBlock | None: ...
+
+    def lines(self, path: str, line: int, context: int) -> SourceBlock | None: ...
+
+
+def load_reach_judgment_guidance(repository_root: Path) -> TriageGuidance:
+    return load_triage_guidance(repository_root, role=GUIDANCE_ROLE, task_id=TASK)
+
+
+@dataclass(slots=True)
+class _Question:
+    id: str
+    kind: str
+    content: dict[str, Any]
+    blocks: tuple[SourceBlock, ...]
+    whole: bool                         # everything that a no depends on is shown
+    status: str | None = None           # why the answer has no effect
+    effect: str | None = None
+    level: int | None = None
+    items: int = 0
+    subjects: list[Subject] = field(default_factory=list)
+    looks: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class _Evidence:
+    """What a question shows, before the source is read. A no counts only if all of ``needed`` is there and whole."""
+
+    content: dict[str, Any]
+    main: Read | None
+    needed: list[Read] = field(default_factory=list)
+    signatures: list[Read] = field(default_factory=list)    # needed as well, but the first lines are enough
+    extra: list[Read] = field(default_factory=list)
+    whole: bool = True
+
+
+@dataclass(slots=True)
+class _Build:
+    program: Program
+    graph: Graph
+    judgments: Judgments
+    view: View
+
+
+class _Judge(_Check):
+    """The first check's way of asking, with other questions."""
+
+    rule = "appsec-review/reach-judgment/1"
+    result_schema = RESULT_SCHEMA
+    object_schema = "appsec-review/reach-judgment-object/1"
+    namespace = "reach-judgment"
+
+    def batch_prefix(self, stage: str) -> str:
+        return stage
+
+    def request(self, entries: Sequence[_Entry], stage: str, batch_id: str, *, repair_errors: Sequence[str] = (),
+                prior: str | None = None, rejected_output: str | None = None, remediation_attempt: int = 0) -> Any:
+        from appsec_review.inference import ReviewModelRequest
+        labels = _labels(entries)
+        task_input = {
+            "task": TASK, "untrusted": UNTRUSTED_NOTICE,
+            "findings": [{"lead_id": entry.lead.observation_id, **entry.finding,
+                          "sources": [labels[block] for block in entry.look.blocks]} for entry in entries],
+            "sources": {label: block.content() for block, label in labels.items()},
+            "answer": {"schema": RESULT_SCHEMA, "one_item_per_lead": True,
+                       "lead_ids": [entry.lead.observation_id for entry in entries], "answers": list(ANSWERS),
+                       "evidence": "source label and line number, from that finding's own sources",
+                       "max_reason_chars": ASKED_REASON_CHARS}}
+        profile = self.profile
+        return ReviewModelRequest(
+            schema=RESULT_SCHEMA, role=ROLE, persona="generalist", stack_profile="generic",
+            guidance_bundle_sha256=self.guidance.bundle_sha256, guidance_text=self.guidance.text, task_input=task_input,
+            transcript=({"from": "worker", "content": prior[:8000]},) if prior is not None else (),
+            provider=profile.provider, model=profile.model, reasoning=profile.reasoning,
+            max_input_tokens=profile.max_input_tokens, max_output_tokens=profile.max_output_tokens,
+            repair_errors=tuple(repair_errors), cell_id=batch_id,
+            rejected_output=rejected_output if rejected_output is not None else prior,
+            remediation_attempt=remediation_attempt)
+
+    def read(self, proposal: Any, entries: Sequence[_Entry], problems: dict[str, str]
+             ) -> tuple[list[dict[str, Any] | None] | None, list[str]]:
+        labels = _labels(entries)
+        wanted = {entry.lead.observation_id: {labels[block]: block for block in entry.look.blocks} for entry in entries}
+
+        def accept(lead_id: str, item: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str]:
+            """A yes or no that cites something that isn't there is no answer to rely on, so it counts as cannot_tell."""
+            cited = [_line(wanted[lead_id].get(place["source"]), place["line"]) for place in item["evidence"]]
+            sound = bool(cited) and None not in cited
+            given = item["answer"]
+            return {"answer": given if sound else CANNOT_TELL, "through": item.get("through"),
+                    "evidence": [place for place in cited if place is not None],
+                    **({"given": given} if not sound and given != CANNOT_TELL else {})}, ""
+
+        return read_items(proposal, list(wanted), accept, schemas=self.schemas, schema=RESULT_SCHEMA,
+                          schema_name=RESULT_SCHEMA_NAME, problems=problems)
+
+
+def _labels(entries: Sequence[_Entry]) -> dict[SourceBlock, str]:
+    labels: dict[SourceBlock, str] = {}
+    for entry in entries:
+        for block in entry.look.blocks:
+            labels.setdefault(block, f"S{len(labels) + 1}")
+    return labels
+
+
+def _line(block: SourceBlock | None, line: int) -> dict[str, Any] | None:
+    """A cited line, if it is shown and says something."""
+    if block is None or not block.first_line <= line <= block.last_line:
+        return None
+    text = block.lines[line - block.first_line].partition("|")[2]
+    return {"path": block.path, "line": line} if any(map(str.isalnum, text)) else None
+
+
+def _tokens(content: Mapping[str, Any], blocks: Sequence[SourceBlock]) -> int:
+    shown = {**content, "sources": [block.content() for block in blocks]}
+    return len(json.dumps(shown, ensure_ascii=False)) // 4 + 40
+
+
+def _publish(path: Path, lines: Iterable[Mapping[str, Any]], *, indent: int | None = None) -> None:
+    """Write the file so that it appears only when it is complete."""
+    partial = path.with_name(f".{path.name}.{os.getpid()}.partial")
+    try:
+        with partial.open("w", encoding="utf-8", newline="\n") as stream:
+            stream.writelines(json.dumps(line, indent=indent) + "\n" for line in lines)
+        publish(partial, path)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str, Any]], output: Path | str, *,
+                       settings: ReachJudgmentSettings, profile: Any, infer: Callable[..., Any],
+                       guidance: TriageGuidance, schemas: Any, sources: FunctionSources,
+                       shared: SharedArtifacts | None = None, budget: JobBudget | None = None,
+                       slots: Slots = model_slots, max_attempts: int = 2, retry_on_timeout: bool = False,
+                       retry_on_provider_error: bool = False, backoff_seconds: Sequence[int] = (),
+                       response_remediation_attempts: int | None = None, cache: Path | str | None = None,
+                       progress: Progress | None = None, log: Callable[[str], None] | None = None) -> dict[str, Any]:
+    """Decide for each item whether it goes on or is set aside, and write one line per item to ``output``.
+
+    ``stores`` and ``items`` are those of ``reachability.query``. The estimate, the questions and the returned summary are
+    written beside ``output``. When the model can't be reached, the items that wait for it go on as ``unknown`` and the
+    summary says so in ``stopped`` and ``unanswered``; the answers so far are stored and a rerun doesn't pay for them.
+    """
+    started = time.monotonic()
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    items = list(items)
+    profiles = [profile]
+    if settings.outage_fallback_model not in {"", profile.model}:
+        profiles.append(replace(profile, model=settings.outage_fallback_model))
+    check = _Judge(
+        settings=settings, profiles=profiles, infer=infer, sources=sources,  # type: ignore[arg-type]
+        reference=None, guidance=guidance, schemas=schemas, shared=shared, slots=slots,
+        turn={"max_attempts": max_attempts, "retry_on_timeout": retry_on_timeout,
+              "retry_on_provider_error": retry_on_provider_error, "backoff_seconds": backoff_seconds,
+              "response_remediation_attempts": response_remediation_attempts,
+              "run_root": shared.run_root if shared is not None else None},
+        accounting=_TriageCallAccounting(budget) if budget is not None else None)
+    failed = True
+    try:
+        with ExitStack() as stack:
+            programs = open_programs(stores, stack)
+            step = _Step(check, sources, items, programs, output, log or _LOG.info)
+            views = [view_of(program, sweep(program, cache, progress)) for program in programs]
+            if settings.enabled and any(answer["result"] == "unknown" for answer in answer_items(views, items)):
+                views.clear()
+                step.judge(Meter(progress))
+                views = [build.view for build in step.builds]
+            summary = step.write(views, started)
+        failed = False
+    finally:
+        if check.accounting is not None:
+            check.accounting.close(failed=failed)
+    return summary
+
+
+class _Step:
+    def __init__(self, check: _Judge, sources: FunctionSources, items: list[Mapping[str, Any]],
+                 programs: list[Program], output: Path, log: Callable[[str], None]):
+        self.check, self.sources, self.items, self.programs = check, sources, items, programs
+        self.settings: Any = check.settings
+        self.output, self.log = output, log
+        self.builds: list[_Build] = []
+        self.places: list[list[tuple[int, int]]] = []       # per item: its functions, as (build, number)
+        self.missing: list[bool] = []                       # per item: a build has no function there, and nobody knows why
+        self.raised: list[set[Subject]] = [set() for _ in items]
+        self.questions: dict[str, _Question] = {}
+        self.by_subject: dict[Subject, _Question] = {}
+        self.rounds = 0
+        self.base = 0                                       # tokens of a request without questions
+
+    # -- the rounds -------------------------------------------------------------------------------------
+    def judge(self, meter: Meter) -> None:
+        self.base = estimated_tokens(self.check.request((), "reach", "size"))
+        for program in self.programs:
+            program.verify()
+            graph, judgments = Graph(program, meter), Judgments()
+            self.builds.append(_Build(program, graph, judgments, view_of(program, run(graph, meter, judgments), judgments)))
+        for item in self.items:
+            found = [locate(build.program, item) for build in self.builds]
+            self.places.append([(at, number) for at, (functions, _) in enumerate(found) for number, _ in functions])
+            self.missing.append(not self.places[-1] or any(
+                not functions and reasons != ["source_file_not_compiled"] for functions, reasons in found))
+        while True:
+            fresh = self._questions(self._open_steps())
+            if not self.rounds:
+                self._estimate(fresh)
+            if fresh:
+                self.rounds += 1
+                self._ask(fresh, f"reach-{self.rounds}")
+            if not self._apply(meter):
+                break
+        rest: dict[Subject, tuple[int, set[int]]] = {}
+        for number in range(len(self.items)):
+            if not self._reached(number) and not self._gaps(number):
+                for subject in self._rest(number):
+                    self.raised[number].add(subject)
+                    rest.setdefault(subject, (0, set()))[1].add(number)
+        self._ask(self._questions(rest), "reach-item")
+
+    def _apply(self, meter: Meter) -> bool:
+        """Sweep the builds again whose judgments changed. False: none did, so no new step can come up."""
+        changed = False
+        for at, build in enumerate(self.builds):
+            returns: dict[str, bool] = {}
+            calls: dict[tuple[str, str], bool] = {}
+            for (of, kind, keys), question in self.by_subject.items():
+                if of == at and question.effect is not None:
+                    if kind == CALL:
+                        calls[keys[0], keys[1]] = question.effect == YES
+                    else:
+                        returns[keys[0]] = question.effect == YES
+            judgments = Judgments(returns, calls)
+            if judgments.sha256 != build.judgments.sha256:
+                build.judgments, changed = judgments, True
+                build.view = view_of(build.program, run(build.graph, meter, judgments), judgments)
+        return changed
+
+    def _open_steps(self) -> dict[Subject, tuple[int, set[int]]]:
+        """The steps the items wait for that nobody asked about yet: level and items."""
+        wanted: dict[Subject, tuple[int, set[int]]] = {}
+        steps: dict[tuple[int, int], tuple[Subject, int] | None] = {}
+        for number, places in enumerate(self.places):
+            if self._reached(number):
+                continue
+            for place in places:
+                if place not in steps:
+                    steps[place] = self._open_step(*place)
+                if (found := steps[place]) is not None:
+                    subject, level = found
+                    self.raised[number].add(subject)
+                    if subject not in self.by_subject:
+                        before, waiting = wanted.get(subject, (level, set()))
+                        waiting.add(number)
+                        wanted[subject] = min(before, level), waiting
+        return wanted
+
+    def _open_step(self, at: int, function: int) -> tuple[Subject, int] | None:
+        """The first step on the function's best path that has no proof and no yes, and its level."""
+        view = self.builds[at].view
+        if view.order[function] not in OPEN_ORDERS:
+            return None
+        level = 1
+        for source, target in pairwise(view.chain(function)):
+            step = view.step(source, target)
+            if step["certain"]:
+                continue
+            if step["judged"]:
+                level += 1
+                continue
+            a, b = view.function(source)["key"], view.function(target)["key"]
+            if not step["edge"].startswith("input_returned"):
+                return (at, CALL, (a, b)), level
+            if self.builds[at].judgments.returns.get(a) is not True:
+                return (at, HAND_BACK, (a,)), level
+            return (at, CALL, (b, a)), level + 1        # it hands input back, but it may not be what this caller calls
+        return None
+
+    # -- the items --------------------------------------------------------------------------------------
+    def _reached(self, number: int) -> bool:
+        return any(self.builds[at].view.order[function] in BASES for at, function in self.places[number])
+
+    def _gaps(self, number: int) -> bool:
+        """Whether something that a model can't know about keeps the item in scope."""
+        return self.missing[number] or any(self.builds[at].view.kept_open(function) for at, function in self.places[number])
+
+    def _rest(self, number: int) -> list[Subject]:
+        """The item's functions that untrusted input may still get to."""
+        return [(at, ITEM, (self.builds[at].view.function(function)["key"],)) for at, function in self.places[number]
+                if self.builds[at].view.order[function] in (PROGRAM, *OPEN_ORDERS)]
+
+    # -- the evidence -----------------------------------------------------------------------------------
+    def _questions(self, wanted: Mapping[Subject, tuple[int, set[int]]]) -> list[_Question]:
+        """The new questions behind the subjects, those that most items wait for first."""
+        show = {HAND_BACK: self._hand_back, CALL: self._call, ITEM: self._item}
+        subjects = list(wanted)
+        evidence = [show[kind](at, *keys) for at, kind, keys in subjects]
+        read = run_queue(self._read, evidence, slots=self.check.slots, name="reach-judgment-source")
+        fresh: dict[str, _Question] = {}
+        waiting: dict[str, set[int]] = defaultdict(set)
+        for subject, shown, (blocks, whole) in zip(subjects, evidence, read, strict=True):
+            sha256 = sha256_hex({**shown.content, "sources": [block.content() for block in blocks]})
+            name = f"q-{sha256[:16]}"
+            question = self.questions.get(name)
+            if question is None:                    # builds with the same source share it
+                question = _Question(name, subject[1], shown.content, blocks, whole)
+                if not blocks:
+                    question.status = "source_unavailable"
+                elif subject[1] == ITEM and not whole:
+                    question.status = "evidence_shortened"      # a no couldn't count, so it isn't asked
+                self.questions[name] = fresh[name] = question
+            self.by_subject[subject] = question
+            question.subjects.append(subject)
+            level, numbers = wanted[subject]
+            waiting[name] |= numbers
+            if level:
+                question.level = min(level, question.level or level)
+        for name, numbers in waiting.items():
+            self.questions[name].items += len(numbers)
+        return sorted(fresh.values(), key=lambda question: (-question.items, question.id))
+
+    def _read(self, shown: _Evidence) -> tuple[tuple[SourceBlock, ...], bool]:
+        main = shown.main() if shown.main is not None else None
+        if main is None:
+            return (), False
+        needed = [main, *(read() for read in shown.needed)]
+        signatures = [read() for read in shown.signatures]
+        whole = shown.whole and None not in signatures and all(block is not None and not block.partial for block in needed)
+        found = list(dict.fromkeys(block for block in (*needed, *signatures) if block is not None))
+        room = self.check.profile.max_input_tokens - self.base - _tokens(shown.content, found)
+        for read in shown.extra:
+            block = read()
+            if block is not None and block not in found and (size := _tokens({}, [block])) < room:
+                found.append(block)
+                room -= size
+        return tuple(found), whole
+
+    def _function(self, at: int, number: int, around: int | None = None, limit: int | None = None) -> Read | None:
+        """Reads the function's source, if the build has its body."""
+        build = self.builds[at]
+        function = build.view.function(number)
+        has_body, = build.program.store.execute("SELECT has_body FROM functions WHERE id=?", (number,)).fetchone()
+        if not has_body or not function["path"] or not function["start_line"]:
+            return None
+        return lambda: self.sources.block(
+            function["path"], function["start_line"], function["end_line"] or 0, name=function["name"],
+            limit=limit or self.settings.max_function_lines, around=around)
+
+    def _signature(self, at: int, number: int) -> Read:
+        return self._function(at, number, limit=SIGNATURE_LINES) or _no_source
+
+    def _named(self, at: int, number: int, **more: Any) -> dict[str, Any]:
+        function = self.builds[at].view.function(number)
+        return {"name": function["name"], "path": function["path"], "line": function["start_line"],
+                **{key: value for key, value in more.items() if value is not None}}
+
+    def _id(self, at: int, key: str) -> int:
+        number = self.builds[at].program.by_key(key)
+        assert number is not None
+        return number
+
+    def _input_from(self, at: int, number: int) -> tuple[list[dict[str, Any]], list[int], int | None]:
+        """Where the function gets untrusted input: by itself, from its caller, or from what it calls. And where in it."""
+        view, graph = self.builds[at].view, self.builds[at].graph
+        found: list[dict[str, Any]] = []
+        others: list[int] = []
+        lines: list[int | None] = []
+        root = view.root(number, CERTAIN)
+        if root["kind"] == "untrusted_input":
+            found.append({"how": "it reads input itself", "source": root["source"], "detail": root["detail"],
+                          "call_line": root["line"]})
+            lines.append(root["line"])
+        before = view.parent[number]
+        if view.order[number] and before != number:
+            step = view.step(before, number)
+            back = step["edge"].startswith("input_returned")
+            others.append(before)
+            found.append(self._named(at, before, call_line=step["call_line"], how=(
+                "it gets input back from this function" if back else "this function has input and calls it")))
+            lines.append(step["call_line"] if back else None)
+        begin, middle, end = graph.begin[number], graph.middle[number], graph.begin[number + 1]
+        called = dict.fromkeys([*graph.targets[begin + graph.returned.get(number, 0):middle],
+                                *graph.targets[middle + graph.returned_possible.get(number, 0):end]])
+        for target in called:
+            if view.marks[target] & HOLDS and target not in (before, number):
+                others.append(target)
+                if len(others) <= READERS:
+                    edge = view.program.edge(number, target, True) or {}
+                    lines.append(edge.get("call_line"))
+                    found.append(self._named(at, target, how="it calls this function, which has input", call_line=lines[-1]))
+        if len(others) > READERS:
+            found.append({"how": f"{len(others) - READERS} more functions that it calls have input"})
+        return found, others[:READERS], next(filter(None, lines), None)
+
+    def _hand_back(self, at: int, key: str) -> _Evidence:
+        number = self._id(at, key)
+        sources, others, line = self._input_from(at, number)
+        view, graph = self.builds[at].view, self.builds[at].graph
+        start = graph.middle[number]
+        receivers = graph.targets[start:start + min(PLACES_LOOKED_AT, graph.returned_possible.get(number, 0))]
+        via = sorted({edge["via"] for receiver in receivers
+                      if (edge := view.program.edge(number, receiver)) is not None and edge["via"]})
+        content = {"question": HAND_BACK, "function": self._named(at, number), "input_from": sources,
+                   **({"suspected_through": via[:PLACES]} if via else {})}
+        return _Evidence(content, self._function(at, number, line), extra=[self._signature(at, other) for other in others])
+
+    def _call(self, at: int, caller: str, target: str) -> _Evidence:
+        a, b = self._id(at, caller), self._id(at, target)
+        edge = self.builds[at].program.edge(a, b, True) or {"edge": "", "call_line": None}
+        content = {"question": CALL, "caller": self._named(at, a), "target": self._named(at, b),
+                   "step": RELATION.get(edge["edge"], edge["edge"]), "line": edge["call_line"]}
+        shown = _Evidence(content, self._function(at, a, edge["call_line"]), signatures=[self._signature(at, b)])
+        if edge["edge"] == "virtual_call":
+            return shown
+        places, more = self._address_taken(at, b)
+        own = self.builds[at].view.function(a)
+        places = [(path, line) for path, line in places
+                  if path != own["path"] or not own["start_line"] <= line <= (own["end_line"] or 0)]
+        content["address_taken_at"] = [{"path": path, "line": line} for path, line in places[:PLACES]]
+        shown.needed = [lambda path=path, line=line: self.sources.lines(path, line, 2)  # type: ignore[misc]
+                        for path, line in places[:PLACES]]
+        if more or len(places) > PLACES:
+            content["address_taken_at"].append("there are more places")
+            shown.whole = False
+        return shown
+
+    def _address_taken(self, at: int, number: int) -> tuple[list[tuple[str, int]], bool]:
+        program = self.builds[at].program
+        found = [(path, line) for path, line in program.store.execute(
+            "SELECT p.path,r.line FROM roots r JOIN files p ON p.id=r.file "
+            "WHERE r.function=? AND r.kind='address_in_global_data' ORDER BY p.path,r.line", (number,)) if path and line]
+        callers = self._callers(at, number)
+        for caller in callers[:PLACES_LOOKED_AT]:
+            edge = program.edge(caller, number, True)
+            if edge is not None and edge["edge"] in ("address_taken", "data_table", "callback") and edge["call_line"]:
+                found.append((edge["call_path"] or program.function(caller)["path"], edge["call_line"]))
+        return list(dict.fromkeys(found)), len(callers) > PLACES_LOOKED_AT
+
+    def _callers(self, at: int, number: int) -> list[int]:
+        start, callers = self.builds[at].graph.reverse
+        return [caller for caller in dict.fromkeys(callers[start[number]:start[number + 1]]) if caller != number]
+
+    def _item(self, at: int, key: str) -> _Evidence:
+        number = self._id(at, key)
+        view, program = self.builds[at].view, self.builds[at].program
+        sources, others, _line_in_it = self._input_from(at, number)
+        content: dict[str, Any] = {"question": ITEM, "function": self._named(at, number), "input_from": sources}
+        root = view.root(number, PROGRAM)
+        if root["kind"] not in ("coverage_gap", "untrusted_input"):
+            content["starts_as"] = {name: root[name] for name in ("kind", "source", "detail", "path", "line") if root[name]}
+        callers = self._callers(at, number)
+        shown = _Evidence(content, self._function(at, number), whole=len(callers) <= CALLERS)
+        content["callers"] = []
+        for caller in callers[:CALLERS]:
+            edge = program.edge(caller, number, True) or {"edge": "", "call_line": None}
+            content["callers"].append(self._named(at, caller, call_line=edge["call_line"], step=RELATION.get(edge["edge"])))
+            shown.needed.append(self._function(at, caller, edge["call_line"]) or _no_source)
+        chain = view.chain(number)
+        path = [self._named(at, chain[0])]
+        for before, after in pairwise(chain[-PATH_STEPS:]):
+            step = view.step(before, after)
+            path.append(self._named(at, after, step=step["edge"], call_line=step["call_line"], proved=bool(step["certain"])))
+        if len(chain) > PATH_STEPS:
+            path.insert(1, {"name": f"{len(chain) - PATH_STEPS} steps left out"})
+        content["path"] = path
+        nearby = dict.fromkeys([*others, *chain[-2:-2 - PATH_SOURCES:-1]])
+        shown.extra = [read for other in nearby if other not in callers[:CALLERS]
+                       and (read := self._function(at, other, limit=PATH_SOURCE_LINES)) is not None][:PATH_SOURCES]
+        return shown
+
+    # -- asking -----------------------------------------------------------------------------------------
+    def _ask(self, questions: Sequence[_Question], stage: str) -> None:
+        asked = [question for question in questions if question.status is None]
+        self._look(asked, f"{stage}-1", 1)
+        noes = []
+        for question in asked:
+            answer = question.looks[0].get("answer")
+            if answer == YES:
+                question.effect = YES
+            elif answer != NO:
+                question.status = CANNOT_TELL if answer else "unanswered"
+            elif not question.whole:
+                question.status = "evidence_shortened"
+            else:
+                noes.append(question)
+        self._look(noes[::-1], f"{stage}-2", 2)
+        for question in noes:
+            answer = question.looks[1].get("answer")
+            if answer == NO:
+                question.effect = NO
+            else:
+                question.status = "disagreement" if answer else "unanswered"
+        for question in questions:
+            question.content, question.blocks = {}, ()          # the source of all questions would not fit in memory
+
+    def _look(self, questions: Sequence[_Question], stage: str, number: int) -> None:
+        """Every question gets an answer or a cause. The second look has its own fingerprint, so it is a call of its own."""
+        entries = []
+        for question in questions:
+            evidence = sha256_hex({"look": number, **question.content,
+                                   "sources": [block.content() for block in question.blocks]})
+            entry = _Entry(SimpleNamespace(observation_id=question.id), Look(blocks=question.blocks),  # type: ignore[arg-type]
+                           question.content, {}, evidence, self.check._fingerprint(evidence, self.check.profile),
+                           _tokens(question.content, question.blocks))
+            if entry.tokens > self.check.profile.max_input_tokens - self.base:
+                entry.cause = "request_too_large"
+            entries.append(entry)
+        if entries:
+            self.check.ask(entries, stage, size=self.settings.batch_size)
+        for question, entry in zip(questions, entries, strict=True):
+            if entry.answer is None:
+                question.looks.append({"cause": entry.cause, "detail": entry.detail})
+            else:
+                kept = ("answer", "given", "through", "reason", "evidence")
+                question.looks.append({**{name: entry.answer[name] for name in kept if entry.answer.get(name) is not None},
+                                       "model": entry.answer.get("answered_by"), "reused": entry.origin == "cache"})
+
+    # -- the files --------------------------------------------------------------------------------------
+    def _beside(self, name: str) -> Path:
+        return self.output.with_name(f"{self.output.stem}.{name}")
+
+    def _estimate(self, questions: Sequence[_Question]) -> None:
+        asked = [question for question in questions if question.status is None]
+        tokens = [_tokens(question.content, question.blocks) for question in asked]
+        room = self.check.profile.max_input_tokens - self.base
+        calls = size = used = 0
+        for count in tokens:
+            if not size or size >= self.settings.batch_size or used + count > room:
+                calls, size, used = calls + 1, 0, 0
+            size, used = size + 1, used + count
+        open_items = [number for number in range(len(self.items)) if not self._reached(number)]
+        gaps = sum(self._gaps(number) for number in open_items)
+        _publish(self._beside("estimate.json"), [{
+            "schema": ESTIMATE, "items": len(self.items), "items_not_reached": len(open_items), "items_kept_in_by_gaps": gaps,
+            "level_1_questions": {kind: sum(question.kind == kind for question in questions) for kind in (HAND_BACK, CALL)},
+            "level_1_without_source": len(questions) - len(asked),
+            "level_1_calls": calls, "level_1_calls_with_all_second_looks": 2 * calls,
+            "level_1_input_tokens": sum(tokens) + calls * self.base,
+            "item_questions_at_most": len(open_items) - gaps, "model": self.check.profile.model,
+            "note": "Later levels depend on the answers and are not included. Answers that are stored cost nothing."}], indent=2)
+        self.log(f"reachability questions: {len(self.items)} items, {len(open_items)} not reached yet, {gaps} of them kept in "
+                 f"by gaps; level 1 has {len(asked)} questions in about {calls} calls, at most {2 * calls} with second "
+                 f"looks; then at most {len(open_items) - gaps} questions about single items")
+
+    def write(self, views: Sequence[View], started: float) -> dict[str, Any]:
+        states: Counter[str] = Counter()
+
+        def decisions() -> Iterable[dict[str, Any]]:
+            for number, answer in enumerate(answer_items(views, self.items)):
+                decision = self._decision(number, answer)
+                states[decision["state"]] += 1
+                yield decision
+
+        questions = sorted(self.questions.values(), key=lambda question: (question.kind, question.level or 0, question.id))
+        _publish(self._beside("judgments.jsonl"), map(self._record, questions))
+        _publish(self.output, decisions())
+        summary = self._summary(states, started)
+        _publish(self._beside("summary.json"), [summary], indent=2)
+        return summary
+
+    def _decision(self, number: int, answer: dict[str, Any]) -> dict[str, Any]:
+        state, basis, reasons = answer["result"], answer["basis"], answer["reasons"]
+        subjects = set(self.raised[number])
+        if basis == "model_judged":
+            state = basis
+        elif state == "unknown" and self.builds:
+            effects = [self.by_subject[subject].effect if subject in self.by_subject else None for subject in self._rest(number)]
+            if YES in effects:
+                state, basis, reasons = "model_judged", "model_judged", []
+            elif all(effect == NO for effect in effects) and not self._reached(number) and not self._gaps(number):
+                state, reasons = "set_aside_by_model", ["ruled_out_by_model"]
+        for at, build in enumerate(answer["builds"]):
+            for before, after in pairwise(build["path"] or ()):
+                if after.get("judged") is not None:
+                    a, b = before["key"], after["key"]
+                    subjects |= {(at, HAND_BACK, (a,)), (at, CALL, (a, b)), (at, CALL, (b, a))}
+        questions = {question.id: question for subject in subjects if (question := self.by_subject.get(subject)) is not None}
+        return {"schema": DECISION, "item": answer["item"],
+                "decision": "set_aside" if state in ("set_aside_by_model", "not_reachable") else "goes_on",
+                "state": state, "basis": basis, "reasons": reasons,
+                "judgments": sorted(name for name, question in questions.items() if question.effect),
+                "open": [{"question": name, "status": question.status} for name, question in sorted(questions.items())
+                         if question.status],
+                "answer": answer}
+
+    def _record(self, question: _Question) -> dict[str, Any]:
+        return {"schema": JUDGMENT, "id": question.id, "kind": question.kind, "level": question.level,
+                "items": question.items, "effect": question.effect or "none", "status": question.status,
+                "functions": [{"build": self.programs[at].build, "keys": list(keys)} for at, _kind, keys in question.subjects],
+                "looks": question.looks}
+
+    def _summary(self, states: Counter[str], started: float) -> dict[str, Any]:
+        questions = self.questions.values()
+        kinds: dict[str, Counter[str]] = {HAND_BACK: Counter(), CALL: Counter(), ITEM: Counter()}
+        for question in questions:
+            kinds[question.kind][str(question.level or "all")] += 1
+        looks = [look for question in questions for look in question.looks]
+        usage = [attempt.get("usage") or {} for batch in self.check.batches for attempt in batch["attempts"]]
+        settled = states["model_judged"] + states["set_aside_by_model"]
+        calls = self.check.calls
+        return {
+            "schema": SUMMARY, "enabled": self.settings.enabled, "items": len(self.items),
+            "states": {state: states[state] for state in STATES},
+            "questions": {kind: dict(sorted(levels.items())) for kind, levels in kinds.items()}, "rounds": self.rounds,
+            "effects": dict(sorted(Counter(question.effect or question.status or "" for question in questions).items())),
+            "answers": {answer: sum(look.get("answer") == answer for look in looks) for answer in ANSWERS},
+            "citations_not_found": sum("given" in look for look in looks),
+            "second_looks": sum(len(question.looks) > 1 for question in questions),
+            "second_look_disagreements": sum(question.status == "disagreement" for question in questions),
+            "reused_answers": sum(look.get("reused", False) for look in looks), "calls": calls,
+            "tokens": {name: sum(used.get(name) or 0 for used in usage) for name in ("input_tokens", "output_tokens")},
+            "items_settled": settled, "items_settled_per_call": round(settled / calls, 2) if calls else None,
+            "stopped": self.check.stopped, "model_switch": self.check.switch,
+            "unanswered": dict(sorted(Counter(look["cause"] or "" for look in looks if "cause" in look).items())),
+            "builds": {program.build: {"program_sha256": program.sha256, "judgments_sha256": (
+                self.builds[at].judgments.sha256 if self.builds else None)} for at, program in enumerate(self.programs)},
+            "seconds": round(time.monotonic() - started, 1)}
+
+
+def _no_source() -> None:
+    return None
+
+
+__all__ = ["DECISION", "FunctionSources", "judge_reachability", "load_reach_judgment_guidance"]
