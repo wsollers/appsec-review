@@ -32,7 +32,7 @@ from .images import Function, Image, ImageError, Starts, debug_text, open_image
 from .names import qualified, short
 from .pdb import Pdb, PdbError
 
-READER_VERSION = "library-callgraph/4"
+READER_VERSION = "library-callgraph/6"
 DIRECT, IMPORT, TABLE, INFERRED, INLINE, FOLDED = "direct", "import", "table", "inferred", "inline", "folded"
 LOADERS = frozenset(("LoadLibraryA", "LoadLibraryW", "LoadLibraryExA", "LoadLibraryExW", "dlopen", "SDL_LoadObject"))
 SOURCE_FOLDER, LIBRARY_FILE = "source_folder", "library_file"
@@ -308,6 +308,10 @@ def _analyse(image: Image, store: sqlite3.Connection, modules: dict[int, int], m
         store.executemany("INSERT OR IGNORE INTO edge VALUES(?,?,?)", edges)
         edges.clear()
 
+    entries: dict[int, set[int]] = {}  # by part of a function: addresses that other parts of it jump to
+    fresh: set[int] = set()  # parts with new entries
+    doubtful: dict[int, set[tuple[str, int]]] = {}  # parts with branches that may be data, and what was read there
+
     def record(source: int, kind: str, target: int) -> None:
         if kind in (x64.SLOT_CALL, x64.SLOT_JUMP):
             found = resolver.slot(target)
@@ -334,6 +338,9 @@ def _analyse(image: Image, store: sqlite3.Connection, modules: dict[int, int], m
             if target not in functions:
                 inside = resolver.starts.containing(target)
                 if inside is not None and _one_function(image, source, resolver.owner(inside)):
+                    if target not in entries.setdefault(inside, set()):
+                        entries[inside].add(target)
+                        fresh.add(inside)
                     return
                 metrics["targets_without_symbol"] += resolver.behind(target) is None
             found, edge = resolver.code(target), INFERRED if kind == x64.ABSOLUTE else DIRECT
@@ -380,8 +387,21 @@ def _analyse(image: Image, store: sqlite3.Connection, modules: dict[int, int], m
                 for name in ("instructions", "indirect_calls", "indirect_jumps", "undecoded_bytes", "swept_bytes"):
                     metrics[name] += getattr(facts, name)
                 source = resolver.owner(start)
+                if facts.doubtful:
+                    doubtful[start] = facts.refs
                 for kind, target in facts.refs:
                     record(source, kind, target)
+            while again := sorted(start for start in fresh if start in doubtful):
+                fresh.clear()
+                for start in again:
+                    # What looked like data is code if another part of the function jumps to it.
+                    facts = x64.analyse(image.read(start, functions[start].end - start), start, resolver.starts_at, absolute=image.fixed_base,
+                                        tables=image.kind == "pe", entries=sorted(entries[start]))
+                    metrics["parts_read_again"] += 1
+                    new = sorted(facts.refs - doubtful[start])
+                    doubtful[start] |= facts.refs
+                    for kind, target in new:
+                        record(resolver.owner(start), kind, target)
             todo, resolver.found = sorted(resolver.found), []
             metrics["functions_discovered"] += len(todo)
     elif image.linked and not image.managed:
@@ -474,9 +494,6 @@ def _data_edges(image: Image, resolver: _Resolver, data_refs: set[tuple[int, int
             yield -held, source, TABLE
 
 
-_VERSIONED = re.compile(r"(?<![^:])[EG](?=[^:]*::operator#_$)")  # the two deleting destructors of a class are one function
-
-
 def _shared(names: Sequence[str], aliases: bool) -> bool:
     """Whether an address carries different functions (identical code folding), not one function in several spellings.
 
@@ -484,7 +501,7 @@ def _shared(names: Sequence[str], aliases: bool) -> bool:
     name that contains another one is the same function, as ``read`` and ``__libc_read`` are.
     """
     names = [name for name in names if not name.startswith("#")]
-    decorated = {_VERSIONED.sub("", qualified(name)).strip("_") for name in names if name.startswith(("?", "_Z"))}
+    decorated = {qualified(name).strip("_") for name in names if name.startswith(("?", "_Z"))}
     plain = {qualified(name).strip("_") for name in names if not name.startswith(("?", "_Z"))}
     for found in (decorated, plain):
         if len(found) > 1 and not (aliases and (core := min(found, key=len)) and all(core in name for name in found)):
@@ -586,6 +603,19 @@ class Graph:
                     "SELECT n.short,f.module FROM name n LEFT JOIN function f ON f.rva=n.rva "
                     f"WHERE n.name=n.short AND n.short IN ({','.join('?' * len(part))})", part):
                 found.setdefault(name, set()).add(module)
+        return found
+
+    def renamed(self, wanted: Iterable[str]) -> dict[str, dict[str, str]]:
+        """Functions with these names behind a common prefix or before a common suffix, such as ``z_inflate`` or ``opus_decode_X``.
+
+        The key is the way to write the name, such as ``z_{}``.
+        """
+        found: dict[str, dict[str, str]] = {}
+        for name in sorted(set(wanted)):
+            for (full,) in self.store.execute("SELECT DISTINCT name FROM name WHERE name=short AND (name GLOB ? OR name GLOB ?)", (f"*_{name}", f"{name}_*")):
+                before, _, after = full.partition(name)
+                if re.fullmatch(r"(?:[A-Za-z]\w{0,15}_)?", before) and re.fullmatch(r"(?:_[A-Za-z0-9]{1,15})?", after):
+                    found.setdefault(f"{before}{{}}{after}", {})[name] = full
         return found
 
     def names_like(self, name: str) -> list[tuple[int, str]]:

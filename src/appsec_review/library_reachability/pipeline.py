@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import threading
 import time
 
 try:
@@ -249,7 +250,7 @@ class _Analysis:
     @staticmethod
     def _pool_once(function: Callable, items: list, processes: int, initializer: Callable | None, arguments: tuple,
                    alone: list | None) -> Iterator[tuple]:
-        with ProcessPoolExecutor(processes, initializer=initializer, initargs=arguments) as executor:
+        with ProcessPoolExecutor(processes, initializer=_start_worker, initargs=(initializer, arguments)) as executor:
             futures: dict[Future, object] = {executor.submit(function, item): item for item in items}
             for future in as_completed(futures):
                 error = future.exception()
@@ -326,6 +327,9 @@ class _Analysis:
             inside = {key: place.library_modules() for key, place in places.items()}
             for item in self.instances:
                 inside[item.binary] |= item.modules
+                if item.spelling:
+                    for name in [name for name, library in self.library_names.items() if library == item.library]:
+                        self.library_names.setdefault(item.spelling.format(name), item.library)
             self.modules = {key: frozenset(modules) for key, modules in inside.items()}
             self.instances += self._not_in_a_binary()
             unknown: dict[str, list[str]] = {}
@@ -484,7 +488,7 @@ class _Analysis:
         if not functions:
             return None
         return Task(instance.binary, instance.library, copy.root if copy else "", tuple(sorted(set(functions))), instance.linkage, instance.provider,
-                    tuple(sorted(instance.modules)), self._other_copies(instance))
+                    tuple(sorted(instance.modules)), self._other_copies(instance), instance.spelling)
 
     def _other_copies(self, instance: Instance) -> tuple[int, ...]:
         """Modules of the same binary that hold another copy of the library."""
@@ -544,7 +548,8 @@ class _Analysis:
         binary = binaries.get(instance.binary)
         release = self.releases.get(copy.identity) if copy else None
         patch = self._patch(cve, copy, release, named)
-        verdict = judge(instance, named, code, trace, shipping=binary is not None and binary.delivery == "delivered", patch=patch)
+        verdict = judge(instance, named, code, trace, shipping=binary is not None and binary.delivery == "delivered", patch=patch,
+                        description=known[cve]["description"])
         return {"id": f"{cve}:{instance.identity}", "cve_id": cve, "instance_id": instance.identity, "library": instance.library,
                 "version": instance.version, "version_state": instance.version_state, "binary": instance.binary,
                 "binary_role": binary.role if binary else "unknown", "variant": binary.variant if binary else "", "linkage": instance.linkage,
@@ -664,6 +669,19 @@ def _shown(item: Instance) -> bool:
     return item.linkage not in ("not_linked", NO_ANSWER) or bool(item.gaps) or any(row["kind"] != "string" for row in item.evidence)
 
 
+def _start_worker(initializer: Callable | None, arguments: tuple) -> None:
+    threading.Thread(target=_end_with, args=(os.getppid(),), daemon=True).start()
+    if initializer is not None:
+        initializer(*arguments)
+
+
+def _end_with(parent: int) -> None:
+    """A worker whose main process was killed would otherwise wait for work forever and keep its memory."""
+    while os.getppid() == parent:
+        time.sleep(2)
+    os._exit(1)
+
+
 def _build_graph(job: tuple) -> dict:
     binary, destination, markers, sha, pdb_sha = job
     if sha256_file(binary.path) != sha or binary.pdb is not None and sha256_file(binary.pdb) != pdb_sha:
@@ -682,7 +700,7 @@ def _digest(*parts: str) -> str:
 
 def _task_id(task: Task) -> str:
     return "trace-" + _digest(task.binary, task.library, task.root, "\n".join(task.functions), task.linkage, task.provider,
-                               repr(task.modules), repr(task.other_copies))[:24]
+                               repr(task.modules), repr(task.other_copies), task.spelling)[:24]
 
 
 def _example(trace: Mapping | None) -> dict | None:

@@ -67,7 +67,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_library_reachability/test_consumers.py`<br>`tests/unit/job_library_reachability/test_job.py`<br>`tests/unit/test_library_reachability.py`<br>`tests/unit/test_library_reachability_rules.py` |
+| unit | `tests/unit/job_library_reachability/test_consumers.py`<br>`tests/unit/job_library_reachability/test_job.py`<br>`tests/unit/test_library_reachability.py`<br>`tests/unit/test_library_reachability_evidence.py`<br>`tests/unit/test_library_reachability_rules.py`<br>`tests/unit/test_library_reachability_walk.py` |
 
 ### Dagster placement
 
@@ -222,9 +222,29 @@ shared 209 MiB of caller lists.
 | `present_reachability_unknown` | The library is there. No path was shown, the CVE names no function, or data is missing | Read the reason; it says what is missing |
 | `version_match_code_absent` | The version matches, but the code that the advisory describes isn't in the compiled source | Confirm by hand. Not a "not affected" |
 | `not_present` | The binary has complete symbols and doesn't contain the function | Valid for this binary only |
-| `fixed` | The version is proven and outside every affected range | |
+| `fixed` | The compiled source has the reviewed pattern of the fix | Valid for this copy only |
 
-Three things to check in every row:
+The report has one line per CVE and library version, highest status first, with the binaries that have this status.
+`vulnerabilities.jsonl` has every binary in its own row.
+
+**Why a result is unknown.** `unknown_because` has one of these values, and the report counts them:
+
+| Value | Meaning | What would answer it |
+| --- | --- | --- |
+| `no_function_known` | The CVE names no function, and no call into the library was found | A rule in `code_patterns.json`, or the fix commit |
+| `no_function_known_but_library_called` | The CVE names no function, but the product calls the library | Same |
+| `only_a_file_named` | The CVE names a source file only | Same |
+| `caller_condition_not_found` | Only programs that call a certain function are affected, and it wasn't found | A person or model that reads the callers |
+| `no_caller_found` | The function is there; no caller outside the library was found | A look at calls through pointers |
+| `shared_address_only` | Calls only reach an address that several functions share | A build without identical code folding |
+| `only_a_string` | The binary has a text of the library, but none of its functions | Symbols of that binary |
+| `not_followed` | Calls couldn't be followed | Symbols or source of that binary |
+| `in_no_checked_binary` | Compiled, but in no checked binary | Check the binary that it was built for |
+
+Four things to check in every row:
+
+- `version_state`: `proven` means that the binary itself shows the version. `from_source_copy` means that the build used
+  this source copy; the binary doesn't confirm it.
 
 - `confidence` and `confidence_limits`: a guessed version, a weak edge or a variant that may not ship lowers it.
 - `example_path.agreement`: `both` means that binary and source show the same path. `source_only` may be code that
@@ -243,6 +263,8 @@ A gap never means that the product is safe. The most important ones:
 | `compiled_folder_not_in_target` | The build compiled a folder that the target copy doesn't have. No source scanner of the run saw it | Add the folder to the target and start a new review |
 | `bundled_code_not_identified` | A folder of third-party code has no version and isn't in the table | Add it with `--signatures` |
 | `library_version_unknown` | A library was found, its version wasn't | Same |
+| `functions_contradict_version` | The binary has a function that this version doesn't have. The version is only a guess | Check that binary |
+| `only_part_of_the_library` | Only a few files from the library's folder are in the binary | Check whether it is the library or a binding to it |
 | `feed_missing`, `feed_not_verified` | A vulnerability feed is absent or doesn't match its receipt | Sync the feeds |
 | `library_not_in_feed` | No CPE product of this name | Check the product name in the table |
 | `version_range_not_comparable` | An affected range can't be compared with this version | Decide by hand |
@@ -264,18 +286,18 @@ The sealed summary and the [run metrics](metrics.md#known-vulnerabilities-of-bun
 | Group | Counts |
 | --- | --- |
 | `libraries` | Found, found by each source, compiled copies, copies that aren't in the target |
-| `versions` | Proven, guessed, weak, unknown |
+| `versions` | Proven, from the source copy, guessed, weak, unknown |
 | `linkage` | Library copies per kind of linkage |
 | `cves` | Distinct CVEs, rows, with and without a known function, level of detail, undecided ranges, reported only by a scanner |
 | `vulnerable_functions` | Known, and found in a binary |
 | `binaries` | Found, analysed, with a PDB, functions, functions disassembled, calls resolved, indirect calls unresolved |
 | `source` | Functions and calls read from the captured source |
 | `paths` | Traces, traces with a caller in the product, found in binary, in source and in both, written, left out over the limit, ending without a known caller |
-| `statuses`, `confidence` | Rows per value |
+| `statuses`, `confidence`, `unknown_reasons` | Rows per value |
 | `answered_share` | Share of the rows with an answer other than "unknown". **Watch this one** |
 
 A low `answered_share` with many unresolved indirect calls means that the tables or the symbols are the problem. With
-many CVEs without a function, the advisory data is.
+many CVEs without a function, the advisory data is. `unknown_reasons` tells which.
 
 ## Where the results appear
 

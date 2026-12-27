@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 import math
+import re
 
 from .analysis import ABSENT, FOUND, INLINED, MAYBE_INLINED
 from .ends import SHOWN
@@ -16,6 +17,7 @@ STATUSES = (ATTACKER, UNPROVEN, TRUSTED, PRESENT, CODE_ABSENT, NOT_PRESENT, FIXE
 NOT_IN_BINARY = "compiled_but_in_no_checked_binary"
 REACHABLE = frozenset((ATTACKER, UNPROVEN, TRUSTED))
 _LEVELS = ("low", "medium", "high")
+_BIG_ENDIAN = re.compile(r"\bbig[- ]endian\b", re.IGNORECASE)
 _UNSURE = frozenset(("inferred", "ambiguous", "folded"))
 
 
@@ -26,7 +28,7 @@ def _has_path(trace: Mapping | None, *, source: bool = False) -> bool:
 
 
 def judge(instance: Instance, details: Mapping, code: Mapping, trace: Mapping | None, *, shipping: bool = False,
-          patch: Mapping | None = None) -> dict:
+          patch: Mapping | None = None, description: str = "") -> dict:
     """One status with its reasons. Missing data never makes it better."""
     limits: list[tuple[int, str]] = []
     if instance.version_state != PROVEN:
@@ -64,6 +66,8 @@ def judge(instance: Instance, details: Mapping, code: Mapping, trace: Mapping | 
         limits.append((1, "the function name was taken from a word in the description"))
     if where and not {FOUND, INLINED} & set(where.values()):
         limits.append((0, "the function may only be inlined" if MAYBE_INLINED in where.values() else "the binary's symbols don't show the function"))
+    if binary and _BIG_ENDIAN.search(description):
+        limits.append((0, "the advisory is about big-endian machines, and this binary is for a little-endian one"))
     if not shipping:
         limits.append((1, "not checked in a shipping binary"))
     if instance.gaps:

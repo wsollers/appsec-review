@@ -173,6 +173,13 @@
               "null"
             ]
           },
+          "function_spelling": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "How this binary writes the library's function names, such as z_{}. Null when they are unchanged."
+          },
           "evidence": {
             "type": "array",
             "items": {

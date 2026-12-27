@@ -236,16 +236,21 @@ _OPCODES = {"call": b"\xe8", "jump": b"\xe9", "import": b"\xff\x15", "use": b"\x
 
 
 def write_pe(path: Path, functions: Mapping[str, Sequence[tuple[str, str]]], *, tables: Mapping[str, Sequence[str]] | None = None,
-             delayed: Iterable[str] = (), exports: Sequence[str] = (), text: bytes = b"", guid: bytes = GUID, machine: int = 0x8664) -> dict[str, int]:
+             delayed: Iterable[str] = (), exports: Sequence[str] = (), text: bytes = b"", guid: bytes = GUID, machine: int = 0x8664,
+             unlisted: Iterable[str] = (), parts: Mapping[str, str] | None = None, same: Mapping[str, str] | None = None,
+             resource: Mapping[str, str] | None = None) -> dict[str, int]:
     """A 64-bit image whose functions do only what their list says.
 
-    An action is ("call", function), ("jump", function), ("import", "file.dll!symbol") or ("use", table).
-    Returns the address of each function and table.
+    An action is ("call", function), ("jump", function), ("import", "file.dll!symbol"), ("use", table) or ("raw", bytes).
+    A target may have an offset, as in "function+8". ``unlisted`` functions have no unwind entry, ``parts`` maps the later part
+    of a split function to its first part, ``same`` maps a second name to the function whose address it shares, and
+    ``resource`` holds texts of the version resource. Returns the address of each function and table.
     """
-    tables = tables or {}
+    tables, parts, unlisted = tables or {}, parts or {}, set(unlisted)
     image = bytearray(_END)
     where = {name: _TEXT + 64 * number for number, name in enumerate(functions)}
     where.update({name: _DATA + 64 * number for number, name in enumerate(tables)})
+    where.update({other: where[name] for other, name in (same or {}).items()})
     wanted: dict[str, list[str]] = {}
     for actions in functions.values():
         for kind, target in actions:
@@ -285,15 +290,26 @@ def write_pe(path: Path, functions: Mapping[str, Sequence[tuple[str, str]]], *, 
         table = struct.pack("<IIHHIIIIIII", 0, 0, 0, 0, title, 1, len(exports), len(exports), addresses, names, ordinals)
         directories[0] = put(table), len(table)
     unwind = put(b"\x01\0\0\0")
-    directories[3] = put(b"".join(struct.pack("<3I", where[name], where[name] + 64, unwind) for name in functions)), 12 * len(functions)
+    listed = [name for name in functions if name not in unlisted]
+    chained = {name: put(b"\x21\0\0\0" + struct.pack("<3I", where[owner], where[owner] + 64, unwind)) for name, owner in parts.items()}
+    directories[3] = put(b"".join(struct.pack("<3I", where[name], where[name] + 64, chained.get(name, unwind)) for name in listed)), 12 * len(listed)
+    if resource:
+        block = "VS_VERSION_INFO\0".encode("utf-16-le")
+        for key, value in resource.items():
+            block += struct.pack("<HH", len(value), 1) + f"{key}\0{value}\0".encode("utf-16-le")
+        directories[2] = put(block), len(block)
     record = put(b"RSDS" + guid + struct.pack("<I", 1) + b"arena.pdb\0")
     directories[6] = put(struct.pack("<IIHHIIII", 0, 0, 0, 0, 2, 34, record, record)), 28
     put(text + b"\0")
     for name, actions in functions.items():
         code = bytearray()
         for kind, target in actions:
+            if kind == "raw":
+                code += target
+                continue
             opcode = _OPCODES[kind]
-            goal = slots[target] if kind == "import" else where[target]
+            name_of, _, offset = target.partition("+")
+            goal = slots[target] if kind == "import" else where[name_of] + int(offset or 0)
             code += opcode + struct.pack("<i", goal - (where[name] + len(code) + len(opcode) + 4))
         code += b"\xc3"
         image[where[name]:where[name] + 64] = code.ljust(64, b"\xcc")

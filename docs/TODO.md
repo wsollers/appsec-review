@@ -6936,8 +6936,8 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 - **State:** open
 - **Area:** testing
-- **Why:** `job_library_reachability` and `scripts/library-reachability.sh` were tried on small fixtures and on one finished Linux run. The PDB and PE readers have only seen synthetic files. Time and memory on tens of large binaries aren't known.
-- **Scope:** Run the command on a finished review of a large Windows product with PDB files, and one new review with the job on. Record time, memory per step and `answered_share`, check ten rows by hand against source and binary, and add the job's dossier with its PDF under `docs/jobs/`.
+- **Why:** `job_library_reachability` and `scripts/library-reachability.sh` were tried on small fixtures, on one finished Linux run and on the developer build of one large Windows product: 74 binaries in about three minutes, with every edge on a reported path and every proven version checked against disassembly and symbols. No shipping build was checked, and no review has run with the job on.
+- **Scope:** Run the command with the shipping binaries of a large Windows product (`--shipped`), and one new review with the job on. Record time, memory per step and `answered_share`, check ten rows by hand against source and binary, and add the job's dossier with its PDF under `docs/jobs/`.
 - **Done when:** both runs are recorded, the ten rows hold or their defects are fixed, memory stays within `memory_mib`, and the default of `enabled` is decided and documented.
 - **Refs:** `docs/operations/job_library_reachability.md`, `docs/architecture/library-reachability.md`, `src/appsec_review/library_reachability/`
 
@@ -6963,7 +6963,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 - **State:** open
 - **Area:** data
-- **Why:** Many advisories name no function. Those rows are analysed for the whole library, which is a weak answer. Names come from the text, OSV and a small reviewed table only.
+- **Why:** Many advisories name no function. Those rows are analysed for the whole library, which is a weak answer. On the largest product so far they were almost nine of ten unknown results. Names come from the text, OSV and a small reviewed table only.
 - **Scope:** Compare the files of a fix commit with the release before it when both are present locally, offer an optional model call through the inference layer that proposes names which must exist in source or symbols, and add reviewed rows to `code_patterns.json` and libraries to `signatures.json`.
 - **Done when:** the share of rows with a known function rises on a recorded run, every name shows where it came from, and without a model the result is as before.
 - **Refs:** `src/appsec_review/library_reachability/functions.py`, `src/appsec_review/library_reachability/code_patterns.json`, `src/appsec_review/library_reachability/signatures.json`

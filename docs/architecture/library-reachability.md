@@ -56,12 +56,24 @@ of the existing scanners and the native SBOM. Every entry keeps all its evidence
 
 The unit is an **instance**: one copy of a library in one binary. A product can hold its own copy of a library
 and an older one inside a UI framework, so there is no "version of the product". A source copy (one folder)
-is tied to a binary by the source paths of its PDB modules or by its functions, and gives that binary its version.
+is tied to a binary by the source paths of its PDB modules or by its functions.
 
-A version is `proven` (version macro of the copy that was compiled into this binary, or a marker string that
-only this library writes), `guessed` (folder name, scanner), `weak` or `unknown`. A bare `X.Y.Z` in a binary is
-not used: object identifiers and other data look the same. One next to the library's name is `weak`; it lowers the
-confidence of everything that follows from it. Versions with a letter (`1.0.2k`, `9e`) are compared as such.
+Every version belongs to one binary and says how it is known:
+
+| Value | Evidence |
+|---|---|
+| `proven` | Inside this binary: a string that only this library writes, or the version resource of the library's own file. An imported file passes its proven version on |
+| `from_source_copy` | The version macro of the source copy that this binary's debug information or file name points to |
+| `guessed` | A folder or file name, functions that fit a copy, or one of several version strings |
+| `weak` | A number next to the library's name in the binary |
+| `unknown` | Nothing in the binary tells |
+
+A version that contradicts the binary is never `proven`. The table knows for some functions with which release they came
+or went (`since`, `until`). A binary with a newer function than its version allows gets the gap
+`functions_contradict_version`. The same functions give the lower bound `version_at_least` when the version is unknown.
+A source copy never gives its version to a binary that doesn't name it: a UI framework can hold a much newer copy of
+the same library. A bare `X.Y.Z` in a binary is not used: object identifiers and other data look the same. Versions
+with a letter (`1.0.2k`, `9e`) are compared as such.
 
 `signatures.json` holds what can't be derived: CPE product names, macro names, marker functions and version
 strings for well-known libraries. A library outside the table is still found by its folder and macros.
@@ -82,6 +94,7 @@ One value per library and binary:
 | `dynamic_import` | import table or `DT_NEEDED` |
 | `delay_load` | delay-import table |
 | `runtime_load` | the file name as a string, plus an import of a loader function |
+| `headers_only` | the debug information names its headers, but no source file or function of it |
 | `recipe_only` | the link inputs of this binary name it, but complete symbols show nothing of it |
 | `string_only` | only a name or version string |
 | `not_linked` | complete symbols, and none of the above |
@@ -90,6 +103,14 @@ One value per library and binary:
 Evidence ranks as symbols and import tables first, then link inputs, then the recipe. A recipe is never
 proof of linkage. A binary with strings of a library but none of its functions keeps the gap
 `library_string_without_its_functions`: the library may be there under changed names.
+
+A single name or string doesn't put a library into a binary. It takes object files of a copy, an archive with several
+functions, enough functions of a copy, at least two of the functions that the table lists, or the library's own file. Only plain names count: `Reader::inflate` is a method
+of the product and not the library's `inflate`. Some builds give all functions of a copy a prefix or suffix, such
+as `z_inflate`. If at least two listed functions share one, the copy is found under that spelling (`function_spelling`), and
+its vulnerable functions are looked up the same way. If only a few files of a folder with the library's name are there and none of
+its main functions, the gap is `only_part_of_the_library`; without a version the linkage stays `unknown`, because the folder
+may be the product's own binding to it.
 
 **Variants.** Linkage can depend on platform and configuration. Each instance records the variant that was
 analysed and the conditions under which the build recipe links the library. Lines that only declare or configure
@@ -129,8 +150,20 @@ without them the conditions stay an open question.
 
 ### 5. Binary call graph
 
-Function ranges come from the PDB, `.pdata` or the ELF symbol and unwind tables. Each range is decoded along
-its control flow, then the bytes not reached (jump-table cases) are swept. Edge kinds:
+Function ranges come from `.pdata`, the PDB or the ELF symbol and unwind tables. Each range is decoded along
+its control flow, then the bytes not reached (jump-table cases) are swept. In swept bytes, which may be data, a branch counts only
+if a known function starts at its target.
+
+**Names.** A target gets a name only if a symbol starts exactly there. Everything else is a function of its own,
+`sub_<address>`. A jump stub, such as an entry of the table for incremental linking, is replaced by the function that it leads to. The
+parts of a split function are one node. If one part jumps into bytes of another part that were only swept, these are
+decoded again as code.
+
+**Shared addresses.** A linker can merge functions with equal code. All names of such an address are kept, and edges to
+it have the kind `folded`: the call may mean any of them. A path over a `folded` edge doesn't make a function reachable. If
+there is no other path, the status is `present_reachability_unknown` with the reason `shared_address_only`.
+
+Edge kinds:
 
 | Kind | Meaning |
 |---|---|
@@ -138,8 +171,11 @@ its control flow, then the bytes not reached (jump-table cases) are swept. Edge 
 | `import` | call through an import slot, joined to the export of another binary in the run |
 | `table` | the function address is in a data table or vtable that the caller refers to |
 | `inferred` | the caller takes the function's address |
+| `inline` | the PDB records an inlined copy in the caller |
+| `folded` | several functions share the target's address |
 
-Data tables are nodes of the graph. A table that points to another table keeps the chain. Calls through a register or an
+Data tables are nodes of the graph. A table that points to another table keeps the chain. A table without a symbol size ends
+at its last pointer, so a constant behind it isn't part of it. Calls through a register or an
 unknown pointer are counted as unresolved per function; they are the reason why "no path found" stays
 `present, reachability unknown`.
 
@@ -176,12 +212,19 @@ second forward sweep. Its graphs keep what the core needs: binary, function, add
 | `present_reachability_unknown` | the code is there, no path was shown, or data is missing |
 | `version_match_code_absent` | the range matches, but the advisory's code isn't in the compiled source |
 | `not_present` | this binary has complete symbols, the compiled copy defines the function, and the binary has neither it nor an inlined copy |
-| `fixed` | the proven version is outside every affected range |
+| `fixed` | the compiled source has the reviewed pattern of the fix |
 
 "Passes a function" is control flow. The record says so: it doesn't claim that the bytes arrive unchanged.
 
 The record carries the CVSS base score and vector, the changes to exploitability with their reasons, EPSS, KEV, a
 confidence and a one-sentence reason. The CVSS base score is never rewritten.
+
+`unknown_because` names the one reason for a `present_reachability_unknown`, so that they can be counted. An advisory about
+big-endian machines gets low confidence, because all binaries that can be read are little-endian. Its status stays: the text
+of an advisory isn't proof that nothing else is affected.
+
+The machine output has one row per CVE and binary. The report has one line per CVE and library version, with the best
+result first and the binaries that have it.
 
 ## Consumers
 

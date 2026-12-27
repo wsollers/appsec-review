@@ -63,13 +63,14 @@ class Instance:
     conditions: list[str] = field(default_factory=list)
     gaps: list[str] = field(default_factory=list)
     modules: frozenset[int] = frozenset()
+    spelling: str = ""  # how the binary writes the library's names, such as "z_{}"
 
     def as_dict(self) -> dict:
         return {"instance_id": self.identity, "library": self.library, "binary": self.binary, "linkage": self.linkage,
                 "version": self.version or None, "version_state": self.version_state, "version_reason": self.version_reason,
                 "version_at_least": self.at_least or None, "copy_id": self.copy or None, "copy_reason": self.copy_reason,
                 "library_file": self.provider or None, "provided_by": self.provided_by or None, "library_functions_known": self.functions_expected,
-                "library_functions_in_binary": self.functions_found, "recipe_conditions": self.conditions,
+                "library_functions_in_binary": self.functions_found, "function_spelling": self.spelling or None, "recipe_conditions": self.conditions,
                 "evidence": self.evidence, "gaps": self.gaps}
 
     @property
@@ -295,6 +296,8 @@ def _from_copies(case: _Case) -> list[Instance]:
                            "functions": place.functions(whole), **({"archive": archives[0]} if archives else {})}, *case.clues]
         if not whole or case.signature and case.signature.functions and not any(places & modules for places in case.names.values()):
             entry.gaps.append(PART_ONLY)
+            if not copy.version:  # only the folder is called like the library: it may as well be the product's own binding to it
+                entry.linkage = NO_ANSWER
         entry.at_least = case.at_least(modules)
         if copy.version:
             if copy.version_state == PROVEN:
@@ -317,6 +320,9 @@ def _loose(case: _Case, held: bool) -> list[Instance]:
     signature, place = case.signature, case.place
     functions = frozenset(signature.functions if signature else ())
     rest = {name: places - case.taken for name, places in case.names.items() if name in functions and places - case.taken}
+    spelling = ""
+    if len(rest) < MIN_NAMES and (case.spare or case.clues and not held):
+        spelling, rest = _renamed(case, rest)
     modules = {module for places in rest.values() for module in places if module is not None}
     named = {module for name, items in place.archives.items() if signature is not None and signature.is_file(name) for module in items} - case.taken
     evidence: list[dict] = []
@@ -325,7 +331,8 @@ def _loose(case: _Case, held: bool) -> list[Instance]:
     if case.own_file and not held:
         evidence.append({"kind": "library_file"})
     if len(rest) >= MIN_NAMES:
-        evidence.append({"kind": "library_functions", "found": len(rest), "known": len(signature.functions), "examples": sorted(rest)[:5]})
+        evidence.append({"kind": "library_functions", "found": len(rest), "known": len(signature.functions), "examples": sorted(rest)[:5],
+                         **({"spelling": spelling} if spelling else {})})
         for name, items in place.archives.items():
             if items & modules and normal(case.known.library) in normal(_stem(name)):  # other archives hold several libraries
                 modules |= items - case.taken
@@ -345,11 +352,28 @@ def _loose(case: _Case, held: bool) -> list[Instance]:
                          "functions": place.functions(modules), **({"archive": archives[0]} if archives else {})})
     if archive:
         evidence.append({"kind": "archive_with_same_functions", "archive": archive, "named_in_link_command": any(row["kind"] == "link_command" for row in case.clues)})
-    base = _copy_of(case.base, linkage=STATIC if archives or archive else COMPILED_IN, evidence=[*evidence, *case.clues], modules=frozenset(modules),
+    base = _copy_of(case.base, linkage=STATIC if archives or archive else COMPILED_IN, evidence=[*evidence, *case.clues], modules=frozenset(modules), spelling=spelling,
                     functions_found=max(place.functions(modules), len(rest)))
     if not base.functions_found:
         base.functions_found = max((row.get("found", 0) for row in evidence), default=0)
     return _versions(case, base, fitting)
+
+
+def _renamed(case: _Case, rest: dict[str, set[int | None]]) -> tuple[str, dict[str, set[int | None]]]:
+    """A copy whose build gave all its functions a prefix or a suffix, so that it can live beside another copy."""
+    signature = case.signature
+    if signature is None:
+        return "", rest
+    best = max(((len(names), spelling) for spelling, names in case.graph.renamed(signature.functions).items() if spelling != "{}"), default=(0, ""))
+    if best[0] < MIN_NAMES:
+        return "", rest
+    spelling = best[1]
+    dated = [name for name, _version in (*signature.since, *signature.until)]
+    places = case.graph.plain_functions(spelling.format(name) for name in (*signature.functions, *dated))
+    for name in (*signature.functions, *dated):
+        if spelling.format(name) in places:
+            case.names[name] = case.names.get(name, set()) | places[spelling.format(name)]
+    return spelling, {name: places[spelling.format(name)] for name in signature.functions if spelling.format(name) in places}
 
 
 def _fitting(case: _Case) -> tuple[list[Copy], str, dict | None]:

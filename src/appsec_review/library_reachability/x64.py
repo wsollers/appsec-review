@@ -5,7 +5,7 @@ refers to. Bytes it can't decode are counted, never guessed.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 import struct
 
@@ -87,6 +87,7 @@ class FunctionCode:
     indirect_jumps: int = 0
     undecoded_bytes: int = 0
     swept_bytes: int = 0
+    doubtful: int = 0  # branches in swept bytes to addresses where no function is known; they aren't in ``refs``
     reached: int = 0  # bytes from the start to the end of the last instruction that was followed
 
 
@@ -240,7 +241,7 @@ def decode(code: bytes, position: int, rva: int) -> tuple[int, str, int]:
 
 
 def analyse(code: bytes, rva: int, is_start: Callable[[int], bool], *, absolute: bool = False,
-            whole: bool = True, tables: bool = False) -> FunctionCode:
+            whole: bool = True, tables: bool = False, entries: Iterable[int] = ()) -> FunctionCode:
     """Follow the code of one function from its first byte, then sweep whatever wasn't reached.
 
     Compilers put jump tables between instructions. A sweep over such data produces nonsense, so a
@@ -248,13 +249,13 @@ def analyse(code: bytes, rva: int, is_start: Callable[[int], bool], *, absolute:
     that equal a function's address, for images linked to a fixed base. ``whole`` says that ``code`` is
     exactly one function; if its end is only an upper bound, what the code doesn't reach may belong to
     something else and isn't read. ``tables`` finds the MSVC kind of jump table: 4-byte addresses
-    relative to the image base.
+    relative to the image base. ``entries`` are addresses inside ``code`` that other parts of the function jump to.
     """
     result = FunctionCode()
     size = len(code)
     end = rva + size
     seen = bytearray(size)
-    _follow(code, rva, end, seen, [0], is_start, absolute, result)
+    _follow(code, rva, end, seen, [0, *(entry - rva for entry in entries)], is_start, absolute, result)
     if whole:
         if tables and result.indirect_jumps:
             while cases := _table_cases(code, rva, seen):
@@ -342,8 +343,11 @@ def _sweep(code: bytes, rva: int, end: int, seen: bytearray, is_start: Callable[
                 seen[at:stop] = b"\x01" * (stop - at)
                 if kind == "indirect_call":
                     result.indirect_calls += 1
-                elif kind in (CALL, JUMP, "jcc") and not rva <= target < end and is_start(target):
-                    result.refs.add((CALL if kind == CALL else JUMP, target))
+                elif kind in (CALL, JUMP, "jcc") and not rva <= target < end:
+                    if is_start(target):
+                        result.refs.add((CALL if kind == CALL else JUMP, target))
+                    else:
+                        result.doubtful += 1
                 elif kind in (SLOT_CALL, SLOT_JUMP, REFERENCE):
                     result.refs.add((kind, target))
         at = seen.find(0, at)

@@ -6,6 +6,12 @@ import re
 
 _SUFFIX = re.compile(r"(?:\.(?:cold|part|isra|constprop|lto_priv|llvm|localalias)(?:\.\d+)*|@@?[A-Za-z][\w.]*)+$")
 _NUMBER = re.compile(r"\d+")
+_MSVC_OPERATORS = dict(zip("23456789ACDEFGHIJKLMNOPQRSTUVWXYZ", (
+    " new", " delete", "=", ">>", "<<", "!", "==", "!=", "[]", "->", "*", "++", "--", "-", "+", "&", "->*", "/", "%", "<", "<=", ">", ">=", ",",
+    "()", "~", "^", "|", "&&", "||", "*=", "+=", "-="), strict=True))
+_MSVC_OPERATORS.update({"_0": "/=", "_1": "%=", "_2": ">>=", "_3": "<<=", "_4": "&=", "_5": "|=", "_6": "^=", "_U": " new[]", "_V": " delete[]"})
+_MSVC_MADE = {"_7": "`vftable'", "_8": "`vbtable'", "_9": "`vcall'", "_B": "`local static guard'", "_D": "`vbase destructor'",
+              "_E": "`deleting destructor'", "_G": "`deleting destructor'", "_F": "`default constructor closure'"}
 _ITANIUM_SKIP = {"St": "std", "Sa": "std::allocator", "Ss": "std::string", "Sb": "std::basic_string"}
 
 
@@ -35,8 +41,21 @@ def _plain(text: str) -> str:
         char = text[at]
         if text.startswith("operator", at) and not depth:
             tail = text[at + 8:].split("(", 1)[0] or "()"
-            return ("".join(out) + "operator" + tail).split(" ")[-1]
+            return "".join(out).split(" ")[-1] + "operator" + tail.rstrip()
+        if char == "`" and not depth:
+            level, stop = 0, at
+            while stop < len(text):
+                level += (text[stop] == "`") - (text[stop] == "'")
+                stop += 1
+                if not level:
+                    break
+            quoted = text[at:stop].replace(" ", "\0")
+            out.append("`anonymous'" if quoted == "`anonymous\0namespace'" else quoted)
+            at = stop
+            continue
         if char == "<":
+            if text.startswith("<lambda", at) and not depth:
+                out.append("`lambda'")
             depth += 1
         elif char == ">":
             depth = max(0, depth - 1)
@@ -49,7 +68,7 @@ def _plain(text: str) -> str:
         elif not depth:
             out.append(char)
         at += 1
-    return "".join(out).strip().split(" ")[-1]
+    return "".join(out).strip().split(" ")[-1].replace("\0", " ")
 
 
 def _msvc(name: str) -> str:
@@ -65,7 +84,12 @@ def _msvc(name: str) -> str:
             return "::".join([*owner, ("" if special == "0" else "~") + (owner[-1] if owner else "")])
         if special == "$":
             return "::".join(_msvc_parts("?$" + body))
-        prefix = f"operator#{special}"
+        if special == "_":
+            special += body[:1]
+            body = body[1:]
+        if special == "__" and body[:1] in "EF":  # code around main() that sets up or destroys a global object
+            return f"`dynamic {'initializer' if body[0] == 'E' else 'atexit destructor'} for '{'::'.join(_msvc_parts(body[1:]))}''"
+        prefix = _MSVC_MADE.get(special) or "operator" + _MSVC_OPERATORS.get(special, "#" + special)
         return "::".join([*_msvc_parts(body), prefix])
     return "::".join(_msvc_parts(body))
 

@@ -47,6 +47,12 @@ class Task:
     provider: str = ""
     modules: tuple[int, ...] = ()
     other_copies: tuple[int, ...] = ()
+    spelling: str = ""
+
+
+def _spellings(name: str, task: Task) -> list[str]:
+    """The name as the library writes it, and as this binary does."""
+    return sorted({name, task.spelling.format(name) or name})
 
 
 class _BinaryView:
@@ -92,15 +98,16 @@ class _BinaryView:
         """Addresses of ``name`` with the best match. A binary that says which modules are the library needs no guess."""
         store = self.program.graphs[number].store
         ranks: dict[int, int] = {}
-        for rva, full in self.program.graphs[number].names_like(name):
-            row = store.execute("SELECT module FROM function WHERE rva=?", (rva,)).fetchone()
-            ranks[rva] = min(self._of_library(task, name, full, row[0] if row else None), ranks.get(rva, 2))
+        for written in _spellings(name, task):
+            for rva, full in self.program.graphs[number].names_like(written):
+                row = store.execute("SELECT module FROM function WHERE rva=?", (rva,)).fetchone()
+                ranks[rva] = min(self._of_library(task, written, full, row[0] if row else None), ranks.get(rva, 2))
         best = min(ranks.values(), default=0)
         return [rva for rva, rank in ranks.items() if rank == best] if best < 2 or not task.modules else []
 
     def inline_hosts(self, number: int, name: str, task: Task) -> list[int]:
-        rows = self.program.graphs[number].inline_hosts(name)
-        return sorted({host for host, full, module in rows if not task.modules or self._of_library(task, name, full, module) < 2})
+        return sorted({host for written in _spellings(name, task) for host, full, module in self.program.graphs[number].inline_hosts(written)
+                       if not task.modules or self._of_library(task, written, full, module) < 2})
 
     def nodes(self, name: str) -> Iterable[Node]:
         wanted = qualified(name)
