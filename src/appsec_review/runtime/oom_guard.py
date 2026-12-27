@@ -67,6 +67,7 @@ _FAIL_CLOSED_CLASS_SUFFIXES = (
     "UnitOutputContractError",
     "JobStoppedByFaultError",
     "GraphLookupBuildError",
+    "PackageAssemblyError",
 )
 
 _FAIL_CLOSED_VALUE_ERROR_SUBSTRINGS = (
@@ -426,6 +427,19 @@ def sample_memory_telemetry(
         mem_available_bytes=mem_avail,
         mem_total_bytes=mem_total,
     )
+
+
+def reclaimable_file_cache_bytes(cgroup_root: Path = Path("/sys/fs/cgroup"),
+                                 proc_cgroup_path: Path = Path("/proc/self/cgroup")) -> int:
+    """File cache counted in ``memory.current`` that the kernel gives back when a process needs memory."""
+    for directory in _candidate_cgroup_dirs(cgroup_root, proc_cgroup_path):
+        try:
+            lines = (directory / "memory.stat").read_text(encoding="ascii").splitlines()
+            values = dict(line.split() for line in lines)
+            return sum(int(values.get(name, 0)) for name in ("inactive_file", "active_file", "slab_reclaimable"))
+        except (OSError, ValueError):
+            continue
+    return 0
 
 
 def signal_name_for_exit_code(exit_code: int | None) -> str | None:

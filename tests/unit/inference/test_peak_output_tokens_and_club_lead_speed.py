@@ -549,12 +549,12 @@ def _build_club_multi_file_fixture(run_root: Path) -> tuple[RetrievalCore, Any]:
     first_loc: SourceLocation | None = None
     for ext in ("h", "hpp", "c", "cpp"):
         rel_path = f"app/parser.{ext}"
-        body = f"// {rel_path}\n" + ("int check_bounds(int n) { return n >= 0 && n < 64; }\n" * 195)
-        assert len(body) >= 10_000
+        body = f"// {rel_path}\n" + ("int check_bounds(int n) { return n >= 0 && n < 64; }\n" * 185)
+        assert len(body) >= 9_800  # the four files fill one area
         (target_root / rel_path).write_text(body, encoding="utf-8")
         raw = body.encode("utf-8")
         fsha = hashlib.sha256(raw).hexdigest()
-        loc = SourceLocation(SNAPSHOT, rel_path, fsha, 0, len(raw) - 1, 1, 196, 1, 1, {"tool": "fixture"}, "exact", 1.0)
+        loc = SourceLocation(SNAPSHOT, rel_path, fsha, 0, len(raw) - 1, 1, 186, 1, 1, {"tool": "fixture"}, "exact", 1.0)
         if first_loc is None:
             first_loc = loc
         src_entities.append(

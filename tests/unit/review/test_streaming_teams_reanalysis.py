@@ -1538,3 +1538,50 @@ def test_streaming_lane_output_and_ledger_shard_byte_identical_under_random_jitt
     }
     assert proj_a.judge_verdicts == proj_b.judge_verdicts
     assert proj_a.gaps == proj_b.gaps
+
+
+@pytest.mark.parametrize("stopped_by", ["failed_early", "aborted"])
+@pytest.mark.parametrize("handler", ["verify_refute", "judge_settle", "reanalysis"])
+def test_claim_of_a_stopped_package_settles_without_hanging_its_worker(
+    monkeypatch: pytest.MonkeyPatch, handler: str, stopped_by: str
+) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(teams, "_close_thread_retrieval_pools", lambda ctx: None)
+    ctx = SimpleNamespace(_abort_event=threading.Event())
+    claim_state = SimpleNamespace(settled=False, inflight_token_held=True)
+    package = SimpleNamespace(
+        lock=threading.Lock(),
+        ctx=ctx,
+        failed_early=stopped_by == "failed_early",
+        claims_by_id={"claim-1": claim_state},
+        work=SimpleNamespace(package_id="hunt_pkg-0001"),
+    )
+    if stopped_by == "aborted":
+        ctx._abort_event.set()
+    released: list[str] = []
+    reasons: list[str] = []
+    coordinator = SimpleNamespace(
+        ctx=ctx,
+        spool=None,
+        dec_inflight_claim=lambda: released.append("claim-1"),
+        emit_transition=lambda *args, detail, **_: reasons.append(detail),
+    )
+    payload: tuple[Any, ...] = (
+        (package, "claim-1", SimpleNamespace(bounce_index=1), ())
+        if handler == "reanalysis"
+        else (package, "claim-1", 0)
+    )
+
+    worker = threading.Thread(
+        target=getattr(teams, f"_on_streaming_{handler}_inner"),
+        args=(coordinator, payload, None),
+        daemon=True,
+    )
+    worker.start()
+    worker.join(timeout=5.0)
+
+    assert not worker.is_alive()
+    assert claim_state.settled and not claim_state.inflight_token_held
+    assert released == ["claim-1"]
+    assert reasons == ["aborted"]

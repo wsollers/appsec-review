@@ -2313,12 +2313,14 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
         isinstance(orig_resolved_subject, str)
         and (capability.entity_in_scope(orig_resolved_subject) or orig_resolved_subject in base_granted)
     )
+    unanswered: list[str] = []
     request, notes = adapt_graph_request(
         core,
         request,
         capability=capability,
         labels=attempt.labels.labels,
         seen=base_granted,
+        gaps_out=unanswered,
     )
     auth_granted: set[str] | frozenset[str] = base_granted
     if (
@@ -2400,6 +2402,16 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
             activity.update(effective_parameters=effective["parameters"], effective_omitted=effective["omitted"])
         call["activity"] = activity
     entry["retrievals"].append(call)
+    if unanswered and isinstance(decision, AuthorityDenied) and decision.code == "schema_violation":
+        # The subject may stand for one that the mode takes. That lookup failed; the request did not.
+        attempt.queries += 1
+        call.update(status="tool_error", error_class=RetrievalGap.__name__)
+        if "activity" in call:
+            call["activity"]["error_code"] = "retrieval_gap"
+        attempt.gaps.append(_gap(cell_id, spec, attempt.number, f"{turn}/{index}", GapClass.COVERAGE_GAP,
+                                 f"tool_error:{tool}:{unanswered[0]}"))
+        return {"index": index, "status": "tool_error", "tool": tool, "error_class": RetrievalGap.__name__,
+                "coverage_gaps": unanswered}
     if isinstance(decision, AuthorityDenied):
         attempt.denials += 1
         if decision.code != "query_cap_exceeded":

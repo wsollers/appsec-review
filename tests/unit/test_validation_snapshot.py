@@ -1,8 +1,10 @@
 """Focused unit tests for the gather-point ValidationSnapshot passed by copy."""
 from __future__ import annotations
 
+from functools import partial
 import json
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -30,12 +32,13 @@ from appsec_review.retrieval import (
 from appsec_review.runtime.artifacts import (
     flip_current_symlink,
     seal_tree,
-    write_instance_status,
+    write_instance_status as _write_instance_status,
     write_run_metadata,
 )
 from appsec_review.storage import atomic_bytes, atomic_json, file_sha256, verify_run_artifact
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from appsec_review.storage.validation import current_validation, validation_scope
+from appsec_review.storage import validation_snapshot
 from appsec_review.storage.validation_snapshot import (
     SNAPSHOT_SCHEMA,
     build_validation_snapshot,
@@ -47,6 +50,10 @@ from appsec_review.storage.validation_snapshot import (
 RUN_ID = "2026-12-12-0001"
 SNAPSHOT = "target-sha256:" + "a" * 64
 CONFIG_SHA = "b" * 64
+write_instance_status = partial(
+    _write_instance_status, started_at="2026-12-12T00:00:00+00:00", completed_at="2026-12-12T00:00:01+00:00",
+    duration_ms=1000,
+)
 
 
 def _seed_gather_point_run(tmp_path: Path) -> tuple[Path, Path, str]:
@@ -380,3 +387,38 @@ def test_extended_document_snapshot_and_tamper_fail_closed(tmp_path: Path) -> No
     shard_file.write_bytes(b"corrupted-sqlite")
     with pytest.raises(ValueError):
         RetrievalCore(runs_dir, RUN_ID)
+
+
+def test_a_file_with_another_stamp_is_read_again_once_and_after_every_later_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _runs_dir, run_root, _ent_id = _seed_gather_point_run(tmp_path)
+    snapshot = resolve_run_validation_snapshot_copy(run_root)[0]
+    record = next(rec for rec in snapshot.files.values() if rec.path.endswith(".sqlite"))
+    shard = (run_root / record.path).resolve()
+    reads: list[Path] = []
+    open_file = Path.open
+    monkeypatch.setattr(Path, "open", lambda self, *args, **kwargs: (
+        reads.append(self) if self.name == shard.name else None, open_file(self, *args, **kwargs))[1])
+
+    shard.chmod(0o440)
+    snapshot.verify_run_file(record.path, expected_sha256=record.sha256)
+    snapshot.verify_run_file(record.path, expected_sha256=record.sha256)
+    assert len(reads) == 2, "a file touched a moment ago is not remembered"
+
+    reads.clear()
+    monkeypatch.setattr(validation_snapshot, "_SETTLED_NS", 50_000_000)
+    time.sleep(0.1)
+    for _ in range(3):
+        snapshot.verify_run_file(record.path, expected_sha256=record.sha256)
+    assert len(reads) == 1
+
+    kept = shard.stat()
+    shard.chmod(0o640)
+    changed = bytearray(shard.read_bytes())
+    changed[-1] ^= 1
+    shard.write_bytes(changed)
+    os.utime(shard, ns=(kept.st_atime_ns, kept.st_mtime_ns))
+    shard.chmod(0o440)
+    with pytest.raises(ValueError, match="digest changed"):
+        snapshot.verify_run_file(record.path, expected_sha256=record.sha256)

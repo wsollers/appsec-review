@@ -99,7 +99,8 @@ redacted before indexing.
 Retrieval deterministically fans out over accepted shards sorted by logical name and shard id.
 Opaque cursors are bound to the accepted manifest and complete request identity. Coverage reports
 shard identities and shard-local gaps, and concurrent readers open every SQLite shard read-only and
-immutable.
+immutable. Stages that look up many things at once do so in
+[lookup worker processes](retrieval-surfaces.md#lookup-worker-processes), without a shared lock.
 
 Every MCP transport call records exactly one `MCP_TOOL_STARTED`/`MCP_TOOL_COMPLETED` pair, binding
 caller attribution through `retrieval_caller(...)` and reporting both inclusive (top-level plus

@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import hmac
 import json
@@ -32,8 +32,15 @@ from appsec_review.debug_symbols.filtering import (
 from appsec_review.interchange import GapCode, ProducerStatus, producer_gap
 from appsec_review.jobs.cataloging import manifest_ecosystem
 from appsec_review.jobs.component_ownership import resolve_ownership
+from appsec_review.jobs.job_independent_review_club.area_slices import (
+    SLICE_FILE_CHARS,
+    AreaSlice,
+    Construct,
+    is_data_table,
+    slice_area,
+)
 from appsec_review.retrieval.index import INDEX_NAMES, IndexSelection, load_verified_manifest
-from appsec_review.retrieval.source_resolution import source_native
+from appsec_review.retrieval.source_resolution import read_source_bytes, source_lines, source_native
 from appsec_review.review.capability import (
     IN_PROCESS_TOOLS,
     SCANNER_BLIND_FORBIDDEN_INDEXES,
@@ -54,7 +61,6 @@ from appsec_review.review.independent_club import (
     canonical_digest,
 )
 from appsec_review.review.models import IntegrityError, Role
-from appsec_review.storage import file_sha256
 
 SAST_PRODUCER_JOBS: frozenset[str] = frozenset({
     "job_evidence_collection",
@@ -274,6 +280,8 @@ class DissectionBoardScope:
     producer_gaps: tuple[dict[str, Any], ...]
     binary_evidence_present: bool
     leaked_sast_fields: tuple[str, ...]
+    # First-party files that no area reviews: path, line count (None when unread) and reason.
+    skipped_sources: tuple[dict[str, Any], ...] = ()
 
     @property
     def terminal_status(self) -> ProducerStatus:
@@ -300,6 +308,7 @@ class DissectionBoardScope:
             "producer_gaps": [dict(gap) for gap in self.producer_gaps],
             "binary_evidence_present": self.binary_evidence_present,
             "leaked_sast_fields": list(self.leaked_sast_fields),
+            "skipped_sources": [dict(row) for row in self.skipped_sources],
         }
 
 
@@ -398,25 +407,44 @@ def _fallback_partition_key(rel_path: str) -> tuple[str, str, str]:
     return f"partition:{top}", top, top
 
 
+def _part_label(part: AreaSlice) -> str:
+    """The files of one item, with their lines where it holds only a part."""
+    labels: dict[str, None] = {}
+    for path in part.paths:
+        ranges = [rng for rng in part.ranges if rng.path == path]
+        if ranges:
+            labels[f"{PurePosixPath(path).name} lines {ranges[0].start_line}-{ranges[-1].end_line}"] = None
+        else:
+            labels[PurePosixPath(path).stem] = None
+    return "+".join(list(labels)[:3])
+
+
 def _sanitize_subarea_slug(raw_slug: str) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9_./-]+", "-", raw_slug.strip("/")).strip("-")
     return cleaned or "root"
 
 
+# Per page of the construct lookup in a turn. The board itself names every function, graph fact and guard.
 MAX_AREA_SYMBOLS = 128
+# Constants, types and fields are named as examples: the area's source is shown in full anyway. The same holds for
+# compiler records, unanchored build actions and build artifacts. What is not named is counted in a producer gap.
 MAX_AREA_NON_CALLABLE_SYMBOLS = 16
-MAX_AREA_GRAPH_DIRECT = 32
-MAX_AREA_GRAPH_GUARDS = 12
 MAX_AREA_DEBUG_SYMBOLS = 16
-MAX_AREA_CONSTRUCT_ENTITIES = 192
+MAX_AREA_SHARED_BUILD_ACTIONS = 2
+MAX_AREA_ARTIFACTS = 256
 _DEBUG_ARTIFACT_PREFIXES: tuple[str, ...] = (
     "asr:build_artifact:",
     "asr:executable:",
     "asr:library:",
     "asr:object_file:",
 )
+# Tags, graph scopes and boundaries are collected per group of this many files, and an item gets those of the groups it
+# holds. How much source an item has is decided by area_slices.
 _MAX_STEMS_PER_SLICE = 4
 _MAX_SLICE_SOURCE_BYTES = 32_768
+
+_SKIP_NO_CODE = "documentation or static text without code"
+_SKIP_DATA_TABLE = "pure data table without a function"
 
 _EXECUTABLE_CODE_EXTS: frozenset[str] = frozenset({
     ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp",
@@ -649,59 +677,6 @@ class _FirstInOrder:
 
     def items(self) -> list[Any]:
         return sorted(set(self._items))[:self._limit]
-
-
-class _FirstPerFile:
-    """The items a round-robin over files reaches first: the first of each file, then the second of each, and so on.
-
-    It holds at most twice ``limit`` items. An item dropped here can never be reached later: more input only fills
-    more of the places before it.
-    """
-
-    def __init__(self, limit: int) -> None:
-        self._limit = limit
-        self._count = 0
-        self._by_file: dict[str, list[Any]] = {}
-
-    def add(self, path: str, item: Any) -> None:
-        self._by_file.setdefault(path, []).append(item)
-        self._count += 1
-        if self._count > 2 * self._limit:
-            self._by_file = self.by_file()
-            self._count = sum(map(len, self._by_file.values()))
-
-    def by_file(self) -> dict[str, list[Any]]:
-        places = sorted(
-            (place, path, item)
-            for path, items in self._by_file.items()
-            for place, item in enumerate(sorted(set(items)))
-        )
-        kept: dict[str, list[Any]] = {}
-        for _place, path, item in places[:self._limit]:
-            kept.setdefault(path, []).append(item)
-        return kept
-
-
-class _AreaSymbols:
-    """What ``_select_area_symbols_round_robin`` can still choose for one area, read one row at a time."""
-
-    def __init__(self) -> None:
-        self._symbols = {group: _FirstPerFile(MAX_AREA_SYMBOLS) for group in (1, 2, 3)}
-        # A node on the line of a known function is passed over, so twice as many are kept.
-        self._callable_nodes = _FirstPerFile(2 * MAX_AREA_SYMBOLS)
-
-    def add_symbol(self, path: str, tier: int, line: int, identity: str) -> None:
-        self._symbols[min(max(tier, 1), 3)].add(path, (line, tier, identity))
-
-    def add_callable_node(self, path: str, line: int, identity: str) -> None:
-        self._callable_nodes.add(path, (line, identity))
-
-    def selected(self) -> list[str]:
-        symbols: dict[str, list[tuple[int, int, str]]] = defaultdict(list)
-        for group in self._symbols.values():
-            for path, items in group.by_file().items():
-                symbols[path].extend((tier, line, identity) for line, tier, identity in items)
-        return _select_area_symbols_round_robin(symbols, self._callable_nodes.by_file())
 
 
 def _select_area_symbols_round_robin(
@@ -956,7 +931,9 @@ def _detect_shard_custody_pairs(run_root: Path, shards: Sequence[Mapping[str, An
         if name not in {"binary", "analysis"}:
             continue
         with closing(_open_readonly_shard(run_root, shard)) as db:
-            for (raw_loc,) in db.execute("SELECT producer_location_json FROM locations"):
+            # source_native accepts only rows with a source backing; decoding all of them is slow on a large index.
+            for (raw_loc,) in db.execute("SELECT producer_location_json FROM locations "
+                                         "WHERE instr(producer_location_json, '\"source_backing\"')"):
                 if not isinstance(raw_loc, str):
                     continue
                 try:
@@ -1258,6 +1235,56 @@ def audit_board_sast_leakage(
     return tuple(sorted(leaks))
 
 
+def _read_source_lines(
+    run_root: Path, target_root: Path | None, target_snapshot: str, path: str, location: tuple[str, str] | None,
+) -> list[str] | None:
+    """Every line of an accepted source file, split like ``RetrievalCore.read_source_lines``; None if unreadable."""
+    if target_root is None or location is None:
+        return None
+    sha256, native = location
+    try:
+        data = read_source_bytes(
+            run_root, target_root, target_snapshot=target_snapshot, path=path, sha256=sha256,
+            native=json.loads(native),
+        )
+        return source_lines(data)
+    except (OSError, ValueError):
+        return None
+
+
+def _paths_with_direct_facts(
+    run_root: Path, shards: Iterable[Mapping[str, Any]], paths: Iterable[str],
+) -> set[str]:
+    """Those of ``paths`` that hold a sink, an entry point or another direct graph fact; they are never skipped."""
+    wanted = sorted(set(paths))
+    found: set[str] = set()
+    for shard in shards:
+        index = str(shard.get("name") or "")
+        if index not in {"analysis", "graph"} or not wanted:
+            continue
+        with closing(_open_readonly_shard(run_root, shard)) as db:
+            for first in range(0, len(wanted), 500):
+                chunk = wanted[first:first + 500]
+                rows = db.execute(
+                    "SELECT l.path, e.kind, e.payload_json FROM locations l JOIN entities e ON e.identity = l.entity_id "
+                    "WHERE e.kind IN ('dataflow_path', 'entry_point', 'sink_site', 'range_fact', 'guard_fact') "
+                    f"AND l.path IN ({','.join('?' * len(chunk))})",
+                    chunk,
+                )
+                for path, kind, payload in rows:
+                    if index == "analysis":
+                        direct = kind in {"entry_point", "sink_site"}
+                    else:
+                        try:
+                            admissibility = json.loads(payload or "{}").get("admissibility")
+                        except (AttributeError, ValueError):
+                            admissibility = None
+                        direct = isinstance(admissibility, Mapping) and admissibility.get("direct_eligible") is True
+                    if direct:
+                        found.add(path)
+    return found
+
+
 def _review_order(item: ComponentBoardItem, direct_facts: int) -> tuple[Any, ...]:
     """Work order of the board: an area with more kinds of exposure comes first, then the one with more of each.
 
@@ -1462,6 +1489,8 @@ def _assemble_dissection_board_impl(
     # 2. Discover source files & partition root-scoped or ungrouped first-party source files.
     file_id_by_path: dict[str, str] = {}
     file_bytes_by_path: dict[str, int] = {}
+    file_location_by_path: dict[str, tuple[str, str]] = {}
+    skipped_sources: dict[str, dict[str, Any]] = {}
     non_first_party_paths: set[str] = set()
     area_ids_by_path: dict[str, tuple[str, ...]] = {}
     file_dispositions_by_comp: dict[str, set[str]] = defaultdict(set)
@@ -1472,7 +1501,7 @@ def _assemble_dissection_board_impl(
         with closing(_open_readonly_shard(resolved_run_root, shard)) as db:
             rows = db.execute(
                 "SELECT e.identity, e.kind, e.native_id, e.name, e.payload_json, "
-                "l.path, l.target_snapshot, l.file_sha256, l.end_byte "
+                "l.path, l.target_snapshot, l.file_sha256, l.end_byte, l.producer_location_json "
                 "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
                 "WHERE e.kind = 'source_file' ORDER BY e.identity"
             ).fetchall()
@@ -1515,6 +1544,7 @@ def _assemble_dissection_board_impl(
                 continue
 
             file_id_by_path[norm_path] = logical_id
+            file_location_by_path[norm_path] = (str(row["file_sha256"]), str(row["producer_location_json"] or "{}"))
             raw_eb = row["end_byte"]
             file_bytes_by_path[norm_path] = (
                 int(raw_eb)
@@ -1738,9 +1768,14 @@ def _assemble_dissection_board_impl(
             areas[cid].ownership = sorted(disps)[0]
             non_fp_comp_ids.add(cid)
 
+    fact_paths = _paths_with_direct_facts(resolved_run_root, admitted_shards, (
+        path for acc in areas.values() if acc.ownership == FIRST_PARTY for path in acc.source_paths
+        if _is_non_executable_scaffolding_path(path) or path.lower().endswith(".json")
+    ))
     scaffolding_cids = [
         cid for cid, acc in sorted(areas.items())
         if acc.ownership == FIRST_PARTY and _is_zero_code_scaffolding_area(acc.source_paths)
+        and fact_paths.isdisjoint(acc.source_paths)
     ]
     if scaffolding_cids:
         scaffolding_set = set(scaffolding_cids)
@@ -1761,9 +1796,11 @@ def _assemble_dissection_board_impl(
                         area_ids_by_path[sp] = rem_cids
                     else:
                         area_ids_by_path.pop(sp, None)
+                        skipped_sources[sp] = {"path": sp, "lines": None, "reason": _SKIP_NO_CODE}
 
     _CODE_EXTS = _EXECUTABLE_CODE_EXTS
     split_children_by_parent: dict[str, tuple[str, ...]] = {}
+    split_parent_names: dict[str, str] = {}
     for orig_cid in sorted(list(areas.keys())):
         acc = areas[orig_cid]
         if acc.ownership != FIRST_PARTY or len(acc.source_paths) <= 1:
@@ -1773,13 +1810,16 @@ def _assemble_dissection_board_impl(
             continue
         code_stems_map: dict[str, list[str]] = defaultdict(list)
         cfg_files: list[str] = []
+        static_files: list[str] = []
         for sp in sorted(acc.source_paths):
             pp = PurePosixPath(sp)
             if pp.suffix.lower() in _CODE_EXTS:
                 stem_key = (pp.parent / pp.stem).as_posix()
                 code_stems_map[stem_key].append(sp)
-            elif not _is_non_executable_scaffolding_path(sp):
+            elif sp in fact_paths or not _is_non_executable_scaffolding_path(sp):
                 cfg_files.append(sp)
+            else:
+                static_files.append(sp)
         ordered_code_stems = sorted(code_stems_map.items(), key=lambda kv: kv[0])
         if len(ordered_code_stems) <= 1:
             continue
@@ -1822,6 +1862,8 @@ def _assemble_dissection_board_impl(
             first_sk, first_list = stem_chunks[0][0]
             stem_chunks[0][0] = (first_sk, sorted([*cfg_files, *first_list]))
 
+        for sp in static_files:
+            skipped_sources[sp] = {"path": sp, "lines": None, "reason": _SKIP_NO_CODE}
         del areas[orig_cid]
         child_cids: list[str] = []
         comp_non_file_ids = {
@@ -1855,11 +1897,8 @@ def _assemble_dissection_board_impl(
                     area_ids_by_path[sp] = tuple(dict.fromkeys([*prev_mapped, sub_cid]))
             areas[sub_cid] = sub_acc
             child_cids.append(sub_cid)
-        for c_a in child_cids:
-            for c_b in child_cids:
-                if c_a != c_b:
-                    areas[c_a].shared_boundaries.add(f"module-peer:{c_b}")
         split_children_by_parent[orig_cid] = tuple(child_cids)
+        split_parent_names[orig_cid] = acc.name
         for parent_root_cid, sub_tuple in list(root_subareas_by_comp.items()):
             if orig_cid in sub_tuple:
                 expanded: list[str] = []
@@ -1921,12 +1960,33 @@ def _assemble_dissection_board_impl(
     # 3. Inspect all admitted dissection shards for availability, entities, graph scopes, boundaries, and binary fallback.
     run_available_families: set[str] = set()
     binary_functions_present = False
-    area_graph_direct: dict[str, list[str]] = defaultdict(list)
-    area_graph_guards: dict[str, list[str]] = defaultdict(list)
-    area_symbols: dict[str, list[str]] = defaultdict(list)
-    area_symbol_candidates: dict[str, _AreaSymbols] = defaultdict(_AreaSymbols)
-    area_build_facts: dict[str, list[str]] = defaultdict(list)
-    area_debug_symbols: dict[str, list[str]] = defaultdict(list)
+    # Every function, graph fact, guard and build fact of an area, without a limit; slicing distributes them.
+    area_constructs: dict[str, dict[str, Construct]] = defaultdict(dict)
+    # The analysis index repeats sinks and entry points of the graph: (kind, name, path, line) -> graph entity.
+    graph_facts: set[tuple[str, str, str, int]] = set()
+    repeated_facts: list[tuple[str, tuple[str, str, str, int], Construct]] = []
+    # Several producers report the same function: (path, line, name) -> its entities.
+    area_functions: dict[str, dict[tuple[str, int, str], list[Construct]]] = defaultdict(lambda: defaultdict(list))
+    area_callable_ast: dict[str, dict[str, Construct]] = defaultdict(dict)
+    area_other_symbols: dict[str, dict[str, tuple[int, Construct]]] = defaultdict(dict)
+    area_shared_builds: dict[str, list[str]] = defaultdict(list)
+    area_debug_symbols: dict[str, dict[str, None]] = defaultdict(dict)
+    unnamed: Counter[str] = Counter()  # Records, not identities: a debug file can have millions.
+
+    def _construct(eid: str, row: Any, *, spans: bool = True, direct_fact: bool = False) -> Construct:
+        start = row["start_line"] if isinstance(row["start_line"], int) else 0
+        end = row["end_line"] if isinstance(row["end_line"], int) else 0
+        return Construct(
+            eid, _normalize_rel_path(row["path"]) or "", start, max(start, end), spans=spans, direct_fact=direct_fact,
+        )
+
+    def _add_symbol(cid: str, tier: int, row: Any, eid: str) -> None:
+        if tier >= 3:
+            area_other_symbols[cid].setdefault(eid, (tier, _construct(eid, row, spans=False)))
+            return
+        item = _construct(eid, row)
+        name = str(row["name"] or "").rsplit("::", 1)[-1]
+        area_functions[cid][(item.path, item.start_line, name if item.start_line else eid)].append(item)
     cids_by_source_eid: dict[str, list[str]] = defaultdict(list)
     for _cid_k, _acc_v in sorted(areas.items()):
         if _acc_v.ownership == FIRST_PARTY:
@@ -1934,8 +1994,8 @@ def _assemble_dissection_board_impl(
                 if _eid_v.startswith("asr:source_file:"):
                     cids_by_source_eid[_eid_v].append(_cid_k)
 
-    # A shard can hold tens of gigabytes. Its rows are read once, in the order they are stored, and never sorted or
-    # collected; only the first few of each area are kept.
+    # A shard can hold tens of gigabytes. Its rows are read once, in the order they are stored, and never sorted;
+    # only what an item can name is kept of them.
     for shard in admitted_shards:
         name = str(shard.get("name") or "")
         shard_id = str(shard.get("shard_id", "default"))
@@ -1964,12 +2024,10 @@ def _assemble_dissection_board_impl(
 
             if name == "graph" and entity_total > 0:
                 g_rows = db.execute(
-                    "SELECT e.identity, e.kind, e.name, e.text, e.payload_json, l.path, l.start_line "
+                    "SELECT e.identity, e.kind, e.name, e.text, e.payload_json, l.path, l.start_line, l.end_line "
                     "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
                     "WHERE e.kind != 'tool_observation' ORDER BY e.identity"
                 )
-                shard_direct: dict[str, _FirstInOrder] = defaultdict(lambda: _FirstInOrder(MAX_AREA_GRAPH_DIRECT))
-                shard_guards: dict[str, _FirstInOrder] = defaultdict(lambda: _FirstInOrder(MAX_AREA_GRAPH_GUARDS))
                 for grow in g_rows:
                     gid = _safe_logical_id(grow["identity"])
                     if gid is None:
@@ -1989,30 +2047,21 @@ def _assemble_dissection_board_impl(
                     adm_block = gpayload.get("admissibility") if isinstance(gpayload.get("admissibility"), Mapping) else {}
                     is_direct_graph = adm_block.get("direct_eligible") is True
                     gkind = str(grow["kind"] or "")
-                    gs_line = int(grow["start_line"]) if isinstance(grow["start_line"], int) else 0
-                    place = (grow["path"] or "", gs_line, gid)
                     for cid in targets:
                         if isinstance(scope_id, str) and _SCOPE_ID_RE.fullmatch(scope_id):
                             areas[cid].graph_scopes.add(scope_id)
                         areas[cid].local_sources.add("code_graph")
                         if is_direct_graph:
                             if gkind in {"dataflow_path", "entry_point", "sink_site", "range_fact"}:
-                                if gid not in area_graph_direct[cid]:
-                                    shard_direct[cid].add(place)
+                                fact = _construct(gid, grow, direct_fact=True)
+                                area_constructs[cid].setdefault(gid, fact)
+                                graph_facts.add((gkind, str(grow["name"] or ""), fact.path, fact.start_line))
                             elif gkind == "guard_fact":
-                                if gid not in area_graph_guards[cid]:
-                                    shard_guards[cid].add(place)
+                                area_constructs[cid].setdefault(gid, _construct(gid, grow))
                         if gkind == "symbol":
-                            gtier = _classify_symbol_tier(grow["name"], grow["text"], gpayload)
-                            area_symbol_candidates[cid].add_symbol(
-                                _normalize_rel_path(grow["path"]) or "", gtier, gs_line, gid)
+                            _add_symbol(cid, _classify_symbol_tier(grow["name"], grow["text"], gpayload), grow, gid)
                         elif gkind == "ast_node" and str(grow["name"] or "") in _CALLABLE_AST_NODE_TYPES:
-                            area_symbol_candidates[cid].add_callable_node(
-                                _normalize_rel_path(grow["path"]) or "", gs_line, gid)
-                for found, kept, most in ((shard_direct, area_graph_direct, MAX_AREA_GRAPH_DIRECT),
-                                          (shard_guards, area_graph_guards, MAX_AREA_GRAPH_GUARDS)):
-                    for cid, first in found.items():
-                        kept[cid].extend([gid for _path, _line, gid in first.items()][:most - len(kept[cid])])
+                            area_callable_ast[cid].setdefault(gid, _construct(gid, grow))
 
             elif name == "binary" and "binary_decompilation" in shard_families:
                 b_rows = db.execute(
@@ -2046,10 +2095,14 @@ def _assemble_dissection_board_impl(
                         targets = (bin_cid,)
                     elif not targets and len(areas) == 1:
                         targets = tuple(areas.keys())
+                    passed_over = False
                     for cid in targets:
-                        if len(areas[cid].entity_ids) < 256:
+                        if len(areas[cid].entity_ids) < MAX_AREA_ARTIFACTS:
                             areas[cid].entity_ids.add(bid)
+                        elif bid not in areas[cid].entity_ids:
+                            passed_over = True
                         areas[cid].local_sources.add("binary_decompilation")
+                    unnamed["build artifact"] += passed_over
 
             elif name == "artifacts" and "artifacts" in shard_families:
                 a_rows = db.execute(
@@ -2070,10 +2123,14 @@ def _assemble_dissection_board_impl(
                         if isinstance(apayload, Mapping) else None
                     )
                     targets = _resolve_target_components(comp_hint, arow["path"])
+                    passed_over = False
                     for cid in targets:
-                        if len(areas[cid].entity_ids) < 256:
+                        if len(areas[cid].entity_ids) < MAX_AREA_ARTIFACTS:
                             areas[cid].entity_ids.add(aid)
+                        elif aid not in areas[cid].entity_ids:
+                            passed_over = True
                         areas[cid].local_sources.add("artifacts")
+                    unnamed["build artifact"] += passed_over
 
             elif name == "precomputed" and "dfd_flows" in shard_families:
                 p_rows = db.execute(
@@ -2111,25 +2168,21 @@ def _assemble_dissection_board_impl(
             elif name == "analysis":
                 if int(kind_counts.get("entry_point", 0)) + int(kind_counts.get("sink_site", 0)) > 0:
                     ac_rows = db.execute(
-                        "SELECT e.identity, l.path, l.start_line "
+                        "SELECT e.identity, e.kind, e.name, l.path, l.start_line, l.end_line "
                         "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
                         "WHERE e.kind IN ('entry_point', 'sink_site')"
                     )
-                    sites: dict[str, _FirstInOrder] = defaultdict(lambda: _FirstInOrder(MAX_AREA_GRAPH_DIRECT))
                     for acrow in ac_rows:
                         acid = _safe_logical_id(acrow["identity"])
                         if acid is None:
                             continue
+                        fact = _construct(acid, acrow, direct_fact=True)
+                        place = (str(acrow["kind"]), str(acrow["name"] or ""), fact.path, fact.start_line)
                         for cid in _resolve_target_components(None, acrow["path"]):
-                            if acid not in area_graph_direct[cid]:
-                                sites[cid].add((acrow["path"] or "", acrow["start_line"] or 0, acid))
-                    for cid, first in sites.items():
-                        kept_direct = area_graph_direct[cid]
-                        kept_direct.extend(
-                            [acid for _path, _line, acid in first.items()][:MAX_AREA_GRAPH_DIRECT - len(kept_direct)])
+                            repeated_facts.append((cid, place, fact))
                 if int(kind_counts.get("symbol", 0)) > 0:
                     s_rows = db.execute(
-                        "SELECT e.identity, e.name, e.text, e.payload_json, l.path, l.start_line "
+                        "SELECT e.identity, e.name, e.text, e.payload_json, l.path, l.start_line, l.end_line "
                         "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
                         "WHERE e.kind = 'symbol' ORDER BY e.identity"
                     )
@@ -2142,15 +2195,13 @@ def _assemble_dissection_board_impl(
                         except (TypeError, ValueError):
                             spayload = {}
                         tier = _classify_symbol_tier(srow["name"], srow["text"], spayload if isinstance(spayload, Mapping) else None)
-                        norm_sp = _normalize_rel_path(srow["path"]) or ""
-                        s_line = int(srow["start_line"]) if isinstance(srow["start_line"], int) else 0
                         comp_hint = spayload.get("component_id") if isinstance(spayload, Mapping) else None
                         for cid in _resolve_target_components(comp_hint, srow["path"]):
-                            area_symbol_candidates[cid].add_symbol(norm_sp, tier, s_line, sid)
+                            _add_symbol(cid, tier, srow, sid)
                 if int(kind_counts.get("ast_node", 0)) > 0:
                     ast_ph = ",".join("?" for _ in _CALLABLE_AST_NODE_TYPES)
                     ast_rows = db.execute(
-                        f"SELECT e.identity, l.path, l.start_line FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
+                        f"SELECT e.identity, l.path, l.start_line, l.end_line FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
                         f"WHERE e.kind = 'ast_node' AND e.name IN ({ast_ph})",
                         _CALLABLE_AST_NODE_TYPES,
                     )
@@ -2158,10 +2209,8 @@ def _assemble_dissection_board_impl(
                         aid = _safe_logical_id(ast_row["identity"])
                         if aid is None:
                             continue
-                        norm_ap = _normalize_rel_path(ast_row["path"]) or ""
-                        a_line = int(ast_row["start_line"]) if isinstance(ast_row["start_line"], int) else 0
                         for cid in _resolve_target_components(None, ast_row["path"]):
-                            area_symbol_candidates[cid].add_callable_node(norm_ap, a_line, aid)
+                            area_callable_ast[cid].setdefault(aid, _construct(aid, ast_row))
 
             elif name in {"build", "build_security"} and "build_receipts" in shard_families:
                 bf_rows = db.execute(
@@ -2178,6 +2227,7 @@ def _assemble_dissection_board_impl(
                     except (TypeError, ValueError):
                         bfpayload = {}
                     comp_hint = bfpayload.get("component_id") if isinstance(bfpayload, Mapping) else None
+                    fact_path = _normalize_rel_path(bfrow["path"]) or ""
                     targets = _resolve_target_components(comp_hint, bfrow["path"])
                     if not targets and isinstance(bfpayload, Mapping):
                         resolved_from_payload: list[str] = []
@@ -2187,15 +2237,23 @@ def _assemble_dissection_board_impl(
                                     resolved_from_payload.append(resolved_cid)
                         if resolved_from_payload:
                             targets = tuple(resolved_from_payload)
-                    if not targets and bfrow["kind"] == "build_action":
+                    shared = not targets and bfrow["kind"] == "build_action"
+                    if shared:
                         fp_all = tuple(c for c, a in areas.items() if a.ownership == FIRST_PARTY)
                         fp_build = tuple(
                             c for c in fp_all if _area_accepts_unanchored_build_action(areas[c].source_paths)
                         )
                         targets = fp_build if fp_build else fp_all
+                    passed_over = False
                     for cid in targets:
-                        if len(area_build_facts[cid]) < 2 and bfid not in area_build_facts[cid]:
-                            area_build_facts[cid].append(bfid)
+                        if not shared:
+                            area_constructs[cid].setdefault(bfid, Construct(bfid, fact_path))
+                        elif len(area_shared_builds[cid]) < MAX_AREA_SHARED_BUILD_ACTIONS:
+                            if bfid not in area_shared_builds[cid]:
+                                area_shared_builds[cid].append(bfid)
+                        elif bfid not in area_shared_builds[cid]:
+                            passed_over = True
+                    unnamed["build action without a component"] += passed_over
 
             elif name == "debug_symbols" and "debug_symbols" in shard_families:
                 cu_cids: dict[tuple[str, str], set[str]] = defaultdict(set)
@@ -2277,6 +2335,7 @@ def _assemble_dissection_board_impl(
                     if not targets and art_id:
                         targets = tuple(sorted(cu_cids.get((art_id, pkey), ()))) if pkey else ()
                     place = (rkind_rank.get(rkind, 4), did)
+                    is_record = False
                     for cid in targets:
                         areas[cid].local_sources.add("debug_symbols")
                         known = areas[cid].entity_ids
@@ -2288,6 +2347,9 @@ def _assemble_dissection_board_impl(
                             and did not in known
                         ):
                             records[cid].add(place)
+                            is_record = True
+                    unnamed["debug record"] += is_record
+                named: set[str] = set()
                 for cid in sorted(set(images) | set(records)):
                     in_order = sorted([
                         *((*place, 0, art_id) for art_id, place in images[cid].items()),
@@ -2295,11 +2357,30 @@ def _assemble_dissection_board_impl(
                     ])
                     bucket = area_debug_symbols[cid]
                     for *_place, identity in in_order:
-                        if len(bucket) < MAX_AREA_DEBUG_SYMBOLS and identity not in bucket:
-                            bucket.append(identity)
+                        if len(bucket) < MAX_AREA_DEBUG_SYMBOLS or identity in bucket:
+                            bucket[identity] = None
+                            named.add(identity)
+                in_images = {art_id for of_area in images.values() for art_id in of_area}
+                unnamed["debug record"] += len(in_images - named) - len(named - in_images)
 
-    for cid, candidates in sorted(area_symbol_candidates.items()):
-        area_symbols[cid] = candidates.selected()
+    for cid, place, fact in repeated_facts:
+        if not fact.start_line or place not in graph_facts:
+            area_constructs[cid].setdefault(fact.entity_id, fact)
+
+    function_spans: dict[str, set[tuple[int, int]]] = defaultdict(set)
+    for cid in sorted(set(area_functions) | set(area_callable_ast)):
+        named_at: set[tuple[str, int]] = set()
+        for (path, line, _name), same in sorted(area_functions.get(cid, {}).items()):
+            chosen = min(same, key=lambda item: (item.start_line - item.end_line, item.entity_id))
+            area_constructs[cid].setdefault(chosen.entity_id, chosen)
+            if line:
+                named_at.add((path, line))
+                function_spans[path].update((item.start_line, item.end_line) for item in same)
+        for eid, item in sorted(area_callable_ast.get(cid, {}).items()):
+            if item.start_line:
+                function_spans[item.path].add((item.start_line, item.end_line))
+            if (item.path, item.start_line) not in named_at:
+                area_constructs[cid].setdefault(eid, item)
 
     # 4. Read ``tags`` shards for SAST-blind behavior tags, tag cloud, PII metadata, and SAST-only nominations.
     tag_cloud_counts: Counter[str] = Counter()
@@ -2481,109 +2562,197 @@ def _assemble_dissection_board_impl(
             ))
 
     # 5. Materialize ComponentBoardItems, most exposed area first, by signals that are not SAST (zero SAST lead_hints!).
-    assembled_items: list[ComponentBoardItem] = []
-    partial_areas = 0
+    # An area whose source does not fit a turn becomes several items, each with its own part of the source.
+    sized_items: list[tuple[ComponentBoardItem, int]] = []
+    unreadable: list[str] = []
+    target_root = Path(target_root_raw) if target_root_raw else None
     first_party_areas = {cid: acc for cid, acc in areas.items() if acc.ownership == FIRST_PARTY}
     has_scoped_graph = any(acc.graph_scopes for acc in first_party_areas.values())
 
+    parent_of = {child: parent for parent, children in split_children_by_parent.items() for child in children}
+    groups: dict[str, list[_AreaAccumulator]] = defaultdict(list)
     for cid, acc in first_party_areas.items():
-        behavior_tags = tuple(sorted(acc.behavior_tags))
-        is_first_party = acc.ownership == FIRST_PARTY
-        if is_first_party and not behavior_tags and acc.explicit_provenance is None:
-            untagged_first_party = True
-            provenance = SelectionProvenance.UNTAGGED_FIRST_PARTY
-        elif acc.explicit_provenance is not None and not behavior_tags:
-            untagged_first_party = False
-            provenance = acc.explicit_provenance
-        elif behavior_tags:
-            untagged_first_party = False
-            provenance = SelectionProvenance.BEHAVIOR_TAG
-        elif acc.shared_boundaries:
-            untagged_first_party = False
-            provenance = SelectionProvenance.SHARED_BOUNDARY
-        else:
-            untagged_first_party = False
-            provenance = SelectionProvenance.BLIND_INVENTORY
+        groups[parent_of.get(cid, cid)].append(acc)
+    # Areas named in a boundary while the evidence was read -> the items that hold their files now.
+    item_cids: dict[str, list[str]] = defaultdict(list)
 
-        item_available: list[str] = []
-        item_missing: list[str] = []
-        for src in EXPECTED_DISSECTION_SOURCES:
-            if src not in run_available_families:
-                item_missing.append(src)
-            elif src == "code_graph" and has_scoped_graph and not acc.graph_scopes and "code_graph" not in acc.local_sources:
-                item_missing.append(src)
-            else:
-                item_available.append(src)
-
-        pii_tuple = tuple(
-            acc.pii_metadata[key] for key in sorted(
-                acc.pii_metadata,
-                key=lambda k: (k[0], k[1], k[2], k[3] or ""),
+    for group_cid, members in groups.items():
+        member_by_path: dict[str, _AreaAccumulator] = {}
+        lines_by_path: dict[str, list[str]] = {}
+        file_ids: dict[str, str] = {}
+        kept_paths: list[str] = []
+        left_out_paths: set[str] = set()
+        named_paths = {item.path for acc in members for item in area_constructs.get(acc.component_id, {}).values()
+                       if item.direct_fact}
+        clean_paths = sorted({
+            (path, index) for index, acc in enumerate(members)
+            for path in acc.source_paths if not _is_excluded_target_path(path)
+        })
+        for path, index in clean_paths:
+            if path in member_by_path:
+                continue
+            member_by_path[path] = members[index]
+            file_id = file_id_by_path.get(path)
+            if file_id in members[index].entity_ids and _safe_logical_id(file_id) is not None:
+                file_ids[path] = file_id
+            lines = _read_source_lines(
+                resolved_run_root, target_root, target_snapshot, path, file_location_by_path.get(path)
             )
+            if lines is None:
+                unreadable.append(path)
+                kept_paths.append(path)
+                continue
+            reason = None
+            if path in fact_paths or path in named_paths:
+                pass
+            elif _is_non_executable_scaffolding_path(path):
+                if sum(len(line) + 1 for line in lines) > SLICE_FILE_CHARS:
+                    reason = _SKIP_NO_CODE
+            else:
+                # A function has a parameter list; producers also report table variables as symbols.
+                has_function = any("(" in "\n".join(lines[lo - 1:hi]) for lo, hi in function_spans.get(path, ()))
+                if is_data_table(lines, has_function=has_function):
+                    reason = _SKIP_DATA_TABLE
+            if reason is not None:
+                skipped_sources[path] = {"path": path, "lines": len(lines), "reason": reason}
+                left_out_paths.add(path)
+                continue
+            lines_by_path[path] = lines
+            kept_paths.append(path)
+        if clean_paths and not kept_paths:
+            continue
+
+        constructs: dict[str, Construct] = {}
+        other_symbols: dict[str, dict[str, tuple[int, int, str]]] = defaultdict(dict)
+        for acc in members:
+            cid = acc.component_id
+            constructs.update(area_constructs.get(cid, {}))
+            for tier, item in area_other_symbols.get(cid, {}).values():
+                if item.path not in left_out_paths:
+                    other_symbols[item.path].setdefault(item.entity_id, (tier, item.start_line, item.entity_id))
+            # Records about the group as a whole go where its first file goes.
+            home = next((path for path in kept_paths if member_by_path[path] is acc), "")
+            for eid in (*sorted(acc.entity_ids), *area_debug_symbols.get(cid, ()), *area_shared_builds.get(cid, ())):
+                constructs.setdefault(eid, Construct(eid, home))
+        own_file_ids = {file_id_by_path.get(path) for path, _index in clean_paths}
+        parts = slice_area(
+            kept_paths,
+            lines_by_path,
+            [item for eid, item in constructs.items()
+             if eid not in own_file_ids and item.path not in left_out_paths and _safe_logical_id(eid) is not None],
+            function_spans,
+            file_ids,
         )
-        prioritized_constructs: list[str] = []
-        left_out = False
-        for bucket in (
-            area_debug_symbols.get(cid, ()),
-            area_symbols.get(cid, ()),
-            area_graph_direct.get(cid, ()),
-            area_graph_guards.get(cid, ()),
-            area_build_facts.get(cid, ()),
-        ):
-            for cand_id in bucket:
-                if len(acc.entity_ids) + len(prioritized_constructs) >= MAX_AREA_CONSTRUCT_ENTITIES:
-                    left_out = True
-                    break
-                if _safe_logical_id(cand_id) is not None and cand_id not in acc.entity_ids and cand_id not in prioritized_constructs:
-                    prioritized_constructs.append(cand_id)
-        partial_areas += left_out
-        clean_entities = tuple(sorted(
-            eid for eid in (*acc.entity_ids, *prioritized_constructs)
-            if _safe_logical_id(eid) is not None
-        ))
-        clean_scopes = tuple(sorted(
-            gs for gs in acc.graph_scopes
-            if _SCOPE_ID_RE.fullmatch(gs) and not gs.startswith(TOOL_OBSERVATION_PREFIX)
-        ))
-        clean_paths = tuple(sorted(
-            p for p in acc.source_paths
-            if not _is_excluded_target_path(p)
-        ))
-        clean_boundaries = tuple(sorted(
-            b for b in acc.shared_boundaries
-            if not b.startswith(TOOL_OBSERVATION_PREFIX)
-        ))
 
-        assembled_items.append(ComponentBoardItem(
-            area_id=_make_area_id(cid),
-            component_id=cid,
-            name=acc.name,
-            ownership=acc.ownership,
-            untagged_first_party=untagged_first_party,
-            selection_provenance=provenance,
-            behavior_tags=behavior_tags,
-            available_sources=tuple(item_available),
-            missing_sources=tuple(item_missing),
-            shared_boundaries=clean_boundaries,
-            pii_metadata=pii_tuple,
-            entity_ids=clean_entities,
-            graph_scopes=clean_scopes,
-            source_paths=clean_paths,
-            state=AreaState.AVAILABLE,
-            claimed_by_team=None,
-        ))
+        part_cids = [group_cid] if len(parts) == 1 else [f"{group_cid}:m{n:02d}" for n in range(1, len(parts) + 1)]
+        base_name = split_parent_names.get(group_cid, members[0].name)
+        for index, (part_cid, part) in enumerate(zip(part_cids, parts)):
+            held = list({id(member_by_path[path]): member_by_path[path] for path in part.paths}.values()) or members
+            for acc in held:
+                item_cids[acc.component_id].append(part_cid)
+            behavior_tags = tuple(sorted({tag for acc in held for tag in acc.behavior_tags}))
+            boundaries = {
+                boundary for acc in held for boundary in acc.shared_boundaries
+                if not boundary.startswith(TOOL_OBSERVATION_PREFIX)
+            }
+            explicit = next((acc.explicit_provenance for acc in held if acc.explicit_provenance is not None), None)
+            untagged_first_party = not behavior_tags and explicit is None
+            if behavior_tags:
+                provenance = SelectionProvenance.BEHAVIOR_TAG
+            else:
+                provenance = explicit or SelectionProvenance.UNTAGGED_FIRST_PARTY
 
-    assembled_items.sort(key=lambda item: _review_order(item, len(area_graph_direct.get(item.component_id, ()))))
+            graph_scopes = {scope_id for acc in held for scope_id in acc.graph_scopes}
+            local_sources = {source for acc in held for source in acc.local_sources}
+            item_available: list[str] = []
+            item_missing: list[str] = []
+            for src in EXPECTED_DISSECTION_SOURCES:
+                if src not in run_available_families:
+                    item_missing.append(src)
+                elif src == "code_graph" and has_scoped_graph and not graph_scopes and "code_graph" not in local_sources:
+                    item_missing.append(src)
+                else:
+                    item_available.append(src)
+            pii_metadata = {key: value for acc in held for key, value in acc.pii_metadata.items()}
 
-    if partial_areas:
+            examples: dict[str, list[tuple[int, int, str]]] = {}
+            for path in part.paths:
+                ranges = [rng for rng in part.ranges if rng.path == path]
+                examples[path] = [
+                    symbol for symbol in other_symbols.get(path, {}).values()
+                    if not ranges or any(rng.touches(symbol[1]) for rng in ranges)
+                ]
+            named = part.entity_ids | set(_select_area_symbols_round_robin(examples, {}))
+            unnamed["constant, type or field"] += sum(
+                eid not in named for rows in examples.values() for _tier, _line, eid in rows
+            )
+            boundaries.update(
+                f"module-peer:{part_cids[n]}" for n in (index - 1, index + 1) if 0 <= n < len(part_cids)
+            )
+            sized_items.append((ComponentBoardItem(
+                area_id=_make_area_id(part_cid),
+                component_id=part_cid,
+                name=base_name if len(parts) == 1 else f"{base_name}/{_part_label(part)}"[:120],
+                ownership=FIRST_PARTY,
+                untagged_first_party=untagged_first_party,
+                selection_provenance=provenance,
+                behavior_tags=behavior_tags,
+                available_sources=tuple(item_available),
+                missing_sources=tuple(item_missing),
+                shared_boundaries=tuple(sorted(boundaries)),
+                pii_metadata=tuple(pii_metadata[key] for key in sorted(
+                    pii_metadata, key=lambda k: (k[0], k[1], k[2], k[3] or ""),
+                )),
+                entity_ids=tuple(sorted(named)),
+                graph_scopes=tuple(sorted(scope_id for scope_id in graph_scopes if (
+                    _SCOPE_ID_RE.fullmatch(scope_id) and not scope_id.startswith(TOOL_OBSERVATION_PREFIX)
+                ))),
+                source_paths=tuple(sorted(part.paths)),
+                state=AreaState.AVAILABLE,
+                claimed_by_team=None,
+                source_ranges=tuple(part.ranges),
+            ), part.direct_facts))
+
+    for position, (item, direct_facts) in enumerate(sized_items):
+        boundaries = {
+            f"dfd:{peer}"
+            for boundary in item.shared_boundaries if boundary.startswith("dfd:")
+            for peer in item_cids.get(boundary[4:], (boundary[4:],)) if peer != item.component_id
+        }
+        boundaries.update(b for b in item.shared_boundaries if not b.startswith("dfd:"))
+        sized_items[position] = (replace(item, shared_boundaries=tuple(sorted(boundaries))), direct_facts)
+
+    sized_items.sort(key=lambda entry: _review_order(*entry))
+    assembled_items = [item for item, _direct_facts in sized_items]
+
+    covered_paths = {path for item in assembled_items for path in item.source_paths}
+    skipped = tuple(row for path, row in sorted(skipped_sources.items()) if path not in covered_paths)
+    for row in skipped:
+        size = f" ({row['lines']} lines)" if row["lines"] is not None else ""
         gaps.append(producer_gap(
-            GapCode.TRUNCATED,
-            f"{partial_areas} board area(s) name only the first {MAX_AREA_CONSTRUCT_ENTITIES} of their symbols, debug "
-            "records, graph facts and build facts; the rest is reachable through retrieval",
+            GapCode.PRODUCER_REPORTED_GAP,
+            f"{row['path']}{size} is not reviewed by the club: {row['reason']}",
             unit_id=BOARD_UNIT_ID,
-            scope_id="board_items",
+            scope_id=row["path"],
             retryable=False,
         ))
+    for path in sorted(set(unreadable)):
+        gaps.append(producer_gap(
+            GapCode.INPUT_UNAVAILABLE,
+            f"{path} has no readable accepted source text, so the club cannot be shown its lines",
+            unit_id=BOARD_UNIT_ID,
+            scope_id=path,
+            retryable=False,
+        ))
+    for kind, count in sorted(unnamed.items()):
+        if count:
+            gaps.append(producer_gap(
+                GapCode.TRUNCATED,
+                f"{count} {kind} record(s) are not named on the board; they are reachable through retrieval",
+                unit_id=BOARD_UNIT_ID,
+                scope_id="board_items",
+                retryable=False,
+            ))
 
     if len(assembled_items) > (admitted := limit_count(max_areas, len(assembled_items))):
         omitted = len(assembled_items) - admitted
@@ -2635,6 +2804,7 @@ def _assemble_dissection_board_impl(
         producer_gaps=tuple(gaps),
         binary_evidence_present=binary_evidence_present,
         leaked_sast_fields=leaked_sast_fields,
+        skipped_sources=skipped,
     )
 
 
@@ -2746,7 +2916,7 @@ def _get_scope_anchor_index(scope: DissectionBoardScope) -> _ScopeAnchorIndex:
         scope.manifest_sha256,
         scope.read_view_sha256,
         tuple(
-            (item.area_id, item.component_id, item.source_paths, item.entity_ids)
+            (item.area_id, item.component_id, item.source_paths, item.source_ranges, item.entity_ids)
             for item in scope.board_items
         ),
     )
@@ -2782,8 +2952,13 @@ def _get_scope_anchor_index(scope: DissectionBoardScope) -> _ScopeAnchorIndex:
     return built
 
 
-def resolve_followup_anchor(scope: DissectionBoardScope, subject_anchor: str) -> ComponentBoardItem | None:
-    """Deterministically resolve ``subject_anchor`` against ``scope.board_items`` for depth-1 follow-up."""
+def resolve_followup_anchor(
+    scope: DissectionBoardScope, subject_anchor: str, line: int | None = None,
+) -> ComponentBoardItem | None:
+    """Deterministically resolve ``subject_anchor`` against ``scope.board_items`` for depth-1 follow-up.
+
+    ``line`` picks the right part of a source file that is spread over several areas.
+    """
     if not isinstance(subject_anchor, str):
         return None
     anchor = subject_anchor.strip()
@@ -2806,6 +2981,12 @@ def resolve_followup_anchor(scope: DissectionBoardScope, subject_anchor: str) ->
         norm_path = _normalize_rel_path(anchor)
         if norm_path is not None and not _is_excluded_target_path(norm_path):
             hit = idx.by_source_path.get(norm_path)
+            if hit is not None and line is not None and hit.ranges_for(norm_path):
+                return next(
+                    (item for item in scope.board_items
+                     if any(part.touches(line) for part in item.ranges_for(norm_path))),
+                    hit,
+                )
             if hit is not None:
                 return hit
         prefix = f"{anchor}:"

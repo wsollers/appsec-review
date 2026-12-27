@@ -22,7 +22,7 @@ from appsec_review.observability import (
     render_funnel_markdown_section,
 )
 from appsec_review.observability import funnel as funnel_module
-from appsec_review.observability.funnel import SCHEMA, run_model_costs
+from appsec_review.observability.funnel import SCHEMA, inference_lane_costs, run_model_costs
 from appsec_review.observability.monitor import poll_run, render_report
 from appsec_review.observability.monitor_inputs import freeze_run_graph
 from appsec_review.runtime.artifacts import (
@@ -275,6 +275,69 @@ def test_run_costs_count_calls_logged_after_the_event_line_cap(tmp_path: Path) -
     assert run_model_costs(tmp_path)["dispatched_calls"] == 1
     assert compute_run_funnel(tmp_path)["costs"]["dispatched_calls"] == 1
     assert run_model_costs(tmp_path / "no-run") is None
+
+
+def _lane_call(invocation: str, *, step: str = "-", job: str = "job_inference_security_review",
+               input_tokens: int | None = 1_000_000, **details: Any) -> dict[str, Any]:
+    return {"event_type": "MODEL_CALL_COMPLETED", "run_id": "r", "job_id": job, "attempt_id": "attempt_0001",
+            "step_id": step,
+            "details": {"model_invocation_id": invocation, "provider": "p", "model": "asked",
+                        "terminal_status": "SUCCEEDED", "input_tokens": input_tokens, "output_tokens": 0,
+                        "cache_tokens": 0, **details}}
+
+
+def test_inference_lane_costs_split_the_job_cost_by_lane() -> None:
+    prices = {"asked": {"input": 10, "output": 0}, "fallback": {"input": 3, "output": 0}}
+    events = [
+        _lane_call("triage", role="lead_triager"),
+        _lane_call("planner", role="hunt_planner"),
+        _lane_call("lead", step="lead_review", role="red_team_analyst"),
+        _lane_call("lead-fallback", step="lead_review", role="red_team_analyst", served_model="fallback"),
+        _lane_call("hunt", step="hunt_review", role="hypothesis_hunter"),
+        _lane_call("hunt-replay", step="hunt_review", role="hypothesis_hunter", execution_mode="replay"),
+        _lane_call("hunt-no-usage", step="hunt_review", input_tokens=None),
+        _lane_call("chain", step="attack_chains", role="chain_composer"),
+        _lane_call("club", step="club_verification", role="independent_verifier"),
+        _lane_call("club-unpriced", step="club_verification", served_model="mystery"),
+        _lane_call("comparison", step="publication"),
+        _lane_call("elsewhere", step="lead_review", job="job_threat_model"),
+    ]
+    rows = inference_lane_costs(events, price_overrides=prices)
+    assert {row["lane"]: (row["estimated_usd_cost"], row["dispatched_calls"]) for row in rows} == {
+        "first_check": (10.0, 1), "lead_review": (13.0, 2), "hunt_review": (10.0, 2),
+        "attack_chains": (10.0, 1), "club_verification": (10.0, 2), "other": (20.0, 2)}
+    by_lane = {row["lane"]: row for row in rows}
+    assert by_lane["hunt_review"]["reused_calls"] == by_lane["hunt_review"]["missing_usage_calls"] == 1
+    assert by_lane["club_verification"]["unpriced_models"] == ["mystery"]
+    job = next(row for row in estimate_model_costs(events, price_overrides=prices)["by_job"]
+               if row["job_id"] == "job_inference_security_review")
+    assert sum(row["estimated_usd_cost"] for row in rows) == job["estimated_usd_cost"]
+    assert inference_lane_costs([events[-1]]) == []
+
+
+def test_monitor_shows_lane_costs_growing_while_calls_finish(tmp_path: Path) -> None:
+    log = PipelineLog(tmp_path)
+
+    def finish(invocation: str, step: str, **usage: int) -> str:
+        log.write("MODEL_CALL_COMPLETED", run_id=tmp_path.name, job_id="job_inference_security_review",
+                  attempt_id="attempt_0001", step_id=step,
+                  details={"model_invocation_id": invocation, "provider": "p", "model": "claude-opus-5.6",
+                           "terminal_status": "SUCCEEDED", **usage})
+        text = render_report(poll_run(tmp_path))
+        return next(line for line in text.splitlines() if line.startswith("Inference review cost so far"))
+
+    assert "Inference review cost" not in render_report(poll_run(tmp_path))
+    usage = {"input_tokens": 1_000_000, "output_tokens": 0, "cache_tokens": 0}
+    first = finish("one", "lead_review", **usage)
+    assert ": $15.00 = " in first and "lead_review $15.00 (1 calls), hunt_review $0.00 (0 calls)" in first
+    second = finish("two", "hunt_review", **usage)
+    assert ": $30.00 = " in second and "hunt_review $15.00 (1 calls)" in second
+    assert "lead_review $15.00+ (2 calls)" in finish("three", "lead_review")
+
+    # A process killed while appending leaves half a line; the finished calls still count.
+    whole = log.path.read_bytes()
+    log.path.write_bytes(whole + whole.splitlines()[-1][:-20])
+    assert ": $30.00+ = " in render_report(poll_run(tmp_path))
 
 
 def test_empty_or_partial_run_preserves_none_never_fabricates_zero(tmp_path: Path) -> None:

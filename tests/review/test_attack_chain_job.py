@@ -1,6 +1,7 @@
 """Static per-finding path assessment and accepted manifest -> protected reports. No worker calls."""
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import asdict, replace
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ from appsec_review.reporting.dossier_render import render_dossier_markdown
 from appsec_review.reporting.dossiers import build_dossier
 from appsec_review.reporting.executive_report import BoundDossier, _finding_blocks
 from appsec_review.retrieval import EntityKind, EntityRecord, LogicalIdentity, RetrievalCore, write_manifest
+from appsec_review.retrieval.workers import open_worker_core
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.evidence import resolve_relation
 from appsec_review.storage import file_sha256
@@ -216,6 +218,25 @@ def test_cited_stored_alternate_path_is_static_noncounted_context(tmp_path, mode
             assert text in report
         assert report.index("receiveNote") < report.index("checkNote") < report.index("storeNote")
     assert dossier["evidence"] == []  # Not a new finding-support citation.
+
+@pytest.mark.parametrize("mode", ["complete", "alt_json"])
+def test_a_worker_core_assesses_a_cited_path_like_a_direct_core(tmp_path, monkeypatch, mode):
+    assess, assessed = chains.finding_paths.assess, []
+
+    def compare(ctx, *args, cache, **kwargs):
+        direct = assess(ctx, *args, cache={}, **kwargs)
+        manifest = ctx.run_root / "manifest.json" if mode == "alt_json" else None
+        with closing(open_worker_core(ctx.run_root, manifest_path=manifest,
+                                      manifest_sha256=ctx.core.manifest_sha256)) as core:
+            assessed.append(assess(SimpleNamespace(**{**vars(ctx), "core": core}), *args, cache={}, **kwargs))
+        assert assessed[-1] == direct
+        return direct
+
+    monkeypatch.setattr(chains.finding_paths, "assess", compare)
+    fixture(tmp_path, mode)
+    [path] = assessed
+    assert [step["symbol"] for step in path["steps"]] == ["receiveNote", "checkNote", "storeNote"]
+
 
 def test_finding_paths_attributes_retrieval_memoizes_entities_and_validates_schema(tmp_path, monkeypatch):
     import json

@@ -24,6 +24,11 @@ SCHEMA = "appsec-review/effectiveness-funnel/1"
 COST_BASIS = "rate_card_estimate_not_billing"
 RATE_CARD_VERSION = "appsec-review-rate-card/2026-12"
 
+INFERENCE_REVIEW_JOB = "job_inference_security_review"
+INFERENCE_LANES: tuple[str, ...] = (
+    "first_check", "lead_review", "hunt_review", "attack_chains", "club_verification", "other",
+)
+
 FUNNEL_STAGE_ORDER: tuple[str, ...] = (
     "raw_sast_observations",
     "in_scope_leads",
@@ -1036,6 +1041,39 @@ def estimate_model_costs(
     }
 
 
+def _inference_lane(event: Mapping[str, Any]) -> str:
+    # Calls of the first check carry no step id, only their role.
+    if event["details"].get("role") == "lead_triager":
+        return "first_check"
+    step = event.get("step_id")
+    return step if step in INFERENCE_LANES else "other"
+
+
+def inference_lane_costs(
+    events: Sequence[Mapping[str, Any]],
+    *,
+    price_overrides: Mapping[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Rate-card cost so far of each lane of the inference review, over all its attempts in the run.
+
+    The lanes add up to the job's cost; ``other`` holds the calls of no named lane, such as the
+    hunt planner. Empty if the job has finished no call yet.
+    """
+    lanes: dict[str, list[Mapping[str, Any]]] = {lane: [] for lane in INFERENCE_LANES}
+    for event in events:
+        if event.get("job_id") == INFERENCE_REVIEW_JOB and isinstance(event.get("details"), Mapping):
+            lanes[_inference_lane(event)].append(event)
+    if not any(lanes.values()):
+        return []
+    fields = ("estimated_usd_cost", "dispatched_calls", "reused_calls", "missing_usage_calls",
+              "unpriced_models")
+    rows = []
+    for lane, lane_events in lanes.items():
+        costs = estimate_model_costs(lane_events, price_overrides=price_overrides)
+        rows.append({"lane": lane, **{name: costs[name] for name in fields}})
+    return rows
+
+
 def _count_instance_gaps(run_root: Path, attempt_dir: Path, status_doc: Mapping[str, Any] | None) -> tuple[int, str | None]:
     gaps_path = attempt_dir / "gaps.jsonl"
     reasons: list[str] = []
@@ -1883,11 +1921,13 @@ def compute_run_funnel(
             capped_remediation = report_only["truncation_and_exclusions"].get("capped_remediation_candidates")
 
     timing = _compute_timing_section(run_root, events, dependencies)
+    model_calls = _collect_model_call_events(run_root) or []
     costs = estimate_model_costs(
-        _collect_model_call_events(run_root) or [],
+        model_calls,
         confirmed_findings=stages["confirmed_findings"],
         price_overrides=price_overrides,
     )
+    costs["inference_lanes"] = inference_lane_costs(model_calls, price_overrides=price_overrides)
     stage_rows, conversions = _build_conversions_and_rows(stages, sub_metrics)
 
     truncation_and_exclusions: dict[str, Any] = {
@@ -2312,6 +2352,7 @@ __all__ = [
     "COST_BASIS",
     "DEFAULT_MODEL_RATES_USD_PER_MILLION",
     "FUNNEL_STAGE_ORDER",
+    "INFERENCE_LANES",
     "RATE_CARD_VERSION",
     "SCANNER_JOBS",
     "SCHEMA",
@@ -2320,6 +2361,7 @@ __all__ = [
     "compute_report_funnel",
     "compute_run_funnel",
     "estimate_model_costs",
+    "inference_lane_costs",
     "is_non_scanner_tool_id",
     "render_funnel_markdown_section",
     "run_model_costs",

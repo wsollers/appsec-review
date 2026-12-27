@@ -23,7 +23,7 @@ import pickle
 import re
 import sqlite3
 from tempfile import TemporaryDirectory
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 from appsec_review.retrieval import model as _model
 from appsec_review.retrieval.model import (
@@ -1123,13 +1123,16 @@ _SHARD_TABLES = (
 ENTITIES_IDENTITY_INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS entities_identity ON entities(identity)"
 )
+_RELATION_ENDPOINT_INDEXES = {
+    "relations_source": "CREATE INDEX IF NOT EXISTS relations_source ON relations(source_id, kind)",
+    "relations_target": "CREATE INDEX IF NOT EXISTS relations_target ON relations(target_id, kind)",
+}
 _SHARD_INDEXES = (
     ENTITIES_IDENTITY_INDEX_SQL,
     "CREATE INDEX IF NOT EXISTS entities_kind_identity ON entities(kind, identity)",
     "CREATE INDEX IF NOT EXISTS entities_name_identity ON entities(name, identity)",
     "CREATE INDEX IF NOT EXISTS locations_path_entity ON locations(path, entity_id)",
-    "CREATE INDEX IF NOT EXISTS relations_source ON relations(source_id, kind)",
-    "CREATE INDEX IF NOT EXISTS relations_target ON relations(target_id, kind)",
+    *_RELATION_ENDPOINT_INDEXES.values(),
 )
 _SYNTAX_LOOKUP = """CREATE INDEX syntax_lookup ON entities(
     json_extract(payload_json, '$.syntax.source_identity'),
@@ -1578,11 +1581,35 @@ def _entity_lookup(database: sqlite3.Connection) -> str:
     ``entities`` is keyed by identity and holds whole rows, so SQLite's own choice, the primary key, reads
     row pages. ``INDEXED BY`` fails without its index, and older shards have none.
     """
-    row = database.execute(
-        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entities_identity'").fetchone()
-    if row is not None and str(row[0]) == ENTITIES_IDENTITY_INDEX_SQL.replace("IF NOT EXISTS ", ""):
+    if _has_index(database, "entities_identity", ENTITIES_IDENTITY_INDEX_SQL):
         return "entities INDEXED BY entities_identity"
     return "entities"
+
+
+def _has_index(database: sqlite3.Connection, name: str, statement: str) -> bool:
+    row = database.execute("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", (name,)).fetchone()
+    return row is not None and str(row[0]) == statement.replace("IF NOT EXISTS ", "")
+
+
+def _open_relations(database: sqlite3.Connection) -> Iterator[tuple[Any, ...]]:
+    """Every relation with an endpoint outside this shard, by relation id, and which endpoints are inside.
+
+    ``relations`` holds whole rows too. The two endpoint indexes hold each endpoint with its relation id, in
+    the order of the identity index, so the payloads of a large shard aren't read for this.
+    """
+    entities = _entity_lookup(database)
+    rows = "relations"
+    if all(_has_index(database, name, sql) for name, sql in _RELATION_ENDPOINT_INDEXES.items()):
+        absent = " UNION ".join(
+            f"SELECT relation_id FROM relations INDEXED BY {index} "
+            f"WHERE NOT EXISTS (SELECT 1 FROM {entities} WHERE identity = {endpoint})"
+            for index, endpoint in (("relations_source", "source_id"), ("relations_target", "target_id")))
+        rows = f"({absent}) CROSS JOIN relations USING (relation_id)"
+    yield from database.execute(
+        "SELECT relation_id, source_id, target_id, "
+        f"EXISTS (SELECT 1 FROM {entities} WHERE identity = relations.source_id) AS source_known, "
+        f"EXISTS (SELECT 1 FROM {entities} WHERE identity = relations.target_id) AS target_known "
+        f"FROM {rows} WHERE NOT (source_known AND target_known) ORDER BY relation_id")
 
 
 def _validate_payload_database(run_root: Path, database: sqlite3.Connection, identity: IndexIdentity,
@@ -1622,12 +1649,7 @@ def _validate_payload_database(run_root: Path, database: sqlite3.Connection, ide
     # The database resolves the endpoints; a set of every identity grows with the shard.
     # One relation per set of missing endpoints is enough: every debug record points at its artifact.
     external_relations: dict[tuple[str, ...], str] = {}
-    entities = _entity_lookup(database)
-    for relation_id, source_id, target_id, source_known, target_known in database.execute(
-            "SELECT relation_id, source_id, target_id, "
-            f"EXISTS (SELECT 1 FROM {entities} WHERE identity = relations.source_id) AS source_known, "
-            f"EXISTS (SELECT 1 FROM {entities} WHERE identity = relations.target_id) AS target_known "
-            "FROM relations WHERE NOT (source_known AND target_known)"):
+    for relation_id, source_id, target_id, source_known, target_known in _open_relations(database):
         missing = tuple(dict.fromkeys(
             str(endpoint) for endpoint, known in ((source_id, source_known), (target_id, target_known)) if not known))
         external_relations.setdefault(missing, str(relation_id))

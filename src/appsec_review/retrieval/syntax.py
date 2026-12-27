@@ -130,7 +130,8 @@ def query_syntax(core: "RetrievalCore", *, mode: str, subject: str, name: str | 
                     base.extend(("l.start_byte>=?", "l.end_byte<=?"))
                     values.extend(span)
                 sql = ("SELECT e.*, l.* FROM entities e JOIN locations l ON l.entity_id=e.identity WHERE " +
-                       " AND ".join(base) + " ORDER BY e.identity LIMIT ?")
+                       # The unary plus keeps SQLite on syntax_lookup; it would walk every node in identity order.
+                       " AND ".join(base) + " ORDER BY +e.identity LIMIT ?")
                 for row in database.execute(sql, [*values, offset + limit + 1]):
                     item = core._entity(row, "analysis")
                     item["payload"] = _match_payload(item["payload"])

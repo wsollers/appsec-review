@@ -22,6 +22,7 @@ from .efficacy_report import EfficacyReportSettings, parse_efficacy_report
 from .telemetry_report import TelemetryReportSettings, parse_telemetry_report
 from .inference_settings import InferenceSettings, parse_inference_settings
 from .turn_limits import TurnLimitSettings, parse_turn_limits
+from .capacity import CapacitySettings, parse_capacity
 from .limits import parse_count_limit
 from .exclusions import (
     INVENTORY_FILE_BYTES_DEFAULT, PathExclusions, asset_class_rules, global_exclusions,
@@ -950,6 +951,7 @@ class AppConfig:
     signing: SigningConfig = SigningConfig()
     build_workspaces: BuildWorkspacePolicy = BuildWorkspacePolicy()
     turn_limits: TurnLimitSettings = TurnLimitSettings()
+    capacity: CapacitySettings = CapacitySettings()
     inference: InferenceSettings = InferenceSettings()
     host_pins: HostPins | None = None
 
@@ -1008,7 +1010,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                                  f"{'non-empty string' if kind is str else 'Boolean' if kind is bool else 'non-negative integer'}")
         return [f"{field}.{key}" for key in values]
 
-    root = table(document, "", {"jobs", "build_capture", "turn_limits", "inference"})
+    root = table(document, "", {"jobs", "build_capture", "turn_limits", "capacity", "inference"})
     keys: list[str] = []
     if "build_capture" in root:
         bc_table = table(root["build_capture"], "build_capture", {"mode"})
@@ -1031,6 +1033,9 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             },
         )
         parse_turn_limits({**TurnLimitSettings().view(), **tl_tbl})
+    if "capacity" in root:
+        parse_capacity(root["capacity"])
+        keys += [f"capacity.{key}" for key in root["capacity"]]
     if "inference" in root:
         table(root["inference"], "inference", {"refusal_fallback_models"})
         parse_inference_settings(root["inference"])
@@ -1279,6 +1284,8 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
         base_table(("build_capture",))["mode"] = bc_mode.value
     if "turn_limits" in profile:
         base_table(("turn_limits",)).update(profile["turn_limits"])
+    if "capacity" in profile:
+        base_table(("capacity",)).update(profile["capacity"])
     if "inference" in profile:
         base_table(("inference",)).update(profile["inference"])
     for job_id, job in profile.get("jobs", {}).items():
@@ -2353,6 +2360,9 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
     turn_limits = parse_turn_limits(document.get("turn_limits"))
     if "turn_limits" in document:
         resolved_document["turn_limits"] = dict(turn_limits.view())
+    capacity = parse_capacity(document.get("capacity"))
+    if "capacity" in document:
+        resolved_document["capacity"] = capacity.view()
     inference = parse_inference_settings(document.get("inference"))
     if "inference" in document:
         resolved_document["inference"] = inference.view()
@@ -3003,6 +3013,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         efficacy_report=efficacy_report,
         signing=signing,
         turn_limits=turn_limits,
+        capacity=capacity,
         inference=inference,
         host_pins=pins,
     )

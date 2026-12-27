@@ -42,6 +42,7 @@ from appsec_review.review.independent_club import (
     SealedObservation,
     SelectionProvenance,
     canonical_digest,
+    source_ranges_from,
 )
 from appsec_review.review.models import IntegrityError, Role
 from appsec_review.review.secret_redaction import redact_message, redact_prose_secrets
@@ -116,6 +117,7 @@ CREATE TABLE IF NOT EXISTS component_board (
     entity_ids_json TEXT NOT NULL,
     graph_scopes_json TEXT NOT NULL,
     source_paths_json TEXT NOT NULL,
+    source_ranges_json TEXT NOT NULL DEFAULT '[]',
     state TEXT NOT NULL CHECK (state IN ('available', 'assigned', 'closed')),
     claimed_by_team TEXT REFERENCES teams(team_id) ON DELETE RESTRICT,
     claimed_by_participant TEXT REFERENCES participants(participant_id) ON DELETE RESTRICT,
@@ -483,6 +485,10 @@ class ClubCoordinationStore:
                 conn.execute("ALTER TABLE inbox_messages ADD COLUMN answer_body TEXT")
             if "answer_citations_json" not in inbox_cols:
                 conn.execute("ALTER TABLE inbox_messages ADD COLUMN answer_citations_json TEXT")
+            if "source_ranges_json" not in {
+                str(col["name"]) for col in conn.execute("PRAGMA table_info(component_board)").fetchall()
+            }:
+                conn.execute("ALTER TABLE component_board ADD COLUMN source_ranges_json TEXT NOT NULL DEFAULT '[]'")
 
             row = conn.execute("SELECT * FROM club_session WHERE session_id = 1").fetchone()
             if row is None:
@@ -799,9 +805,10 @@ class ClubCoordinationStore:
                         entity_ids_json,
                         graph_scopes_json,
                         source_paths_json,
+                        source_ranges_json,
                         state,
                         claimed_by_team
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(area_id) DO NOTHING
                     """,
                     (
@@ -819,6 +826,7 @@ class ClubCoordinationStore:
                         _canonical_json_str(list(item.entity_ids)),
                         _canonical_json_str(list(item.graph_scopes)),
                         _canonical_json_str(list(item.source_paths)),
+                        _canonical_json_str([span.to_dict() for span in item.source_ranges]),
                         item.state.value,
                         item.claimed_by_team,
                     ),
@@ -842,6 +850,7 @@ class ClubCoordinationStore:
             entity_ids=tuple(json.loads(row["entity_ids_json"])),
             graph_scopes=tuple(json.loads(row["graph_scopes_json"])),
             source_paths=tuple(json.loads(row["source_paths_json"])),
+            source_ranges=source_ranges_from(json.loads(row["source_ranges_json"])),
             state=AreaState(row["state"]),
             claimed_by_team=row["claimed_by_team"],
         )

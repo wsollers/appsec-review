@@ -615,6 +615,9 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting(None, ('turn_limits', 'max_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting(None, ('turn_limits', 'max_window_lines'), category='coverage', value_type='positive_integer'),
     OperationalSetting(None, ('turn_limits', 'response_remediation_attempts'), category='execution', value_type='nonnegative_integer'),
+    OperationalSetting(None, ('capacity', 'start_model_calls'), category='execution', value_type='positive_integer'),
+    OperationalSetting(None, ('capacity', 'host_memory_floor_mb'), category='execution', value_type='positive_integer'),
+    OperationalSetting(None, ('capacity', 'memory_reserve_mb'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('inference', 'refusal_fallback_models'), category='execution', value_type='model_list'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'min_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_requests_per_turn'), category='coverage', value_type='positive_integer'),
@@ -859,6 +862,7 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str] = {
 
 
 def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
+    from .capacity import CapacitySettings
     from .efficacy_report import EfficacyReportSettings
     from .inference_settings import InferenceSettings
     # Keep historical d26ca274 section defaults frozen so persisted configuration revisions
@@ -867,6 +871,7 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
     return {
         ("reporting", "efficacy_report"): EfficacyReportSettings().view(),
         ("inference",): InferenceSettings().view(),
+        ("capacity",): CapacitySettings().view(),
         ("turn_limits",): {
             "min_requests_per_turn": 1,
             "max_requests_per_turn": 12,
@@ -921,6 +926,8 @@ def _valid_operational_value(setting: OperationalSetting, value: Any) -> bool:
                 list(value) == sorted(value))
     if setting.value_type == "positive_integer_or_all":
         return value == "all" or (type(value) is int and value > 0)
+    if setting.value_type == "positive_integer_or_auto":
+        return value == "auto" or (type(value) is int and value > 0)
     integral = setting.value_type.endswith("integer")
     numeric = type(value) is int if integral else type(value) in (int, float)
     return numeric and (type(value) is int or math.isfinite(value)) and (

@@ -79,6 +79,7 @@ from appsec_review.retrieval.core import (
 
 _REVIEW_RETRIEVAL_LIMITS = RetrievalLimits(timeout_ms=60_000)
 from appsec_review.retrieval.observations import SEVERITY_ORDER
+from appsec_review.retrieval.workers import open_worker_core
 from appsec_review.review import hunt_plan, obligations, ship_block, tool_rules
 from appsec_review.review.adjudication import summarize_blue_adjudication
 from appsec_review.review.package_view import audit_scanner_blind_leakage
@@ -97,7 +98,7 @@ from appsec_review.review.ledger import LedgerWriter, project
 from appsec_review.review.models import CellStatus, ChainStatus, IntegrityError, Lane, Predicate
 from appsec_review.review.packages import (
     ASSEMBLY_RULE, Assembly, Package, PackageSettings, UnitContext as PackageUnitContext,
-    assemble_packages, degraded_package_manifest, publish_packages, resolve_package_document,
+    assemble_packages, publish_packages, resolve_package_document,
     resolve_sca_review_lens, verify_package_manifest,
 )
 from appsec_review.review.packages import GraphContext, admitted_leads, rank_hunt_candidates, sorted_collection
@@ -486,19 +487,17 @@ def review_context(*, run_root: Path, run_id: str, attempt_root: Path, repositor
                    packages_doc: Mapping[str, Any], scope_out: Mapping[str, Any],
                    manifest_path: Path | None = None,
                    semaphore: ReviewTeamSemaphore | None = None,
-                   lane_events: Mapping[Lane, threading.Event] | None = None) -> ReviewContext:
-    """Everything a lane needs: pinned retrieval core, guidance inputs, budget, semaphore, policy."""
+                   lane_events: Mapping[Lane, threading.Event] | None = None,
+                   lookup_workers: Mapping[str, Any] | None = None) -> ReviewContext:
+    """Everything a lane needs: pinned retrieval core, guidance inputs, budget, semaphore, policy.
+
+    ``lookup_workers``: ``workers_allowed``, ``on_lookup`` and ``stopping`` for ``open_worker_core``.
+    """
     root = Path(repository_root)
     vocabulary, crosswalk = _taxonomy(root)
     registry = load_registry(root)
-    core = RetrievalCore(Path(run_root).parent, run_id, manifest_sha256=manifest_sha256,
-                         manifest_path=manifest_path, limits=_REVIEW_RETRIEVAL_LIMITS)
-    try:
-        core.warm_shard_digests()
-        core.prepare_graph_lookup()
-    except BaseException:
-        core.close()
-        raise
+    core = open_worker_core(Path(run_root), manifest_sha256=manifest_sha256, manifest_path=manifest_path,
+                            limits=_REVIEW_RETRIEVAL_LIMITS, **(lookup_workers or {}))
     index_names = review_index_names(core.manifest["indexes"])
     query_sets = set(_read(Path(run_root), scope_out["artifact"])["query_sets"])
     resolved_semaphore = (
@@ -536,6 +535,20 @@ def review_context(*, run_root: Path, run_id: str, attempt_root: Path, repositor
         except RetrievalGap:
             pass
     return ctx
+
+
+class PackageAssemblyError(RuntimeError):
+    """The reviews have no reliable packages to read, so the job ends before it pays for them."""
+
+
+def _required(handler: Callable[[UnitContext], Mapping[str, Any]]) -> Callable[[UnitContext], Mapping[str, Any]]:
+    """Fail the job when this unit's retry fails too; a degraded receipt would let the reviews run on an empty lane."""
+    def fail(unit: UnitContext, *, reason: str = "", gap_record: Mapping[str, Any] | None = None) -> Mapping[str, Any]:
+        del gap_record
+        raise PackageAssemblyError(f"{unit.unit_id} failed twice and the reviews need it: {reason}")
+
+    handler.salvage_degraded = fail  # type: ignore[attr-defined]
+    return handler
 
 
 def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path | None = None) -> Job:
@@ -660,10 +673,10 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         reference = load_cwe_reference(unit.job.run_root)
         guidance = load_triage_guidance(repo(unit))
         pin_bundle(unit.job.run_root, guidance.bundle, files={"prompt.md": guidance.text})
-        core = RetrievalCore(Path(unit.job.run_root).parent, unit.job.run_id,
-                             manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
-                             manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
-                             limits=_REVIEW_RETRIEVAL_LIMITS)
+        core = open_worker_core(unit.job.run_root,
+                                manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
+                                manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
+                                limits=_REVIEW_RETRIEVAL_LIMITS)
         try:
             def read_excerpt(lead):
                 with retrieval_caller(job_id=JOB_ID, caller_kind="lead_triage", if_unset=True):
@@ -715,13 +728,11 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                     "status": document["status"], "plan_id": None, "summary": document["summary"],
                     "gaps": [], "terminal_status": "SUCCEEDED"}
         scope = _scope(unit)
-        core = RetrievalCore(Path(unit.job.run_root).parent, unit.job.run_id,
-                             manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
-                             manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
-                             limits=_REVIEW_RETRIEVAL_LIMITS)
+        core = open_worker_core(unit.job.run_root,
+                                manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
+                                manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
+                                limits=_REVIEW_RETRIEVAL_LIMITS)
         try:
-            core.warm_shard_digests()
-            core.prepare_graph_lookup()
             collection = sorted_collection(triaged_collection(unit, scope))
             package_settings = PackageSettings.from_review_settings(settings)
             blind_hunt = bool(settings.lanes.hunt_scanner_blind)
@@ -891,16 +902,13 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         else:
             # Heavy read-only package computation runs outside assembly.lock so assemble_lead_packages
             # and assemble_hunt_packages execute concurrently; assembly.lock guards only disk commit.
-            core = RetrievalCore(
-                Path(unit.job.run_root).parent,
-                unit.job.run_id,
+            core = open_worker_core(
+                unit.job.run_root,
                 manifest_sha256=accept_out["manifest_sha256"],
                 manifest_path=unit.job.run_root / accept_out["manifest_path"],
                 limits=_REVIEW_RETRIEVAL_LIMITS,
             )
             try:
-                core.warm_shard_digests()
-                core.prepare_graph_lookup()
                 collection = triaged_collection(unit, scope)
                 with retrieval_caller(job_id=JOB_ID, caller_kind="package_assembly", if_unset=True):
                     computed_assembly = assemble_packages(
@@ -1080,90 +1088,6 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 )
             return result
 
-        def salvage_degraded(
-            unit: UnitContext,
-            *,
-            reason: str = "retry_fault_exhausted",
-            gap_record: Mapping[str, Any] | None = None,
-        ) -> Mapping[str, Any]:
-            del gap_record
-            settings = _settings(unit)
-            scope = _scope(unit)
-            _vocabulary, crosswalk = _taxonomy(repo(unit))
-            fallback_cwes = frozenset(
-                item
-                for item in (
-                    normalize_cwe(tag.split(":", 1)[1])
-                    for tag in crosswalk_tags(crosswalk)
-                    if tag.startswith("cwe:")
-                )
-                if item
-            )
-            reference = load_cwe_reference(unit.job.run_root).with_fallback(fallback_cwes)
-            gap_msg = f"{lane.value}: degraded lane package assembly ({reason[:160]})"
-            manifest_doc = degraded_package_manifest(
-                scope,
-                PackageSettings.from_review_settings(settings),
-                cwe_reference=reference,
-                gaps=(ScopeGap(JOB_ID, lane.value, "failed", gap_msg),),
-            )
-            manifest_out_ref = _write(
-                unit,
-                f"{lane.value}-degraded-package-manifest.json",
-                manifest_doc,
-                artifact=INFERENCE_REVIEW_PACKAGES,
-            )
-            verify_package_manifest(unit.job.run_root / manifest_out_ref["path"], run_root=unit.job.run_root)
-            document = {
-                "schema": "appsec-review/inference-review-lane-packages/1",
-                "lane": lane.value,
-                "package_manifest": manifest_out_ref,
-                "package_manifest_content_sha256": manifest_doc["content_sha256"],
-                "lane_counts": {item.value: 0 for item in Lane},
-                "packages": [],
-                "admission": [],
-                "accepted_cwe_ids": sorted(item for item in reference.accepted_ids if item),
-                "cwe_reference": reference.record(),
-                "rule_predicates": {},
-                "units": [],
-                "hunt_plan": {"status": "degraded", "reason": reason[:160]},
-            }
-            out: dict[str, Any] = {
-                "artifact": _write(unit, f"{lane.value}-packages.json", document, artifact=INFERENCE_REVIEW_PACKAGES),
-                "package_count": 0,
-                "gaps": [gap_msg],
-                "terminal_status": ProducerStatus.COMPLETED_WITH_GAPS.value,
-            }
-            if lane is Lane.LEAD:
-                from appsec_review.review.excluded_leads import SCHEMA as EXCLUDED_LEADS_SCHEMA
-
-                excluded_doc = {
-                    "schema": EXCLUDED_LEADS_SCHEMA,
-                    "run_id": unit.job.run_id,
-                    "manifest_sha256": scope.manifest_sha256,
-                    "policy": {
-                        "lead_admission": list(settings.lanes.lead_admission),
-                        "lead_admission_basis": settings.lanes.lead_admission_basis,
-                        "lead_admission_kev": settings.lanes.lead_admission_kev,
-                        "exploration_enabled": settings.lanes.exploration_enabled,
-                        "exploration_reserve": settings.lanes.exploration_reserve,
-                    },
-                    "counts": {
-                        "observations": 0,
-                        "admitted": 0,
-                        "excluded": 0,
-                        "by_residual_coverage": {},
-                        "by_exclusion": {},
-                        "hunted": 0,
-                    },
-                    "leads": [],
-                }
-                out["excluded_leads"] = _write(
-                    unit, "excluded-leads.json", excluded_doc, artifact=INFERENCE_REVIEW_PACKAGES
-                )
-            return out
-
-        handler.salvage_degraded = salvage_degraded  # type: ignore[attr-defined]
         return handler
 
     # lanes --------------------------------------------------------------------------------------
@@ -1468,20 +1392,27 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         projection = project(stages.merge_verified(shards).events)
         affected = sorted({entity for view in projection.claims.values() for entity in view.claim.affected_entities})
         entity_paths: dict[str, str | None] = {}
+        unanswered: list[str] = []
         if affected:
             with RetrievalCore(Path(unit.job.run_root).parent, unit.job.run_id,
                                manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
                                manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
                                limits=_REVIEW_RETRIEVAL_LIMITS) as core:
                 with retrieval_caller(job_id=JOB_ID, caller_kind="claim_merge", if_unset=True):
-                    entity_paths = {entity: stages.locate_entity_path(core, entity) for entity in affected}
+                    for entity in affected:
+                        try:
+                            entity_paths[entity] = stages.locate_entity_path(core, entity)
+                        except stages.EntityLookupUnanswered:
+                            unanswered.append(entity)
         merged = stages.merge_claims(lanes, shards, entities, unit.output("scope.assemble_scope")["components"],
                                      entity_paths=entity_paths, package_paths=package_paths)
+        gaps = [f"claim scope: the index did not answer where {len(unanswered)} affected entities are, so their "
+                f"claims may be judged in too small a scope: {', '.join(unanswered)}"] if unanswered else []
         return {"artifact": _write(unit, "merge.json", merged, artifact=CLAIM_LEDGER),
                 "claim_count": len(merged["claims"]),
                 "duplicate_proposal_count": sum(sum(item.values()) for item in merged["duplicate_proposals"].values()),
                 "rehomed_claim_count": len(merged["rehoming"]),
-                "gaps": [], "terminal_status": "SUCCEEDED"}
+                "gaps": gaps, "terminal_status": _status(gaps)}
 
     def adjudicate_unit(unit: UnitContext) -> Mapping[str, Any]:
         settings = _settings(unit)
@@ -1970,15 +1901,17 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         )
         return preverify_out
 
+    # Neither review starts paying before both lanes have their packages.
+    assembled = ("packages.assemble_lead_packages", "packages.assemble_hunt_packages")
     units = (
-        Unit("scope.accept_manifest", accept),
-        Unit("scope.assemble_scope", assemble_scope, ("scope.accept_manifest",)),
-        Unit("triage.lead_severity", triage_leads, ("scope.assemble_scope",)),
-        Unit("packages.plan_hunt_campaign", plan_hunt_campaign, ("triage.lead_severity",)),
-        Unit("packages.assemble_lead_packages", assemble(Lane.LEAD), ("packages.plan_hunt_campaign",)),
-        Unit("packages.assemble_hunt_packages", assemble(Lane.HUNT), ("packages.plan_hunt_campaign",)),
-        Unit("lead_review.teams", review(Lane.LEAD), ("packages.assemble_lead_packages",)),
-        Unit("hunt_review.teams", review(Lane.HUNT), ("packages.assemble_hunt_packages",)),
+        Unit("scope.accept_manifest", _required(accept)),
+        Unit("scope.assemble_scope", _required(assemble_scope), ("scope.accept_manifest",)),
+        Unit("triage.lead_severity", _required(triage_leads), ("scope.assemble_scope",)),
+        Unit("packages.plan_hunt_campaign", _required(plan_hunt_campaign), ("triage.lead_severity",)),
+        Unit("packages.assemble_lead_packages", _required(assemble(Lane.LEAD)), ("packages.plan_hunt_campaign",)),
+        Unit("packages.assemble_hunt_packages", _required(assemble(Lane.HUNT)), ("packages.plan_hunt_campaign",)),
+        Unit("lead_review.teams", review(Lane.LEAD), assembled),
+        Unit("hunt_review.teams", review(Lane.HUNT), assembled),
         Unit("club_verification.verify_propositions", verify_club_propositions, ("scope.accept_manifest",)),
         Unit("merge.claims", merge, ("lead_review.teams", "hunt_review.teams")),
         Unit("adjudicate.apply_policy", adjudicate_unit, ("merge.claims",)),

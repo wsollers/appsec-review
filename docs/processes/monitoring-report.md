@@ -26,6 +26,7 @@ run-owned graph: jobs may have changed since an earlier run or audit.
 | Current job progress | `state.jobs`, `state.epoch_attempts`, `state.current`, `state.current_steps`; preserve their completeness flags |
 | Historical attempts and reuse | `state.attempts`; distinguish observed reuse from planned retention |
 | Model usage and timing | `models.totals`, `models.by_model`, `models.hotspots`, `models.cost`, their availability/sample counts |
+| Inference review cost per lane | `effectiveness_funnel.costs.inference_lanes`: rate-card estimate, all attempts, a lower bound where `missing_usage_calls` is above 0 or `unpriced_models` is not empty |
 | Changes since last poll | `delta`, only when `available` is true |
 | Native execution | Exact Dagster run's status, parent/root, execution-plan snapshot, selected steps, and step timestamps |
 | Resource, retrieval, and tool work | Existing `run-metrics/7` summary and bounded operation/tool receipts, with their observation time and scope |
