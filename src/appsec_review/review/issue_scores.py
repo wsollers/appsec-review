@@ -20,6 +20,9 @@ MODEL, CVSS = "model", "cvss"                   # what a score rests on
 BASES = (MODEL, CVSS)
 SERIOUS = frozenset({"critical", "high"})       # what one model answer alone does not overrule
 KNOWN_EXPLOITED_MINIMUM = "high"
+# Why an issue is unscored, next to the short causes of a failed conversation such as ``refused``.
+UNDECIDED, INVALID, NO_LINE = "undecided", "invalid_output", "no_source_line"
+NO_SECOND_OPINION, NO_CVSS = "second_opinion_missing", "no_usable_cvss"
 #: Goes into a second conversation, so that it is a request of its own and not answered from the recorded first one.
 SECOND_COPY = {"copy": "B"}
 
@@ -35,6 +38,7 @@ class PreVettingScore:
     lines: tuple[str, ...] = ()                 # the source lines a model's rating rests on, ``path:line``
     second_opinion: str | None = None           # CONFIRMED, RAISED or MISSING; None when none was needed
     basis: str = MODEL                          # MODEL or CVSS
+    cause: str | None = None                    # short code of ``reason`` when unscored, for counting
 
     def __post_init__(self) -> None:
         if self.basis not in BASES:
@@ -43,7 +47,8 @@ class PreVettingScore:
     def document(self) -> dict[str, Any]:
         return {"issue_id": self.issue_id, "status": self.status, "severity_floor": self.floor,
                 "severity_ceiling": self.ceiling, "model": self.model, "reason": self.reason,
-                "lines": list(self.lines), "second_opinion": self.second_opinion, "basis": self.basis}
+                "lines": list(self.lines), "second_opinion": self.second_opinion, "basis": self.basis,
+                "cause": self.cause}
 
 
 def unscored(score: PreVettingScore, reason: str, **values: Any) -> PreVettingScore:
@@ -78,12 +83,16 @@ def higher(first: PreVettingScore, second: PreVettingScore) -> PreVettingScore:
 
 
 def with_second_opinion(first: PreVettingScore, second: PreVettingScore, vetting: VettingSettings) -> PreVettingScore:
-    """A rating below the setting counts when both conversations gave one. Otherwise the higher rating counts."""
+    """A rating below the setting counts when both conversations gave one. Otherwise the higher rating counts.
+
+    It is enough when one of the two names source lines.
+    """
     if second.status != SCORED:
         return unscored(first, f"rated {first.ceiling}, but the second opinion that this needs is missing: "
-                               f"{second.reason}", second_opinion=MISSING)
+                               f"{second.reason}", second_opinion=MISSING, cause=NO_SECOND_OPINION)
     opinion = RAISED if vetting.admits(second.floor, second.ceiling) else CONFIRMED
-    return replace(higher(first, second), second_opinion=opinion)
+    counts = higher(first, second)
+    return replace(counts, lines=counts.lines or first.lines or second.lines, second_opinion=opinion)
 
 
 def settled(score: PreVettingScore, vetting: VettingSettings, *, reported: object = None,
@@ -103,10 +112,11 @@ def settled(score: PreVettingScore, vetting: VettingSettings, *, reported: objec
     if score.basis != MODEL or vetting.admits(floor, ceiling):
         return score
     if not score.lines:
-        return unscored(score, f"rated {ceiling} without a source line that backs the rating: {score.reason}")
+        return unscored(score, f"rated {ceiling} without a source line that backs the rating: {score.reason}",
+                        cause=NO_LINE)
     if needs_second_opinion(reported, usual_impact) and score.second_opinion is None:
         return unscored(score, f"rated {ceiling}, but the second opinion that this needs is missing",
-                        second_opinion=MISSING)
+                        second_opinion=MISSING, cause=NO_SECOND_OPINION)
     return score
 
 
@@ -117,7 +127,7 @@ def combined(first: PreVettingScore, second: PreVettingScore) -> PreVettingScore
     """
     for score in (first, second):
         if score.status != SCORED:
-            return unscored(first, score.reason)
+            return unscored(first, score.reason, cause=score.cause)
     floor, ceiling = (min(ends, key=SEVERITY_LEVELS.index)
                       for ends in ((first.floor, second.floor), (first.ceiling, second.ceiling)))
     return replace(first, floor=floor, ceiling=ceiling, reason=f"{first.reason} {second.reason}",
@@ -126,7 +136,10 @@ def combined(first: PreVettingScore, second: PreVettingScore) -> PreVettingScore
 
 
 def score_counts(scores: Iterable[tuple[Any, PreVettingScore]]) -> dict[str, dict[str, int]]:
-    """Per source (lane): the issues by their score's worst level or ``unscored``, and the second opinions."""
+    """Per source (lane): the issues by their score's worst level or ``unscored``, and the second opinions.
+
+    ``unscored_<cause>`` splits the unscored ones; a cause that does not occur has no key.
+    """
     counts: dict[str, Counter[str]] = {}
     for lane, score in scores:
         found = counts.setdefault(str(getattr(lane, "value", lane)), Counter(dict.fromkeys(
@@ -134,6 +147,8 @@ def score_counts(scores: Iterable[tuple[Any, PreVettingScore]]) -> dict[str, dic
              "second_opinions_missing"), 0)))
         found["issues"] += 1
         found[score.ceiling if score.status == SCORED and score.ceiling else UNSCORED] += 1
+        if score.status != SCORED:
+            found[f"unscored_{score.cause or (NO_CVSS if score.basis == CVSS else INVALID)}"] += 1
         found["ranges"] += score.floor != score.ceiling
         found["from_cvss"] += score.basis == CVSS
         found["second_opinions"] += score.second_opinion is not None

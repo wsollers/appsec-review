@@ -259,8 +259,10 @@ def test_a_cvss_score_stands_without_lines_and_without_a_second_opinion() -> Non
 
     left_out = settled(_given("medium", basis="cvss"), vetting, reported="high")
     assert (left_out.status, left_out.ceiling, vetting.admits(left_out.floor, left_out.ceiling)) == ("scored", "medium", False)
-    assert settled(_given("medium"), vetting, reported="high").status == "unscored"
-    assert settled(_given("medium", lines=("src/a.c:1",)), vetting, reported="high").second_opinion == "missing"
+    unbacked = settled(_given("medium"), vetting, reported="high")
+    assert (unbacked.status, unbacked.cause) == ("unscored", "no_source_line")
+    single = settled(_given("medium", lines=("src/a.c:1",)), vetting, reported="high")
+    assert (single.second_opinion, single.cause) == ("missing", "second_opinion_missing")
     assert settled(_given("medium", lines=("src/a.c:1",)), vetting, reported="low").ceiling == "medium"
     assert settled(_given("medium", lines=("src/a.c:1",)), vetting, usual_impact="critical").second_opinion == "missing"
     known = settled(_given("medium", basis="cvss"), vetting, known_exploited=True)
@@ -295,7 +297,7 @@ def test_the_log_has_an_estimate_before_the_calls_and_counts_per_source_afterwar
                                    "second_opinions_at_most": 1, "questions_at_most": 5, "calls": 1, "calls_at_most": 2}
     counts = {key: value for key, value in counted["details"].items() if value}
     assert counts == {"package_id": "package-1", "lane": "hunt", "issues": 4, "critical": 1, "high": 1, "low": 1,
-                      "unscored": 1, "ranges": 1, "second_opinions": 1}
+                      "unscored": 1, "unscored_invalid_output": 1, "ranges": 1, "second_opinions": 1}
     totals = score_counts([("hunt", score) for score in scores.values()] + [("lead", _given("high", basis="cvss"))])
     assert (totals["hunt"]["issues"], totals["lead"]["high"], totals["lead"]["from_cvss"]) == (4, 1, 1)
 

@@ -29,7 +29,7 @@ from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings, sever
 from appsec_review.observability.events import PipelineLog
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.issue_scores import (
-    CONFIRMED, CVSS, MISSING, MODEL, RAISED, SCORED, SECOND_COPY, UNSCORED, PreVettingScore, combined,
+    CONFIRMED, CVSS, INVALID, MISSING, MODEL, RAISED, SCORED, SECOND_COPY, UNSCORED, PreVettingScore, combined,
     needs_second_opinion, rating_of, reversed_range, score_counts, settled, with_second_opinion,
 )
 from appsec_review.review.lead_first_check import LeadCheckOutageError, REACHED, failure_cause
@@ -631,7 +631,8 @@ def _why(entry: _Entry) -> str:
 def _score(entry: _Entry) -> PreVettingScore:
     """What one conversation says about an issue."""
     if (found := entry.found) is None:
-        return PreVettingScore(entry.observation_id, UNSCORED, None, None, None, _why(entry))
+        cause = entry.cause if entry.cause and entry.cause.isidentifier() else INVALID      # a code, or a sentence
+        return PreVettingScore(entry.observation_id, UNSCORED, None, None, None, _why(entry), cause=cause)
     floor, ceiling = rating_of(found["severity"], found["ceiling"])
     return PreVettingScore(entry.observation_id, SCORED, floor, ceiling, entry.model, found["reason"], found["lines"])
 

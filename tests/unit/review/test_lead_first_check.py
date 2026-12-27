@@ -77,12 +77,14 @@ class _Sources:
 class _Model:
     """Answers each lead with ``answer(lead_id, stage)``; ``None`` leaves the item out.
 
-    ``rate(lead_id, request)`` gives the severity, or values that replace those of the item.
+    ``rate(lead_id, request)`` gives the severity, or values that replace those of the item. ``again`` answers in a
+    second conversation about the same lead; without it ``answer`` does.
     """
 
     def __init__(self, answer: Callable[[str, str], str | None],
-                 rate: Callable[[str, Any], str | dict[str, Any]] = lambda _lead_id, _request: "high") -> None:
-        self.answer, self.rate = answer, rate
+                 rate: Callable[[str, Any], str | dict[str, Any]] = lambda _lead_id, _request: "high",
+                 again: Callable[[str, str], str | None] | None = None) -> None:
+        self.answer, self.rate, self.again = answer, rate, again or answer
         self.asked: list[tuple[str, tuple[str, ...]]] = []
         self.requests: list[Any] = []
         self._lock = threading.Lock()
@@ -96,7 +98,7 @@ class _Model:
             self.requests.append(request)
         items = []
         for lead_id, finding in zip(lead_ids, request.task_input["findings"]):
-            answer = self.answer(lead_id, stage)
+            answer = (self.again if "copy" in request.task_input else self.answer)(lead_id, stage)
             if answer is None:
                 continue
             item = {"lead_id": lead_id, "answer": answer, "evidence": ["O1", *finding["sources"][-1:]], "lines": [],
@@ -1001,7 +1003,8 @@ def test_every_lead_is_rated_and_one_that_severity_admitted_is_set_aside_when_it
         "src/a.c", 1, "looks_real", ["reported_severity"], "The size is not checked before the copy.")
     assert row["score"] == {
         "status": "scored", "severity_floor": "low", "severity_ceiling": "low", "model": PROFILE.model,
-        "reason": row["reason"], "lines": ["src/a.c:2"], "second_opinion": None, "basis": "model"}
+        "reason": row["reason"], "lines": ["src/a.c:2"], "second_opinion": None, "basis": "model",
+        "cause": None}
     counts = outcome.document["counts"]
     assert (counts["asked"], counts["rated_below_vetting"], counts["score_low"], counts["score_critical"]) == (5, 2, 4, 1)
     check_accounting(outcome.document, list(rows))
@@ -1069,6 +1072,95 @@ def test_a_second_opinion_decides_before_a_serious_report_is_set_aside(
     assert asked_again()[0].model == HYDROGEN.model and asked_again()[0].task_input["copy"] == "B"
     assert "Only a menu" not in str(asked_again()[0].task_input)
     assert "reported" not in str([request.task_input for request in model.requests])
+
+
+LOW_UNBACKED = {"severity": "low", "lines": []}
+
+
+@pytest.mark.parametrize("first_rating, second, second_rating, state, outcome, opinion", [
+    (LOW_UNBACKED, "does_not_look_real", LOW_UNBACKED, "does_not_look_real", "confirmed", None),
+    (LOW_UNBACKED, "looks_real", "high", "looks_real", "disputed", "raised"),
+    (LOW_UNBACKED, "looks_real", "low", "rated_below_vetting", "disputed", "confirmed"),
+    ("critical", "looks_real", "low", "looks_real", "disputed", None),
+    ("critical", "needs_more_context", None, "undecided", "disputed", None),
+    (LOW_UNBACKED, None, None, "unchecked", "missing", "missing")])
+def test_a_serious_report_stays_out_as_unreal_only_when_a_second_conversation_says_so_too(
+        first_rating, second, second_rating, state, outcome, opinion) -> None:
+    model = _Model(lambda *_args: "does_not_look_real", lambda _lead_id, request: (
+        second_rating if "copy" in request.task_input else first_rating), again=lambda *_args: second)
+
+    checked = _run([_lead("lead", "high")], model, vetting=VETTED, admit_undecided=False,
+                   outage_fallback_model=HYDROGEN.model)
+
+    row, counts = _rows(checked)["lead"], checked.document["counts"]
+    assert (row["state"], row["not_real"]["outcome"], row["score"]["second_opinion"]) == (state, outcome, opinion)
+    assert row["answer"] == (second if outcome == "disputed" else "does_not_look_real")
+    other = row["not_real"]["other_answer"]
+    assert (other and (other["answer"], other["answered_by"])) == {
+        "confirmed": ("does_not_look_real", HYDROGEN.model), "disputed": ("does_not_look_real", PROFILE.model),
+        "missing": None}[outcome]
+    assert {key: counts[f"not_real_{key}"] for key in ("confirmed", "disputed", "missing")} == {
+        "confirmed": 0, "disputed": 0, "missing": 0, outcome: 1}
+    assert counts["second_opinions_asked"] == checked.document["estimate"]["second_opinions_at_most"] == 1
+    assert len(checked.gaps) == (state in {"undecided", "unchecked"})
+
+
+@pytest.mark.parametrize("lead, options, calls", [
+    (_lead("lead", "medium"), {}, 1),
+    (replace(_lead("lead", "medium"), rule_cwe=("CWE-1", "CWE-2", "CWE-3", "CWE-787")), {"reference": CWE_787}, 2),
+    (_lead("lead", "high"), {"admit_not_real": True}, 1),
+    (_lead("lead", "high"), {"vetting": None}, 1)])
+def test_one_answer_is_enough_when_nothing_serious_was_reported_or_the_lead_goes_on_anyway(lead, options, calls) -> None:
+    model = _Model(lambda *_args: "does_not_look_real", lambda *_args: "high")
+
+    outcome = _run([lead], model, **{"vetting": VETTED, **options})
+
+    assert _states(outcome)["lead"].startswith("does_not_look_real")
+    assert len(model.asked) == calls and outcome.document["counts"]["not_real_confirmed"] == calls - 1
+
+
+def test_a_library_vulnerability_with_a_high_score_is_not_called_unreal_by_one_answer(monkeypatch) -> None:
+    _library(monkeypatch, {"CVE-2099-0001": ("high", "high")})
+    model = _Model(lambda *_args: "does_not_look_real", again=YES)
+
+    outcome = _run([_advisory("adv")], model, vetting=VETTED)
+
+    assert _states(outcome) == {"adv": "looks_real"} and len(model.asked) == 2
+    assert _rows(outcome)["adv"]["not_real"]["outcome"] == "disputed"
+
+
+def test_the_second_answer_holds_for_every_lead_that_says_the_same() -> None:
+    twins = [replace(_lead(lead_id, "high"), message="the size is not checked") for lead_id in ("admitted", "left-out")]
+    model = _Model(lambda *_args: "does_not_look_real", lambda *_args: "low", again=YES)
+
+    outcome = _run(twins, model, admitted={"admitted": ["reported_severity"]}, vetting=VETTED)
+
+    rows = _rows(outcome)
+    assert {lead_id: (row["state"], row["answer"]) for lead_id, row in rows.items()} == dict.fromkeys(
+        ("admitted", "left-out"), ("rated_below_vetting", "looks_real"))
+    assert "not_real" not in rows["admitted"] and outcome.document["counts"]["not_real_disputed"] == 1
+
+
+def test_the_record_says_per_source_what_was_rated_doubted_changed_and_left_unscored(monkeypatch) -> None:
+    _library(monkeypatch, {"CVE-2099-0001": None})
+    answers = {"raised": "looks_real", "unreal": "does_not_look_real", "vague": "needs_more_context", "plain": "looks_real"}
+    leads = [_lead(lead_id, "high", line=line) for line, lead_id in enumerate(answers, 1)]
+    leads[-1] = replace(leads[-1], scanner="tool-codeql")
+    model = _Model(lambda lead_id, _stage: answers[lead_id], lambda lead_id, request: (
+        "high" if lead_id == "plain" or lead_id == "raised" and "copy" in request.task_input else "low"))
+
+    outcome = _run([*leads, _advisory("adv")], model, vetting=VETTED, admitted={
+        "raised": ["reported_severity"], "adv": ["reported_severity"]})
+
+    assert {scanner: {key: count for key, count in counts.items() if count}
+            for scanner, counts in outcome.document["sources"].items()} == {
+        "native-advisory-lookup": {"leads": 1, "from_cvss": 1, "unscored": 1, "unscored_no_usable_cvss": 1},
+        "tool-codeql": {"leads": 1, "rated": 1, "high": 1},
+        "tool-semgrep": {"leads": 3, "rated": 2, "high": 1, "low": 1, "unscored": 1, "unscored_undecided": 1,
+                         "second_opinions": 2, "second_opinions_changed": 1}}
+    counts = outcome.document["counts"]
+    assert (counts["score_unscored_undecided"], counts["score_unscored_no_usable_cvss"]) == (1, 1)
+    assert all(type(count) is int for count in counts.values())
 
 
 @pytest.mark.parametrize("answer, rating, source, state", [

@@ -433,7 +433,7 @@ is vetted. A range whose upper end lies below its lower end is an invalid answer
   counts as unscored.
 - When a tool reported the issue as critical or high, or its CWE usually has that impact, the other model is asked in a
   second conversation that doesn't mention the first one. The higher rating counts. Without a second answer the issue is
-  unscored.
+  unscored. In the first check of the leads, "does not look real" needs a second answer under the same condition.
 - An issue known to be exploited (KEV) is never rated below high.
 - A score with the basis `cvss`, the published score of a known library vulnerability, stands without cited lines and
   without a second answer.
@@ -445,8 +445,9 @@ job stops with `LeadCheckOutageError`, because an outage says nothing about an i
 rated, the higher rating counts for the id, and the run log names it (`PRE_VETTING_DUPLICATE_ISSUE`).
 
 The run log has `PRE_VETTING_ESTIMATED` before the first call of a scope (issues, questions, calls) and
-`PRE_VETTING_SCORED` afterwards: issues per source and severity, unscored ones, ranges, and second opinions asked for,
-missing or higher than the first. Calls and cost appear under the task `pre_vetting_score`.
+`PRE_VETTING_SCORED` afterwards: issues per source and severity, unscored ones with their causes
+(`unscored_<cause>`, also in the score's `cause`), ranges, and second opinions asked for, missing or higher than the
+first. Calls and cost appear under the task `pre_vetting_score`.
 
 The scanner leads get the same kind of rating before review packages exist, in the
 [first check of every lead](../operations/lead-severity-triage.md#first-check-of-every-lead).
