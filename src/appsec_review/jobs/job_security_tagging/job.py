@@ -577,7 +577,9 @@ def build_job(*, infer=None) -> Job:
         indexes, scope = _indexes(unit), _scope(unit)
         inputs = [record for unit_id in COLLECTORS
                   for record in _read(unit, unit.output(unit_id)["artifact"])["assignments"]]
-        records, gaps, document = collect_facets(indexes, scope, vocabulary, rules, settings, inputs, limit)
+        declared = unit.job.config.declared_entry_points
+        records, gaps, document = collect_facets(indexes, scope, vocabulary, rules, settings, inputs, limit,
+                                                 () if declared is None else declared.entries)
         result = _assignment_set(unit, "facet-facts", records, gaps)
         result["collation"] = _write(unit, "collation.json", document)
         result["first_party_files"] = len(document["files"])

@@ -129,6 +129,22 @@ detailed_model_seconds = 2700
 lookup_seconds = 120
 ```
 
+**Functions that receive network data.** The review finds socket reads by itself. When a program passes
+received messages on to a class of its own, list the functions that handle them, so that their files count
+as reachable from the network. The list goes in the same private file; the repository's configuration
+refuses it:
+
+```toml
+[[declared_entry_points.entries]]
+function = "Receiver::HandleMessage"
+path = "src/net/Receiver.cpp"
+parameter = "message"
+```
+
+`path` is relative to the reviewed source. `parameter` is optional and picks the right function when several
+share a name. A listed function that is not found is reported as a gap. A changed list makes
+`job_security_tagging` and everything after it run again.
+
 Keep `stage_stall_seconds` longer than all attempts of one model call together (attempts times
 `detailed_model_seconds`). Otherwise the last call of a stage can end the stage while it is still retried.
 

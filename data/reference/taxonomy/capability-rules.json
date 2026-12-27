@@ -278,7 +278,7 @@
     "note": "Collation pass rules (docs/architecture/collation-pass.md, T-5008). Lexical rules match hash-verified first-party source lines (basis declared; confidence high for include/import, medium for identifier). tag_rules derive facets from collected capability tags, facet_rules derive facets from facets (a none_of condition rests on absence and is recorded), target_rules derive a component class.",
     "lexical_rules": [
       {"id": "lex-c-socket-receive", "kind": "identifier", "languages": ["lang:c", "lang:cpp", "lang:c-cpp-header"],
-       "patterns": ["\\b(?:listen|accept|accept4|recv|recvfrom|recvmsg)\\s*\\("],
+       "patterns": ["\\b(?:listen|accept|accept4|recv|recvfrom|recvmsg|WSAAccept|AcceptEx|WSARecv|WSARecvFrom|WSARecvMsg)\\s*\\("],
        "emit": ["mechanism:networked-listener"],
        "rationale": "A socket is accepted or read; the data read is network input. Sending alone is not a listener."},
       {"id": "lex-c-argv", "kind": "identifier", "languages": ["lang:c", "lang:cpp"],
@@ -642,7 +642,7 @@
       {"id": "exposure-from-listener", "any_of": ["mechanism:networked-listener", "mechanism:http", "mechanism:rpc"], "none_of": [],
        "emit": ["exposure:client-facing", "trust:user-tainted"]},
       {"id": "trust-from-cli", "any_of": ["mechanism:cli"], "none_of": [], "emit": ["trust:user-tainted"]},
-      {"id": "exposure-from-operator-channel", "any_of": ["mechanism:cli", "mechanism:file"],
+      {"id": "exposure-from-operator-channel", "any_of": ["mechanism:cli"],
        "none_of": ["mechanism:networked-listener", "mechanism:http", "mechanism:rpc", "mechanism:ipc"],
        "emit": ["exposure:operator-only"]},
       {"id": "exposure-from-build-glue", "any_of": ["role:build-glue"], "none_of": [], "emit": ["exposure:build-time"]},

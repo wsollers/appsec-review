@@ -17,9 +17,11 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
+import re
 from typing import Any
 
 from appsec_review.config.collation import CollationSettings
+from appsec_review.config.declared_entry_points import DeclaredEntryPoint
 from appsec_review.graph.crosscheck import SourceFile
 from appsec_review.retrieval import EntityKind
 from appsec_review.retrieval.source_text import UTF_8, WINDOWS_1252, SourceEncodingError, decode_source_text
@@ -50,6 +52,14 @@ STRUCTURAL_TARGET_RULES = {
     "target-library": "target:library", "target-build-tooling": "target:build-tooling",
     "target-test-only": "target:test-only",
 }
+# What the operator states by listing a function: outside data reaches it.
+DECLARED_ENTRY_RULE = "declared-entry-point"
+DECLARED_ENTRY_TAGS = ("mechanism:networked-listener", "role:input-parsing", "trust:user-tainted")
+_MAX_DECLARED_SOURCE_BYTES = 16 * 1024 * 1024
+_MAX_PARAMETER_TEXT = 8192
+# What may stand between a parameter list and the body it belongs to.
+_BEFORE_BODY = re.compile(
+    r"(?:\s|//[^\n]*|/\*.*?\*/|const\b|volatile\b|noexcept\b|override\b|final\b|&)*\{", re.DOTALL)
 
 
 @dataclass
@@ -100,6 +110,26 @@ def _line_location(location: Mapping[str, Any], line: tuple[int, int, int, str],
     return {**location, "start_byte": start, "end_byte": end, "start_line": number,
             "end_line": number, "start_column": 1, "end_column": len(text.encode("utf-16-le")) // 2 + 1,
             "mapping_method": method, "confidence": 1.0}
+
+
+def _definition_line(lines: list[tuple[int, int, int, str]], entry: DeclaredEntryPoint
+                     ) -> tuple[int, int, int, str] | None:
+    """The line where the function's definition starts; calls and declarations without a body do not count."""
+    text = "\n".join(line[3] for line in lines)
+    name = r"\s*::\s*".join(re.escape(part) for part in entry.function.split("::"))
+    for match in re.finditer(rf"(?<![\w.>~]){name}\s*\(", text):
+        depth, end = 1, match.end()
+        stop = min(len(text), end + _MAX_PARAMETER_TEXT)
+        while end < stop and depth:
+            depth += {"(": 1, ")": -1}.get(text[end], 0)
+            end += 1
+        if depth:
+            continue
+        if entry.parameter and not re.search(rf"\b{re.escape(entry.parameter)}\b", text[match.end():end - 1]):
+            continue
+        if _BEFORE_BODY.match(text, end):
+            return lines[text.count("\n", 0, match.start())]
+    return None
 
 
 class _Collector:
@@ -244,6 +274,34 @@ class _Collector:
                 for tag in rule["emit"]:
                     for subject in file.subjects:
                         file.records.append(self._declared(tag, subject, rule["id"], evidence, confidence))
+
+    def declared_entry_points(self, entries: Iterable[DeclaredEntryPoint]) -> None:
+        """Tag the files of the functions the operator listed; a function that is not found is a gap."""
+        for entry in entries:
+            label = f"collation:declared_entry_point_unresolved:{entry.path}:{entry.function}"
+            file = self.files.get(entry.path)
+            if file is None:
+                self.gaps.append(f"{label}: the file is not a first-party source file of this review")
+                continue
+            try:
+                data = self.indexes.source_bytes(file.row.location)
+                if len(data) > _MAX_DECLARED_SOURCE_BYTES:
+                    raise ValueError(f"{len(data)} bytes exceeds {_MAX_DECLARED_SOURCE_BYTES}")
+                line = _definition_line(_lines(data), entry)
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                self.gaps.append(f"{label}: the source could not be read: {exc}")
+                continue
+            if line is None:
+                self.gaps.append(f"{label}: the file has no such function definition"
+                                 + (f" with a parameter {entry.parameter}" if entry.parameter else ""))
+                continue
+            evidence = [{**_evidence(file.row, file.source_identity), "rule": DECLARED_ENTRY_RULE,
+                         "declared_by": "operator", "function": entry.function,
+                         "span": {"start_line": line[0], "end_line": line[0]},
+                         "location": _line_location(file.row.location, line, "collation-declared")}]
+            for tag in DECLARED_ENTRY_TAGS:
+                for subject in file.subjects:
+                    file.records.append(self._declared(tag, subject, DECLARED_ENTRY_RULE, evidence, "high"))
 
     def _path_facts(self, file: _File) -> None:
         name = PurePosixPath(file.path).name
@@ -577,8 +635,8 @@ def _coalesce_component_records(vocabulary: Vocabulary,
 
 
 def collect_facets(indexes: AcceptedIndexes, scope: Scope, vocabulary: Vocabulary, rules: CapabilityRules,
-                   settings: CollationSettings, inputs: Iterable[Mapping[str, Any]], limit: int
-                   ) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
+                   settings: CollationSettings, inputs: Iterable[Mapping[str, Any]], limit: int,
+                   declared: Iterable[DeclaredEntryPoint] = ()) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
     """Facet and target assignments for the first-party files and components of the accepted scope.
 
     Returns ``(records, gaps, document)``: the validated ``tag-assignment/1`` records, the named gaps
@@ -589,6 +647,7 @@ def collect_facets(indexes: AcceptedIndexes, scope: Scope, vocabulary: Vocabular
     collector.resolve_files()
     collector.take_inputs(sorted(inputs, key=lambda record: record["assignment_id"]))
     collector.lexical_facts()
+    collector.declared_entry_points(declared)
     collector.derive_files()
     components = collector.derive_components()
     records = merge_assignments([*(record for file in collector.files.values() for record in file.records),

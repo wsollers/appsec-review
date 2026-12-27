@@ -31,6 +31,7 @@ from .exclusions import (
 )
 from .build_outputs import BUILD_OUTPUT_JOBS, BuildOutputPolicy, parse_build_outputs, reject_misplaced
 from .build_workspaces import BuildWorkspacePolicy, parse_build_workspaces
+from .declared_entry_points import DECLARED_ENTRY_POINT_JOB, DeclaredEntryPoints, parse_declared_entry_points
 from .risk_exceptions import RiskExceptions, parse_risk_exceptions
 from .assurance import ResourceBudget, ReviewPolicy, parse_review_policy
 from .compiler_target import CompilerTarget, compiler_target as parse_compiler_target
@@ -796,6 +797,9 @@ class JobConfig:
     development: JobDevelopment | None = None
     # The host's accepted risks (config/risk_exceptions.py); set only on RISK_EXCEPTION_JOBS.
     risk_exceptions: RiskExceptions | None = None
+    # The host's list of functions that receive outside data (config/declared_entry_points.py); set only
+    # on DECLARED_ENTRY_POINT_JOB.
+    declared_entry_points: DeclaredEntryPoints | None = None
     # The run's shared limits, for calls that have no setting of their own (config/timeouts.py).
     timeouts: TimeoutSettings = TimeoutSettings()
 
@@ -1789,10 +1793,10 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
 
     if not isinstance(document, Mapping) or not document:
         raise ValueError("local exclusions document must be a non-empty table")
-    unknown_top = set(document) - {"exclusions", "jobs", "risk_exceptions", "timeouts"}
+    unknown_top = set(document) - {"declared_entry_points", "exclusions", "jobs", "risk_exceptions", "timeouts"}
     if unknown_top:
         raise ValueError(
-            "local exclusions may only set [exclusions], [risk_exceptions], [timeouts], "
+            "local exclusions may only set [exclusions], [risk_exceptions], [declared_entry_points], [timeouts], "
             "supported [jobs.<job>.exclusions], "
             "[jobs.job_inference_security_review.settings.source_dispositions], and "
             "[jobs.job_source_history_analysis.settings.filters]; rejected: "
@@ -1802,6 +1806,9 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
     if "risk_exceptions" in document:
         parse_risk_exceptions(document["risk_exceptions"])
         keys.add("risk_exceptions")
+    if "declared_entry_points" in document:
+        parse_declared_entry_points(document["declared_entry_points"])
+        keys.add("declared_entry_points")
     if "exclusions" in document:
         exc = document["exclusions"]
         if not isinstance(exc, Mapping) or not exc:
@@ -1987,6 +1994,8 @@ def _append_unique_strings(existing: list[str], additions: list[str]) -> list[st
 def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[str, Any]) -> None:
     if "risk_exceptions" in exclusions_doc:
         document["risk_exceptions"] = copy.deepcopy(dict(exclusions_doc["risk_exceptions"]))
+    if "declared_entry_points" in exclusions_doc:
+        document["declared_entry_points"] = copy.deepcopy(dict(exclusions_doc["declared_entry_points"]))
     if "exclusions" in exclusions_doc:
         base_exc = document.setdefault("exclusions", {})
         if not isinstance(base_exc, dict):
@@ -2177,6 +2186,9 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         raise ValueError("product selection is determined at launch, not by a base configuration setting")
     if "risk_exceptions" in document:
         raise ValueError("risk_exceptions belong in the host's local exclusions file, not in the base configuration")
+    if "declared_entry_points" in document:
+        raise ValueError(
+            "declared_entry_points belong in the host's local exclusions file, not in the base configuration")
     if _snapshot is None:
         effective_product = resolve_product_slug(
             product if product is not None else os.environ.get(PRODUCT_ENVIRONMENT)
@@ -2968,6 +2980,11 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
                     jobs[excepted_job_id],
                     risk_exceptions=(accepted_risks.review_part() if excepted_job_id == "job_inference_security_review"
                                      else accepted_risks))
+    if "declared_entry_points" in document and DECLARED_ENTRY_POINT_JOB in jobs:
+        from dataclasses import replace as _replace_declared
+        jobs[DECLARED_ENTRY_POINT_JOB] = _replace_declared(
+            jobs[DECLARED_ENTRY_POINT_JOB],
+            declared_entry_points=parse_declared_entry_points(document["declared_entry_points"]))
     openvex_job = jobs.get("job_openvex_export")
     if openvex_job is not None and openvex_job.settings["enabled"]:
         for prerequisite in ("job_final_publication_gate", "job_inference_security_review"):

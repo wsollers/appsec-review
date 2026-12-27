@@ -13,6 +13,7 @@ from pathlib import PurePosixPath
 import pytest
 
 from appsec_review.config.collation import CollationSettings, parse_collation_settings
+from appsec_review.config.declared_entry_points import DeclaredEntryPoint
 from appsec_review.jobs.job_security_tagging import job
 from appsec_review.jobs.job_security_tagging.collation import COLLATION_SCHEMA, collect_facets
 from appsec_review.jobs.job_security_tagging.producers import Row
@@ -434,3 +435,71 @@ def test_serialization_role_needs_a_parse_or_print_call_not_an_include() -> None
     assert declared["confidence"] == "medium"
     assert declared["evidence"][0]["rule"] == "lex-c-serialization"
     assert declared["evidence"][0]["span"] == {"start_line": 3, "end_line": 3}
+
+
+# Exposure needs positive evidence -----------------------------------------------------------------
+
+FILE_READER = """#include <stdio.h>
+
+int load(const char *name) { FILE *f = fopen(name, "rb"); return f != 0; }
+"""
+WINDOWS_RECEIVE = """#include <winsock2.h>
+
+int pull(SOCKET s, WSABUF *b, DWORD *n, DWORD *f) { return WSARecv(s, b, 1, n, f, 0, 0); }
+"""
+MESSAGE_HANDLER = """#include "Receiver.h"
+
+void Receiver::HandleMessage(int kind);
+
+void Receiver::Pump() { HandleMessage(4); }
+
+void Receiver::HandleMessage(int kind) { Reset(kind); }
+
+bool Receiver::HandleMessage(
+    Reader& message,
+    int kind) const
+{
+  return Apply(message.ReadInt());
+}
+"""
+
+
+def facets(*files, declared=()):
+    vocabulary, rules, _ = taxonomy()
+    return collect_facets(canned(*files), scope(), vocabulary, rules, settings(), [], LIMIT, declared)
+
+
+def test_reading_a_file_does_not_show_that_only_an_operator_reaches_the_code() -> None:
+    tags = file_tags(facets(("src/load.c", FILE_READER, "C"))[0], "src/load.c")
+    assert "mechanism:file" in tags and not any(tag.startswith("exposure:") for tag in tags)
+
+
+def test_a_windows_socket_read_is_a_network_listener() -> None:
+    tags = file_tags(facets(("src/net.c", WINDOWS_RECEIVE, "C"))[0], "src/net.c")
+    assert {"mechanism:networked-listener", "exposure:client-facing", "trust:user-tainted"} <= tags
+
+
+def test_a_function_the_operator_listed_makes_its_file_reachable_from_the_network() -> None:
+    path = "src/Receiver.cpp"
+    source = (path, MESSAGE_HANDLER, "C++")
+    assert "mechanism:networked-listener" not in file_tags(facets(source)[0], path)
+    records, gaps, document = facets(
+        source, declared=[DeclaredEntryPoint(path, "Receiver::HandleMessage", "message")])
+    assert {"mechanism:networked-listener", "exposure:client-facing", "trust:user-tainted"} <= file_tags(records, path)
+    listener = next(record for record in by_tag(records)["mechanism:networked-listener"]
+                    if record["basis"] == "declared")
+    # The overload that takes the message, not the declaration, the call or the other overload.
+    assert listener["evidence"][0]["span"] == {"start_line": 9, "end_line": 9}
+    assert not [gap for gap in gaps if "declared_entry_point" in gap]
+
+
+@pytest.mark.parametrize(("path", "function", "reason"), [
+    ("src/Receiver.cpp", "Receiver::Missing", "no such function definition"),
+    ("src/Other.cpp", "Receiver::HandleMessage", "not a first-party source file"),
+], ids=["function", "file"])
+def test_a_listed_function_that_is_not_found_is_a_gap_and_tags_nothing(path, function, reason) -> None:
+    source = ("src/Receiver.cpp", MESSAGE_HANDLER, "C++")
+    records, gaps, _ = facets(source, declared=[DeclaredEntryPoint(path, function)])
+    assert records == facets(source)[0]
+    assert any(gap.startswith(f"collation:declared_entry_point_unresolved:{path}:{function}: ") and reason in gap
+               for gap in gaps)

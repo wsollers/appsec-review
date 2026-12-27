@@ -78,7 +78,7 @@ Every value is defined in one sentence with the evidence that may establish it. 
 | --- | --- | --- |
 | `exposure:client-facing` | A caller outside the process can reach the code without operator action. | derived from `mechanism:networked-listener`, `mechanism:http` or `mechanism:rpc` on the same file |
 | `exposure:internal` | The code is reached only by other code of the same process or deployment. | reserved for a build or deployment fact that names an internal-only interface (no deterministic rule today; assigned only by the model pass with a cited line) |
-| `exposure:operator-only` | Only a local operator who starts the program or feeds it a file reaches the code. | derived from `mechanism:cli` or `mechanism:file` when the same file has no listener-class mechanism (`networked-listener`, `http`, `rpc`, `ipc`) |
+| `exposure:operator-only` | Only a local operator who starts the program reaches the code. Reading a file does not show this, because the file can come from anyone. | derived from `mechanism:cli` when the same file has no listener-class mechanism (`networked-listener`, `http`, `rpc`, `ipc`) |
 | `exposure:build-time` | The code runs during build, packaging or CI, not in the product. | derived from `role:build-glue` |
 
 ### `trust` (bases `declared`, `invoked`, `derived`)
@@ -94,7 +94,7 @@ Every value is defined in one sentence with the evidence that may establish it. 
 
 | Value | Definition | Evidence |
 | --- | --- | --- |
-| `mechanism:networked-listener` | The code accepts or reads from a network socket. | graph entry point `remote`; lexical `listen`, `accept`, `bind`, `recv`, `recvfrom` with a socket include; `func:net:http-route`, `func:net:tls-server`, `func:net:websocket` |
+| `mechanism:networked-listener` | The code accepts or reads from a network socket. | graph entry point `remote`; lexical `listen`, `accept`, `recv`, `recvfrom`, `recvmsg` and the Windows calls `WSAAccept`, `AcceptEx`, `WSARecv`, `WSARecvFrom`, `WSARecvMsg`; a function the operator listed (section 3.7); `func:net:http-route`, `func:net:tls-server`, `func:net:websocket` |
 | `mechanism:rpc` | The code exposes or serves a remote-procedure interface. | `func:net:grpc` tag; lexical gRPC, Thrift, XML-RPC, JSON-RPC server patterns |
 | `mechanism:http` | The code serves HTTP routes or handlers. | `func:net:http-route` tag; lexical route decorators, router registrations, `http.ListenAndServe`, `@GetMapping` |
 | `mechanism:ipc` | The code reads a local interprocess channel (pipe, Unix socket, shared memory, D-Bus). | graph entry point `ipc`; `surface:entry:local-ipc`, `func:exec:ipc` tags; lexical `AF_UNIX`, `mkfifo`, `shm_open`, `dbus` |
@@ -237,7 +237,7 @@ execution of a target entry point.
 | Rule | Condition | Assigns |
 | --- | --- | --- |
 | `exposure-from-listener` | `mechanism:networked-listener` or `mechanism:http` or `mechanism:rpc` | `exposure:client-facing`, `trust:user-tainted` |
-| `exposure-from-operator-channel` | `mechanism:cli` or `mechanism:file`, and no `mechanism:networked-listener`, `mechanism:http`, `mechanism:rpc` or `mechanism:ipc` on the file | `exposure:operator-only` |
+| `exposure-from-operator-channel` | `mechanism:cli`, and no `mechanism:networked-listener`, `mechanism:http`, `mechanism:rpc` or `mechanism:ipc` on the file | `exposure:operator-only` |
 | `trust-from-cli` | `mechanism:cli` | `trust:user-tainted` |
 | `exposure-from-build-glue` | `role:build-glue` | `exposure:build-time` |
 | `state-from-session` | `role:session` | `state:session` |
@@ -263,6 +263,15 @@ Rules are applied in file order (sorted path), rule order (as pinned), then deri
 fixed point (bounded by the rule count). Records are merged by content identity
 (`merge_assignments`) and the collation artifact is canonical JSON, so the same accepted manifest,
 pinned taxonomy and settings give byte-identical artifacts and shard fingerprints on any host.
+
+### 3.7 Entry points the operator lists
+
+A program may receive network messages through a class of its own, which no general rule can recognise.
+The host lists such functions in `[declared_entry_points]` of `data/local-exclusions.toml`
+([job tuning](../operations/job-tuning.md)). Collation finds each function's definition in the named file
+and gives the file `mechanism:networked-listener`, `trust:user-tainted` and `role:input-parsing` (`declared`,
+rule `declared-entry-point`, citing the definition line). The rules above then apply as usual. A function
+that is not found is the gap `collation:declared_entry_point_unresolved:<path>:<function>`.
 
 ## 4. Placement in the graph
 

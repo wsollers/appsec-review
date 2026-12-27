@@ -134,7 +134,7 @@ def unit_context(root, unit_id, outputs=None, *, run_root=None, produces=None, j
         run_id=run_root.name,
         attempt_id="attempt_0001",
         attempt_root=attempt_root,
-        config=SimpleNamespace(job_id=job_id, settings=settings()),
+        config=SimpleNamespace(job_id=job_id, settings=settings(), declared_entry_points=None),
         tools=SimpleNamespace(enable_swift=False),
         source_fingerprint=SNAPSHOT,
         target_root=None,

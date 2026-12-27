@@ -1,0 +1,66 @@
+"""The private list of entry points: its format, and restarting a run with it or with repaired tagging rules."""
+from __future__ import annotations
+
+from copy import deepcopy
+import json
+from pathlib import Path
+
+import pytest
+
+from appsec_review.config import EXCLUSIONS_ENVIRONMENT, load_config
+from appsec_review.config.declared_entry_points import parse_declared_entry_points
+from appsec_review.config.operational import MaterialConfigurationChange, operational_changes
+from appsec_review.runtime.resume import job_config_sha256
+
+ROOT = Path(__file__).resolve().parents[1]
+ENTRY = {"function": "Receiver::HandleMessage", "path": "src/Receiver.cpp"}
+
+
+@pytest.mark.parametrize("change", [
+    {"function": "Receiver::HandleMessage(int)"}, {"path": "/src/Receiver.cpp"}, {"path": "src/../Receiver.cpp"},
+    {"path": "src\\Receiver.cpp"}, {"parameter": "a b"}, {"note": "x"},
+], ids=["signature", "absolute", "parent", "backslash", "parameter", "unknown"])
+def test_a_malformed_entry_is_refused(change) -> None:
+    with pytest.raises(ValueError, match="declared_entry_points"):
+        parse_declared_entry_points({"entries": [{**ENTRY, **change}]})
+
+
+def test_a_frozen_run_accepts_the_list_and_only_tagging_changes(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv(EXCLUSIONS_ENVIRONMENT, raising=False)
+
+    def load(function: str):
+        path = tmp_path / "list.toml"
+        path.write_text(f'[[declared_entry_points.entries]]\nfunction = "{function}"\npath = "src/Receiver.cpp"\n',
+                        encoding="utf-8")
+        return load_config(ROOT / "appsec-review.toml", exclusions=path)
+
+    configs = [load_config(ROOT / "appsec-review.toml"), load("Receiver::One"), load("Receiver::Two")]
+    documents = [json.loads(config.resolved_json) for config in configs]
+    assert "declared_entry_points" not in documents[0]
+    for before, after in ((0, 1), (1, 2), (1, 0)):
+        changes = operational_changes(documents[before], documents[after])
+        assert [change["category"] for change in changes
+                if change["path"] == ["declared_entry_points"]] == ["coverage"]
+        assert {job for job in configs[0].jobs
+                if job_config_sha256(configs[before], job) != job_config_sha256(configs[after], job)
+                } == {"job_security_tagging"}
+    broken = deepcopy(documents[1])
+    broken["declared_entry_points"]["entries"][0]["path"] = "/etc/passwd"
+    with pytest.raises(MaterialConfigurationChange, match="path"):
+        operational_changes(documents[0], broken)
+
+
+def test_a_frozen_run_accepts_repaired_tagging_rules(monkeypatch) -> None:
+    monkeypatch.delenv(EXCLUSIONS_ENVIRONMENT, raising=False)
+    current = json.loads(load_config(ROOT / "appsec-review.toml").resolved_json)
+
+    def pinned(value: str) -> dict:
+        document = deepcopy(current)
+        document["jobs"]["job_security_tagging"]["settings"]["taxonomy"]["capability_rules_sha256"] = value
+        return document
+
+    changes = operational_changes(pinned("0" * 64), current)
+    assert [(change["job_id"], change["path"]) for change in changes] == [
+        ("job_security_tagging", ["settings", "taxonomy", "capability_rules_sha256"])]
+    with pytest.raises(MaterialConfigurationChange, match="sha256"):
+        operational_changes(current, pinned("latest"))
