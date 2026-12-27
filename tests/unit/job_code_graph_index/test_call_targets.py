@@ -91,6 +91,9 @@ WRONG = {
     "std-type-is-not-a-method": {
         "names.cpp": "void caller() {\n  std::string(1);\n}\n",
         "matrix.cpp": "class Matrix {\n  int string(int v) {\n    return v;\n  }\n};\n"},
+    "preprocessor-word-is-not-a-call": {
+        "names.cpp": "void caller() {\n#if defined(FAST)\n#endif\n}\n",
+        "words.cpp": "int defined(int v) {\n  return v;\n}\n"},
     "std-object": {
         "names.cpp": "void caller() {\n  std::vector<int> held;\n  held.resize(1);\n}\n",
         "matrix.cpp": "class Matrix {\n  int resize(int v) {\n    return v;\n  }\n};\n"},
@@ -113,6 +116,19 @@ RIGHT = {
          "other.cpp": "class Other {\n  int Reset() {\n    return 1;\n  }\n};\n",
          "child.cpp": "class Child : public Base {\n  void caller() {\n    Reset();\n  }\n};\n"},
         {("base.cpp", "Base::Reset", "own_class")}),
+    "base-class-before-a-conditional-one": (
+        {"base.cpp": "class Base {\n  int Reset() {\n    return 1;\n  }\n};\n",
+         "other.cpp": "class Other {\n  int Reset() {\n    return 1;\n  }\n};\n",
+         "child.h": "class Child : public Base\n#ifdef TOOLS\n  , public Shown\n#endif\n{\n  int size;\n};\n",
+         "main.cpp": "void caller(Child* child) {\n  child->Reset();\n}\n"},
+        {("base.cpp", "Base::Reset", "receiver_type")}),
+    "smart-pointer-with-a-policy": (
+        {"base.cpp": "class Item {\n  int Reset() {\n    return 1;\n  }\n};\n",
+         "other.cpp": "class Other {\n  int Reset() {\n    return 1;\n  }\n};\n",
+         "ptr.h": "class Counted {\n  int uses;\n};\nusing ItemHeld = Handle<Item>;\n"
+                  "using ItemPtr = Pointer<ItemHeld, Counted>;\n",
+         "main.cpp": "void caller(ItemPtr item) {\n  item->Reset();\n}\n"},
+        {("base.cpp", "Item::Reset", "receiver_type")}),
     "qualified": (
         {"a.cpp": "namespace red {\nint load(int v) {\n  return v;\n}\n}\n",
          "b.cpp": "namespace blue {\nint load(int v) {\n  return v;\n}\n}\n",
@@ -169,6 +185,13 @@ def test_link_with_only_the_name_behind_it_says_so() -> None:
     edge, = (edge for edge in graph["edges"] if edge["edge_kind"] == "CALLS")
     assert (edge["edge_subtype"], _how(edge)["name_only"], edge["resolution_tier"]) == (
         "syntactic_call", True, "syntactic_fallback")
+
+
+def test_content_of_a_smart_pointer_that_the_source_does_not_name_is_name_only() -> None:
+    graph = _graph({"base.cpp": "class Item {\n  int Reset() {\n    return 1;\n  }\n};\n",
+                    "ptr.h": "class ItemRef {\n  int uses;\n};\n",
+                    "main.cpp": "void caller(ItemRef item) {\n  item->Reset();\n}\n"})
+    assert _links(graph) == {("base.cpp", "Item::Reset", "name_only")}
 
 
 PLATFORMS = ("console_a", "console_b", "console_c", "console_d", "linux", "windows")

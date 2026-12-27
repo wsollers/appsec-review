@@ -52,6 +52,7 @@ _CLASS = re.compile(
 _NAMESPACE = re.compile(rf"\bnamespace\s*((?:{_NAME}(?:\s*::\s*{_NAME})*)?)\s*\{{")
 _UNNAMED_CLASS = re.compile(r"\b(?:class|struct)\s*\{")
 _SCOPE_MARKS = re.compile(r"[{}]|^[ \t]*#[ \t]*(?:if|el|endif)", re.MULTILINE)
+_DIRECTIVE = re.compile(r"^[ \t]*#(?:\\\n|[^\n])*", re.MULTILINE)
 _ALIAS = re.compile(
     rf"\busing\s+({_NAME})\s*=\s*(?:typename\s+)?([\w:]+{_TEMPLATE}?)\s*[*&]?\s*;|"
     rf"\btypedef\s+(?:(?:struct|class|const|typename)\s+)*([\w:]+{_TEMPLATE}?)\s*\*?\s*({_NAME})\s*;")
@@ -313,6 +314,7 @@ class _Types:
 
     def _add_class(self, name: str, bases: str) -> None:
         known = self.bases.setdefault(name, ())
+        bases = _DIRECTIVE.sub("", bases)   # A base list can have conditional parts.
         for base in _plain(bases).split(","):
             words = [word for word in re.findall(r"[\w:]+", base)
                      if word not in ("public", "private", "protected", "virtual")]
@@ -386,6 +388,21 @@ class _Types:
                 return ""
             kind = self.aliases[simple]
         return ""
+
+    def behind(self, kind: str) -> list[str]:
+        """Every class that a written type mentions, also through other names for it. The last argument comes first."""
+        found, seen, written = [], set(), [kind]
+        for text in written:
+            for word in reversed(re.findall(r"[\w:]+", text)):
+                simple = word.rpartition("::")[2]
+                if simple in seen or len(seen) > 40:
+                    continue
+                seen.add(simple)
+                if simple in self.bases:
+                    found.append(simple)
+                elif simple in self.aliases:
+                    written.append(self.aliases[simple])
+        return found
 
     def lineage(self, name: str) -> list[list[str]]:
         """``name``, then its bases, level by level."""
@@ -655,6 +672,8 @@ class CallTargets:
         if shape.form == "unknown":
             shape = _written_call(str(call["callee_name"]), shape.arguments)
         if call["language"] == "cpp":
+            if name == "defined":
+                return Links()   # A word of the preprocessor
             return self._match_cpp(shape, name, named, path, caller)
         if call["language"] not in _FIXED_ARITY:
             shape = shape._replace(arguments=None)
@@ -730,11 +749,21 @@ class CallTargets:
             return self._pick(found, QUALIFIED, shape)
         if shape.form == "member":
             this = [step[0] for step in shape.receiver] == ["this"]
-            kind = own_class if this else self._receiver_class(shape.receiver, caller, own_class)
+            written, kind = ("", own_class) if this else self._receiver_class(shape.receiver, caller, own_class)
             if kind == _OUTSIDE:
                 return Links((), RECEIVER_TYPE)
-            if kind:
-                return self._pick_member(kind, named, shape, OWN_CLASS if this else RECEIVER_TYPE)
+            links = self._pick_member(kind, named, shape, OWN_CLASS if this else RECEIVER_TYPE) if kind else Links()
+            if links.targets or links.omitted:
+                return links
+            if this or not shape.receiver or not shape.receiver[-1][1] or written.endswith("*"):
+                if kind:
+                    return links
+            else:
+                # A smart pointer: the object is of one of the classes in its type.
+                for behind in types.behind(written):
+                    links = self._pick_member(behind, named, shape, RECEIVER_TYPE)
+                    if links.targets or links.omitted:
+                        return links
             return self._pick(self._reachable(named, "members", shape.arguments), NAME_ONLY, shape)
         for depth in range(len(owner or ()), 0, -1):
             around = (owner or ())[depth - 1]
@@ -780,19 +809,21 @@ class CallTargets:
             self._owner_of = (caller, owner)
         return self._owner_of[1]
 
-    def _receiver_class(self, receiver: tuple[tuple[str, bool], ...], caller: str, own_class: str) -> str:
-        """The class of the object that a function is called on, ``""`` if not known."""
-        return self._chain_class(receiver, self._locals(caller), own_class) if receiver else ""
+    def _receiver_class(self, receiver: tuple[tuple[str, bool], ...], caller: str, own_class: str) -> tuple[str, str]:
+        """The type of the object that a function is called on: as written, and its class. ``""`` if not known."""
+        return self._chain_class(receiver, self._locals(caller), own_class) if receiver else ("", "")
 
-    def _chain_class(self, chain: Sequence[tuple[str, bool]], variables: Mapping[str, str], own_class: str) -> str:
+    def _chain_class(self, chain: Sequence[tuple[str, bool]], variables: Mapping[str, str],
+                     own_class: str) -> tuple[str, str]:
         first, followed = chain[0]
-        known = own_class if first == "this" else self._types.class_of(
-            self._variable(first, variables, own_class), followed=followed)
+        written = "" if first == "this" else self._variable(first, variables, own_class)
+        known = own_class if first == "this" else self._types.class_of(written, followed=followed)
         for name, followed in chain[1:]:
             if not known or known == _OUTSIDE:
-                return known
-            known = self._types.class_of(self._types.field(known, name), followed=followed)
-        return known
+                return "", known
+            written = self._types.field(known, name)
+            known = self._types.class_of(written, followed=followed)
+        return written, known
 
     def _variable(self, name: str, variables: Mapping[str, str], own_class: str) -> str:
         if (kind := variables.get(name)) is not None:
@@ -807,7 +838,7 @@ class CallTargets:
         last = re.split(r"->|\.", text)[-1].strip()
         if not steps:
             return self._variable(last, variables, own_class)
-        known = self._chain_class(steps, variables, own_class)
+        _written, known = self._chain_class(steps, variables, own_class)
         return self._types.field(known, last) if known else ""
 
     def _locals(self, caller: str) -> dict[str, str]:
