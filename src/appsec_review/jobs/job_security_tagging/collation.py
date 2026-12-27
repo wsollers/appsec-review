@@ -539,16 +539,19 @@ class _Collector:
                 self.gaps.append(f"collation:target_class_unresolved:{cid}: "
                                  "build artifacts have unresolved first-party scope")
                 return
-            only_libraries = bool(build_kinds) and build_kinds <= LIBRARY_KINDS
-            if only_libraries or self.sources.get("build") == "unavailable" or not build_kinds:
+            if not build_kinds:
+                # OWASP marks most controls "not applicable" for a library, so it is never a default.
+                self.gaps.append(f"collation:target_class_unresolved:{cid}: no entry mechanism was found and no "
+                                 "known build output shows whether the component is a program or a library")
+                return
+            if build_kinds <= LIBRARY_KINDS:
                 evidence = [{"ref": RULE_PREFIX + "target-library",
                              "condition": {"build_point_kinds": sorted(build_kinds), "mechanisms": []},
-                             "rests_on_absence": not only_libraries},
+                             "rests_on_absence": False},
                             *(value for _, value in sorted(self.build_evidence.get(cid, {}).items()))]
                 ids = sorted({r["assignment_id"] for r in records})
                 if ids:
-                    classes.append(("target:library", "target-library", ids, evidence,
-                                    "high" if only_libraries else "medium"))
+                    classes.append(("target:library", "target-library", ids, evidence, "high"))
                 else:
                     self.gaps.append(f"collation:target_class_unresolved:{cid}: no facet on any first-party file")
                     return

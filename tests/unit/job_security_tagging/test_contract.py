@@ -118,7 +118,7 @@ def test_unit_executor_drives_all_twelve_units_and_reuses_existing_shards(tmp_pa
         by_tag.setdefault(record["tag"], []).append(record)
     assert "cwe:89" in by_tag and "capec:66" in by_tag
     assert "surface:boundary:ci-trust" in by_tag
-    assert "role:auth" in by_tag and "target:library" in by_tag
+    assert "role:auth" in by_tag and not any(tag.startswith("target:") for tag in by_tag)
     assert "gap:no-sast:tool-semgrep" in by_tag and "gap:catalog-fixture" not in by_tag
 
     scope_doc = json.loads((run_root / outputs["scope.resolve_inputs"]["artifact"]["path"]).read_text(encoding="utf-8"))

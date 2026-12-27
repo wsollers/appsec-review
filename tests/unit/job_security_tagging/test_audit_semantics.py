@@ -180,18 +180,19 @@ def test_real_build_artifacts_distinguish_library_and_program(tmp_path, kind):
     ("shipped_dependency", "build-output"), ("platform", "build-output"), ("deliverable", "accepted-input"),
 ])
 def test_dependency_and_unbuilt_artifacts_cannot_classify_first_party_component(tmp_path, role, origin):
-    _, records, _, document = collect(published_build(tmp_path, "static-library", role=role, origin=origin))
+    _, records, gaps, document = collect(published_build(tmp_path, "static-library", role=role, origin=origin))
     assert document["components"][0]["build_point_kinds"] == []
-    library = next(record for record in records if record["tag"] == "target:library")
-    assert library["confidence"] == "medium" and library["evidence"][0]["rests_on_absence"] is True
+    assert not any(tag.startswith("target:") for tag in component_tags(records))
+    assert any("target_class_unresolved" in gap and "no known build output" in gap for gap in gaps)
 
 
-def test_artifact_without_catalog_build_binding_is_a_gap(tmp_path):
-    _, records, gaps, document = collect(published_build(tmp_path, "static-library", bound=False))
+@pytest.mark.parametrize("kind", ["static-library", "executable"])
+def test_artifact_without_catalog_build_binding_is_a_gap_not_a_library(tmp_path, kind):
+    _, records, gaps, document = collect(published_build(tmp_path, kind, bound=False))
     assert document["components"][0]["build_point_kinds"] == []
     assert any("build_scope_unresolved" in gap for gap in gaps)
-    library = next(record for record in records if record["tag"] == "target:library")
-    assert library["confidence"] == "medium"
+    assert not any(tag.startswith("target:") for tag in component_tags(records))
+    assert any("target_class_unresolved" in gap and "no known build output" in gap for gap in gaps)
 
 
 @pytest.mark.parametrize("kind", ["static-library", "executable"])
