@@ -436,7 +436,8 @@ Source: [handler graph](../../src/appsec_review/jobs/job_code_graph_index/job.py
    that sink site) and every function symbol as a callee boundary ([T-5016](../TODO.md)).
    Enforce path/step/text bounds; do not promote post-dominating-only checks to guarding predicates.
    A function over `max_neighbors_per_function` keeps every call once before any call's further possible
-   targets (`truncated_neighbors`). A flow's paths are searched shortest first, up to 4,096 paths or
+   targets; the function's gap counts what is left out and only a kept call that lost a target becomes
+   partial (`truncated_neighbors`). A flow's paths are searched shortest first, up to 4,096 paths or
    262,144 partial paths (`path_enumeration_bound`); a flow that only returns to its own start is named
    `flow_without_end`.
 3. Write a normalized stage with facts, symbols, relations and per-family coverage. Failed or

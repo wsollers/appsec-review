@@ -445,9 +445,43 @@ def test_max_neighbors_per_function_truncates_deterministically_by_identity() ->
     for result in (_normalize(settings=settings), _normalize(exports, settings=settings)):
         kept = [fact for fact in _family(result, "call_site") if fact.payload["result"]["caller"]["symbol"] == main]
         assert sorted(fact.identity.value for fact in kept) == in_main[:3]
-        assert all(fact.payload["coverage_status"] == "partial" and any(
-            gap.startswith("truncated_neighbors") for gap in fact.payload["gaps"]) for fact in kept)
-        assert result.coverage_for("call_site").counts["truncated_neighbors"] == 5
+        assert not any(gap.startswith("truncated_neighbors") for fact in kept for gap in fact.payload["gaps"])
+        coverage = result.coverage_for("call_site")
+        assert coverage.counts["truncated_neighbors"] == 5
+        [gap] = [gap for gap in coverage.gaps if gap.startswith("truncated_neighbors")]
+        assert gap == (f"truncated_neighbors: function {main}: 5 call sites beyond max_neighbors_per_function=3; "
+                       "5 calls are left out entirely")
+
+
+def test_only_a_call_that_lost_a_target_becomes_incomplete_over_the_neighbour_limit() -> None:
+    exports = _exports()
+    columns = exports["call_sites"]["columns"]
+    main = [row for row in exports["call_sites"]["rows"] if row[columns.index("caller_name")] == "main"]
+    main[0][columns.index("dispatch")] = "virtual_resolved"
+    for number in range(4):
+        target = list(main[0])
+        target[columns.index("callee_name")] = f"Derived{number}::run"
+        exports["call_sites"]["rows"].append(target)
+    symbol = _symbol(_normalize(), "main")
+
+    def calls(limit: int) -> dict:
+        result = _normalize(exports, settings=c.GraphSettings(max_neighbors_per_function=limit))
+        return {fact.identity: fact for fact in _family(result, "call_site")
+                if fact.payload["result"]["caller"]["symbol"] == symbol}
+
+    unlimited, limited = calls(1000), calls(len(main) + 1)
+    widened = [fact for fact in limited.values()
+               if fact.payload["result"]["callee"]["dispatch"] == "virtual_resolved"]
+    whole = [fact for fact in limited.values() if fact not in widened]
+    assert len(widened) == 2 and len(whole) == len(main) - 1
+    for fact in whole:
+        assert fact == unlimited[fact.identity]
+    assert any(fact.payload["admissibility"]["direct_eligible"] for fact in whole)
+    for fact in widened:
+        assert not fact.payload["admissibility"]["direct_eligible"]
+        assert fact.payload["coverage_status"] == "partial"
+        assert any(gap.startswith("truncated_neighbors: 3 further possible targets of this call")
+                   for gap in fact.payload["gaps"])
 
 
 def test_further_targets_of_one_call_never_push_out_another_call() -> None:

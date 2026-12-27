@@ -975,9 +975,14 @@ class _Normalizer:
                 self.counts[family]["truncated_neighbors"] += len(omitted)
                 self.family_gap(family, f"truncated_neighbors: function {caller}: {len(omitted)} call sites beyond "
                                         f"max_neighbors_per_function={bound}; {len(lost)} calls are left out entirely")
-                gap = (f"truncated_neighbors: the caller has {len(calls)} call sites; "
-                       f"max_neighbors_per_function={bound} kept one target per call before further targets")
-                kept = [self.with_gap(fact, gap) for fact in kept]
+                # Only a call that lost a target is incomplete; the function's gap covers calls left out entirely.
+                lost_targets = Counter(self.call_place(item) for item in omitted)
+                kept = [
+                    self.with_gap(fact, f"truncated_neighbors: {count} further possible targets of this call are beyond "
+                                        f"max_neighbors_per_function={bound} of its caller") if count else fact
+                    for fact, count in ((fact, lost_targets[self.call_place(item)])
+                                        for fact, item in zip(kept, calls))
+                ]
             for fact in kept:
                 if self.add(fact):
                     self.relation(RelationKind.CONTAINS, caller, fact.identity.value)

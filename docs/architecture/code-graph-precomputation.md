@@ -379,7 +379,7 @@ scope whose export failed is `unavailable`, never an empty complete result.
   candidate_count}, argument_count, in_loop: bool|unknown, cross_check}`.
 - **Soundness gaps it must publish.** Unresolved indirect calls are listed, not dropped; the
   per-function neighbor bound (`max_neighbors_per_function`) truncates deterministically by
-  identity and records `truncated_neighbors`; inline assembly and macro-generated calls CodeQL
+  identity and records `truncated_neighbors` (a kept call that lost no target stays complete); inline assembly and macro-generated calls CodeQL
   does not model are a scope-level gap; functions outside the accepted sources are
   `external_undefined`.
 - **R4 predicates.** Direct for `affected_construct` when the call is the construct the claim
