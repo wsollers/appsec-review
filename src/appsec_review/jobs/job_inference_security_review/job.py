@@ -317,11 +317,17 @@ def _lane_assembly_gaps(
             if gap.producer in _HUNT_ASSEMBLY_GAP_PRODUCERS
         ]
         return list(dict.fromkeys(selected))
+    # First, so that the bound on recorded gap messages never cuts the count of sites nobody reviewed.
     selected = [
+        f"{gap.producer}:{gap.scope}: {gap.state}: {gap.reason}"
+        for gap in assembly_gaps
+        if gap.producer == "repeated_patterns"
+    ]
+    selected.extend(
         f"{gap.producer}:{gap.scope}: {gap.state}"
         for gap in assembly_gaps
-        if gap.producer not in _HUNT_ASSEMBLY_GAP_PRODUCERS
-    ]
+        if gap.producer not in {*_HUNT_ASSEMBLY_GAP_PRODUCERS, "repeated_patterns"}
+    )
     if reference.gap:
         selected.insert(
             0,

@@ -45,6 +45,9 @@ from appsec_review.review.dispositions import EXCLUDED_DISPOSITIONS, FIRST_PARTY
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_filters import STYLISTIC, LeadFilters, StylisticRuleClass
 from appsec_review.review.models import IntegrityError
+from appsec_review.review.repeated_patterns import (
+    RepeatedPattern, accepted_source_lines, group_repeated_patterns,
+)
 from appsec_review.review.scope import AcceptedScope, ScopeGap, sorted_gaps
 from appsec_review.review.secret_redaction import redact_message
 
@@ -389,6 +392,8 @@ class LeadCollection:
     non_lead_counts: Mapping[str, int] = field(default_factory=dict)
     # Leads outside the review scope (disposition or stylistic), in lead-identity order.
     excluded: tuple[ExcludedLead, ...] = ()
+    # Large groups of ``leads`` that repeat one code pattern; every member is also in ``leads``.
+    repeated_patterns: tuple[RepeatedPattern, ...] = ()
 
     def exclusion_counts(self) -> dict[str, int]:
         found = Counter(item.reason for item in self.excluded)
@@ -992,9 +997,13 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
     observation_shards = scope.select(lambda shard: shard["name"] == "observations")
     relations = _relations(scope, observation_shards)
     advisory_facts = advisory_reference.advisory_facts(scope)
+    from appsec_review.graph.correlate import has_sarif_flows
+
     states, audit, correlation_shards = _correlation_leads(scope, gaps) if (
         available["source_sast"] or available["codeql"]) else ({}, None, ())
     sast_classified: dict[str, str] = {}
+    locations: dict[str, Mapping[str, Any]] = {}
+    traced: set[str] = set()          # leads that carry evidence of their own and so never join a repeated pattern
     for shard in observation_shards:
         for row in scope.store.entities((shard,), kinds=("tool_observation",)):
             if classify(row["payload"]) == "source_sast":
@@ -1021,6 +1030,10 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                     rule_cwe,
                     native_severity=native,
                 )
+                if exact:
+                    locations[row["identity"]] = row["location"]
+                if has_sarif_flows(row) or payload.get("dataflow_trace"):
+                    traced.add(row["identity"])
             if family == "secret":
                 # The sanitized index blanks rule ids that name a key ("generic-api-key"); the entity name keeps it.
                 if rule_id in {"unknown", "<redacted>"} and row.get("name"):
@@ -1060,6 +1073,10 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                     ) is not None
                     else None
                 )))
+
+        for row in scope.store.entities((shard,), kinds=("review_signal",)):
+            if row["payload"].get("judgment") == "counterexample_candidate":
+                traced.update(row["payload"].get("seed_observation_ids") or ())
 
     post_build_shards = scope.producer("post_build_hardening").shards
     post_build_relations = _relations(scope, post_build_shards)
@@ -1183,8 +1200,13 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
         ordered, excluded = partition_leads(scope, ordered, excluded, exceptions)
     if triage is not None:
         ordered = tuple(with_triage(lead, triage.get(lead.observation_id)) for lead in ordered)
+    traced.update(lead.duplicate_of for lead in ordered if lead.duplicate_of is not None)
+    repeated = group_repeated_patterns(
+        (lead for lead in ordered if lead.observation_id in locations and lead.observation_id not in traced
+         and not lead.flow_ids and lead.duplicate_of is None and lead.suppression_status != "suppressed"),
+        accepted_source_lines(scope, locations))
     return LeadCollection(ordered, sorted_gaps(gaps), available, audit, correlation_shards,
-                          dict(sorted(non_lead.items())), excluded)
+                          dict(sorted(non_lead.items())), excluded, repeated)
 
 
 BUILTIN_STYLISTIC_CLASSES: tuple[StylisticRuleClass, ...] = (

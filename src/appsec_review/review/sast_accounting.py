@@ -11,6 +11,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
 from appsec_review.review.lead_families import LeadCollection
+from appsec_review.review.repeated_patterns import RESIDUAL as REPEATED_PATTERN_RESIDUAL
 from appsec_review.review.team_contracts import (
     SAST_ALERT_ACCOUNTING_SCHEMA,
     ExcludedObservationRecord,
@@ -172,6 +173,8 @@ def _unadmitted_disposition(entry: Mapping[str, Any]) -> tuple[str, str]:
             sast_incomplete_disposition(SastIncompleteReason.EXPLORATION_CUTOFF),
             residual or "exploration_reserve_cutoff",
         )
+    if residual == REPEATED_PATTERN_RESIDUAL:
+        return sast_incomplete_disposition(SastIncompleteReason.REPEATED_PATTERN), residual
     if residual == "unassessed_unknown" or "unassessed_unknown" in reasons:
         return (
             sast_incomplete_disposition(SastIncompleteReason.UNASSESSED_UNKNOWN),
@@ -188,6 +191,30 @@ def _unadmitted_disposition(entry: Mapping[str, Any]) -> tuple[str, str]:
         sast_incomplete_disposition(SastIncompleteReason.SEVERITY_POLICY),
         residual or "outside_admission_policy",
     )
+
+
+def _repeated_patterns(excluded_leads_doc: Mapping[str, Any] | None,
+                       records: Iterable[SastAlertRecord]) -> list[dict[str, Any]]:
+    """The repeated-pattern groups with what the review concluded about each representative.
+
+    A supported or confirmed claim on a representative makes the group's further sites same-pattern sites of that
+    finding. They stay ``incomplete:repeated_pattern``: nothing reviewed them individually.
+    """
+    by_id = {record.observation_id: record for record in records}
+    groups = []
+    for group in (excluded_leads_doc or {}).get("repeated_patterns") or ():
+        reviewed = [by_id[lead_id] for lead_id in group["admitted_representatives"] if lead_id in by_id]
+        groups.append({
+            **group,
+            "representative_outcomes": [
+                {"observation_id": record.observation_id, "disposition": record.disposition,
+                 "claim_ids": list(record.claim_ids), "final_claim_states": list(record.final_claim_states)}
+                for record in reviewed],
+            "same_pattern_claim_ids": sorted({
+                claim_id for record in reviewed if {"supported", "confirmed"} & set(record.final_claim_states)
+                for claim_id in record.claim_ids}),
+        })
+    return groups
 
 
 def build_sast_alert_accounting(
@@ -501,6 +528,7 @@ def build_sast_alert_accounting(
                     assessed_severity=assessed_sev,
                     admitted=False,
                     disposition=disposition,
+                    canonical_observation_id=canonical_by_obs.get(obs_id),
                     suppression_or_rationale=rationale,
                 )
             )
@@ -673,6 +701,7 @@ def build_sast_alert_accounting(
         "excluded_by_reason": dict(
             sorted(Counter(exc.exclusion_reason for exc in excluded_records).items())
         ),
+        "repeated_patterns": _repeated_patterns(excluded_leads_doc, records),
         "alerts": [rec.to_json() for rec in records],
         "excluded_out_of_scope": [exc.to_json() for exc in excluded_records],
     }
