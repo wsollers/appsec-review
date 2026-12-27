@@ -147,6 +147,7 @@ from appsec_review.review.scoring.application_matrix import LEGACY_CWE_IMPACT_CL
 from appsec_review.review.scoring.factors import predicate_fallback_impact
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
 from appsec_review.jobs.job_independent_review_club.job import open_club_worker_core
+from appsec_review.review.risk_exceptions import job_policy, keep_propositions, review_tracker_exceptions
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.review.warrants import PredicateWarrant, WarrantScope, warrant_from_json, warrant_json
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
@@ -2535,6 +2536,7 @@ def preverify_independent_club_propositions(
             if isinstance(raw_views, list) and idx < len(raw_views) and dict(raw_views[idx]) != v_view:
                 raise IntegrityError("club verifier_views entry disagrees with canonical proposition.verifier_view()")
             propositions.append(prop)
+        propositions, accepted_risks = keep_propositions(propositions, area_by_id, job_policy(unit))
 
         out_dir = unit.job.output_dir(INDEPENDENT_CLUB_VERIFICATION).resolve()
         cells_dir = out_dir / "cells"
@@ -3872,6 +3874,7 @@ def preverify_independent_club_propositions(
         },
         "items": [_work_to_preverified_item(run_root, work) for work in verified_work],
         "gaps": preverify_gaps,
+        **({"accepted_risk_propositions": accepted_risks} if accepted_risks else {}),
     }
     preverified_path = out_dir / "preverified-propositions.json"
     atomic_json(preverified_path, preverified_doc)
@@ -3881,6 +3884,7 @@ def preverify_independent_club_propositions(
         run_root,
         repository_root=repository_root,
         stage_hint="isr.club_verification",
+        risk_exceptions=review_tracker_exceptions(unit),
     )
     return {
         "enabled": True,

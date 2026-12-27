@@ -17,6 +17,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
+from appsec_review.review.risk_exceptions import FROM_RUN, TrackerExceptions
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json
 
 from ._critical_sast_tracker import CRITICAL_SAST_TRACKER_SCHEMA, build_critical_sast_tracker
@@ -126,6 +127,7 @@ def render_issue_tracker_artifacts(
     stage_hint: str | None = None,
     final_report_doc: Mapping[str, Any] | None = None,
     final_report_ref: Mapping[str, Any] | None = None,
+    risk_exceptions: Any = FROM_RUN,
 ) -> dict[str, Any]:
     """Pure read-only builder returning rendered HTML/JSON payloads and summary metadata."""
     resolved_run = Path(run_root).resolve()
@@ -140,6 +142,8 @@ def render_issue_tracker_artifacts(
         final_report_doc=final_report_doc,
         final_report_ref=final_report_ref,
     )
+    downstream.risk_exceptions = (
+        TrackerExceptions.for_run(resolved_run) if risk_exceptions is FROM_RUN else risk_exceptions)
 
     verifier_built = build_verifier_leads_tracker(
         resolved_run,
@@ -314,6 +318,7 @@ def refresh_run_issue_trackers(
     stage_hint: str | None = None,
     final_report_doc: Mapping[str, Any] | None = None,
     final_report_ref: Mapping[str, Any] | None = None,
+    risk_exceptions: Any = FROM_RUN,
 ) -> dict[str, Any]:
     """Read ``run_root`` strictly read-only and atomically refresh live tracker HTML/JSON files."""
     resolved_run = Path(run_root).resolve()
@@ -331,6 +336,7 @@ def refresh_run_issue_trackers(
         stage_hint=stage_hint,
         final_report_doc=final_report_doc,
         final_report_ref=final_report_ref,
+        risk_exceptions=risk_exceptions,
     )
     target_dir.mkdir(parents=True, exist_ok=True)
     for filename, payload in sorted(rendered["files"].items()):
@@ -351,6 +357,7 @@ def safe_refresh_run_issue_trackers(
     stage_hint: str | None = None,
     final_report_doc: Mapping[str, Any] | None = None,
     final_report_ref: Mapping[str, Any] | None = None,
+    risk_exceptions: Any = FROM_RUN,
 ) -> dict[str, Any] | None:
     """Non-fatal pipeline hook wrapper around ``refresh_run_issue_trackers``."""
     try:
@@ -362,6 +369,7 @@ def safe_refresh_run_issue_trackers(
             stage_hint=stage_hint,
             final_report_doc=final_report_doc,
             final_report_ref=final_report_ref,
+            risk_exceptions=risk_exceptions,
         )
     except Exception as exc:  # pragma: no cover - defensive non-fatal telemetry boundary
         LOGGER.warning("Live issue tracker refresh skipped at %s: %s", stage_hint or "step", exc)

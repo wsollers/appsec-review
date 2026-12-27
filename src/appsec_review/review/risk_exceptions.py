@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import datetime
 import json
 from pathlib import Path
@@ -18,20 +18,22 @@ from typing import TYPE_CHECKING, Any
 
 from appsec_review.config.risk_exceptions import RiskException, RiskExceptions, parse_date
 from appsec_review.path_globs import matches as glob_matches
+from appsec_review.review.lead_families import ACCEPTED_RISK, ARTIFACT_KINDS, ExcludedLead, Lead
 from appsec_review.review.lead_triage_rules import match_binary_hardening_rule
 from appsec_review.review.models import IntegrityError
 
 if TYPE_CHECKING:
-    from appsec_review.review.lead_families import ExcludedLead, Lead
     from appsec_review.review.scope import AcceptedScope
 
 SCHEMA = "appsec-review/risk-exceptions/1"
-# The disposition name finding metrics already use for the same decision (observability/findings/contracts.py).
-ACCEPTED_RISK = "accepted_risk"
 RECORD_NAME = "risk-exceptions.json"
 RECORD_MARKDOWN = "risk-exceptions.md"
 LIMITATION_ID = "risk_exceptions_active"
+NOT_REVIEWED_ID = "risk_exceptions_not_reviewed"
+# Tracker default: read what the run recorded, rather than being told by the running job.
+FROM_RUN: Any = object()
 MAX_TITLE = 200
+MAX_ROW_LOCATIONS = 4          # locations a tracker row keeps
 Subjects = tuple[tuple[str, ...], ...]
 
 
@@ -163,7 +165,7 @@ def policy_for(exceptions: RiskExceptions | None, run_root: Path) -> ExceptionPo
 
 def job_policy(unit: Any) -> ExceptionPolicy | None:
     """The policy of the running job, or ``None`` when the host lists no accepted risks."""
-    return policy_for(getattr(unit.job.config, "risk_exceptions", None), unit.job.run_root)
+    return policy_for(getattr(getattr(unit.job, "config", None), "risk_exceptions", None), unit.job.run_root)
 
 
 # --------------------------------------------------------------------------------------- the leads
@@ -178,15 +180,11 @@ def _artifact_names(entity: Mapping[str, Any]) -> tuple[str, ...]:
 def _artifact_ids(identities: Iterable[Any]) -> list[str]:
     """The identities that name a built file (an evidence artifact is a tool's own output)."""
     from appsec_review.retrieval.router import identity_kind
-    from appsec_review.review.lead_families import ARTIFACT_KINDS
-
     return sorted({item for item in identities
                    if isinstance(item, str) and identity_kind(item) in ARTIFACT_KINDS - {"evidence_artifact"}})
 
 
 def _lead_facts(scope: AcceptedScope) -> Callable[[Lead], Fact]:
-    from appsec_review.review.lead_families import ARTIFACT_KINDS
-
     known: dict[str, tuple[str, ...]] = {}
 
     def artifacts() -> dict[str, tuple[str, ...]]:
@@ -212,8 +210,6 @@ def _lead_facts(scope: AcceptedScope) -> Callable[[Lead], Fact]:
 def partition_leads(scope: AcceptedScope, leads: Iterable[Lead], excluded: Iterable[ExcludedLead],
                     policy: ExceptionPolicy | None) -> tuple[tuple[Lead, ...], tuple[ExcludedLead, ...]]:
     """Move leads under an active exception from the reviewed leads to the excluded ones."""
-    from appsec_review.review.lead_families import ExcludedLead
-
     if policy is None:
         return tuple(leads), tuple(excluded)
     fact, kept, moved = _lead_facts(scope), [], list(excluded)
@@ -235,8 +231,8 @@ def lead_rows(scope: AcceptedScope, excluded: Iterable[ExcludedLead], policy: Ex
             lead = item.lead
             known = fact(lead)
             rows.append({"observation_id": lead.observation_id, "scanner": lead.scanner, "rule_id": lead.rule_id,
-                         "files": sorted({names[0] for names in known.subject_names() if names}),
-                         "severity": lead.effective_severity, "message": lead.message,
+                         "files": sorted({names for names in known.subject_names() if names}),
+                         "cwes": sorted(known.cwes), "severity": lead.reported_severity, "message": lead.message,
                          "entry_ids": [entry.id for entry in policy.decide(known).active]})
     return rows
 
@@ -254,10 +250,11 @@ def keep_propositions(propositions: Sequence[Any], area_by_id: Mapping[str, Mapp
         return list(propositions), []
     kept, rows = [], []
     for item in propositions:
-        files = [str(path) for path in (area_by_id.get(str(item.area_id)) or {}).get("source_paths") or ()]
-        decision = policy.decide(Fact(cwes=frozenset({item.cwe_id}), subjects=tuple((path,) for path in files)))
+        files = {(str(path),) for path in (area_by_id.get(str(item.area_id)) or {}).get("source_paths") or ()}
+        cwes = [item.cwe_id] if item.cwe_id else []
+        decision = policy.decide(Fact(cwes=frozenset(cwes), subjects=tuple(sorted(files))))
         if decision.hidden:
-            rows.append({"proposition_id": str(item.proposition_id), "cwe": item.cwe_id, "files": sorted(set(files)),
+            rows.append({"proposition_id": str(item.proposition_id), "cwes": cwes, "files": sorted(files),
                          "entry_ids": [entry.id for entry in decision.active]})
         else:
             kept.append(item)
@@ -268,7 +265,7 @@ def keep_propositions(propositions: Sequence[Any], area_by_id: Mapping[str, Mapp
 
 def _alert_rows(run_root: Path, gate: Mapping[str, Any]) -> dict[str, list[Mapping[str, Any]]]:
     """Accepted scanner alerts by the claim they led to."""
-    from appsec_review.jobs.job_final_publication_gate.verify import read_bound_json
+    from appsec_review.jobs.bound_artifacts import read_bound_json
 
     by_claim: dict[str, list[Mapping[str, Any]]] = {}
     reference = (gate.get("inputs") or {}).get("review_handoff")
@@ -322,6 +319,11 @@ class _Findings:
                 return found
         return [(str(row["path"]),)] if row.get("path") else [()]
 
+    def observations(self, package: Mapping[str, Any]) -> list[str]:
+        """The alerts that led to this finding and to no other."""
+        return sorted({str(row["observation_id"]) for row in self.alerts.get(package["claim_id"], ())
+                       if set(row["claim_ids"]) == {package["claim_id"]}})
+
     def fact(self, package: Mapping[str, Any]) -> Fact:
         claim = self.claims.get(package["claim_id"]) or {}
         alerts = self.alerts.get(package["claim_id"], ())
@@ -350,7 +352,7 @@ class _Findings:
                 return None
             return finding_fingerprint({
                 "locations": bounded_locations(located), "weakness_cwe": claim.get("weakness_cwe"),
-                "security_predicate": claim.get("security_predicate"), "message": package["title"],
+                "security_predicate": claim.get("security_predicate"),
             })["exact"]
 
         cwe = claim.get("weakness_cwe")
@@ -369,8 +371,8 @@ class ExceptionView:
     hidden: frozenset[str] = frozenset()         # finding package and claim ids
 
     @property
-    def statement(self) -> str | None:
-        return _statement(self.record["summary"])
+    def trackers(self) -> TrackerExceptions | None:
+        return TrackerExceptions.of(self.policy, self.record)
 
     def prune(self, document: Any) -> Any:
         """``document`` without the list rows that describe a hidden finding, for certified side records."""
@@ -395,12 +397,8 @@ class ExceptionView:
                    for key in ("finding_package_id", "claim_id") if isinstance(owner.get(key), str))
 
 
-def _hidden_count(summary: Mapping[str, int]) -> int:
-    return sum(summary[key] for key in ("hidden_findings", "hidden_leads", "hidden_club_propositions"))
-
-
 def _statement(summary: Mapping[str, int]) -> str | None:
-    count, entries = _hidden_count(summary), summary["entries_hiding"]
+    count, entries = summary["hidden_total"], summary["entries_hiding"]
     if not count:
         return None
     return (f"{count} finding{'s are' if count != 1 else ' is'} covered by {entries} active "
@@ -423,6 +421,9 @@ def build_record(run_id: str, policy: ExceptionPolicy, *, leads: Sequence[Mappin
                         "unused": status == "active" and not any(matched.values())})
     statuses = Counter(entry["status"] for entry in entries)
     hiding = {identity for rows in (leads, propositions, findings) for row in rows for identity in row["entry_ids"]}
+    # An alert that led to a hidden finding is that finding, not a second one.
+    behind = {item for row in findings for item in row["observation_ids"]}
+    alerts = sum(row["observation_id"] not in behind for row in leads)
     return {
         "schema": SCHEMA, "run_id": run_id, "disposition": ACCEPTED_RISK,
         "notice": "These items are known and accepted until the date shown. They are not confirmed safe.",
@@ -430,6 +431,7 @@ def build_record(run_id: str, policy: ExceptionPolicy, *, leads: Sequence[Mappin
         "summary": {"entries": len(entries), "active": statuses["active"], "expired": statuses["expired"],
                     "other_product": statuses["other_product"],
                     "unused": sum(entry["unused"] for entry in entries), "entries_hiding": len(hiding),
+                    "hidden_total": len(findings) + alerts + len(propositions),
                     "hidden_findings": len(findings), "hidden_leads": len(leads),
                     "hidden_club_propositions": len(propositions), "returned_findings": len(returned)},
         "entries": entries,
@@ -439,6 +441,10 @@ def build_record(run_id: str, policy: ExceptionPolicy, *, leads: Sequence[Mappin
 
 def _cell(value: Any) -> str:
     return " ".join(str("" if value is None else value).replace("|", "\\|").split())
+
+
+def _files(row: Mapping[str, Any]) -> str:
+    return ", ".join(names[0] for names in row["files"])
 
 
 def render_record(record: Mapping[str, Any]) -> str:
@@ -462,14 +468,14 @@ def render_record(record: Mapping[str, Any]) -> str:
         lines += [f"- Back in the report, expired on {entry['expires_on']}: {_cell(row['title'])}"
                   for row in matched["returned_findings"]]
         lines += [f"- {_cell(row['scanner'])} {_cell(row['rule_id'])}: "
-                  f"{_cell(', '.join(row['files']) or row['observation_id'])}" for row in matched["leads"]]
-        lines += [f"- Review club proposition {row['proposition_id']}: {_cell(', '.join(row['files']))}"
+                  f"{_cell(_files(row) or row['observation_id'])}" for row in matched["leads"]]
+        lines += [f"- Review club proposition {row['proposition_id']}: {_cell(_files(row))}"
                   for row in matched["club_propositions"]]
     if record["returned_without_review"]:
         lines += ["", "## No longer covered, not reviewed", "",
                   "The review skipped these because an exception covered them. They need a new review.", ""]
-        lines += [f"- {_cell(row.get('rule_id') or row.get('cwe'))}: "
-                  f"{_cell(', '.join(row['files']) or row.get('observation_id') or row.get('proposition_id'))}"
+        lines += [f"- {_cell(row.get('rule_id') or ', '.join(row['cwes']))}: "
+                  f"{_cell(_files(row) or row.get('observation_id') or row.get('proposition_id'))}"
                   for row in record["returned_without_review"]]
     return "\n".join(lines) + "\n"
 
@@ -524,10 +530,13 @@ def gate_view(run_root: Path, gate: Mapping[str, Any], policy: ExceptionPolicy |
     """The accepted gate without the findings an active exception covers, and the record of what was covered.
 
     ``prior`` holds the rows already withheld from the review (``leads``, ``propositions`` and
-    ``returned_without_review``). The accepted gate itself is never changed.
+    ``returned_without_review``), by default as the accepted review recorded them. The accepted gate itself is
+    never changed.
     """
     if policy is None:
         return None
+    if prior is None:
+        prior = prior_rows(gate_review_record(run_root, gate), policy)
     findings, returned, marked = [], [], {}
     if gate["packages"]:
         facts = _Findings(run_root, gate)
@@ -536,21 +545,71 @@ def gate_view(run_root: Path, gate: Mapping[str, Any], policy: ExceptionPolicy |
                 decision = policy.decide(facts.fact(package))
                 row = {key: package.get(key) for key in ("finding_package_id", "claim_id", "title", "state", "bucket")}
                 if decision.hidden:
-                    findings.append({**row, "entry_ids": [entry.id for entry in decision.active]})
+                    findings.append({**row, "observation_ids": facts.observations(package),
+                                     "entry_ids": [entry.id for entry in decision.active]})
                 elif decision.expired is not None:
-                    returned.append({**row, "entry_ids": [decision.expired.id]})
+                    returned.append({**row, "observation_ids": facts.observations(package),
+                                     "entry_ids": [decision.expired.id]})
                     marked[package["finding_package_id"]] = decision.expired
         finally:
             facts.close()
-    record = build_record(gate["run_id"], policy, findings=findings, returned=returned, **(prior or {}))
+    record = build_record(gate["run_id"], policy, findings=findings, returned=returned, **prior)
     hidden = frozenset(row[key] for row in findings for key in ("finding_package_id", "claim_id"))
     view = _filtered_gate(gate, hidden, marked) if findings or returned else gate
+    notes = []
     statement = _statement(record["summary"])
     if statement is not None:
-        view = {**view, "limitations": [*view["limitations"], {
-            "limitation_id": LIMITATION_ID, "kind": "notice", "statement": statement,
-            "count": _hidden_count(record["summary"])}]}
+        notes.append({"limitation_id": LIMITATION_ID, "kind": "notice", "statement": statement,
+                      "count": record["summary"]["hidden_total"]})
+    skipped = len(record["returned_without_review"])
+    if skipped:
+        notes.append({"limitation_id": NOT_REVIEWED_ID, "kind": "gap", "count": skipped, "statement": (
+            f"{skipped} item{'s' if skipped != 1 else ''} no longer covered by an exception "
+            f"{'were' if skipped != 1 else 'was'} never reviewed; run a new review. See {RECORD_NAME}.")})
+    if notes:
+        view = {**view, "limitations": [*view["limitations"], *notes]}
     return ExceptionView(policy, view, record, hidden)
+
+
+def shown_gate(unit: Any, gate: Mapping[str, Any]) -> tuple[Mapping[str, Any], ExceptionView | None]:
+    """The gate a report job works from, with the view that produced it when the host lists accepted risks."""
+    view = gate_view(unit.job.run_root, gate, job_policy(unit))
+    return (gate, None) if view is None else (view.gate, view)
+
+
+def pruned(view: ExceptionView | None, document: Any) -> Any:
+    return document if view is None else view.prune(document)
+
+
+def pruned_lean(view: ExceptionView | None, lean: Any) -> Any:
+    """The formal-verification view without the results of hidden findings."""
+    if view is None or not view.hidden:
+        return lean
+    return replace(
+        lean, items=tuple(item for item in lean.items
+                          if not {item.claim_id, item.finding_package_id} & view.hidden),
+        verification_summary=view.prune(lean.verification_summary),
+        **{name: {key: value for key, value in getattr(lean, name).items() if key not in view.hidden} for name in (
+            "by_finding_package_id", "by_claim_id", "results_by_finding_package_id", "results_by_claim_id",
+            "witnesses_by_finding_package_id", "witnesses_by_claim_id")})
+
+
+def shown_chains(view: ExceptionView | None, items: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The attack chain manifest rows whose chain the reports still show."""
+    if view is None:
+        return list(items)
+    kept = {row["chain_id"] for row in view.gate["attachments"]["attack_chains"]}
+    return [row for row in items if row["chain_id"] in kept]
+
+
+def write_record(directory: Path, record: Mapping[str, Any]) -> tuple[Path, Path]:
+    """Write the record and its readable view, and return both paths."""
+    from appsec_review.storage import atomic_bytes, atomic_json
+
+    paths = Path(directory) / RECORD_NAME, Path(directory) / RECORD_MARKDOWN
+    atomic_json(paths[0], record)
+    atomic_bytes(paths[1], render_record(record).encode("utf-8"))
+    return paths
 
 
 # --------------------------------------------------------------------------- what the run recorded
@@ -564,23 +623,60 @@ def rows_of(record: Mapping[str, Any], name: str) -> list[dict[str, Any]]:
     return [found[key] for key in sorted(found)]
 
 
-def prior_rows(record: Mapping[str, Any] | None) -> dict[str, list[dict[str, Any]]]:
+def gate_review_record(run_root: Path, gate: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The record of exactly the review attempt the gate accepted."""
+    reference = (gate.get("inputs") or {}).get("review_handoff") or {}
+    parts = Path(str(reference.get("path") or "")).parts
+    path = Path(run_root).joinpath(*parts[:4], "out", "scores_and_findings", RECORD_NAME)
+    if parts[:1] != ("jobs",) or not path.is_file():
+        return None
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if record.get("schema") != SCHEMA or record.get("run_id") != gate["run_id"]:
+        raise IntegrityError("the review's risk exceptions record belongs to another run")
+    return record
+
+
+def prior_rows(record: Mapping[str, Any] | None, policy: ExceptionPolicy) -> dict[str, list[dict[str, Any]]]:
+    """What the review already set aside, judged again when ``policy`` is not the one the review used."""
     if record is None:
         return {}
-    return {"leads": rows_of(record, "leads"), "propositions": rows_of(record, "club_propositions")}
+    leads, propositions = rows_of(record, "leads"), rows_of(record, "club_propositions")
+    if record["policy"] == policy.view():
+        return {"leads": leads, "propositions": propositions}
+    kept: dict[str, list[dict[str, Any]]] = {"leads": [], "propositions": [], "returned_without_review": []}
+    for name, rows in (("leads", leads), ("propositions", propositions)):
+        for row in rows:
+            decision = policy.decide(Fact(
+                ((row["scanner"], rule_names(row["scanner"], row["rule_id"])),) if name == "leads" else (),
+                frozenset(row["cwes"]), tuple(map(tuple, row["files"]))))
+            if decision.hidden:
+                kept[name].append({**row, "entry_ids": [entry.id for entry in decision.active]})
+            else:
+                kept["returned_without_review"].append(
+                    {key: value for key, value in row.items() if key != "entry_ids"})
+    return kept
 
 
 def _current_outputs(run_root: Path, job_id: str) -> list[Path]:
     return sorted((Path(run_root) / "jobs" / job_id).glob("*/current/out"))
 
 
-def review_record(run_root: Path) -> dict[str, Any] | None:
-    """The record the accepted inference review published, or ``None`` when it had no list."""
-    for output in _current_outputs(run_root, "job_inference_security_review"):
-        path = output / "scores_and_findings" / RECORD_NAME
+def _record(run_root: Path, job_id: str, artifact: str) -> dict[str, Any] | None:
+    for output in _current_outputs(run_root, job_id):
+        path = output / artifact / RECORD_NAME
         if path.is_file():
             return json.loads(path.read_text(encoding="utf-8"))
     return None
+
+
+def review_record(run_root: Path) -> dict[str, Any] | None:
+    """The record the accepted inference review published, or ``None`` when it had no list."""
+    return _record(run_root, "job_inference_security_review", "scores_and_findings")
+
+
+def report_record(run_root: Path) -> dict[str, Any] | None:
+    """The record beside the published final report, or ``None`` when it had no list."""
+    return _record(run_root, "job_final_report_publication", "final_report_publications")
 
 
 def policy_for_run(run_root: Path) -> ExceptionPolicy | None:
@@ -606,39 +702,139 @@ def policy_for_run(run_root: Path) -> ExceptionPolicy | None:
 
 @dataclass(frozen=True)
 class TrackerExceptions:
-    """The exceptions as the tracker pages apply them: rows known to be hidden, then the matcher itself."""
+    """The exceptions as the tracker pages apply them.
+
+    A page hides exactly what the run recorded as hidden. Only before the review has recorded its decision
+    (a live page of a running review) does the matcher decide from what the row itself says.
+    """
 
     policy: ExceptionPolicy
-    hidden: frozenset[str] = frozenset()         # finding package and claim ids
-    observations: frozenset[str] = frozenset()   # scanner observation ids of hidden leads
+    hidden: frozenset[str] = frozenset()         # finding package, claim and proposition ids
+    observations: frozenset[str] = frozenset()   # scanner observation ids
     marked: Mapping[str, str] = field(default_factory=dict)
+    leads_decided: bool = False
+    findings_decided: bool = False
 
     @classmethod
-    def of(cls, policy: ExceptionPolicy | None, record: Mapping[str, Any] | None = None) -> TrackerExceptions | None:
+    def of(cls, policy: ExceptionPolicy | None, record: Mapping[str, Any] | None = None, *,
+           findings_decided: bool = True) -> TrackerExceptions | None:
+        """What ``record`` lists as hidden; the bare matcher when it was made under another list."""
         if policy is None:
             return None
         if record is None or record["policy"] != policy.view():
             return cls(policy)
-        keys = ("finding_package_id", "claim_id")
+        findings, returned = rows_of(record, "findings"), rows_of(record, "returned_findings")
         entries = {entry.id: entry for entry in policy.exceptions.entries}
-        return cls(policy, frozenset(row[key] for row in rows_of(record, "findings") for key in keys),
-                   frozenset(row["observation_id"] for row in rows_of(record, "leads")),
-                   {row[key]: _marker(entries[row["entry_ids"][0]])
-                    for row in rows_of(record, "returned_findings") for key in keys})
+        return cls(
+            policy,
+            frozenset([*(row[key] for row in findings for key in ("finding_package_id", "claim_id")),
+                       *(row["proposition_id"] for row in rows_of(record, "club_propositions"))]),
+            frozenset([*(row["observation_id"] for row in rows_of(record, "leads")),
+                       *(item for row in findings for item in row["observation_ids"])]),
+            {identity: _marker(entries[row["entry_ids"][0]]) for row in returned
+             for identity in (row["finding_package_id"], row["claim_id"], *row["observation_ids"])},
+            leads_decided=True, findings_decided=findings_decided)
 
-    def decide(self, *, scanner: str | None = None, rule_ids: Iterable[Any] = (), cwes: Iterable[Any] = (),
-               files: Iterable[Any] = (), observation_id: Any = None, identities: Iterable[Any] = ()
-               ) -> tuple[bool, str | None]:
-        """(hidden, expired marker) of one tracker row."""
-        identities = [item for item in identities if isinstance(item, str)]
-        if observation_id in self.observations or any(item in self.hidden for item in identities):
-            return True, None
-        marker = next((self.marked[item] for item in identities if item in self.marked), None)
-        decision = self.policy.decide(Fact(
-            tuple((scanner, rule_names(scanner, str(rule))) for rule in rule_ids) if scanner else (),
-            frozenset(str(item) for item in cwes if item),
-            tuple((_file(item),) for item in files if isinstance(item, str) and item)))
-        return decision.hidden, _marker(decision.expired) if decision.expired is not None else marker
+    @classmethod
+    def for_run(cls, run_root: Path) -> TrackerExceptions | None:
+        """For a reader outside a job: what the run itself recorded last."""
+        policy = policy_for_run(run_root)
+        if policy is None:
+            return None
+        report = report_record(run_root)
+        if report is not None and report["policy"] == policy.view():
+            return cls.of(policy, report)
+        return cls.of(policy, review_record(run_root), findings_decided=False)
+
+    @classmethod
+    def during_review(cls, policy: ExceptionPolicy | None,
+                      excluded_leads: Mapping[str, Any] | None) -> TrackerExceptions | None:
+        """For the running review: the leads it has already set aside (``excluded-leads.json``)."""
+        if policy is None or excluded_leads is None:
+            return None if policy is None else cls(policy)
+        return cls(policy, observations=frozenset(
+            str(row["lead_id"]) for row in excluded_leads.get("leads") or () if row.get("exclusion") == ACCEPTED_RISK),
+            leads_decided=True)
+
+
+def review_exceptions_record(unit: Any, scope: AcceptedScope, collection: Any) -> dict[str, Any] | None:
+    """The record the inference review publishes: what it did not give to a model."""
+    from appsec_review.jobs.bound_artifacts import read_bound_json
+
+    policy = job_policy(unit)
+    if policy is None:
+        return None
+    club = unit.outputs.get("club_verification.verify_propositions") or {}
+    preverified = read_bound_json(unit.job.run_root, club["preverified"]) if club.get("preverified") else {}
+    return build_record(unit.job.run_id, policy, leads=lead_rows(scope, collection.excluded, policy),
+                        propositions=preverified.get("accepted_risk_propositions", ()))
+
+
+def review_tracker_exceptions(unit: Any) -> TrackerExceptions | None:
+    """What the tracker pages of the running inference review apply."""
+    from appsec_review.jobs.bound_artifacts import read_bound_json
+
+    policy = job_policy(unit)
+    if policy is None:
+        return None
+    reference = (getattr(unit, "outputs", {}).get("packages.assemble_lead_packages") or {}).get("excluded_leads")
+    return TrackerExceptions.during_review(
+        policy, read_bound_json(unit.job.run_root, reference) if reference else None)
+
+
+def keep_hits(exceptions: TrackerExceptions | None, hits: Sequence[Any]) -> list[Any]:
+    """Scanner alerts a tracker page may show; an alert whose exception expired says so."""
+    if exceptions is None:
+        return list(hits)
+    kept = []
+    for hit in hits:
+        decision = exceptions.policy.decide(Fact(
+            ((hit.scanner, rule_names(hit.scanner, hit.rule_id)),), frozenset({hit.cwe_id} if hit.cwe_id else ()),
+            ((hit.path,),) if hit.path else ()))
+        if hit.observation_id in exceptions.observations or (decision.hidden and not exceptions.leads_decided):
+            continue
+        marker = exceptions.marked.get(hit.observation_id) or (decision.expired and _marker(decision.expired))
+        kept.append(replace(hit, message=f"{hit.message} {marker}") if marker else hit)
+    return kept
+
+
+def keep_dependencies(exceptions: TrackerExceptions | None, rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Vulnerable dependencies a tracker page may show: hidden once every alert behind one is hidden."""
+    if exceptions is None:
+        return list(rows)
+    kept = []
+    for row in rows:
+        ids = set(row["observation_ids"])
+        decision = exceptions.policy.decide(Fact(
+            (("", frozenset(row["rule_ids"])),), frozenset({row["cwe_id"]} if row["cwe_id"] else ()),
+            ((row["path"],),) if row["path"] else ()))
+        if ids <= exceptions.observations if ids and exceptions.leads_decided else decision.hidden:
+            continue
+        kept.append({**row, "message": f"{row['message']} {_marker(decision.expired)}"} if decision.expired else row)
+    return kept
+
+
+def keep_rows(exceptions: TrackerExceptions | None, rows: Sequence[dict[str, Any]], text: str) -> list[dict[str, Any]]:
+    """Claims and propositions a tracker page may show; ``text`` names the column that carries the marker."""
+    if exceptions is None:
+        return list(rows)
+    kept = []
+    for row in rows:
+        identities = [row.get(key) for key in ("finding_package_id", "claim_id", "proposition_id")]
+        if any(item in exceptions.hidden for item in identities if item):
+            continue
+        marker = next((exceptions.marked[item] for item in identities if item in exceptions.marked), None)
+        if not exceptions.findings_decided:
+            files = tuple((_file(str(item)),) for item in row.get("affected_locations") or ())
+            decision = exceptions.policy.decide(Fact(
+                cwes=frozenset({row["cwe_id"]} if row.get("cwe_id") else ()),
+                # The row keeps only the first locations, so a full list may leave some out.
+                subjects=files if len(files) < MAX_ROW_LOCATIONS else ()))
+            if decision.hidden:
+                continue
+            marker = marker or (decision.expired and _marker(decision.expired))
+        kept.append({**row, text: f"{row[text]} {marker}"} if marker else row)
+    return kept
 
 
 def _file(location: str) -> str:
@@ -647,8 +843,10 @@ def _file(location: str) -> str:
 
 
 __all__ = [
-    "ACCEPTED_RISK", "Decision", "ExceptionPolicy", "ExceptionView", "Fact", "RECORD_MARKDOWN", "RECORD_NAME",
-    "SCHEMA", "TrackerExceptions", "build_record", "entry_matches", "gate_view", "job_policy", "keep_propositions",
-    "lead_rows", "marked_title", "partition_leads", "policy_for", "policy_for_run", "prior_rows", "render_record",
-    "review_record", "rows_of", "rule_names", "run_date",
+    "ACCEPTED_RISK", "Decision", "ExceptionPolicy", "ExceptionView", "FROM_RUN", "Fact", "RECORD_MARKDOWN",
+    "RECORD_NAME", "SCHEMA", "TrackerExceptions", "build_record", "entry_matches", "gate_review_record", "gate_view",
+    "job_policy", "keep_dependencies", "keep_hits", "keep_propositions", "keep_rows", "lead_rows", "marked_title",
+    "partition_leads", "policy_for", "policy_for_run", "prior_rows", "pruned", "pruned_lean", "render_record",
+    "report_record", "review_exceptions_record", "review_record", "review_tracker_exceptions", "rows_of", "rule_names",
+    "run_date", "shown_chains", "shown_gate", "write_record",
 ]

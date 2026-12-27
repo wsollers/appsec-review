@@ -29,7 +29,7 @@ from dataclasses import dataclass, field, replace
 import math
 from pathlib import PurePosixPath
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from appsec_review.indexing.products_base import AcceptedShards
 from appsec_review.indexing.sast import (
@@ -47,6 +47,9 @@ from appsec_review.review.lead_filters import STYLISTIC, LeadFilters, StylisticR
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.scope import AcceptedScope, ScopeGap, sorted_gaps
 from appsec_review.review.secret_redaction import redact_message
+
+if TYPE_CHECKING:
+    from appsec_review.review.risk_exceptions import ExceptionPolicy
 
 SECRET_CWE = "CWE-798"       # rule-level mapping of the ``secret`` family: use of hard-coded credentials
 ARTIFACT_FINDING, ARTIFACT_SUMMARY = RECORD_KIND_FINDING, RECORD_KIND_SUMMARY
@@ -359,11 +362,12 @@ class ExcludedLead:
     """A normalized lead the review lanes do not reason over, and why; a scope decision, never a gap."""
 
     lead: Lead
-    reason: str                 # a non-first-party disposition (vendored, sdk, generated, test) or ``stylistic``
-    detail: str                 # the matching disposition glob or stylistic rule class
+    # A non-first-party disposition (vendored, sdk, generated, test), ``stylistic`` or ``accepted_risk``.
+    reason: str
+    detail: str                 # the matching disposition glob, stylistic rule class or risk exception
 
     def __post_init__(self) -> None:
-        if self.reason not in EXCLUSION_REASONS:
+        if self.reason not in (*EXCLUSION_REASONS, ACCEPTED_RISK):
             raise ValueError(f"unknown lead exclusion reason: {self.reason}")
 
     def record(self) -> dict[str, Any]:
@@ -371,6 +375,7 @@ class ExcludedLead:
                 "path": self.lead.path, "scanner": self.lead.scanner, "rule_id": self.lead.rule_id}
 
 
+ACCEPTED_RISK = "accepted_risk"           # an active entry of the operator's risk exceptions list
 EXCLUSION_REASONS = (*EXCLUDED_DISPOSITIONS, STYLISTIC)
 
 
@@ -387,7 +392,8 @@ class LeadCollection:
 
     def exclusion_counts(self) -> dict[str, int]:
         found = Counter(item.reason for item in self.excluded)
-        return {reason: found[reason] for reason in EXCLUSION_REASONS}
+        return {reason: found[reason] for reason in (*EXCLUSION_REASONS, ACCEPTED_RISK)
+                if reason != ACCEPTED_RISK or found[reason]}
 
     def counts(self) -> dict[str, dict[str, int]]:
         found: dict[str, Counter[str]] = {family: Counter() for family in FAMILIES}
@@ -947,13 +953,14 @@ def _bounded_owasp_lead_gaps(scope_key: str, assessment_gaps: Sequence[Any]) -> 
 
 
 def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None = None, *,
-                  filters: LeadFilters | None = None) -> LeadCollection:
+                  filters: LeadFilters | None = None, exceptions: ExceptionPolicy | None = None) -> LeadCollection:
     """Normalize every accepted lead of every family; absent families are gaps, not empty.
 
     ``triage`` (lead identity -> :class:`LeadTriage`, from ``review.lead_triage``) attaches the audited assessed
     severity of leads the scanner left ``unknown``. Without it every lead is exactly as the scanner reported it.
     ``filters`` (``settings.lead_filters``) names the stylistic rule classes; leads outside the scope's
     first-party disposition or matching a class go to ``LeadCollection.excluded`` (see :func:`scope_leads`).
+    ``exceptions`` moves leads the operator accepted as known risks there too (``review.risk_exceptions``).
     """
     gaps: list[ScopeGap] = []
     available: dict[str, bool] = {}
@@ -1171,6 +1178,9 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
     if audit is not None:
         _compare_correlation_audit(audit, sast_classified)
     ordered, excluded = scope_leads(scope, (leads[key] for key in sorted(leads)), filters or LeadFilters())
+    if exceptions is not None:
+        from appsec_review.review.risk_exceptions import partition_leads
+        ordered, excluded = partition_leads(scope, ordered, excluded, exceptions)
     if triage is not None:
         ordered = tuple(with_triage(lead, triage.get(lead.observation_id)) for lead in ordered)
     return LeadCollection(ordered, sorted_gaps(gaps), available, audit, correlation_shards,
