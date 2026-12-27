@@ -276,6 +276,16 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_inference_security_review', ('settings', 'decision_audit', 'page_size'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'decision_audit', 'shard_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'decision_audit', 'shard_records'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'admit_not_real'), category='coverage', value_type='boolean'),
+    OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'admit_true_but_harmless'), category='coverage', value_type='boolean'),
+    OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'admit_undecided'), category='coverage', value_type='boolean'),
+    OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'batch_size'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'enabled'), category='coverage', value_type='boolean'),
+    OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'max_context_lines'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'max_excerpt_lines'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'max_function_lines'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'model_profile'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'outage_fallback_model'), category='coverage', value_type='identifier_or_empty'),
     OperationalSetting('job_inference_security_review', ('settings', 'hunting', 'agents'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'hunting', 'brief_bounds', 'max_files'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'hunting', 'brief_bounds', 'max_functions'), category='coverage', value_type='positive_integer'),
@@ -289,6 +299,15 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'default', 'max_queries'), category='coverage', value_type='nonnegative_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'default', 'max_turns'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'default', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'first_check', 'max_input_tokens'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'first_check', 'max_output_tokens'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'first_check', 'max_queries'), category='coverage', value_type='nonnegative_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'first_check', 'max_turns'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'first_check', 'model'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'first_check', 'provider'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'first_check', 'reasoning'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'first_check', 'thinking_min_output_tokens'), category='coverage', value_type='nonnegative_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'first_check', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'planner', 'max_input_tokens'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'planner', 'max_output_tokens'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'planner', 'max_queries'), category='coverage', value_type='nonnegative_integer'),
@@ -346,7 +365,6 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_inference_security_review', ('settings', 'teams', 'review_teams'), category='execution', value_type='positive_integer_or_auto'),
     OperationalSetting('job_inference_security_review', ('settings', 'triage', 'batch_size'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'triage', 'max_excerpt_lines'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_inference_security_review', ('settings', 'triage', 'max_leads'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'triage', 'max_reason_chars'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_language_build', ('settings', 'go', 'diagnostic_tail_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_language_build', ('settings', 'jvm', 'diagnostic_tail_bytes'), category='coverage', value_type='positive_integer'),
@@ -832,6 +850,7 @@ RETIRED_OPERATIONAL_SETTINGS: tuple[OperationalSetting, ...] = (
     OperationalSetting('job_inference_security_review', ('settings', 'attack_chains', 'max_challenge_cells'), category='coverage', value_type='nonnegative_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'attack_chains', 'max_queries'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'attack_chains', 'max_turns'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'triage', 'max_leads'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_language_build', ('settings', 'artifact_count_limit'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_language_build', ('settings', 'wasm', 'workspace_file_limit'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_openvex_export', ('settings', 'max_artifact_bytes'), category='coverage', value_type='positive_integer'),
@@ -931,6 +950,9 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float] = {
     ('jobs', 'job_threat_model_generation', 'settings', 'max_tm7_threats'): 4000,
     ('jobs', 'job_threat_model_generation', 'settings', 'max_core_bundle_kb'): 6144,
     ('turn_limits', 'response_remediation_attempts'): 3,
+    ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'admit_true_but_harmless'): True,
+    ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'admit_not_real'): False,
+    ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'outage_fallback_model'): "",
 }
 
 
@@ -981,6 +1003,30 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             "max_reason_bytes": 4096,
             "max_change_chars": 128,
         },
+        # A run frozen before the first check had none: the same as a section that is switched off.
+        ("jobs", "job_inference_security_review", "settings", "first_check"): {
+            "enabled": False,
+            "admit_true_but_harmless": True,
+            "admit_undecided": True,
+            "admit_not_real": False,
+            "outage_fallback_model": "",
+            "batch_size": 10,
+            "model_profile": "first_check",
+            "max_function_lines": 160,
+            "max_excerpt_lines": 80,
+            "max_context_lines": 400,
+        },
+        ("jobs", "job_inference_security_review", "settings", "models", "first_check"): {
+            "provider": "claude-cli",
+            "model": "claude-haiku-5-5",
+            "reasoning": "medium",
+            "max_input_tokens": 128_000,
+            "max_output_tokens": 32_000,
+            "max_queries": 0,
+            "max_turns": 1,
+            "timeout_seconds": TimeoutSettings().quick_model_seconds,
+            "thinking_min_output_tokens": 4096,
+        },
     }
 
 
@@ -989,6 +1035,10 @@ def _valid_operational_value(setting: OperationalSetting, value: Any) -> bool:
         return isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*[mg]", value) is not None
     if setting.value_type == "boolean":
         return type(value) is bool
+    if setting.value_type == "identifier_or_empty" and value == "":
+        return True
+    if setting.value_type in {"identifier", "identifier_or_empty"}:
+        return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", value) is not None
     if setting.value_type == "model_list":
         from .inference_settings import valid_model_list
         return valid_model_list(value)

@@ -544,6 +544,7 @@ def _collect_lane_llm_calls(
     counts: dict[str, Any] = {
         "lead_review": 0,
         "lead_triage": 0,
+        "lead_first_check": 0,
         "club": 0,
         "club_verifier": 0,
         "hunt_review": 0,
@@ -613,6 +614,9 @@ def _collect_lane_llm_calls(
     lt_doc = safe_read_json(isr_att.out_dir / "lead_triage" / "lead-triage.json")
     if isinstance(lt_doc, Mapping) and isinstance(lt_doc.get("counts"), Mapping):
         counts["lead_triage"] = int(lt_doc["counts"].get("model_calls") or 0)
+        first_check = lt_doc.get("first_check")
+        if isinstance(first_check, Mapping) and isinstance(first_check.get("counts"), Mapping):
+            counts["lead_first_check"] = int(first_check["counts"].get("model_calls") or 0)
     hp_plan = safe_read_json(isr_att.out_dir / "review_packages" / "hunt-plan.json")
     if isinstance(hp_plan, Mapping) and isinstance(hp_plan.get("attempts"), list):
         counts["hunt_plan"] = len(hp_plan["attempts"])
@@ -1994,6 +1998,7 @@ def build_hunt_blind_tracker(
             "sast_corroborated_real_issues": sast_real,
             "llm_calls": lead_calls,
             "triage_llm_calls": int(llm_counts["lead_triage"]),
+            "first_check_llm_calls": int(llm_counts["lead_first_check"]),
             "input_tokens": int(llm_counts.get("lead_input_tokens") or 0) or None,
             "output_tokens": int(llm_counts.get("lead_output_tokens") or 0) or None,
             "calls_per_real_issue": _calls_per_real(lead_calls, sast_real),
@@ -2284,6 +2289,8 @@ def _render_hunt_blind_html(
     lead_calls_disp = (
         f'<b>{l_sast["llm_calls"]}</b>'
         + (f'<br><small class="muted">+{l_sast["triage_llm_calls"]} triage</small>' if l_sast["triage_llm_calls"] else "")
+        + (f'<br><small class="muted">+{l_sast["first_check_llm_calls"]} first check</small>'
+           if l_sast.get("first_check_llm_calls") else "")
     )
     hunt_calls_disp = (
         f'<b>{l_hunt["llm_calls"]}</b>'

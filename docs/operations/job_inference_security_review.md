@@ -64,25 +64,25 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `adjudicate` | `adjudicate.apply_policy` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1442) |
-| `attack_chains` | `attack_chains.compose_candidates` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1505) |
-| `attack_chains` | `attack_chains.refute_edges` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1527) |
-| `attack_chains` | `attack_chains.verify_weakest_links` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1527) |
-| `club_verification` | `club_verification.verify_propositions` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1894) |
-| `completeness` | `completeness.audit` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1572) |
-| `hunt_review` | `hunt_review.teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1304) |
-| `lead_review` | `lead_review.teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1304) |
-| `merge` | `merge.claims` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1410) |
-| `packages` | `packages.assemble_hunt_packages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L960) |
-| `packages` | `packages.assemble_lead_packages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L960) |
-| `packages` | `packages.plan_hunt_campaign` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L697) |
-| `publication` | `publication.compare_approved_questions` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1642) |
-| `publication` | `publication.publish_claim_ledger` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1607) |
-| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1680) |
-| `scope` | `scope.accept_manifest` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L576) |
-| `scope` | `scope.assemble_scope` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L630) |
-| `scoring` | `scoring.score_claims` | 1 | `inference_score` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1469) |
-| `triage` | `triage.lead_severity` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L643) |
+| `adjudicate` | `adjudicate.apply_policy` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1461) |
+| `attack_chains` | `attack_chains.compose_candidates` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1525) |
+| `attack_chains` | `attack_chains.refute_edges` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1547) |
+| `attack_chains` | `attack_chains.verify_weakest_links` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1547) |
+| `club_verification` | `club_verification.verify_propositions` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1915) |
+| `completeness` | `completeness.audit` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1592) |
+| `hunt_review` | `hunt_review.teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1309) |
+| `lead_review` | `lead_review.teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1309) |
+| `merge` | `merge.claims` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1422) |
+| `packages` | `packages.assemble_hunt_packages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1017) |
+| `packages` | `packages.assemble_lead_packages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1017) |
+| `packages` | `packages.plan_hunt_campaign` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L757) |
+| `publication` | `publication.compare_approved_questions` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1662) |
+| `publication` | `publication.publish_claim_ledger` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1627) |
+| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1701) |
+| `scope` | `scope.accept_manifest` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L602) |
+| `scope` | `scope.assemble_scope` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L656) |
+| `scoring` | `scoring.score_claims` | 1 | `inference_score` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1488) |
+| `triage` | `triage.lead_severity` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L669) |
 
 ### Accepted input declarations
 
@@ -234,7 +234,8 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
     "max_retrieval_queries": 40000,
     "max_window_lines": 240,
     "min_requests_per_turn": 1,
-    "timeout_seconds": 28800
+    "stage_stall_seconds": "stage_stall",
+    "timeout_seconds": 0
   },
   "models": {
     "default": {
@@ -246,7 +247,18 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
       "provider": "claude-cli",
       "reasoning": "high",
       "thinking_min_output_tokens": 4096,
-      "timeout_seconds": 600
+      "timeout_seconds": "detailed_model"
+    },
+    "first_check": {
+      "max_input_tokens": 128000,
+      "max_output_tokens": 32000,
+      "max_queries": 0,
+      "max_turns": 1,
+      "model": "claude-haiku-5-5",
+      "provider": "claude-cli",
+      "reasoning": "medium",
+      "thinking_min_output_tokens": 4096,
+      "timeout_seconds": "quick_model"
     },
     "planner": {
       "max_input_tokens": 128000,
@@ -257,7 +269,7 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
       "provider": "claude-cli",
       "reasoning": "high",
       "thinking_min_output_tokens": 4096,
-      "timeout_seconds": 900
+      "timeout_seconds": "detailed_model"
     },
     "triage": {
       "max_input_tokens": 64000,
@@ -268,7 +280,7 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
       "provider": "claude-cli",
       "reasoning": "medium",
       "thinking_min_output_tokens": 4096,
-      "timeout_seconds": 600
+      "timeout_seconds": "quick_model"
     },
     "verifier": {
       "max_input_tokens": 128000,
@@ -279,7 +291,7 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
       "provider": "claude-cli",
       "reasoning": "high",
       "thinking_min_output_tokens": 4096,
-      "timeout_seconds": 600
+      "timeout_seconds": "detailed_model"
     }
   },
   "retry": {
@@ -328,7 +340,6 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
     "batch_size": 20,
     "enabled": true,
     "max_excerpt_lines": 24,
-    "max_leads": 5000,
     "max_reason_chars": 200,
     "model_profile": "triage",
     "rules": [
@@ -1303,7 +1314,10 @@ See the [job handler](../../src/appsec_review/jobs/job_inference_security_review
    configured off, publish the disabled triage record without invoking a model.
 2. Otherwise collect in-scope unknown-severity leads, resolve bounded accepted source lines and run the
    audited severity triager with pinned CWE context and guidance.
-3. Reuse only valid triage receipts. Unresolved leads stay unknown with a named coverage gap;
+3. With `first_check` on, ask about every in-scope lead that admission would leave out
+   ([first check](lead-severity-triage.md#first-check-of-the-leads-left-out)): one that looks real is admitted, one that needs more
+   context gets a second look and is admitted when it stays undecided, one without an answer is recorded as unchecked. Excluded test and style leads are not sent.
+4. Reuse only valid triage receipts. Unresolved leads stay unknown with a named coverage gap;
    triage affects routing, not claim confirmation.
 
 ### `packages`
@@ -1480,7 +1494,7 @@ flowchart LR
   indexes["jobs/<upstream>/*/current/out/ (SQLite shards)"] --> scope
   club["jobs/job_independent_review_club/*/current/out/ (optional)"] --> bridge["club_verification.verify_propositions: parallel blind verifier + SAST-blind reanalysis"]
   scope --> bridge
-  scope --> triage["triage.lead_severity: 4x parallel + binary-hardening-rules/1 + YAML/HCL/Dockerfile excerpts"]
+  scope --> triage["triage.lead_severity: parallel severity triage + binary-hardening-rules/1 + YAML/HCL/Dockerfile excerpts, then first check"]
   triage --> plan["packages.plan_hunt_campaign: unclamped multi-wave plan or rank fallback"]
   plan --> lp["packages.assemble_lead_packages (max_leads_per_package=16)"]
   plan --> hp["packages.assemble_hunt_packages (max_operations_per_hunt_package=10)"]
@@ -1601,7 +1615,8 @@ See [jobs and runtime](../architecture/jobs-and-runtime.md),
 ## Model usage
 
 [lead_triager](../generated/guidance.md#roles-lead_triager) uses
-[generalist](../generated/guidance.md#personas-generalist) for unknown-severity routing.
+[generalist](../generated/guidance.md#personas-generalist) for unknown-severity routing;
+[lead_first_checker](../generated/guidance.md#roles-lead_first_checker) takes the first look at the leads admission leaves out.
 [red_team_analyst](../generated/guidance.md#roles-red_team_analyst) uses the package's routed
 persona/stack for lead lenses; [hypothesis_hunter](../generated/guidance.md#roles-hypothesis_hunter)
 uses deterministic strategy/persona panel pairs for hunts. Selection follows accepted CWE/tags,

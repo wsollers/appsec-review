@@ -3648,6 +3648,20 @@ max_turns = 1
 timeout_seconds = "quick_model"
 thinking_min_output_tokens = 4096
 
+# First check (settings.first_check): one short, tool-free turn per batch of leads admission leaves out. Its own
+# profile, so the model can change without touching the severity turns; it stays cheap in every tier.
+# max_queries must stay 0: the first check grants no retrieval.
+[jobs.job_inference_security_review.settings.models.first_check]
+provider = "claude-cli"
+model = "claude-haiku-5-5"
+reasoning = "medium"
+max_input_tokens = 128000
+max_output_tokens = 32000
+max_queries = 0
+max_turns = 1
+timeout_seconds = "quick_model"
+thinking_min_output_tokens = 4096
+
 # Independent verification on a second model (T-5055, owner decision 2026-11-16). With every role on one model,
 # verification.require_distinct_model_for_ship_blocking published every ship-blocking finding as
 # ship_blocking_pending_distinct_verification and the attack-chain weakest-link verifier never launched
@@ -3759,6 +3773,8 @@ derived_continuity = ["same_native_executable"]
 # rewritten; the assessed severity only orders and admits leads and never feeds scoring, ship-block or claim
 # states. A lead nothing decides stays unknown with a named gap. enabled = false restores the earlier behaviour.
 # Editing a row, the bounds or the profile changes every triage fingerprint, so cached results are not reused.
+# Every lead the table and the catalog leave undecided gets a model turn, highest risk first; there is no lead
+# limit (triage.max_leads is retired: accepted in frozen configurations, without effect).
 # Hunting campaign plan (review protocol v3 section 4, D20 to D25; T-5030 first piece; review/hunt_plan.py). A
 # hunt_planner cell on models.<planner_profile> receives one bounded, deterministic attack-surface brief (components
 # and stack, first-party files with complexity points, lead density and facets, the function inventory, entry
@@ -3784,11 +3800,37 @@ max_functions = 400
 max_files = 120
 max_leads = 60
 
+# First check (docs/operations/lead-severity-triage.md, review/lead_first_check.py). Every in-scope lead that
+# lead_admission, the KEV rule and the exploration reserve leave out gets one cheap look before it is set aside:
+# looks_real (admitted with the reason first_check_looks_real), true_but_harmless (admitted with the reason
+# first_check_true_but_harmless), does_not_look_real (stays out), or needs_more_context, which gets one second look
+# at more accepted source. A lead that stays undecided is admitted
+# with the reason first_check_undecided, or first_check_no_source when it points at no source text. A failed or
+# missing answer is asked again in smaller batches and then recorded as unchecked, never as rejected. There is no
+# lead limit: the queue (KEV-listed, then severity) is worked through in batches until it is empty. The line bounds
+# limit one lead's evidence; a shortened excerpt is a named gap. The model is the profile "first_check".
+# admit_true_but_harmless = false keeps the harmless leads out, with that reason on record.
+# admit_undecided = false keeps out the undecided leads whose own code was shown whole; undecided leads without
+# source, or with only a part of it, are always admitted. admit_not_real = true admits the does_not_look_real leads
+# too, with the reason first_check_does_not_look_real. enabled = false leaves all those leads out unseen, as before.
+# outage_fallback_model answers the remaining leads when the profile's model cannot be reached any more; a refusal or
+# a rate limit is no outage. "" = none: the job stops, and a restart asks only for the leads without an answer.
+[jobs.job_inference_security_review.settings.first_check]
+enabled = true
+admit_true_but_harmless = true
+admit_undecided = true
+admit_not_real = false
+outage_fallback_model = ""
+batch_size = 10
+model_profile = "first_check"
+max_function_lines = 160
+max_excerpt_lines = 80
+max_context_lines = 400
+
 [jobs.job_inference_security_review.settings.triage]
 enabled = true
 batch_size = 20
 model_profile = "triage"
-max_leads = 5000
 max_excerpt_lines = 24
 max_reason_chars = 200
 # lead-severity-rules/1. scanner is the tool id without its "tool-" prefix; rule "*" is every rule of the

@@ -105,7 +105,7 @@ def test_triage_rows_name_the_answering_model_also_when_the_result_is_reused(tmp
                 settings=triage_support._settings(), infer=models, read_excerpt=triage_support._reader,
                 profile=ModelProfileSettings("copilot-sdk", ASKED, "high", 32_000, 1_400, 0, 2, 60),
                 reference=None, guidance=triage_support.GUIDANCE, schemas=triage_support.SCHEMAS, shared=owner,
-                max_workers=1)
+                slots=lambda _live, _waiting: 1)
 
     first, second = triage(), triage()
     assert models.asked == [ASKED, NEON, HELIUM]

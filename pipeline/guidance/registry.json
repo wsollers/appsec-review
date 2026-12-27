@@ -468,6 +468,25 @@
       ],
       "tools": []
     },
+    "lead_first_checker": {
+      "responsibility": "Look once at each scanner lead that admission would leave out and say whether it looks real, is true but harmless, does not look real, or needs more context.",
+      "path": "pipeline/prompt-fragments/roles/lead_first_checker.md",
+      "lens": "skeptical",
+      "output_schema": "lead-first-check-result",
+      "outputs": [],
+      "prohibited": [
+        "accept_claim",
+        "execute_code",
+        "override_score",
+        "propose_claim",
+        "read_target_guidance",
+        "refute_claim",
+        "request_unlisted_tool",
+        "set_claim_state",
+        "widen_scope"
+      ],
+      "tools": []
+    },
     "bounded_comparator": {
       "responsibility": "Compare one approved property and countercase against only the supplied source excerpts.",
       "path": "pipeline/prompt-fragments/roles/bounded_comparator.md",
@@ -896,6 +915,9 @@
       },
       "lead_severity": {
         "path": "pipeline/guidance/tasks/inference-security-review/lead_severity.md"
+      },
+      "lead_first_check": {
+        "path": "pipeline/guidance/tasks/inference-security-review/lead_first_check.md"
       },
       "compare_approved_question": {
         "path": "pipeline/guidance/tasks/inference-security-review/compare_approved_question.md"

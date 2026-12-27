@@ -135,8 +135,11 @@ def test_copilot_prod_opus_5_6_profile_sizing_preflight_and_operator_parity() ->
         for job_id in ("job_lean_proposition_freeze", "job_lean_statement_check", "job_lean_determination")
     } | {("inference", "used only after a refusal")}
     assert {m["provider"] for m in models} == {"copilot-sdk"}
-    assert {m["model"] for m in models} == {"claude-opus-5.6", "gemini-4-hydrogen", "claude-sonnet-5.5"}
-    assert {m["model"] for m in req_models} == {"claude-opus-5.6", "gemini-4-hydrogen"}
+    # claude-haiku-5.5 only takes the first check of the leads that admission leaves out.
+    assert [m["setting"] for m in models if m["model"] == "claude-haiku-5.5"] == ["settings.models.first_check"]
+    assert {m["model"] for m in models} == {"claude-opus-5.6", "gemini-4-hydrogen", "claude-sonnet-5.5",
+                                            "claude-haiku-5.5"}
+    assert {m["model"] for m in req_models} == {"claude-opus-5.6", "gemini-4-hydrogen", "claude-haiku-5.5"}
     assert [(m["job_id"], m["setting"]) for m in models if m["model"] == "gemini-4-hydrogen"] == [
         ("job_inference_security_review", "settings.models.fallback"),
     ]

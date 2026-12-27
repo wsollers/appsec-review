@@ -798,6 +798,32 @@ Jobs: `job_inference_security_review`.
 }
 ```
 
+## roles lead_first_checker
+
+Jobs: `job_inference_security_review`.
+
+```json
+{
+  "lens": "skeptical",
+  "output_schema": "lead-first-check-result",
+  "outputs": [],
+  "path": "pipeline/prompt-fragments/roles/lead_first_checker.md",
+  "prohibited": [
+    "accept_claim",
+    "execute_code",
+    "override_score",
+    "propose_claim",
+    "read_target_guidance",
+    "refute_claim",
+    "request_unlisted_tool",
+    "set_claim_state",
+    "widen_scope"
+  ],
+  "responsibility": "Look once at each scanner lead that admission would leave out and say whether it looks real, is true but harmless, does not look real, or needs more context.",
+  "tools": []
+}
+```
+
 ## roles lead_triager
 
 Jobs: `job_inference_security_review`.

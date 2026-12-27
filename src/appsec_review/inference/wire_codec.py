@@ -18,6 +18,7 @@ from .request import ModelRequest, ReviewModelRequest
 _OWASP_TURN_SCHEMA = "appsec-review/owasp-assessment-turn/1"
 _OWASP_STAGE_SCHEMA = "appsec-review/owasp-review-stage/1"
 _LEAD_TRIAGE_SCHEMA = "appsec-review/lead-triage-result/1"
+_LEAD_FIRST_CHECK_SCHEMA = "appsec-review/lead-first-check-result/1"    # the same findings/lead_ids/items envelope
 _WORKER_TURN_SCHEMA = "appsec-review/worker-turn/1"
 _POST_BUILD_PROPOSAL_SCHEMA = "appsec-review/build-security-inference-proposal/1"
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -1274,7 +1275,7 @@ def encode_request_for_wire(
     holder = {"task_input": dict(request.task_input), "transcript": [dict(t) for t in request.transcript]}
     if request.schema in {_OWASP_TURN_SCHEMA, _OWASP_STAGE_SCHEMA}:
         holder = _encode_owasp_prompt(holder, codec)
-    elif request.schema == _LEAD_TRIAGE_SCHEMA:
+    elif request.schema in {_LEAD_TRIAGE_SCHEMA, _LEAD_FIRST_CHECK_SCHEMA}:
         holder = _encode_lead_triage_prompt(holder, codec)
     elif request.role == "remediation_reviewer":
         holder = _encode_remediation_reviewer_prompt(holder, codec)
