@@ -188,6 +188,44 @@ Every change is a `CAPACITY_CHANGED` entry in the pipeline log with its reason a
 
 All three are execution settings, so they can change on a continued run.
 
+### Pools for tools, SQLite files and containers
+
+These pools are sized by `runtime/host_sizing.py` from the dispatcher's readings. A laptop gets fewer
+workers than a workstation, and a server gets more. The smallest of these limits decides, and one worker
+always runs:
+
+| Limit | Rule |
+|---|---|
+| work | No more workers than items. |
+| cap | The most workers of this kind; see below. |
+| processors | Half of what the process may use (its affinity or its container's limit). |
+| free processors | Half of the idle ones, but never less than an eighth of all, because up to eight long steps run at once. |
+| memory | Half of the total less the floor and the reserve, divided by the memory per worker. |
+| free memory | What is free now, less what other processes have just started. When nothing is left, a pool gives up one worker. |
+
+| Kind of work | Memory per worker | Cap | Pools |
+|---|---|---|---|
+| SQLite files, in threads | 256 MiB | 8 | checking index shards |
+| Hashing, in threads | 32 MiB | 8 | validation snapshot |
+| Reader processes | 512 MiB | 8 | alternate CPG readers |
+| Python code, in threads | 512 MiB | 4 | binary inspection |
+| Tool processes and containers | 512 MiB | 4 | Git readers, debug symbols, dossier and final report PDFs |
+
+Measured, in 36 runs on 16-processor and 24-processor machines: SQLite and hashing workers use up to one
+core each (up to 3.6 cores with 4 threads); 8 threads of Python parsing together use one core; a parser
+container uses at most one core. **Assumed:** all memory figures, and that the kinds with a cap of 8
+still gain between 4 and 8 workers. The caps of 4 are the numbers used before.
+
+Shard checks, binary inspection and PDF rendering ask again before each item and every second, so they
+follow other steps that start or finish. The other pools decide once, when they start.
+The decision is a `WORKERS_CHOSEN` entry in the pipeline log ([telemetry](../architecture/telemetry.md#memory-and-worker-counts)).
+A worker count changes only the time a step takes. It is not part of a job's configuration, input
+identity or output, so a run can continue on another machine.
+
+`workers`, `concurrency` and other counts in the configuration are not changed by this. To see which
+memory limits and CodeQL settings fit a machine, run
+[`scripts/host-limits.sh`](operator-scripts.md#host-limits).
+
 ## Remaining material boundaries
 
 * CodeQL step/task workers remain fixed at one; use `settings.concurrency`. Structural

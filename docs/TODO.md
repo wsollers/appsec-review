@@ -518,6 +518,8 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5300 | [Answer CPG slice and call-path queries from the shard instead of memory](#t-5300-answer-cpg-slice-and-call-path-queries-from-the-shard-instead-of-memory) | graph | done (2026-12-26, fix/cpg-lookup-index) |
 | T-5301 | [Free the leases of a killed step process or stack](#t-5301-free-the-leases-of-a-killed-step-process-or-stack) | pipeline | open |
 | T-5302 | [Read the pages of a large shard's payload check in order](#t-5302-read-the-pages-of-a-large-shards-payload-check-in-order) | graph | open |
+| T-5303 | [Fit the memory per worker and the caps of 8 to measured runs](#t-5303-fit-the-memory-per-worker-and-the-caps-of-8-to-measured-runs) | pipeline | open |
+| T-5304 | [Size the pools whose worker count comes from the configuration](#t-5304-size-the-pools-whose-worker-count-comes-from-the-configuration) | pipeline | open |
 
 ## Active entries
 
@@ -6904,6 +6906,26 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** look up the endpoints of relations that point outside the shard with an ordered join, or read the index pages in file order before the lookups. Keep the accept and reject results the same.
 - **Done when:** a unit test shows the same results as the present check on good and on corrupted shards, and a measurement on a shard larger than free memory shows a shorter first check.
 - **Refs:** `src/appsec_review/retrieval/index.py` (`_open_relations`, `_validate_payload_database`), `docs/architecture/indexing-and-query-reuse.md`
+
+### T-5303 — Fit the memory per worker and the caps of 8 to measured runs
+
+- **State:** open
+- **Area:** pipeline
+- **Blocks:** T-5304
+- **Why:** `runtime/host_sizing.py` assumes the memory each worker needs, and that SQLite, hashing and reader pools still gain between 4 and 8 workers. The runs it was fitted to held no memory per step.
+- **Scope:** After two completed reviews with `MEMORY_PEAK_MEASURED` and `process_peak_memory_bytes`, collect their rows with `scripts/collect-step-resources.py`, one of them on a machine with 8 GB or less for Linux. Replace the assumed figures, and set each cap where the reading rate stops growing.
+- **Done when:** each number of the `Kind` table names the rows it comes from, and no figure is marked as assumed.
+- **Refs:** `src/appsec_review/runtime/host_sizing.py`, `docs/operations/job-tuning.md`, `scripts/collect-step-resources.py`
+
+### T-5304 — Size the pools whose worker count comes from the configuration
+
+- **State:** open
+- **Area:** pipeline
+- **Blocked by:** T-5303
+- **Why:** step and task `workers`, and counts such as `concurrency` of the parser, static analysis, CodeQL and build jobs, are fixed numbers, so they are the same on a laptop and a server. The loader needs a whole number in three places, and the resolved number is kept with the run.
+- **Scope:** Accept `workers = "auto"` for steps that run independent tool containers or SQLite readers, resolve it when the step starts, and keep the word, not the number, in the resolved configuration. Leave steps with one unit, steps whose order matters and pools of model calls as they are. Parsing in Python threads stays at 4 or less, because more threads used no more than one core.
+- **Done when:** a run configured with `"auto"` has the same job configuration hashes on two machines with different worker counts, and a run frozen before the change still restarts.
+- **Refs:** `src/appsec_review/config/loader.py`, `src/appsec_review/config/operational.py`, `src/appsec_review/runtime/oom_guard.py`, `src/appsec_review/runtime/host_sizing.py`
 
 ## Legacy backlog
 
