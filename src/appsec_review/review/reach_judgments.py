@@ -29,7 +29,7 @@ import time
 from types import SimpleNamespace
 from typing import Any, Protocol
 
-from appsec_review.reachability.query import BASES, View, answer_items, locate, open_programs, view_of
+from appsec_review.reachability.query import BASES, RESULTS, View, answer_items, locate, open_programs, view_of
 from appsec_review.reachability.store import Meter, Program, Progress, publish
 from appsec_review.reachability.sweep import (CERTAIN, HANDED_BACK, HOLDS, POSSIBLE, PROGRAM, Graph, Judgments, run,
                                               sweep)
@@ -208,19 +208,27 @@ def _publish(path: Path, lines: Iterable[Mapping[str, Any]], *, indent: int | No
 
 
 def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str, Any]], output: Path | str, *,
-                       settings: ReachJudgmentSettings, profile: Any, infer: Callable[..., Any],
+                       settings: ReachJudgmentSettings, profile: Any, infer: Callable[..., Any] | None,
                        guidance: TriageGuidance, schemas: Any, sources: FunctionSources,
                        shared: SharedArtifacts | None = None, budget: JobBudget | None = None,
                        slots: Slots = model_slots, max_attempts: int = 2, retry_on_timeout: bool = False,
                        retry_on_provider_error: bool = False, backoff_seconds: Sequence[int] = (),
                        response_remediation_attempts: int | None = None, cache: Path | str | None = None,
-                       progress: Progress | None = None, log: Callable[[str], None] | None = None) -> dict[str, Any]:
+                       progress: Progress | None = None, log: Callable[[str], None] | None = None,
+                       estimate_only: bool = False) -> dict[str, Any]:
     """Decide for each item whether it goes on or is set aside, and write one line per item to ``output``.
 
     ``stores`` and ``items`` are those of ``reachability.query``. The estimate, the questions and the returned summary are
     written beside ``output``. When the model can't be reached, the items that wait for it go on as ``unknown`` and the
     summary says so in ``stopped`` and ``unanswered``; the answers so far are stored and a rerun doesn't pay for them.
+
+    ``estimate_only`` writes the core's answers, the estimate and the first questions, also when the step is switched off,
+    and stops. It makes no call, so ``infer`` can be ``None``. Give it an ``output`` of its own.
     """
+    if estimate_only:
+        infer, budget = _no_call, None
+    elif infer is None:
+        raise ValueError("infer is needed unless estimate_only is set")
     started = time.monotonic()
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -242,9 +250,11 @@ def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str
             programs = open_programs(stores, stack)
             step = _Step(check, sources, items, programs, output, log or _LOG.info)
             views = [view_of(program, sweep(program, cache, progress)) for program in programs]
-            if settings.enabled and any(answer["result"] == "unknown" for answer in answer_items(views, items)):
+            if settings.enabled or estimate_only:
+                step.results = [answer["result"] for answer in answer_items(views, items)]
+            if estimate_only or "unknown" in step.results:
                 views.clear()
-                step.judge(Meter(progress))
+                step.judge(Meter(progress), estimate_only)
                 views = [build.view for build in step.builds]
             summary = step.write(views, started)
         failed = False
@@ -260,6 +270,8 @@ class _Step:
         self.check, self.sources, self.items, self.programs = check, sources, items, programs
         self.settings: Any = check.settings
         self.output, self.log = output, log
+        self.results: list[str] = []                        # per item: the core's answer before any question
+        self.estimate: dict[str, Any] | None = None
         self.builds: list[_Build] = []
         self.places: list[list[tuple[int, int]]] = []       # per item: its functions, as (build, number)
         self.missing: list[bool] = []                       # per item: a build has no function there, and nobody knows why
@@ -270,7 +282,7 @@ class _Step:
         self.base = 0                                       # tokens of a request without questions
 
     # -- the rounds -------------------------------------------------------------------------------------
-    def judge(self, meter: Meter) -> None:
+    def judge(self, meter: Meter, estimate_only: bool = False) -> None:
         self.base = estimated_tokens(self.check.request((), "reach", "size"))
         for program in self.programs:
             program.verify()
@@ -285,6 +297,11 @@ class _Step:
             fresh = self._questions(self._open_steps())
             if not self.rounds:
                 self._estimate(fresh)
+            if estimate_only:
+                for question in fresh:
+                    question.status = question.status or "not_asked"
+                    question.content, question.blocks = {}, ()
+                return
             if fresh:
                 self.rounds += 1
                 self._ask(fresh, f"reach-{self.rounds}")
@@ -608,19 +625,26 @@ class _Step:
             if not size or size >= self.settings.batch_size or used + count > room:
                 calls, size, used = calls + 1, 0, 0
             size, used = size + 1, used + count
-        open_items = [number for number in range(len(self.items)) if not self._reached(number)]
-        gaps = sum(self._gaps(number) for number in open_items)
-        _publish(self._beside("estimate.json"), [{
-            "schema": ESTIMATE, "items": len(self.items), "items_not_reached": len(open_items), "items_kept_in_by_gaps": gaps,
+        states = Counter(self.results)
+        waiting = [number for number, result in enumerate(self.results) if result == "unknown" and not self._reached(number)]
+        judgeable = [number for number in waiting if not self._gaps(number)]
+        gaps = len(waiting) - len(judgeable)
+        at_most = len({subject for number in judgeable for subject in self._rest(number)})
+        self.estimate = {
+            "schema": ESTIMATE, "items": len(self.items), "states": {state: states[state] for state in RESULTS},
+            "items_not_reached": sum(not self._reached(number) for number in range(len(self.items))),
+            "items_kept_in_by_gaps": gaps,
             "level_1_questions": {kind: sum(question.kind == kind for question in questions) for kind in (HAND_BACK, CALL)},
             "level_1_without_source": len(questions) - len(asked),
             "level_1_calls": calls, "level_1_calls_with_all_second_looks": 2 * calls,
             "level_1_input_tokens": sum(tokens) + calls * self.base,
-            "item_questions_at_most": len(open_items) - gaps, "model": self.check.profile.model,
-            "note": "Later levels depend on the answers and are not included. Answers that are stored cost nothing."}], indent=2)
-        self.log(f"reachability questions: {len(self.items)} items, {len(open_items)} not reached yet, {gaps} of them kept in "
+            "item_questions_at_most": at_most, "model": self.check.profile.model,
+            "note": "Level 1 is a lower bound: later levels depend on the answers and are not included. Answers that are "
+                    "stored cost nothing."}
+        _publish(self._beside("estimate.json"), [self.estimate], indent=2)
+        self.log(f"reachability questions: {len(self.items)} items, {states['unknown']} unknown, {gaps} of them kept in "
                  f"by gaps; level 1 has {len(asked)} questions in about {calls} calls, at most {2 * calls} with second "
-                 f"looks; then at most {len(open_items) - gaps} questions about single items")
+                 f"looks; later levels depend on the answers; then at most {at_most} questions about single items")
 
     def write(self, views: Sequence[View], started: float) -> dict[str, Any]:
         states: Counter[str] = Counter()
@@ -679,7 +703,7 @@ class _Step:
         settled = states["model_judged"] + states["set_aside_by_model"]
         calls = self.check.calls
         return {
-            "schema": SUMMARY, "enabled": self.settings.enabled, "items": len(self.items),
+            "schema": SUMMARY, "enabled": self.settings.enabled, "items": len(self.items), "estimate": self.estimate,
             "states": {state: states[state] for state in STATES},
             "questions": {kind: dict(sorted(levels.items())) for kind, levels in kinds.items()}, "rounds": self.rounds,
             "effects": dict(sorted(Counter(question.effect or question.status or "" for question in questions).items())),
@@ -699,6 +723,10 @@ class _Step:
 
 def _no_source() -> None:
     return None
+
+
+def _no_call(*_args: Any, **_options: Any) -> Any:
+    raise AssertionError("an estimate makes no model call")
 
 
 __all__ = ["DECISION", "FunctionSources", "judge_reachability", "load_reach_judgment_guidance"]

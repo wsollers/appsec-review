@@ -338,6 +338,19 @@ both answers and their citations) and `<name>.summary.json`. The settings are in
 `[jobs.job_inference_security_review.settings.reach_judgments]`. With `enabled = false` the decisions are the core's answers
 and no call is made; that is also what runs with an older configuration get.
 
+To see the numbers before anything is paid for, pass `estimate_only=True` (then `infer` can be `None`), or run:
+
+```bash
+python -m appsec_review.review.reach_judgment_estimate --profile <profile> --store server.sqlite --store client.sqlite \
+    --items items.jsonl --source-root <source folder> --output estimate/decisions.jsonl
+```
+
+This writes the core's answers and the estimate and stops, without a model call, even if the step is switched off. The
+first questions are listed with the status `not_asked`. Give it an output of its own. The estimate has the count of each
+answer (`states`), the unknown items that gaps keep in, the questions, calls and tokens of the first level, and the most
+questions about single items that can follow. Later levels depend on the answers, so the first level is a lower bound. If
+`level_1_without_source` is high, `--source-root` is probably not the folder that the paths in the stores start from.
+
 Two answers of one model can share a mistake, and a citation shows which line an answer rests on, not that it is right.
 `set_aside_by_model` items are therefore listed with their questions and can be checked.
 

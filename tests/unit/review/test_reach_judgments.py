@@ -13,7 +13,7 @@ from appsec_review.inference.errors import ProviderError
 from appsec_review.inference.response_contract import compile_request_response_contract
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.reachability import Builder, Edge, Function, Gap, Root
-from appsec_review.review import lead_first_check
+from appsec_review.review import lead_first_check, reach_judgment_estimate
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.lead_first_check_sources import SourceBlock
 from appsec_review.review.lead_triage import TriageGuidance
@@ -283,6 +283,45 @@ def test_the_estimate_is_written_and_logged_before_the_first_call(tmp_path):
     assert [(row["effect"], row["items"], row["looks"][0]["evidence"]) for row in rows] == [
         ("yes", 3, [{"path": "reader.cpp", "line": 5}])]
     assert json.loads((tmp_path / "decisions.summary.json").read_text())["states"]["model_judged"] == 3
+
+
+def test_only_the_estimate_is_made_without_a_model(tmp_path):
+    store = build(tmp_path / "a.sqlite", [*CALLS, ("dead", "unused", "direct_call")])
+    for settings in (ReachJudgmentSettings(), ReachJudgmentSettings(enabled=True)):
+        decisions, summary = judge(store, None, *PARSERS, "reader", "unused", "not_there", settings=settings, estimate_only=True)
+        assert states(decisions) == {**dict.fromkeys((*PARSERS, "not_there"), KEPT), "unused": ("set_aside", "not_reachable", None),
+                                     "reader": ("goes_on", "reachable", "call_path")}
+        estimate = json.loads((tmp_path / "decisions.estimate.json").read_text())
+        assert summary["estimate"] == estimate and summary["calls"] == 0
+        assert estimate["states"] == {"reachable": 1, "not_reachable": 1, "unknown": 4}
+        assert estimate["items_kept_in_by_gaps"] == 1 and estimate["item_questions_at_most"] == 3
+        assert estimate["level_1_questions"] == {"hand_back": 1, "call": 0} and estimate["level_1_calls"] == 1
+        assert decisions["parse0"]["open"][0]["status"] == "not_asked"
+
+    judge(store, None, "reader", estimate_only=True)            # also when there is nothing to ask
+    assert json.loads((tmp_path / "decisions.estimate.json").read_text())["level_1_calls"] == 0
+    with pytest.raises(ValueError, match="infer"):
+        judge(store, None, "parse0")
+
+
+def test_the_estimate_command_reads_the_source_from_a_folder(tmp_path, capsys, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "Reader.cpp").write_text("int reader() {\n" + "  read();\n" * 7 + "}\n")
+    (tmp_path / "items.jsonl").write_text('{"item": "a", "path": "parse0.cpp", "line": 3}\n')
+    monkeypatch.delenv("APPSEC_REVIEW_CONFIG_OVERLAY", raising=False)
+    arguments = ["--config", str(ROOT / "appsec-review.toml"), "--profile", "dev", "--store", str(build(tmp_path / "a.sqlite")),
+                 "--items", str(tmp_path / "items.jsonl"), "--source-root", str(source), "--output", str(tmp_path / "out.jsonl")]
+    assert reach_judgment_estimate.main(arguments) == 0
+    estimate = json.loads(capsys.readouterr().out)
+    assert estimate["level_1_calls"] == 1 and estimate["level_1_without_source"] == 0 and estimate["states"]["unknown"] == 1
+
+    sources = reach_judgment_estimate.FolderSources(source)
+    assert sources.block("READER.CPP", 1, 9, name="reader", limit=100).lines[-1] == "9| }"
+    (tmp_path / "outside.cpp").write_text("secret\n")
+    assert sources.lines("../outside.cpp", 1, 0) is None
+    (source / "reader.CPP").write_text("other\n")
+    assert reach_judgment_estimate.FolderSources(source).lines("reader.cpp", 1, 0) is None      # two files fit
 
 
 def test_switched_off_it_writes_the_core_answers_and_asks_nothing(tmp_path):
