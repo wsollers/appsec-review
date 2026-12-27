@@ -133,7 +133,7 @@ def usable_memory(cgroup_root: Path = Path("/sys/fs/cgroup"),
 
 
 def _idle_processors(room: Room, cpus: int) -> float | None:
-    """The dispatcher needs two readings for this; until then the load average stands in."""
+    """Where the dispatcher can't measure this, the load average stands in."""
     if room.processors is not None:
         return room.processors
     try:
@@ -146,7 +146,9 @@ def _decide(current: Dispatcher, kind: Kind, live: int, waiting: int, worker_byt
             ceiling: int | None) -> tuple[Sizing, dict[str, Any]]:
     from appsec_review.runtime.oom_guard import is_reduced_concurrency_enabled
 
-    room, cpus, total = current.free_room(), usable_processors(), usable_memory()
+    # A single item gets one worker whatever the reading says, so it does not wait for a new one.
+    room = current.free_room(sample_processors=live + waiting > 1)
+    cpus, total = usable_processors(), usable_memory()
     idle = _idle_processors(room, cpus)
     reduced = is_reduced_concurrency_enabled()
     if reduced:

@@ -32,6 +32,9 @@ class Machine:
     def forget(self) -> None:
         pass
 
+    def sample(self) -> None:
+        pass
+
 
 class RecentReading(Machine):
     """Keeps its last reading until it is told to forget it."""

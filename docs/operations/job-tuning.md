@@ -281,7 +281,7 @@ always runs:
 | work | No more workers than items. |
 | cap | The most workers of this kind; see below. |
 | processors | Half of what the process may use (its affinity or its container's limit). |
-| free processors | Half of the idle ones, but never less than an eighth of all, because up to eight long steps run at once. |
+| free processors | Half of the idle ones, but never less than an eighth of all, because up to eight long steps run at once. The reading covers at most the last 5 seconds. If there is none, the pool measures for up to a second before it starts. Pools in quick succession share a reading. Where the counters can't be read, the load average is used, if there is one. |
 | memory | Half of the total less the floor and the reserve, divided by the memory per worker. |
 | free memory | What is free now, less what open pools and other processes have just started. When nothing is left, a pool gives up one worker. |
 

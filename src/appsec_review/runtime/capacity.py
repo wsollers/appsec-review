@@ -36,6 +36,8 @@ EVENT = "CAPACITY_CHANGED"
 MIB = 1024 * 1024
 
 _READING_SECONDS = 1.0
+# Processor use is an average since the reading before. Over a longer time it says little about now.
+_PROCESSOR_WINDOW_SECONDS = 5.0
 # By then a started worker's memory is in the readings. It also ends the promise of a process that died.
 _PROMISE_SECONDS = 5.0
 _WORKER_MEASURE_SECONDS = 30.0
@@ -90,19 +92,23 @@ class Machine:
     """Free memory and processor room of this container and its host, read at most once a second."""
 
     def __init__(self, settings: CapacitySettings, *, cgroup_root: Path = Path("/sys/fs/cgroup"),
-                 proc_root: Path = Path("/proc"), clock: Callable[[], float] = time.monotonic) -> None:
+                 proc_root: Path = Path("/proc"), clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
         self._floor = settings.host_memory_floor_mb * MIB
         self._reserve = settings.memory_reserve_mb * MIB
         self._cgroup = cgroup_root
         self._proc = proc_root
         self._clock = clock
+        self._sleep = sleep
         self._lock = threading.Lock()
+        self._sampling = threading.Lock()
         self._memory: int | None = None
         self._read_at: float | None = None
         self._cpu_at: float | None = None
         self._container_cpu: float | None = None
         self._host_cpu: tuple[float, float] | None = None
         self._processors: float | None = None
+        self._processors_over: float | None = None
         self._worker_bytes = _COPILOT_WORKER_START_BYTES
         self._worker_at: float | None = None
 
@@ -114,6 +120,26 @@ class Machine:
             if not _is_recent(self._cpu_at, now, _READING_SECONDS):
                 self._processors = self._free_processors(now)
             return Room(self._memory, self._processors)
+
+    def sample(self) -> None:
+        """Have the next reading show the processor use of the last few seconds, not of a long step before.
+
+        Waits for at most a second, and only if the last readings are too old. Callers at the same time share
+        one wait. Without readable counters there is nothing to wait for.
+        """
+        with self._sampling:
+            self.read()
+            with self._lock:
+                recent = self._processors_over is not None and self._processors_over <= _PROCESSOR_WINDOW_SECONDS
+                if recent or self._cpu_at is None or (self._container_cpu is None and self._host_cpu is None):
+                    return
+                rest = self._cpu_at + _READING_SECONDS - self._clock()
+            self._sleep(min(_READING_SECONDS, max(0.0, rest)))
+            with self._lock:
+                now = self._clock()
+                # Half the time is enough: a sleep may end a little early, and another caller may have read since.
+                if not _is_recent(self._cpu_at, now, _READING_SECONDS / 2):
+                    self._processors = self._free_processors(now)
 
     def forget(self) -> None:
         """Measure free memory again at the next reading, however recent the last one is."""
@@ -156,15 +182,17 @@ class Machine:
             host = (float(ticks[3] + ticks[4]), float(sum(ticks)))
         room: list[float] = []
         elapsed = now - self._cpu_at if self._cpu_at is not None else 0.0
-        if elapsed > 0 and container is not None and self._container_cpu is not None:
+        if elapsed > 0 and container is not None and self._container_cpu is not None and (
+                container >= self._container_cpu):
             room.append(cores - (container - self._container_cpu) / elapsed)
         if host is not None and self._host_cpu is not None and host[1] > self._host_cpu[1]:
             idle = (host[0] - self._host_cpu[0]) / (host[1] - self._host_cpu[1])
             room.append(idle * float(os.cpu_count() or 1))
         self._cpu_at, self._container_cpu, self._host_cpu = now, container, host
+        self._processors_over = elapsed if room and elapsed > 0 else None
         if room:
-            self._processors = max(0.0, min(room))
-        return self._processors
+            return max(0.0, min(room))
+        return None if container is None and host is None else self._processors
 
     def copilot_worker_bytes(self) -> int:
         """What one Copilot daemon really holds: the largest running one plus a quarter."""
@@ -561,8 +589,13 @@ class Dispatcher:
         return Room(None if room.memory_bytes is None else room.memory_bytes - memory,
                     None if room.processors is None else room.processors - processors)
 
-    def free_room(self) -> Room:
-        """What a pool that is not sized here may still use; see ``runtime/host_sizing.py``."""
+    def free_room(self, *, sample_processors: bool = False) -> Room:
+        """What a pool that is not sized here may still use; see ``runtime/host_sizing.py``.
+
+        ``sample_processors`` may wait for up to a second, without holding up other callers.
+        """
+        if sample_processors:
+            self._machine.sample()
         with self._cond:
             now = self._clock()
             return self._free_locked(self._read_locked(now), now)
