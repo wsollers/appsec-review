@@ -102,7 +102,7 @@ def test_compiled_files_the_extractor_skips_by_default_are_not_expected(language
 
 
 def test_first_party_sources_the_build_did_not_compile_are_a_separate_gap() -> None:
-    native = scope("cpp", "a.cpp", "a.h", "unused.h", "other_os.cpp", "vendored/a.cpp", "included.cpp")
+    native = scope("cpp", "a.cpp", "a.h", "unused.h", "unused.inl", "other_os.cpp", "vendored/a.cpp", "included.cpp")
 
     value = record(native, expect(native, receipt(compiled("a.cpp"))), "a.cpp", "a.h", "included.cpp")
 

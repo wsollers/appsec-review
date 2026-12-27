@@ -8,16 +8,19 @@ from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from appsec_review.config.exclusions import PathExclusions
-from appsec_review.jobs.build_discovery import is_build_descriptor
+from appsec_review.jobs.build_discovery import C_FAMILY_HEADER_SUFFIXES, is_build_descriptor
 from appsec_review.retrieval.source_text import decode_source_text
 from appsec_review.storage.odd_names import storable_path
 from appsec_review.storage.whole_file import read_pieces
 
 
+# The C and C++ files every catalog-driven job reads. CodeQL planning and the code graph use the same set.
+C_FAMILY_SOURCE_SUFFIXES = frozenset({".c", ".cc", ".cpp", ".cxx", ".c++", ".ixx", ".cppm"})
+C_FAMILY_SUFFIXES = C_FAMILY_SOURCE_SUFFIXES | C_FAMILY_HEADER_SUFFIXES
 LANGUAGES = {
     ".py": "Python", ".js": "JavaScript", ".ts": "TypeScript", ".tsx": "TypeScript",
-    ".java": "Java", ".kt": "Kotlin", ".go": "Go", ".rs": "Rust", ".c": "C",
-    ".h": "C/C++", ".cc": "C++", ".cpp": "C++", ".cxx": "C++", ".hh": "C++", ".hpp": "C++", ".hxx": "C++",
+    ".java": "Java", ".kt": "Kotlin", ".go": "Go", ".rs": "Rust",
+    **dict.fromkeys(sorted(C_FAMILY_SUFFIXES), "C++"), ".c": "C", ".h": "C/C++",
     ".cs": "C#", ".rb": "Ruby",
     ".php": "PHP", ".swift": "Swift", ".sh": "Shell", ".ps1": "PowerShell",
 }
@@ -61,8 +64,7 @@ MANIFEST_SUFFIX_ECOSYSTEMS: dict[str, str] = {
 # Source suffixes (the keys of LANGUAGES that belong to a manifest ecosystem) mapped to that ecosystem.
 SOURCE_ECOSYSTEMS: dict[str, str] = {
     ".py": "python", ".js": "node", ".ts": "node", ".tsx": "node", ".java": "jvm", ".kt": "jvm",
-    ".go": "go", ".rs": "rust", ".c": "native", ".h": "native", ".cc": "native", ".cpp": "native",
-    ".cxx": "native", ".hh": "native", ".hpp": "native", ".hxx": "native",
+    ".go": "go", ".rs": "rust", **dict.fromkeys(sorted(C_FAMILY_SUFFIXES), "native"),
     ".cs": "dotnet", ".rb": "ruby", ".php": "php",
 }
 PROJECT_FILE_SUFFIXES = frozenset(MANIFEST_SUFFIX_ECOSYSTEMS)
