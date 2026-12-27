@@ -19,7 +19,7 @@ from appsec_review.runtime.handoff import frozen_job_config_sha256
 from appsec_review.runtime.repair import (
     PLAN_SCHEMA, REPAIR_SCHEMA, current_binding, verify_publication,
 )
-from appsec_review.storage import canonical_json, file_sha256
+from appsec_review.storage import canonical_json, file_sha256, repository_root_of_run
 from appsec_review.storage.shared import immutable_bytes, reference, safe_path, verify_reference
 
 MODEL_PREFLIGHT_ARTIFACTS = {
@@ -478,9 +478,10 @@ def verified_mount_path_changes(run_root, walk, baseline, job_id, claim, expecte
         raise StateError("mount baseline provenance differs from the original claim")
     repository = _mount_path(original["repository_root"])
     target = _mount_path(original["target_root"])
-    if target.parent != repository / "targets" or run_root.parent.name != "runs":
+    if target.parent != repository / "targets" or all(parent.name != "runs" for parent in run_root.parents):
         return []
-    native = _mount_path(run_root.parent.parent.as_posix())
+    native = _mount_path(repository_root_of_run(run_root).as_posix())
+    run_suffix = run_root.relative_to(repository_root_of_run(run_root) / "runs").as_posix()
     pointer = read_document(run_root / f"data/jobs/{job_id}/latest.json")
     handoffs, claim_refs = [], []
     for source_claim, output, sha in ((original, expected, origin["handoff_sha256"]),
@@ -534,7 +535,7 @@ def verified_mount_path_changes(run_root, walk, baseline, job_id, claim, expecte
                 mount = execution["mounts"][index]
                 root = repository / ("targets" if destination == "/target" else "runs")
                 suffix = (target.name if destination == "/target" else
-                          f"{run_root.name}/{source_claim['attempt_path']}/steps/{step}/tasks/{task}/scratch/"
+                          f"{run_suffix}/{source_claim['attempt_path']}/steps/{step}/tasks/{task}/scratch/"
                           + (scratch if destination == "/scratch" else "gitdir"))
                 if (not isinstance(mount, dict)
                         or set(mount) != {"source", "runtime_source", "target", "read_only"}

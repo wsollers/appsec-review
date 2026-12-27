@@ -618,7 +618,7 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
 | `job_review_data_indexing` | `cross_domain_links` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_data_indexing` | `precomputed_products` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_data_indexing` | `index_manifest` | `appsec-review/retrieval-manifest/2` | `required` | `reject` |
-| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/1` | `optional` | `gap` |
+| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/2` | `optional` | `gap` |
 | `job_review_prioritization` | `priority_items` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_prioritization` | `prioritization_documents` | `appsec-review/review-prioritization/1` | `required` | `reject` |
 | `job_security_tagging` | `tag_assignments` | `appsec-review/tag-assignment/1` | `required` | `reject` |
@@ -656,7 +656,7 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
 | `job_document_issue_analysis` | `document_issue_ledger` | `appsec-review/document-issue-ledger/1` | `required` | `reject` |
 | `job_document_issue_analysis` | `document_drift_issues` | `appsec-review/document-drift-issue/1` | `required` | `reject` |
 | `job_document_issue_analysis` | `document_navigation` | `appsec-review/retrieval-index/2` | `required` | `reject` |
-| `job_document_issue_analysis` | `validation_snapshot` | `appsec-review/validation-snapshot/1` | `optional` | `gap` |
+| `job_document_issue_analysis` | `validation_snapshot` | `appsec-review/validation-snapshot/2` | `optional` | `gap` |
 | `job_independent_review_club` | `club_board_and_coverage` | `appsec-review/independent-club-board/1` | `required` | `reject` |
 | `job_independent_review_club` | `autonomous_followup_ledger` | `appsec-review/independent-club-followup-ledger/1` | `required` | `reject` |
 | `job_independent_review_club` | `verifier_handoffs` | `appsec-review/independent-club-verifier-handoff/1` | `required` | `reject` |

@@ -116,7 +116,7 @@ class JobContext:
 
     @property
     def upstream_handoffs(self) -> Mapping[str, str]:
-        from appsec_review.indexing.store import accepted_handoff
+        from appsec_review.indexing.store import accepted_handoff_sha256
 
         claim_file = Path(self.attempt_root) / "claim.json"
         if claim_file.is_file():
@@ -131,9 +131,9 @@ class JobContext:
                 result: dict[str, str] = {}
                 for up_job, inst_map in dict(c_doc.get("upstream_attempts") or {}).items():
                     if inst_map:
-                        acc = accepted_handoff(Path(self.run_root), str(up_job))
-                        if acc is not None:
-                            result[str(up_job)] = acc.sha256
+                        sha256 = accepted_handoff_sha256(Path(self.run_root), str(up_job))
+                        if sha256 is not None:
+                            result[str(up_job)] = sha256
                 return MappingProxyType(result)
         return MappingProxyType({})
 

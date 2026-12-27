@@ -292,7 +292,7 @@ flowchart LR
   DS8 --> MCP4
   MCP5["MCP: query_precomputed"]:::mcp
   DS8 --> MCP5
-  DS9["validation_snapshot<br/>appsec-review/validation-snapshot/1<br/>(artifact_only)"]:::art
+  DS9["validation_snapshot<br/>appsec-review/validation-snapshot/2<br/>(artifact_only)"]:::art
   PS7 --> DS9
   DS9 --> MCP0
   DS9 --> MCP1
@@ -356,6 +356,8 @@ flowchart LR
    neither runtime exposure proof nor adjudicated findings. Build-provenance and history
    composition enforce `max_facts_per_product` after supplemental facts are merged, removing
    relations to omitted facts and retaining composition gaps.
+   A generated threat model whose own publication ended degraded, or whose producer recorded gaps that
+   the model doesn't list, is still projected, but with status `degraded` and those gaps first.
 
 `precompute.threat_boundaries` also indexes the **behavior cloud** from accepted tagging shards.
 Use `find` in `precomputed` with `name:"behavior func:memory:release"` (or
@@ -638,7 +640,7 @@ selectors instead of inferring that the target handles no such data.
 | `fts_image_validation` | `fts` | `appsec-review/sqlite-fts-validation/1` | `artifact_only` | — | `coverage`, `query_dataset_inventory` |
 | `index_manifest` | `index` | `appsec-review/retrieval-manifest/2` | `artifact_only` | — | `query_dataset_inventory` |
 | `precomputed_products` | `precompute` | `appsec-review/retrieval-index/2` | `indexed` | `precomputed` | `query_observations`, `query_precomputed` |
-| `validation_snapshot` | `publish` | `appsec-review/validation-snapshot/1` | `artifact_only` | — | `coverage`, `query_dataset_inventory` |
+| `validation_snapshot` | `publish` | `appsec-review/validation-snapshot/2` | `artifact_only` | — | `coverage`, `query_dataset_inventory` |
 
 ---
 

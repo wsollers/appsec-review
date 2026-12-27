@@ -47,7 +47,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_post_build_security_assessment` | `build_security` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_review_data_indexing` | `precomputed_products` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_threat_model_generation` | `threat_model_observations` | `appsec-review/retrieval-index/2` | current_out | required | reject |
-| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/1` | current_out | optional | gap |
+| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/2` | current_out | optional | gap |
 | `job_inference_security_review` | `accepted_scope` | `appsec-review/inference-review-accepted-scope/1` | current_out | required | reject |
 | `job_inference_security_review` | `lead_triage` | `application/json` | current_out | optional | gap |
 | `job_inference_security_review` | `review_packages` | `appsec-review/review-package/7` | current_out | optional | gap |
@@ -165,7 +165,7 @@ flowchart LR
   input9 -. schema .-> input_schema9
   producer10["job_review_data_indexing"]
   input10["validation_snapshot"]
-  input_schema10["appsec-review/validation-snapshot/1"]
+  input_schema10["appsec-review/validation-snapshot/2"]
   producer10 --> input10 --> job
   input10 -. schema .-> input_schema10
   producer11["job_inference_security_review"]

@@ -32,6 +32,7 @@ from appsec_review.indexing.links import LINK_RULES, LinkContext, rule_versions
 from appsec_review.indexing.metrics import build_metric_vectors
 from appsec_review.indexing.products_base import AcceptedShards, merge_product, to_derived
 from appsec_review.indexing.sast import build_scanner_correlation
+from appsec_review.interchange import ProducerStatus
 from appsec_review.jobs.job_review_data_indexing.reference_intelligence import (
     build_reference_intelligence,
     load_owasp_mitre_crosswalk,
@@ -43,6 +44,7 @@ from appsec_review.indexing.store import (
     as_identity,
     clear_handoff_memo,
     digest,
+    gap_reason_text,
     handoff_manifests,
     shard_key,
 )
@@ -65,7 +67,7 @@ from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import load_verified_manifest, write_manifest
 from appsec_review.retrieval.model import EntityKind, EntityRecord, LogicalIdentity, RelationKind, RelationRecord
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor, resolved_job_is_enabled
-from appsec_review.runtime.artifacts import Artifact
+from appsec_review.runtime.artifacts import Artifact, completed_instances, iter_instance_gaps
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import SharedArtifacts
@@ -638,6 +640,36 @@ def owasp_status(run_root: Path) -> dict[str, Any]:
     return owasp_doc
 
 
+def _threat_model_shortfall(
+    run_root: Path, handoff: Mapping[str, Any], reported: Sequence[Any]
+) -> tuple[list[str], list[str]]:
+    """The units that ended degraded, and the producer gaps that the generated model does not report itself."""
+    documents: list[Mapping[str, Any]] = [handoff]
+    gaps: list[Any] = []
+    for _instance, attempt_dir, _status in completed_instances(run_root, "job_threat_model_generation"):
+        try:
+            result = json.loads((attempt_dir / "result.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            result = None
+        if isinstance(result, Mapping):
+            documents.append(result)
+        gaps.extend(gap.as_dict() for gap in iter_instance_gaps(attempt_dir))
+    units: list[str] = []
+    for document in documents:
+        units.extend(str(unit) for unit in document.get("degraded_units") or ())
+        gaps.extend(document.get("gaps") or ())
+        for unit_id, output in (document.get("outputs") or {}).items():
+            if isinstance(output, Mapping) and (
+                    output.get("degraded_after_retry_fault")
+                    or output.get("terminal_status") in {ProducerStatus.DEGRADED, ProducerStatus.FAILED}):
+                units.append(str(unit_id))
+    known = {gap.get("gap_id") for gap in reported if isinstance(gap, Mapping)} - {None}
+    known.update(gap_reason_text(gap) for gap in reported)
+    missing = [gap_reason_text(gap) for gap in gaps
+               if not (isinstance(gap, Mapping) and gap.get("gap_id") in known) and gap_reason_text(gap) not in known]
+    return list(dict.fromkeys(units)), list(dict.fromkeys(missing))
+
+
 def threat_model_status(run_root: Path) -> dict[str, Any]:
     """Load and hash-verify accepted job_threat_model_generation artifacts when present."""
     accepted = accepted_handoff(run_root, "job_threat_model_generation")
@@ -661,17 +693,26 @@ def threat_model_status(run_root: Path) -> dict[str, Any]:
         if not isinstance(ref, Mapping) or not isinstance(ref.get("path"), str) or not isinstance(ref.get("sha256"), str):
             continue
         loaded[key] = _read(run_root, ref)
+    raw_gaps = (loaded.get("result") or {}).get("gaps") or ()
+    degraded_units, producer_gaps = _threat_model_shortfall(run_root, accepted.handoff, raw_gaps)
     if not loaded.get("dfd") and not loaded.get("threat_model"):
         return {"status": "unavailable", "handoff_sha256": accepted.sha256,
-                "reason": "job_threat_model_generation handoff carries no dfd.json or threat-model.json"}
-    raw_gaps = (loaded.get("result") or {}).get("gaps") or ()
+                "reason": "job_threat_model_generation handoff carries no dfd.json or threat-model.json",
+                "gaps": producer_gaps}
     gap_summaries = [
         str(g.get("summary") or g.get("detail") or g.get("reason") or g.get("code") or g)
         if isinstance(g, Mapping) else str(g)
         for g in raw_gaps
     ]
+    degraded = bool(degraded_units or producer_gaps)
+    if degraded:
+        # First, because a consumer that shows only a few gaps must not lose it.
+        gap_summaries = [
+            "the generated threat model is incomplete: job_threat_model_generation ended degraded"
+            + (f" in {', '.join(degraded_units)}" if degraded_units else ""),
+            *producer_gaps, *gap_summaries]
     return {
-        "status": "accepted",
+        "status": "degraded" if degraded else "accepted",
         "handoff_sha256": accepted.sha256,
         "dfd": loaded.get("dfd") or {},
         "threat_model": loaded.get("threat_model") or {},
@@ -1386,6 +1427,8 @@ def build_job(*, providers: Providers = registry_providers,
                 "owasp": document["owasp"].get("manifest_sha256") if rule.owasp else None}
             if rule.threat_model:
                 inputs["threat_model"] = tm_doc.get("handoff_sha256")
+                if tm_doc.get("status") == "degraded":
+                    inputs["threat_model_gaps"] = list(tm_doc.get("gaps") or ())
                 inputs["projection_rule"] = "counted-boundary-detail/2"
                 inputs["behavior_projection_rule"] = BEHAVIOR_PROJECTION_RULE
                 inputs["projection_shard_jobs"] = [

@@ -895,11 +895,15 @@ def _projection_counts(database: sqlite3.Connection, shard: Mapping[str, Any]) -
 
     name = shard["name"]
     if name == "analysis" and shard.get("producer", {}).get("job") == "job_tree_sitter_ast":
+        # Nearly every row is an AST node and few carry either block: read the table once in its own order
+        # (the "+" keeps the kind index out) and look up the location of a matching row only.
         cfg, syntax = database.execute(
-            "SELECT count(*) FILTER (WHERE json_extract(e.payload_json, '$.cfg.schema')=?), "
-            "count(*) FILTER (WHERE json_extract(e.payload_json, '$.syntax.schema')=? "
+            "SELECT count(*) FILTER (WHERE json_extract(e.payload_json, '$.cfg.schema')=?1), "
+            "count(*) FILTER (WHERE json_extract(e.payload_json, '$.syntax.schema')=?2 "
             "AND json_type(e.payload_json, '$.syntax.source_identity')='text') "
-            "FROM entities e JOIN locations l ON e.identity=l.entity_id WHERE e.kind='ast_node'",
+            "FROM entities e CROSS JOIN locations l ON e.identity=l.entity_id WHERE +e.kind='ast_node' "
+            "AND (json_extract(e.payload_json, '$.cfg.schema')=?1 "
+            "OR json_extract(e.payload_json, '$.syntax.schema')=?2)",
             (CFG_SCHEMA, SYNTAX_SCHEMA)).fetchone()
         return (("cfg_function", cfg), ("syntax", syntax))
     if name == "inventory":
