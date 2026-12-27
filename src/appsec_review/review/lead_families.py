@@ -306,6 +306,8 @@ class Lead:
     control_assessment: Mapping[str, Any] | None = field(default=None, compare=False, hash=False)
     build_unit_hint: str | None = None
     package_hint: str | None = field(default=None, compare=False, hash=False)
+    # The accepted observation carries the tool's own data-flow steps, whatever the correlation facts kept of them.
+    reported_flow: bool = False
 
     @property
     def effective_severity(self) -> str:
@@ -1015,6 +1017,7 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
             reported, native, basis = severity_for(family, payload, context)
             path, line, exact = _location(row)
             rule_id, message, rule_cwe = rule_of(payload), _message(payload), _cwes(payload)
+            reported_flow = has_sarif_flows(row)
             if family in {"source_sast", "codeql"}:
                 rule_cwe = infer_dangerous_sink_cwes(
                     scanner_of(payload),
@@ -1025,7 +1028,7 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                 )
                 if exact:
                     locations[row["identity"]] = row["location"]
-                if has_sarif_flows(row) or payload.get("dataflow_trace"):
+                if reported_flow or payload.get("dataflow_trace"):
                     traced.add(row["identity"])
             if family == "secret":
                 # The sanitized index blanks rule ids that name a key ("generic-api-key"); the entity name keeps it.
@@ -1051,7 +1054,7 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                 suppression_status=str(state.get("suppression_status") or "unknown"),
                 duplicate_of=state.get("duplicate_of") if isinstance(state.get("duplicate_of"), str) else None,
                 flow_ids=tuple(sorted(str(item) for item in state.get("flow_ids") or ())),
-                related=related, advisory=context,
+                related=related, advisory=context, reported_flow=reported_flow,
                 coverage_gaps=tuple(ScopeGap(scanner_of(payload), row["identity"], "partial", gap)
                                     for gap in payload.get("gaps", ()) if isinstance(gap, str) and gap),
                 package_hint=(

@@ -193,6 +193,8 @@ def lead(family: str, scanner: str, rule: str, flows=()) -> dict:
 
 @pytest.mark.parametrize(("lead_record", "expected"), [
     (lead("codeql", "codeql", "cpp/tainted-buffer", ["flow-1"]), (P.AFFECTED_CONSTRUCT, P.SOURCE_TO_SINK_REACHABILITY)),
+    ({**lead("codeql", "codeql", "cpp/tainted-buffer"), "reported_flow": True},                # steps, no flow identity
+     (P.AFFECTED_CONSTRUCT, P.SOURCE_TO_SINK_REACHABILITY)),
     (lead("codeql", "codeql", "cpp/use-of-gets"), (P.AFFECTED_CONSTRUCT,)),                 # not a path query
     (lead("codeql", "codeql", "cpp/unknown-rule"), (P.AFFECTED_CONSTRUCT,)),
     (lead("codeql", "semgrep", "cpp/tainted-buffer", ["flow-1"]), ()),                       # producer mismatch

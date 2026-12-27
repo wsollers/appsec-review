@@ -236,7 +236,9 @@ the path's flows, sinks, guards, ranges and entry points, and to the call sites 
 the path. The source is a slice of the path's functions. See
 [`dataflow-bounded-slices.md`](dataflow-bounded-slices.md) for the details.
 
-A lead without such a path gets a `dataflow_slice` gap `dataflow_path_unavailable`. It is then selected
+A lead without such a path gets a `dataflow_slice` gap `dataflow_path_unavailable`. If the tool that reported the
+lead gave its own steps, `neighborhood.tool_path` carries them, bounded and marked as not verified by the graph,
+and the gap says `tool_path_unmatched` instead. In both cases the lead is then selected
 by *location and function scope*, to `max_call_depth`, as follows:
 
 - `function`: the lead's function symbol, name, path, start line, file hash and `basis`

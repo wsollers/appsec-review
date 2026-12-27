@@ -1773,6 +1773,10 @@
         "flow_ids": {
           "$ref": "#/$defs/inference_identities"
         },
+        "reported_flow": {
+          "description": "The observation reports data-flow steps of its own that the correlation facts kept no identity for; absent otherwise.",
+          "const": true
+        },
         "control_assessment": {
           "$ref": "#/$defs/inference_control_assessment"
         }
@@ -2620,6 +2624,67 @@
             "kind": {"enum": ["dataflow_path", "call_depth"]},
             "paths": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/inference_identity"}},
             "call_depth": {"oneOf": [{"type": "null"}, {"type": "integer", "minimum": 1, "maximum": 8}]}
+          }
+        },
+        "tool_path": {
+          "description": "package-tool-path/1: the bounded path steps the tool observation itself reported, present only for a lead without a correlated dataflow path. The tool's report, never a graph-verified dataflow_path.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rule", "basis", "graph_verified", "files", "paths", "omitted_paths", "unindexed_steps"],
+          "properties": {
+            "rule": {"const": "appsec-review/package-tool-path/1"},
+            "basis": {"const": "reported_by_tool"},
+            "graph_verified": {"const": false},
+            "files": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["ref", "sha256"],
+                "properties": {
+                  "ref": {"$ref": "#/$defs/inference_identity"},
+                  "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+                }
+              }
+            },
+            "paths": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 4,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["ref", "tool", "code_flow", "thread_flow", "step_count", "omitted_steps", "steps"],
+                "properties": {
+                  "ref": {"$ref": "#/$defs/inference_identity"},
+                  "tool": {"type": "string"},
+                  "code_flow": {"type": "integer", "minimum": 0},
+                  "thread_flow": {"type": "integer", "minimum": 0},
+                  "step_count": {"type": "integer", "minimum": 1},
+                  "omitted_steps": {"type": "integer", "minimum": 0},
+                  "steps": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 12,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["step", "role", "path", "line", "message"],
+                      "properties": {
+                        "step": {"type": "integer", "minimum": 1},
+                        "role": {"enum": ["source", "step", "sink"]},
+                        "path": {"type": ["string", "null"]},
+                        "line": {"type": ["integer", "null"], "minimum": 1},
+                        "message": {"type": ["string", "null"]},
+                        "unconfirmed_file": {"type": "string"}
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "omitted_paths": {"type": "integer", "minimum": 0},
+            "unindexed_steps": {"type": "integer", "minimum": 0}
           }
         },
         "slice": {

@@ -330,6 +330,7 @@ def build_accepted_index_set(base: Path, *, run_id: str = RUN_ID, omit: Iterable
                              secrets: bool = False, secret_extra: dict[str, Any] | None = None,
                              third_party: bool = False, config: Path | None = None,
                              facets: bool | str = False,
+                             codeql_flows: Iterable[tuple[int, str, int | None, str]] = (), codeql_line: int = 5,
                              publish_v1_packages: bool = True) -> FixtureRun:
     omit = frozenset(omit)
     unknown = omit - set(SHARDS)
@@ -480,10 +481,19 @@ def build_accepted_index_set(base: Path, *, run_id: str = RUN_ID, omit: Iterable
           [observation("sast_duplicate", "tool-opengrep", "c.strcpy-og", "HIGH", "native/src/parse.c", 3,
                        rule_mapping={"cwe": ["CWE-120"]}, language="C")],
           [observed("sast_duplicate", "native/src/parse.c")])
+    # The path steps codeql_high reports, as (code flow, file, line or None for an unmapped step, message).
+    flows = []
+    for ordinal, (code_flow, path, line, message) in enumerate(codeql_flows, start=1):
+        where = ({"path": path, "start_line": line, "file_sha256": file_sha256(target / path)} if line else
+                 {"path": None, "start_line": None, "candidates": [path], "ambiguous": False})
+        flows.append({"ordinal": ordinal, "code_flow": code_flow, "thread_flow": 0, "message": message,
+                      "location": where, "supporting": True})
     shard("codeql", "observations", "codeql-cpp-native", {"job": "job_codeql_analysis", "language": "cpp",
                                                           "build_unit_id": "native-main"},
-          [observation("codeql_high", "codeql", "cpp/unbounded-write", None, "native/src/parse.c", 5,
-                       producer="codeql", producer_level="warning", security_severity="8.1", language="C")])
+          [observation("codeql_high", "codeql", "cpp/unbounded-write", None, "native/src/parse.c", codeql_line,
+                       producer="codeql", producer_level="warning", security_severity="8.1", language="C",
+                       **({"flows": flows, "supporting_relations": [step["ordinal"] for step in flows]}
+                          if flows else {}))])
 
     def advisory(key: str, advisory_id: str, **extra: Any) -> EntityRecord:
         ids[key] = _identity(EntityKind.TOOL_OBSERVATION, key)

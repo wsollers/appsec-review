@@ -7,7 +7,8 @@ The neighborhood is the part of a review package that is selected around the lea
   the paths' own; and ``slice`` holds the composed program slice (``review.slicing``) the view renders.
 * ``call_depth``: no correlated path. The neighborhood is selected by *location and function scope*: the
   lead's function, every sink, range and guard fact in it, the callers and callees of the function to the
-  configured call depth, and the flow and entry facts that touch those sinks. ``slice`` is null.
+  configured call depth, and the flow and entry facts that touch those sinks. ``slice`` is null. When the
+  lead's own observation reported path steps, ``tool_path`` (``review.tool_paths``) carries them, bounded.
 
 Either way the record holds the build command summary of the compilation that owns the file and the other
 observations at the same line. This module holds the pure pieces: the neighborhood record, the build summary,

@@ -31,7 +31,9 @@ A finding-lead neighborhood (``package-neighborhood/3``) is bounded by the lead'
 ``dataflow_path`` facts when it has any (``bound.kind == "dataflow_path"``): flows, sinks, entries
 and the calls between the paths' functions only, plus a composed ``slice`` (``review.slicing``) of the
 path's lines. Without a correlated path it keeps the call-depth neighborhood and names a
-``dataflow_slice`` ``dataflow_path_unavailable`` gap. The manifest counts packages by bound.
+``dataflow_slice`` ``dataflow_path_unavailable`` gap. When the tool observation itself reported path steps,
+the record also carries them, bounded, as ``tool_path`` (``review.tool_paths``): the tool's own path, not a
+``dataflow_path``, and the gap is ``tool_path_unmatched`` instead. The manifest counts packages by bound.
 
 Schema v7 (T-5000) stops embedding unit-wide material in every hunt partition. ``_Assembler.hunts``
 publishes each hunted unit's context entries, source identities and unit-wide retrieval entity ids
@@ -51,7 +53,7 @@ named gap; a membership or integrity failure raises :class:`IntegrityError`.
 """
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from contextlib import closing
 import copy
 from collections.abc import Iterable, Mapping, Sequence
@@ -83,7 +85,7 @@ from appsec_review.review.dispositions import DISPOSITION_RULE, FIRST_PARTY
 from appsec_review.review.fact_summary import SUMMARY_RULE, summarize_fact
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_families import (
-    FAMILIES, FAMILY_RULES, Lead, LeadCollection, collect_leads, lead_manifest_group_key,
+    FAMILIES, FAMILY_RULES, Lead, LeadCollection, collect_leads, lead_manifest_group_key, scanner_of,
 )
 from appsec_review.review.memory_context import C_FAMILY_SUFFIXES, MEMORY_CONTEXT_RULE, MemoryContext
 from appsec_review.review.models import (
@@ -114,6 +116,10 @@ from appsec_review.review.slicing.registry import (
 )
 from appsec_review.review.slicing.sources import AcceptedSliceSources, UnavailableSliceSources
 from appsec_review.review.slicing.spans import Header as SpanHeader, resolve as resolve_function_span
+from appsec_review.review.tool_paths import (
+    PACKAGE_TIERS, compact_tool_path, merge_tool_paths, omitted_tool_path_gap, reduce_tool_path, tool_path_gap,
+    unread_tool_path_gap,
+)
 from appsec_review.review.units import (
     CUTOFF_REASON, RANK_RULE, ContextEntry, RankedUnit, ReviewUnit, Signal, _priority_score, _unit_key,
     build_units, context_entry, lead_hints, rank_units, select_hunts,
@@ -1775,6 +1781,7 @@ def lead_record(lead: Lead, component_id: str, build_unit_id: str | None, *,
         "component_id": component_id, "build_unit_id": build_unit_id,
         "suppression_status": lead.suppression_status if lead.suppression_status in SUPPRESSION_STATES else "unknown",
         "duplicate_of": duplicate, "location_exact": lead.location_exact, "flow_ids": list(lead.flow_ids),
+        **({"reported_flow": True} if lead.reported_flow and not lead.flow_ids else {}),
     }
 
 
@@ -2286,7 +2293,8 @@ class GraphContext:
 
         A lead with correlated (``bridged``/``partial``) ``dataflow_path`` facts is bounded by those paths
         (:meth:`path_neighborhood`); any other lead keeps the call-depth neighborhood and a named
-        ``dataflow_path_unavailable`` gap. The slice itself is composed by the package assembler.
+        ``dataflow_path_unavailable`` gap. The slice itself, and the tool's own reported path of a lead without
+        correlated paths, are added by the package assembler.
         """
         paths = sorted(identity for identity in self.correlated.get(observation_id, ()) if identity in self.facts)
         if self.available and path and line and paths:
@@ -2595,6 +2603,7 @@ _SLICE_UNAVAILABLE_PREFIXES = (GAP_PATH_UNAVAILABLE, GAP_NOT_APPLICABLE, GAP_SOU
                                slice_anchors.GAP_FUNCTION_UNRESOLVED)
 _PRECISION_RANK = {"lexical": 1, "syntax": 2, "compiler": 3, "path": 4}
 MAX_GAP_REASON = 1000
+MAX_CACHED_TOOL_PATHS = 4096       # compact records, about 10 KB each at most
 
 
 def slice_gap(reason: str, subject: str) -> ScopeGap:
@@ -3133,6 +3142,9 @@ class _Assembler:
         self.scope = scope
         self.admitted_ids: frozenset[str] = frozenset(admitted_ids)
         self._source_text_cache: dict[str, tuple[tuple[str, ...], str] | None] = {}
+        # Compact tool paths of the observations of recently read files, by (shard name, shard id, path).
+        self._tool_paths: OrderedDict[tuple[str, str, str], dict[str, dict[str, Any]]] = OrderedDict()
+        self._source_identities: dict[str, str] | None = None
         self.slice_strategies = load_slice_strategies(settings.slice_strategies)
         if slice_sources is None:
             try:
@@ -3335,6 +3347,14 @@ class _Assembler:
         if record["bound"]["kind"] == "dataflow_path":
             record["slice"], slice_gaps = self.lead_slice(record["bound"]["paths"])
             gaps.extend(slice_gap(reason, subject) for reason in slice_gaps)
+        elif lead.reported_flow:
+            gaps = [gap for gap in gaps if not gap.reason.startswith(GAP_PATH_UNAVAILABLE)]
+            tool_path = self.tool_path(lead)
+            if tool_path is not None:
+                record["tool_path"] = tool_path       # its gap depends on the byte budget: ``finding_leads``
+            else:
+                gaps.append(ScopeGap(SLICE_PRODUCER, subject, "unavailable",
+                                     unread_tool_path_gap(record["bound"]["call_depth"])))
         rows, dropped = self.corroboration(lead)
         record["corroboration"] = [row.record() for row in rows]
         record["omitted"]["corroboration"] = dropped
@@ -3372,6 +3392,31 @@ class _Assembler:
                                      "unknown for it, not absent"))
         return record, entries, gaps
 
+    def tool_path(self, lead: Lead) -> dict[str, Any] | None:
+        """The bounded path the lead's own observation reported (``package-tool-path/1``), or None.
+
+        Observations are read one file at a time through the path index, and only their compact paths are kept.
+        """
+        if not lead.path:
+            return None
+        key = (lead.shard_name, lead.shard_id, lead.path)
+        if key not in self._tool_paths:
+            if self._source_identities is None:
+                self._source_identities = {item.path: item.identity for item in self.scope.source_files}
+            shards = self.scope.select(lambda shard: shard["name"] == lead.shard_name
+                                       and str(shard.get("shard_id", "default")) == lead.shard_id)
+            found: dict[str, dict[str, Any]] = {}
+            for row in self.scope.store.entities(shards, kinds=("tool_observation",), paths=[lead.path]):
+                compact = compact_tool_path(row["identity"], scanner_of(row["payload"]), row["payload"],
+                                            self._source_identities)
+                if compact is not None:
+                    found[row["identity"]] = compact
+            self._tool_paths[key] = found
+            while len(self._tool_paths) > 1 and sum(map(len, self._tool_paths.values())) > MAX_CACHED_TOOL_PATHS:
+                self._tool_paths.popitem(last=False)
+        self._tool_paths.move_to_end(key)
+        return self._tool_paths[key].get(lead.observation_id)
+
     def merged_neighborhood(self, built: Sequence[tuple[dict[str, Any], list[ContextEntry], list[ScopeGap]]],
                             members: set[str], subject: str
                             ) -> tuple[dict[str, Any], list[ContextEntry], list[ScopeGap]]:
@@ -3381,9 +3426,13 @@ class _Assembler:
         Rows merge by identity per section and the omitted counts add up. A member with correlated dataflow
         paths makes the merged bound ``dataflow_path`` over the union of the paths, and the slice is then
         recomposed over that union. The anchor keeps its function and chain unless it has none and a member
-        does. Members are menu entries, so they leave the corroboration rows.
+        does. Members are menu entries, so they leave the corroboration rows. The members' own tool paths are
+        kept together, bounded, whatever the merged bound is.
         """
         record, entries, gaps = built[0]
+        tool_path = merge_tool_paths(item[0].get("tool_path") for item in built)
+        if tool_path is not None:
+            record["tool_path"] = tool_path
         entries = list(entries)
         gaps = list(gaps)
         paths_before = list(record["bound"]["paths"])
@@ -3958,11 +4007,20 @@ class _Assembler:
         has_control = any(member.control_assessment is not None for member in leads) or any(
             item.control_assessment is not None for item in capped
         )
+        full_tool_path = neighborhood.get("tool_path")
+        tool_tier = 0
         while True:
+            tool_gaps = []
+            if full_tool_path is not None:
+                depth = neighborhood["bound"]["call_depth"]
+                shown = neighborhood.get("tool_path")
+                tool_gaps = [ScopeGap(SLICE_PRODUCER, partition_key, "partial", tool_path_gap(shown, depth)
+                                      if shown is not None else omitted_tool_path_gap(full_tool_path, depth))]
             merged = {(item.role, item.id): item for item in (*capped, *nb_entries)}
             visible = compact_coverage_gaps(
                 [
                     *gaps,
+                    *tool_gaps,
                     *self.trim_gaps(
                         lead.family, partition_key, trimmed_context, trimmed_rows, breached, control_tier=control_tier
                     ),
@@ -3982,6 +4040,12 @@ class _Assembler:
             if len(body) <= self.settings.max_package_bytes:
                 gaps = visible
                 break
+            # The tool's path shrinks to one source and sink before any other evidence goes, and leaves before
+            # the anchor rows do.
+            if "tool_path" in neighborhood and tool_tier < len(PACKAGE_TIERS) - 1:
+                tool_tier += 1
+                neighborhood["tool_path"] = reduce_tool_path(full_tool_path, *PACKAGE_TIERS[tool_tier])
+                continue
             if has_control and control_tier < MAX_CONTROL_ASSESSMENT_TIER:
                 control_tier += 1
                 continue
@@ -3990,6 +4054,8 @@ class _Assembler:
                 trimmed_context[role] += 1
                 continue
             section = self.trim_neighborhood(neighborhood, nb_entries, floor)
+            if section is None and neighborhood.pop("tool_path", None) is not None:
+                continue
             if section is None:
                 section = self.trim_neighborhood(neighborhood, nb_entries)
                 if section is None:

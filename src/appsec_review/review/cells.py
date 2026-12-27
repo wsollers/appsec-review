@@ -61,6 +61,7 @@ from appsec_review.review.fact_summary import summarize_fact
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.labels import LABEL, LabelTable
 from appsec_review.review.package_view import PROTOCOL
+from appsec_review.review.tool_paths import bounded_evidence_rows
 from appsec_review.review.models import (
     CellRecord, CellStatus, Gap, GapClass, IntegrityError, Lane, Role,
 )
@@ -2754,13 +2755,25 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
         and (capability.max_result_bytes is None or max_response_bytes < capability.max_result_bytes)
     )
     compacted_single_row = False
+    smaller_rows: Any = None              # of one row whose reported path steps alone exceed the limit
+    flow_gaps: list[str] = []
     while trim and limit_bytes is not None and size(bounded) > limit_bytes:
-        if bounded["coverage_gaps"]:
+        if len(bounded["coverage_gaps"]) > len(flow_gaps):
             bounded["coverage_gaps"].pop()
             bounded["gaps_truncated"] = True
             continue
         if not kept:
             break
+        if len(kept) == 1:
+            smaller_rows = bounded_evidence_rows(kept[0]) if smaller_rows is None else smaller_rows
+            smaller = next(smaller_rows, None)
+            if smaller is not None:
+                kept[0], flow_gap = smaller
+                flow_gaps = [flow_gap]
+                bounded["coverage_gaps"] = list(flow_gaps)
+                bounded["truncated"] = True
+                bounded["next_cursor"] = None
+                continue
         if len(kept) == 1 and soft_capped and not compacted_single_row:
             compacted_single_row = True
             kept[0] = _compact_row_for_soft_cap(kept[0], target_bytes=max(256, limit_bytes - 384))
@@ -2773,6 +2786,7 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
         # The upstream cursor resumes *after* its whole page, not after this prefix.
         bounded["next_cursor"] = None
         if not kept:
+            flow_gaps, bounded["coverage_gaps"] = [], []
             bounded["oversized_item"] = {"item_bytes": size(omitted), "limit_bytes": limit_bytes,
                                          "hint": "Narrow the query to a smaller item or source span."}
         else:
