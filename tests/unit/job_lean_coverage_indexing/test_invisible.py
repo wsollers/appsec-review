@@ -96,6 +96,7 @@ def _asked(root: Path, index: Path | None) -> list[str]:
     return sorted(sent)
 
 
+@pytest.mark.usefixtures("lookups_in_process")
 def test_a_review_asks_its_models_the_same(tmp_path: Path, index_folder: Path) -> None:
     without = _asked(tmp_path / "review", None)
     with_index = _asked(tmp_path / "review", index_folder)
