@@ -35,6 +35,15 @@ def nothing() -> None:
     """The default for a callback nobody asked for."""
 
 
+def _limit_threads(pool: PublicationThreadPoolExecutor, busy: int) -> None:
+    """Have the pool create no more threads than are ``busy`` with its next task.
+
+    A thread whose task has just ended isn't idle for the pool yet. Without this the pool would create one more
+    thread each time that happens, and keep them all until the queue is empty.
+    """
+    pool._max_workers = busy
+
+
 def run_batches(items: Sequence[Item], run: Callable[[int, Item], Result], *, slots: Slots = default_slots,
                 name: str = "batch") -> list[Result]:
     """``run(number, item)`` for every item (numbers from 1), results in queue order; the first error stops the queue."""
@@ -48,6 +57,7 @@ def run_batches(items: Sequence[Item], run: Callable[[int, Item], Result], *, sl
             while started < len(items) or live:
                 while started < len(items) and (
                         not live or len(live) < slots(len(live), len(items) - started)):
+                    _limit_threads(pool, len(live) + 1)
                     live[pool.submit(run, started + 1, items[started])] = started
                     started += 1
                 timeout = _ASK_AGAIN_SECONDS if started < len(items) else None
@@ -93,6 +103,7 @@ def drain_queue(queue: Any, prepare: Callable[[Item], Work], run: Callable[[Work
                         break
                     item = queue.popleft()
                     work = prepare(item)
+                    _limit_threads(pool, live + 1)
                     held.append((item, work, pool.submit(run, work)))
                 running = {future for *_, future in held if not future.done()}
                 if running:

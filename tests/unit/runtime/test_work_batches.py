@@ -91,6 +91,25 @@ def test_the_first_error_ends_a_drained_queue() -> None:
     assert finished == list(range(len(finished))) and len(finished) <= 2 and failed == [None] and len(queue) > 50
 
 
+@pytest.mark.parametrize("batches", [False, True])
+def test_a_long_queue_keeps_no_more_threads_than_may_work(batches, monkeypatch) -> None:
+    pools: list[work_batches.PublicationThreadPoolExecutor] = []
+
+    class Pool(work_batches.PublicationThreadPoolExecutor):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            pools.append(self)
+
+    monkeypatch.setattr(work_batches, "PublicationThreadPoolExecutor", Pool)
+    room = lambda live, waiting: 4
+    if batches:
+        run_batches(range(1500), lambda _number, _item: sum(range(500)), slots=room)
+    else:
+        drain_queue(deque(range(1500)), lambda item: item, lambda _work: sum(range(500)), lambda _item, _work: None,
+                    slots=room)
+    assert [len(pool._threads) for pool in pools] == [4]
+
+
 def test_every_queued_item_ends_in_exactly_one_state() -> None:
     record = account("hunts", ["a", "b", "c", "d"], done=["a"], failed={"b": "no answer"},
                      waiting={"c": "deadline", "d": "deadline"})
