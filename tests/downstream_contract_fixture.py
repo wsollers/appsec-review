@@ -50,10 +50,12 @@ from appsec_review.review.obligations import required_predicates_for
 from appsec_review.review.packages import PackageSettings, assemble_packages, publish_packages
 from appsec_review.review.scope import accept_manifest
 from appsec_review.runtime import JobRunner
+from appsec_review.runtime.artifacts import resolve_current_attempt, unseal_tree
 from appsec_review.runtime.configuration import CONFIGURATION_SCHEMA
 from appsec_review.runtime.registry import builtin_registry
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from tests.handoff_fixture import write_fixture_handoff
+from tests.issue_stream_support import write_vetted
 from tests.release_support import write_release
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -580,6 +582,9 @@ def publish_review(case):
         datasets=selected_artifacts,
         upstream={name: value.sha256 for name, value in case.originals.items()},
     )
+    published = resolve_current_attempt(root, REVIEW, "default") / "out"
+    unseal_tree(published)
+    write_vetted(published, [finding])
     from appsec_review.jobs.job_remediation_planning.inputs import load_review
 
     review = load_review(root, ROOT, case.config.job("job_remediation_planning").typed_settings.bounds)

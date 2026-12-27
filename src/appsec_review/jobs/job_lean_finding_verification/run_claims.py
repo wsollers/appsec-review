@@ -1,8 +1,9 @@
-"""Read every finding of an earlier review run as claims to decide.
+"""Read the findings of a review run that go on to the later stages as claims to decide.
 
 The claim ledger holds the review's own claims. The independent review club keeps its propositions
 in a separate report, and only some of them reach the ledger. Both are read, one claim per claim
-ID; when both have a claim, the ledger's text and state are used.
+ID; when both have a claim, the ledger's text and state are used. A finding outside the filtered issue
+stream is listed as an exclusion.
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from appsec_review.lean.determination.intake import (
 )
 from appsec_review.lean.determination.rules import hint_for
 from appsec_review.lean.determination.vocabulary import ClaimSourceKind, ExclusionReason
+from appsec_review.review.issue_stream import filtered_issues
 from appsec_review.runtime.artifacts import ResolvedInput
 from appsec_review.runtime.job import JobContext
 from appsec_review.storage import file_sha256
@@ -170,14 +172,16 @@ def _files(job_ctx: JobContext) -> tuple[list[ResolvedInput], list[ResolvedInput
 
 def read_run_claims(job_ctx: JobContext, *, source_id: str, snapshot: SnapshotRef,
                     tree: SourceTree | None = None, states: frozenset[str] | None = None) -> SourceClaims:
-    """Every claim of a run, in any state unless ``states`` names the ones to take.
+    """The claims of a run that are in the filtered issue stream, in any state unless ``states`` names some.
 
-    Claims in other states are listed as exclusions. ``source_id`` names the run.
+    All others are listed as exclusions. ``source_id`` names the run.
     """
     ledger, club = _files(job_ctx)
     found = {**_read_club(row.path for row in club), **_read_ledger(row.path for row in ledger)}
 
-    taken = {key: row for key, row in found.items() if states is None or row.state in states}
+    goes_on = {issue.issue_id for issue in filtered_issues(job_ctx)}
+    eligible = {key: row for key, row in found.items() if states is None or row.state in states}
+    taken = {key: row for key, row in eligible.items() if key in goes_on}
     wanted = sorted({entity for row in taken.values() for entity in row.claim.get("affected_entities") or ()
                      if entity.startswith("asr:")})
     entities: dict[str, tuple[str, tuple[int, int] | None, str | None]] = {}
@@ -188,8 +192,11 @@ def read_run_claims(job_ctx: JobContext, *, source_id: str, snapshot: SnapshotRe
     excluded: list[ExcludedRecord] = []
     for claim_id, finding in sorted(found.items()):
         if claim_id not in taken:
-            excluded.append(ExcludedRecord(source_id, claim_id, ExclusionReason.STATE_NOT_ELIGIBLE,
-                                           f"The review left this claim {finding.state}."))
+            detail = f"The review left this claim {finding.state}."
+            if claim_id in eligible:
+                detail += " It isn't in the filtered issue stream: its severity doesn't reach the setting, or it " \
+                          "was set aside before vetting."
+            excluded.append(ExcludedRecord(source_id, claim_id, ExclusionReason.STATE_NOT_ELIGIBLE, detail))
             continue
         try:
             claims.append(_claim(claim_id, finding, source_id, snapshot, entities, tree))

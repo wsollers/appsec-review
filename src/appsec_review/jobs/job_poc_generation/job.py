@@ -38,7 +38,9 @@ from appsec_review.jobs.artifacts import (
     BUILD_ACTIONS,
     BUILD_WORKSPACES,
     CLAIM_LEDGER,
+    INDEPENDENT_CLUB_VERIFICATION,
     INFERENCE_REVIEW_PACKAGES,
+    ISSUE_GATE,
     JVM_BUILD_ACTIONS,
     LANGUAGE_BUILD_RECEIPTS,
     LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
@@ -100,6 +102,8 @@ CONSUMES = dedup_artifacts(
     JVM_BUILD_ACTIONS,
     LANGUAGE_BUILD_RECEIPTS,
     BUILD_WORKSPACES,
+    INDEPENDENT_CLUB_VERIFICATION,
+    ISSUE_GATE,
     LEAN_FINDING_VERIFICATION_SUMMARY,
     LEAN_FINDING_WITNESSES,
 )
@@ -362,6 +366,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
             "planned": planned, "omitted": omitted}
         unit.job.events.write("POC_GENERATION_INPUTS_VERIFIED", planned=len(planned), omitted=len(omitted),
                               candidate_count=len(planned), omitted_count=len(omitted),
+                              left_out_count=verified.left_out,
                               candidates_field=document["candidates_field"],
                               duration_ms=max(0, round((time.monotonic() - started) * 1000)))
         return {"artifact": _write_json(unit, "inputs.json", document), "planned": len(planned),

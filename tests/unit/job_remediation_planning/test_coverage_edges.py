@@ -26,6 +26,7 @@ from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import JobContext, UnitContext
 from appsec_review.storage import atomic_json, canonical_json
 from tests import remediation_support as support
+from tests.issue_stream_support import GOES_ON, claim_ids, every_case, publish_vetted
 
 
 def _write(root: Path, rel: str, doc: object) -> dict[str, str]:
@@ -54,6 +55,14 @@ def _ctx(root: Path, settings: dict, attempt_name: str = "att-1", steps: dict | 
         config=cfg,
         events=EventLog(attempt / "events.jsonl"),
     )
+
+
+@pytest.mark.parametrize("state", ["confirmed", "supported"])
+def test_one_plan_for_each_issue_of_the_filtered_stream(tmp_path: Path, state: str) -> None:
+    review = every_case(tmp_path / "run", state)
+    root = review.publish()
+    planned = inputs.confirmed_findings(root, review.verified())
+    assert sorted(item["claim_id"] for item in planned) == claim_ids(GOES_ON)
 
 
 def _seed_planning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, candidate_count: int = 2) -> SimpleNamespace:
@@ -115,6 +124,7 @@ def _seed_planning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, candidate
         },
         "bindings": [binding_ref],
     }
+    publish_vetted(root, packages)
 
     monkeypatch.setattr(
         accepted_review,

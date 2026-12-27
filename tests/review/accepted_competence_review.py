@@ -243,8 +243,8 @@ def publish_review(corpus: Corpus, bounds: RemediationBounds, *,
     decisions = stages.apply_policy(metadata, project(initial.events), decision_path, "adjudicate.apply_policy")
     merged = stages.merge_verified([writer.path, decision_path])
     projection = project(merged.events)
-    stages.write_ledger(merged, projection, ledger_root / "ledger")
-    outputs["publication.publish_claim_ledger"] = {"artifact": artifact_ref(root, ledger_root / "ledger/ledger-head.json")}
+    stages.write_ledger(merged, projection, ledger_root)
+    outputs["publication.publish_claim_ledger"] = {"artifact": artifact_ref(root, ledger_root / "ledger-head.json")}
     findings_dir = out_dir / "scores_and_findings" / "findings"
     findings = stages.finding_packages(
         projection, decisions["adjudications"], metadata, (), manifest_sha256=scope.manifest_sha256,

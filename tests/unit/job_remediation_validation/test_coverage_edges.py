@@ -16,6 +16,7 @@ from appsec_review.inference import ModelResult
 from appsec_review.jobs import accepted_review
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
 from appsec_review.jobs.completion_contracts import (
+    REMEDIATION_PLANNING_HANDOFF_SCHEMA,
     REMEDIATION_PLANNING_JOB,
     REMEDIATION_VALIDATION_JOB,
     RemediationValidationStatus as Status,
@@ -23,7 +24,7 @@ from appsec_review.jobs.completion_contracts import (
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds, CompileCommand, Located
 from appsec_review.jobs.job_remediation_planning import build_job as build_planning_job
-from appsec_review.jobs.job_remediation_planning import job as planning_job
+from appsec_review.jobs.job_remediation_planning import inputs as planning_inputs, job as planning_job
 from appsec_review.jobs.job_remediation_validation import (
     build_job,
     inputs as validation_inputs,
@@ -36,6 +37,7 @@ from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import JobContext
 from appsec_review.storage import atomic_json
 from tests import remediation_support as support
+from tests.issue_stream_support import GOES_ON, STAYS, claim_id, claim_ids, every_case, publish_vetted
 from tests.poc_support import relay_unit
 
 
@@ -179,6 +181,7 @@ def _seed_env(
         },
         "bindings": [binding_ref],
     }
+    publish_vetted(root, packages)
 
     monkeypatch.setattr(
         accepted_review,
@@ -299,6 +302,36 @@ def test_workspace_materialize_manifest_and_cleanup_edges(tmp_path: Path, monkey
     rec_ok = cleanup(dest, run_root)
     assert rec_ok == {"workspace": "attempts/0/scratch", "created": True, "removed": True, "error": None}
     assert not dest.exists()
+
+
+def test_only_plans_for_issues_of_the_filtered_stream_are_validated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    accepted = every_case(tmp_path / "run")
+    root = accepted.publish()
+    upstream = {"review_handoff": _write(root, "review.json", {}), "poc_handoff": None}
+    review = {**accepted.verified(), "inputs": upstream}
+    monkeypatch.setattr(validation_inputs, "merge_promoted_club_review", lambda _root, document: document)
+    schemas = SchemaSet(support.ROOT / validation_job.SCHEMA_ROOT)
+
+    def validated(findings: list[dict]) -> list[str]:
+        summary = {"schema": "appsec-review/remediation-planning/1", "run_id": root.name, "upstream": upstream,
+                   "gaps": [], "items": [{"finding": planning_inputs.binding(item), "status": "capped", "plan": None,
+                                          "reason": "not planned", "gap_ids": []} for item in findings]}
+        handoff = {"job_id": REMEDIATION_PLANNING_JOB, "outputs": {"acceptance.publish_handoff": {
+            "schema": REMEDIATION_PLANNING_HANDOFF_SCHEMA, "artifact": _write(root, "planning.json", summary),
+            "item_count": len(findings), "gaps": []}}}
+        ref = _write(root, "handoff.json", handoff)
+        monkeypatch.setattr(validation_inputs, "accepted_handoff", lambda *_a: AcceptedHandoff(
+            REMEDIATION_PLANNING_JOB, handoff, ref["sha256"], ref["path"]))
+        return [row["finding"]["claim_id"] for row in validation_inputs.load_planning(root, review, schemas)[1]["items"]]
+
+    planned = planning_inputs.confirmed_findings(root, review)
+    assert sorted(validated(planned)) == claim_ids(GOES_ON)
+    for name in STAYS:
+        left_out = next(item for item in review["packages"] if item["claim_id"] == claim_id(name))
+        with pytest.raises(IntegrityError, match="inexact candidate accounting"):
+            validated([*planned, left_out])
 
 
 def test_inputs_load_planning_validation_and_mismatch_edges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -835,6 +868,7 @@ def test_reviewer_task_bounds_accepted_evidence_and_discloses_bounds(
         },
         "bindings": [binding_ref],
     }
+    publish_vetted(root, review_doc["packages"])
     monkeypatch.setattr(
         accepted_review,
         "load_accepted_review",

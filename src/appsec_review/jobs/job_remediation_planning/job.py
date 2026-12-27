@@ -16,7 +16,9 @@ from appsec_review.jobs.artifacts import (
     BUILD_ACTIONS,
     BUILD_WORKSPACES,
     CLAIM_LEDGER,
+    INDEPENDENT_CLUB_VERIFICATION,
     INFERENCE_REVIEW_PACKAGES,
+    ISSUE_GATE,
     JVM_BUILD_ACTIONS,
     LANGUAGE_BUILD_RECEIPTS,
     LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
@@ -63,6 +65,8 @@ CONSUMES = dedup_artifacts(
     CLAIM_LEDGER,
     ATTACK_CHAINS,
     SCORES_AND_FINDINGS,
+    INDEPENDENT_CLUB_VERIFICATION,
+    ISSUE_GATE,
     LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
     BUILD_ACTIONS,
     JVM_BUILD_ACTIONS,
@@ -115,7 +119,7 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
     def load(unit: UnitContext) -> Mapping[str, Any]:
         configured = settings(unit)
         review = load_review(unit.job.run_root, repo(unit), configured.bounds)
-        candidates = confirmed_findings(review)
+        candidates = confirmed_findings(unit.job.run_root, review)
         admitted = configured.bounds.admitted(len(candidates))
         priority_ranking = build_priority_ranking_record(candidates, max_candidates=admitted)
         SchemaSet(repo(unit) / RANKING_SCHEMA_ROOT).validate("priority-ranking", priority_ranking)
@@ -142,7 +146,8 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
             )
         unit.job.events.write("REMEDIATION_PLANNING_INPUTS_VERIFIED", confirmed_count=len(candidates),
                               admitted_count=admitted, omitted_count=len(candidates) - admitted,
-                              supported_excluded_count=len(review["partition"]["supported"]))
+                              left_out_count=sum(item["state"] in ("confirmed", "supported")
+                                                 for item in review["packages"]) - len(candidates))
         return {"artifact": write_json(unit, "inputs.json", {"review": review, "candidates": candidates, "priority_ranking": priority_ref}),
                 "item_count": len(candidates), "gaps": gaps,
                 "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"}

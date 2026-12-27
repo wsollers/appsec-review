@@ -18,6 +18,8 @@ from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.identity import FileRef
 from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.model import ModelManifest
+from appsec_review.review.issue_stream import Rating
+from tests.issue_stream_support import claim_id, claim_ids, gate_record
 from tests.unit.lean_determination.examples import sha
 from tests.unit.lean_determination.runs import Decided, Run, make_run, no_contract
 
@@ -59,6 +61,15 @@ def test_every_record_is_a_claim_or_a_listed_exclusion(review: Review) -> None:
     assert found.status["terminal_status"] == "COMPLETED_WITH_GAPS"
     assert any("1 records could not be read" in row for row in found.gaps)
     assert all(row["compiled_in"] == ["release"] for row in found.document["claims"])
+
+
+def test_a_finding_outside_the_filtered_stream_is_a_listed_exclusion(review: Review) -> None:
+    names = ("goes_on", "never_rated", "rated_low")
+    found = review.run(review.checkout(), ledger=[proposed(claim_id(name)) for name in names], gate=[
+        gate_record("goes_on"), gate_record("never_rated", rating=Rating(None, None)),
+        gate_record("rated_low", rating=Rating("low", "low"))])
+    assert sorted(row.source_finding_id for row in found.claims.claims) == claim_ids(names[:2])
+    assert [row.source_finding_id for row in found.claims.excluded] == [claim_id("rated_low")]
 
 
 def test_a_scan_needs_no_review_index(review: Review) -> None:

@@ -19,6 +19,7 @@ from appsec_review.jobs.job_poc_generation.statuses import STATUSES
 from appsec_review.review.models import IntegrityError
 from appsec_review.storage import atomic_json
 from tests.fixtures.poc_generation import relay
+from tests.issue_stream_support import publish_vetted
 
 ROOT = Path(__file__).parents[1]
 CLAIM = "claim-" + "1" * 64
@@ -65,6 +66,7 @@ class Fixture:
         return ref
 
     def verify(self, *enabled):
+        publish_vetted(self.root, self.review["packages"])
         return intake.verify_attachments(self.root, self.review, repository_root=ROOT,
                                           enabled={name: True for name in enabled})
 
@@ -291,7 +293,7 @@ def test_supported_finding_cannot_enter_remediation_or_become_confirmed(fixture)
     document = fixture.planning()
     fixture.review["packages"][0]["state"] = "supported"
     fixture.publish("remediation_planning", document)
-    with pytest.raises(IntegrityError, match="confirmed"):
+    with pytest.raises(IntegrityError, match="goes on to remediation"):
         fixture.verify("remediation_planning")
     assert fixture.review["packages"][0]["state"] == "supported"
 
@@ -387,6 +389,7 @@ def test_disabled_poc_requires_exact_explicit_admission_and_emits_bounded_metric
     from appsec_review.jobs.job_final_publication_gate import job
     from tests.unit.review_decision_audit_wiring.helpers import audit_fixture
     fixture.publish("poc_generation", fixture.poc())
+    publish_vetted(fixture.root, fixture.review["packages"])
     producer = fixture.accepted["job_poc_generation"]
     import appsec_review.runtime.configuration as runtime_cfg
 

@@ -10,12 +10,14 @@ from typing import Any, cast
 
 import pytest
 
-from appsec_review.jobs.artifacts import CLAIM_LEDGER, INDEPENDENT_CLUB_VERIFICATION
 from appsec_review.jobs.job_lean_finding_verification import run_claims
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.identity import SnapshotRef
 from appsec_review.lean.determination.intake import SourceClaims, SourceTree, combine
+from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.runtime.job import JobContext
+from appsec_review.storage import atomic_json
+from tests.issue_stream_support import GOES_ON, STAYS, AcceptedReview, claim_ids, every_case, review_documents
 
 SOURCE = b"int a;\ncopy(n);\n"
 SNAPSHOT = SnapshotRef("demo", "tree-1", "sha256-tree", "c" * 64, None)
@@ -54,26 +56,28 @@ class Run:
         self.tree = SourceTree(root / "source")
 
     def write(self, name: str, content: str) -> None:
-        (self.root / name).write_text(content, encoding="utf-8")
+        path = AcceptedReview(self.root).attempt / "out" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
 
-    def ledger(self, *events: dict[str, Any]) -> None:
-        self.write("claim-ledger.jsonl", "".join(json.dumps(row) + "\n" for row in events))
+    def ledger(self, *events: dict[str, Any], broken: str = "") -> None:
+        AcceptedReview(self.root).publish()
+        self.write("claim_ledger/claim-ledger.jsonl", "".join(json.dumps(row) + "\n" for row in events) + broken)
+        for name, document in review_documents(events).items():
+            atomic_json(AcceptedReview(self.root).attempt / "out" / name, document)
 
     def club(self, *rows: tuple[dict[str, Any], list[dict[str, Any]]]) -> None:
-        self.write("report.json", json.dumps({
+        self.write("independent_club_verification/report.json", json.dumps({
             "schema": "appsec-review/independent-club-verification/1",
             "propositions": [{"claim_id": row["claim_id"], "state": row["state"], "cwe_id": row["weakness_cwe"]}
                              for row, _ in rows]}))
-        self.write("preverified-propositions.json", json.dumps({
+        self.write("independent_club_verification/preverified-propositions.json", json.dumps({
             "schema": "appsec-review/independent-club-preverified-propositions/1",
             "items": [{"claim": {**row, "state": "proposed"}, "relations": found} for row, found in rows]}))
 
     def read(self, **options: Any) -> SourceClaims:
-        names = {CLAIM_LEDGER: ("claim-ledger.jsonl",),
-                 INDEPENDENT_CLUB_VERIFICATION: ("report.json", "preverified-propositions.json")}
-
         def inputs(artifact: Any) -> list[Any]:
-            return [SimpleNamespace(path=self.root / name) for name in names[artifact] if (self.root / name).exists()]
+            return list(resolve_artifact_inputs(self.root, artifact))
 
         context = SimpleNamespace(run_root=self.root, inputs=inputs, require_inputs=inputs,
                                   record_gap=lambda *args, **kwargs: self.gaps.append(args),
@@ -112,9 +116,15 @@ def test_findings_left_out_by_state_are_listed(run: Run) -> None:
         ("claim-two", V.ExclusionReason.STATE_NOT_ELIGIBLE)]
 
 
+def test_only_issues_of_the_filtered_stream_become_claims(run: Run) -> None:
+    every_case(run.root).publish()
+    found = run.read()
+    assert sorted(row.source_finding_id for row in found.claims) == claim_ids(GOES_ON)
+    assert sorted(row.source_finding_id for row in found.excluded) == claim_ids(STAYS)
+
+
 def test_a_ledger_line_that_cannot_be_read_stops_the_intake(run: Run) -> None:
-    run.ledger(proposed(claim("one")))
-    run.write("claim-ledger.jsonl", (run.root / "claim-ledger.jsonl").read_text() + '{"kind": "claim_pro\n')
+    run.ledger(proposed(claim("one")), broken='{"kind": "claim_pro\n')
     with pytest.raises(ValueError, match="line 2"):
         run.read()
 

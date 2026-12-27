@@ -54,6 +54,7 @@ from appsec_review.runtime import JobContext
 from appsec_review.storage import atomic_json, canonical_json
 from tests import poc_support, remediation_support as support
 from tests.fixtures.poc_generation import relay
+from tests.issue_stream_support import publish_vetted, write_vetted
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 POC_SCHEMAS = SchemaSet(REPO_ROOT / "docs" / "schemas" / "poc-generation")
@@ -501,7 +502,9 @@ def test_remediation_planning_admits_high_and_critical_supported_findings_cleanl
         ],
     }
 
-    admitted = confirmed_findings(review)
+    listed = tmp_path / "run-listed"
+    publish_vetted(listed, review["packages"])
+    admitted = confirmed_findings(listed, review)
     assert [item["finding_package_id"] for item in admitted] == [
         "finding-conf-crit",
         "finding-conf-low",
@@ -512,6 +515,7 @@ def test_remediation_planning_admits_high_and_critical_supported_findings_cleanl
 
     with pytest.raises(IntegrityError, match="overlap"):
         confirmed_findings(
+            listed,
             {
                 **review,
                 "partition": {"confirmed": ["finding-conf-crit"], "supported": ["finding-conf-crit"]},
@@ -597,6 +601,7 @@ def test_remediation_planning_admits_high_and_critical_supported_findings_cleanl
         },
     )
     from appsec_review.runtime.artifacts import flip_current_symlink, write_instance_status
+    write_vetted(icv_attempt / "out", [f_conf, f_sup_isr])
     write_instance_status(
         icv_attempt,
         run_id=run_root.name,
@@ -802,6 +807,7 @@ def test_remediation_validation_reviewers_follow_the_dispatcher_and_real_gaps_st
         "inputs": {"projection": proj12_ref, "job_handoff": jhref12, "review_handoff": rhref12},
         "bindings": [sman12_ref],
     }
+    publish_vetted(scale_root, pkgs12)
     monkeypatch.setattr(
         accepted_review,
         "load_accepted_review",

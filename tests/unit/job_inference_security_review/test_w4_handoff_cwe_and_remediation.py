@@ -59,6 +59,7 @@ from appsec_review.review.scoring.factors import (
     default_factor_registry,
 )
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
+from tests.issue_stream_support import publish_vetted
 
 ROOT = Path(__file__).resolve().parents[3]
 SCHEMAS = SchemaSet(ROOT / SCHEMA_DIRECTORY)
@@ -620,7 +621,8 @@ def test_m2_15_remediation_admits_r6_supported_lead_severities_and_promoted_club
         "bindings": [],
     }
     merged_review = rp_inputs.merge_promoted_club_review(tmp_path, verified_doc)
-    admitted = rp_inputs.confirmed_findings(merged_review)
+    publish_vetted(tmp_path, merged_review["packages"])
+    admitted = rp_inputs.confirmed_findings(tmp_path, merged_review)
     admitted_ids = [item["finding_package_id"] for item in admitted]
     assert admitted_ids[0] == isr_crit["finding_package_id"]
     assert set(admitted_ids) == {isr_crit["finding_package_id"], isr_high_orig["finding_package_id"], club_high["finding_package_id"]}

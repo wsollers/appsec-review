@@ -582,7 +582,7 @@ def test_end_to_end_novel_club_promotion_through_poc_remediation_validation_and_
     ):
         rem_review = rp_inputs.load_review(run_root, REPO_ROOT, RemediationBounds())
 
-    confirmed = rp_inputs.confirmed_findings(rem_review)
+    confirmed = rp_inputs.confirmed_findings(run_root, rem_review)
     assert {f["finding_package_id"] for f in confirmed} == {lane_finding_id, club_cand.finding_package_id}
     lane_rels = rp_inputs.evidence_relations(run_root, rem_review, lane_finding_proj)
     assert [r["relation_id"] for r in lane_rels] == [lane_evrel_id]
