@@ -497,8 +497,8 @@ def test_claim_scope_resolution_locates_folded_symbols_rehomes_to_the_owner_or_k
     assert (resolution[foreign.claim_id]["rehomed_from"], resolution[foreign.claim_id]["rehomed_to"]) == (
         ["hunt-2"], "finding_lead-1")
     assert resolution[foreign.claim_id]["candidates"] == {"finding_lead-1": 1, "hunt-1": 1}
-    assert set(scope[foreign.claim_id]) == {"comp-1", FILE, "asr:tool_observation:" + "e" * 64, SYMBOL}
-    assert resolution[stray.claim_id]["status"] == "outside_review_scope" and scope[stray.claim_id] == sorted(["comp-1", OTHER_FILE])
+    assert set(scope[foreign.claim_id]) == {FILE, "asr:tool_observation:" + "e" * 64, SYMBOL}
+    assert resolution[stray.claim_id]["status"] == "outside_review_scope" and scope[stray.claim_id] == [OTHER_FILE]
     assert resolution[listed.claim_id] == {**resolution[listed.claim_id], "status": "in_scope", "basis": "listed",
                                            "rehomed_to": None, "located_entities": []}
     # Without locations (the earlier inputs) only listed entities count: nothing is located or re-homed.
@@ -506,7 +506,7 @@ def test_claim_scope_resolution_locates_folded_symbols_rehomes_to_the_owner_or_k
     assert {key: value["status"] for key, value in plain.items()} == {
         own.claim_id: "outside_review_scope", foreign.claim_id: "outside_review_scope",
         stray.claim_id: "outside_review_scope", listed.claim_id: "in_scope"}
-    assert plain_scope[own.claim_id] == sorted(["comp-1", FILE])
+    assert plain_scope[own.claim_id] == [FILE]
 
 
 def test_merge_and_adjudication_rehome_a_claim_instead_of_discarding_it(tmp_path: Path) -> None:
@@ -560,6 +560,33 @@ def test_merge_and_adjudication_rehome_a_claim_instead_of_discarding_it(tmp_path
     assert stages.locate_entity_path(SimpleNamespace(find=lambda **_: {"results": [{"location": {"path": "src/a.c"}}]}),
                                      SYMBOL) == "src/a.c"
     assert stages.locate_entity_path(SimpleNamespace(find=lambda **_: {"results": []}), SYMBOL) is None
+
+
+def test_the_merge_document_names_every_component_once_and_a_claim_on_one_stays_in_scope(tmp_path: Path) -> None:
+    """A list of all components per claim made the document grow with claims times components."""
+    components = ["asr:component:" + f"{number:064x}" for number in range(300)]
+    claims = [_scope_claim(components[7], cwe="CWE-22"), _scope_claim(FILE), _scope_claim(STRAY, cwe="CWE-78")]
+    shard = tmp_path / "hunt.jsonl"
+    writer = LedgerWriter(shard, "hunt_review.teams")
+    for claim in claims:
+        writer.propose_claim(claim)
+    writer.seal()
+    lanes = [{"proposals": {claim.claim_id: ["hunt-1"] for claim in claims}, "independence": {}, "verifier_gaps": {}}]
+    merged = stages.merge_claims(lanes, [shard], {"hunt-1": [FILE, components[0]]}, components)
+    assert merged["scope_components"] == components
+    assert merged["scope_entities"] == {claim.claim_id: [FILE] for claim in claims}
+    assert json.dumps(merged).count("asr:component:") == len(components) + 1     # one more in the claim's own record
+
+    def states(document: dict[str, object], name: str) -> dict[str, str]:
+        result = stages.apply_policy(document, project(merge_shards([shard]).events), tmp_path / name, "adjudicate.apply_policy")
+        return {row["claim_id"]: row["state"] for row in result["adjudications"]}
+
+    expected = dict(zip([claim.claim_id for claim in claims], ["insufficient_evidence"] * 2 + ["out_of_scope"]))
+    assert states(merged, "new.jsonl") == expected
+    # A document of an earlier attempt lists the components with every claim.
+    earlier = {key: value for key, value in merged.items() if key != "scope_components"}
+    earlier["scope_entities"] = {claim.claim_id: sorted([*components, FILE]) for claim in claims}
+    assert states(earlier, "earlier.jsonl") == expected
 
 
 def test_a_cut_off_entity_lookup_is_asked_again_and_never_read_as_unlocated() -> None:

@@ -152,19 +152,27 @@ def locate_entity_path(core: Any, identity: str) -> str | None:
     return path if isinstance(path, str) and path else None
 
 
-def _containing_packages(entity: str, entity_sets: Mapping[str, frozenset[str]],
-                         package_paths: Mapping[str, frozenset[str]], path: str | None) -> dict[str, str]:
-    """Packages whose scope holds ``entity``: ``listed`` when the entity id is in the package's entities,
-    ``located`` when the entity's accepted source path is a source file of the package."""
-    found = {package_id: "listed" for package_id, entities in entity_sets.items() if entity in entities}
-    if path is not None:
-        for package_id, paths in package_paths.items():
-            if path in paths and package_id not in found:
-                found[package_id] = "located"
+def _containing_packages(wanted: Collection[str], entity_sets: Mapping[str, frozenset[str]],
+                         package_paths: Mapping[str, frozenset[str]], located: Mapping[str, str | None]
+                         ) -> dict[str, dict[str, str]]:
+    """For each wanted entity the packages whose scope holds it: ``listed`` when the entity id is in the
+    package's entities, ``located`` when the entity's accepted source path is a source file of the package."""
+    found: dict[str, dict[str, str]] = {entity: {} for entity in wanted}
+    for package_id, entities in entity_sets.items():
+        for entity in entities & found.keys():
+            found[entity][package_id] = "listed"
+    at_path: dict[str, list[str]] = defaultdict(list)
+    for entity in found:
+        if (path := located.get(entity)) is not None:
+            at_path[path].append(entity)
+    for package_id, paths in package_paths.items():
+        for path in paths & at_path.keys():
+            for entity in at_path[path]:
+                found[entity].setdefault(package_id, "located")
     return found
 
 
-def resolve_claim_scopes(claims: Iterable[Claim], proposals: Mapping[str, Collection[str]],
+def resolve_claim_scopes(claims: Collection[Claim], proposals: Mapping[str, Collection[str]],
                          package_entities: Mapping[str, Sequence[str]], components: Sequence[str], *,
                          entity_paths: Mapping[str, str | None] | None = None,
                          package_paths: Mapping[str, Collection[str]] | None = None
@@ -180,6 +188,9 @@ def resolve_claim_scopes(claims: Iterable[Claim], proposals: Mapping[str, Collec
     id) and adjudicated there with the same predicates and verifier evidence: the hunt unit still cannot widen
     its own scope, the claim simply lands where it belongs. A claim none of whose entities any package holds
     keeps its own scope and falls to row 2 (``out_of_scope``) as outside the review's accepted scope.
+
+    The returned scopes leave the components out: every claim's scope holds all of them, so a list per claim
+    would grow with claims times components.
     """
     entity_sets = {package_id: frozenset(entities) for package_id, entities in package_entities.items()}
     paths = {package_id: frozenset(values) for package_id, values in (package_paths or {}).items()}
@@ -187,22 +198,22 @@ def resolve_claim_scopes(claims: Iterable[Claim], proposals: Mapping[str, Collec
     component_set = frozenset(components)
     scope: dict[str, list[str]] = {}
     resolution: dict[str, dict[str, Any]] = {}
+    holders = _containing_packages({entity for claim in claims for entity in claim.affected_entities},
+                                   entity_sets, paths, located)
     for claim in sorted(claims, key=lambda item: item.claim_id):
         proposing = sorted(proposals[claim.claim_id])
-        own = set(component_set)
-        for package_id in proposing:
-            own.update(entity_sets[package_id])
-        containing = {entity: _containing_packages(entity, entity_sets, paths, located.get(entity))
-                      for entity in claim.affected_entities}
+        own = {entity for package_id in proposing for entity in entity_sets[package_id]} - component_set
+        containing = {entity: holders[entity] for entity in claim.affected_entities}
         in_own = [entity for entity in claim.affected_entities
-                  if entity in own or any(package_id in proposing for package_id in containing[entity])]
+                  if entity in component_set or entity in own
+                  or any(package_id in proposing for package_id in containing[entity])]
         record: dict[str, Any] = {"rule": SCOPE_RESOLUTION_RULE, "proposing_packages": proposing,
                                   "rehomed_from": [], "rehomed_to": None,
                                   "entities": {entity: {"path": located.get(entity),
                                                         "packages": dict(sorted(containing[entity].items()))}
                                                for entity in claim.affected_entities}}
         if in_own:
-            extra = sorted(entity for entity in in_own if entity not in own)
+            extra = sorted(entity for entity in in_own if entity not in own and entity not in component_set)
             scope[claim.claim_id] = sorted(own | set(extra))
             record.update(status="in_scope", basis="located" if extra else "listed", located_entities=extra)
         else:
@@ -215,7 +226,7 @@ def resolve_claim_scopes(claims: Iterable[Claim], proposals: Mapping[str, Collec
             else:
                 owner = sorted(owners.items(), key=lambda item: (-item[1], item[0]))[0][0]
                 contained = sorted(entity for entity, packages in containing.items() if owner in packages)
-                scope[claim.claim_id] = sorted(component_set | entity_sets[owner] | set(contained))
+                scope[claim.claim_id] = sorted((entity_sets[owner] | set(contained)) - component_set)
                 record.update(status="rehomed", basis="located" if any(
                     containing[entity][owner] == "located" for entity in contained) else "listed",
                               located_entities=contained, rehomed_from=proposing, rehomed_to=owner,
@@ -262,6 +273,7 @@ def merge_claims(lanes: Sequence[Mapping[str, Any]], shard_paths: Sequence[Path]
                          for key, values in sorted(independence.items())},
         "verifier_gaps": {key: sorted(values, key=lambda item: item["gap_id"])
                           for key, values in sorted(verifier_gaps.items())},
+        "scope_components": sorted(set(components)),
         "scope_entities": scope,
         "scope_resolution": resolution,
         "rehoming": {claim_id: {"from": record["rehomed_from"], "to": record["rehomed_to"],
@@ -501,6 +513,7 @@ def apply_policy(merged: Mapping[str, Any], projection: Projection, ledger_path:
                     and cell.status is CellStatus.SUCCEEDED):
                 verifier_cells_by_claim[cell.claim_id].add(cell.cell_id)
     resolved_sca_tiers = sca_tiers if sca_tiers is not None else claim_sca_tiers(merged, package_documents)
+    components = frozenset(merged.get("scope_components", ()))
     for claim_id, view in projection.claims.items():          # canonical claim id order
         round_index = merged.get("claim_rounds", {}).get(claim_id, 0)
         verifiers = merged["independence"].get(claim_id, [])
@@ -542,7 +555,8 @@ def apply_policy(merged: Mapping[str, Any], projection: Projection, ledger_path:
         claim_warrants = warrants_by_claim.get(claim_id, ()) if warrant_policy_enabled else None
         resolution = (merged.get("scope_resolution") or {}).get(claim_id) or {}
         decision = adjudicate(view.claim, effective_rels, effective_ind,
-                              merged["scope_entities"].get(claim_id, ()), adjudicated, view.claim.state,
+                              components.intersection(view.claim.affected_entities).union(
+                                  merged["scope_entities"].get(claim_id, ())), adjudicated, view.claim.state,
                               verifier_gap=verifier_gap, round=round_index,
                               warrants=claim_warrants, warrant_policy_enabled=warrant_policy_enabled,
                               rehomed_from=resolution.get("rehomed_from", ()),
