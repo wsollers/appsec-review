@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from appsec_review.graph.contract import Coverage, Family
 from appsec_review.graph.crosscheck import SourceFile
@@ -17,6 +19,7 @@ from appsec_review.jobs.job_code_graph_index.syntactic_models import supplement_
 from tests.fixtures.graph.job.builder import (
     SNAPSHOT, SYNTHETIC, SYNTHETIC_PATH, TWIN, publish_archive, stage_run,
 )
+from appsec_review.config.declared_entry_points import parse_declared_entry_points
 from tests.unit.job_code_graph_index.test_handlers import _execute_units, _publish_unit_handoff
 
 FAMILIES = (Family.ENTRY_POINT, Family.SINK_SITE)
@@ -91,6 +94,30 @@ def test_the_combined_graph_does_not_start_at_the_main_of_a_file_its_build_left_
             mains.setdefault(node["path"], set()).update(node["entrypoint_sources"])
     # CodeQL reports argv as input of the first main. The native scope has no compile record.
     assert mains == {SYNTHETIC_PATH: {"codeql_entry_point"}, "native/main.cpp": {"syntactic_entrypoint"}}
+
+
+def test_the_job_starts_stored_paths_at_the_functions_its_configuration_lists(tmp_path: Path) -> None:
+    staged = stage_run(tmp_path)
+    declared = parse_declared_entry_points({"entries": [
+        {"function": "copy_unchecked", "path": SYNTHETIC_PATH, "parameter": "src", "sender": "logged_in_user"},
+        {"function": "copy_unchecked", "path": "src/gone.cpp"}]})
+    job = replace(staged.config.job("job_code_graph_index"), declared_entry_points=declared)
+    staged.config = replace(staged.config, jobs={**staged.config.jobs, "job_code_graph_index": job})
+    result = _execute_units(staged)
+
+    out = staged.run_root / "jobs/job_code_graph_index/default/attempt_0001/out/alternate_cpg"
+    [paths] = out.glob("**/cpg-paths.jsonl")
+    record = {"position": 0, "path": SYNTHETIC_PATH, "line": 41, "sender": "logged_in_user", "certain": True,
+              "source": "declared_entry_point", "parameter": "src"}
+    records = [json.loads(line) for line in paths.read_text(encoding="utf-8").splitlines()]
+    schema = Draft202012Validator(json.loads(Path("docs/schemas/code-graph-index/alternate-cpg.schema.json").read_text()))
+    assert {path["sink_name"] for path in records if path.get("declared_entry") == record} == {
+        "access to array [memory_write]", "memcpy [memory_write]"}
+    for row in [*records, *(json.loads(line) for file in out.glob("**/cpg-nodes.jsonl") for line in file.open())]:
+        schema.validate(row)
+    counts = result["outputs"]["acceptance.publish_handoff"]["counts"]
+    assert counts["declared_entry_functions"] == counts["declared_entry_functions_with_path"] == 1
+    assert "declared_entry_points.entries[1]" in json.dumps(result["outputs"])
 
 
 def test_a_file_is_uncompiled_only_when_every_native_scope_that_plans_it_says_so() -> None:

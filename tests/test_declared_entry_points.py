@@ -13,6 +13,8 @@ from appsec_review.runtime.resume import job_config_sha256
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTRY = {"function": "Receiver::HandleMessage", "path": "src/Receiver.cpp"}
+# The code graph and tagging read the list. No job before the code graph does, so a restart can keep those.
+READERS = {"job_code_graph_index", "job_security_tagging"}
 
 
 def test_a_frozen_run_accepts_the_extended_fields(tmp_path, monkeypatch) -> None:
@@ -32,10 +34,10 @@ def test_a_frozen_run_accepts_the_extended_fields(tmp_path, monkeypatch) -> None
         assert (["declared_entry_points"], "coverage") in [(change["path"], change["category"]) for change in changes]
         assert {job for job in configs[0].jobs
                 if job_config_sha256(configs[before], job) != job_config_sha256(configs[after], job)
-                } == {"job_security_tagging"}
+                } == READERS
 
 
-def test_a_frozen_run_accepts_the_list_and_only_tagging_changes(tmp_path, monkeypatch) -> None:
+def test_a_frozen_run_accepts_the_list_and_only_its_readers_change(tmp_path, monkeypatch) -> None:
     monkeypatch.delenv(EXCLUSIONS_ENVIRONMENT, raising=False)
 
     def load(function: str):
@@ -53,11 +55,22 @@ def test_a_frozen_run_accepts_the_list_and_only_tagging_changes(tmp_path, monkey
                 if change["path"] == ["declared_entry_points"]] == ["coverage"]
         assert {job for job in configs[0].jobs
                 if job_config_sha256(configs[before], job) != job_config_sha256(configs[after], job)
-                } == {"job_security_tagging"}
+                } == READERS
     broken = deepcopy(documents[1])
     broken["declared_entry_points"]["entries"][0]["path"] = "/etc/passwd"
     with pytest.raises(MaterialConfigurationChange, match="path"):
         operational_changes(documents[0], broken)
+
+
+def test_a_run_without_a_list_keeps_the_identity_of_its_code_graph(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv(EXCLUSIONS_ENVIRONMENT, raising=False)
+    path = tmp_path / "empty.toml"
+    path.write_text("[declared_entry_points]\nentries = []\n", encoding="utf-8")
+    plain, empty = load_config(ROOT / "appsec-review.toml"), load_config(ROOT / "appsec-review.toml", exclusions=path)
+    job = "job_code_graph_index"
+    # Only a list that is attached to the job takes part in its identity.
+    assert plain.jobs[job].declared_entry_points is empty.jobs[job].declared_entry_points is None
+    assert job_config_sha256(plain, job) == job_config_sha256(empty, job)
 
 
 @pytest.mark.parametrize("frozen", [

@@ -4,6 +4,25 @@
   "title": "appsec-review/alternate-cpg/1",
   "description": "Universal multi-language Alternate CPG and inter-procedural CFG/dataflow synthesis fusing Tree-sitter AST/CFG, CodeQL semantic exports/SARIF, symbol declarations, framework entrypoints, and clangd across all 9 target languages (T-169).",
   "$defs": {
+    "declared_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["position", "path", "line", "sender", "certain", "source"],
+      "properties": {
+        "position": {"type": "integer", "minimum": 0},
+        "path": {"type": "string", "minLength": 1},
+        "line": {"type": "integer", "minimum": 1},
+        "sender": {
+          "enum": ["unauthenticated_remote", "logged_in_user", "other_user_through_server", "server_only", "local_user", "unknown"]
+        },
+        "certain": {"type": "boolean"},
+        "source": {
+          "enum": ["declared_entry_point", "declared_local_entry_point", "declared_possible_entry_point"]
+        },
+        "parameter": {"type": ["string", "integer"]},
+        "parameter_type": {"type": "string"}
+      }
+    },
     "evidence": {
       "description": "Original accepted producer qualifiers; not new evidence authority.",
       "type": "array",
@@ -197,6 +216,14 @@
               "type": "integer",
               "minimum": 0
             },
+            "declared_entry_functions": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "declared_entry_functions_with_path": {
+              "type": "integer",
+              "minimum": 0
+            },
             "reachable_sink_paths_precomputed": {
               "type": "integer",
               "minimum": 0
@@ -338,6 +365,14 @@
           "type": "array",
           "items": {
             "type": "string"
+          }
+        },
+        "declared_entry_points": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/declared_entry"
           }
         },
         "sink_class": {
@@ -525,6 +560,9 @@
         },
         "entrypoint_linked": {
           "type": "boolean"
+        },
+        "declared_entry": {
+          "$ref": "#/$defs/declared_entry"
         },
         "exact": {
           "type": "boolean"

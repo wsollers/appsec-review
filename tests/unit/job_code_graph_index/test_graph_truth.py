@@ -496,33 +496,88 @@ def test_more_starts_than_one_search_may_hold_still_give_paths():
 def test_a_search_inside_its_budget_is_not_widened():
     nodes, edges = (python + cpp for python, cpp in zip(_many_starts(60, language="python"), _many_starts(90)))
     assert _wide(nodes, edges, max_paths=200) == _wide(nodes, edges, wide=False, max_paths=200)
-    assert _wide(nodes, edges, max_paths=7) == _wide(nodes, edges, wide=False, max_paths=7)
 
 
-def test_wide_search_keeps_the_first_paths_and_shares_the_rest_between_languages(monkeypatch):
-    monkeypatch.setattr(alt, "MAX_PATH_STATES", 64)
-    monkeypatch.setattr(alt, "MAX_PATH_FRONTIER", 64)
-    graphs = _many_starts(200, language="cpp"), _many_starts(200, language="java"), _many_starts(5, language="python")
+def test_limited_paths_are_shared_between_languages_and_folders():
+    graphs = [_many_starts(200, language="cpp"), _many_starts(200, language="java"), _many_starts(5, language="python")]
     nodes, edges = ([item for graph in graphs for item in graph[part]] for part in (0, 1))
-    first, _ = _wide(nodes, edges, wide=False, max_paths=25)
-    assert [path["language"] for path in first] == ["python"] * 5
+    for node in nodes[:20 * 3]:
+        node["path"] = node["path"].replace("cpp/", "client/net/")
 
     paths, diagnostics = _wide(nodes, edges, max_paths=25)
 
-    assert paths[:5] == first
     assert Counter(path["language"] for path in paths) == {"cpp": 10, "java": 10, "python": 5}
-    assert len({path["path_id"] for path in paths}) == 25
-    assert set(diagnostics["cuts"]) == {"path_limit"} and diagnostics["truncated"]
+    names = {node["node_id"]: node["path"].partition("/")[0] for node in nodes}
+    assert Counter(names[path["source_id"]] for path in paths if path["language"] == "cpp") == {"cpp": 5, "client": 5}
+    assert len({path["path_id"] for path in paths}) == 25 and diagnostics["truncated"]
+    assert diagnostics["cuts"] == {"start_path_limit": 380}
+    assert diagnostics["gaps"] == ["alternate_cpg_start_path_limit: 380 start function(s) reach a sink but have no "
+                                   "stored path, because at most 25 paths are stored"]
 
 
-def test_wide_search_reports_starts_past_the_total_budget(monkeypatch):
-    monkeypatch.setattr(alt, "MAX_PATH_STATES", 64)
-    monkeypatch.setattr(alt, "MAX_PATH_FRONTIER", 64)
-    monkeypatch.setattr(alt, "MAX_WIDE_PATH_STATES", 100)
-    _, diagnostics = _wide(*_many_starts(200, sink_every=1000))
-    # Groups of 16 starts and their 16 helpers: four groups spend the budget, the rest is a gap.
-    assert diagnostics["cuts"] == {"frontier_limit": 200 - 4 * 16}
-    assert diagnostics["gaps"] == ["alternate_cpg_frontier_limit: 136 unexamined traversal branches"]
+def _stars(starts):
+    """Entry functions by name: ``(path, sources, declared record or None, number of sinks)``."""
+    nodes, edges = [], []
+    for name, (path, sources, declared, sinks) in starts.items():
+        nodes.append({"node_id": name, "node_kind": "function", "name": name, "path": path, "start_line": 1,
+                      "language": "cpp", "is_entrypoint": True, "entrypoint_sources": sources,
+                      **({"declared_entry_points": [declared]} if declared else {})})
+        for number in range(sinks):
+            sink = f"{name}>{number:03d}"
+            nodes.append({"node_id": sink, "node_kind": "sink", "name": "copy", "path": path, "start_line": number + 2,
+                          "language": "cpp", "is_entrypoint": False})
+            edges.append({"edge_id": sink, "edge_kind": "FN_TO_SINK", "source_id": name, "target_id": sink,
+                          "resolution_tier": "syntactic_fallback"})
+    return nodes, edges
+
+
+def _listed(sender="logged_in_user", source="declared_entry_point", line=1):
+    return {"position": 0, "path": "x", "line": line, "sender": sender, "certain": source != "declared_possible_entry_point",
+            "source": source}
+
+
+def test_each_start_gets_one_path_before_any_gets_a_second_and_listed_functions_come_first():
+    listed = "declared_entry_point"
+    graph = _stars({
+        "a_name": ("a/main.cpp", ["syntactic_entrypoint"], None, 9),
+        "a_tool": ("tools/a/convert.cpp", ["codeql_entry_point"], None, 40),
+        "b_possible": ("src/save.cpp", ["declared_possible_entry_point"], _listed(source="declared_possible_entry_point"), 9),
+        "c_reader": ("src/net.cpp", ["codeql_entry_point"], None, 9),
+        "d_local": ("src/open.cpp", ["declared_local_entry_point"], _listed("local_user", "declared_local_entry_point"), 9),
+        "y_chatty": ("src/chat.cpp", [listed], _listed(), 200),
+        "z_quiet": ("src/trade.cpp", [listed], _listed(), 1)})
+
+    def stored(limit):
+        return Counter(path["source_id"] for path in _wide(*graph, max_paths=limit)[0])
+
+    assert stored(2) == {"y_chatty": 1, "z_quiet": 1}
+    assert stored(3) == {"y_chatty": 1, "z_quiet": 1, "d_local": 1}
+    assert stored(4) == {"y_chatty": 1, "z_quiet": 1, "d_local": 1, "c_reader": 1}
+    assert set(stored(7)) == {"a_name", "a_tool", "b_possible", "c_reader", "d_local", "y_chatty", "z_quiet"}
+    paths, diagnostics = _wide(*graph, max_paths=100)
+    counts = Counter(path["source_id"] for path in paths)
+    # Everything but the large ones fits. The tool gets at most a quarter of the room.
+    assert counts.pop("a_tool") <= 25 and counts.pop("y_chatty") >= 38
+    assert counts == {"z_quiet": 1, **dict.fromkeys(("a_name", "b_possible", "c_reader", "d_local"), 9)}
+    assert diagnostics["cuts"] == {"path_limit": 2}
+    assert next(path for path in paths if path["source_id"] == "z_quiet")["declared_entry"] == _listed()
+
+
+def test_limited_room_goes_to_each_sender_and_folder():
+    graph = _stars({f"f{number:03d}": (path, ["declared_entry_point"], _listed(sender, line=number), 1) for number, (path, sender) in
+                    enumerate([("src/a/chat.cpp", "logged_in_user")] * 60 + [("src/b/trade.cpp", "logged_in_user")] * 3
+                              + [("src/a/sync.cpp", "server_only")] * 30)})
+    paths, _ = _wide(*graph, max_paths=12)
+    senders = {node["node_id"]: (node["path"], node["declared_entry_points"][0]["sender"])
+               for node in graph[0] if node["node_kind"] == "function"}
+    assert Counter(senders[path["source_id"]] for path in paths) == {
+        ("src/a/chat.cpp", "logged_in_user"): 3, ("src/b/trade.cpp", "logged_in_user"): 3, ("src/a/sync.cpp", "server_only"): 6}
+
+
+def test_a_stopped_search_for_further_sinks_is_reported(monkeypatch):
+    monkeypatch.setattr(alt, "MAX_WIDE_TRAVERSAL_EDGES", 10)
+    paths, diagnostics = _wide(*_stars({"handle": ("src/a.cpp", ["declared_entry_point"], _listed(), 60)}), max_paths=50)
+    assert 1 <= len(paths) <= 50 and diagnostics["truncated"] and diagnostics["cuts"] == {"work_limit": 1}
 
 
 def test_a_language_without_any_followed_call_says_so():

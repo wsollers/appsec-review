@@ -14,18 +14,16 @@ dispositions keep first-party; vendored, SDK, generated and test files are count
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from itertools import islice
 from pathlib import PurePosixPath
-import re
 from typing import Any
 
 from appsec_review.config.collation import CollationSettings
-from appsec_review.config.declared_entry_points import MAX_FAMILY, DeclaredEntryPoint, name_regex
-from appsec_review.graph.crosscheck import SourceFile
+from appsec_review.config.declared_entry_points import MAX_FAMILY, DeclaredEntryPoint
+from appsec_review.graph.declared_definitions import MAX_DECLARED_SOURCE_BYTES, definition_lines, source_lines
 from appsec_review.retrieval import EntityKind
-from appsec_review.retrieval.source_text import UTF_8, WINDOWS_1252, SourceEncodingError, decode_source_text
 from appsec_review.review.dispositions import FIRST_PARTY
 from appsec_review.storage import canonical_json
 
@@ -57,13 +55,6 @@ STRUCTURAL_TARGET_RULES = {
 # What the operator states by listing a function: outside data reaches it.
 DECLARED_ENTRY_RULE = "declared-entry-point"
 DECLARED_ENTRY_TAGS = ("mechanism:networked-listener", "role:input-parsing", "trust:user-tainted")
-_MAX_DECLARED_SOURCE_BYTES = 16 * 1024 * 1024
-_MAX_PARAMETER_TEXT = 8192
-_TEMPLATE_ARGUMENTS = r"\s*(?:<(?:[^<>;{}()]|<(?:[^<>;{}()]|<[^<>;{}()]{0,200}>){0,200}>){0,200}>\s*)?"
-_NO_KEYWORD = r"(?!(?:if|for|while|switch|catch)\b)"
-# What may stand between a parameter list and the body it belongs to.
-_BEFORE_BODY = re.compile(
-    r"(?:\s|//[^\n]*|/\*.*?\*/|const\b|volatile\b|noexcept\b|override\b|final\b|&)*\{", re.DOTALL)
 
 
 @dataclass
@@ -90,57 +81,12 @@ def _any(patterns: Iterable[str], tags: Iterable[str]) -> list[str]:
     return [tag for tag in present if any(_matches(pattern, tag) for pattern in patterns)]
 
 
-def _lines(data: bytes) -> list[tuple[int, int, int, str]]:
-    """``(line_number, start_byte, end_byte, text)`` per line, bytes exact, text decoded for matching."""
-    decoded = decode_source_text(data)
-    if decoded.encoding not in {UTF_8, WINDOWS_1252}:
-        raise SourceEncodingError("UTF-16 source has no byte-exact line table")
-    source = SourceFile.from_bytes(data)
-    result = []
-    for number, start in enumerate(source.line_starts, 1):
-        if start == len(data):
-            break
-        end = source.line_starts[number] if number < source.line_count else len(data)
-        raw = data[start:end]
-        if raw.endswith(b"\n"):
-            raw = raw[:-1].removesuffix(b"\r")
-        result.append((number, start, start + len(raw), decoded.decode(raw)))
-    return result
-
-
 def _line_location(location: Mapping[str, Any], line: tuple[int, int, int, str],
                    method: str) -> dict[str, Any]:
     number, start, end, text = line
     return {**location, "start_byte": start, "end_byte": end, "start_line": number,
             "end_line": number, "start_column": 1, "end_column": len(text.encode("utf-16-le")) // 2 + 1,
             "mapping_method": method, "confidence": 1.0}
-
-
-def _definition_lines(lines: list[tuple[int, int, int, str]], text: str, entry: DeclaredEntryPoint, *,
-                      without_class: bool = False) -> Iterator[tuple[int, int, int, str]]:
-    """The lines where matching definitions start; calls and declarations without a body do not count.
-
-    ``without_class`` looks for the last name alone, as in a definition inside a class body.
-    """
-    parts = entry.function.split("::")[-1 if without_class else 0:]
-    if not all(piece in text for part in parts for piece in part.split("*")):
-        return
-    name = rf"{_TEMPLATE_ARGUMENTS}::\s*".join(map(name_regex, parts))
-    before = r"\w.>~:" if without_class else r"\w.>~"
-    for match in re.finditer(rf"(?<![{before}]){_NO_KEYWORD}{name}{_TEMPLATE_ARGUMENTS}\(", text):
-        depth, end = 1, match.end()
-        stop = min(len(text), end + _MAX_PARAMETER_TEXT)
-        while end < stop and depth:
-            depth += {"(": 1, ")": -1}.get(text[end], 0)
-            end += 1
-        if depth:
-            continue
-        parameters = text[match.end():end - 1]
-        if (isinstance(entry.parameter, str) and entry.parameter
-                and not re.search(rf"\b{re.escape(entry.parameter)}\b", parameters)):
-            continue
-        if _BEFORE_BODY.match(text, end) and entry.matches_parameters(parameters):
-            yield lines[text.count("\n", 0, match.start())]
 
 
 def _declared_tags(entry: DeclaredEntryPoint) -> tuple[tuple[str, ...], str]:
@@ -281,7 +227,7 @@ class _Collector:
                                  f"max_source_bytes_per_file {self.settings.max_source_bytes_per_file}")
                 continue
             try:
-                lines = _lines(data)
+                lines = source_lines(data)
             except UnicodeError:
                 self.gaps.append(f"collation:source_unread:{path}: source is not decodable text")
                 continue
@@ -321,10 +267,10 @@ class _Collector:
                 continue
             try:
                 data = self.indexes.source_bytes(file.row.location)
-                if len(data) > _MAX_DECLARED_SOURCE_BYTES:
-                    raise ValueError(f"{len(data)} bytes exceeds {_MAX_DECLARED_SOURCE_BYTES}")
-                lines = _lines(data)
-                line = next(_definition_lines(lines, "\n".join(line[3] for line in lines), entry), None)
+                if len(data) > MAX_DECLARED_SOURCE_BYTES:
+                    raise ValueError(f"{len(data)} bytes exceeds {MAX_DECLARED_SOURCE_BYTES}")
+                lines = source_lines(data)
+                line = next(definition_lines(lines, "\n".join(line[3] for line in lines), entry), None)
             except (OSError, ValueError, TypeError, KeyError) as exc:
                 self.gaps.append(f"{label}: the source could not be read: {exc}")
                 continue
@@ -351,23 +297,23 @@ class _Collector:
                 continue
             try:
                 data = self.indexes.source_bytes(file.row.location)
-                if len(data) > _MAX_DECLARED_SOURCE_BYTES:
-                    raise ValueError(f"{len(data)} bytes exceeds {_MAX_DECLARED_SOURCE_BYTES}")
-                lines = _lines(data)
+                if len(data) > MAX_DECLARED_SOURCE_BYTES:
+                    raise ValueError(f"{len(data)} bytes exceeds {MAX_DECLARED_SOURCE_BYTES}")
+                lines = source_lines(data)
             except (OSError, ValueError, TypeError, KeyError) as exc:
                 self.gaps.append(f"collation:declared_entry_point_source_unread:{path}: {exc}")
                 continue
             text = "\n".join(line[3] for line in lines)
             for number in wanted:
                 entry = entries[number]
-                hits = list(islice(_definition_lines(lines, text, entry), MAX_FAMILY + 1 - found[number]))
+                hits = list(islice(definition_lines(lines, text, entry), MAX_FAMILY + 1 - found[number]))
                 kept = hits[:MAX_FAMILY - found[number]]
                 found[number] += len(hits)
                 if kept:
                     self._tag_declared(file, entry, kept)
                 if "::" in entry.function and not entry.function.endswith("::*"):
                     in_class[number] += (f"{path}:{line[0]}"
-                                         for line in _definition_lines(lines, text, entry, without_class=True))
+                                         for line in definition_lines(lines, text, entry, without_class=True))
         for number, entry in enumerate(entries):
             label = f"{entry.path}:{entry.function}"
             if found[number] > MAX_FAMILY:

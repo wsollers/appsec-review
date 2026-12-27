@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from appsec_review.config.declared_entry_points import parse_declared_entry_points
 from appsec_review.jobs.job_code_graph_index import AlternateCpgSettings, cpg_spill, synthesize_alternate_cpg
 
 
@@ -84,8 +85,8 @@ def test_a_program_entry_name_counts_only_in_a_file_some_build_may_have_compiled
         (new, name) for name in names[:3]}
     assert {node["path"] for node in cpg["nodes"] if node["node_kind"] == "entrypoint"} == {new}
     assert [gap for gap in cpg["gaps"] if "not_compiled" in gap] == [
-        "alternate_cpg_entry_functions_not_compiled: 3 function(s) with a program entry name or a route signal in "
-        "files no scope's build compiled are not entry points of this graph"]
+        "alternate_cpg_entry_functions_not_compiled: 3 function(s) with a program entry name, a route signal or a "
+        "declared entry point in files no scope's build compiled are not entry points of this graph"]
 
 
 def _signal(path: str, line: int, language: str, kind: str = "review_signal", **payload: Any) -> dict[str, Any]:
@@ -152,3 +153,87 @@ def test_stored_paths_start_at_codeql_entry_points_before_other_evidence_and_nam
 
     assert starts(50) == ["main", "read_form", "read_packet"]
     assert starts(1) == ["read_packet"]
+
+
+INBOX = """\
+void Inbox::Deliver(const Letter& letter) {
+    store(letter);
+}
+void Inbox::Discard(const Letter& letter) {
+    drop(letter);
+}
+void ReadSettings(const char* name) {
+    parse(name);
+}
+struct Outbox : Box {
+    void Accept(const Letter& letter) { store(letter); }
+    void Serialize(Archive& archive);
+};
+void Outbox::Serialize(Archive& archive) {
+    archive.read();
+}
+"""
+
+
+def _declared(*entries: dict[str, Any], files: dict[str, str], **options: Any) -> dict[str, Any]:
+    """The graph for ``INBOX`` in each file, whose functions are at the lines that the text has them."""
+    # As in most C++ graphs only the function in the class body has a full name.
+    functions = (("Deliver", 1, 3), ("Discard", 4, 6), ("ReadSettings", 7, 9), ("Outbox::Accept", 11, 11),
+                 ("Serialize", 14, 16))
+    symbols = [{**row, "location": {"path": path, "start_line": start, "end_line": end}}
+               for path in files for name, start, end in functions
+               for row in _symbols(name, path=path, language="cpp")]
+    return synthesize_alternate_cpg(
+        symbol_declarations=symbols, declared_entries=parse_declared_entry_points({"entries": list(entries)}).entries,
+        read_declared_source=lambda path: files[path].encode(), **options)
+
+
+def _marked(cpg: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {f"{node['path']}:{node['start_line']}": {key: node[key] for key in ("entrypoint_sources", "declared_entry_points")}
+            for node in cpg["nodes"] if node["node_kind"] == "function" and node["is_entrypoint"]}
+
+
+def test_a_listed_function_is_an_entry_point_that_says_who_sends_its_data_and_how_sure_that_is() -> None:
+    path = "src/box/inbox.cpp"
+    cpg = _declared(
+        {"function": "Inbox::Deliver", "path": path, "parameter": "letter", "sender": "logged_in_user"},
+        {"function": "ReadSettings", "path": path, "sender": "local_user"},
+        {"function": "Outbox::Accept", "path": path, "parameter_type": "const Letter&", "sender": "server_only"},
+        {"function": "Outbox::Serialize", "path": path, "parameter": -1, "certain": False}, files={path: INBOX})
+
+    def record(position: int, line: int, sender: str, source: str, certain: bool = True, **more: Any) -> dict[str, Any]:
+        return {"entrypoint_sources": [source], "declared_entry_points": [
+            {"position": position, "path": path, "line": line, "sender": sender, "certain": certain, "source": source, **more}]}
+
+    assert _marked(cpg) == {
+        f"{path}:1": record(0, 1, "logged_in_user", "declared_entry_point", parameter="letter"),
+        f"{path}:7": record(1, 7, "local_user", "declared_local_entry_point"),
+        f"{path}:11": record(2, 11, "server_only", "declared_entry_point", parameter_type="const Letter&"),
+        f"{path}:14": record(3, 14, "unknown", "declared_possible_entry_point", False, parameter=-1)}
+    assert cpg["counts"]["declared_entry_functions"] == cpg["counts"]["entrypoints_linked"] == 4
+    assert not [gap for gap in cpg["gaps"] if "declared" in gap]
+
+
+def test_wildcards_mark_a_family_but_not_in_files_no_build_compiled() -> None:
+    files = {path: INBOX for path in ("src/box/inbox.cpp", "src/box/old/inbox.cpp", "lib/inbox.cpp")}
+    cpg = _declared({"function": "Inbox::D*", "path": "src/**/*.cpp"}, {"function": "Inbox::Deliver", "path": "src/box/old/inbox.cpp"},
+                    files=files, uncompiled_files={"src/box/old/inbox.cpp"})
+
+    assert set(_marked(cpg)) == {"src/box/inbox.cpp:1", "src/box/inbox.cpp:4"}
+    assert [gap for gap in cpg["gaps"] if "not_compiled" in gap or "declared" in gap] == [
+        "alternate_cpg_entry_functions_not_compiled: 2 function(s) with a program entry name, a route signal or a "
+        "declared entry point in files no scope's build compiled are not entry points of this graph"]
+
+
+def test_each_entry_without_a_function_is_a_gap_that_names_its_place_in_the_list() -> None:
+    path = "src/box/inbox.cpp"
+    cpg = _declared({"function": "Inbox::Deliver", "path": path}, {"function": "Inbox::Deliver", "path": "src/gone.cpp"},
+                    {"function": "Outbox::Deliver", "path": path},
+                    {"function": "Inbox::Deliver", "path": path, "parameter_type": "const Parcel&"}, files={path: INBOX})
+
+    assert set(_marked(cpg)) == {f"{path}:1"}
+    prefix = "alternate_cpg_declared_entry_point_unresolved: declared_entry_points.entries"
+    assert [gap for gap in cpg["gaps"] if "declared" in gap] == [
+        f"{prefix}[1]: no file with functions in the graph has such a path",
+        f"{prefix}[2]: the matching files have no such function definition",
+        f"{prefix}[3]: the matching files have no such function definition"]
