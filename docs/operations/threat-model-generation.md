@@ -52,7 +52,9 @@ network. Every read is a bounded query of an artifact or index shard bound in an
 | --- | --- | --- |
 | `job_target_catalog` | `build_units`, `components`, `source_files`, `declaration_symbols`, `target_documents` | envelope required; outputs optional |
 | `job_artifact_indexing` | `artifact_catalog`, `artifact_relationships` | optional |
-| `job_language_build` | `build_actions` | optional |
+| `job_language_build` | `build_actions`, `language_build_receipts` | optional |
+| `job_codeql_analysis` | `codeql_observations`, `codeql_plan_and_summary`, `codeql_database` (source archive file list) | optional |
+| `job_artifact_security_analysis` | `artifact_security_observations` (targets of security tags) | optional |
 | `job_cpp_compiled_analysis` | `cpp_build_graph` | optional |
 | `job_code_graph_index` | `code_graph_facts` | optional |
 | `job_tree_sitter_ast` | `tree_sitter_ast` | optional |
@@ -71,8 +73,10 @@ all four SHA-256 digests plus `settings_sha256` are recorded in every document's
 Graph interactions require a CodeQL-export origin and the existing graph admissibility conditions
 (exact location, complete coverage, and an agreeing or uncovered cross-check). Analyzer-only,
 partial, disagreeing or otherwise ineligible graph records are excluded with a record-specific gap.
-Written-name calls are restricted to catalogued languages and capped by `max_callee_queries` and
-`max_query_rows`.
+Written-name calls are restricted to catalogued language families (`c` and `cpp` are one family) and
+capped by `max_callee_queries` and, for each name, `max_query_rows`. Everywhere else in the
+interaction and declaration lanes `max_query_rows` and `max_owasp_records` are batch sizes: the
+whole input is read whatever their value.
 
 ## Roles, assumptions, STRIDE and subsystem pieces
 

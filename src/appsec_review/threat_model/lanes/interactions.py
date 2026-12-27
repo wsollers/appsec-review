@@ -43,8 +43,8 @@ name inside a signal's ``function_id`` (else the whole ``function_id``).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, Mapping, Protocol
+from dataclasses import dataclass, replace
+from typing import Any, Iterable, Iterator, Mapping, Protocol
 
 from appsec_review.graph.bounds import BOUNDS_RULE, guard_bounds_destination
 from appsec_review.graph.contract import Producer, ineligibility_reasons
@@ -55,6 +55,7 @@ from appsec_review.threat_model.contract import (
     BASIS_PRECEDENCE, Basis, EvidenceRecord, EvidenceRef, Fact, FactKind, InputLedgerRow, Interaction, LaneResult,
     Limits, MitigationState, Stride, canonical, cite, merge_evidence, strongest,
 )
+from appsec_review.threat_model.reference import language_matches
 from appsec_review.threat_model.view import EvidenceView
 
 GRAPH_INPUT = ("job_code_graph_index", "code_graph_facts")
@@ -181,7 +182,7 @@ def _callee_interaction(api_name: str | None, language: str | None,
         if found is None:
             continue
         allowed = rules.languages_for_callee(candidate)
-        if language is not None and allowed and language not in allowed:
+        if language is not None and allowed and not language_matches(language, allowed):
             continue
         return Interaction(found), candidate
     return None
@@ -332,6 +333,37 @@ def _syntax_candidate(
     return _candidate(record, interaction, Basis.OBSERVED_SYNTAX, f"syntax.call.{name}", callee=name,
                       enclosing_symbol=written or enclosing, build_unit_id=_text(record.payload.get("build_unit_id")),
                       component_id=_text(record.payload.get("component_id")))
+
+
+def _join_same_call(candidates: list[_Candidate]) -> list[_Candidate]:
+    """Let weaker records confirm the site another producer already located, not add it again.
+
+    The same call means the same interaction at the same bytes of the same file. A syntax call
+    confirms the graph's fact, and a review signal the graph's or else the syntax's. A record that
+    names a build unit confirms only that unit's fact.
+    """
+    def site(item: _Candidate) -> tuple[Any, ...]:
+        return (item.interaction, item.path, *(item.identity[key] for key in ("file_sha256", "start_byte", "end_byte")))
+
+    order = (GRAPH_INPUT[0], SYNTAX_INPUT[0], SIGNAL_INPUT[0])
+    known: dict[str, dict[tuple[Any, ...], dict[bytes, _Candidate]]] = {job: {} for job in order[:-1]}
+    for item in candidates:
+        job = item.reference.publication.job
+        if job in known and item.identity["start_byte"] is not None and item.identity["end_byte"] is not None:
+            known[job].setdefault(site(item), {}).setdefault(canonical(item.identity), item)
+    joined: list[_Candidate] = []
+    for item in candidates:
+        job, unit = item.reference.publication.job, item.identity["build_unit_id"]
+        same: list[_Candidate] = []
+        for stronger in order[:order.index(job)] if job in order else ():
+            same = [other for other in known[stronger].get(site(item), {}).values()
+                    if unit is None or other.identity["build_unit_id"] == unit]
+            if same:
+                break
+        joined.extend(replace(item, attributes=other.attributes, identity=other.identity) for other in same)
+        if not same:
+            joined.append(item)
+    return joined
 
 
 def _signal_symbol(payload: Mapping[str, Any]) -> str | None:
@@ -785,22 +817,29 @@ def interactions(
                 GapCode.PRODUCER_REPORTED_GAP, "call language is missing; catalog interaction was not established",
                 unit_id=unit_id, scope_id=record.entity_id))
             return None
-        if language not in rules.languages_for_callee(name):
+        if not language_matches(language, rules.languages_for_callee(name)):
             return None
         return _syntax_candidate(record, name, interaction, dispositions=dispositions)
 
-    def take(query: str, page: views.Page, reading: Any) -> tuple[int, int]:
-        if page.truncated:
-            gaps.append(views.truncated_gap(query, limits.max_query_rows, unit_id=unit_id))
-        unlocated = 0
-        for record in page.records:
+    def rows(source: tuple[str, str], kind: str) -> Iterator[EvidenceRecord]:
+        for batch in view.entity_batches(*source, kind, batch=limits.max_query_rows):
+            yield from batch
+
+    def take(records: Iterable[EvidenceRecord], reading: Any) -> tuple[int, int]:
+        count = unlocated = 0
+        for record in records:
+            count += 1
             if record.span is None:
                 unlocated += 1
                 continue
             found = reading(record)
             if found is not None:
                 candidates.append(found)
-        return len(page.records), unlocated
+        return count, unlocated
+
+    def close_input(row: InputLedgerRow, read: int, detail: str = "") -> None:
+        ledger.append(views.with_count(row, read))
+        gaps.extend(views.no_records_gap(ledger[-1], unit_id=unit_id, detail=detail))
 
     def unlocated_gap(scope: str, count: int) -> None:
         if count:
@@ -815,70 +854,65 @@ def interactions(
     if opened.readable:
         read_any = True
         for kind in ("entry_point", "sink_site", "dataflow_path", "taint_flow"):
-            page = view.entities(*GRAPH_INPUT, kind, limit=limits.max_query_rows)
-            count, unlocated = take(f"graph.{kind}", page,
-                                    lambda record, kind=kind: graph(record, kind))
+            count, unlocated = take(rows(GRAPH_INPUT, kind), lambda record, kind=kind: graph(record, kind))
             read += count
             unlocated_gap(f"graph.{kind}", unlocated)
         for kind in ("flow_summary", "guard_fact", "guard", "sanitizer", "validator"):
-            page = view.entities(*GRAPH_INPUT, kind, limit=limits.max_query_rows)
-            if page.truncated:
-                gaps.append(views.truncated_gap(f"graph.{kind}", limits.max_query_rows, unit_id=unit_id))
-            read += len(page.records)
-            for record in page.records:
+            for record in rows(GRAPH_INPUT, kind):
+                read += 1
                 graph_guard_only(record, kind)
-    ledger.append(views.with_count(opened.row, read))
+    close_input(opened.row, read)
 
     opened = views.open_input(view, *SYNTAX_INPUT, unit_id=unit_id)
     gaps.extend(opened.gaps)
-    read = 0
+    read, eligible = 0, ""
     if opened.readable:
         read_any = True
         unlocated = 0
         callee_list = [name for name in sorted(set(rules.callee_names()))
                        if rules.interaction_for_callee(name) is not None]
+        eligible = f" for {len(callee_list)} catalogued callee names"
         if len(callee_list) > limits.max_callee_queries:
+            gaps.append(views.truncated_gap(CALLEE_QUERY_BOUND, limits.max_callee_queries, unit_id=unit_id,
+                                            dropped=len(callee_list) - limits.max_callee_queries))
             callee_list = callee_list[:limits.max_callee_queries]
-            gaps.append(views.truncated_gap(CALLEE_QUERY_BOUND, limits.max_callee_queries, unit_id=unit_id))
         for name in callee_list:
             interaction = rules.interaction_for_callee(name)
             assert interaction is not None
             page = view.search_calls(name, languages=rules.languages_for_callee(name), limit=limits.max_query_rows)
-            count, missing = take(f"syntax.call.{name}", page,
+            if page.truncated:
+                gaps.append(views.truncated_gap(f"syntax.call.{name}", limits.max_query_rows, unit_id=unit_id))
+            count, missing = take(page.records,
                                   lambda record, name=name, interaction=Interaction(interaction):
                                   syntax(record, name, interaction))
             read += count
             unlocated += missing
         unlocated_gap("syntax.call", unlocated)
-    ledger.append(views.with_count(opened.row, read))
+    close_input(opened.row, read, eligible)
 
     opened = views.open_input(view, *SIGNAL_INPUT, unit_id=unit_id)
     gaps.extend(opened.gaps)
     read = 0
     if opened.readable:
         read_any = True
-        page = view.entities(*SIGNAL_INPUT, "review_signal", limit=limits.max_query_rows)
         read, unlocated = take(
-            "signal.review_signal",
-            page,
+            rows(SIGNAL_INPUT, "review_signal"),
             lambda record: _signal_candidate(record, rules, dispositions=dispositions),
         )
         unlocated_gap("signal.review_signal", unlocated)
-    ledger.append(views.with_count(opened.row, read))
+    close_input(opened.row, read)
 
     opened = views.open_input(view, *CLANGD_SYMBOLS_INPUT, unit_id=unit_id)
     gaps.extend(opened.gaps)
     read = 0
     if opened.readable:
         read_any = True
-        page = view.entities(*CLANGD_SYMBOLS_INPUT, "symbol", limit=limits.max_query_rows)
         read, unlocated = take(
-            "clangd.symbol",
-            page,
+            rows(CLANGD_SYMBOLS_INPUT, "symbol"),
             lambda record: _clangd_symbol_candidate(record, rules, dispositions=dispositions),
         )
         unlocated_gap("clangd.symbol", unlocated)
-    ledger.append(views.with_count(opened.row, read))
+    close_input(opened.row, read)
 
     opened = views.open_input(view, *SVF_ALIAS_INPUT, unit_id=unit_id)
     gaps.extend(opened.gaps)
@@ -886,18 +920,15 @@ def interactions(
     if opened.readable:
         read_any = True
         for svf_kind in ("indirect_call_targets", "points_to_set"):
-            page = view.entities(*SVF_ALIAS_INPUT, svf_kind, limit=limits.max_query_rows)
-            if page.truncated:
-                gaps.append(views.truncated_gap(f"svf.{svf_kind}", limits.max_query_rows, unit_id=unit_id))
-            read += len(page.records)
             unlocated = 0
-            for record in page.records:
+            for record in rows(SVF_ALIAS_INPUT, svf_kind):
+                read += 1
                 if record.span is None:
                     unlocated += 1
                     continue
                 candidates.extend(_svf_candidates(record, svf_kind, rules, dispositions=dispositions))
             unlocated_gap(f"svf.{svf_kind}", unlocated)
-    ledger.append(views.with_count(opened.row, read))
+    close_input(opened.row, read)
 
     opened = views.open_input(view, *BINARY_FUNCTIONS_INPUT, unit_id=unit_id)
     gaps.extend(opened.gaps)
@@ -905,12 +936,9 @@ def interactions(
     if opened.readable:
         read_any = True
         for bin_kind in ("binary_call_site", "binary_function"):
-            page = view.entities(*BINARY_FUNCTIONS_INPUT, bin_kind, limit=limits.max_query_rows)
-            if page.truncated:
-                gaps.append(views.truncated_gap(f"binary.{bin_kind}", limits.max_query_rows, unit_id=unit_id))
-            read += len(page.records)
             unlocated = 0
-            for record in page.records:
+            for record in rows(BINARY_FUNCTIONS_INPUT, bin_kind):
+                read += 1
                 if record.span is None:
                     if bin_kind == "binary_call_site" and record.payload.get("line_match") == "unique":
                         unlocated += 1
@@ -919,8 +947,9 @@ def interactions(
                 if found is not None:
                     candidates.append(found)
             unlocated_gap(f"binary.{bin_kind}", unlocated)
-    ledger.append(views.with_count(opened.row, read))
+    close_input(opened.row, read)
 
+    candidates = _join_same_call(candidates)
     for candidate in candidates:
         if candidate.interaction is Interaction.AUTH_VERIFY:
             mitigation_candidates.append(_auth_mitigation(candidate))
@@ -931,8 +960,9 @@ def interactions(
     interaction_facts = [_fact(group, limits) for group in groups.values()]
     if len(interaction_facts) > limits.max_entry_points:
         interaction_facts.sort(key=lambda fact: (BASIS_PRECEDENCE.index(fact.basis), canonical(fact.native_identity)))
+        gaps.append(views.truncated_gap(ENTRY_POINT_BOUND, limits.max_entry_points, unit_id=unit_id,
+                                        dropped=len(interaction_facts) - limits.max_entry_points))
         interaction_facts = interaction_facts[:limits.max_entry_points]
-        gaps.append(views.truncated_gap(ENTRY_POINT_BOUND, limits.max_entry_points, unit_id=unit_id))
 
     mit_groups: dict[bytes, list[_MitigationCandidate]] = {}
     for item in mitigation_candidates:
@@ -962,8 +992,9 @@ def interactions(
             break
     if len(mitigation_facts) > limits.max_declaration_records:
         mitigation_facts.sort(key=lambda fact: (BASIS_PRECEDENCE.index(fact.basis), canonical(fact.native_identity)))
+        gaps.append(views.truncated_gap(MITIGATION_BOUND, limits.max_declaration_records, unit_id=unit_id,
+                                        dropped=len(mitigation_facts) - limits.max_declaration_records))
         mitigation_facts = mitigation_facts[:limits.max_declaration_records]
-        gaps.append(views.truncated_gap(MITIGATION_BOUND, limits.max_declaration_records, unit_id=unit_id))
 
     facts = [*interaction_facts, *mitigation_facts]
     facts.sort(key=lambda fact: canonical(fact.native_identity))

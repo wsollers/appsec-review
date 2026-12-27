@@ -16,12 +16,15 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+from types import SimpleNamespace
+import zipfile
 from typing import Any, Iterator, Mapping, Sequence
 
 import pytest
 
 from appsec_review.indexing.store import accepted_handoff
 from appsec_review.jobs.bound_artifacts import artifact_ref
+from appsec_review.jobs.job_threat_model_generation.observations import verify_upstream_relations
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind, RelationRecord,
     SourceLocation, write_manifest,
@@ -546,7 +549,7 @@ def test_the_real_lanes_run_over_the_view(tmp_path: Path) -> None:
 
 
 def test_declared_inputs_preserve_base_order_and_append_declaration_inputs() -> None:
-    assert len(BASE_DECLARED_INPUTS) == 13
+    assert len(BASE_DECLARED_INPUTS) == 17
     assert len(DECLARATION_INPUTS) == 13
     assert DECLARED_INPUTS == BASE_DECLARED_INPUTS + DECLARATION_INPUTS
     assert DECLARATION_INPUTS == (
@@ -740,3 +743,110 @@ def test_artifacts_reads_owned_json_artifacts_reports_read_status_and_detects_ta
             view.artifacts(dep_producer, "native_spdx", limit=5)
     with pytest.raises(ValueError):
         run.view().artifacts(dep_producer, "native_spdx", limit=5)
+
+
+CODEQL_JOB, BUILD_JOB = "job_codeql_analysis", "job_language_build"
+
+
+def _publish_instance(root: Path, job: str, instance: str) -> Path:
+    """An empty completed instance in the published layout; returns its ``out`` folder."""
+    base = root / "jobs" / job / instance
+    out = base / "attempt_0001" / "out"
+    out.mkdir(parents=True)
+    atomic_json(base / "attempt_0001" / "status.json", {
+        "schema": "appsec-review/instance-status/1", "job_id": job, "instance": instance, "attempt": 1,
+        "terminal_status": "SUCCEEDED"})
+    (base / "current").symlink_to("attempt_0001")
+    return out
+
+
+def _captured_run(tmp_path: Path, *, held: int = 2, receipt: bool = True) -> Path:
+    """One script build whose capture CodeQL imported: two scope files and one other were archived."""
+    root = tmp_path / "run"
+    build = _publish_instance(root, BUILD_JOB, "default") / "language_build_receipts"
+    build.mkdir()
+    atomic_json(build / "accepted-language-builds.json", {"receipts": [
+        {"build_unit_id": "script_app", "captured_codeql_database": {"id": "script_app", "language": "cpp"}},
+        {"build_unit_id": "gradle_tool"}] if receipt else []})
+    plan = _publish_instance(root, CODEQL_JOB, "default") / "codeql_plan_and_summary"
+    plan.mkdir()
+    atomic_json(plan / "plan.json", {"scopes": [
+        {"scope_id": "scope-cpp", "language": "cpp", "mode": "imported", "build_unit_id": None,
+         "external_database_id": "script_app", "external_source_prefix": "D:\\work\\tree",
+         "files": [{"path": "src/Net.cpp"}, {"path": "src/net.h"}, {"path": "src/unused.cpp"}]},
+        {"scope_id": "scope-python", "language": "python", "mode": "none", "build_unit_id": None, "files": []}]})
+    atomic_json(plan / "summary.json", {"scopes": [
+        {"scope_id": "scope-cpp", "source_coverage": {
+            "scope_files_in_database": held, "outside_target_files_in_database": 1}}] * 2})
+    database = _publish_instance(root, CODEQL_JOB, "scope-cpp") / "codeql_database" / "database"
+    database.mkdir(parents=True)
+    with zipfile.ZipFile(database / "src.zip", "w") as archive:
+        for name in ("D_/work/tree/src/net.cpp", "D_/work/tree/src/net.h", "D_/work/tree/generated/api.h",
+                     "C_/sdk/include/winsock.h"):
+            archive.writestr(name, "")
+    return root
+
+
+def test_a_captured_build_lists_the_scope_files_its_database_archived(tmp_path: Path) -> None:
+    view = IndexEvidenceView(_captured_run(tmp_path))
+    (build,) = view.captured_builds()
+    assert (build.build_unit_id, build.scope_id, build.problem) == ("script_app", "scope-cpp", None)
+    assert build.paths == ("src/Net.cpp", "src/net.h"), "the scope's spelling; nothing it does not list"
+    assert [item.name for item in build.evidence] == ["plan.json", "summary.json", "accepted-language-builds.json"]
+    for item in build.evidence:
+        assert view.resolves(cite_artifact(item, Basis.DECLARED, "structure.captured_sources"))
+
+
+def test_a_capture_that_differs_from_its_accepted_summary_lists_nothing_and_says_so(tmp_path: Path) -> None:
+    (build,) = IndexEvidenceView(_captured_run(tmp_path, held=3)).captured_builds()
+    assert (build.build_unit_id, build.scope_id, build.paths) == ("script_app", "scope-cpp", ())
+    assert build.problem == ("its CodeQL database lists 2 target files and 1 others, not the 3 and 1 the accepted "
+                             "summary recorded")
+
+
+def test_a_database_without_an_accepted_build_belongs_to_no_build(tmp_path: Path) -> None:
+    assert IndexEvidenceView(_captured_run(tmp_path, receipt=False)).captured_builds() == ()
+
+
+def test_entity_batches_page_through_every_shard_without_repeating_or_losing_a_record(tmp_path: Path) -> None:
+    run, _ = _graph_run(tmp_path, 7)
+    with admitted(run):
+        view = run.view()
+        batches = list(view.entity_batches(*GRAPH, "entry_point", batch=2))
+        whole = view.entities(*GRAPH, "entry_point", limit=100).records
+    assert max(map(len, batches)) == 2
+    read = [item for batch in batches for item in batch]
+    assert len(read) == 7 and sorted(read, key=lambda item: item.entity_id) == list(whole)
+
+
+@pytest.mark.parametrize("stored,wanted,found", [
+    ("C", ("c",), True), ("C++", ("cpp",), True), ("C/C++", ("c", "cpp"), True), ("Python", ("python",), True),
+    ("Python", ("c", "cpp"), False), ("C/C++", ("python",), False)])
+def test_call_search_matches_the_language_names_the_index_stores(
+        tmp_path: Path, stored: str, wanted: tuple[str, ...], found: bool) -> None:
+    run = Run(tmp_path)
+    node = call("one", "recv", 3)
+    node = replace(node, payload={**node.payload, "language": stored})
+    run.accept(SYNTAX[0], [run.shard(SYNTAX[0], "analysis", "default", [node])])
+    with admitted(run):
+        assert bool(run.view().search_calls("recv", limit=5, languages=wanted).records) is found
+
+
+def test_an_input_relation_to_an_entity_no_input_holds_fails_at_load_and_names_the_cause(tmp_path: Path) -> None:
+    run = Run(tmp_path)
+    finding = entity(EntityKind.TOOL_OBSERVATION, "finding")
+    tag = entity(EntityKind.TAG_ASSIGNMENT, "tag")
+    tagged = RelationRecord(RelationKind.SUPPORTS, finding.identity.value, tag.identity.value, True, 1.0, None, {})
+    tags = run.shard("job_security_tagging", "tags", "default", [tag], [tagged])
+    findings = run.shard("job_artifact_security_analysis", "observations", "artifact-security", [finding])
+
+    def load(name: str, *shards: IndexIdentity) -> None:
+        manifest = run.root / f"{name}.json"
+        write_manifest(manifest, run_id=run.root.name, target_snapshot=SNAPSHOT, target_root=tmp_path / "target",
+                       indexes=shards)
+        verify_upstream_relations(SimpleNamespace(job=SimpleNamespace(
+            run_root=run.root, input_manifest_path=manifest, input_manifest_sha256=file_sha256(manifest))))
+
+    with pytest.raises(ValueError, match="none of this job's inputs .*relation closure mismatch.*missing from CONSUMES"):
+        load("without", tags)
+    load("with", tags, findings)

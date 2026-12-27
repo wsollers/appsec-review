@@ -75,7 +75,7 @@ def test_job_is_registered_configured_and_in_the_graph_before_indexing_without_b
     assert {step: tuple(configured.step(step).tasks) for step in configured.steps} == dict(TOPOLOGY)
     job = registry.build(JOB_ID)
     assert [unit.unit_id for unit in job.units] == [f"{step}.{task}" for step, tasks in TOPOLOGY.items() for task in tasks]
-    assert job.strict_gaps is True and job.name == configured.name
+    assert job.strict_gaps is True and job.stop_on_fault is True and job.name == configured.name
     assert not {"inference", "deterministic", "inspection", "provenance"} & set(TOPOLOGY)
     assert {_pool_for(unit.unit_id, JOB_ID) for unit in job.units} == {"application", "lifecycle"}
 
@@ -85,7 +85,7 @@ def test_job_is_registered_configured_and_in_the_graph_before_indexing_without_b
         "job_ci_configuration_analysis", "job_evidence_collection",
         "job_code_graph_index", "job_cpp_symbol_index", "job_svf_alias_analysis",
         "job_codeql_analysis", "job_clang_static_analysis", "job_cpp_compiled_analysis",
-        "job_binary_evidence_indexing",
+        "job_binary_evidence_indexing", "job_artifact_security_analysis",
     )
     assert {(item.job, item.name) for item in job.consumes} == set(DECLARED_INPUTS)
     assert CATALOG in {item.job for item in job.consumes if not item.optional}

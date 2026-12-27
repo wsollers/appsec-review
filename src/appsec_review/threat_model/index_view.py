@@ -52,23 +52,28 @@ from pathlib import Path
 import re
 import sqlite3
 from types import MappingProxyType
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 from appsec_review.indexing.inventory import compile_glob
+from appsec_review.indexing.matrix import canonical_language
 from appsec_review.indexing.store import accepted_handoff, handoff_manifests, open_shard
 from appsec_review.jobs.artifacts import ARTIFACTS_BY_JOB, OWASP_DOCUMENTS
-from appsec_review.runtime.artifacts import Artifact, completed_instances
+from appsec_review.runtime.artifacts import Artifact, completed_instances, sanitize_instance_slug
 from appsec_review.runtime.selection import resolved_job_is_enabled
 from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import observed_digest, validation_scope
 from appsec_review.threat_model.contract import EvidenceRecord, EvidenceRef, InputState, Publication, SourceSpan
-from appsec_review.threat_model.view import InputStatus, Page
+from appsec_review.threat_model.view import CapturedBuild, InputStatus, Page
 
 
 class UpstreamIntegrityError(ValueError):
     """Raised when an admitted upstream artifact or index shard fails integrity verification."""
 
+BUILD_RECEIPTS_INPUT = ("job_language_build", "language_build_receipts")
+CODEQL_PLAN_INPUT = ("job_codeql_analysis", "codeql_plan_and_summary")
+CODEQL_DATABASE_INPUT = ("job_codeql_analysis", "codeql_database")
+CAPTURE_INPUTS = (BUILD_RECEIPTS_INPUT, CODEQL_DATABASE_INPUT, CODEQL_PLAN_INPUT)
 BASE_DECLARED_INPUTS: tuple[tuple[str, str], ...] = (
     ("job_target_catalog", "build_units"),
     ("job_target_catalog", "components"),
@@ -83,6 +88,9 @@ BASE_DECLARED_INPUTS: tuple[tuple[str, str], ...] = (
     ("job_cpp_symbol_index", "clangd_symbols"),
     ("job_svf_alias_analysis", "svf_alias_sets"),
     ("job_binary_evidence_indexing", "binary_functions"),
+    # Security tags point at these observations, so the merged index is not closed without them.
+    ("job_artifact_security_analysis", "artifact_security_observations"),
+    *CAPTURE_INPUTS,
 )
 OWASP_STANDALONE_INPUTS: tuple[tuple[str, str], ...] = (
     ("job_owasp_control_assessment", "owasp_workbench"),
@@ -133,6 +141,7 @@ class _Producer:
     artifacts: Mapping[str, str]
     owned: Mapping[str, tuple[Mapping[str, Any], ...]]
     owned_artifacts: Mapping[str, tuple[Mapping[str, Any], ...]] = MappingProxyType({})
+    directories: Mapping[str, Mapping[str, Path]] = MappingProxyType({})  # output kind -> instance -> folder
 
 
 _NON_SHARD_OWASP_JSON_NAMES = frozenset({
@@ -181,6 +190,7 @@ _DEFAULT_SQLITE_INDEX_BY_ARTIFACT: Mapping[tuple[str, str], str] = MappingProxyT
     ("job_cpp_symbol_index", "clangd_symbols"): "analysis",
     ("job_svf_alias_analysis", "svf_alias_sets"): "analysis",
     ("job_binary_evidence_indexing", "binary_functions"): "compiled",
+    ("job_artifact_security_analysis", "artifact_security_observations"): "observations",
     ("job_dependency_intelligence", "dependency_context"): "inventory",
     ("job_dependency_intelligence", "native_advisory_observations"): "observations",
     ("job_security_tagging", "tag_assignments"): "tags",
@@ -191,6 +201,11 @@ _DEFAULT_SQLITE_INDEX_BY_ARTIFACT: Mapping[tuple[str, str], str] = MappingProxyT
     ("job_clang_static_analysis", "clang_static_observations"): "observations",
     ("job_owasp_control_assessment", "owasp_workbench"): "owasp",
 })
+
+
+def _maps(document: Any, key: str) -> tuple[Mapping[str, Any], ...]:
+    values = document.get(key) if isinstance(document, Mapping) else None
+    return tuple(value for value in values if isinstance(value, Mapping)) if isinstance(values, list) else ()
 
 
 def _infer_legacy_shard_owner(producer: str, index_name: str, shard_id: str) -> str:
@@ -371,13 +386,17 @@ class IndexEvidenceView:
             }
             owned: dict[str, list[Mapping[str, Any]]] = {}
             owned_artifacts_lists: dict[str, list[Mapping[str, Any]]] = {}
+            directories: dict[str, dict[str, Path]] = {}
 
             instances = completed_instances(self.run_root, producer)
             if instances:
-                for _inst, current_dir, _status in instances:
+                for inst, current_dir, _status in instances:
                     for art in ARTIFACTS_BY_JOB.get(producer, ()):
                         out_dir = current_dir / "out" / art.name
                         if not out_dir.is_dir():
+                            continue
+                        if art.kind == "dir" and art.pattern == ".":
+                            directories.setdefault(art.name, {})[inst] = out_dir
                             continue
                         rx = compile_glob(art.pattern)
                         matched_files = sorted(
@@ -514,7 +533,8 @@ class IndexEvidenceView:
                 accepted.sha256, disposition, gap_count,
                 MappingProxyType(artifact_digests),
                 MappingProxyType({kind: tuple(items) for kind, items in owned.items()}),
-                MappingProxyType(owned_artifacts))
+                MappingProxyType(owned_artifacts),
+                MappingProxyType(directories))
         self._producers[producer] = found
         return found
 
@@ -593,7 +613,8 @@ class IndexEvidenceView:
         found = self._producer(producer)
         if found is None:
             return InputStatus(InputState.DISABLED if self._disabled(producer) else InputState.ABSENT)
-        if not (found.owned.get(output_kind) or found.owned_artifacts.get(output_kind)):
+        if not (found.owned.get(output_kind) or found.owned_artifacts.get(output_kind)
+                or found.directories.get(output_kind)):
             state = InputState.DISABLED if self._disabled(producer) else InputState.EMPTY
         elif found.coverage_disposition != "complete" or found.gap_count:
             state = InputState.PARTIAL
@@ -621,6 +642,27 @@ class IndexEvidenceView:
                     f"{_RELATIONS} WHERE kind = ? ORDER BY relation_id LIMIT ?", (kind, bound + 1)))
         return self._page(records, bound)
 
+    def entity_batches(self, producer: str, output_kind: str, kind: str, *,
+                       batch: int) -> Iterator[tuple[EvidenceRecord, ...]]:
+        """What ``entities`` would list with no limit, in shard order and at most ``batch`` at a time."""
+        self._declared(producer, output_kind)
+        size = self._limit(batch)
+        found = self._producer(producer)
+        for shard in () if found is None or not kind else found.owned.get(output_kind, ()):
+            publication = self._publication(producer, output_kind, shard)
+            with closing(self._open(found, shard)) as database:
+                for query, key, build in (
+                        (f"{_ENTITIES} WHERE e.kind = ? AND e.identity > ? ORDER BY e.identity LIMIT ?",
+                         "identity", self._entity),
+                        (f"{_RELATIONS} WHERE kind = ? AND relation_id > ? ORDER BY relation_id LIMIT ?",
+                         "relation_id", self._relation)):
+                    after, any_row = "", False
+                    while rows := database.execute(query, (kind, after, size)).fetchall():
+                        any_row, after = True, str(rows[-1][key])
+                        yield tuple(build(row, publication) for row in rows)
+                    if any_row:
+                        break
+
     def search_calls(self, name: str, *, limit: int, languages: tuple[str, ...] | None = None) -> Page:
         """Tree-sitter ``call_expression`` nodes whose ``syntax.written_name`` is exactly ``name``.
 
@@ -630,6 +672,8 @@ class IndexEvidenceView:
         is matched by ``json_extract`` alone. Every returned record is checked again on its decoded
         payload, so a non-exact match is never returned. Language exclusions apply before the
         query bound; missing/mistyped languages remain visible for the lane's diagnostic gap.
+        Languages match on their canonical form, because the index stores ``C/C++`` where a caller
+        may ask for ``cpp``.
         """
         bound = self._limit(limit)
         if not isinstance(name, str) or not name:
@@ -644,11 +688,12 @@ class IndexEvidenceView:
                 sql = _CALLS_FTS if indexed else _CALLS_SCAN
                 parameters: list[Any] = [_fts_phrase(name), name] if indexed else [name]
                 if languages is not None:
-                    allowed = tuple(sorted(set(languages)))
+                    allowed = tuple(sorted({canonical_language(language) for language in languages}))
+                    database.create_function("canonical_language", 1, canonical_language, deterministic=True)
                     language_filter = (
                         " AND (coalesce(json_type(e.payload_json, '$.language'), 'null') != 'text'"
                         " OR trim(json_extract(e.payload_json, '$.language')) = ''"
-                        " OR json_extract(e.payload_json, '$.language') IN ("
+                        " OR canonical_language(json_extract(e.payload_json, '$.language')) IN ("
                         + ",".join("?" for _ in allowed) + "))")
                     sql = sql.replace(" ORDER BY", language_filter + " ORDER BY")
                     parameters.extend(allowed)
@@ -665,13 +710,18 @@ class IndexEvidenceView:
 
     def owasp_records(self, family: str, *, limit: int) -> Page:
         """Records from ``job_owasp_control_assessment/owasp_workbench`` shards of ``family``."""
-        self._declared(*OWASP_INPUT)
         bound = self._limit(limit)
-        if not isinstance(family, str) or not family:
-            return Page()
-        found = self._producer(OWASP_INPUT[0])
+        ordered = sorted((record for records in self.owasp_batches(family, batch=bound) for record in records),
+                         key=lambda item: (item.entity_id, item.name, item.publication.sha256))
+        return Page(tuple(ordered[:bound]), len(ordered) > bound)
+
+    def owasp_batches(self, family: str, *, batch: int) -> Iterator[tuple[EvidenceRecord, ...]]:
+        """What ``owasp_records`` would list with no limit, in path order and at most ``batch`` at a time."""
+        self._declared(*OWASP_INPUT)
+        size = self._limit(batch)
+        found = self._producer(OWASP_INPUT[0]) if isinstance(family, str) and family else None
         if found is None:
-            return Page()
+            return
         legacy_prefix = f"data/indexes/owasp/{family}/"
         candidate_refs = [
             ref for ref in found.owned_artifacts.get(OWASP_INPUT[1], ())
@@ -684,8 +734,8 @@ class IndexEvidenceView:
                 or "/out/owasp_workbench/" in str(ref["path"])
             )
         ]
-        records: list[EvidenceRecord] = []
         for ref in candidate_refs:
+            records: list[EvidenceRecord] = []
             rel_path = str(ref["path"])
             explicit_family_dir = (
                 rel_path.startswith(legacy_prefix)
@@ -717,8 +767,8 @@ class IndexEvidenceView:
                     publication=publication,
                     artifact_pointer=f"/records/{idx}",
                 ))
-        ordered = sorted(records, key=lambda item: (item.entity_id, item.name, item.publication.sha256))
-        return Page(tuple(ordered[:bound]), len(ordered) > bound)
+            for start in range(0, len(records), size):
+                yield tuple(records[start:start + size])
 
     @staticmethod
     def _normalize_owasp_control_gaps_payload(decoded: Mapping[str, Any]) -> dict[str, Any]:
@@ -787,6 +837,98 @@ class IndexEvidenceView:
                 publication=Publication(producer, output_kind, None, None, str(ref["sha256"])),
             ))
         return self._page(records, bound)
+
+    # -- captured builds -------------------------------------------------------------------------
+
+    def _document(self, found: _Producer, key: tuple[str, str], name: str) -> tuple[Any, EvidenceRecord] | None:
+        named = [item for item in found.owned_artifacts.get(key[1], ()) if Path(str(item["path"])).name == name]
+        if not named:
+            return None
+        ref = min(named, key=lambda item: ("/default/" not in str(item["path"]), str(item["path"])))
+        path = str(ref["path"])
+        document = self._read_artifact_json(found, *key, ref)
+        return document, EvidenceRecord(path, key[1], name, {}, Publication(*key, None, None, str(ref["sha256"])))
+
+    def captured_builds(self) -> tuple[CapturedBuild, ...]:
+        """Accepted builds joined to the CodeQL scope that read their capture.
+
+        The join is the one CodeQL analysis makes itself: a scope's ``external_database_id`` is the
+        capture id in the build receipt, and a scope that replayed a build names its build unit. The
+        plan, the summary and the receipts are digest-checked. The capture is a folder with no
+        published digest, so its file list counts only when it still holds exactly the number of
+        files the accepted summary recorded for the scope.
+        """
+        for key in CAPTURE_INPUTS:
+            self._declared(*key)
+        codeql = self._producer(CODEQL_PLAN_INPUT[0])
+        plan = None if codeql is None else self._document(codeql, CODEQL_PLAN_INPUT, "plan.json")
+        if codeql is None or plan is None:
+            return ()
+        summary = self._document(codeql, CODEQL_PLAN_INPUT, "summary.json")
+        builds = self._producer(BUILD_RECEIPTS_INPUT[0])
+        receipts = None if builds is None else self._document(
+            builds, BUILD_RECEIPTS_INPUT, "accepted-language-builds.json")
+        units: dict[str, set[str]] = {}
+        for receipt in () if receipts is None else _maps(receipts[0], "receipts"):
+            captured, unit = receipt.get("captured_codeql_database"), receipt.get("build_unit_id")
+            if isinstance(captured, Mapping) and isinstance(unit, str) and unit:
+                units.setdefault(str(captured.get("id") or unit), set()).add(unit)
+        recorded: dict[str, list[Mapping[str, Any]]] = {}
+        for row in () if summary is None else _maps(summary[0], "scopes"):
+            coverage = row.get("source_coverage")
+            if isinstance(coverage, Mapping):
+                recorded.setdefault(str(row.get("scope_id")), []).append(coverage)
+        captures: list[CapturedBuild] = []
+        matched: set[str] = set()
+        for scope in _maps(plan[0], "scopes"):
+            scope_id, unit = str(scope.get("scope_id") or ""), scope.get("build_unit_id")
+            evidence = (plan[1],) if summary is None else (plan[1], summary[1])
+            if scope.get("mode") == "imported":
+                found = units.get(str(scope.get("external_database_id") or ""), set())
+                if len(found) != 1:  # a database the operator supplied has no accepted build here
+                    continue
+                unit, evidence = next(iter(found)), (*evidence, receipts[1])
+            elif scope.get("mode") != "manual":
+                continue
+            if not scope_id or not isinstance(unit, str) or not unit:
+                continue
+            matched.add(unit)
+            paths, problem = self._captured_paths(codeql, scope, recorded.get(scope_id, []))
+            captures.append(CapturedBuild(unit, scope_id, paths, evidence, problem))
+        for unit in sorted({unit for found in units.values() for unit in found} - matched):
+            captures.append(CapturedBuild(unit, None, evidence=(receipts[1],),
+                                          problem="no CodeQL scope read the sources its build captured"))
+        return tuple(sorted(captures, key=lambda item: (item.build_unit_id, item.scope_id or "")))
+
+    @staticmethod
+    def _captured_paths(codeql: _Producer, scope: Mapping[str, Any],
+                        recorded: list[Mapping[str, Any]]) -> tuple[tuple[str, ...], str | None]:
+        """The scope's target files its database archived, or none and why the list cannot be used."""
+        from appsec_review.jobs.job_codeql_analysis.source_coverage import archived_files
+
+        folder = codeql.directories.get(CODEQL_DATABASE_INPUT[1], {}).get(sanitize_instance_slug(scope["scope_id"]))
+        if folder is None:
+            return (), "its CodeQL database was not published"
+        counts = {(row.get("scope_files_in_database"), row.get("outside_target_files_in_database"))
+                  for row in recorded}
+        if len(counts) != 1 or type((expected := next(iter(counts)))[0]) is not int:
+            return (), "the accepted CodeQL summary does not say how many of its files the database holds"
+        prefix = scope.get("external_source_prefix")
+        archived = archived_files(folder / "database", source_prefix=prefix if isinstance(prefix, str) else None)
+        if archived is None:
+            return (), "the source archive of its CodeQL database is too large to list"
+        # Windows may archive another letter case; a name only one scope file has still identifies it.
+        files = frozenset(str(item.get("path")) for item in _maps(scope, "files"))
+        by_folded: dict[str, list[str]] = {}
+        for path in files:
+            by_folded.setdefault(path.casefold(), []).append(path)
+        named = {path if path in files or len(same := by_folded.get(path.casefold(), ())) != 1 else same[0]
+                 for path in archived}
+        held, outside = files & named, named - files
+        if len(held) != expected[0] or expected[1] not in {None, len(outside)}:
+            return (), (f"its CodeQL database lists {len(held)} target files and {len(outside)} others, not the "
+                        f"{expected[0]} and {expected[1]} the accepted summary recorded")
+        return tuple(sorted(held)), None
 
     # -- citation resolver -----------------------------------------------------------------------
 
