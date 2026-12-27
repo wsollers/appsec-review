@@ -33,7 +33,8 @@ Missing secondary shards leave every fact ``not_covered``; cross-check is a seco
 prerequisite. Disagreement is published, never merged or dropped.
 
 Shard rows are read lazily, one shard at a time, and filtered in SQL (:class:`ShardRows`). What is kept is
-bounded by the CodeQL facts and the published output, never by the number of rows in the shards.
+bounded by the CodeQL facts and the published output, never by the number of rows in the shards. A tree-sitter
+shard that several scopes use is read once for all of them (:class:`SharedSyntaxCalls`).
 """
 from __future__ import annotations
 
@@ -43,7 +44,11 @@ from dataclasses import dataclass, field, replace
 from functools import lru_cache
 import hashlib
 import json
+from pathlib import Path
 import re
+import sqlite3
+import tempfile
+from threading import Lock
 from typing import Any, NamedTuple
 
 from appsec_review.graph.contract import (
@@ -51,7 +56,7 @@ from appsec_review.graph.contract import (
     Producer, admissibility, fact_identity,
 )
 from appsec_review.graph.catalog import LANGUAGE_ALIASES
-from appsec_review.indexing.store import ShardSet
+from appsec_review.indexing.store import ShardSet, shard_key
 from appsec_review.retrieval.model import (
     EntityKind, EntityRecord, RelationKind, RelationRecord, SourceLocation, canonical_json,
 )
@@ -136,6 +141,53 @@ _LOCATION_COLUMNS = ("path", "file_sha256", "start_byte", "end_byte", "start_lin
 _SYNTAX_CALL = ("syntax.category", "call_expression")
 # Partial expression index over syntax category; IndexBuilder writes it to ``analysis`` shards only.
 _SYNTAX_INDEX = "syntax_lookup"
+# A selected row's entity and location lie anywhere in the file. Through a small page cache SQLite copies the
+# same pages again and again; a mapping reads them in place, from memory the kernel can take back. 2 GiB is the
+# most SQLite maps, so the end of a larger shard is still read through the page cache.
+_MAPPED_BYTES = 2 << 30
+
+
+class SharedSyntaxCalls:
+    """The call rows of tree-sitter shards that several scopes use, read from each shard only once.
+
+    The first scope that needs a shard copies the call rows of ``paths`` (the files of all those scopes) to a
+    scratch file under ``directory``, in shard order. Every scope then reads the copy, so which scope came
+    first changes no result, and no rows are held in memory. The files are removed when this object closes.
+    """
+
+    def __init__(self, directory: Path, paths: Collection[str]):
+        self._scratch = tempfile.TemporaryDirectory(prefix="syntax-calls-", dir=directory)
+        self._paths = frozenset(paths)
+        self._lock = Lock()
+        self._copies: dict[tuple[str, str, str], tuple[Lock, Path]] = {}
+
+    def rows(self, shard_rows: "ShardRows", paths: Collection[str]) -> Iterator[Sequence[Any]]:
+        if not self._paths.issuperset(paths):
+            raise ValueError("a scope asks for syntax calls outside the files the shared copy covers")
+        key = (*shard_key(shard_rows.shard), str(shard_rows.shard["sha256"]))
+        with self._lock:
+            lock, copy = self._copies.setdefault(key, (Lock(), Path(self._scratch.name, f"{len(self._copies)}.jsonl")))
+        with lock:
+            if not copy.exists():
+                self._write(copy, shard_rows)
+        with copy.open("rb", buffering=1 << 20) as lines:
+            for line in lines:
+                row = json.loads(line)
+                if row[3] in paths:
+                    yield row
+
+    def _write(self, copy: Path, shard_rows: "ShardRows") -> None:
+        partial = copy.with_suffix(".partial")
+        with partial.open("wb", buffering=1 << 20) as out:
+            for row in shard_rows._rows(("syntax",), _SYNTAX_CALL, self._paths):
+                out.write(json.dumps(tuple(row)).encode("ascii") + b"\n")
+        partial.replace(copy)
+
+    def __enter__(self) -> "SharedSyntaxCalls":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._scratch.cleanup()
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,11 +196,13 @@ class ShardRows:
 
     Plain iteration yields the ``ShardSet.entities`` rows. :meth:`select` and :meth:`located_paths` read
     only the rows and fields a comparison needs, so discarded payloads are never decoded or held.
+    ``shared`` holds the syntax calls of a shard that several scopes use.
     """
 
     shard_set: ShardSet
     shard: Mapping[str, Any]
     kinds: tuple[str, ...]
+    shared: SharedSyntaxCalls | None = None
 
     def __iter__(self) -> Iterator[Mapping[str, Any]]:
         return self.shard_set.entities([self.shard], kinds=self.kinds)
@@ -167,6 +221,27 @@ class ShardRows:
         and its required text value, ``paths`` the only location paths wanted, and ``keep`` a location
         predicate applied before any payload is decoded.
         """
+        offset = 3 + len(_LOCATION_COLUMNS)
+        rows = (self.shared.rows(self, paths)
+                if self.shared is not None and paths is not None and where == _SYNTAX_CALL and fields == ("syntax",)
+                else self._rows(fields, where, paths))
+        with closing(rows):
+            for row in rows:
+                location = None if row[3] is None else dict(zip(_LOCATION_COLUMNS, row[3:offset]))
+                if keep is not None and (location is None or not keep(location)):
+                    continue
+                payload = (json.loads(row[offset]) if fields is None else
+                           {name: json.loads(value) for name, value in zip(fields, row[offset:]) if value is not None})
+                yield {"identity": row[0], "kind": row[1], "name": row[2], "payload": payload, "location": location}
+
+    def _open(self) -> sqlite3.Connection:
+        database = self.shard_set._open_shard(self.shard)
+        database.execute(f"PRAGMA mmap_size = {_MAPPED_BYTES}")
+        return database
+
+    def _rows(self, fields: Sequence[str] | None, where: tuple[str, str] | None,
+              paths: Collection[str] | None) -> Iterator[Sequence[Any]]:
+        """``identity, kind, name``, the location columns and the JSON text of each field, undecoded."""
         parts = ("e.payload_json",) if fields is None else tuple(f"e.payload_json -> '$.{name}'" for name in fields)
         clauses, parameters = [self._kind_sql], []
         if where is not None:
@@ -176,7 +251,7 @@ class ShardRows:
             # Unary plus: join by entity id. The (path, entity_id) index would cost one seek per row and path.
             clauses.append("+l.path IN (SELECT value FROM json_each(?))")
             parameters.append(json.dumps(sorted(paths)))
-        with closing(self.shard_set._open_shard(self.shard)) as database:
+        with closing(self._open()) as database:
             hint = ""
             if where == _SYNTAX_CALL and self.kinds == (EntityKind.AST_NODE.value,) and database.execute(
                     "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (_SYNTAX_INDEX,)).fetchone():
@@ -184,19 +259,12 @@ class ShardRows:
             # CROSS JOIN keeps entities as the outer loop, so the row filter runs before any location lookup.
             join = "LEFT JOIN" if paths is None else "CROSS JOIN"
             columns = ", ".join(("e.identity", "e.kind", "e.name", *(f"l.{name}" for name in _LOCATION_COLUMNS), *parts))
-            offset = 3 + len(_LOCATION_COLUMNS)
-            for row in database.execute(f"SELECT {columns} FROM entities e{hint} {join} locations l "
-                                        "ON l.entity_id = e.identity WHERE " + " AND ".join(clauses), parameters):
-                location = None if row[3] is None else dict(zip(_LOCATION_COLUMNS, row[3:offset]))
-                if keep is not None and (location is None or not keep(location)):
-                    continue
-                payload = (json.loads(row[offset]) if fields is None else
-                           {name: json.loads(value) for name, value in zip(fields, row[offset:]) if value is not None})
-                yield {"identity": row[0], "kind": row[1], "name": row[2], "payload": payload, "location": location}
+            yield from database.execute(f"SELECT {columns} FROM entities e{hint} {join} locations l "
+                                        "ON l.entity_id = e.identity WHERE " + " AND ".join(clauses), parameters)
 
     def located_paths(self, candidates: Collection[str]) -> set[str]:
         """The candidate paths at which this shard locates at least one row; reads no payload."""
-        with closing(self.shard_set._open_shard(self.shard)) as database:
+        with closing(self._open()) as database:
             # CROSS JOIN: look the path up first. Starting from entities scans them all for every absent path.
             return {str(row[0]) for row in database.execute(
                 "SELECT c.value FROM json_each(?) c WHERE EXISTS (SELECT 1 FROM locations l CROSS JOIN entities e "
@@ -245,12 +313,15 @@ class SecondaryShard:
 
 
 def read_secondary(shard_set: ShardSet, shard: Mapping[str, Any], producer: Producer | str, *,
-                   tool_version: str = "unknown") -> SecondaryShard:
-    """Bind one accepted secondary shard's producer entities and ``CALLS`` relations; rows are read on use."""
+                   tool_version: str = "unknown", shared: SharedSyntaxCalls | None = None) -> SecondaryShard:
+    """Bind one accepted secondary shard's producer entities and ``CALLS`` relations; rows are read on use.
+
+    ``shared`` serves the syntax calls of a tree-sitter shard that other scopes use too.
+    """
     producer = Producer(producer)
     if producer is Producer.CODEQL_EXPORT:
         raise ValueError("codeql-export is the primary producer, not a cross-check input")
-    entities = ShardRows(shard_set, shard, (SECONDARY_KINDS[producer],))
+    entities = ShardRows(shard_set, shard, (SECONDARY_KINDS[producer],), shared)
     relations = ShardRelations(shard_set, shard, (RelationKind.CALLS.value,))
     return SecondaryShard(producer, str(shard["name"]), str(shard.get("shard_id", "default")), str(shard["sha256"]),
                           entities, relations, tool_version)
