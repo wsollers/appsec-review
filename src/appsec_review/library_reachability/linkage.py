@@ -337,6 +337,7 @@ def _loose(case: _Case, held: bool) -> list[Instance]:
         for name, items in place.archives.items():
             if items & modules and normal(case.known.library) in normal(_stem(name)):  # other archives hold several libraries
                 modules |= items - case.taken
+        modules |= _neighbours(case.graph, modules, signature.folders) - case.taken
     if place.functions(named) >= MIN_FUNCTIONS:
         modules |= named
     if not held and not place.known:
@@ -510,6 +511,14 @@ def _merged(items: Iterable[Instance]) -> list[Instance]:
             first.evidence += [row for row in item.evidence if row not in first.evidence]
             first.gaps = sorted({*first.gaps, *item.gaps})
     return list(found.values())
+
+
+def _neighbours(graph: Graph, modules: Set[int], folders: Set[str]) -> set[int]:
+    """Modules whose objects lie in the same library folder. Only some modules hold one of the few functions that identify a library."""
+    paths = {number: name.replace("\\", "/").casefold().split("/")[:-1] for number, name in graph.store.execute("SELECT id,name FROM module")}
+    roots = {tuple(path[:end]) for path in (paths[module] for module in modules)
+             if (end := max((at for at, part in enumerate(path, 1) if normal(part) in folders), default=0))}
+    return {number for number, path in paths.items() if any(tuple(path[:len(root)]) == root for root in roots)}
 
 
 def _archives(graph: Graph, modules: Iterable[int]) -> list[str]:

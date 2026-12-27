@@ -8,6 +8,7 @@ import pytest
 from appsec_review.config.declared_entry_points import DeclaredEntryPoint
 from appsec_review.library_reachability import fix_commits, pipeline
 from appsec_review.library_reachability.functions import vulnerable
+from appsec_review.library_reachability.report import render
 from appsec_review.reachability import Builder, Edge, Function, Root
 from tests import library_reachability_support as support
 from tests.unit.test_library_reachability import CLIENT, GAME, LIBRARY, TABLES, analyse
@@ -18,12 +19,12 @@ UNNAMED = "CVE-2099-0003"  # its advisory names no function
 PNG = "int Load_SBit_Png(const char* data, int size) { return data[size - 1] * 3; }"
 
 
-def fix_file(path: Path, functions: dict[str, tuple[str, str]], *, state: str = "candidates", cve: str = UNNAMED) -> Path:
+def fix_file(path: Path, functions: dict[str, tuple[str, str]], *, state: str = "candidates", library: str = "freetype") -> Path:
     """A result of the refresh with one CVE. ``functions`` gives the text before and after the fix."""
     rows = [{"file": "src/base.c", "name": name, "before": [fix_commits.function_hash(old)], "after": [fix_commits.function_hash(new)]}
             for name, (old, new) in functions.items()]
     commit = {"repository": REPOSITORY, "commit": "ab" * 20, "found_by": ["reference"], "kind": "code", "files": ["src/base.c"], "file_count": 1, "functions": rows}
-    fix_commits.write(path, {}, [{"library": "freetype", "cve_id": cve, "state": state, "commits": [commit]}])
+    fix_commits.write(path, {}, [{"library": library, "cve_id": UNNAMED, "state": state, "commits": [commit]}])
     return path
 
 
@@ -58,7 +59,7 @@ def test_each_function_of_a_fix_is_judged_alone_and_stays_a_candidate(tmp_path: 
     assert {item["name"]: item["status"] for item in row["candidate_functions"]} == {
         "Load_SBit_Png": "reachable_attacker_input", "FT_Done_Face": "present_reachability_unknown"}
     assert {item["role"] for item in row["vulnerable"]["functions"]} == {"candidate_vulnerable_function"}
-    assert row["vulnerable"]["fix"]["not_in_this_copy"] == ["tt_driver_check"]
+    assert row["vulnerable"]["fix"]["not_found"] == ["tt_driver_check"]
     assert row["confidence"] == "low" and any("doesn't show that the fault is in it" in text for text in row["confidence_limits"])
 
 
@@ -83,9 +84,33 @@ def test_the_compiled_function_shows_whether_the_fix_is_in(tmp_path: Path, texts
 
 def test_a_pointer_that_the_product_only_holds_is_a_possible_caller(tmp_path: Path) -> None:
     functions = {**CLIENT, "Hud_DrawText": [("use", "Load_SBit_Png")], "tt_glyph_load": []}
-    _summary, rows = client(tmp_path, functions)
+    summary, rows = client(tmp_path, functions)
     row = rows["CVE-2099-0001", CLIENT_FILE]
     assert (row["status"], row["unknown_because"]) == ("present_reachability_unknown", "only_possible_callers"), row["reason"]
+    assert [(step["from"], step["to"], step["kind"]) for step in row["open_steps"]] == [("Hud_DrawText", "Load_SBit_Png", "inferred")]
+    assert "| Hud_DrawText | Load_SBit_Png | arena_client.exe | 1 | 1 |" in render(summary, list(rows.values()))
+
+
+@pytest.mark.parametrize(("changed", "private", "reason", "because"), [
+    ("Curl_cookie_add", True, None, None), ("Curl_later", True, "no_function_known_but_library_called", "fix_functions_not_in_this_copy"),
+    ("Curl_later", False, "no_function_known_but_library_called", "fix_functions_not_in_symbols")])
+def test_every_module_in_the_folder_of_a_prebuilt_library_belongs_to_it(tmp_path: Path, changed: str, private: bool, reason: str | None, because: str | None) -> None:
+    root = tmp_path / "2099-01-01-0032"
+    out = support.workspace_of(root)
+    functions = {"WinMain": [("call", "Net_Poll")], "Net_Poll": [("import", "ws2_32.dll!recv"), ("call", "curl_easy_perform")], "curl_easy_init": [],
+                 "curl_easy_perform": [("call", "Curl_http")], "Curl_http": [("call", "Curl_cookie_add")], "Curl_cookie_add": []}
+    where = support.write_pe(out / CLIENT_FILE, functions, text=b"libcurl/7.75.0")
+    parts = {"WinMain": GAME_MODULE, "Net_Poll": GAME_MODULE, "Curl_http": r"D:\sdk\libs\cURL\http.obj", "Curl_cookie_add": r"D:\sdk\libs\cURL\cookie.obj"}
+    archive = r"C:\work\lib\sdk.lib"
+    modules = [(parts.get(name, r"D:\sdk\libs\cURL\easy.obj"), archive, [], [name] if private else []) for name in functions]
+    support.write_pdb(out / "arena_client.pdb", where, modules, publics=[] if private else list(functions))
+    support.write_feeds(tmp_path / "feeds", {UNNAMED: ("7.80.0", "A crafted reply can crash a client.", "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", 9.8)},
+                        ("haxx", "curl"))
+    support.write_run(root, support.SOURCES, sorted(out.iterdir()), listed=GAME)
+    _summary, rows = analyse(root, tmp_path, fix_commits=fix_file(tmp_path / "fixes.jsonl", {changed: ("a", "b")}, library="curl"))
+    row = rows[UNNAMED, CLIENT_FILE]
+    assert (row.get("unknown_because"), row.get("function_unknown_because")) == (reason, because), row["reason"]
+    assert row["status"].startswith("reachable") == (reason is None), row["reason"]
 
 
 @pytest.mark.parametrize(("needs", "status"), [

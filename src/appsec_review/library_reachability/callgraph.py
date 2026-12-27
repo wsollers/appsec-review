@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence, Set
 from contextlib import closing
 import hashlib
 import json
@@ -29,7 +29,7 @@ except ImportError:  # Windows
 
 from . import x64
 from .images import Function, Image, ImageError, Starts, debug_text, open_image
-from .names import qualified, short
+from .names import qualified, same_function, short
 from .pdb import Pdb, PdbError
 
 READER_VERSION = "library-callgraph/6"
@@ -622,6 +622,11 @@ class Graph:
         """Whether the PDB describes the functions of these modules. Of code built without debug information it only has the public names."""
         wanted = set(modules)
         return bool(wanted) and any(module in wanted for (module,) in self.store.execute("SELECT DISTINCT module FROM function"))
+
+    def holds(self, name: str, modules: Set[int]) -> bool:
+        """Whether one of these modules has a function of that name."""
+        return bool(modules) and any(module in modules and same_function(full, name) for module, full in self.store.execute(
+            "SELECT f.module,n.name FROM name n JOIN function f ON f.rva=n.rva WHERE n.short=?", (short(name),)))
 
     def names_like(self, name: str) -> list[tuple[int, str]]:
         """Address and full name of every function whose last name component is ``name``."""

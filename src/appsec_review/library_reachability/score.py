@@ -22,8 +22,8 @@ NOT_IN_BINARY = "compiled_but_in_no_checked_binary"
 REACHABLE = frozenset((ATTACKER, UNPROVEN, TRUSTED))
 _LEVELS = ("low", "medium", "high")
 _BIG_ENDIAN = re.compile(r"\bbig[- ]endian\b", re.IGNORECASE)
-_POSSIBLE = {"inferred": "an address of it is only passed around, or it may only be inlined there",
-             "ambiguous": "the source has several functions of that name", "folded": "the linker gave its address to several functions"}
+_POSSIBLE = {"inferred": "only the address is passed on there, or the function may be inlined",
+             "ambiguous": "the source has several functions of that name", "folded": "the linker gave the address to several functions"}
 
 
 def _has_path(trace: Mapping | None) -> bool:
@@ -55,12 +55,13 @@ def judge(instance: Instance, details: Mapping, code: Mapping, trace: Mapping | 
         return _verdict(PRESENT, "the binary has a text of the library, but none of its functions could be found", [*limits, (0, "no function to follow")],
                         unknown_because="only_a_string")
     if details["level"] != FUNCTION:
+        unnamed = "fix_functions_not_in_this_copy" if details["fix"].get("all_names_known") else "fix_functions_not_in_symbols"
         reached = _has_path(binary) or _has_path(source)
         fix = details["fix"]
         reason = ("the advisory names only a file" if details["level"] == "file" else "no vulnerable function is known") + (
             "; product code calls into " + ("that file" if details["level"] == "file" else "the library") if reached else "")
         return _verdict(PRESENT, reason, [*limits, (0, "no function to follow")], library_reached=reached,
-                        function_unknown_because="fix_functions_not_in_this_copy" if fix["state"] == "candidates" else fix["state"],
+                        function_unknown_because=unnamed if fix["state"] == "candidates" else fix["state"],
                         unknown_because="only_a_file_named" if details["level"] == "file" else
                         "no_function_known_but_library_called" if reached else "no_function_known")
     where = (trace or {}).get("where", {})
@@ -98,8 +99,11 @@ def judge(instance: Instance, details: Mapping, code: Mapping, trace: Mapping | 
         # A binary that was followed settles which of several same-named functions the source means.
         possible = [side for side in (binary, source) if side and side["first_caller_count"] and not (binary and side["best_edge"] == "ambiguous")]
         if possible:
-            return _verdict(PRESENT, "product code may call it, but no real call was found: " + "; ".join(sorted({_POSSIBLE[side["best_edge"]] for side in possible})),
-                            [*limits, (0, "no path")], unknown_because=POSSIBLE_CALLERS)
+            steps = [step for side in possible for step in _open_steps(side)]
+            at = f" from {steps[0]['from']} to {steps[0]['to']}" if steps else ""
+            why = sorted({_POSSIBLE[side["best_edge"]] for side in possible})
+            return _verdict(PRESENT, f"a way from product code leads there, but its step{at} isn't a proven call: {'; '.join(why)}",
+                            [*limits, (0, "no path")], unknown_because=POSSIBLE_CALLERS, open_steps=steps)
         others = (binary or {}).get("possible_callers")
         why = f"no caller of {', '.join(sorted(where)[:3])} outside the library was found" if binary or source else "neither the binary nor the source could be followed"
         return _verdict(PRESENT, f"{why}; {_open_ways(others)}", [*limits, (0, "no path")],
@@ -126,6 +130,14 @@ def judge(instance: Instance, details: Mapping, code: Mapping, trace: Mapping | 
     senders = sorted({tag for side in shown or trusted for row in side["input"]["entries"] or side["input"]["local_entries"] for tag in row["tags"]})
     return _verdict(status, chosen[0]["input"]["reason"], limits, library_reached=True,
                     input_shown_in=[name for name, side in (("binary", binary), ("source", source)) if side in shown], input_functions=senders)
+
+
+def _open_steps(side: Mapping) -> list[dict]:
+    """The steps that aren't proven, on the written path that needs the fewest of them."""
+    open_steps = [[{"from": step["function"], "to": following["function"], "binary": step.get("binary", ""), "kind": step["to_next"]}
+                   for step, following in zip(path["steps"], path["steps"][1:], strict=False) if step["to_next"] in UNSURE]
+                  for path in side.get("paths", ())]
+    return min((steps for steps in open_steps if steps), key=len, default=[])
 
 
 def _open_ways(possible: Mapping | None) -> str:

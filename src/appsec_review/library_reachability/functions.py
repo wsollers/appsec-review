@@ -49,12 +49,13 @@ def named_in(text: str) -> tuple[list[tuple[str, str]], list[str]]:
 
 
 def vulnerable(entry: Mapping, exists: Callable[[str], bool], file_functions: Callable[[str], list[str]],
-               reviewed: Sequence[Mapping] = (), fix: Mapping | None = None) -> dict:
+               reviewed: Sequence[Mapping] = (), fix: Mapping | None = None, *, complete: bool = True) -> dict:
     """The best level of detail that the advisory and its fix commit support for this library.
 
     A function that only the fix commit points at has ``basis`` ``fix_commit``. It is a candidate: the fix changed it, which
     doesn't say that the fault was in it.
 
+    ``complete`` says that ``exists`` knows every function of this copy, so that a missing one really is missing.
     ``only_if_called`` names functions that a program must also call to be affected; the call tree starts at them.
     ``also_named`` holds functions that the text mentions without blaming them, such as those that only release memory or
     that a program calls afterwards. Nearly every program calls them, so they must not stand for the faulty function.
@@ -88,7 +89,7 @@ def vulnerable(entry: Mapping, exists: Callable[[str], bool], file_functions: Ca
         functions.pop(name)
     functions, beside, changed = _with_fix(functions, exists, fix)
     also = sorted(also | beside)
-    more = {"also_named": also, "also_changed_by_fix": changed, "fix": _fix_summary(fix, exists)}
+    more = {"also_named": also, "also_changed_by_fix": changed, "fix": _fix_summary(fix, exists, complete=complete)}
     conditions = {match.group(1) for match in _ONLY.finditer(text)} | {name for match in _VIA.finditer(text) for name in re.findall(r"(\w+)\(", match.group(1))}
     required = sorted(name for name in conditions if exists(name))
     missing = sorted(conditions - set(required))
@@ -133,16 +134,17 @@ def _with_fix(functions: dict[str, dict], exists: Callable[[str], bool], fix: Ma
     return fixed, set(functions), []
 
 
-def _fix_summary(fix: Mapping | None, exists: Callable[[str], bool]) -> dict:
+def _fix_summary(fix: Mapping | None, exists: Callable[[str], bool], *, complete: bool) -> dict:
     if fix is None:
-        return {"state": "not_looked_up", "reason": "", "commits": [], "functions": [], "not_in_this_copy": []}
+        return {"state": "not_looked_up", "reason": "", "commits": [], "functions": [], "not_found": [], "all_names_known": complete}
     names = [item["name"] for item in fix["functions"]]
     absent = [name for name in names if not exists(name)]
     reason = fix["reason"]
     if fix["state"] == CANDIDATES and len(absent) == len(names):
-        reason = "none of the functions that the fix changes is in this copy"
+        reason = "none of the functions that the fix changes is in this copy" if complete else (
+            "the functions that the fix changes can't be looked up: this binary's symbols don't list the inner functions of the library")
     return {"state": fix["state"], "reason": reason, "commits": [f"{item['repository']}@{item['commit']}" for item in fix["commits"]],
-            "functions": names[:40], "not_in_this_copy": absent[:40]}
+            "functions": names[:40], "not_found": absent[:40], "all_names_known": complete}
 
 
 def compare_with_fix(fix: Mapping, copy: Copy | None, capture: Capture | None, definitions: Callable[[str], list[str]]) -> dict | None:

@@ -57,7 +57,8 @@ of the existing scanners and the native SBOM. Every entry keeps all its evidence
 
 The unit is an **instance**: one copy of a library in one binary. A product can hold its own copy of a library
 and an older one inside a UI framework, so there is no "version of the product". A source copy (one folder)
-is tied to a binary by the source paths of its PDB modules or by its functions.
+is tied to a binary by the source paths of its PDB modules or by its functions. Without a source copy, the few
+functions that identify a library show some of its modules; the other modules in the same library folder belong to it too.
 
 Every version belongs to one binary and says how it is known:
 
@@ -221,8 +222,9 @@ it has none, from the captured source too. Calls are matched by name, so a sourc
 binary edge. The join marks every edge and path `both`, `binary_only` or `source_only`. A call that only the
 source shows may be inlined, compiled out or dead.
 
-**Pointers.** A function whose address the product only keeps, for example in a callback, has no known caller. Functions
-that hold such an address are listed as `possible_callers`, and the status stays unknown (`only_possible_callers`). An
+**Pointers.** A function whose address the product only keeps, for example in a callback, has no known caller. A path
+through such a step stays unknown (`only_possible_callers`), and the row names the step in `open_steps`, because a person
+can often settle it at once. An
 address in a table is different: the caller refers to that table, so the edge counts, with at most medium confidence.
 
 ### 7. Ends of a path

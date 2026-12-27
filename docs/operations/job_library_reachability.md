@@ -240,7 +240,7 @@ The report has one line per CVE and library version, highest status first, with 
 | `only_a_file_named` | The CVE names a source file only | Same |
 | `caller_condition_not_found` | Only programs that call a certain function are affected, and it wasn't found | A person or model that reads the callers |
 | `no_caller_found` | The function is there; no caller outside the library was found | A look at calls through pointers |
-| `only_possible_callers` | Product code only holds the function's address. `possible_callers` lists where | A look at what calls that pointer |
+| `only_possible_callers` | A way from product code leads there, but a step on it is only a kept address or an unclear name. `open_steps` names that step | A look at the step. The report lists the steps that hold back most rows |
 | `candidate_functions_absent` | The binary has none of the functions that the fix changed. The faulty code may be elsewhere | The fix commit, read by a person |
 | `shared_address_only` | Calls only reach an address that several functions share | A build without identical code folding |
 | `only_a_string` | The binary has a text of the library, but none of its functions | Symbols of that binary |
@@ -253,7 +253,8 @@ Check these in every row:
   this source copy; the binary doesn't confirm it.
 
 - `vulnerable.functions`: with the basis `fix_commit` they are candidates. `candidate_functions` has the answer for each of
-  them. Read the commit in `vulnerable.fix` before you rely on the row.
+  them. Read the commit in `vulnerable.fix` before you rely on the row. With `all_names_known: false` the binary's symbols
+  can't show whether these functions are there.
 - `confidence` and `confidence_limits`: a guessed version, a weak edge or a variant that may not ship lowers it.
 - `example_path.agreement`: `both` means that binary and source show the same path. `source_only` may be code that
   was compiled out.

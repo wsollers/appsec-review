@@ -22,15 +22,17 @@ REASONS = {
     "candidate_functions_absent": ("The functions that the fix changed aren't in the binary", "the fix commit, read by a person"),
     "caller_condition_not_found": ("Only some callers are affected, and they weren't found", "a person or model that reads the callers"),
     "no_caller_found": ("The function is there, but no caller outside the library was found", "a look at calls through pointers"),
-    "only_possible_callers": ("Only pointers or unclear names lead to the function, no real call", "the code that calls through these pointers"),
+    "only_possible_callers": ("Product code leads there, but one step on the way is only a pointer or an unclear name", "a look at that step, listed below"),
     "not_followed": ("The function is there, but calls couldn't be followed", "symbols or source of that binary"),
     "shared_address_only": ("Calls only reach an address that several functions share", "a build without identical code folding"),
 }
 FUNCTION_REASONS = {**fix_commits.REASONS, "no_data": "the pinned file of fix commits is missing or unusable",
                     "not_in_file": "the pinned file of fix commits was made without this CVE",
-                    "fix_functions_not_in_this_copy": "the functions that the fix changed aren't in this copy under these names"}
+                    "fix_functions_not_in_this_copy": "the functions that the fix changed aren't in this copy under these names",
+                    "fix_functions_not_in_symbols": "the fix is known, but the binary's symbols don't list the inner functions of the library"}
 _MAX_ROWS = 200
 _LISTED_BINARIES = 6
+_LISTED_STEPS = 20
 _LISTED_SCOPES = 5
 
 
@@ -96,6 +98,11 @@ def render(summary: Mapping, rows: Sequence[Mapping]) -> str:
         lines += ["## Why reachability is unknown", "", "| Reason | Results | What would answer it |", "|---|---:|---|"]
         lines += [f"| {REASONS[name][0]} | {count} | {REASONS[name][1]} |" for name, count in sorted(reasons.items(), key=lambda item: (-item[1], item[0]))]
         lines.append("")
+    if steps := _open_steps(rows):
+        lines += ["Steps that a person can confirm. Each holds back the results in its line:", "", "| From | To | Binary | Results | CVEs |", "|---|---|---|---:|---:|"]
+        lines += [f"| {cell(start)} | {cell(end)} | {cell(binary)} | {len(held)} | {len({row['cve_id'] for row in held})} |"
+                  for (start, end, binary), held in steps[:_LISTED_STEPS]]
+        lines.append("")
     if reasons := metrics["function_unknown_reasons"]:
         lines += ["No vulnerable function is known because", ""]
         lines += [f"- {FUNCTION_REASONS.get(name) or name.replace('_', ' ')}: {count}" for name, count in sorted(reasons.items(), key=lambda item: (-item[1], item[0]))]
@@ -130,6 +137,15 @@ def _line(group: Sequence[Mapping[str, Any]]) -> str:
         row["cve_id"], score["cvss_base"] if score["cvss_base"] is not None else "?", (score["epss"] or {}).get("score", "?"),
         "yes" if (score["kev"] or {}).get("listed") else "", f"{row['library']} {row['version']}", row["version_state"].replace("_", " "),
         listed or "none checked", row["confidence"], row["reason"])) + " |"
+
+
+def _open_steps(rows: Iterable[Mapping]) -> list[tuple[tuple[str, str, str], list[Mapping]]]:
+    """Unproven steps that are the only one on their path, those that hold back most results first."""
+    held: dict[tuple[str, str, str], list[Mapping]] = {}
+    for row in rows:
+        if len(steps := row.get("open_steps", ())) == 1:
+            held.setdefault((steps[0]["from"], steps[0]["to"], steps[0]["binary"]), []).append(row)
+    return sorted(held.items(), key=lambda item: (-len(item[1]), item[0]))
 
 
 def _feeds(feeds: Mapping[str, Mapping]) -> str:

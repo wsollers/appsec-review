@@ -41,7 +41,7 @@ from .source_graph import COMPILED_SUFFIXES, READER_VERSION, SOURCE_SUFFIXES, Ca
 from .workers import start as start_worker
 
 SCHEMA = "appsec-review/library-reachability/1"
-ANALYSIS_VERSION = "library-analysis/4"
+ANALYSIS_VERSION = "library-analysis/5"
 MIB = 1024 ** 2
 _BIG_BINARY = 100 * MIB
 # A worker had at most 330 MiB of its own with 74 binaries and 3.6 million functions. This reserves about 500 MiB there.
@@ -436,7 +436,8 @@ class _Analysis:
                     if key not in checked:
                         fix = self.fixes.state(instance.library, cve)
                         named = vulnerable(known[cve], self._exists(instance, copy), self._file_functions(copy),
-                                           [item for item in self.patterns.get(cve, ()) if item["library"] == instance.library], fix)
+                                           [item for item in self.patterns.get(cve, ()) if item["library"] == instance.library], fix,
+                                           complete=self._knows_all_functions(instance, copy))
                         code = code_check(cve, copy, self.capture, self.patterns, named)
                         if code["state"] == "not_checked":
                             code = compare_with_fix(fix, copy, self.capture, self._definitions(copy)) or code
@@ -476,6 +477,8 @@ class _Analysis:
                 return False
             if "::" in name:
                 return member(name)
+            if graph is not None and graph.holds(name, instance.modules):
+                return True
             if name in own or instance.own_file and instance.linkage in CONTAINS and graph is not None and graph.plain_functions([name]):
                 return True
             if self.source is not None:
@@ -490,6 +493,11 @@ class _Analysis:
                 return True
             return bool(copy is None and instance.linkage in CONTAINS and graph.plain_functions([name]))
         return exists
+
+    def _knows_all_functions(self, instance: Instance, copy: Copy | None) -> bool:
+        """The source of a copy lists its functions, and so does a PDB with private symbols. Exports and public names don't."""
+        graph = self.graphs.get(instance.binary)
+        return self.source is not None and copy is not None or graph is not None and graph.meta["symbols"] == "pdb" and graph.lists_static(instance.modules)
 
     def _inline_code(self, instance: Instance, named: Mapping) -> bool:
         """Whether a header left the vulnerable function in this binary."""
