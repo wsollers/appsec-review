@@ -248,6 +248,35 @@ def test_what_a_compiler_based_tool_found_replaces_the_name() -> None:
                        text.index("second") + 1: {("a.cpp", "name_only"), ("b.cpp", "name_only")}}
 
 
+def _second_node(path: str, line: int, name: str) -> dict[str, Any]:
+    """The function as another tool reports it: only the line of its name."""
+    return {"identity": f"{path}#{line}", "name": name.rpartition("::")[2], "language": "cpp",
+            "location": {"path": path, "start_line": line, "end_line": line},
+            "payload": {"kind": "function", "qualified_name": name, "language": "cpp"}}
+
+
+def test_two_nodes_of_one_function_are_one_candidate_and_get_one_link() -> None:
+    files = {f"{name.lower()}.cpp": f"class {name} {{\n  int GetRank(int n) {{\n    return n;\n  }}\n}};\n"
+             for name in ("Actor", "Motor", "Queue")}
+    files["main.cpp"] = "void caller() {\n  g_found->GetRank(1);\n}\n"
+    graph = _graph(files, symbol_declarations=[
+        _second_node(path, 2, f"{path[:-4].title()}::GetRank") for path in sorted(files) if path != "main.cpp"])
+    named = [node["node_id"] for node in graph["nodes"] if node["node_kind"] == "function" and node["name"] == "GetRank"]
+    assert len(named) == 6   # More than the limit, but only three functions
+    calls = [edge for edge in graph["edges"] if edge["edge_kind"] == "CALLS"]
+    paths = {node["node_id"]: node["path"] for node in graph["nodes"]}
+    assert sorted(paths[edge["target_id"]] for edge in calls) == ["actor.cpp", "motor.cpp", "queue.cpp"]
+
+
+def test_link_to_a_function_with_two_nodes_goes_where_the_compiler_based_tool_leads() -> None:
+    files = {"a.cpp": "class Actor {\n  int get() {\n    return 1;\n  }\n};\n",
+             "main.cpp": "void caller() {\n  first->get();\n}\n"}
+    graph = _graph(files, symbol_declarations=[_second_node("a.cpp", 2, "Actor::get")],
+                   codeql_facts=[_fact("main.cpp", 2, 3, "get", target_path="a.cpp", target_line=2)])
+    edge, = (edge for edge in graph["edges"] if edge["edge_kind"] == "CALLS")
+    assert edge["producers"] == ["codeql", "tree_sitter"]
+
+
 def test_inherited_constructors_accept_the_arguments_of_the_base_class() -> None:
     files = {"color.h": "class Tint : public Base {\npublic:\n  using Base::Base;\n  Tint() = default;\n};\n",
              "main.cpp": "void caller() {\n  use(Tint(1, 2, 3));\n}\n"}

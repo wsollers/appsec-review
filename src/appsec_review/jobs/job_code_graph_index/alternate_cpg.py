@@ -58,7 +58,7 @@ from appsec_review.config.declared_entry_points import DeclaredEntryPoint
 from appsec_review.jobs.artifacts import TREE_SITTER_ACCEPTANCE
 from appsec_review.jobs.job_code_graph_index.build_membership import NOT_COMPILED
 from appsec_review.jobs.job_code_graph_index.call_targets import (
-    COMPILER, FREE_FUNCTION, MAX_TARGETS, NAME_ONLY, QUALIFIED, CallTargets, plain_name,
+    COMPILER, FREE_FUNCTION, MAX_TARGETS, NAME_ONLY, QUALIFIED, CallTargets, Candidate, plain_name,
 )
 from appsec_review.jobs.job_code_graph_index.cpg_spill import (
     BucketSpill,
@@ -3726,17 +3726,18 @@ def synthesize_alternate_cpg(
         if not simple_callee:
             continue
 
-        targets: list[str] = []
+        found: list[Candidate] = []
+        bodies: dict[str, str] = {}
         also: tuple[str, ...] = ()
         if (cpath, cline, simple_callee) in symref_targets:
             how, omitted = COMPILER, 0
-            targets = [fid for fid in symref_targets[(cpath, cline, simple_callee)] if fid != caller_fn][:MAX_TARGETS]
+            found = [one for one in call_targets.one_each(clang, simple_callee, symref_targets[(cpath, cline, simple_callee)])
+                     if caller_fn not in one.ids][:MAX_TARGETS]
         else:
             links = call_targets.resolve(
                 call_item, _simple_symbol(plain_name(raw_callee)) if clang == "cpp" else simple_callee)
             how, omitted, also = links.how, links.omitted, links.producers
             found = [one for one in links.targets if caller_fn not in one.ids]
-            targets = [fid for one in found for fid in (one.ids if len(found) <= MAX_TARGETS else one.ids[:1])]
             if len(found) > 1 and how != COMPILER:
                 gaps.append(f"ambiguous_syntactic_call: {cpath}:{cline}: {len(found)} candidates")
             if omitted:
@@ -3760,9 +3761,12 @@ def synthesize_alternate_cpg(
                     for decl in decls:
                         bfn_id = _register_function(**values.get(decl.spec), boundary=True)
                     if bfn_id and bfn_id != caller_fn:
-                        targets = [bfn_id]
+                        bodies[bfn_id] = bfn_id
+        for one in found:
+            # One link for each definition. Its parameters are where its body is.
+            bodies[one.ids[0]] = next((fid for fid in one.ids if fid in fn_entry_block), one.ids[0])
 
-        if targets:
+        if bodies:
             how_known: dict[str, Any] = {"call_resolution": how}
             if how == NAME_ONLY:
                 name_only_calls += 1
@@ -3771,7 +3775,7 @@ def synthesize_alternate_cpg(
             blk_start, blk_end = file_blocks[blk_id][:2] if blk_id else (cline, cline)
             call_loc_item = call_item.get("location")
             c_sb, c_eb, c_sc, c_ec = _loc_coords(call_loc_item)
-            for tgt_fn in sorted(targets):
+            for tgt_fn, body_fn in sorted(bodies.items()):
                 upgraded = False
                 for ex_id in calls_edge_index.get((caller_fn, tgt_fn, cpath), ()):
                     ex_edge = edges_by_id[ex_id]
@@ -3825,10 +3829,10 @@ def synthesize_alternate_cpg(
                         evidence=how_known,
                         also=also,
                     )
-                callee_params = nodes_by_id[tgt_fn].get("parameters", ())
+                callee_params = nodes_by_id[body_fn].get("parameters", ())
                 if callee_params and (call_item["uses"] or nodes_by_id[caller_fn].get("parameters")):
                     src_data_node = blk_id or caller_fn
-                    dst_data_node = fn_entry_block.get(tgt_fn, tgt_fn)
+                    dst_data_node = fn_entry_block.get(body_fn, body_fn)
                     prod = "tree_sitter"
                     _add_edge(
                         store=file_edges,

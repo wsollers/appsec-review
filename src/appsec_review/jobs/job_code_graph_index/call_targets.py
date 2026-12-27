@@ -101,12 +101,34 @@ class Candidate(NamedTuple):
         return arguments is None or self.fewest <= arguments <= self.most
 
 
+def _bare(fid: str, node: Mapping[str, Any]) -> Candidate:
+    return Candidate((fid,), node["path"], node["start_line"], node["end_line"], None, 0, _MANY, False, False)
+
+
 class Links(NamedTuple):
     targets: tuple[Candidate, ...] = ()
     how: str = NAME_ONLY
     omitted: int = 0   # Candidates left out because nothing decides between them
     producers: tuple[str, ...] = ()
     display: str = ""   # The name a compiler-based tool gave, if there is no node
+
+
+def _definitions(rows: Sequence[tuple[str, int, int, str]]) -> list[list[tuple[str, int, int, str]]]:
+    """Sorted ``(path, start, -end, node ID)`` rows of functions with one name, by definition.
+
+    Tools report the same function with other lines, so a definition can have several nodes. This is the only place
+    that decides what counts as one candidate.
+    """
+    groups: list[list[tuple[str, int, int, str]]] = []
+    last = 0
+    for row in rows:
+        if groups and row[0] == groups[-1][0][0] and row[1] <= last:
+            groups[-1].append(row)
+            last = max(last, -row[2])
+        else:
+            groups.append([row])
+            last = -row[2]
+    return groups
 
 
 class _Header(NamedTuple):
@@ -588,17 +610,8 @@ class CallTargets:
             return known
         rows = sorted((node["path"], node["start_line"], -node["end_line"], fid)
                       for fid in self._by_name.get(key, ()) if (node := self._nodes[fid]))
-        groups: list[list[tuple[str, int, int, str]]] = []
-        last = 0
-        for row in rows:
-            if groups and row[0] == groups[-1][0][0] and row[1] <= last:
-                groups[-1].append(row)
-                last = max(last, -row[2])
-            else:
-                groups.append([row])
-                last = -row[2]
         found = []
-        for group in groups:
+        for group in _definitions(rows):
             ids = tuple(sorted((row[3] for row in group),
                                key=lambda fid: ("tree_sitter" not in self._nodes[fid]["producers"], fid)))
             headers = [self._headers[fid] for fid in ids if fid in self._headers]
@@ -637,6 +650,16 @@ class CallTargets:
             return self._follow(settled, named)
         return self.match(call, name, named, text)
 
+    def one_each(self, language: str, name: str, targets: Iterable[str]) -> list[Candidate]:
+        """The definitions that these nodes stand for, each once."""
+        named = self._named(language, name)
+        found: dict[str, Candidate] = {}
+        for target in targets:
+            one = named.by_id.get(target)
+            ids = (target, *(fid for fid in one.ids if fid != target)) if one is not None else (target,)
+            found.setdefault(min(ids), one._replace(ids=ids) if one is not None else _bare(target, self._nodes[target]))
+        return list(found.values())
+
     def _follow(self, settled: Sequence[tuple[str, str]], named: _Named) -> Links:
         targets: dict[str, Candidate] = {}
         for target, _producer in settled:
@@ -644,7 +667,8 @@ class CallTargets:
                 around = split_qualified(target[1:])[:-1]
                 found = [one for one in named.all if one.owner is not None and _within(one.owner, around)]
             elif (one := named.by_id.get(target)) is not None:
-                found = [one]
+                # The node that the tool named comes first, as its own edge leads there.
+                found = [one._replace(ids=(target, *(fid for fid in one.ids if fid != target)))]
                 if not one.defined and one.owner is not None:
                     # A declaration: go on to the definition if there is only one.
                     defined = [other for other in named.all if other.defined and other.owner is not None
@@ -652,10 +676,9 @@ class CallTargets:
                                and other.takes(one.most if one.most < _MANY else None)]
                     found += defined if len(defined) == 1 else []
             else:
-                node = self._nodes[target]
-                found = [Candidate((target,), node["path"], node["start_line"], node["end_line"], None, 0, _MANY,
-                                   False, False)]
-            targets.update((one.ids[0], one) for one in found)
+                found = [_bare(target, self._nodes[target])]
+            for one in found:
+                targets.setdefault(min(one.ids), one)
         return Links(tuple(targets.values()), COMPILER, producers=tuple(sorted({producer for _t, producer in settled})),
                      display=next((target[1:] for target, _producer in settled if target.startswith(_OUTSIDE)), ""))
 
