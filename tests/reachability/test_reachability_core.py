@@ -1,0 +1,516 @@
+"""The reachability core on small programs that are written out in each test."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import random
+import re
+import sqlite3
+import subprocess
+import sys
+
+import pytest
+
+from appsec_review.reachability import (REASONS, Builder, Edge, Function, Gap, Output, Program, Root, StoreError, Unresolved, query,
+                                        query_pairs, sweep)
+from appsec_review.reachability.export import load_export
+from appsec_review.reachability.store import CODES, GAPS, KINDS, ROOTS
+
+DOC = Path(__file__).parents[2] / "docs/architecture/reachability-core.md"
+MAIN = Root("main", "main")
+READER = Root("reader", "untrusted_input", source="network", detail="recv")
+
+
+def build(path, edges=(), roots=(MAIN, READER), *, functions=(), unresolved=(), outputs=(), gaps=(), complete=True, name="server",
+          windows_paths=False):
+    """Every function in ``edges`` and ``roots`` gets a body in a file of its own, unless ``functions`` has it."""
+    edges = [Edge(*edge) for edge in edges]
+    known = {function.key for function in functions}
+    names = {end for edge in edges for end in edge[:2]} | {root.function for root in roots} | {"main"}
+    with Builder(path, build=name, producer="test", windows_paths=windows_paths) as builder:
+        builder.add_functions(functions)
+        builder.add_functions(Function(key, key, f"{key}.cpp", 1, 9, True, False) for key in names - known)
+        builder.add_edges(edges)
+        builder.add_unresolved(unresolved)
+        builder.add_outputs(outputs)
+        builder.add_roots(roots)
+        builder.add_gaps(gaps)
+        builder.finish(complete=complete)
+    return path
+
+
+def ask(stores, *items, **options):
+    stores = stores if isinstance(stores, list) else [stores]
+    output = stores[0].with_name("answers.jsonl")
+    query(stores, [item if isinstance(item, dict) else {"item": item, "function": item} for item in items], output, **options)
+    return [json.loads(line) for line in output.read_text().splitlines()]
+
+
+def ask_pairs(store, *pairs):
+    output = store.with_name("links.jsonl")
+    query_pairs([store], [{"item": f"{a}-{b}", "from": {"function": a}, "to": {"function": b}} for a, b in pairs], output)
+    return [json.loads(line) for line in output.read_text().splitlines()]
+
+
+def result(answer):
+    return answer["result"], answer["basis"], answer["reasons"]
+
+
+def steps(answer):
+    return [(step["key"], step["edge"]) for step in answer["builds"][0]["path"]]
+
+
+def test_each_kind_of_evidence_gives_its_own_answer(tmp_path):
+    store = build(tmp_path / "s", [
+        ("main", "startup"), ("reader", "parse", "direct_call", "reader.cpp", 5), ("parse", "copy", "virtual_call_single"),
+        ("parse", "handler", "virtual_call", "parse.cpp", 7), ("handler", "deep"), ("dead", "dead2")],
+        [MAIN, READER, Root("filled", "untrusted_input", "data_flow", "file")])
+    copy, filled, deep, startup, main, dead = ask(store, "copy", "filled", "deep", "startup", "main", "dead2")
+
+    assert result(copy) == ("reachable", "call_path", [])
+    assert copy["reachable_in"] == ["server"]
+    [answer] = copy["builds"]
+    assert answer["root"] == {"kind": "untrusted_input", "basis": "call_path", "source": "network", "detail": "recv",
+                              "path": "reader.cpp", "line": 1}
+    assert answer["path"][1] == {"key": "parse", "name": "parse", "path": "parse.cpp", "line": 1, "edge": "direct_call",
+                                 "certain": True, "via": None, "call_path": "reader.cpp", "call_line": 5}
+    assert result(filled) == ("reachable", "data_flow", [])
+    assert result(deep) == ("unknown", None, ["only_through_possible_calls"])
+    assert steps(deep) == [("reader", None), ("parse", "direct_call"), ("handler", "virtual_call"), ("deep", "direct_call")]
+    assert [step["certain"] for step in deep["builds"][0]["path"]] == [None, True, False, True]
+    assert deep["builds"][0]["possible_edges"] == 1
+    assert result(startup) == ("unknown", None, ["input_path_not_shown"])
+    assert startup["builds"][0]["root"]["kind"] == "main"
+    assert steps(startup) == [("main", None), ("startup", "direct_call")]
+    assert main["result"] == "unknown"
+    assert result(dead) == ("not_reachable", None, [])
+    assert dead["builds"][0]["path"] is None
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_only_certain_edges_make_a_function_reachable(tmp_path, kind):
+    [answer] = ask(build(tmp_path / "s", [("reader", "target", kind)]), "target")
+    assert answer["result"] == ("reachable" if CODES[kind] < CODES["input_returned_possible"] else "unknown")
+    assert answer["builds"][0]["path"][1]["edge"] == kind
+
+
+def test_virtual_call_is_certain_only_if_its_line_has_one_target(tmp_path):
+    kind = "virtual_call_by_site"
+    store = build(tmp_path / "s", [("reader", "one", kind, "r.cpp", 1), ("reader", "two", kind, "r.cpp", 2),
+                                   ("reader", "other", kind, "r.cpp", 2), ("reader", "nowhere", kind)])
+    assert [answer["result"] for answer in ask(store, "one", "two", "other", "nowhere")] == [
+        "reachable", "unknown", "unknown", "unknown"]
+
+
+# Input that is handed back. The shapes are those of the public DDNet source.
+UDP = [("CNetServer::Recv", "net_udp_recv", "direct_call", "src/engine/shared/network_server.cpp", 649),
+       ("CNetClient::Recv", "net_udp_recv", "direct_call", "src/engine/shared/network_client.cpp", 100),
+       ("CNetServer::Recv", "CPacket::Unpack", "direct_call")]
+UDP_ROOT = Root("net_udp_recv", "untrusted_input", source="network", detail="recvfrom, argument 1")
+
+
+def test_out_parameter_makes_the_callers_reachable_if_proved(tmp_path):
+    proved = build(tmp_path / "proved", UDP, [MAIN, UDP_ROOT], outputs=[Output("net_udp_recv", "argument 2", "network")])
+    server, client, unpack = ask(proved, "CNetServer::Recv", "CNetClient::Recv", "CPacket::Unpack")
+    assert result(server) == result(client) == ("reachable", "data_flow", [])
+    assert server["builds"][0]["path"][1] == {
+        "key": "CNetServer::Recv", "name": "CNetServer::Recv", "path": "CNetServer::Recv.cpp", "line": 1,
+        "edge": "input_returned", "certain": True, "via": "argument 2",
+        "call_path": "src/engine/shared/network_server.cpp", "call_line": 649}
+    assert result(unpack) == ("reachable", "call_path", [])
+
+
+def test_out_parameter_without_proof_is_assumed_and_never_ruled_out(tmp_path):
+    server, unpack = ask(build(tmp_path / "s", UDP, [MAIN, UDP_ROOT]), "CNetServer::Recv", "CPacket::Unpack")
+    assert result(server) == result(unpack) == ("unknown", None, ["input_return_not_proved"])
+    assert steps(unpack) == [("net_udp_recv", None), ("CNetServer::Recv", "input_returned_assumed"),
+                             ("CPacket::Unpack", "direct_call")]
+    step = unpack["builds"][0]["path"][1]
+    assert (step["certain"], step["call_path"], step["call_line"]) == (False, "src/engine/shared/network_server.cpp", 649)
+    assert unpack["builds"][0]["assumed_returns"] == 1
+
+
+def test_input_goes_up_through_several_levels(tmp_path):
+    edges = [*UDP, ("CServer::PumpNetwork", "CNetServer::Recv", "direct_call", "server.cpp", 5),
+             ("CServer::PumpNetwork", "CServer::ProcessClientPacket", "direct_call", "server.cpp", 6)]
+    [assumed] = ask(build(tmp_path / "assumed", edges, [MAIN, UDP_ROOT]), "CServer::ProcessClientPacket")
+    assert result(assumed) == ("unknown", None, ["input_return_not_proved"])
+    assert assumed["builds"][0]["assumed_returns"] == 2
+    [proved] = ask(build(tmp_path / "proved", edges, [MAIN, UDP_ROOT], outputs=[
+        Output("net_udp_recv", "argument 2"), Output("CNetServer::Recv", "argument 0")]), "CServer::ProcessClientPacket")
+    assert result(proved) == ("reachable", "call_path", [])
+
+
+@pytest.mark.parametrize(("kind", "expected"), [("input_returned", ("reachable", "data_flow", [])),
+                                                ("input_returned_possible", ("unknown", None, ["input_return_not_proved"]))])
+def test_field_leads_from_its_writer_to_its_readers(tmp_path, kind, expected):
+    writer, reader = "CConsoleNetConnection::Update", "CConsoleNetConnection::Recv"
+    store = build(tmp_path / "s", [
+        (writer, "net_tcp_recv", "direct_call", "src/engine/shared/network_console_conn.cpp", 82),
+        (writer, reader, kind, "src/engine/shared/network_console_conn.cpp", 82, "field m_aBuffer"),
+        ("CEcon::Update", reader), ("CEcon::Update", "ExecuteLine")],
+        [MAIN, Root(writer, "untrusted_input", source="network")])
+    found, line = ask(store, reader, "ExecuteLine")
+    assert result(found) == expected
+    assert found["builds"][0]["path"][-1]["via"] == "field m_aBuffer"
+    assert result(line) == ("unknown", None, ["input_return_not_proved"])  # its caller got the field from the reader
+
+
+def test_hand_back_through_an_uncertain_call_is_only_possible(tmp_path):
+    [answer] = ask(build(tmp_path / "s", [("caller", "reader", "virtual_call")], outputs=[Output("reader")]), "caller")
+    assert result(answer) == ("unknown", None, ["input_return_not_proved"])
+    assert steps(answer)[-1] == ("caller", "input_returned_possible")
+
+
+def test_cycles_and_self_calls_end(tmp_path):
+    store = build(tmp_path / "s", [("reader", "a"), ("a", "b"), ("b", "a"), ("b", "reader"), ("a", "a"),
+                                   ("x", "y"), ("y", "x"), ("up", "reader"), ("reader", "up", "address_taken")],
+                  outputs=[Output("a"), Output("b")])
+    assert [answer["result"] for answer in ask(store, "a", "b", "up", "x")] == [
+        "reachable", "reachable", "unknown", "not_reachable"]
+
+
+def test_deep_chain_has_no_limit(tmp_path):
+    size, shown = 100_000, 20_000
+    chain = [(f"f{number:06}", f"f{number + 1:06}") for number in range(size)]
+    store = build(tmp_path / "s", [("reader", "f000000"), *chain])
+    with Program(store) as program:
+        assert sweep(program).metrics["results"] == {"reachable": size + 2, "unknown": 1, "not_reachable": 0}
+    [answer] = ask(store, f"f{shown:06}")
+    assert result(answer) == ("reachable", "call_path", [])
+    assert len(answer["builds"][0]["path"]) == shown + 2
+
+
+def test_huge_fan_in_has_no_limit(tmp_path):
+    store = build(tmp_path / "s", [(f"caller{number:05}", "reader") for number in range(20_000)])
+    [caller] = ask(store, "caller19999")
+    assert result(caller) == ("unknown", None, ["input_return_not_proved"])
+
+
+def test_address_in_a_global_table_is_a_start_but_not_untrusted_input(tmp_path):
+    store = build(tmp_path / "s", [("command", "run")], [MAIN, READER, Root("command", "address_in_global_data", path="t.cpp", line=3)])
+    [answer] = ask(store, "run")
+    assert result(answer) == ("unknown", None, ["input_path_not_shown"])
+    assert answer["builds"][0]["root"]["kind"] == "address_in_global_data"
+    assert answer["builds"][0]["root"]["line"] == 3
+
+
+@pytest.mark.parametrize(("gap", "reason", "other"), [
+    (Gap("source_file_not_compiled", path="dead.cpp"), "source_file_not_compiled", "not_reachable"),
+    (Gap("callers_not_recorded", "dead"), "callers_not_recorded", "not_reachable"),
+    (Gap("callers_not_recorded", name="ns::dead"), "callers_not_recorded", "not_reachable"),
+    (Gap("caller_files_missing", name="dead"), "caller_files_missing", "not_reachable"),
+    (Gap("caller_files_missing", path="lost.cpp"), "caller_files_missing", "unknown"),
+    (Gap("calls_cut_by_limit", "main"), "calls_cut_by_limit", "unknown"),
+    (Gap("calls_cut_by_limit"), "calls_cut_by_limit", "unknown"),
+    (Gap("producer_gap", detail="lost"), "producer_gap", "unknown"),
+])
+def test_gap_is_never_an_all_clear(tmp_path, gap, reason, other):
+    edges = [("dead", "dead2"), ("unused", "unused2"), ("reader", "parse")]
+    assert [answer["result"] for answer in ask(build(tmp_path / "whole", edges), "dead2", "unused2")] == ["not_reachable"] * 2
+    dead, dead2, unused, parse = ask(build(tmp_path / "gap", edges, gaps=[gap]), "dead", "dead2", "unused2", "parse")
+    assert dead["result"] == dead2["result"] == "unknown"
+    assert dead["reasons"] == [reason]
+    assert dead2["reasons"] in ([reason], ["caller_not_covered"])
+    assert unused["result"] == other
+    assert parse["result"] == "reachable"
+
+
+def test_calls_cut_in_code_that_never_runs_hide_nothing(tmp_path):
+    [answer] = ask(build(tmp_path / "s", [("dead", "dead2")], gaps=[Gap("calls_cut_by_limit", "dead2")]), "dead")
+    assert answer["result"] == "not_reachable"
+
+
+@pytest.mark.parametrize(("options", "reason"), [
+    ({"complete": False}, "calls_incomplete"), ({"roots": [READER]}, "no_program_roots"),
+    ({"functions": [Function("dead", "dead", "dead.h", 1, 1, False, False)]}, "function_without_body")])
+def test_incomplete_store_never_gives_not_reachable(tmp_path, options, reason):
+    options = {"functions": [Function("dead", "dead", "dead.cpp", 1, 1, True, False)], **options}
+    [answer] = ask(build(tmp_path / "s", **options), "dead")
+    assert result(answer) == ("unknown", None, [reason])
+
+
+def test_missing_input_facts_are_named(tmp_path):
+    [answer] = ask(build(tmp_path / "s", [("main", "f")], [MAIN], gaps=[Gap("input_facts_missing")]), "f")
+    assert answer["reasons"] == ["input_facts_missing", "input_path_not_shown", "no_untrusted_input_roots"]
+
+
+def test_unresolved_call_hides_only_what_it_could_call(tmp_path):
+    functions = [Function("method", "C::method", "c.cpp", 1, 9, True, True), Function("maybe", "maybe", "c.cpp", 11, 19),
+                 Function("named", "ns::named<int>(char*)", "c.cpp", 21, 29, True, False)]
+    edges = [("dead", "taken", "address_taken"), ("method", "below")]
+    call = Unresolved("main", "p->named", "main.cpp", 4)
+    keys = ("method", "maybe", "named", "taken", "below", "dead")
+
+    method, maybe, named, taken, below, dead = ask(build(
+        tmp_path / "s", edges, functions=functions, unresolved=[call]), *keys)
+    assert result(method) == result(maybe) == result(named) == result(taken) == ("unknown", None, ["unresolved_calls"])
+    assert result(below) == ("unknown", None, ["caller_not_covered"])
+    assert below["builds"][0]["root"]["detail"] == "unresolved_calls"
+    assert dead["result"] == "not_reachable"
+
+    never_runs = build(tmp_path / "dead", edges, functions=functions, unresolved=[call._replace(function="dead")])
+    assert {answer["result"] for answer in ask(never_runs, *keys)} == {"not_reachable"}
+
+
+def test_unresolved_call_in_code_that_a_gap_makes_possible_counts(tmp_path):
+    store = build(tmp_path / "s", [("hidden", "opens")], functions=[Function("method", "method", "m.cpp", 1, 2, True, True)],
+                  unresolved=[Unresolved("opens", "x")], gaps=[Gap("callers_not_recorded", "hidden")])
+    [answer] = ask(store, "method")
+    assert result(answer) == ("unknown", None, ["unresolved_calls"])
+
+
+def test_missing_pointer_targets_hide_only_functions_that_can_be_called_indirectly(tmp_path):
+    edges = [("dead", "taken", "address_taken"), ("taken", "below"), ("reader", "parse")]
+    store = build(tmp_path / "s", edges, gaps=[Gap("pointer_targets_missing", detail="partial")])
+    for _ in ("built", "from the cache"):
+        taken, below, dead, parse = ask(store, "taken", "below", "dead", "parse", cache=tmp_path / "cache")
+        assert result(taken) == ("unknown", None, ["pointer_targets_missing"])
+        assert result(below) == ("unknown", None, ["caller_not_covered"])
+        assert below["builds"][0]["root"]["detail"] == "pointer_targets_missing"
+        assert dead["result"] == "not_reachable"
+        assert parse["result"] == "reachable"
+    linked, apart = ask_pairs(store, ("parse", "taken"), ("parse", "dead"))
+    assert result(linked) == ("unknown", None, ["pointer_targets_missing"])
+    assert apart["result"] == "not_reachable"
+
+
+def test_builds_are_combined(tmp_path):
+    server = build(tmp_path / "server", [("reader", "shared"), ("dead", "x"), ("main", "only")])
+    client = build(tmp_path / "client", [("main", "shared"), ("dead", "x"), ("dead", "only")], name="client")
+    shared, dead, only = ask([server, client], "shared", "x", "only")
+    assert (shared["result"], shared["reachable_in"]) == ("reachable", ["server"])
+    assert [answer["result"] for answer in shared["builds"]] == ["reachable", "unknown"]
+    assert dead["result"] == "not_reachable"
+    assert result(only) == ("unknown", None, ["input_path_not_shown"])
+    with pytest.raises(ValueError, match="each build once"):
+        ask([server, server], "x")
+
+
+def test_build_without_the_file_doesnt_count_if_another_has_the_function(tmp_path):
+    here = build(tmp_path / "here", functions=[Function("f", "f", "f.cpp", 1, 9, True, False)])
+    there = build(tmp_path / "there", name="there", gaps=[Gap("source_file_not_compiled", path="f.cpp")])
+    item = {"item": 1, "path": "f.cpp", "line": 4}
+    assert ask([here, there], item)[0]["result"] == "not_reachable"
+    assert result(ask([there], item)[0]) == ("unknown", None, ["source_file_not_compiled"])
+
+
+def test_order_of_the_rows_has_no_influence(tmp_path):
+    names = [f"f{number}" for number in range(40)]
+    chooser = random.Random(7)
+    edges = [(chooser.choice(names), chooser.choice(names), chooser.choice(KINDS), "a.cpp", chooser.randrange(1, 90))
+             for _ in range(120)]
+    roots = [MAIN, READER, Root("f3", "untrusted_input", "data_flow"), Root("f5", "thread_start")]
+    functions = [Function(name, name, "a.cpp", 10 * at + 1, 10 * at + 9) for at, name in enumerate(names)]
+    functions += [Function("f1", "f1", "a.h", 1, 1, False), Function("f2", "f2", "b.cpp", 1, 5)]
+    kept = []
+    for turn in range(3):
+        store = build(tmp_path / f"s{turn}", edges, roots, functions=functions, outputs=[Output("f7"), Output("f7", "argument 1")])
+        kept.append((store.read_bytes(), ask(store, *names)))
+        for rows in (edges, roots, functions):
+            chooser.shuffle(rows)
+    assert kept[0] == kept[1] == kept[2]
+
+
+def test_best_path_has_the_fewest_steps_and_then_the_smallest_key(tmp_path):
+    store = build(tmp_path / "s", [("reader", "z"), ("reader", "b"), ("reader", "a"), ("z", "target"), ("b", "target"), ("a", "c"),
+                                   ("c", "target")])
+    assert steps(ask(store, "target")[0]) == [("reader", None), ("b", "direct_call"), ("target", "direct_call")]
+
+
+def test_path_and_line_find_the_innermost_function(tmp_path):
+    functions = [Function("outer", "outer", "Src\\Net\\.\\io.cpp", 10, 50, True, False),
+                 Function("lambda", "outer::lambda", "Src/Net/io.cpp", 20, 25, True, False)]
+    options = {"functions": functions, "edges": [("reader", "outer"), ("reader", "lambda")]}
+    windows, linux = build(tmp_path / "w", windows_paths=True, **options), build(tmp_path / "l", **options)
+
+    def where(store, path, line):
+        [answer] = ask(store, {"item": 0, "path": path, "line": line})
+        return answer["builds"][0]["function"] and answer["builds"][0]["function"]["key"], answer["reasons"]
+
+    assert where(windows, "src\\net\\IO.cpp", 22) == ("lambda", [])
+    assert where(windows, "Src/Net/io.cpp", 26) == ("outer", [])
+    assert where(linux, "Src\\Net\\io.cpp", 22) == ("lambda", [])
+    assert where(linux, "src/net/io.cpp", 22) == (None, ["file_not_in_program"])
+    assert where(linux, "Src/Net/io.cpp", 51) == (None, ["line_not_in_a_function"])
+
+
+def test_place_that_is_not_clear_is_never_guessed(tmp_path):
+    functions = [Function("a", "a", "Dir/x.cpp", 1, 9, True, False), Function("b", "b", "dir/x.cpp", 1, 9, True, False),
+                 Function("t<int>", "ns::t<int>()", "t.cpp", 1, 9, True, False),
+                 Function("t<char>", "ns::t<char>()", "t.cpp", 1, 9, True, False),
+                 Function("m1", "First", "macro.cpp", 3, 3, True, False), Function("m2", "Second", "macro.cpp", 3, 3, True, False)]
+    store = build(tmp_path / "s", [("reader", "t<int>"), ("reader", "m1")], functions=functions, windows_paths=True)
+    case, template, macro, key, empty, fallback = ask(
+        store, {"item": 1, "path": "DIR/x.cpp", "line": 3}, {"item": 2, "path": "t.cpp", "line": 3},
+        {"item": 3, "path": "macro.cpp", "line": 3}, "gone", {"item": 5}, {"item": 6, "function": "gone", "path": "t.cpp", "line": 2})
+    assert result(case) == ("unknown", None, ["path_ambiguous"])
+    assert result(template) == result(fallback) == ("reachable", "call_path", [])
+    assert template["builds"][0]["matched"] == {"reachable": 1, "unknown": 0, "not_reachable": 1}
+    assert result(macro) == ("unknown", None, ["several_functions_match"])
+    assert result(key) == ("unknown", None, ["function_not_in_program"])
+    assert result(empty) == ("unknown", None, ["item_has_no_location"])
+
+
+def test_pairs(tmp_path):
+    store = build(tmp_path / "s", [
+        ("a", "b", "direct_call", "a.cpp", 3), ("b", "c"), ("a", "d", "pointer_call"), ("d", "e"), ("a", "f", "input_returned"),
+        ("main", "g")], functions=[Function("v", "v", "v.cpp", 1, 2, True, True)], unresolved=[Unresolved("g", "?")])
+    linked, same, possible, data, back, open_call, gone = ask_pairs(
+        store, ("a", "c"), ("a", "a"), ("a", "e"), ("a", "f"), ("c", "a"), ("main", "v"), ("a", "gone"))
+    assert result(linked) == ("reachable", "call_path", [])
+    assert steps(linked) == [("a", None), ("b", "direct_call"), ("c", "direct_call")]
+    assert (linked["builds"][0]["from"]["key"], linked["builds"][0]["to"]["key"]) == ("a", "c")
+    assert linked["builds"][0]["root"]["kind"] == "pair_source"
+    assert same["result"] == "reachable"
+    assert result(possible) == ("unknown", None, ["only_through_possible_calls"])
+    assert steps(possible)[1:] == [("d", "pointer_call"), ("e", "direct_call")]
+    assert data["result"] == back["result"] == "not_reachable"
+    assert result(open_call) == ("unknown", None, ["unresolved_calls"])
+    assert result(gone) == ("unknown", None, ["function_not_in_program"])
+
+
+def test_pairs_with_one_source_share_a_sweep_and_builds_are_combined(tmp_path):
+    first = build(tmp_path / "first", [("a", "b"), ("x", "c")])
+    second = build(tmp_path / "second", [("a", "x"), ("x", "c"), ("b", "b")], name="second")
+    output = tmp_path / "links"
+    pairs = [{"item": to, "from": {"function": "a"}, "to": {"path": f"{to}.cpp", "line": 2}} for to in ("b", "c")]
+    metrics = query_pairs([first, second], pairs, output)
+    assert metrics["sweeps"] == {"server": 1, "second": 1}
+    assert [json.loads(line)["reachable_in"] for line in output.read_text().splitlines()] == [["server"], ["second"]]
+
+
+def test_cache_is_reused_and_a_bad_one_is_built_again(tmp_path):
+    store, cache = build(tmp_path / "s", [("reader", "parse"), ("dead", "x")]), tmp_path / "cache"
+    fresh = ask(store, "parse", "x", cache=cache)
+    [file] = cache.iterdir()
+    good = file.read_bytes()
+
+    def reused():
+        with Program(store) as program:
+            return sweep(program, cache).metrics["reused"]
+
+    assert reused()
+    assert ask(store, "parse", "x", cache=cache) == fresh
+    flipped = bytearray(good)
+    flipped[-40] ^= 1
+    with Program(build(tmp_path / "other", [("dead", "parse"), ("reader", "x")])) as program:
+        sweep(program, tmp_path / "other-cache")
+    foreign = next((tmp_path / "other-cache").iterdir()).read_bytes()
+    for bad in (bytes(flipped), good[:-1], b"", foreign):
+        file.write_bytes(bad)
+        assert not reused()
+        assert file.read_bytes() == good
+
+
+def test_changed_or_foreign_store_is_refused(tmp_path):
+    store = build(tmp_path / "s", [("reader", "parse")])
+    database = sqlite3.connect(store)
+    with database:
+        database.execute("INSERT INTO roots SELECT id,'untrusted_input','call_path','','',0,0 FROM functions WHERE key='main'")
+    database.close()
+    with pytest.raises(StoreError, match="doesn't match"):
+        ask(store, "parse")
+    (tmp_path / "text").write_text("nothing")
+    with pytest.raises(StoreError):
+        Program(tmp_path / "text")
+
+
+def test_unfinished_store_leaves_nothing_behind(tmp_path):
+    with pytest.raises(ValueError, match="edge kind"), Builder(tmp_path / "s", build="b", producer="p") as builder:
+        builder.add_edges([Edge("a", "b", "guess")])
+    assert not list(tmp_path.iterdir())
+
+
+def test_names_in_the_page_are_the_names_in_the_code():
+    text = DOC.read_text(encoding="utf-8")
+
+    def table(heading):
+        part = text.split(heading, 1)[1].split("\n## ", 1)[0].split("\n### ", 1)[0]
+        return re.findall(r"^\| (`.+?) \| (.+?) \|", part, re.MULTILINE)
+
+    assert {name.strip("`"): meaning for name, meaning in table("### Reasons\n")} == REASONS
+    kinds = table("## Edge kinds\n")
+    assert [name.strip("`") for name, _ in kinds] == list(KINDS)
+    assert [meaning for _, meaning in kinds] == ["certain"] * 8 + ["possible"] * 7
+    assert {name for cell, _ in table("### Roots\n") for name in re.findall(r"`(\w+)`", cell)} == set(ROOTS)
+    assert {name.strip("`") for name, _ in table("### Gaps\n")} == set(GAPS) <= set(REASONS)
+
+
+def test_command_line(tmp_path):
+    store = build(tmp_path / "s", [("reader", "parse")])
+    before = store.read_bytes()
+    (tmp_path / "query.in").write_text('{"item": 1, "function": "parse"}\n')
+    (tmp_path / "pairs.in").write_text('{"item": 1, "from": {"function": "reader"}, "to": {"function": "parse"}}\n')
+
+    def run(*arguments):
+        done = subprocess.run([sys.executable, "-m", "appsec_review.reachability", *arguments, "--store", store],
+                              capture_output=True, text=True, check=False)
+        return done.returncode, done.stdout
+
+    code, printed = run("summary")
+    assert code == 0
+    assert json.loads(printed)[0]["results"] == {"reachable": 2, "unknown": 1, "not_reachable": 0}
+    for command in ("query", "pairs"):
+        assert run(command, "--items", tmp_path / f"{command}.in", "--output", tmp_path / command)[0] == 0
+        assert json.loads((tmp_path / command).read_text())["result"] == "reachable"
+    assert store.read_bytes() == before
+    store.write_bytes(b"x")
+    assert run("summary")[0] == 1
+
+
+def write_export(folder, finished=("inputs", "input_returned", "input_parameters", "pointer_targets"), **tables):
+    folder.mkdir()
+    (folder / "manifest.json").write_text(json.dumps({"database_sha256": "d" * 64, "complete": True, "finished": finished}))
+    rows = {"functions": [[name, name, f"{name}.cpp", 1, 9, True] for name in ("main", "recv_all", "loop", "parse", "over", "dead")],
+            "calls": [["loop", "recv_all", "direct", "loop.cpp", 3, None], ["loop", "parse", "direct", "loop.cpp", 4, None],
+                      {"caller": "parse", "callee": "over", "kind": "virtual", "path": "parse.cpp", "line": 5}],
+            "roots": [["main", "main", "main.cpp", 1]], "gaps": [],
+            "inputs": [["recv_all", "network", "recv", 1, "recv_all.cpp", 2], ["dead", "command line", "getopt", None, "dead.cpp", 2]],
+            "input_returned": [["recv_all", 1, "network", "recv_all.cpp", 2]], "input_parameters": [["over", 0, "network"]], **tables}
+    for name, table in rows.items():
+        if table is not None:
+            (folder / f"{name}.jsonl").write_text("".join(json.dumps(row) + "\n" for row in table))
+    return folder
+
+
+def test_export_becomes_a_store(tmp_path):
+    store = tmp_path / "s"
+    metrics = load_export(write_export(tmp_path / "export"), store, build="server")
+    assert metrics["edges"] == {"input_returned": 1, "direct_call": 2, "virtual_call_single": 1}
+    loop, parse, over, dead = ask(store, "loop", "parse", "over", "dead")
+    assert result(loop) == result(over) == ("reachable", "data_flow", [])
+    assert loop["builds"][0]["path"][1]["via"] == "argument 1"
+    assert result(parse) == ("reachable", "call_path", [])
+    assert result(dead) == ("unknown", None, ["input_path_not_shown"])
+
+
+def test_data_flow_that_did_not_finish_is_used_and_named(tmp_path):
+    store = tmp_path / "s"
+    calls = [["loop", "recv_all", "direct", "loop.cpp", 3, None], ["loop", "parse", "direct", "loop.cpp", 4, None],
+             ["main", "start", "direct", "main.cpp", 4, None], ["dead", "handler", "address_taken", "dead.cpp", 4, None]]
+    folder = write_export(tmp_path / "export", finished=["inputs"], calls=calls, input_returned=None,
+                          inputs=[["recv_all", "network", "recv", 1, "recv_all.cpp", 2]])
+    metrics = load_export(folder, store, build="server")
+    assert metrics["gaps"] == {"input_facts_missing": 2, "pointer_targets_missing": 1}
+    over, parse, start, handler = ask(store, "over", "parse", "start", "handler")
+    assert result(over) == ("reachable", "data_flow", [])
+    assert result(parse) == ("unknown", None, ["input_return_not_proved"])
+    assert result(start) == ("unknown", None, ["input_facts_missing", "input_path_not_shown"])
+    assert result(handler) == ("unknown", None, ["pointer_targets_missing"])
+
+
+def test_missing_parts_of_the_export_are_named(tmp_path):
+    store = tmp_path / "s"
+    folder = write_export(tmp_path / "export", input_parameters=None, input_returned=[["recv_all", "m_buffer", "network", "", 0]],
+                          calls=[["main", "", "unresolved", "main.cpp", 3, "table[i]"]], gaps=[["odd", "x.cpp", "why"]])
+    load_export(folder, store, build="server")
+    with Program(store) as program:
+        assert program.store.execute("SELECT kind,name,detail FROM gaps ORDER BY kind,detail").fetchall() == [
+            ("input_facts_missing", "", "input_parameters: missing"), ("input_facts_missing", "", "readers of members that hold input: missing"),
+            ("producer_gap", "", "odd: why")]
+        assert program.meta["counts"]["unresolved_calls"] == 1
+        assert program.meta["origin"] == "d" * 64
+    (folder / "calls.jsonl").write_text('["main", "loop", "telepathy", "", 0, null]\n')
+    with pytest.raises(ValueError, match="telepathy"):
+        load_export(folder, store, build="server")
