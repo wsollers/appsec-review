@@ -293,6 +293,21 @@ per item, in the order of the input. No item is ever left out.
   function, and the best answer is given. If different functions are there, for example from a macro, and their answers differ,
   the answer is `unknown` with `several_functions_match`. `matched` counts them.
 
+### Judgments
+
+`query(..., judgments={program_sha256: Judgments(returns, calls)})` takes what a model said about possible steps:
+`returns` says for a function whether it hands its input on, `calls` says for a pair of functions whether the first can
+call the second. These are judgments and never proof:
+
+- an item that is reached with a confirmed step has the basis `model_judged`, which ranks below `call_path`. Each step
+  on its path has one more field, `judged`: `true`, `false`, or `null` for a certain step and a step without an answer.
+- a step that was ruled out is no longer used to reach a function. A function that has no other way in is `unknown`
+  with the reason `ruled_out_by_model`. It never becomes `not_reachable`.
+- a certain step can't be ruled out, and no judgment removes a gap.
+
+The hash of the judgments is part of the name and the content of the cached sweep. The step that asks a model is
+`appsec_review.review.reach_judgments`.
+
 ### Pairs
 
 A pair is `{"item": "<id>", "from": {...}, "to": {...}}`; each end has `function`, or `path` and `line`. The answer has the
@@ -310,6 +325,7 @@ the group is found. Pairs are held in memory, and the output keeps the order of 
 ### Reasons
 
 This list is closed and stable. A name keeps its meaning; a new cause gets a new name and a new core version.
+`ruled_out_by_model` appears only in answers that were made with judgments (see "Judgments").
 
 | Reason | Meaning |
 |---|---|
@@ -328,6 +344,7 @@ This list is closed and stable. A name keeps its meaning; a new cause gets a new
 | `no_program_roots` | the store has no root besides untrusted input, so unused code can't be told apart |
 | `producer_gap` | another gap that the producer reported |
 | `source_file_not_compiled` | the file isn't part of this build |
+| `ruled_out_by_model` | a model ruled out every step that leads here from untrusted input, and nothing else leads here |
 | `function_without_body` | only the declaration is in the program |
 | `function_not_in_program` | the key isn't in the store |
 | `file_not_in_program` | no function of that file is in the store |

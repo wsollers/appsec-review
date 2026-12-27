@@ -63,6 +63,7 @@ REASONS = {
     "no_program_roots": "the store has no root besides untrusted input, so unused code can't be told apart",
     "producer_gap": "another gap that the producer reported",
     "source_file_not_compiled": "the file isn't part of this build",
+    "ruled_out_by_model": "a model ruled out every step that leads here from untrusted input, and nothing else leads here",
     "function_without_body": "only the declaration is in the program",
     "function_not_in_program": "the key isn't in the store",
     "file_not_in_program": "no function of that file is in the store",

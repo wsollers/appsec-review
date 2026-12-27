@@ -11,15 +11,19 @@ from pathlib import Path
 from typing import Any
 
 from .store import CORE_VERSION, Meter, Program, Progress, publish, short_name
-from .sweep import CERTAIN, DATA, HANDED_BACK, NOTHING, POSSIBLE, PROGRAM, UNCOVERED, Graph, Pass, sweep
+from .sweep import (CERTAIN, CLOSED, DATA, GAP, HANDED_BACK, HOLDS, JUDGED, NOTHING, POSSIBLE, PROGRAM, UNCOVERED, Graph,
+                    Judgments, Pass, Sweep, sweep)
 
 ANSWER, PAIR = "appsec-review/reachability-answer/1", "appsec-review/reachability-pair/1"
 RESULTS = ("reachable", "unknown", "not_reachable")
+BASES = {DATA: "data_flow", CERTAIN: "call_path", JUDGED: "model_judged"}   # the strongest first
+_RANK = [*BASES.values(), None].index
 MEANING = {
     ANSWER: {
         "data_flow": "Untrusted data was shown to get into this function. This does not prove that the bytes arrive unchanged.",
         "call_path": "Control reaches this function from code that handles untrusted input. "
                      "This does not prove that the bytes arrive unchanged.",
+        "model_judged": "A model confirmed the steps on this path that nobody proved. This is a judgment and not a proof.",
         "unknown": "Reachability from untrusted input was not shown and not ruled out. The reasons say why.",
         "not_reachable": "Nothing in the analysed builds leads to this function.",
     },
@@ -40,14 +44,18 @@ class View:
     """What one pass says about the functions of one build."""
 
     def __init__(self, program: Program, order: bytes | bytearray, parent: Sequence[int], anywhere: Iterable[str],
-                 open_calls: Iterable[str], not_shown: Iterable[str] = (), pair: bool = False):
+                 open_calls: Iterable[str], not_shown: Iterable[str] = (), pair: bool = False,
+                 judgments: Judgments | None = None, marks: bytes = b""):
         self.program, self.order, self.parent, self.pair = program, order, parent, pair
         self.anywhere, self.open_calls = sorted(anywhere), sorted(open_calls)
         self.not_shown = list(not_shown)
+        self.judgments, self.marks = judgments, marks
         self.function = lru_cache(100_000)(program.function)
         self.step = lru_cache(100_000)(self._step)
 
     def _step(self, source: int, target: int) -> Answer:
+        if self.judgments is not None:
+            return self._judged_step(source, target, self.judgments)
         found = self.program.edge(source, target, self.pair)
         if found is not None:
             return found
@@ -55,15 +63,32 @@ class View:
         assert call is not None
         return {**call, "edge": "input_returned_assumed", "certain": False, "via": None}
 
+    def _judged_step(self, source: int, target: int, judgments: Judgments) -> Answer:
+        """The edge that the sweep followed: a certain one, else a confirmed one, else one without an answer."""
+        a, b = self.function(source)["key"], self.function(target)["key"]
+        returns, call = judgments.returns.get(a), judgments.calls.get((a, b))
+        found = [{**edge, "judged": None if edge["certain"] else returns if edge["edge"].startswith("input_returned") else call}
+                 for calls_only in (False, True) if (edge := self.program.edge(source, target, calls_only)) is not None]
+        back = self.program.edge(target, source, True)
+        if back is not None and (not found or self.marks[source] & HOLDS):
+            runs = True if back["certain"] else judgments.calls.get((b, a))
+            both = False if False in (returns, runs) else True if returns and runs else None
+            found.append({**back, "edge": "input_returned_assumed", "certain": False, "via": None, "judged": both})
+        return min(found, key=lambda edge: 0 if edge["certain"] else (True, None, False).index(edge["judged"]) + 1)
+
+    def chain(self, number: int) -> list[int]:
+        """The functions from the root to this one."""
+        found = [number]
+        while self.parent[found[-1]] != found[-1]:
+            found.append(self.parent[found[-1]])
+        return found[::-1]
+
     def judge(self, number: int) -> Answer:
         order = self.order[number]
         path: list[Answer] = []
         root = None
         if order != NOTHING:
-            chain = [number]
-            while self.parent[chain[-1]] != chain[-1]:
-                chain.append(self.parent[chain[-1]])
-            chain.reverse()
+            chain = self.chain(number)
             before = None
             for at in chain:
                 function = self.function(at)
@@ -74,13 +99,13 @@ class View:
                 before = at
             root = self.root(chain[0], order)
         possible = [step["edge"] for step in path if step["certain"] is False]
-        handed = sum(edge.startswith("input_returned") for edge in possible)
         if order in (POSSIBLE, HANDED_BACK):
-            reasons = ["only_through_possible_calls"] * (len(possible) > handed) + ["input_return_not_proved"] * (handed > 0)
+            still = [step["edge"].startswith("input_returned") for step in path if step["certain"] is False and not step.get("judged")]
+            reasons = ["only_through_possible_calls"] * (False in still) + ["input_return_not_proved"] * (True in still)
         else:
             reasons = self.reasons(number, order, root)
-        result = "unknown" if reasons else "reachable" if order in (DATA, CERTAIN) else "not_reachable"
-        return {"result": result, "basis": None if reasons else {DATA: "data_flow", CERTAIN: "call_path"}.get(order),
+        result = "unknown" if reasons else "reachable" if order in BASES else "not_reachable"
+        return {"result": result, "basis": None if reasons else BASES.get(order),
                 "reasons": reasons, "function": self.function(number), "root": root, "path": path or None,
                 "possible_edges": len(possible), "assumed_returns": possible.count("input_returned_assumed")}
 
@@ -91,20 +116,32 @@ class View:
             assert root is not None
             own = root["detail"].split(", ") if self.parent[number] == number else ["caller_not_covered"]
             return sorted({*own, *self.anywhere})
+        if order == CLOSED:
+            return sorted({"ruled_out_by_model", *self.kept_open(number)})
         if order == NOTHING:
             has_body, = self.program.store.execute("SELECT has_body FROM functions WHERE id=?", (number,)).fetchone()
             return sorted({*self.anywhere, *([] if has_body else ["function_without_body"])})
         return []
 
+    def kept_open(self, number: int) -> set[str]:
+        """Gaps because of which no judgment can set this function aside (only with judgments)."""
+        found = {*self.anywhere, *self.not_shown} - {"input_path_not_shown"}
+        if self.order[number] == UNCOVERED or self.marks[number] & GAP:
+            found.add("caller_not_covered")
+        if self.order[number] == NOTHING:
+            found |= {*self.reasons(number, NOTHING, None)}
+        return found
+
     def root(self, number: int, order: int) -> Answer:
         function = self.function(number)
         found = {"kind": "pair_source", "basis": "call_path", "source": "", "detail": "", "path": function["path"],
                  "line": function["start_line"]}
-        if order == UNCOVERED:
-            return {**found, "kind": "coverage_gap", "detail": ", ".join(self.gaps(number, function))}
-        if self.pair:
+        if self.pair and order != UNCOVERED:
             return found
-        kind, basis, source, detail, path, line = self.program.store.execute(_ROOT, (number,)).fetchone()
+        row = None if order == UNCOVERED else self.program.store.execute(_ROOT, (number,)).fetchone()
+        if row is None:
+            return {**found, "kind": "coverage_gap", "detail": ", ".join(self.gaps(number, function))}
+        kind, basis, source, detail, path, line = row
         return {"kind": kind, "basis": basis, "source": source, "detail": detail, "path": path or function["path"],
                 "line": line or function["start_line"]}
 
@@ -149,7 +186,7 @@ def _judge_all(judge: Callable[[int], Answer], found: list[tuple[int, str]]) -> 
     answers = [judge(number) for number, _ in found]
     matched = Counter(answer["result"] for answer in answers)
     best = min(answers, key=lambda answer: (
-        RESULTS.index(answer["result"]), answer["basis"] != "data_flow", answer["path"] is None, answer["assumed_returns"],
+        RESULTS.index(answer["result"]), _RANK(answer["basis"]), "ruled_out_by_model" in answer["reasons"], answer["path"] is None, answer["assumed_returns"],
         answer["possible_edges"], len(answer["path"] or ())))
     if len(matched) > 1 and len({short for _, short in found}) > 1:
         best = {**best, "result": "unknown", "basis": None, "reasons": ["several_functions_match"]}
@@ -163,7 +200,7 @@ def _combine(schema: str, item: Item, builds: list[Answer]) -> Answer:
     result = min((build["result"] for build in counted), key=RESULTS.index)
     basis = None
     if reachable:
-        basis = "data_flow" if any(build["basis"] == "data_flow" for build in reachable) else "call_path"
+        basis = min((build["basis"] for build in reachable), key=_RANK)
     reasons = sorted({reason for build in counted for reason in build["reasons"]}) if result == "unknown" else []
     return {"schema": schema, "core_version": CORE_VERSION, "item": item.get("item"), "result": result, "basis": basis,
             "reasons": reasons, "reachable_in": [build["build"] for build in reachable],
@@ -199,34 +236,43 @@ def _write(answers: Iterable[Answer], output: Path | str, meter: Meter) -> dict[
             "unknown_by_reason": dict(sorted(reasons.items()))}
 
 
+def view_of(program: Program, found: Sweep, judgments: Judgments | None = None) -> View:
+    not_shown = ["input_path_not_shown"]
+    if found.no_input_roots:
+        not_shown.append("no_untrusted_input_roots")
+    if found.input_facts_missing:
+        not_shown.append("input_facts_missing")
+    return View(program, found.order, found.parent, found.anywhere, found.open_calls, not_shown, judgments=judgments,
+                marks=found.marks or b"")
+
+
+def answer_items(views: Sequence[View], items: Iterable[Item]) -> Iterator[Answer]:
+    for item in items:
+        builds = []
+        for view in views:
+            functions, reasons = locate(view.program, item)
+            builds.append({"build": view.program.build, "program_sha256": view.program.sha256,
+                           **(_judge_all(view.judge, functions) if functions else _nothing(reasons))})
+        yield _combine(ANSWER, item, builds)
+
+
 def query(stores: Sequence[Path | str], items: Iterable[Item], output: Path | str, *, cache: Path | str | None = None,
-          progress: Progress | None = None) -> dict[str, Any]:
-    """Can untrusted input reach these places? One line per item, in the order of ``items``."""
+          progress: Progress | None = None, judgments: Mapping[str, Judgments] | None = None) -> dict[str, Any]:
+    """Can untrusted input reach these places? One line per item, in the order of ``items``.
+
+    ``judgments``: answers of a model about possible steps, by the content hash of the store they are about.
+    """
     meter = Meter(progress)
     with ExitStack() as stack:
         views = []
         metrics = {}
         for program in _open(stores, stack):
-            found = sweep(program, cache, progress)
+            judged = None if judgments is None else judgments.get(program.sha256, Judgments())
+            found = sweep(program, cache, progress, judgments=judged)
             metrics[program.build] = found.metrics
-            not_shown = ["input_path_not_shown"]
-            if found.no_input_roots:
-                not_shown.append("no_untrusted_input_roots")
-            if found.input_facts_missing:
-                not_shown.append("input_facts_missing")
-            views.append(View(program, found.order, found.parent, found.anywhere, found.open_calls, not_shown))
-
-        def answers() -> Iterator[Answer]:
-            for item in items:
-                builds = []
-                for view in views:
-                    functions, reasons = locate(view.program, item)
-                    builds.append({"build": view.program.build, "program_sha256": view.program.sha256,
-                                   **(_judge_all(view.judge, functions) if functions else _nothing(reasons))})
-                yield _combine(ANSWER, item, builds)
-
+            views.append(view_of(program, found, judged))
         with meter.phase("answer"):
-            counts = _write(answers(), output, meter)
+            counts = _write(answer_items(views, items), output, meter)
     return {"core_version": CORE_VERSION, **counts, "builds": metrics, "phases": meter.phases}
 
 
