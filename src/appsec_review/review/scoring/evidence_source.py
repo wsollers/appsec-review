@@ -79,7 +79,7 @@ class AcceptedEvidenceSource:
             return None
         owners = set(components)
         owners |= {self._component_ids[item] for item in anchors if item in self._component_ids}
-        owners |= {component.component_id for path in paths if (component := self._scope.component_for(path))}
+        owners |= {component.component_id for path in paths for component in self._scope.components_for(path)}
         found: dict[str, TagAssignment] = {}
         for anchor in sorted(anchors):
             for item in self._by_subject.get(anchor, ()):

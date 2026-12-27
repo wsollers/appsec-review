@@ -11,6 +11,7 @@ from types import MappingProxyType, SimpleNamespace
 import pytest
 
 from appsec_review.config import load_config
+from appsec_review.jobs.project_sources import ProjectListing
 from appsec_review.jobs.job_inference_security_review import audit as job_audit
 from appsec_review.jobs.job_inference_security_review.audit import AuditInputs
 from appsec_review.inference import ModelResult
@@ -23,6 +24,7 @@ from appsec_review.review.lead_filters import LeadFilters, StylisticRuleClass
 from appsec_review.review.lead_first_check import RESULT_SCHEMA as FIRST_CHECK_RESULT, ROLE as FIRST_CHECKER
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
 from appsec_review.review.models import IntegrityError
+from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_json, bounded_file_lock, file_sha256
@@ -341,6 +343,39 @@ def test_scope_and_package_units_execute_directly_and_reject_manifest_drift(_ind
     }
     with pytest.raises(IntegrityError, match="accepted manifest changed during the review attempt"):
         _run_unit(job, job_ctx, "scope.assemble_scope", drifted)
+
+
+def test_review_scope_takes_file_owners_from_the_tagging_documents(_index_template, tmp_path) -> None:
+    from appsec_review.jobs.job_inference_security_review.job import _scope
+    from appsec_review.jobs.job_security_tagging.producers import ownership_rules
+
+    config_path, run_root = _clone_workspace(_index_template.base, _index_template.run_id, tmp_path)
+    job_ctx = _make_job_ctx(run_root, config_path, _index_template.run_id, build_job(repository_root=ROOT))
+    unit = UnitContext(job=job_ctx, unit_id="scope.accept_manifest", step_id="scope", task_id="accept_manifest",
+                       unit_root=job_ctx.attempt_root, outputs={})
+    before = _scope(unit)
+    path = "native/src/parse.c"
+    assert before.component_for(path).component_id == "component:0002"
+
+    # The fixture's own "default" attempt holds only the tag index that the accepted manifest pins.
+    attempt = run_root / "jobs" / "job_security_tagging" / "documents" / "attempt_0001"
+    documents = attempt / "out" / "tagging_documents"
+    documents.mkdir(parents=True)
+    (documents / "scope.json").write_text(json.dumps({
+        "schema": "appsec-review/tag-scope/3", "target_snapshot": before.target_snapshot,
+        "project": {"logical_id": "p"},
+        "components": [{"component_id": item.component_id, "logical_id": item.identity, "root": item.root,
+                        "manifest": None, "ecosystem": None} for item in before.components],
+        "ownership_rules": ownership_rules(),
+        "project_sources": ProjectListing({path: ("component:0001",)}, frozenset({"component:0001"})).record(),
+    }), encoding="utf-8")
+    (documents / "collation.json").write_text(json.dumps({"components": [
+        {"component_id": "component:0001", "target_classes": ["target:network-service"]}]}), encoding="utf-8")
+    atomic_json(attempt / "status.json", {"schema": INSTANCE_STATUS_SCHEMA, "terminal_status": "SUCCEEDED"})
+    (attempt.parent / "current").symlink_to(attempt.name)
+    after = _scope(unit)
+    assert [item.component_id for item in after.components_for(path)] == ["component:0001", "component:0002"]
+    assert after.component_for("native/src/io.c") == before.component_for("native/src/io.c")
 
 
 @pytest.mark.usefixtures("lookups_in_process")

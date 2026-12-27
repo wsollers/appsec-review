@@ -3236,7 +3236,7 @@ class _Assembler:
                 continue
             cid = str(result.get("component_id"))
             resolved = {item["source_identity"] for item in result["evidence"] if item["resolved"]}
-            sources = set()
+            sources: dict[str, str] = {}
             for item in result["obligations"]:
                 if not item["obligation"].get("supported") or not item["obligation"].get("subject_id"):
                     continue
@@ -3247,10 +3247,11 @@ class _Assembler:
                                 and ref.get("source_identity") in resolved):
                             source = scope.source_for(ref.get("locator", {}).get("path"))
                             if source:
-                                sources.add(source.identity)
-            for source_id in sorted(sources):
-                self.control_context[(cid, source_id)].append(context_entry(
-                    row["identity"], "control_context", shard_sha, control_assessment=result))
+                                sources[source.identity] = source.path
+            for source_id, path in sorted(sources.items()):
+                for owner in scope.review_components(cid, path):
+                    self.control_context[(owner, source_id)].append(context_entry(
+                        row["identity"], "control_context", shard_sha, control_assessment=result))
         for shard in scope.producer("security_tagging").shards:
             for row in scope.store.entities((shard,), kinds=("tag_assignment",)):
                 subject = row["payload"].get("subject") or {}
@@ -3900,6 +3901,8 @@ class _Assembler:
         if unit is not None:
             context.append(context_entry(unit.identity, "build_unit"))
         paths = tuple(dict.fromkeys([*(member.path for member in leads if member.path), *sca_paths]))
+        context.extend(context_entry(item.identity, "component")
+                       for item in self.scope.shared_owners(component_id, paths))
         context.extend(self.scoped_tags(component_id, sources, paths))
         context.extend(self.scoped_controls(component_id, sources))
         context.extend(self.document_entries(paths))
