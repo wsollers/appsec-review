@@ -64,7 +64,8 @@ Platform: the review host runs Linux Docker in WSL. The stack and review twins t
 `-Distro`) to re-run the bash script inside WSL; without it they run `ops.py` with a local Python.
 `compile-codeql-queries.ps1` always delegates to WSL on Windows, and so do `host-limits.ps1` and
 `run-readiness.ps1`. `render-report.ps1` runs natively.
-`apply-risk-exceptions.ps1` runs natively, and with `-Wsl` for a run made by the Linux stack.
+`apply-risk-exceptions.ps1` and `library-reachability.ps1` run natively, and with `-Wsl` for a run made by the
+Linux stack.
 
 ## Dagster stack
 
@@ -95,6 +96,8 @@ Logic: `deploy/dagster/bin/ops.py` and `review_run.py`. Details:
 | `review-recover.sh` / `.ps1` | Recover one failed application run: the existing steps in order (dispatches terminal, reconcile the submission, verify worker stop, `plan-repair`, one confirmation, `admit-repair`, resume), stopping at the first refusal. **It cannot resume a run made by the current code ([T-5305](../docs/TODO.md)); use `review-restart`.** Adds no authority; `--dry-run` prints the commands and runs none. |
 | `review-restart.sh` / `.ps1` | Restart the same application run after a fix, keeping its finished jobs: stop, wait for the error-state run, optional `--update`, reload, reconcile, checked launch from the jobs that must run again, wait until started. `--dry-run` prints the plan and changes nothing, also while the run is active. |
 | `apply-risk-exceptions.sh` / `.ps1` | Write a finished run's reports without the findings an active risk exception covers, on a given date (`--run`, `--exceptions`, `--as-of`); the run is only read. Details: [`docs/operations/risk-exceptions.md`](../docs/operations/risk-exceptions.md). |
+| `library-reachability.sh` / `.ps1` | Find the known vulnerabilities of the libraries in a finished run's binaries and trace who can reach them (`--run`, `--shipped`, `--environment`); the run is only read. Details: [`docs/operations/job_library_reachability.md`](../docs/operations/job_library_reachability.md). |
+| `refresh-library-fix-commits.sh` / `.ps1` | **Goes online.** Read the public fix commits of every supported library and pin the changed function names and hashes that `library-reachability` reads offline. It sends only CVE ids and commit ids, always for the full set, and reads no run. Details: [`docs/operations/job_library_reachability.md`](../docs/operations/job_library_reachability.md). |
 | `render-report.sh` / `.ps1` | Render a finished run's review report to PDF or single-page HTML (`--format pdf\|html`), or with `--kind telemetry` (`-Kind telemetry`) its end-of-run telemetry report (`--format pdf\|tex`; a PDF goes to `runs/<id>/data/telemetry/report/`); other output goes to `runs/reports/` by default. Details: [`docs/operations/report-rendering.md`](../docs/operations/report-rendering.md), [`docs/operations/telemetry-report.md`](../docs/operations/telemetry-report.md). |
 
 `scripts/smoke-score.py --run runs/<run-id> [--answer-key <path>] [--pdf|--no-pdf] [--compare <run>]`

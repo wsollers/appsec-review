@@ -1,4 +1,4 @@
-"""Cycle-free Python ``Artifact`` catalog for all 54 pipeline jobs.
+"""Cycle-free Python ``Artifact`` catalog for all 55 pipeline jobs.
 
 Each producer job re-exports its own ``Artifact`` constants and declares ``PRODUCES``.
 Consumer jobs import the exact ``Artifact`` objects from the upstream job module or from
@@ -2653,6 +2653,73 @@ THREAT_MODEL_REPORTS = Artifact(
     description='Published Markdown/HTML threat model reports and embedded diagrams.',
 )
 
+# 34a. job_library_reachability
+LIBRARY_REACHABILITY_SUMMARY = Artifact(
+    job='job_library_reachability',
+    name='library_reachability_summary',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/library-reachability/1',
+    step='acceptance',
+    family='scanner_findings',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Bundled libraries with version, linkage and evidence, feed dates, gaps and metrics of the known-vulnerability analysis.',
+)
+LIBRARY_VULNERABILITIES = Artifact(
+    job='job_library_reachability',
+    name='library_vulnerabilities',
+    pattern='*.jsonl',
+    kind='jsonl',
+    optional=True,
+    schema='appsec-review/library-vulnerability/1',
+    step='acceptance',
+    family='scanner_findings',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='One row per CVE and library instance: status, reason, confidence, score, vulnerable functions and patch state.',
+)
+LIBRARY_TRACES = Artifact(
+    job='job_library_reachability',
+    name='library_traces',
+    pattern='*.jsonl',
+    kind='jsonl',
+    optional=True,
+    schema='appsec-review/library-trace/1',
+    step='acceptance',
+    family='scanner_findings',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Reverse call trees of vulnerable functions with typed edges, joined from binaries and source, with whatever was cut short.',
+)
+LIBRARY_REACHABILITY_OBSERVATIONS = Artifact(
+    job='job_library_reachability',
+    name='library_reachability_observations',
+    pattern='**/*.sqlite',
+    kind='sqlite',
+    optional=True,
+    schema='appsec-review/retrieval-index/2',
+    step='acceptance',
+    family='scanner_findings',
+    disposition='indexed',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    indexes=('observations',),
+    query_route='query_observations; query_precomputed query_set=dependency_advisories',
+    description='Retrieval index shard with one observation per CVE and library version.',
+)
+
 # 39. job_review_data_indexing
 ACCEPTED_INPUT_SUMMARY = Artifact(
     job='job_review_data_indexing',
@@ -3924,6 +3991,12 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         THREAT_MODEL_OBSERVATIONS,
     ),
     "job_threat_model_report": (THREAT_MODEL_REPORTS,),
+    "job_library_reachability": (
+        LIBRARY_REACHABILITY_SUMMARY,
+        LIBRARY_VULNERABILITIES,
+        LIBRARY_TRACES,
+        LIBRARY_REACHABILITY_OBSERVATIONS,
+    ),
     "job_review_data_indexing": (
         ACCEPTED_INPUT_SUMMARY,
         CROSS_DOMAIN_LINKS,

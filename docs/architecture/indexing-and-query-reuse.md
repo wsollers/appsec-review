@@ -162,6 +162,7 @@ a silent allowlist. `query_precomputed` is abbreviated `QP`; existing generic `f
 | Clang AST and compile-unit diagnostics; `job_cpp_compiled_analysis` | Resolved C/C++ types, definitions, macro/template context | Current partial `analysis`/`compiled`; cross-check input (`CallExpr`) for `call_site` facts | `symbol_links`; cross-check of the `graph` index | `core`, `QP`; no skill |
 | LLVM IR, binary symbols, Infer output; `job_cpp_compiled_analysis` | Compiled direct calls, hardening and leads | Current partial IR (TU-level locations) and observations; cross-check input for `call_site` facts | `scanner_correlation`; cross-check of the `graph` index | `core`, `query_build_security`, `QP`; no skill |
 | Clang-Tidy and Clang Static Analyzer diagnostics; `job_clang_static_analysis` | Independent C/C++ source-analysis leads | Current bounded observations with accepted compile-scope and exact source/hash binding; producer gaps remain explicit | `scanner_correlation`, `review_package`, `hotspot_context` | `query_observations`, `QP`, `coverage`; no skill |
+| Known CVEs of bundled libraries with linkage and callers; `job_library_reachability` (opt-in) | Leads for libraries that no manifest names, with a call path where one was found | Current `observations` shard with one row per CVE and library version; libraries, traces and metrics are artifact-only | `scanner_correlation` | `query_observations`; no skill |
 | Bounded C/C++ model-checking properties and counterexamples; `job_cbmc_analysis` | Seed-scoped bounded GOTO/solver verification context; never global soundness proof | Current bounded observations and artifacts with accepted compile-scope and source/seed custody | `review_package` | `find`, `search`, `coverage`; no skill |
 | clangd symbol graph; `job_cpp_symbol_index` | Definitions, references and direct calls | Current `analysis`; cross-check input for `call_site` facts and `SAME_AS` symbol links | `symbol_links`; cross-check of the `graph` index | `core`, `QP`; no skill |
 | Build-bound DWARF/native PDB; `job_debug_symbol_indexing` | Artifact-specific symbols, layouts, inline frames and checksum-verified source mappings | Current `debug_symbols`; raw inputs and reader executions remain protected | none | `query_debug_symbols`, `coverage`; no runtime execution |
@@ -583,7 +584,7 @@ names or inspects raw run directories.
 `job_review_data_indexing` (operations: [`review-data-indexing.md`](../operations/review-data-indexing.md))
 publishes the accepted inventory before `job_review_package_assembly`. Implemented:
 
-- **Inventory and audit.** All 55 registered jobs declare first-class Python `Artifact` constants in
+- **Inventory and audit.** All 56 registered jobs declare first-class Python `Artifact` constants in
   [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py)
   (`ARTIFACTS_BY_JOB`, bound on `Job.produces` and imported directly into `Job.consumes`, replacing
   retired per-job `datasets.py` files, `handoff.json`, and `latest.json`). The registry/configuration

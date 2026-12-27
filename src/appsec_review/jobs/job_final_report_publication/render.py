@@ -12,7 +12,7 @@ from collections import Counter
 import re
 from typing import Any, Iterable, Mapping, Sequence
 
-from appsec_review.jobs import source_only_view
+from appsec_review.jobs import library_reachability_view, source_only_view
 from appsec_review.observability.funnel import (
     COST_BASIS,
     FUNNEL_STAGE_ORDER,
@@ -477,6 +477,20 @@ def _source_only_lines(document: Mapping[str, Any] | None) -> list[str]:
     return [*lines, ""]
 
 
+def _library_lines(document: Mapping[str, Any] | None) -> list[str]:
+    """Known vulnerabilities of bundled libraries, the reachable ones first."""
+    if document is None:
+        return []
+    lines = [f"## {library_reachability_view.TITLE}", "", library_reachability_view.NOTE, ""]
+    lines += [f"- {label.lower()}: {plain(text)}" for label, text in library_reachability_view.summary_lines(document)]
+    lines += [f"- {plain(note)}" for note in library_reachability_view.notes(document)]
+    rows, _left_out = library_reachability_view.table_rows(document)
+    if rows:
+        lines += ["", "| " + " | ".join(library_reachability_view.HEADINGS) + " |", "|" + "---|" * len(library_reachability_view.HEADINGS)]
+        lines += ["| " + " | ".join(plain(value) for value in row) + " |" for row in rows]
+    return [*lines, ""]
+
+
 def _lean_verification_lines(lean_context: Any) -> list[str]:
     if lean_context is None:
         return []
@@ -591,7 +605,8 @@ def _lean_verification_lines(lean_context: Any) -> list[str]:
 def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: int,
                     dossier_formats: Mapping[str, Mapping[str, Mapping[str, str]] | None] | None = None,
                     lean_context: Any | None = None,
-                    source_only: Mapping[str, Any] | None = None) -> str:
+                    source_only: Mapping[str, Any] | None = None,
+                    libraries: Mapping[str, Any] | None = None) -> str:
     settings = {"evidence": evidence_ids, "gaps": gap_ids}
     status, summary = report["status"], report["summary"]
     counts, accounting = summary["package_counts"], summary["accounting"]
@@ -681,6 +696,7 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
     lines += ["Execution and negative controls: **not performed by policy**. Compilation is not runtime proof.", ""]
     lines += _lean_verification_lines(lean_context)
     lines += _source_only_lines(source_only)
+    lines += _library_lines(libraries)
     for key, title, artifact_key in (("remediation_planning", "Remediation proposals", "plan"),
                                      ("remediation_validation", "Remediation validation", "validation")):
         section = report[key]

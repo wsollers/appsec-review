@@ -417,13 +417,15 @@ def _feed_reference(context: ProductContext, feed: str) -> dict[str, Any]:
 # Observation shards whose ``tool_observation`` rows carry scanner-reported package/advisory pairs: the
 # evidence-collection scanners, artifact security analysis, and dependency intelligence's model-free NVD
 # CPE range lookup of corroborated native releases (``native-advisory``, match_basis ``cpe-range``).
-ADVISORY_SCANNER_SHARDS = frozenset({"osv_scanner", "grype", "syft", "artifact-security", "native-advisory"})
+ADVISORY_SCANNER_SHARDS = frozenset({"osv_scanner", "grype", "syft", "artifact-security", "native-advisory",
+                                     "library-reachability"})
 
 
 def _select_dependency_advisories(shards: ShardSet) -> tuple[Mapping[str, Any], ...]:
     return (*shards.select(index="observations", job="job_evidence_collection"),
             *shards.select(index="observations", job="job_artifact_security_analysis"),
             *shards.select(index="observations", job="job_dependency_intelligence"),
+            *shards.select(index="observations", job="job_library_reachability"),
             *shards.select(index="inventory", job="job_dependency_intelligence"))
 
 

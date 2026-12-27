@@ -1,0 +1,11 @@
+{
+  "schema": "appsec-review/library-code-patterns/1",
+  "patterns": [
+    {"cve_id": "CVE-2016-3189", "library": "bzip2", "file": "bzip2recover.c", "vulnerable": "\\bmain\\b",
+     "source": "the description names the separate program bzip2recover, not the library"},
+    {"cve_id": "CVE-2018-25032", "library": "zlib", "functions": ["deflate"],
+     "source": "zlib 1.2.12 change log: fix a deflate bug when using the Z_FIXED strategy"},
+    {"cve_id": "CVE-2021-3520", "library": "lz4", "functions": ["LZ4_decompress_generic"],
+     "source": "lz4 1.9.4 fix: LZ4_decompress_generic rejects a negative output size"}
+  ]
+}

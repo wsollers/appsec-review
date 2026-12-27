@@ -8,7 +8,7 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # All-job operational tuning
 
-All 55 registered jobs are listed below. Fifty-two have at least one setting of their own that may
+All 56 registered jobs are listed below. Fifty-three have at least one setting of their own that may
 change between two attempts of a run; `job_build_iteration`, `job_image_pin_verification` and
 `job_target_acquisition` have none. The count covers only settings that carry the job's own id. Shared
 settings (for example `[timeouts]`, `[capacity]`, `[turn_limits]`, `[orchestration]`, `[target_acquisition]`
@@ -61,6 +61,7 @@ not override the settings or prove that worker grants, models and budgets were t
 | `job_language_build` | 10 | [language-build](language-build.md#tuning-and-whole-job-recovery-job_language_build) |
 | `job_lean_finding_verification` | 21 | [job_lean_finding_verification](job_lean_finding_verification.md#resume-and-invalidation) |
 | `job_lean_formalization` | 9 | [job_lean_formalization](job_lean_formalization.md#resume-and-invalidation) |
+| `job_library_reachability` | 3 | [job_library_reachability](job_library_reachability.md#settings) |
 | `job_model_connectivity` | 1 | [jobs-and-runtime](../architecture/jobs-and-runtime.md#tuning-and-whole-job-recovery-job_model_connectivity) |
 | `job_openvex_export` | 7 | [openvex-export](../architecture/openvex-export.md#tuning-and-whole-job-recovery-job_openvex_export) |
 | `job_owasp_control_assessment` | 29 | [owasp-control-assessment](owasp-control-assessment.md#tuning-and-whole-job-recovery-job_owasp_control_assessment) |

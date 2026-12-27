@@ -521,6 +521,11 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5303 | [Fit the memory per worker and the caps of 8 to measured runs](#t-5303-fit-the-memory-per-worker-and-the-caps-of-8-to-measured-runs) | pipeline | open |
 | T-5304 | [Size the pools whose worker count comes from the configuration](#t-5304-size-the-pools-whose-worker-count-comes-from-the-configuration) | pipeline | open |
 | T-5305 | [Read current job outputs in the stepwise and verification tools](#t-5305-read-current-job-outputs-in-the-stepwise-and-verification-tools) | testing | open |
+| T-5306 | [Prove the library analysis on a large product and decide whether to switch it on](#t-5306-prove-the-library-analysis-on-a-large-product-and-decide-whether-to-switch-it-on) | testing | open |
+| T-5307 | [Export the library call graph to the shared reachability core](#t-5307-export-the-library-call-graph-to-the-shared-reachability-core) | graph | open |
+| T-5308 | [Read more kinds of binaries in the library analysis](#t-5308-read-more-kinds-of-binaries-in-the-library-analysis) | binary | open |
+| T-5309 | [Find the vulnerable function of more library CVEs](#t-5309-find-the-vulnerable-function-of-more-library-cves) | data | open |
+| T-5310 | [Report a library CVE once and export it without a dependency bundle](#t-5310-report-a-library-cve-once-and-export-it-without-a-dependency-bundle) | evidence | open |
 
 ## Active entries
 
@@ -6936,6 +6941,51 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Read `jobs/<job>/<instance>/current/status.json` and `out/` in `stepwise.py`, `stepwise_rewind.py`, `verify.py` and the `review-recover` part of `ops.py`, and remove the `appsec/upstream_handoffs` run tag, which no job reads. Decide whether `review-recover` is repaired or removed in favour of `review-restart`. Most of `src/appsec_review/acceptance/` already reads the current layout.
 - **Done when:** `stepwise.py --help` runs, a unit test takes a run in the current layout through its check and the normalized comparison without a stand-in for the topology module, `verify.py --run-id` accepts such a run, and `review-recover` works on such a run or is removed.
 - **Refs:** `deploy/dagster/bin/stepwise.py`, `deploy/dagster/bin/stepwise_rewind.py`, `deploy/dagster/bin/verify.py`, `deploy/dagster/bin/ops.py`, `tests/test_operator_scripts.py`, `docs/operations/operator-scripts.md`, `docs/processes/local-dagster-parity.md`
+
+### T-5306 — Prove the library analysis on a large product and decide whether to switch it on
+
+- **State:** open
+- **Area:** testing
+- **Why:** `job_library_reachability` and `scripts/library-reachability.sh` were tried on small fixtures, on one finished Linux run and on the developer build of one large Windows product: 74 binaries in about three minutes, with samples of the reported edges, every proven version and a sample of the fix commits checked by hand. No shipping build was checked, and no review has run with the job on.
+- **Scope:** Run the command with the shipping binaries of a large Windows product (`--shipped`), and one new review with the job on. Record time, memory per step and `answered_share`, check ten rows by hand against source and binary, and add the job's dossier with its PDF under `docs/jobs/`.
+- **Done when:** both runs are recorded, the ten rows hold or their defects are fixed, memory stays within `memory_mib`, and the default of `enabled` is decided and documented.
+- **Refs:** `docs/operations/job_library_reachability.md`, `docs/architecture/library-reachability.md`, `src/appsec_review/library_reachability/`
+
+### T-5307 — Export the library call graph to the shared reachability core
+
+- **State:** open
+- **Area:** graph
+- **Why:** The library analysis can read a whole-program store of the shared core (`--program-store`), which only holds source code that CodeQL saw. Prebuilt libraries and calls that exist only in binaries aren't in it. The job itself has no input for the store yet.
+- **Scope:** Write the binary edges into the core's store format as one more producer, give the job the store as an optional input once a job publishes it, and try it with a full store of a large product. Don't add a second forward sweep.
+- **Done when:** a fixture where a receive function returns its data to a caller that passes it to a prebuilt library gets `reachable_attacker_input` through the core, and a run without the store gives the same result as today.
+- **Refs:** `src/appsec_review/library_reachability/program_answers.py`, `src/appsec_review/library_reachability/callgraph.py`, `docs/architecture/library-reachability.md`
+
+### T-5308 — Read more kinds of binaries in the library analysis
+
+- **State:** open
+- **Area:** binary
+- **Why:** Only x86-64 PE and ELF code is decoded. A binary for ARM64 or 32-bit x86, a stripped ELF file with its symbols in a separate file, and managed code end in a gap, so their libraries stay "reachability unknown".
+- **Scope:** Find the debug file of a stripped ELF binary by build id, add ARM64 calls and address loads, and read calls of managed assemblies into native libraries. Each stays a named gap until then.
+- **Done when:** a fixture of each kind has a call tree, or the gap names the kind that is still missing.
+- **Refs:** `src/appsec_review/library_reachability/`, `docs/architecture/library-reachability.md`
+
+### T-5309 — Find the vulnerable function of more library CVEs
+
+- **State:** open
+- **Area:** data
+- **Why:** Many advisories name no function. Their fix commits now give candidates, but many CVEs have no fix commit that a public source names, and a candidate isn't always the faulty function.
+- **Scope:** Find fixes that name the CVE only in release notes or in a distribution's patches, offer an optional model call through the inference layer that picks the faulty function out of the candidates or proposes names which must exist in source or symbols, and add reviewed rows to `code_patterns.json` and `preconditions.json`.
+- **Done when:** the share of rows with a known function rises on a recorded run, every name shows where it came from, and without a model the result is as before.
+- **Refs:** `src/appsec_review/library_reachability/functions.py`, `src/appsec_review/library_reachability/code_patterns.json`, `src/appsec_review/library_reachability/signatures.json`
+
+### T-5310 — Report a library CVE once and export it without a dependency bundle
+
+- **State:** open
+- **Area:** evidence
+- **Why:** Dependency intelligence reports a native CVE from the version alone and the library analysis reports it again with its path, so the review can get two leads for one CVE. The OpenVEX companion exists only with a dependency-intelligence handoff, so without one the library CVEs are missing from it.
+- **Scope:** Join the two leads on CVE, library and version and keep the evidence of both. Let the companion be made from the library result alone.
+- **Done when:** a run with both jobs has one lead per CVE and library version, and a run with only the library job has a companion with its CVEs.
+- **Refs:** `src/appsec_review/jobs/job_library_reachability/observations.py`, `src/appsec_review/jobs/job_openvex_export/dependencies.py`
 
 ## Legacy backlog
 

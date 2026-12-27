@@ -137,7 +137,7 @@ _VENDORED_PATH_SEGMENTS: frozenset[str] = frozenset({
     "bundled", "node_modules",
 })
 _SUPPLY_CHAIN_ADVISORY_SCANNERS: frozenset[str] = frozenset({
-    "native-advisory-lookup", "cve-bin-tool", "tool-cve-bin-tool",
+    "native-advisory-lookup", "library-reachability", "cve-bin-tool", "tool-cve-bin-tool",
     "tool-osv-scanner", "osv-scanner", "osv", "tool-grype", "grype",
     "tool-trivy", "trivy",
 })

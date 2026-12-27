@@ -517,8 +517,9 @@ final_publication_gate -> openvex_export, final_report_publication, detailed_fin
 
 The list leaves out an edge when a longer path already implies it: `codeql_analysis`, for example, also reads
 `language_build`. The edges come from the `Artifact` objects that each job consumes and from
-`schedule_after`, not from a list kept by hand. Four jobs are off as shipped and are not shown:
-`cbmc_analysis`, `cpg_analysis`, `svf_alias_analysis` and `results_repository_push`.
+`schedule_after`, not from a list kept by hand. Five jobs are off as shipped and are not shown:
+`cbmc_analysis`, `cpg_analysis`, `svf_alias_analysis`, `results_repository_push` and `library_reachability`, which
+runs between `threat_model_generation` and `review_data_indexing` when it is on.
 
 Disabled jobs are transparent: their edges disappear and dependents keep their remaining inputs.
 `wave1_review` contains every registered, enabled job except the standalone

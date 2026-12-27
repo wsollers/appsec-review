@@ -187,6 +187,7 @@ def source_context_artifacts() -> tuple[Artifact, ...]:
         A.NORMALIZED_SYMBOLS,
         A.SYMBOL_COVERAGE,
         A.NATIVE_ADVISORY_OBSERVATIONS,
+        A.LIBRARY_REACHABILITY_OBSERVATIONS,
         A.DEPENDENCY_CONTEXT,
         A.DEPENDENCY_HANDOFF,
         A.STATIC_TOOL_OBSERVATIONS,

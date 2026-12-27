@@ -426,9 +426,11 @@ def _read_accepted_dependency_export(
         require(loaded is not None, "accepted dependency source is missing", Reason.INPUT_MISSING)
         assert loaded is not None
         source, source_ref, _ = loaded
+        libraries = dependencies.library_source(verified)
         require(result["source"] == {
             "handoff": {"path": source.path, "sha256": source.sha256},
             "artifact": source_ref.to_json(), "gate": verified.provenance.gate.to_json(),
+            **({"library_reachability": libraries[0].to_json()} if libraries else {}),
         } == outputs["load.verify_inputs"].get("dependency_source"),
             "dependency accounting source identities disagree")
         reader.reprove()

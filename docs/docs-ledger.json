@@ -764,6 +764,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "architecture",
+      "path": "docs/architecture/library-reachability.md",
+      "reason": "Canonical design for the known vulnerabilities of bundled libraries: inventory, linkage, reverse call trees and status.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "architecture",
       "path": "docs/architecture/llm-response-remediation.md",
       "reason": "Global LLM structured-response contracts, enum meanings, input verification, and tunable 3-retry response remediation.",
       "subsystem": "review inference and guidance"
@@ -2668,6 +2676,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "docs/operations/job_library_reachability.md",
+      "reason": "Canonical operational job contract for job_library_reachability.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "docs/operations/job_model_connectivity.md",
       "reason": "Retain the authored T-130 job process and acceptance around its regenerated contract.",
       "subsystem": "review inference and guidance"
@@ -4478,6 +4494,30 @@
       "kind": "schema",
       "path": "docs/schemas/lean/lean-obligation-proposal.schema.json",
       "reason": "Closed JSON Schema contract (lean-obligation-proposal.schema.json) for Lean formalization and finding verification.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/library-reachability/library-reachability.schema.json",
+      "reason": "Closed JSON Schema contract (library-reachability.schema.json) for the known vulnerabilities of bundled libraries.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/library-reachability/library-trace.schema.json",
+      "reason": "Closed JSON Schema contract (library-trace.schema.json) for the known vulnerabilities of bundled libraries.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/library-reachability/library-vulnerability.schema.json",
+      "reason": "Closed JSON Schema contract (library-vulnerability.schema.json) for the known vulnerabilities of bundled libraries.",
       "subsystem": "scanners and evidence collection"
     },
     {

@@ -16,7 +16,7 @@ decisions, citations, named coverage gaps, and execution receipts. These make th
 they do not prove every claim is correct or every relevant behavior was checked.
 
 For the complete operator and engineering manual—covering host setup, container provisioning,
-all 55 semantic jobs, analyzer and language support matrices, the 18 runtime model profiles
+all 56 semantic jobs, analyzer and language support matrices, the 18 runtime model profiles
 (including `copilot-prod-neon`, `copilot-prod-neon-hydrogen`, `copilot-prod-neon-no-build`,
 `copilot-prod-hybrid`, `fast-triage`, and `copilot-fast-triage`),
 Day-2 monitoring/recovery, and deliverable triage—read the
@@ -39,9 +39,9 @@ Day-2 monitoring/recovery, and deliverable triage—read the
 
 This is a conceptual evidence flow, not the complete scheduling graph or a grant to consume
 every predecessor. Typed `Artifact` `PRODUCES`/`CONSUMES` contracts (`src/appsec_review/jobs/artifacts.py`)
-govern consumption. The checked-in recipe registers **55 jobs**: **53 `review_graph` declarations**,
+govern consumption. The checked-in recipe registers **56 jobs**: **54 `review_graph` declarations**,
 of which **49 are enabled** by default. Off by default are `job_cpg_analysis`, `job_svf_alias_analysis`,
-`job_results_repository_push` and `job_cbmc_analysis` (`--cbmc` turns the last one on); standalone
+`job_library_reachability`, `job_results_repository_push` and `job_cbmc_analysis` (`--cbmc` turns the last one on); standalone
 maintenance sync (`job_third_party_data_sync`) and internal build iteration (`job_build_iteration`)
 have separate dispatch boundaries.
 
@@ -73,6 +73,7 @@ flowchart TB
   subgraph S4["Stage 4: Unified Indexing, Prioritization, OWASP & Threat Model"]
     prio["job_review_prioritization: appsec-review/review-prioritization-signals/1"]
     ev --> prio
+    cql --> libs["job_library_reachability: CVEs of bundled libraries, linkage and callers (off by default; manual opt-in)"]
     dep --> prio
     ctx --> prio
     cgi --> tag["job_security_tagging"]

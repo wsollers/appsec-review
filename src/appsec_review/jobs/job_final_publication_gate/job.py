@@ -53,6 +53,8 @@ from appsec_review.jobs.artifacts import (
     REVIEW_VERIFICATION_COVERAGE,
     SCORES_AND_FINDINGS,
     SOURCE_ONLY_JUDGMENT_SUMMARY,
+    LIBRARY_REACHABILITY_SUMMARY,
+    LIBRARY_VULNERABILITIES,
     VERIFIER_HANDOFFS,
 )
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
@@ -60,6 +62,7 @@ from appsec_review.jobs.engineering_contracts import (
     FINAL_PUBLICATION_GATE_HANDOFF_SCHEMA, FINAL_PUBLICATION_GATE_SCHEMA,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
+from appsec_review.jobs.library_reachability_view import published_refs as published_library_refs
 from appsec_review.jobs.source_only_view import published_summary_ref
 from appsec_review.lean.consumer import load_lean_verification_context
 from appsec_review.review.models import IntegrityError
@@ -114,6 +117,8 @@ CONSUMES: tuple[Artifact, ...] = dedup_artifacts(
     LEAN_FINDING_RESULTS,
     LEAN_FINDING_WITNESSES,
     SOURCE_ONLY_JUDGMENT_SUMMARY,
+    LIBRARY_REACHABILITY_SUMMARY,
+    LIBRARY_VULNERABILITIES,
 )
 
 
@@ -202,6 +207,7 @@ def build_job(*, repository_root: Path | None = None) -> Job:
         source_only = published_summary_ref(unit.job.run_root)
         if source_only is not None:
             document["bindings"].append(source_only)
+        document["bindings"] += published_library_refs(unit.job.run_root)
         poc = document["capabilities"]["poc_generation"]
         if "job_poc_generation" in upstream:
             require(
