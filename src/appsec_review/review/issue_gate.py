@@ -4,31 +4,37 @@
 club lanes share one gate per attempt and process: each hands over its scored issues and waits for their records.
 
 The reachability step reads whole programs, so its cost hardly depends on how many places it is asked about. While one
-pass runs, the issues of all other packages wait together and share the next one.
+pass runs, the issues of all other packages wait together and share the next one. An issue is asked about once for each
+of its places, with what it says: a place in no C++ function is decided by the issue, not by the calls that lead there.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
-from pathlib import Path
+from dataclasses import dataclass, field, replace
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from appsec_review.config.vetting import VettingSettings
 from appsec_review.reachability.published import PublishedStores
+from appsec_review.storage import atomic_json
 from appsec_review.storage.shared import publication_scope_for_owner
 
 from .issue_stream import REACHABILITY_STATES, IssueGateWriter, IssueRecord, Rating, Reachability, decide
 from .lead_first_check import OUTAGE_LEADS, REACHED, UNAVAILABLE, LeadCheckOutageError
 from .lead_triage import OVERLOADED
+from .reach_outside_evidence import C_FAMILY
 
 #: ``judge(stores, items, output)`` decides one line per item in ``output`` and returns the step's summary.
 Judge = Callable[[Sequence[Path], Sequence[Mapping[str, Any]], Path], Mapping[str, Any]]
-Place = tuple[str, int]
+#: An issue at one of its places: where it is and what it says. Its key is the hash of these fields.
+Asked = Mapping[str, Any]
+Key = str
 
 NO_STORE = "no_program_store"
 #: The run has a C++ database without a store, so callers may be missing and nothing can be ruled out.
@@ -41,10 +47,19 @@ PAUSES = (10, 60)
 #: So many questions in a row without an answer are no outage yet: one that no model can answer must not stop the job.
 SILENT_QUESTIONS = 3
 
+#: The counts of a pass, and those that are split by a reason, a state or an answer.
+SINGLE = ("items", "items_in_no_build", "items_without_a_function", "calls", "reused_answers", "second_looks",
+          "second_look_disagreements", "citations_not_found")
+GROUPS = ("states", "outside", "in_no_build_by_reason", "kept_in_by_reason", "answers", "unanswered", "tokens")
+
 
 @dataclass(frozen=True, slots=True)
 class ScoredIssue:
-    """A potential issue with its rating. ``locations`` hold ``path`` and ``start_line`` at least."""
+    """A potential issue with its rating. ``locations`` hold ``path`` and ``start_line`` at least.
+
+    ``facts`` are the further fields of a scanner's finding that ``reach_outside_code`` reads: its rule, family, package
+    and advisory.
+    """
 
     issue_id: str
     weaknesses: tuple[str, ...]
@@ -53,16 +68,17 @@ class ScoredIssue:
     rating: Rating
     tools: tuple[str, ...] = ()
     leads: tuple[str, ...] = ()
+    facts: Mapping[str, Any] = field(default_factory=dict)
 
 
 class _Ticket:
-    """The places that one caller asks about."""
+    """What one caller asks about."""
 
-    __slots__ = ("done", "error", "found", "places")
+    __slots__ = ("asked", "done", "error", "found")
 
-    def __init__(self, places: Iterable[Place]) -> None:
-        self.places = frozenset(places)
-        self.found: Mapping[Place, Reachability] = {}
+    def __init__(self, asked: Mapping[Key, Asked]) -> None:
+        self.asked = asked
+        self.found: Mapping[Key, Reachability] = {}
         self.error: BaseException | None = None
         self.done = False
 
@@ -70,8 +86,7 @@ class _Ticket:
 class IssueGate:
     """Decides which scored issues are vetted. Safe to use from many threads.
 
-    ``judge`` answers for places in the code; without it, or without a program store, reachability stays unknown and
-    every issue that is severe enough goes on.
+    Without ``judge``, or without a program store, reachability stays unknown and every issue that is severe enough goes on.
     """
 
     def __init__(self, attempt_root: Path, *, vetting: VettingSettings, stores: PublishedStores,
@@ -83,7 +98,7 @@ class IssueGate:
         self._turn = threading.Condition()
         self._waiting: list[_Ticket] = []
         self._running = False
-        self._known: dict[Place, Reachability] = {}
+        self._known: dict[Key, Reachability] = {}
         self._silent = 0
         self._number = 0
         self._writers: dict[str, IssueGateWriter] = {}
@@ -102,8 +117,7 @@ class IssueGate:
     def settle(self, lane: str, package_id: str, issues: Sequence[ScoredIssue], *, scope: str = "",
                ) -> dict[str, IssueRecord]:
         """Decide the issues of one scope, write their records in place of an earlier try's, and return them by id."""
-        severe = {issue.issue_id: issue.locations for issue in issues if issue.rating.reaches(self.vetting)}
-        reached = self.reachability(severe)
+        reached = self.reachability([issue for issue in issues if issue.rating.reaches(self.vetting)])
         writer = self.writer(lane)
         scope = scope or package_id
         writer.start(scope)
@@ -114,22 +128,22 @@ class IssueGate:
         ), scope) for issue in issues}
 
     # -- reachability -----------------------------------------------------------------------------------
-    def reachability(self, issues: Mapping[str, Sequence[Mapping[str, Any]]]) -> dict[str, Reachability]:
-        """Whether untrusted input leads to each issue, given the issue's places."""
-        if not self.vetting.reachable_only:
-            return dict.fromkeys(issues, Reachability("unknown", reasons=(SWITCHED_OFF,)))
-        if self._judge is None or not self.stores.paths:
-            return dict.fromkeys(issues, Reachability("unknown", reasons=(NO_STORE,)))
-        places = {issue: _places(locations) for issue, locations in issues.items()}
-        found = self._ask({place for group in places.values() for place in group})
-        return {issue: min((found[place] for place in group), key=lambda item: BEST.index(item.state),
-                           default=Reachability.from_decision(None)) for issue, group in places.items()}
+    def reachability(self, issues: Sequence[ScoredIssue]) -> dict[str, Reachability]:
+        """Whether untrusted input leads to each issue, or someone outside the project can influence it."""
+        reason = SWITCHED_OFF if not self.vetting.reachable_only else (
+            NO_STORE if self._judge is None or not self.stores.paths else None)
+        if reason is not None:
+            return {issue.issue_id: Reachability("unknown", reasons=(reason,)) for issue in issues}
+        asked = {issue.issue_id: _asked(issue) for issue in issues}
+        found = self._ask({key: item for group in asked.values() for key, item in group.items()})
+        return {issue: min((found[key] for key in group), key=lambda item: BEST.index(item.state))
+                for issue, group in asked.items()}
 
-    def _ask(self, places: set[Place]) -> Mapping[Place, Reachability]:
-        ticket, leader = _Ticket(places), False
+    def _ask(self, asked: Mapping[Key, Asked]) -> Mapping[Key, Reachability]:
+        ticket, leader = _Ticket(asked), False
         with self._turn:
-            if places <= self._known.keys():
-                return {place: self._known[place] for place in places}
+            if asked.keys() <= self._known.keys():
+                return {key: self._known[key] for key in asked}
             self._waiting.append(ticket)
             while self._running and not ticket.done:
                 self._turn.wait()
@@ -137,10 +151,10 @@ class IssueGate:
                 leader = self._running = True
                 tickets, self._waiting = self._waiting, []
         if leader:
-            found: Mapping[Place, Reachability] = {}
+            found: Mapping[Key, Reachability] = {}
             error: BaseException | None = None
             try:
-                found = self._pass({place for each in tickets for place in each.places})
+                found = self._pass({key: item for each in tickets for key, item in each.asked.items()})
             except BaseException as exc:
                 error = exc
             with self._turn:
@@ -152,18 +166,20 @@ class IssueGate:
             raise ticket.error
         return ticket.found
 
-    def _pass(self, places: set[Place]) -> dict[Place, Reachability]:
+    def _pass(self, asked: Mapping[Key, Asked]) -> dict[Key, Reachability]:
         """One pass at a time, so nothing here needs the lock."""
-        found = {place: self._known[place] for place in places if place in self._known}
-        asked = sorted(places - found.keys())
-        if not asked:
+        found = {key: self._known[key] for key in asked if key in self._known}
+        # In the order of the files, so that questions about one file share a request and a restart asks the same ones.
+        new = sorted(asked.keys() - found.keys(), key=lambda key: (asked[key].get("path", ""), asked[key].get("line", 0), key))
+        if not new:
             return found
-        items = [{"item": f"{path}:{line}", "path": path, "line": line} for path, line in asked]
+        items = [{"item": key, **asked[key]} for key in new]
         folder = self._folder()
         for number, pause in enumerate((*PAUSES, None), start=1):
             output = folder / f"try-{number}.jsonl"
             assert self._judge is not None
             summary = self._judge(self.stores.paths, items, output)
+            atomic_json(folder / f"try-{number}.totals.json", summary)
             silent = _silent(summary)
             if self._record is not None:
                 self._record("INFERENCE_REVIEW_REACHABILITY_CHECKED", places=len(items), folder=folder.name, attempt=number,
@@ -174,16 +190,18 @@ class IssueGate:
             self._pause(pause)
         self._check_outage(summary, silent)
         with output.open(encoding="utf-8") as stream:
-            for place, row in zip(asked, map(json.loads, stream), strict=True):
-                found[place] = self._sure(Reachability.from_decision(row))
-                if not any(item.get("status") == "unanswered" for item in found[place].open):
-                    self._known[place] = found[place]
+            for key, row in zip(new, map(json.loads, stream), strict=True):
+                found[key] = self._sure(Reachability.from_decision(row), asked[key], row)
+                if not any(item.get("status") == "unanswered" for item in found[key].open):
+                    self._known[key] = found[key]
         return found
 
-    def _sure(self, found: Reachability) -> Reachability:
-        if self.stores.gaps and REACHABILITY_STATES[found.state] == "set_aside":
-            return replace(found, state="unknown", reasons=(STORE_MISSING,))
-        return found
+    def _sure(self, found: Reachability, asked: Asked, row: Mapping[str, Any]) -> Reachability:
+        if not self.stores.gaps or REACHABILITY_STATES[found.state] != "set_aside":
+            return found
+        if row.get("outside") and PurePosixPath(asked.get("path", "")).suffix.casefold() not in C_FAMILY:
+            return found                    # a missing C++ program says nothing about a workflow or a script
+        return replace(found, state="unknown", reasons=(STORE_MISSING,))
 
     def _folder(self) -> Path:
         """A folder of its own for each pass; the lanes of one attempt may run in several processes."""
@@ -226,8 +244,13 @@ def _silent(summary: Mapping[str, Any]) -> int:
     return 0 if sum(summary["answers"].values()) else _unreached(summary)
 
 
-def _places(locations: Iterable[Mapping[str, Any]]) -> list[Place]:
-    return sorted({(item["path"], item["start_line"]) for item in locations if item.get("path") and item.get("start_line")})
+def _asked(issue: ScoredIssue) -> dict[Key, Asked]:
+    """The issue at each of its places. One without a place is asked about as well, so that it is listed."""
+    exact = {(item["path"], item["start_line"]) for item in issue.locations if item.get("path") and item.get("start_line")}
+    places: list[dict[str, Any]] = [{"path": path, "line": line} for path, line in sorted(exact)] or [
+        {"path": path} for path in sorted({item["path"] for item in issue.locations if item.get("path")})] or [{}]
+    items = [{**place, "statement": issue.statement, **issue.facts} for place in places]
+    return {hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest(): item for item in items}
 
 
 def _passes(attempt_root: Path) -> Path:
@@ -237,53 +260,80 @@ def _passes(attempt_root: Path) -> Path:
 def reach_totals(attempt_root: Path) -> dict[str, Any]:
     """What the reachability step did in this attempt, added up over its passes in all processes.
 
-    A place that several issues share counts once per process that asked about it.
+    An issue that several packages found with the same words counts once per process that asked about it.
     """
-    single = ("items", "items_in_no_build", "calls", "reused_answers", "second_looks", "second_look_disagreements",
-              "citations_not_found")
-    groups = ("states", "in_no_build_by_reason", "kept_in_by_reason", "answers", "unanswered", "tokens")
     totals: Counter[str] = Counter()
-    split: dict[str, Counter[str]] = {name: Counter() for name in groups}
+    split: dict[str, Counter[str]] = {name: Counter() for name in GROUPS}
     passes = 0
     for folder in sorted(_passes(attempt_root).glob("*")):
-        summaries = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(folder.glob("try-*.summary.json"))]
+        summaries = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(folder.glob("try-*.totals.json"))]
         passes += bool(summaries)
         for number, summary in enumerate(summaries, start=1):
-            # A repeated pass decides the same places again; only the calls add up.
+            # A repeated pass decides the same issues again; only the calls add up.
             last = number == len(summaries)
-            totals.update({name: summary[name] for name in single if last or name == "calls"})
-            for name in groups:
+            totals.update({name: summary[name] for name in SINGLE if last or name == "calls"})
+            for name in GROUPS:
                 if last or name == "tokens":
                     split[name].update(summary[name])
-    return {"passes": passes, **{name: totals[name] for name in single},
+    return {"passes": passes, **{name: totals[name] for name in SINGLE},
             **{name: dict(sorted(counts.items())) for name, counts in split.items()}}
 
 
 class ReachStep:
-    """``judge_reachability`` with the review's settings. ``open_sources`` runs when the first pass may need source."""
+    """Both reachability steps with the review's settings: the calls of the program, then what is in no C++ function.
 
-    def __init__(self, *, settings: Any, infer: Callable[..., Any], guidance: Any, schemas: Any, shared: Any,
-                 slots: Any, cache: Path, open_sources: Callable[[], tuple[Any, Callable[[], None]]]) -> None:
-        self._settings, self._shared, self._open, self._cache = settings, shared, open_sources, cache
-        retry = settings.retry
+    ``open_sources`` runs before the first pass. With ``calls_settle=False`` no model is asked about calls, because a C++
+    program is missing and no answer could set anything aside.
+    """
+
+    def __init__(self, *, settings: Any, infer: Callable[..., Any], repository_root: Path, schemas: Any, shared: Any,
+                 slots: Any, cache: Path, open_sources: Callable[[], tuple[Any, Callable[[], None]]],
+                 pin: Callable[[Any], Any], calls_settle: bool = True) -> None:
+        from .reach_judgments import load_reach_judgment_guidance
+        from .reach_outside_code import load_outside_code_guidance
+
+        self._shared, self._open, self._cache = shared, open_sources, cache
+        judging, retry = settings.reach_judgments, settings.retry
+        self._calls = {"settings": replace(judging, enabled=judging.enabled and calls_settle),
+                       "guidance": load_reach_judgment_guidance(repository_root)}
+        self._outside = {"settings": judging, "guidance": load_outside_code_guidance(repository_root)}
+        for step in (self._calls, self._outside):
+            pin(step["guidance"])
         self._turn = {
-            "infer": infer, "guidance": guidance, "schemas": schemas, "slots": slots,
-            "profile": settings.models[settings.reach_judgments.model_profile], "max_attempts": retry.max_attempts,
+            "infer": infer, "schemas": schemas, "slots": slots, "shared": shared,
+            "profile": settings.models[judging.model_profile], "max_attempts": retry.max_attempts,
             "backoff_seconds": retry.backoff_seconds, "retry_on_timeout": retry.retry_on_timeout,
             "retry_on_provider_error": retry.retry_on_provider_error}
         self._sources: tuple[Any, Callable[[], None]] | None = None
 
     def __call__(self, stores: Sequence[Path], items: Sequence[Mapping[str, Any]], output: Path) -> Mapping[str, Any]:
         from .reach_judgments import judge_reachability
+        from .reach_outside_code import judge_outside_code
 
-        if self._sources is None and self._settings.reach_judgments.enabled:
+        if self._sources is None:
             self._sources = self._open()
+        turn = {**self._turn, "sources": self._sources[0]}
+        by_calls = output.with_name(f"{output.stem}-calls.jsonl")
         with publication_scope_for_owner(self._shared):
-            return judge_reachability(
-                stores, items, output, settings=self._settings.reach_judgments, shared=self._shared, cache=self._cache,
-                sources=self._sources[0] if self._sources else None, **self._turn)  # type: ignore[arg-type]
+            calls = judge_reachability(stores, items, by_calls, cache=self._cache, **self._calls, **turn)
+            if calls["stopped"] in _GONE and _unreached(calls):
+                return {**calls, "items_without_a_function": 0, "outside": {}}
+            outside = judge_outside_code(by_calls, items, output, **self._outside, **turn)
+        return _together(calls, outside)
 
     def close(self) -> None:
         sources, self._sources = self._sources, None
         if sources is not None:
             sources[1]()
+
+
+def _together(calls: Mapping[str, Any], outside: Mapping[str, Any]) -> dict[str, Any]:
+    """One summary for both steps. The second one decides, so the states are its own."""
+    added = {name: calls[name] + outside[name] for name in (
+        "calls", "reused_answers", "second_looks", "second_look_disagreements", "citations_not_found", "seconds")}
+    split = {name: dict(Counter(calls[name]) + Counter(outside[name])) for name in ("answers", "unanswered", "tokens")}
+    return {
+        **{name: calls[name] for name in ("items", "items_in_no_build", "in_no_build_by_reason", "kept_in_by_reason")},
+        **added, **split, "states": outside["states"], "items_without_a_function": outside["items_without_a_function"],
+        "outside": {f"{kind}:{state}": count for kind, row in outside["kinds"].items() for state, count in row["states"].items()},
+        "stopped": calls["stopped"] or outside["stopped"], "model_switch": calls["model_switch"] or outside["model_switch"]}

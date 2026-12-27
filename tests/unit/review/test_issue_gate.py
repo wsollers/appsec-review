@@ -5,23 +5,30 @@ import json
 import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from appsec_review.config import VettingSettings
 from appsec_review.config.inference_review import ReachJudgmentSettings
+from appsec_review.inference.errors import ProviderError
 from appsec_review.reachability.published import PublishedStores
 from appsec_review.review.issue_gate import (
-    NO_STORE, PAUSES, SILENT_QUESTIONS, STORE_MISSING, SWITCHED_OFF, IssueGate, ScoredIssue, reach_totals,
+    NO_STORE, PAUSES, SILENT_QUESTIONS, STORE_MISSING, SWITCHED_OFF, IssueGate, ReachStep, ScoredIssue, reach_totals,
 )
 from appsec_review.review.issue_stream import LEAD_SCOPE, Rating, merge_records, read_records
 from appsec_review.review.lead_first_check import OUTAGE_LEADS, LeadCheckOutageError
+from appsec_review.review.reach_judgment_estimate import FolderSources
 from appsec_review.review.reach_judgments import judge_reachability, load_reach_judgment_guidance
 from appsec_review.runtime.oom_guard import is_fail_closed_exception
+from appsec_review.storage.shared import SharedArtifacts
 from tests.reachability.test_reachability_core import build
 from tests.unit.review.test_issue_stream import _decision
-from tests.unit.review.test_lead_first_check import PROFILE
+from tests.unit.review.test_reach_outside_code import (
+    NOT_BUILT, PACKAGE, PROFILE, SCHEMAS, SCRIPT_READ, TAGGED, Model, always, source_folder, store as program,
+)
 
 ROOT = Path(__file__).parents[3]
 HIGH, LOW, UNKNOWN_RATING = Rating("high", "high"), Rating("low", "medium"), Rating()
@@ -40,7 +47,8 @@ class Judge:
         self.started = threading.Event()
 
     def __call__(self, stores, items, output: Path) -> dict:
-        self.asked.append([item["item"] for item in items])
+        self.asked.append([f"{item.get('path')}:{item.get('line')}" for item in items])
+        self.items = [dict(item) for item in items]
         self.started.set()
         if self.hold is not None:
             assert self.hold.wait(10)
@@ -51,17 +59,17 @@ class Judge:
         states: Counter[str] = Counter()
         with output.open("w") as stream:
             for item in items:
-                name = Path(item["path"]).stem
+                name = Path(item.get("path", "")).stem
                 state = name if name in self.STATES else "unknown"
                 states[state] += 1
                 open_ = [{"question": "q", "status": "unanswered"}] if state == "unknown" and unanswered else []
                 stream.write(json.dumps({**_decision(state, open=open_), "item": item["item"]}) + "\n")
         summary = {
             "items": len(items), "states": {state: states[state] for state in self.STATES}, "items_in_no_build": 0,
+            "items_without_a_function": 0, "outside": {},
             "in_no_build_by_reason": {}, "kept_in_by_reason": {}, "calls": 1, "reused_answers": 0, "second_looks": 0,
             "second_look_disagreements": 0, "citations_not_found": 0, "tokens": {"input": 10}, "stopped": None,
             "seconds": 0.1, "answers": {"yes": 1} if not unanswered else {"yes": 0}, "unanswered": unanswered, **given}
-        output.with_suffix(".summary.json").write_text(json.dumps(summary))
         return summary
 
 
@@ -127,8 +135,9 @@ def test_the_real_core_rules_out_only_what_nothing_calls(tmp_path) -> None:
     store = build(tmp_path / "s.sqlite", [("main", "startup"), ("reader", "parse"), ("dead", "dead2")])
 
     def judge(stores, items, output):
-        return judge_reachability(stores, items, output, settings=ReachJudgmentSettings(enabled=False), profile=PROFILE,
-                                  infer=_no_call, guidance=load_reach_judgment_guidance(ROOT), schemas=None, sources=None)
+        summary = judge_reachability(stores, items, output, settings=ReachJudgmentSettings(enabled=False), profile=PROFILE,
+                                     infer=_no_call, guidance=load_reach_judgment_guidance(ROOT), schemas=None, sources=None)
+        return {**summary, "items_without_a_function": 0, "outside": {}}
 
     records = gate(tmp_path / "attempt", judge, stores=PublishedStores((store,), ({"build": "server"},))).settle(
         "hunt", "p", [ScoredIssue(name, (), name, ({"path": f"{name}.cpp", "start_line": 3},), HIGH)
@@ -156,9 +165,11 @@ def test_callers_that_wait_share_the_next_pass_and_known_places_are_not_asked_ag
         judge.hold.set()
         results = [future.result(10) for future in (first, *rest)]
     assert all(record.goes_on for records in results for record in records.values())
-    assert judge.asked == [["reachable.c:5"], [f"file{n}.c:5" for n in range(5)]]
-    shared.settle("club", "area", [issue("again", "file3")])
+    assert judge.asked == [["reachable.c:5"], [f"file{n}.c:5" for n in range(5) for _ in range(4)] + ["reachable.c:5"] * 20]
+    shared.settle("club", "area", [issue("i3", "file3")])
     assert len(judge.asked) == 2
+    shared.settle("club", "area", [issue("another statement", "file3")])
+    assert judge.asked[2:] == [["file3.c:5"]]
 
 
 def test_an_error_reaches_every_caller_and_the_gate_goes_on_working(tmp_path) -> None:
@@ -199,7 +210,7 @@ def test_one_question_that_no_model_answers_goes_on_as_unknown_and_is_asked_agai
     shared = gate(tmp_path, judge, pause=lambda _seconds: None)
     records = shared.settle("hunt", "p", [issue("a", "elsewhere")])
     assert records["a"].goes_on and records["a"].reachability.state == "unknown"
-    shared.settle("hunt", "p2", [issue("b", "elsewhere")])
+    shared.settle("hunt", "p2", [issue("a", "elsewhere")])
     assert judge.asked == [["elsewhere.c:5"]] * 4
 
 
@@ -245,7 +256,96 @@ def test_a_repeated_package_replaces_its_records_and_leads_have_a_scope_of_their
         ("both", "not_reachable", False), ("lead-1", "not_reachable", True)}
 
 
+def test_an_issue_is_asked_about_with_what_it_says_at_each_of_its_places(tmp_path) -> None:
+    judge = Judge()
+    facts = {"rule": "CVE-2025-1", "family": "dependency_advisory", "package": "url-parts", "advisory": {"advisory_text": "x"}}
+    gate(tmp_path, judge).settle("hunt", "p", [
+        ScoredIssue("a", (), "first", ({"path": "b.c", "start_line": 7, "end_line": 9}, {"path": "a.c", "start_line": 2},
+                                       {"path": "a.c", "start_line": 2, "label": "again"}), HIGH, facts=facts),
+        ScoredIssue("b", (), "second", ({"path": "a.c", "start_line": 2},), HIGH),
+        ScoredIssue("c", (), "no line", ({"path": "d.c"}, {"path": "d.c", "start_line": None}), HIGH),
+        ScoredIssue("d", (), "no place", (), HIGH)])
+    asked = [{key: value for key, value in item.items() if key != "item"} for item in judge.items]
+    assert asked[0] == {"statement": "no place"}
+    assert sorted(asked[1:3], key=str) == sorted([{"path": "a.c", "line": 2, "statement": "first", **facts},
+                                                  {"path": "a.c", "line": 2, "statement": "second"}], key=str)
+    assert asked[3:] == [{"path": "b.c", "line": 7, "statement": "first", **facts}, {"path": "d.c", "statement": "no line"}]
+    assert len({item["item"] for item in judge.items}) == 5
+
+
 def test_two_gates_of_one_attempt_never_share_a_folder(tmp_path) -> None:
     for lane, judge in (("hunt", Judge()), ("club", Judge())):
         gate(tmp_path, judge).settle(lane, "p", [issue("a", "reachable")])
     assert reach_totals(tmp_path)["passes"] == 2
+
+
+# -- both steps with the review's settings ----------------------------------------------------------------------------
+class Step:
+    """A ``ReachStep`` over the source and the program of the outside-code tests, with everything it was given."""
+
+    def __init__(self, tmp_path: Path, infer, **options) -> None:
+        self.opened, self.closed, self.pinned = 0, 0, []
+        self.folder = source_folder(tmp_path)
+        run = tmp_path / "run"
+        run.mkdir(exist_ok=True)
+        self.step = ReachStep(
+            settings=SimpleNamespace(
+                reach_judgments=ReachJudgmentSettings(enabled=True), models={"first_check": PROFILE},
+                retry=SimpleNamespace(max_attempts=1, backoff_seconds=(), retry_on_timeout=False, retry_on_provider_error=False)),
+            infer=infer, repository_root=ROOT, schemas=SCHEMAS, slots=lambda _live, _waiting: 1,
+            shared=SharedArtifacts(run, tmp_path / "attempt", {
+                "run_id": "2026-12-27-0001", "job_id": "job_inference_security_review", "attempt_id": "attempt_0001"}),
+            cache=tmp_path / "sweeps", open_sources=self.open, pin=self.pinned.append, **options)
+        self.stores = PublishedStores((program(tmp_path),), ({"build": "server"},))
+
+    def open(self):
+        self.opened += 1
+        return FolderSources(self.folder), self.close
+
+    def close(self) -> None:
+        self.closed += 1
+
+
+def scored(row: dict) -> ScoredIssue:
+    """An issue of the outside-code tests as the gate gets it."""
+    facts = {name: row[name] for name in ("rule", "family", "package", "advisory") if name in row}
+    return ScoredIssue(row["item"], (), row["statement"], ({"path": row["path"], "start_line": row["line"]},), HIGH, facts=facts)
+
+
+def test_what_is_in_no_function_is_decided_by_the_issue_itself(tmp_path) -> None:
+    model = Model(lambda finding, _look: "no" if "opened" in finding["issue"]["statement"] else "yes")
+    given = Step(tmp_path, model)
+    shared = gate(tmp_path / "attempt", given.step, stores=given.stores, close=given.step.close)
+    records = shared.settle("hunt", "p", [
+        scored(TAGGED), scored(SCRIPT_READ), scored({**SCRIPT_READ, "item": "other", "statement": "Code of a stranger runs."}),
+        scored(PACKAGE), ScoredIssue("nowhere", (), "somewhere", (), HIGH)])
+    assert {name: (record.outcome, record.reachability.state, record.reachability.basis) for name, record in records.items()} == {
+        "tagged": ("passed", "reachable", "movable_reference"), "script": ("set_aside_by_model", "set_aside_by_model", ""),
+        "other": ("passed", "model_judged", "model_judged"), "package": ("passed", "model_judged", "model_judged"),
+        "nowhere": ("passed", "unknown", "")}
+    assert model.shown["url-parts 0.2.0: overflow"]["package"] == "url-parts"
+    assert (given.opened, len(given.pinned)) == (1, 2)
+    totals = reach_totals(tmp_path / "attempt")
+    assert (totals["items"], totals["items_without_a_function"], totals["calls"]) == (5, 5, len(model.requests))
+    assert totals["outside"] == {"dependency:model_judged": 1, "program:model_judged": 1, "program:set_aside_by_model": 1,
+                                 "no_place:unknown": 1, "workflow:reachable": 1}
+    shared.close()
+    assert given.closed == 1
+
+
+def test_a_missing_cpp_program_keeps_what_calls_decide_but_not_scripts(tmp_path) -> None:
+    given = Step(tmp_path, always("no"), calls_settle=False)
+    stores = replace(given.stores, gaps=("reachability: no program store for the C++ database b",))
+    records = gate(tmp_path / "attempt", given.step, stores=stores).settle("hunt", "p", [scored(SCRIPT_READ), scored(NOT_BUILT)])
+    assert outcomes(records) == {"script": "set_aside_by_model", "not_built": "passed"}
+    assert records["not_built"].reachability.reasons == (STORE_MISSING,)
+
+
+def test_an_outage_in_the_second_step_stops_the_job_too(tmp_path) -> None:
+    def gone(request, *, timeout_seconds):
+        raise ProviderError("the provider is gone", code="provider_unavailable")
+
+    given = Step(tmp_path, gone)
+    with pytest.raises(LeadCheckOutageError):
+        gate(tmp_path / "attempt", given.step, stores=given.stores, pause=lambda _seconds: None).settle("hunt", "p", [
+            scored({**SCRIPT_READ, "item": f"s{n}", "statement": f"Path {n} is opened."}) for n in range(SILENT_QUESTIONS + 1)])
