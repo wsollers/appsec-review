@@ -205,7 +205,7 @@ always runs:
 
 | Kind of work | Memory per worker | Cap | Pools |
 |---|---|---|---|
-| SQLite files, in threads | 256 MiB | 8 | checking index shards |
+| SQLite files, in threads | 256 MiB | 8 | checking index shards, reading them for the validation snapshot |
 | Hashing, in threads | 32 MiB | 8 | validation snapshot |
 | Reader processes | 512 MiB | 8 | alternate CPG readers |
 | Python code, in threads | 512 MiB | 4 | binary inspection |

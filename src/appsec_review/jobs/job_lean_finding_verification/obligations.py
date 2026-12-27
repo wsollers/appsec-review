@@ -51,7 +51,7 @@ from appsec_review.observability.model_calls import call_model
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.units import UnitContext
-from appsec_review.storage import atomic_json
+from appsec_review.storage import atomic_json, repository_root_of_run
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from .candidates import CandidateFinding, run_relative_ref
@@ -469,7 +469,7 @@ def _read_source_lines_by_path(
             for cand_troot in (
                 getattr(job_ctx, "target_root", None),
                 Path(job_ctx.repository_root) / "targets" / tname if getattr(job_ctx, "repository_root", None) else None,
-                Path(job_ctx.run_root).resolve().parents[1] / "targets" / tname,
+                repository_root_of_run(Path(job_ctx.run_root).resolve()) / "targets" / tname,
             ):
                 if isinstance(cand_troot, Path) and cand_troot.is_dir():
                     resolved_ct = cand_troot.resolve()

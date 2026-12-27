@@ -1902,7 +1902,8 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
     derived = Derived()
     shards = context.shards
     tm_state = context.threat_model or {}
-    tm_accepted = tm_state.get("status") == "accepted"
+    # A degraded model is still used; its gaps, on every row and on the shard, say that it is incomplete.
+    tm_accepted = tm_state.get("status") in {"accepted", "degraded"}
 
     doc_shards = shards.select(index="documents", job=CATALOG)
     doc_rows = [

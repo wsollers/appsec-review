@@ -263,7 +263,7 @@ reuse that admission. A standalone query without such admission verifies the sha
 a previous query's digest cache does not authorize the next query or hide an intervening mutation.
 
 At the gather point (`job_review_data_indexing`, extended with `DOCUMENT_NAVIGATION` at
-`job_document_issue_analysis`), `VALIDATION_SNAPSHOT` (`appsec-review/validation-snapshot/1`,
+`job_document_issue_analysis`), `VALIDATION_SNAPSHOT` (`appsec-review/validation-snapshot/2`,
 `src/appsec_review/storage/validation_snapshot.py`) seals a per-file validation map
 (`FileValidationRecord`: path, resolved path, SHA-256, size, `mtime_ns`, `ctime_ns`, `dev`, `ino`,
 `mode`) plus pre-verified shard, manifest, handoff and configuration records. Every post-gather
@@ -272,6 +272,21 @@ Python job process (`JobContext.validation_snapshot_copy()`), worker thread
 (`OperatorMcpAdapter` / `RetrievalMcpAdapter`) receives an independent `dict` copy over frozen
 records, verifying provenance via O(1) stat-stamp checks without shared-lock contention or
 first-principles re-hashing while failing closed on tampering.
+
+The snapshot holds only the identity of each accepted handoff (job, attempt, path, SHA-256 and small
+fields), not its result data. When a job needs a handoff's data, it is rebuilt from the attempt's files
+and must have the recorded SHA-256; a changed or missing file is refused. Rebuilding is repeated for each
+use, so that no process keeps the results of all jobs in memory.
+
+A run that already has a `validation-snapshot/1` file can continue: the file is still read, its embedded
+handoff data is skipped, and handoffs are checked in the same way. It isn't rewritten. A snapshot of any
+other version, or one that can't be parsed, is not used; jobs then check the files themselves, as they
+do before the snapshot exists.
+
+Building the snapshot reads the index shards side by side
+([worker count](job-tuning.md#pools-for-tools-sqlite-files-and-containers)) and doesn't hash a shard again that this job has already
+verified, or that has a [receipt](../architecture/indexing-and-query-reuse.md#shard-validation-receipts) for its current file
+stamp. The snapshot has the same bytes for any worker count.
 
 Managed inventory accounts for accepted publications rather than walking arbitrary scratch.
 Its report says `audit_scope = "accepted_publications"` and `scratch_audited = false`; those are

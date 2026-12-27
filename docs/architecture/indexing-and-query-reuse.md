@@ -478,7 +478,7 @@ write, replacement, copy or restore changes the inode, mtime or ctime and leads 
 receipt isn't signed: a process with write access to the run can forge one, just as it can rewrite the
 manifests and digests it is compared with. The validation snapshot of `job_review_data_indexing`
 (`src/appsec_review/storage/validation_snapshot.py`) already gives later jobs this level of trust;
-receipts extend it to the jobs before it. A receipt says nothing about the reviewed target and is never
+receipts extend it to the jobs before it, and building the snapshot uses them too. A receipt says nothing about the reviewed target and is never
 evidence for a finding or for coverage.
 
 ## Review input packages for hunters and red-team analysts

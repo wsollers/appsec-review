@@ -139,7 +139,7 @@ flowchart LR
   DS2 --> MCP2
   MCP3["MCP: query_precomputed"]:::mcp
   DS2 --> MCP3
-  DS3["validation_snapshot<br/>appsec-review/validation-snapshot/1<br/>(artifact_only)"]:::art
+  DS3["validation_snapshot<br/>appsec-review/validation-snapshot/2<br/>(artifact_only)"]:::art
   PS0 --> DS3
   DS3 --> MCP0
   DS3 --> MCP1
@@ -241,7 +241,7 @@ flowchart LR
 | `job_review_data_indexing` | `cross_domain_links` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_data_indexing` | `precomputed_products` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_data_indexing` | `index_manifest` | `appsec-review/retrieval-manifest/2` | `required` | `reject` |
-| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/1` | `optional` | `gap` |
+| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/2` | `optional` | `gap` |
 | `job_review_prioritization` | `priority_items` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_prioritization` | `prioritization_documents` | `appsec-review/review-prioritization/1` | `required` | `reject` |
 | `job_security_tagging` | `tag_assignments` | `appsec-review/tag-assignment/1` | `required` | `reject` |
@@ -284,7 +284,7 @@ flowchart LR
 | `document_drift_issues` | `analysis` | `appsec-review/document-drift-issue/1` | `artifact_only` | — | `coverage`, `query_dataset_inventory` |
 | `document_issue_ledger` | `analysis` | `appsec-review/document-issue-ledger/1` | `artifact_only` | — | `coverage`, `query_dataset_inventory` |
 | `document_navigation` | `analysis` | `appsec-review/retrieval-index/2` | `indexed` | `precomputed` | `query_doc_drift`, `query_precomputed` |
-| `validation_snapshot` | `analysis` | `appsec-review/validation-snapshot/1` | `artifact_only` | — | `coverage`, `query_dataset_inventory` |
+| `validation_snapshot` | `analysis` | `appsec-review/validation-snapshot/2` | `artifact_only` | — | `coverage`, `query_dataset_inventory` |
 
 ---
 

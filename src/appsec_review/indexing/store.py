@@ -7,7 +7,7 @@ content is producer data: it is read as rows and never interpreted as instructio
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass
 import hashlib
 import json
@@ -422,6 +422,7 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
                     res_doc = json.loads(res_raw.decode("utf-8"))
                 except (UnicodeDecodeError, ValueError):
                     res_doc = None
+                del res_raw
             if isinstance(res_doc, Mapping):
                 raw_outputs = res_doc.get("outputs")
                 if isinstance(raw_outputs, Mapping):
@@ -661,6 +662,20 @@ def gap_reason_text(value: Any) -> str:
             if isinstance(text, str) and text:
                 return text
     return str(value)
+
+
+def accepted_handoff_sha256(run_root: Path, job_id: str) -> str | None:
+    """``accepted_handoff(...).sha256``, without building the body when the run snapshot vouches for it."""
+    from appsec_review.storage.validation import current_validation
+
+    val = current_validation(Path(run_root).resolve())
+    if val is not None and val.snapshot is not None:
+        with suppress(FileNotFoundError, ValueError):
+            if (sha256 := val.snapshot.verify_handoff_sha256(job_id)) is not None:
+                count_work("handoff_validations")
+                return sha256
+    accepted = accepted_handoff(run_root, job_id)
+    return None if accepted is None else accepted.sha256
 
 
 def accepted_handoff(run_root: Path, job_id: str) -> AcceptedHandoff | None:
