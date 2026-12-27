@@ -4027,16 +4027,10 @@ class _Assembler:
             lines, sha = loaded
             syntax_rows = None
             if isinstance(self.slice_sources, AcceptedSliceSources):
-                prior_gaps = set(self.slice_sources._gaps.get(path, set()))
                 try:
                     syntax_rows = self.slice_sources.syntax_rows(path)
                 except Exception:  # noqa: BLE001
                     syntax_rows = None
-                finally:
-                    if not prior_gaps:
-                        self.slice_sources._gaps.pop(path, None)
-                    else:
-                        self.slice_sources._gaps[path] = prior_gaps
             headers = self.graph.function_headers().get((path, sha), ())
             res = resolve_function_span(
                 lines,
@@ -4045,7 +4039,7 @@ class _Assembler:
                 sha,
                 rows=syntax_rows,
                 headers=headers,
-                max_lines=500,
+                max_lines=max(1, len(lines)),       # the key names the whole function, however long it is
             )
             if res.extent is not None:
                 return ("code_fn", path, res.extent.first, res.extent.last, res.extent.name or "")

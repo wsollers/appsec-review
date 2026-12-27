@@ -526,11 +526,10 @@ def test_the_facade_reads_tree_sitter_rows_and_producer_flows_of_the_file(tmp_pa
         ("graph", "cpp-native-producers", {**GRAPH_PRODUCER, "kind": "producer_neighborhood"}, [flow, other], [],
          ("graph:native:producers", "complete", None))])
     sources = AcceptedSliceSources(accept_manifest(fixture.run_root))
-    [row] = sources.syntax_rows(PARSE)
-    assert row["identity"] == node.identity.value and row["native_id"] == "0/1/2"
-    assert row["payload"]["grammar_native_type"] == "identifier" and row["location"]["start_line"] == 3
-    assert sources.syntax_rows("native/src/absent.c") == []
+    table = sources.syntax_rows(PARSE)
+    nodes = table.file(location.file_sha256, PARSE)
+    assert len(table) == 1 and nodes.containing(3) == [0]
+    assert (nodes.kind(0), nodes.depth[0]) == ("identifier", 3)
+    assert len(sources.syntax_rows("native/src/absent.c")) == 0
     assert [item["identity"] for item in sources.ir_flows(PARSE)] == [flow.identity.value]
     assert sources.ir_flows("native/src/absent.c") == []
-    capped = AcceptedSliceSources(accept_manifest(fixture.run_root), max_syntax_rows=1)
-    assert capped.syntax_rows(PARSE) == [capped.syntax_rows(PARSE)[0]]

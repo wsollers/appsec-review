@@ -33,7 +33,7 @@ Next it tries the graph symbols' function-name lines for the file (``function_he
 step's own symbol. Last, it uses the language's text rules, which cover every catalog language: brace,
 indentation and ``def``/``end`` extents with language-specific header patterns, comments and literals. The
 innermost enclosing function wins. Lambdas, closures and blocks stay inside it. An extent cut by
-``max_function_lines`` is ``truncated``. A line outside every named function (for example module-level code),
+``max_function_lines`` is ``truncated`` and always holds the anchor. A line outside every named function (for example module-level code),
 or in a language no layer resolves, gets no span. Its anchors are dropped with a
 ``slice_function_unresolved`` gap that names the language and the layers tried; the slicer never invents a
 window. A fallback past damaged or incomplete tree-sitter rows adds a ``slice_function_fallback`` gap.
@@ -58,6 +58,7 @@ from appsec_review.review.slicing.contract import (
     GAP_PATH_UNAVAILABLE, GAP_SOURCE_UNAVAILABLE, GAP_STEP_UNLOCATED, GAP_TRUNCATED, Anchor, FunctionSpan, LineKey,
     Reason, SliceRequest, SliceSources,
 )
+from appsec_review.review.slicing.syntax_table import SyntaxTable
 from appsec_review.review.slicing.spans import Extent, Header
 
 GAP_FUNCTION_UNRESOLVED = "slice_function_unresolved"
@@ -95,7 +96,7 @@ def build_request(paths: Sequence[tuple[str, Mapping[str, Any]]], sources: Slice
             gaps.append(f"{GAP_SOURCE_UNAVAILABLE}: {path}: {reason or 'no reason given'}")
             continue
         try:
-            rows = sources.syntax_rows(path)
+            rows = SyntaxTable.of(sources.syntax_rows(path))
         except Exception as exc:  # noqa: BLE001 - spans fall back to text; the syntax strategy reports the failure
             rows = None
             gaps.append(f"{function_spans.GAP_FUNCTION_FALLBACK}: tree_sitter rows for {path} could not be read "

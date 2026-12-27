@@ -49,6 +49,8 @@ Code: `src/appsec_review/review/slicing/`.
 - `compose.py` runs the strategies and applies the budget.
 - `registry.py` maps configured names to strategy classes.
 - `sources.py` is the facade over accepted data that the strategies read.
+- `syntax_table.py` holds one file's accepted tree-sitter rows in columns (about 60 bytes per node). No
+  row count excludes a file; the facade's byte cache alone decides how many files stay in memory.
 
 ### Anchors and function spans
 
@@ -64,12 +66,16 @@ first. The first layer that answers wins and becomes the span's `span_basis`:
    is clean and its rows cover the line but no callable contains it, the anchor is outside every
    function, and that answer is final. If the parse has errors near the anchor, or its rows stop
    before the line (the parser's node bound), resolution moves to the next layer and records a
-   `slice_function_fallback` gap.
+   `slice_function_fallback` gap. A row that cannot be read affects only the lines it covers.
 2. **`graph_symbol`:** the function-name lines of accepted graph symbols at the same file hash
    (`GraphContext.function_headers`). The anchor's step symbol is tried first, then the nearest
    preceding header. The extent comes from the language's text rule.
 3. **`text`:** the language's header patterns (`spans.LANGUAGES`, keyed by file suffix), searched
    upward from the anchor. The innermost header whose extent contains the anchor wins.
+
+   If neither of the last two layers finds a header within the window size (160 lines), both look
+   further up for the function that still encloses the line. The window is then cut around the anchor
+   and marked `truncated`; a function that never closes gives no window.
 4. **Otherwise:** a `slice_function_unresolved` gap that names the language and the layers tried. No
    window is invented.
 
