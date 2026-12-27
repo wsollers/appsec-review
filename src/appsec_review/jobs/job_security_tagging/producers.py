@@ -7,9 +7,10 @@ text is data: it is matched against pinned rules and never interpreted as an ins
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 import hashlib
+from itertools import islice
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -50,6 +51,7 @@ from .taxonomy import (
 TAG_INDEX = "tags"
 _NO_PROJECT = "unowned: no project lists the file and only solution files share its folder"
 REQUIRED_INDEXES = ("source", "observations", "components")
+_MAPPED_SHARD_BYTES = 0x7FFF0000  # The most SQLite maps of one file.
 _SEVERITIES = {"critical", "high", "medium", "low"}
 _NON_FINDING_CATEGORIES = {"software_inventory", "tool_diagnostic"}
 _REVIEW_SIGNAL_MARKER = "appsec-review.review-signal."
@@ -98,6 +100,12 @@ class AcceptedIndexes:
         self.target_snapshot = str(self.manifest["target_snapshot"])
         self.identities = [dict(item) for item in self.manifest["indexes"] if item["name"] != TAG_INDEX]
 
+    def for_reader(self) -> AcceptedIndexes:
+        """A copy without the manifest, small enough for another process: it only opens the shards it is given."""
+        reader = object.__new__(AcceptedIndexes)
+        reader.run_root = self.run_root
+        return reader
+
     def shards(self, name: str) -> list[Mapping[str, Any]]:
         return sorted((item for item in self.identities if item["name"] == name),
                       key=lambda item: str(item.get("shard_id", "default")))
@@ -113,6 +121,7 @@ class AcceptedIndexes:
         database = sqlite3.connect(f"file:{path.as_posix()}?mode=ro&immutable=1", uri=True)
         database.row_factory = sqlite3.Row
         database.execute("PRAGMA query_only=ON")
+        database.execute(f"PRAGMA mmap_size={_MAPPED_SHARD_BYTES}")
         return database
 
     def rows(self, identity: Mapping[str, Any], kinds: tuple[str, ...], limit: int) -> tuple[list[Row], bool]:
@@ -120,21 +129,39 @@ class AcceptedIndexes:
         placeholders = ",".join("?" for _ in kinds)
         return self._rows(identity, f"e.kind IN ({placeholders})", kinds, limit)
 
-    def written_calls(self, identity: Mapping[str, Any], names: tuple[str, ...], limit: int) -> tuple[list[Row], bool]:
-        """Bound the matching syntax calls, not every identifier or every node in the syntax tree."""
+    def each_row(self, identity: Mapping[str, Any], kinds: tuple[str, ...], limit: int) -> Iterator[Row | None]:
+        """What ``rows`` returns, one entity at a time; a last ``None`` says that the bound was hit."""
+        placeholders = ",".join("?" for _ in kinds)
+        return self._each(identity, f"e.kind IN ({placeholders})", kinds, limit)
+
+    def each_written_call(self, identity: Mapping[str, Any], names: tuple[str, ...],
+                          limit: int) -> Iterator[Row | None]:
+        """Bound the matching syntax calls, not every identifier or every node in the syntax tree.
+
+        They come as from ``each_row``.
+        """
         placeholders = ",".join("?" for _ in names)
         with self._open(identity) as database:
             indexed = database.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'syntax_lookup'").fetchone() is not None
         # ``+`` keeps SQLite from walking every node in identity order to look for these few.
-        return self._rows(identity, _INDEXED_WRITTEN_CALLS.format(placeholders) if indexed else
+        return self._each(identity, _INDEXED_WRITTEN_CALLS.format(placeholders) if indexed else
                           "e.kind = 'ast_node' AND "
                           "json_extract(e.payload_json, '$.syntax.category') = 'call_expression' AND "
                           f"json_extract(e.payload_json, '$.syntax.written_name') IN ({placeholders})", names, limit,
                           order="+e.identity" if indexed else "e.identity")
 
     def _rows(self, identity: Mapping[str, Any], predicate: str, values: tuple[str, ...],
-              limit: int, *, order: str = "e.identity") -> tuple[list[Row], bool]:
+              limit: int) -> tuple[list[Row], bool]:
+        rows = []
+        for row in self._each(identity, predicate, values, limit):
+            if row is None:
+                return rows, True
+            rows.append(row)
+        return rows, False
+
+    def _each(self, identity: Mapping[str, Any], predicate: str, values: tuple[str, ...],
+              limit: int, *, order: str = "e.identity") -> Iterator[Row | None]:
         with self._open(identity) as database:
             hits = database.execute(
                 "SELECT e.identity, e.kind, e.native_id, e.name, e.payload_json, l.path, l.file_sha256, "
@@ -142,20 +169,20 @@ class AcceptedIndexes:
                 "l.target_snapshot, l.mapping_method, l.confidence "
                 ", l.ambiguous, l.producer_location_json "
                 f"FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                f"WHERE {predicate} ORDER BY {order} LIMIT ?", (*values, limit + 1)).fetchall()
-        rows = []
-        for value in hits[:limit]:
-            location = None
-            if value["path"] is not None:
-                location = {key: value[key] for key in (
-                    "path", "file_sha256", "start_byte", "end_byte", "start_line", "end_line",
-                    "start_column", "end_column", "target_snapshot", "mapping_method", "confidence")}
-                if identity["name"] in {"graph", "analysis"}:
-                    location["ambiguous"] = bool(value["ambiguous"])
-                    location["producer_location"] = json.loads(value["producer_location_json"])
-            rows.append(Row(value["identity"], value["kind"], value["native_id"], value["name"],
-                            json.loads(value["payload_json"]), location))
-        return rows, len(hits) > limit
+                f"WHERE {predicate} ORDER BY {order} LIMIT ?", (*values, limit + 1))
+            for value in islice(hits, limit):
+                location = None
+                if value["path"] is not None:
+                    location = {key: value[key] for key in (
+                        "path", "file_sha256", "start_byte", "end_byte", "start_line", "end_line",
+                        "start_column", "end_column", "target_snapshot", "mapping_method", "confidence")}
+                    if identity["name"] in {"graph", "analysis"}:
+                        location["ambiguous"] = bool(value["ambiguous"])
+                        location["producer_location"] = json.loads(value["producer_location_json"])
+                yield Row(value["identity"], value["kind"], value["native_id"], value["name"],
+                          json.loads(value["payload_json"]), location)
+            if next(hits, None) is not None:
+                yield None
 
     def source_bytes(self, location: Mapping[str, Any]) -> bytes:
         """Resolve only this accepted location, through the existing bounded custody verifier."""
