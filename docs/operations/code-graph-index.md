@@ -29,9 +29,27 @@ accepted CodeQL plan names, each verified against its accepted SHA-256.
 | Prioritization flow steps | Accepted `priority` shards of `job_review_prioritization`, when present | Accepted manifest verification |
 | Catalog and columns | Supplied `rules/codeql-graph-export/catalog.json` and `columns.json` | Catalog shape and export contracts are checked; the catalog release must match frozen `review_policy.releases.graph_catalog`. Missing bound configuration or a contradictory release fails. Reuse requires declared graph catalog, columns, normalizer and validation releases, not fresh customer-evidence hashes of supplied files. |
 
-Each clangd, IR, AST and tree-sitter shard serves exactly one CodeQL scope: the scope whose planned
-files hold most of the shard's located paths, with ties broken by scope id. A shard is never shared
-between two scopes, and a scope without one of its own is cross-checked as `not_covered`.
+Each clangd, IR, AST and SVF shard describes one build and serves exactly one CodeQL scope: the scope
+whose planned files hold most of the shard's located paths, with ties broken by scope id. A tree-sitter
+shard describes source text and depends on no build, so it serves every C/C++ scope that plans one of its
+files: when a target is compiled into two databases, both are checked against the same syntax. Each scope
+publishes its own facts, relations and coverage, so per-scope counts such as `agree` and `secondary_only`
+count a shared file once per scope. A shard that matches no planned file, or has no located rows, still
+gets at most one owner, by its declared scope, build unit or project root.
+
+A scope that has facts but no shard to check them is `not_covered` and says so, in the `call_site` row and
+the job's gaps. Both gaps name the language, the number of facts and the reason:
+
+| Gap | Meaning |
+|---|---|
+| `no_secondary_index` | No clangd, IR, AST, tree-sitter or SVF shard was assigned to the scope |
+| `no_tree_sitter_index` | A C/C++ scope with calls got no tree-sitter shard. It can have other shards |
+
+Call matching supports C and C++ only. Tree-sitter shards of another language are never assigned, to a scope
+of their own language or of any other, and such a scope carries `no_secondary_index`. A language needs
+its own matching rules first: class instantiation and chained calls in Python, unresolved indirect calls in
+JavaScript, delegates and dynamic calls in C#, and calls outside a function, which the Python and
+JavaScript exports leave out.
 
 On smoke-cpp run `2026-11-14-0005` no shard was assigned at all: the clangd job had indexed nothing
 because `job_cpp_compiled_analysis` marked the only build unit `BLOCKED_BY_COMPILE` on a single
@@ -160,11 +178,18 @@ as exactness.
 |---|---|
 | `load.accepted_inputs` | Loads and verifies the inputs above and computes each scope's checkpoint identity. It reuses every scope whose checkpoint and shards still verify. A changed export, export manifest or source is an `IntegrityError` that fails the unit |
 | `normalize.scopes` | `graph.normalize.normalize_scope` for each scope that has to be rebuilt |
-| `crosscheck.scopes` | `graph.crosscheck.cross_check` with only the scope's own secondary shards. Disagreements and `secondary_only` call sites make the scope's `call_site` row `partial` |
+| `crosscheck.scopes` | `graph.crosscheck.cross_check` with only the scope's own secondary shards. Disagreements, `secondary_only` call sites and the two missing-index gaps make the scope's `call_site` row `partial` |
 | `correlate.scopes` | `graph.correlate.correlate` with the scope's observations and the prioritization shard. Every broken flow becomes a named `dataflow_path` gap. The unit then publishes the shards and the scope checkpoint |
 | `acceptance.publish_handoff` | Composes the graph shards and any restored secondary shards onto the current accepted manifest and replaces only this job's earlier shards. It fails if a shard the graph was built from has left the accepted set |
 
 Intermediate fact sets pass between units as `data/code-graph/scopes/<scope>/work/*.json`.
+
+`crosscheck.scopes` maps up to 2 GiB of each secondary shard into memory instead of reading it through
+SQLite's small page cache, which read the same pages many times. Mapped pages appear in the process's
+resident memory but are file cache that the kernel can reclaim. The calls of a tree-sitter shard that
+several scopes use are read once and copied to a `syntax-calls-*` directory in the unit's directory,
+about 700 bytes per call, which is deleted when the unit ends. Plan 1 to 2 GB of free disk for it on a
+target with more than 100 GB of tree-sitter shards.
 
 ## Shards and coverage
 
@@ -227,7 +252,8 @@ A scope's checkpoint (`data/code-graph/scopes/<scope>/checkpoint.json`) binds:
 - the rule versions: `graph-normalize/2`, `graph-cross-check/1`, `graph-sarif-correlation/1` and
   `graph-fact-admissibility/1`
 - the `GraphSettings` bounds and the CodeQL version
-- the identities of every secondary, observation and prioritization shard read
+- the identities of every secondary, observation and prioritization shard read, and why a secondary
+  index is missing when one is
 - the declared graph normalizer release
 
 A rerun with unchanged eligible identities reuses its scope without normalizing again. Missing

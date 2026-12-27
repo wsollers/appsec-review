@@ -460,12 +460,17 @@ def _shard_build_unit_match(shard: Mapping[str, Any], build_unit_id: str) -> boo
 
 def assign_secondary(run_root: Path, shards: Iterable[Mapping[str, Any]],
                      scopes: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, list[dict[str, Any]]]]:
-    """Give each accepted native secondary shard to at most one compatible C/C++ CodeQL scope.
+    """Give each accepted native secondary shard to the compatible C/C++ CodeQL scopes it can check.
 
-    A shard belongs to the scope whose planned files hold the most of the shard's located paths (ties by
-    scope id), regardless of whether CodeQL export succeeded. When a scope has an empty file inventory or a
-    skipped/empty secondary shard has no located rows, fall back deterministically to explicit scope, build
-    unit, or project-root identity while preserving single-scope ownership.
+    A tree-sitter shard describes source text and depends on no build, so every scope with a planned file
+    among the shard's located paths gets it: two databases of one source tree are both checked against it.
+    The other producers describe one build, so such a shard belongs to one scope only, the one whose planned
+    files hold the most of its located paths (ties by scope id). Whether CodeQL export succeeded does not matter.
+    When no planned file matches and a scope has an empty file inventory, or the shard has no located rows, one
+    owner is chosen deterministically by explicit scope, build unit or project root, for every producer.
+
+    Shards of another language are not assigned: call matching supports C and C++ only
+    (:func:`secondary_absence` names what a scope is missing).
     """
     assigned: dict[str, dict[str, list[dict[str, Any]]]] = {
         str(scope["scope_id"]): {producer.value: [] for producer in SECONDARY_PRODUCERS}
@@ -512,8 +517,10 @@ def assign_secondary(run_root: Path, shards: Iterable[Mapping[str, Any]],
                 for scope_id in scopes_by_file.get(p, ()):
                     overlap_counts[scope_id] += 1
             if overlap_counts:
-                winner = min((-count, scope_id) for scope_id, count in overlap_counts.items())[1]
-                assigned[winner][producer.value].append(dict(shard))
+                owners = (sorted(overlap_counts) if producer is Producer.TREE_SITTER else
+                          [min((-count, scope_id) for scope_id, count in overlap_counts.items())[1]])
+                for owner in owners:
+                    assigned[owner][producer.value].append(dict(shard))
             elif has_empty_file_scopes:
                 fallback: list[tuple[int, int, int, str]] = []
                 n_paths = len(paths)
@@ -557,6 +564,56 @@ def assign_secondary(run_root: Path, shards: Iterable[Mapping[str, Any]],
             if candidates:
                 assigned[min(candidates)[2]][producer.value].append(dict(shard))
     return assigned
+
+
+NO_SECONDARY_INDEX = "no_secondary_index"
+NO_TREE_SITTER_INDEX = "no_tree_sitter_index"
+
+
+def secondary_absence(shards: Iterable[Mapping[str, Any]], scopes: Sequence[Mapping[str, Any]],
+                      assigned: Mapping[str, Mapping[str, Sequence[Any]]]) -> dict[str, dict[str, str]]:
+    """Why a scope got no secondary shard at all, or a C/C++ scope no tree-sitter shard, by gap name."""
+    parsed: Counter[str] = Counter()
+    for shard in shards:
+        if secondary_producer(shard) is Producer.TREE_SITTER:
+            named = str((shard.get("producer") or {}).get("language") or "cpp").strip().lower()
+            parsed[LANGUAGE_ALIASES.get(named, named)] += 1
+    absent: dict[str, dict[str, str]] = {}
+    for scope in scopes:
+        values = assigned.get(str(scope["scope_id"])) or {}
+        language = str(scope.get("language") or "").strip().lower()
+        count = parsed[LANGUAGE_ALIASES.get(language, language)]
+        if _native_scope(scope):
+            if not count:
+                reason = "the run has no accepted C/C++ tree-sitter index"
+            elif not scope.get("files"):
+                reason = f"the scope lists no planned file, so none of the {count} accepted C/C++ tree-sitter indexes applies"
+            else:
+                reason = f"none of the {count} accepted C/C++ tree-sitter indexes locates a planned file of the scope"
+        else:
+            reason = "call matching supports C and C++ only, " + (
+                f"so the {count} accepted {language} tree-sitter indexes are not used" if count else
+                "and the run has no accepted tree-sitter index of this language")
+        names = [NO_SECONDARY_INDEX] if not any(values.values()) else []
+        if _native_scope(scope) and not values.get(Producer.TREE_SITTER.value):
+            names.append(NO_TREE_SITTER_INDEX)
+        if names:
+            absent[str(scope["scope_id"])] = {name: reason for name in names}
+    return absent
+
+
+def absence_gaps(scope: Mapping[str, Any], *, facts: int, calls: int) -> list[str]:
+    """The gaps of a scope whose facts a second producer could have checked but none did."""
+    absent = scope.get("secondary_absent") or {}
+    named = f"{scope['language']} scope {scope['scope_id']}"
+    gaps = []
+    if NO_SECONDARY_INDEX in absent and facts:
+        gaps.append(f"{NO_SECONDARY_INDEX}: none of the {facts} facts ({calls} call sites) of {named} was checked "
+                    f"against a second producer: {absent[NO_SECONDARY_INDEX]}")
+    if NO_TREE_SITTER_INDEX in absent and calls:
+        gaps.append(f"{NO_TREE_SITTER_INDEX}: none of the {calls} call sites of {named} was checked against syntax: "
+                    f"{absent[NO_TREE_SITTER_INDEX]}")
+    return gaps
 
 
 def project_root_key(value: Any) -> str:
@@ -839,6 +896,8 @@ def scope_identity(scope: Mapping[str, Any], *, snapshot: str, catalog_release: 
                       for name, values in sorted((inputs.get("analyzers") or {}).items())},
         "observations": [shard_ref(item) for item in inputs["observations"]],
         "priority": None if inputs["priority"] is None else [shard_ref(item) for item in inputs["priority"]],
+        # Only when a gap may follow from it: every other scope keeps the identity of its earlier checkpoints.
+        **({"secondary_absent": scope["secondary_absent"]} if scope.get("secondary_absent") else {}),
     })
 
 

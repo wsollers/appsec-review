@@ -111,6 +111,10 @@ Secondary (cross-checking) producers, C/C++ only in this batch:
 | `call_site` (call graph) | CodeQL export | clangd `CALLS` edges (`analysis` shards), LLVM IR unique direct `CALLS` (`analysis` IR shard), Clang AST `CallExpr` nodes | agreement/disagreement per resolved edge, by exact caller/callee symbol identity (clangd) or callee name within the same TU (IR, AST) |
 | `sink_site`, `entry_point`, `flow_summary`, `dataflow_path`, `guard_fact`, `range_fact` | CodeQL export | none in this batch | the fact carries `cross_check.state = not_covered` |
 
+A clangd, IR or AST shard describes one build and checks one CodeQL scope. A tree-sitter shard describes
+source text and checks every C/C++ scope that plans one of its files, also when one source tree is compiled
+into two databases. See [`../operations/code-graph-index.md`](../operations/code-graph-index.md).
+
 Disagreement representation (never silently merged, never dropped):
 
 - Every graph fact carries `cross_check = {rule: "graph-cross-check/1", producers: [...],
@@ -882,6 +886,8 @@ Fallbacks when a producer is unavailable, each a named gap and never a clean res
 | Scope has no CodeQL database (planning gap, failed build) | every family `unavailable` with the CodeQL scope gap; packages carry `code_graph: unavailable`; `sink_up`/`entry_down` fall back to `persona_sweep` with `required_source_unavailable` |
 | Export query timed out or exceeded `max_export_bytes` | design: families from that query `unavailable`, other families from the same database stay usable. As implemented, the CodeQL `export` action runs every query of a scope as one unit bounded by `jobs.job_codeql_analysis.settings.export_queries.{row_limit,max_bytes,timeout_seconds}`; a timeout, non-zero exit or over-size export marks the whole scope's export `FAILED` and the graph job publishes all of that scope's families `unavailable` (see [`../operations/code-graph-index.md`](../operations/code-graph-index.md)). `settings.graph.max_export_bytes` is re-checked when the graph job loads the export and exceeding it is an integrity error; `max_paths_per_sink` and `max_path_steps` bound normalization (`graph/normalize.py`), not export cost; `graph.export_timeout_seconds` is a fallback default only |
 | clangd/IR/AST shard absent for a C/C++ scope | `cross_check.state = not_covered`; facts stay `direct_eligible` (cross-check is a second opinion, not a prerequisite) |
+| No secondary shard for a scope with facts, in any language | the same state, plus the named gap `no_secondary_index` with the language, fact count and reason |
+| No tree-sitter shard for a C/C++ scope with calls | the named gap `no_tree_sitter_index`, whatever other shards the scope has |
 | Export pack or catalog hash differs from the lock | framework-integrity failure in `plan.inventory` (same rule as the SARIF suites) |
 | Tree-sitter-only language | no graph facts; the language matrix row says so; no syntactic call-site substitute is published in this batch |
 
