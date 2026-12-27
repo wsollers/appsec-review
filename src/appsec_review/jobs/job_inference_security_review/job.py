@@ -71,6 +71,7 @@ from appsec_review.jobs.artifacts import (
     REVIEW_DECISIONS,
     REVIEW_VERIFICATION_COVERAGE,
     SCORES_AND_FINDINGS,
+    TAGGING_DOCUMENTS,
     VERIFIER_HANDOFFS,
 )
 from appsec_review.jobs.job_security_tagging.crosswalk import load_crosswalk
@@ -121,12 +122,13 @@ from appsec_review.review.teams import ReviewTeamSemaphore
 from appsec_review.review.scoring.evidence_source import AcceptedEvidenceSource
 from appsec_review.review.warrants import PredicateWarrant, WARRANT_RULE_VERSION, warrant_from_json
 from appsec_review.runtime import Artifact, DispatchClass, Job, TargetAccess, Unit, UnitExecutor
-from appsec_review.runtime.artifacts import unit_step_dir
+from appsec_review.runtime.artifacts import completed_instances, unit_step_dir
 from appsec_review.runtime.capacity import Slots, model_slots
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_json, bounded_file_lock, canonical_json, file_sha256
 
 from . import audit, bounded_publication, chains, stages
+from .file_owners import with_file_owners
 from .schemas import SchemaSet, SCHEMA_DIRECTORY
 from .teams import (
     WARRANTS_SCHEMA,
@@ -280,7 +282,9 @@ def _scope(unit: UnitContext) -> AcceptedScope:
     if pinned is not None and scope.manifest_sha256 != pinned:
         raise IntegrityError("accepted manifest changed during the review attempt")
     _check_isolation(scope)
-    return scope
+    if not completed_instances(unit.job.run_root, TAGGING_DOCUMENTS.job):
+        return scope  # The scope already names security tagging as a missing producer.
+    return with_file_owners(scope, [item.path for item in unit.job.inputs(TAGGING_DOCUMENTS)])
 
 
 def _excluded(scope: AcceptedScope) -> set[str]:

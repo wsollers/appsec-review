@@ -66,6 +66,13 @@ class Scope:
     def component_for(self, path):
         return self.components[0] if self.source_for(path) else None
 
+    def owns(self, component_id, path):
+        component = self.component_for(path)
+        return component is not None and component.component_id == component_id
+
+    def shared_owners(self, component_id, paths):
+        return ()
+
     def build_unit_for(self, path):
         return self.build_units[0] if self.source_for(path) else None
 

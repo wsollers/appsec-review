@@ -272,6 +272,22 @@ project that cannot be read, is not valid XML, lists no source file, or lists fi
 The job does not read source lists from CMake, Make, Meson or `compile_commands.json`. Components of those builds use the
 folder rule only.
 
+**The review uses the same owners.** `job_inference_security_review` reads the saved lists and the target classes from
+the tagging documents, so a lead or a code area in a listed file reaches the tags of the project that lists it. The
+hunt plan, the review units, the packages and the scoring all use this answer.
+
+- A file with several owners is reviewed once, under the most exposed owner. The order is `target:network-service`,
+  `target:web-api`, `target:mobile`, `target:cli`, no known class, `target:library`, `target:build-tooling`,
+  `target:test-only`. Equal owners are ordered by the closest folder, then by identifier.
+- The other owners stay visible: up to eight are named in the context of the unit and of the lead package. Scoring reads
+  the tags of all owners. OWASP control evidence of another owner on the file is filed with the reviewed component.
+- A file without an owner in the lists keeps the component with the closest folder.
+- A run whose tagging documents have no source lists uses folders only. Lists that do not match the accepted target,
+  catalog or ownership rules are not used, and the gap `security_tagging:project_sources` (`stale`) says why.
+
+The independent review club, target analysis planning, prioritization, change context and source history still use folders
+only.
+
 Every facet tag on a first-party file of component `C` is also assigned to `C` (`derived`, citing
 the file assignments, one record per tag). The target-class rules of section 2 then run over the
 component's tags and its build points, producing `target:*` assignments that cite the facet

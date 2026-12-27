@@ -412,6 +412,8 @@ def build_units(scope: AcceptedScope, collection: LeadCollection, *, unit_max_fi
             context: list[ContextEntry] = []
             if component_id in components:
                 context.append(context_entry(components[component_id].identity, "component"))
+            context.extend(context_entry(item.identity, "component")
+                           for item in scope.shared_owners(component_id, members))
             if build_unit_id in build_units:
                 context.append(context_entry(build_units[build_unit_id].identity, "build_unit"))
             context.extend(entry for path in members for entry in coverage_by_path.get(path, ()))

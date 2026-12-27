@@ -29,6 +29,8 @@ GAP_STATES = ("missing", "skipped", "failed", "unavailable", "partial", "stale",
 # Dependency scanner observation shards: the evidence-collection package scanners and dependency
 # intelligence's NVD CPE range lookup of corroborated native releases (``native-advisory``).
 DEPENDENCY_SHARDS = frozenset({"osv_scanner", "grype", "native-advisory"})
+# Other owners of a shared file named in a unit's context: common code can belong to tens of projects.
+MAX_SHARED_OWNERS = 8
 REFERENCE_QUERY_SETS = ("dependency_advisories", "reference_intelligence")
 
 
@@ -239,6 +241,9 @@ class AcceptedScope:
     selection: IndexSelection | None = None
     excluded_shards: tuple[Mapping[str, Any], ...] = ()
     _manifest: Mapping[str, Any] | None = field(default=None, repr=False)
+    # Accepted component owners of a path, most exposed first, as security tagging decided them with the
+    # project source lists. ``None``: the review has no such decision and the folder alone names the owner.
+    file_owners: Callable[[str], tuple[Component, ...]] | None = field(default=None, repr=False, compare=False)
 
     @property
     def view_identity(self) -> str:
@@ -263,8 +268,45 @@ class AcceptedScope:
     def select(self, predicate: Callable[[Mapping[str, Any]], bool]) -> tuple[Mapping[str, Any], ...]:
         return tuple(shard for shard in self.shards if predicate(shard))
 
-    def component_for(self, path: str | None) -> Component | None:
+    def folder_component_for(self, path: str | None) -> Component | None:
         return _longest(path, self.components, lambda item: item.root)
+
+    def components_for(self, path: str | None) -> tuple[Component, ...]:
+        """Every component that owns ``path``, most exposed first; the folder's component when nothing else does."""
+        owners = self.file_owners(path) if self.file_owners is not None and path is not None else ()
+        if owners:
+            return owners
+        folder = self.folder_component_for(path)
+        return (folder,) if folder is not None else ()
+
+    def component_for(self, path: str | None) -> Component | None:
+        """The one component a unit or package for ``path`` is filed under: the first of ``components_for``."""
+        return next(iter(self.components_for(path)), None)
+
+    def owns(self, component_id: str, path: str | None) -> bool:
+        """Whether a producer may name ``component_id`` for ``path``: one of its owners or its folder's component."""
+        folder = self.folder_component_for(path)
+        return (folder is not None and folder.component_id == component_id) or any(
+            item.component_id == component_id for item in self.components_for(path))
+
+    def review_components(self, component_id: str, path: str | None) -> tuple[str, ...]:
+        """Component ids to file evidence of ``component_id`` on ``path`` under.
+
+        A file of several components is reviewed once, under the first owner, so evidence that another owner
+        holds on it is filed there too.
+        """
+        owners = [item.component_id for item in self.components_for(path)]
+        return tuple(dict.fromkeys((component_id, owners[0]))) if component_id in owners else (component_id,)
+
+    def shared_owners(self, component_id: str, paths: Iterable[str]) -> tuple[Component, ...]:
+        """The other owners of ``paths``, most exposed first and bounded, for the reviewer's context."""
+        ranks: dict[Component, int] = {}
+        for path in paths:
+            for rank, item in enumerate(self.components_for(path)):
+                if item.component_id != component_id:
+                    ranks[item] = min(rank, ranks.get(item, rank))
+        return tuple(sorted(ranks, key=lambda item: (ranks[item], item.component_id, item.identity)))[
+            :MAX_SHARED_OWNERS]
 
     def build_unit_for(self, path: str | None) -> BuildUnit | None:
         return _longest(path, self.build_units, lambda item: item.root)

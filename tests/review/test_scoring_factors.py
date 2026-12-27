@@ -452,6 +452,9 @@ class FakeScope:
     def component_for(self, path):
         return self.components[0] if path and path.startswith("svc/") else None
 
+    def components_for(self, path):
+        return self.components if self.component_for(path) else ()
+
 
 def test_accepted_evidence_source_verifies_content_and_matches_tags() -> None:
     from appsec_review.review.evidence import _content_record
