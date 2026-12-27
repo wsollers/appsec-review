@@ -5,9 +5,15 @@ from __future__ import annotations
 from contextlib import closing
 from dataclasses import asdict, replace
 import hashlib
+import json
+import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
+import subprocess
+import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -27,9 +33,10 @@ from appsec_review.retrieval import (
 )
 from appsec_review.retrieval.index import IndexSelection, load_verified_manifest
 
-from appsec_review.storage import atomic_json, file_sha256
+from appsec_review.storage import FileLock, atomic_json, canonical_json, file_sha256, shard_receipts
+from appsec_review.storage import validation as validation_mod
 from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner, reference
-from appsec_review.storage.validation import validation_scope
+from appsec_review.storage.validation import observed_digest, validation_scope
 from tests.handoff_fixture import write_fixture_handoff
 
 TREE_SITTER = "job_tree_sitter_ast"
@@ -1078,3 +1085,205 @@ def test_relation_endpoints_resolve_through_the_narrow_indexes_a_shard_has(
     assert index_mod._resolve_external_endpoints(
         [copy], [("r", (entities[3].value, outside.value), "scope")]
     ) == {outside.value}
+
+
+def _receipt_run(tmp_path: Path) -> tuple[Path, Path, Path, str]:
+    """A run with a manifest of one sealed shard: its root, the shard, the manifest and its digest."""
+    root = tmp_path / "runs" / "2026-12-02-0020"
+    (tmp_path / "target").mkdir()
+    entities = [_symbol(f"receipt-{number}") for number in range(20)]
+    shard = _build_analysis_shard(root, "scope-a", entities, [
+        RelationRecord(RelationKind.DERIVED_FROM, left.value, right.value, True, 1.0)
+        for left, right in zip(entities, entities[1:])])
+    manifest = root / "data/indices/manifests/receipts.json"
+    write_manifest(manifest, run_id=root.name, target_snapshot=SNAPSHOT, target_root=tmp_path / "target",
+                   indexes=[shard])
+    return root, root / shard.relative_path, manifest, file_sha256(manifest)
+
+
+def _receipts(root: Path, kind: str) -> list[Path]:
+    return sorted((root / shard_receipts.RECEIPT_DIRECTORY / kind).glob("*.json"))
+
+
+@pytest.fixture
+def full_checks(monkeypatch) -> list[str]:
+    """Every full hash and full payload check of a shard. Each load without a scope is a fresh context."""
+    monkeypatch.setattr(shard_receipts, "RECEIPT_MIN_BYTES", 0)
+    monkeypatch.setattr(shard_receipts, "_SETTLED_NS", 0)
+    done: list[str] = []
+    hash_file, validate = validation_mod.file_sha256, index_mod._validate_payload_database
+
+    def hashing(path):
+        if Path(path).suffix == ".sqlite":
+            done.append("sha256")
+        return hash_file(path)
+
+    def validating(*args, **kwargs):
+        done.append("payload")
+        return validate(*args, **kwargs)
+
+    monkeypatch.setattr(validation_mod, "file_sha256", hashing)
+    monkeypatch.setattr(index_mod, "_validate_payload_database", validating)
+    return done
+
+
+def _rewrite(path: Path, *, resign: bool, **changes) -> None:
+    document = {**json.loads(path.read_bytes()), **changes}
+    if resign:
+        document.pop("content_sha256")
+        document["content_sha256"] = hashlib.sha256(canonical_json(document)).hexdigest()
+    path.write_bytes(canonical_json(document))
+
+
+@pytest.mark.parametrize(("change", "repeated"), [
+    ("nothing", []),
+    ("touched", ["sha256", "payload"]),
+    ("copied", ["sha256", "payload"]),
+    ("writable", ["sha256", "payload"]),
+    ("digest-validator", ["sha256"]),
+    ("payload-validator", ["payload"]),
+    ("hash-receipt-only", ["payload"]),
+    ("hash-receipt-as-payload", ["payload"]),
+    ("truncated", ["sha256", "payload"]),
+    ("edited-result", ["payload"]),
+    ("other-run", ["sha256", "payload"]),
+    ("linked", ["sha256", "payload"]),
+])
+def test_a_shard_check_counts_for_the_run_until_anything_differs(
+    tmp_path: Path, monkeypatch, full_checks: list[str], change: str, repeated: list[str]
+) -> None:
+    root, shard, manifest, sha = _receipt_run(tmp_path)
+    accepted = load_verified_manifest(root, manifest, sha)
+    assert full_checks == ["sha256", "payload"]
+    (hashed,), (checked,) = _receipts(root, "sha256"), _receipts(root, "payload")
+
+    if change == "touched":
+        os.utime(shard)
+    elif change == "copied":
+        shutil.copy2(shard, copy := shard.with_suffix(".copy"))
+        os.replace(copy, shard)
+    elif change == "writable":
+        shard.chmod(0o644)
+    elif change == "digest-validator":
+        monkeypatch.setattr(validation_mod, "DIGEST_VALIDATOR", "sha256/other")
+    elif change == "payload-validator":
+        monkeypatch.setattr(index_mod, "_payload_validator", lambda: "payload/other")
+    elif change == "hash-receipt-only":
+        checked.unlink()
+    elif change == "hash-receipt-as-payload":
+        shutil.copyfile(hashed, checked)
+    elif change == "edited-result":
+        _rewrite(checked, resign=False, result=[["rel", ["missing"], "scope-a"]])
+    for receipt in (hashed, checked):
+        if change == "truncated":
+            receipt.write_bytes(receipt.read_bytes()[:-9])
+        elif change == "other-run":
+            _rewrite(receipt, resign=True, run_id="2026-12-02-0021")
+        elif change == "linked":
+            receipt.rename(moved := receipt.with_suffix(".moved"))
+            receipt.symlink_to(moved)
+
+    full_checks.clear()
+    assert load_verified_manifest(root, manifest, sha) == accepted
+    assert full_checks == repeated
+    # The repeated check left a receipt that holds again, except for a file that can still be written.
+    full_checks.clear()
+    assert load_verified_manifest(root, manifest, sha) == accepted
+    with validation_scope(root):
+        assert observed_digest(root, shard) == accepted[0]["indexes"][0]["sha256"]
+    assert full_checks == ([*repeated, "sha256"] if change == "writable" else [])
+
+
+def test_a_failed_shard_check_leaves_no_receipt(tmp_path: Path, full_checks: list[str]) -> None:
+    root, shard, manifest, sha = _receipt_run(tmp_path)
+    document = json.loads(manifest.read_bytes())
+    good = shard.read_bytes()
+
+    misnamed = manifest.with_name("misnamed.json")
+    write_manifest(misnamed, run_id=root.name, target_snapshot=SNAPSHOT, target_root=tmp_path / "target",
+                   indexes=[IndexIdentity(**{**document["indexes"][0], "gaps": (), "shard_id": "scope-other"})])
+    for _ in range(2):
+        with pytest.raises(ValueError, match="index metadata mismatch"):
+            load_verified_manifest(root, misnamed, file_sha256(misnamed))
+    assert full_checks == ["sha256", "payload", "payload"] and not _receipts(root, "payload")
+
+    load_verified_manifest(root, manifest, sha)
+    status = shard.stat()
+    for receipt in (*_receipts(root, "sha256"), *_receipts(root, "payload")):
+        receipt.unlink()
+    shard.chmod(0o644)
+    shard.write_bytes(good[:-1] + bytes([good[-1] ^ 1]))
+    os.utime(shard, ns=(status.st_atime_ns, status.st_mtime_ns))
+    shard.chmod(0o444)
+    for _ in range(2):
+        with pytest.raises(ValueError, match="mismatch"):
+            load_verified_manifest(root, manifest, sha)
+    assert not _receipts(root, "sha256") and not _receipts(root, "payload")
+
+
+_LOAD_IN_A_PROCESS = """
+import os, sys, time
+from pathlib import Path
+from appsec_review.retrieval import index
+from appsec_review.storage import shard_receipts, validation
+root, manifest, sha, log = sys.argv[1:]
+shard_receipts.RECEIPT_MIN_BYTES = shard_receipts._SETTLED_NS = 0
+out = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+def slow(name, check):
+    def run(*args, **kwargs):
+        if name == "payload" or Path(args[0]).suffix == ".sqlite":
+            os.write(out, name.encode() + b" ")
+            time.sleep(0.5)
+        return check(*args, **kwargs)
+    return run
+validation.file_sha256 = slow("sha256", validation.file_sha256)
+index._validate_payload_database = slow("payload", index._validate_payload_database)
+print("ready", flush=True)
+sys.stdin.readline()
+index.load_verified_manifest(Path(root), Path(manifest), sha)
+"""
+
+
+def test_processes_that_load_an_index_together_check_it_once(tmp_path: Path) -> None:
+    root, _, manifest, sha = _receipt_run(tmp_path)
+    log = tmp_path / "checks.log"
+    loaders = [subprocess.Popen([sys.executable, "-c", _LOAD_IN_A_PROCESS, str(root), str(manifest), sha, str(log)],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) for _ in range(3)]
+    for loader in loaders:
+        assert loader.stdout.readline() == "ready\n"
+    for loader in loaders:
+        loader.stdin.write("\n")
+        loader.stdin.flush()
+    for loader in loaders:
+        loader.communicate(timeout=8)
+        assert loader.returncode == 0
+    assert log.read_text().split() == ["sha256", "payload"]
+
+
+def test_a_dead_or_hanging_check_does_not_block_the_next_one(
+    tmp_path: Path, monkeypatch, full_checks: list[str]
+) -> None:
+    root, _, manifest, sha = _receipt_run(tmp_path)
+    load_verified_manifest(root, manifest, sha)
+    (hashed,), (checked,) = _receipts(root, "sha256"), _receipts(root, "payload")
+    lock = hashed.with_name(hashed.name + ".lock")
+    hashed.unlink()
+    holder = subprocess.Popen(
+        [sys.executable, "-c", "import sys, time; from pathlib import Path; from appsec_review.storage import FileLock\n"
+         "FileLock(Path(sys.argv[1])).__enter__(); print('held', flush=True); time.sleep(60)", str(lock)],
+        stdout=subprocess.PIPE, text=True)
+    assert holder.stdout.readline() == "held\n"
+    holder.kill()
+    holder.communicate()
+    full_checks.clear()
+    started = time.monotonic()
+    load_verified_manifest(root, manifest, sha)
+    assert full_checks == ["sha256"] and time.monotonic() - started < 2
+
+    # One that lives on without finishing is waited for only for a bounded time.
+    monkeypatch.setattr(shard_receipts, "_WAIT_BASE_SECONDS", 0.3)
+    checked.unlink()
+    full_checks.clear()
+    with FileLock(checked.with_name(checked.name + ".lock")):
+        load_verified_manifest(root, manifest, sha)
+    assert full_checks == ["payload"] and len(_receipts(root, "payload")) == 1
