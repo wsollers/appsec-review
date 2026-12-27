@@ -276,6 +276,7 @@ class _Step:
         self.places: list[list[tuple[int, int]]] = []       # per item: its functions, as (build, number)
         self.missing: list[bool] = []                       # per item: a build has no function there, and nobody knows why
         self.raised: list[set[Subject]] = [set() for _ in items]
+        self.gap_steps: set[Subject] = set()                # not asked about: only items that a gap keeps in wait for them
         self.questions: dict[str, _Question] = {}
         self.by_subject: dict[Subject, _Question] = {}
         self.rounds = 0
@@ -334,22 +335,26 @@ class _Step:
         return changed
 
     def _open_steps(self) -> dict[Subject, tuple[int, set[int]]]:
-        """The steps the items wait for that nobody asked about yet: level and items."""
+        """The steps nobody asked about yet that settle something: level and the items without a gap that wait for it."""
         wanted: dict[Subject, tuple[int, set[int]]] = {}
         steps: dict[tuple[int, int], tuple[Subject, int] | None] = {}
         for number, places in enumerate(self.places):
             if self._reached(number):
                 continue
+            kept_in = self._gaps(number)                    # whatever the answer, this item goes on
             for place in places:
                 if place not in steps:
                     steps[place] = self._open_step(*place)
                 if (found := steps[place]) is not None:
                     subject, level = found
                     self.raised[number].add(subject)
-                    if subject not in self.by_subject:
+                    if kept_in:
+                        self.gap_steps.add(subject)
+                    elif subject not in self.by_subject:
                         before, waiting = wanted.get(subject, (level, set()))
                         waiting.add(number)
                         wanted[subject] = min(before, level), waiting
+        self.gap_steps -= {*wanted, *self.by_subject}
         return wanted
 
     def _open_step(self, at: int, function: int) -> tuple[Subject, int] | None:
@@ -633,7 +638,7 @@ class _Step:
         self.estimate = {
             "schema": ESTIMATE, "items": len(self.items), "states": {state: states[state] for state in RESULTS},
             "items_not_reached": sum(not self._reached(number) for number in range(len(self.items))),
-            "items_kept_in_by_gaps": gaps,
+            "items_kept_in_by_gaps": gaps, "steps_only_for_items_with_gaps": len(self.gap_steps),
             "level_1_questions": {kind: sum(question.kind == kind for question in questions) for kind in (HAND_BACK, CALL)},
             "level_1_without_source": len(questions) - len(asked),
             "level_1_calls": calls, "level_1_calls_with_all_second_looks": 2 * calls,
@@ -643,8 +648,9 @@ class _Step:
                     "stored cost nothing."}
         _publish(self._beside("estimate.json"), [self.estimate], indent=2)
         self.log(f"reachability questions: {len(self.items)} items, {states['unknown']} unknown, {gaps} of them kept in "
-                 f"by gaps; level 1 has {len(asked)} questions in about {calls} calls, at most {2 * calls} with second "
-                 f"looks; later levels depend on the answers; then at most {at_most} questions about single items")
+                 f"by gaps, which wait for {len(self.gap_steps)} more steps that aren't asked about; level 1 has "
+                 f"{len(asked)} questions in about {calls} calls, at most {2 * calls} with second looks; later levels "
+                 f"depend on the answers; then at most {at_most} questions about single items")
 
     def write(self, views: Sequence[View], started: float) -> dict[str, Any]:
         states: Counter[str] = Counter()
@@ -706,6 +712,7 @@ class _Step:
             "schema": SUMMARY, "enabled": self.settings.enabled, "items": len(self.items), "estimate": self.estimate,
             "states": {state: states[state] for state in STATES},
             "questions": {kind: dict(sorted(levels.items())) for kind, levels in kinds.items()}, "rounds": self.rounds,
+            "steps_only_for_items_with_gaps": len(self.gap_steps),
             "effects": dict(sorted(Counter(question.effect or question.status or "" for question in questions).items())),
             "answers": {answer: sum(look.get("answer") == answer for look in looks) for answer in ANSWERS},
             "citations_not_found": sum("given" in look for look in looks),

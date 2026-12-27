@@ -163,11 +163,25 @@ def test_an_answer_whose_citation_does_not_resolve_has_no_effect(tmp_path, line)
     ([], False, "parse0"),
     ([], True, "not_there"),
 ])
-def test_noes_do_not_set_aside_what_a_gap_keeps_in(tmp_path, gaps, complete, item):
+def test_nothing_is_asked_about_an_item_that_a_gap_keeps_in(tmp_path, gaps, complete, item):
     store = build(tmp_path / "a.sqlite", gaps=gaps, complete=complete)
-    decisions, summary = judge(store, Model(lambda *_: "no"), item)
-    assert states(decisions) == {item: KEPT}
-    assert summary["questions"]["item"] == {}
+    model = Model(lambda *_: "no")
+    decisions, summary = judge(store, model, item)
+    assert states(decisions) == {item: KEPT} and model.asked == []
+    assert summary["steps_only_for_items_with_gaps"] == (item == "parse0") == summary["estimate"]["steps_only_for_items_with_gaps"]
+    assert summary["estimate"]["items_kept_in_by_gaps"] == 1 and summary["estimate"]["level_1_calls"] == 0
+
+
+def test_a_step_is_asked_about_for_the_items_without_a_gap(tmp_path):
+    edges = [*CALLS, ("odd", "parse2", "direct_call"), ("parse2", "deeper", "pointer_call")]
+    store = build(tmp_path / "a.sqlite", edges, gaps=[Gap("callers_not_recorded", function="odd")])
+    model = Model(lambda *_: "no")
+    decisions, summary = judge(store, model, "parse0", "parse2", "deeper")
+    assert states(decisions) == {"parse0": ASIDE, "parse2": KEPT, "deeper": KEPT}
+    assert model.asked == [("hand_back", "reader")] * 2 + [("item", "parse0")] * 2
+    assert set(decisions["parse2"]["judgments"]) < set(decisions["parse0"]["judgments"]) and decisions["parse2"]["judgments"]
+    rows = [json.loads(line) for line in (tmp_path / "decisions.judgments.jsonl").read_text().splitlines()]
+    assert [(row["kind"], row["items"]) for row in rows] == [("hand_back", 1), ("item", 1)]
 
 
 def test_a_no_about_source_that_was_not_shown_whole_does_not_count(tmp_path):

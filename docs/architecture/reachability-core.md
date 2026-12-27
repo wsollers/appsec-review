@@ -316,6 +316,8 @@ rounds:
 1. For each unknown item, find the first step on its best path that nobody proved. Many items share such a step, so it is
    asked about once. The question is either "does this function hand untrusted input on, and through what?" or "can this
    call happen?". It shows the functions' source and where the input comes from. Steps that most items wait for go first.
+   An item that a gap keeps in stays in scope whatever the answer, so a step that only such items wait for isn't asked
+   about; `steps_only_for_items_with_gaps` counts these steps.
 2. Give the answers to the core as judgments and sweep again. A yes about a function makes its callers the next step.
 3. Stop when a round changes no judgment. There is no limit on rounds or questions.
 4. An item that is still unknown, and that no gap keeps in, gets one question about its own function.
