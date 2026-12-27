@@ -41,6 +41,7 @@ SAST_LANES = ("lead", "hunt")
 SEVERITY_NOT_RATED = "severity not rated"
 REACHABILITY_UNKNOWN = "reachability unknown"
 REACHABLE_BY_MODEL = "reachable by model judgement"
+RATING_BASES = ("model", "cvss")
 #: Where the records of leads without a package are written.
 LEAD_SCOPE = "lead-triage"
 #: The states of a reachability decision, and what each one decides.
@@ -69,8 +70,8 @@ LABELS: Mapping[Outcome, str] = {
     Outcome.NOT_REACHABLE: "not reachable",
     Outcome.NO_INPUT_PATH: "no input path found (model-judged)",
 }
-# How far an issue got before it was set aside.
-_PROGRESS = {Outcome.BELOW_SEVERITY: 0, Outcome.NOT_REACHABLE: 1, Outcome.NO_INPUT_PATH: 2, Outcome.PASSED: 3}
+#: How far an issue got before it was set aside.
+PROGRESS = {Outcome.BELOW_SEVERITY: 0, Outcome.NOT_REACHABLE: 1, Outcome.NO_INPUT_PATH: 2, Outcome.PASSED: 3}
 
 
 # ------------------------------------------------------------------------------------------------
@@ -79,16 +80,25 @@ _PROGRESS = {Outcome.BELOW_SEVERITY: 0, Outcome.NOT_REACHABLE: 1, Outcome.NO_INP
 
 @dataclass(frozen=True, slots=True)
 class Rating:
-    """The severity range of an issue. An end that names no severity is None; without both it isn't rated."""
+    """The severity range of an issue. An end that names no severity is None; without both it isn't rated.
+
+    ``basis`` is ``model``, or ``cvss`` for a published CVSS score that no model judged. ``lines`` are the source
+    lines (``path:line``) that the model named for its rating.
+    """
 
     floor: str | None = None
     ceiling: str | None = None
     model: str = ""
     reason: str = ""
+    lines: tuple[str, ...] = ()
+    basis: str = "model"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "floor", severity_level(self.floor))
         object.__setattr__(self, "ceiling", severity_level(self.ceiling))
+        object.__setattr__(self, "lines", tuple(self.lines))
+        if self.basis not in RATING_BASES:
+            raise ValueError(f"unknown basis of a rating: {self.basis!r}")
 
     @property
     def rated(self) -> bool:
@@ -110,7 +120,8 @@ class Rating:
         return vetting.admits(self.floor, self.ceiling)
 
     def view(self) -> dict[str, Any]:
-        return {"floor": self.floor, "ceiling": self.ceiling, "model": self.model, "reason": self.reason}
+        return {"floor": self.floor, "ceiling": self.ceiling, "model": self.model, "reason": self.reason,
+                "lines": list(self.lines), "basis": self.basis}
 
 
 NOT_RATED = Rating()
@@ -174,7 +185,7 @@ class Reachability:
         return cls(**{key: tuple(value) if isinstance(value, list) else value for key, value in view.items()})
 
 
-_STEP = ("path", "line", "name", "edge", "certain", "via", "call_path", "call_line")
+_STEP = ("path", "line", "name", "edge", "certain", "judged", "via", "call_path", "call_line")
 
 
 def _best_path(answer: Mapping[str, Any]) -> dict[str, Any]:
@@ -324,7 +335,7 @@ def _merged(issue_id: str, group: list[IssueRecord]) -> IssueRecord:
     """The one record of an issue. It goes on if any proposal of it does; a claim goes before a lead it names."""
     def order(record: IssueRecord) -> tuple[Any, ...]:
         upper = record.rating.upper
-        return (record.is_lead, -_PROGRESS[record.outcome], upper is None,
+        return (record.is_lead, -PROGRESS[record.outcome], upper is None,
                 SEVERITY_LEVELS.index(upper) if upper else 0, REACHABILITY_UNKNOWN in record.marks,
                 REACHABLE_BY_MODEL in record.marks, LANES.index(record.lane), record.package_id)
     named = {lead for item in group for lead in item.leads} | {item.issue_id for item in group if item.is_lead}
@@ -341,6 +352,7 @@ class _Counts:
         self.outcomes: Counter[str] = Counter()
         self.marks: Counter[str] = Counter()
         self.severity: Counter[str] = Counter()
+        self.from_cvss = 0
         self.reached: Counter[str] = Counter()
         self.basis: Counter[str] = Counter()
         self.reasons: Counter[str] = Counter()
@@ -348,8 +360,10 @@ class _Counts:
 
     def add(self, record: IssueRecord) -> None:
         self.outcomes[record.outcome.value] += 1
-        self.marks.update(record.marks)
+        if record.outcome is Outcome.PASSED:
+            self.marks.update(record.marks)
         self.severity[record.rating.upper or "not_rated"] += 1
+        self.from_cvss += record.rating.rated and record.rating.basis == "cvss"
         if record.outcome is Outcome.BELOW_SEVERITY:
             return
         reached = record.reachability or Reachability.from_decision(None)
@@ -369,7 +383,8 @@ class _Counts:
             "steps": {
                 "severity": {"in": total, "passed": total - below, Outcome.BELOW_SEVERITY.value: below,
                              "by_severity": {level: self.severity[level]
-                                             for level in (*SEVERITY_LEVELS, "not_rated")}},
+                                             for level in (*SEVERITY_LEVELS, "not_rated")},
+                             "from_cvss": self.from_cvss},
                 "reachability": {"in": total - below,
                                  **{state: self.reached[state] for state in REACHABILITY_STATES},
                                  "basis": dict(sorted(self.basis.items())),
@@ -394,14 +409,15 @@ def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings
     try:
         connection.execute("PRAGMA journal_mode=OFF")
         connection.execute("PRAGMA synchronous=OFF")
-        connection.execute("CREATE TABLE issue (issue_id TEXT, lane TEXT, package_id TEXT, lead_id TEXT, "
-                           "record BLOB, PRIMARY KEY (issue_id, lane, package_id, lead_id)) WITHOUT ROWID")
+        # ``row`` keeps every record of an issue, also two of one package: the best of them decides.
+        connection.execute("CREATE TABLE issue (issue_id TEXT, lane TEXT, package_id TEXT, lead_id TEXT, row INTEGER, "
+                           "record BLOB, PRIMARY KEY (issue_id, lane, package_id, lead_id, row)) WITHOUT ROWID")
         connection.execute("CREATE TABLE named (lead_id TEXT, claim_id TEXT, PRIMARY KEY (lead_id, claim_id)) "
                            "WITHOUT ROWID")
         connection.execute("BEGIN")
-        for record, line in _written_rows(rows):
-            connection.execute("INSERT OR REPLACE INTO issue VALUES (?, ?, ?, ?, ?)", (
-                record.issue_id, record.lane, record.package_id, record.issue_id if record.is_lead else "", line))
+        for row, (record, line) in enumerate(_written_rows(rows)):
+            connection.execute("INSERT INTO issue VALUES (?, ?, ?, ?, ?, ?)", (
+                record.issue_id, record.lane, record.package_id, record.issue_id if record.is_lead else "", row, line))
             connection.executemany("INSERT OR IGNORE INTO named VALUES (?, ?)", (
                 (lead, record.issue_id) for lead in record.leads))
         connection.execute("UPDATE issue SET issue_id = (SELECT MIN(claim_id) FROM named WHERE lead_id = issue.lead_id)"
@@ -412,7 +428,7 @@ def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings
 
         def merged_rows() -> Iterator[bytes]:
             stored = connection.execute(
-                "SELECT issue_id, record FROM issue ORDER BY issue_id, lane, package_id, lead_id")
+                "SELECT issue_id, record FROM issue ORDER BY issue_id, lane, package_id, lead_id, row")
             for issue_id, group in groupby(stored, key=lambda row: row[0]):
                 found = [IssueRecord.from_view(json.loads(row[1])) for row in group]
                 for item in found:
@@ -517,14 +533,15 @@ def frozen_vetting(run_root: Path) -> VettingSettings:
     from appsec_review.graph.settings import run_configuration
     from appsec_review.jobs.artifacts import SCORES_AND_FINDINGS
 
-    accepted = _files(run_root, SCORES_AND_FINDINGS)
+    accepted = artifact_files(run_root, SCORES_AND_FINDINGS)
     claim = accepted[SCORES_FILE].parents[2] / "claim.json" if SCORES_FILE in accepted else None
     revision = json.loads(claim.read_bytes()).get("resolved_config_sha256") if claim and claim.is_file() else None
     document = run_configuration(Path(run_root), revision) or {}
     return parse_vetting(document.get("vetting", {"severities": SEVERITY_LEVELS}))
 
 
-def _files(source: Any, artifact: Artifact) -> dict[str, Path]:
+def artifact_files(source: Any, artifact: Artifact) -> dict[str, Path]:
+    """The accepted files of an artifact by their name in it. ``source`` is a job context or a run root."""
     found = (resolve_artifact_inputs(Path(source), artifact) if isinstance(source, (str, Path))
              else source.inputs(artifact))
     return {item.relative_path: item.path for item in found}
@@ -541,10 +558,10 @@ class _Stream:
         # Not the reading job's own setting: a run can get a new configuration between two jobs, and all of
         # them have to agree on the issues that go on.
         self.vetting = vetting or frozen_vetting(self.run_root)
-        self.gate = _files(source, ISSUE_GATE)
-        self.ledger = _files(source, CLAIM_LEDGER)
-        self.scores = _files(source, SCORES_AND_FINDINGS)
-        self.club = _files(source, INDEPENDENT_CLUB_VERIFICATION)
+        self.gate = artifact_files(source, ISSUE_GATE)
+        self.ledger = artifact_files(source, CLAIM_LEDGER)
+        self.scores = artifact_files(source, SCORES_AND_FINDINGS)
+        self.club = artifact_files(source, INDEPENDENT_CLUB_VERIFICATION)
 
     @property
     def has_gate(self) -> bool:
@@ -661,18 +678,23 @@ def vetted_issues(source: Any, *, vetting: VettingSettings | None = None) -> Ite
     return _Stream(source, vetting).issues()
 
 
-def set_aside_issues(source: Any) -> Iterator[IssueRecord]:
-    """The issues that the gate set aside, sorted by id; none in a run without the gate."""
+def gate_records(source: Any) -> Iterator[IssueRecord]:
+    """Every record of the gate, sorted by id, for reports; none in a run without the gate."""
     from appsec_review.jobs.artifacts import ISSUE_GATE
 
-    path = _files(source, ISSUE_GATE).get(RECORDS_FILE)
-    if path is None:
-        return
+    path = artifact_files(source, ISSUE_GATE).get(RECORDS_FILE)
+    return read_records(path) if path else iter(())
+
+
+def read_records(path: Path) -> Iterator[IssueRecord]:
     with path.open("rb") as stream:
         for line in stream:
-            record = IssueRecord.from_view(json.loads(line))
-            if record.outcome is not Outcome.PASSED:
-                yield record
+            yield IssueRecord.from_view(json.loads(line))
+
+
+def set_aside_issues(source: Any) -> Iterator[IssueRecord]:
+    """The issues that the gate set aside."""
+    return (record for record in gate_records(source) if record.outcome is not Outcome.PASSED)
 
 
 def stream_totals(source: Any, *, vetting: VettingSettings | None = None) -> dict[str, Any]:

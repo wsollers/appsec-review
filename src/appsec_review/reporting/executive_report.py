@@ -47,6 +47,7 @@ from .lean_marks import (
     set_apart,
 )
 from .model import Box, Bullets, Cell, Document, Field, Fields, Heading, Para, Table
+from .review_scope import issue_box, owasp_box, summary_line
 from .technical_evidence import attack_path, citations, provider_scores, source_location, standards
 from .text import clean, metric_text
 from .tokens import BoxKind, STATUS_TONES
@@ -485,6 +486,7 @@ def _summary_blocks(
         Para(f"{counts['total']} finding packages: {counts['publishable']} publishable confirmed findings; "
              f"{counts['verification_backlog']} verification backlog; {counts['withheld']} withheld. "
              "Support alone does not establish a finding. Withholding is not a refutation."),
+        *([Para(f"Before vetting: {before}.")] if (before := summary_line(report)) else ()),
         Para(f"Selected outcomes across {accounting.get('claims_total', 'N/A')} recorded claims. "
              f"Insufficient evidence: {states.get('insufficient_evidence', 'N/A')}. "
              f"Explicit negatives (reviewed scope only) — contradicted: {states.get('contradicted', 'N/A')}; "
@@ -754,7 +756,7 @@ def _coverage_blocks(report: Mapping[str, Any], dossiers: Sequence[BoundDossier]
     if reachable is None:
         items.append(Para(SUPPLY_CHAIN_REACHABILITY_REASON, muted=True))
     return [Heading(1, "Coverage and limitations", "limitations"),
-            Box(BoxKind.GAP, "Accepted coverage", items=tuple(items))]
+            Box(BoxKind.GAP, "Accepted coverage", items=tuple(items)), *issue_box(report), *owasp_box(report)]
 
 
 def _reference_blocks(report: Mapping[str, Any], dossiers: Sequence[BoundDossier]) -> list[Any]:

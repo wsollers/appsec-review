@@ -50,9 +50,9 @@ def lead_record(name: str, *, rating: Rating = Rating("low", "low"), tool: str =
                   vetting=vetting)
 
 
-def _complete(attempt: Path) -> None:
+def complete(attempt: Path) -> None:
     write_instance_status(
-        attempt, run_id=attempt.parents[3].name, job_id=REVIEW, instance="default", attempt_id=attempt.name,
+        attempt, run_id=attempt.parents[3].name, job_id=attempt.parents[1].name, instance="default", attempt_id=attempt.name,
         terminal_status="SUCCEEDED", started_at="2026-01-01T00:00:00Z", completed_at="2026-01-01T00:00:01Z",
         duration_ms=1000)
     flip_current_symlink(attempt.parent, attempt.name)
@@ -70,7 +70,7 @@ def publish_vetted(run_root: Path, vetted: Iterable[Mapping[str, Any]]) -> None:
     """A finished review with :func:`write_vetted`'s outputs. May be repeated with other states."""
     attempt = run_root / "jobs" / REVIEW / "default" / "attempt_0001"
     write_vetted(attempt / "out", vetted)
-    _complete(attempt)
+    complete(attempt)
 
 
 @dataclass
@@ -171,7 +171,7 @@ class AcceptedReview:
                  "proposition": {}} for row in self.propositions]})
         if self.has_gate:
             merge_records(self.attempt, out / "issue_gate", vetting=self.vetting)
-        _complete(self.attempt)
+        complete(self.attempt)
         configuration = self.run_root / "data/configuration"
         if self.has_gate and not configuration.exists():
             atomic_json(configuration / "resolved.json", {"vetting": {"severities": list(self.vetting.severities)}})

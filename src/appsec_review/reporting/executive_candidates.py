@@ -46,6 +46,7 @@ from .model import (
     Table,
     Truncation,
 )
+from .review_scope import short_box
 from .tokens import STATUS_TONES, VERDICT_COLOR, BoxKind
 
 ReportDocument = Document
@@ -2023,7 +2024,7 @@ def build_executive_candidate_document(
         status_tone=tone,
         source_date_epoch=int(source_date_epoch),
         ledger_head=snapshot_head,
-        blocks=blocks,
+        blocks=(*blocks, *short_box(final_report)),
         named_gaps=concise_gaps,
         renderer=CANDIDATE_RENDERER,
         head_label="target snapshot",

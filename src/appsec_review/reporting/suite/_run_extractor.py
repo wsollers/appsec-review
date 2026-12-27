@@ -4242,6 +4242,33 @@ def _clean_tracker_stance(val: Any, isr_sealed: bool) -> str:
     return s
 
 
+def _set_aside_label(row: Mapping[str, Any]) -> str:
+    """What a lead is called that the filter before vetting set aside; empty for every other row."""
+    from appsec_review.review.issue_stream import LABELS, Outcome
+    from appsec_review.review.team_contracts import SAST_SET_ASIDE_PREFIX
+
+    stage = str(row.get("live_stage") or "")
+    if not stage.startswith(SAST_SET_ASIDE_PREFIX):
+        return ""
+    return f"Unclear: {LABELS[Outcome(stage.removeprefix(SAST_SET_ASIDE_PREFIX))]}"
+
+
+def _scope_notes(run_root: Path) -> list[str]:
+    """The totals of the filter before vetting and of the OWASP controls, for a run with a published review."""
+    from appsec_review.jobs.review_scope_view import review_scope
+    from appsec_review.reporting.review_scope import ATTACHED, summary_line
+    from appsec_review.review.models import IntegrityError
+    from appsec_review.runtime.artifacts import completed_instances
+
+    try:
+        if not completed_instances(run_root, "job_inference_security_review"):
+            return []
+        scope = review_scope(run_root)
+    except (IntegrityError, OSError, ValueError, KeyError) as exc:
+        return [f"How many issues were not examined further could not be read ({type(exc).__name__})."]
+    return [line for line in (summary_line({ATTACHED: scope}), scope["owasp"]["statement"]) if line]
+
+
 def extract_findings_bundle(
     run_root: Path,
     *,
@@ -4374,7 +4401,7 @@ def extract_findings_bundle(
         triage_label = {
             "real_issue": "Real issue",
             "not_an_issue": "Not an issue",
-            "unclear": "Unclear",
+            "unclear": _set_aside_label(sast) or "Unclear",
         }[triage_status]
 
         adjudicated_state = (
@@ -4748,7 +4775,8 @@ def extract_findings_bundle(
                 "title": f"{vclass} ({cwe})" if cwe != "Unmapped" else vclass,
                 "short_title": vclass,
                 "triage_status": triage,
-                "triage_label": {"real_issue": "Real issue", "not_an_issue": "Not an issue", "unclear": "Unclear"}[triage],
+                "triage_label": {"real_issue": "Real issue", "not_an_issue": "Not an issue",
+                                 "unclear": _set_aside_label(s) or "Unclear"}[triage],
                 "adjudicated_state": str(s.get("adjudicated_state") or ""),
                 "severity": sev,
                 "technical_severity": None,
@@ -4962,6 +4990,7 @@ def extract_findings_bundle(
             f"({summary['poc_compile_verified']} compile_verified), and live issue trackers."
         ),
         "Story points and effort buckets are deterministic triage estimates derived strictly from validation readiness and patch line churn.",
+        *_scope_notes(root),
     ])
 
     return {

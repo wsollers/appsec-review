@@ -67,6 +67,7 @@ from appsec_review.reporting.model import (
     Table,
     Truncation,
 )
+from appsec_review.reporting.review_scope import issue_box, issue_markdown
 from appsec_review.reporting.tokens import BoxKind
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.secret_redaction import redact_code_secrets, redact_prose_secrets
@@ -2366,6 +2367,9 @@ def render_detailed_markdown(report: Mapping[str, Any]) -> str:
             lines.append(f"- **`{_md_escape(lim['code'])}`**: {_md_escape(lim['reason'])}")
         lines.append("")
         sec_num += 1
+    if unexamined := issue_markdown(report, _md_escape, number=f"{sec_num}. "):
+        lines.extend(unexamined)
+        sec_num += 1
 
     def _emit_section(heading: str, items: Sequence[Mapping[str, Any]]) -> None:
         nonlocal sec_num
@@ -2910,6 +2914,8 @@ def build_report_document(
                 items=(Bullets(items=tuple(all_lim_lines[:32]), omitted=lim_cut),),
             )
         )
+
+    blocks.extend(issue_box(report))
 
     doc_sec = 2
 

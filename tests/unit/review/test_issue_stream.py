@@ -12,7 +12,8 @@ import pytest
 from appsec_review.config import VettingSettings, parse_vetting
 from appsec_review.review.issue_stream import (
     LEAD_SCOPE, REACHABILITY_STATES, REACHABILITY_UNKNOWN, REACHABLE_BY_MODEL, SEVERITY_NOT_RATED, IssueGateWriter, IssueRecord,
-    Rating, Reachability, filtered_by_id, filtered_issues, frozen_vetting, merge_records, set_aside_issues, stream_totals,
+    Rating, Reachability, filtered_by_id, filtered_issues, frozen_vetting, gate_records, merge_records, set_aside_issues,
+    stream_totals,
     vetted_issues,
 )
 from appsec_review.review.models import IntegrityError
@@ -57,8 +58,8 @@ def _core_answer(result: str, *builds: dict, **changes) -> dict:
 
 ROOT = {"kind": "untrusted_input", "basis": "call_path", "source": "network", "detail": "recv", "path": "net/io.cpp",
         "line": 12}
-STEP = {"path": "net/parse.cpp", "line": 40, "name": "parse", "edge": "direct_call", "certain": True, "via": None,
-        "call_path": "net/io.cpp", "call_line": 15}
+STEP = {"path": "net/parse.cpp", "line": 40, "name": "parse", "edge": "direct_call", "certain": True, "judged": None,
+        "via": None, "call_path": "net/io.cpp", "call_line": 15}
 
 
 def _decision(state: str, *builds: dict, **changes) -> dict:
@@ -167,6 +168,28 @@ def test_every_total_adds_up_and_names_its_reasons(tmp_path) -> None:
     assert reached["unknown_because"] == {"unresolved_calls": 1}
     assert total["marks"] == {SEVERITY_NOT_RATED: 1, REACHABLE_BY_MODEL: 1, REACHABILITY_UNKNOWN: 1}
     assert summary["sast"]["in"] == 5
+
+
+def test_a_cvss_score_stays_apart_from_a_models_rating(tmp_path) -> None:
+    judged = Rating("high", "high", "m", "writes past the end", ("src/a.c:7", "src/a.c:9"))
+    summary, found = _merge(tmp_path, gate_record("a", rating=judged),
+                            gate_record("b", rating=Rating("critical", "critical", basis="cvss")),
+                            gate_record("c", lane="club", rating=UNRATED))
+    ratings = {row["issue_id"]: IssueRecord.from_view(row).rating for row in found}
+    assert ratings[claim_id("a")] == judged and ratings[claim_id("b")].basis == "cvss"
+    assert [summary[name]["steps"]["severity"]["from_cvss"] for name in ("sast", "total")] == [1, 1]
+    with pytest.raises(ValueError, match="basis"):
+        Rating("high", basis="guess")
+
+
+def test_the_best_of_two_records_of_one_package_decides(tmp_path) -> None:
+    club = IssueGateWriter(tmp_path, "club")
+    for scope, reached in (("club@attempt-1", REACHABLE), ("club@attempt-2", NOT_REACHABLE)):
+        club.start(scope)
+        club.add(gate_record("a", lane="club", reachability=reached), scope)
+    summary, [row] = _merge(tmp_path)
+    assert (row["outcome"], [item["outcome"] for item in row["proposals"]]) == ("passed", ["passed", "not_reachable"])
+    assert (summary["total"]["in"], summary["proposals"]["in"]) == (1, 2)
 
 
 def test_a_repeated_package_replaces_only_its_own_rows(tmp_path) -> None:
@@ -283,7 +306,7 @@ def test_reports_get_the_rest(tmp_path) -> None:
     assert {issue.issue_id for issue in vetted_issues(root, vetting=HIGH_AND_ABOVE) if not issue.goes_on} == {
         claim_id(name) for name in ("medium-now", "set-aside", "club-medium")}
     totals = stream_totals(root, vetting=HIGH_AND_ABOVE)
-    assert totals["gate"]["total"]["in"] == 11
+    assert totals["gate"]["total"]["in"] == len(list(gate_records(root))) == 11
     assert totals["vetted"] == {
         "sast": {"in": 7, "goes_on": 5, "final_severity_below": 1, "set_aside_by_gate": 1, "without_gate_record": 1},
         "club": {"in": 2, "goes_on": 1, "final_severity_below": 1, "set_aside_by_gate": 0, "without_gate_record": 0}}
@@ -304,7 +327,7 @@ def test_an_older_review_stays_readable_with_its_own_setting(tmp_path) -> None:
     assert {issue.issue_id for issue in filtered_issues(root, vetting=HIGH_AND_ABOVE)} == {
         claim_id("high"), claim_id("club")}
     assert stream_totals(root)["gate"] == "not_in_this_run"
-    assert list(set_aside_issues(root)) == []
+    assert list(gate_records(root)) == list(set_aside_issues(root)) == []
 
 
 def test_every_job_reads_with_the_setting_of_the_review(tmp_path) -> None:

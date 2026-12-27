@@ -1,0 +1,49 @@
+"""The run metrics say, per step and source, what the filter before vetting let through and left out."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from appsec_review.observability.issue_gate import issue_gate_metrics
+from appsec_review.reporting.model import Box, Table
+from appsec_review.reporting.telemetry import TelemetryInputs
+from appsec_review.reporting.telemetry.overview import overview_sections
+from appsec_review.review.issue_stream import Rating
+from tests.issue_stream_support import AcceptedReview, every_case, lead_record
+
+
+def boxes(section: Any) -> list[Box]:
+    inputs = TelemetryInputs(
+        run_id="2026-11-02-0001", summary={"issue_gate": section}, summary_source="summary.json", summary_sha256=None,
+        events=(), events_sha256=None, torn_tail=False, run_started_at=None, run_ended_at=None,
+        completion_status="UNKNOWN", source_date_epoch=0, jobs=(), named_gaps=())
+    return [block for block in overview_sections(inputs) if getattr(block, "title", "") == "Filter before vetting"]
+
+
+def test_each_step_is_counted_for_the_leads_the_hunt_and_the_club(tmp_path: Path) -> None:
+    review = every_case(tmp_path / "2026-11-02-0001")
+    review.gate(lead_record("only_a_lead", rating=Rating("low", "low", basis="cvss")))
+    (box,) = boxes(json.loads(json.dumps(issue_gate_metrics(review.publish()))))
+    table = next(item for item in box.items if isinstance(item, Table))
+    # leads, hunt, SAST together, club, each issue once
+    assert {row[0].text.removeprefix("– "): tuple(int(cell.text) for cell in row[1:]) for row in table.rows} == {
+        "Issues scored": (9, 0, 9, 3, 11),
+        "severity not rated, went on": (1, 0, 1, 0, 1),
+        "severity from a CVSS score": (1, 0, 1, 0, 1),
+        "not vetted: severity below the setting": (2, 0, 2, 0, 2),
+        "Checked for reachability": (7, 0, 7, 3, 9),
+        "reachable": (4, 0, 4, 3, 6),
+        "reachable by model judgement": (1, 0, 1, 0, 1),
+        "reachability unknown, went on": (0, 0, 0, 0, 0),
+        "not reachable": (1, 0, 1, 0, 1),
+        "no input path found (model-judged)": (1, 0, 1, 0, 1),
+        "Went on to vetting": (5, 0, 5, 3, 7)}
+
+
+def test_a_run_without_the_filter_has_no_numbers_and_no_zeros(tmp_path: Path) -> None:
+    unfinished = issue_gate_metrics(tmp_path)
+    before_the_filter = issue_gate_metrics(AcceptedReview(tmp_path / "2026-11-02-0001").publish())
+    assert (unfinished["status"], before_the_filter["status"]) == ("review_not_published", "not_in_this_run")
+    for section in (unfinished, before_the_filter):
+        assert section["total"] is section["sast"] is section["lanes"] is None and not boxes(section)
