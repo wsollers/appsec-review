@@ -28,6 +28,7 @@ from appsec_review.retrieval.source_text import UTF_8, WINDOWS_1252, SourceEncod
 from appsec_review.review.dispositions import FIRST_PARTY
 from appsec_review.storage import canonical_json
 
+from .code_text import code_lines
 from .producers import AcceptedIndexes, Row, Scope, _evidence
 from .taxonomy import (
     COLLATION_NAMESPACES, FACET_NAMESPACES, TARGET_NAMESPACE, CapabilityRules, Vocabulary, assignment,
@@ -260,9 +261,16 @@ class _Collector:
             except UnicodeError:
                 self.gaps.append(f"collation:source_unread:{path}: source is not decodable text")
                 continue
+            texts = [line[3] for line in lines]
+            code = code_lines(texts) if any("code_only" in rule for rule in applicable) else texts
             for rule in applicable:
+                searched = code if "code_only" in rule else texts
+                requires = self.collation.requires.get(rule["id"], ())
+                if requires and not any(pattern.search(text) for text in searched for pattern in requires):
+                    continue
                 patterns = self.collation.patterns[rule["id"]]
-                hits = [line for line in lines if any(pattern.search(line[3]) for pattern in patterns)]
+                hits = [line for line, text in zip(lines, searched, strict=True)
+                        if any(pattern.search(text) for pattern in patterns)]
                 if not hits:
                     continue
                 number = hits[0][0]
