@@ -206,7 +206,9 @@ class Proposal:
             raise ValueError("a chain must be a simple ordered path of 2..8 adjudicated components")
         if tuple((edge.from_claim_id, edge.to_claim_id) for edge in self.edges) != tuple(zip(ids, ids[1:])):
             raise ValueError("chain edges must connect exactly the ordered components")
-        if self.chain_id != chain_identity(self.components, self.edges, self.objective, self.environment):
+        if self.chain_id not in (
+                chain_identity(self.components, self.edges, self.objective, self.environment),
+                _adjudicated_identity(self.components, self.edges, self.objective, self.environment)):
             raise ValueError("chain semantic identity does not match components, edges, objective and environment")
 
     @property
@@ -215,6 +217,23 @@ class Proposal:
 
 
 def chain_identity(components: Sequence[Component], edges: Sequence[Edge], objective: str, environment: str) -> str:
+    """The same chain keeps its identity in every attempt, so a model is asked about it in the same words.
+
+    An adjudication identity covers cell receipts and is new in each attempt; the proposal record binds it.
+    """
+    return _id("chain", {
+        "components": [{"claim_id": item.claim_id, "state": item.state.value} for item in components],
+        "edges": [edge.semantic() for edge in edges], "objective": objective, "environment": environment})
+
+
+def request_component(component: Component) -> dict[str, Any]:
+    """What a model is shown of a component: all but the adjudication identity, which differs per attempt."""
+    return {key: value for key, value in document(component).items() if key != "adjudication_id"}
+
+
+def _adjudicated_identity(components: Sequence[Component], edges: Sequence[Edge], objective: str,
+                          environment: str) -> str:
+    """The identity in the records of earlier releases, which stay readable."""
     return _id("chain", {
         "components": [{"claim_id": item.claim_id, "adjudication_id": item.adjudication_id} for item in components],
         "edges": [edge.semantic() for edge in edges], "objective": objective, "environment": environment})

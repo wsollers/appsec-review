@@ -75,7 +75,8 @@ renderer-neutral document. Missing or unreadable artifacts become **named gaps**
   (task and tools, the model's retrieve requests, the application's result rows, denials and tool
   errors returned as feedback, the final answer, tokens and model per turn); the *outcome* (claims
   with relations and state transitions, cell outcomes, ledger gaps).
-- Sources: `final-report.json`, the assembled and review packages, `data/inference-recordings`, the
+- Sources: `final-report.json`, the assembled and review packages, `data/inference-recordings`
+  (only files of the mode `record`, which hold the requests), the
   review ledger shards and the cell receipts of `job_inference_security_review`.
 
 The diagnostic reader can select matching files across attempts; it is not the final gate's

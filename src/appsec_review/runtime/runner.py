@@ -1218,6 +1218,10 @@ class JobRunner:
                     job_id=job.job_id,
                     repository_root=self.config.runtime.repository_root,
                     target_root=context.target_root,
+                    run_id=context.run_id,
+                    attempt_id=context.attempt_id,
+                    unit_id=unit.unit_id,
+                    events=context.events.write,
                 ),
             ):
                 salvaged = dict(
@@ -1323,6 +1327,10 @@ class JobRunner:
                     job_id=job.job_id,
                     repository_root=self.config.runtime.repository_root,
                     target_root=context.target_root,
+                    run_id=context.run_id,
+                    attempt_id=context.attempt_id,
+                    unit_id=unit.unit_id,
+                    events=context.events.write,
                 ),
                 operation_span(context.events, f"unit.{unit.unit_id}"),
             ):
@@ -1613,6 +1621,9 @@ class JobRunner:
                     job_id=job.job_id,
                     repository_root=self.config.runtime.repository_root,
                     target_root=context.target_root,
+                    run_id=context.run_id,
+                    attempt_id=context.attempt_id,
+                    events=context.events.write,
                 ),
             ):
                 raw = job.handler(context)

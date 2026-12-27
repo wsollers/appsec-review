@@ -60,6 +60,13 @@ agents that inspect or change the repository. It is not a prompt for review work
 - **Job is the atomic recovery boundary.** Keep successful jobs' accepted outputs. Rerun failed
   jobs as a whole and invalidate affected downstream outputs. Do not salvage individual cells
   or pools or use heuristic partial recovery.
+- **One exception, for paid answers:** a restarted attempt may use answers already paid for in the
+  same run when the request is exactly identical. Cell, unit and receipt outputs are still never
+  carried over; the job still runs and validates everything as a whole. New runs always start fresh.
+  Failed, refused and invalid answers always go to the provider again, and so do all calls if the
+  recordings belong to another run ID. An invalid answer is replayed only as a step of a conversation
+  that went on to a valid answer, or that was still open at the stop, and never accepted as a result. See
+  [Reusing paid answers](docs/operations/recovery-repair.md#reusing-paid-answers-after-a-restart).
 - If a job is too coarse, split it into explicit jobs with defined inputs, outputs, and
   success/failure boundaries. Guarded cell revalidation is not a recovery mechanism.
 - Before planning a retry, resume, or replacement run, read

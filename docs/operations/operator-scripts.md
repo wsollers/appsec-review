@@ -156,8 +156,9 @@ without inference. It does not call Claude or borrow the GitHub CLI account. Fol
 [separate-account setup](model-profiles.md#copilot-with-a-separate-github-identity) to sign in.
 
 `--target` takes a name under `targets/` or a container path (`/opt/app/targets/...`); `--overlay`
-takes a capacity overlay file under `test/acceptance` (or `none`); `--recording` is `record`, `replay`
-or `off`; `--profile` is `dev` (default), `prod`, `copilot-dev`, `copilot-prod`, `copilot-carbon-prod`,
+takes a capacity overlay file under `test/acceptance` (or `none`); `--recording` is `reuse` (a restarted job
+uses the answers already paid for in the same run), `renew` (it asks everything again), `record`, `replay` or
+`off`, see [Reusing paid answers](recovery-repair.md#reusing-paid-answers-after-a-restart); `--profile` is `dev` (default), `prod`, `copilot-dev`, `copilot-prod`, `copilot-carbon-prod`,
 `copilot-prod-astra-6.2`, `copilot-prod-opus-5.5`, `copilot-dev-astra-6.2`, `copilot-dev-gemini`, `copilot-dev-opus-5.5` or `wsollers1-dev`. `--cbmc` and `--no-cbmc` (`-Cbmc` / `-NoCbmc`) set `APPSEC_REVIEW_CBMC=true|false` so the
 code-location includes or omits `job_cbmc_analysis` when compiling `wave1_review` (disabled by
 default). `--esbmc` and `--no-esbmc` (`-Esbmc` / `-NoEsbmc`) do the same for `job_esbmc_analysis` through

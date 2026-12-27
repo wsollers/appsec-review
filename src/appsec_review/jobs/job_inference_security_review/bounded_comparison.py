@@ -10,7 +10,7 @@ from appsec_review.guidance.compose import compose_comparison_bundle, pin_bundle
 from appsec_review.inference import ModelOutputError, ReviewModelRequest
 from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, FailureCategory, ProviderError
 from appsec_review.inference.execution import CallContext, Execution
-from appsec_review.inference.recording import MODE_ENVIRONMENT
+from appsec_review.inference.recording import MODE_ENVIRONMENT, answer_rejected
 from appsec_review.inference.refusal_fallback import with_refusals
 from appsec_review.inference.response_remediation import (
     emit_remediation_exhausted,
@@ -313,6 +313,7 @@ def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuesti
 
             val_exc = ModelOutputError(val_errors[0] if val_errors else "invalid bounded comparison answer shape")
             last_output_error = val_exc
+            answer_rejected()
             if eff_remediation <= 0 or safety.active():
                 raise val_exc
             diag = extract_output_fault_diagnostics(
@@ -383,11 +384,7 @@ def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuesti
                                   "served_provider": receipt.served_provider, "served_model": receipt.served_model}
             if execution.last_call_fallback is not None:
                 outcome["refusal_fallback"] = execution.last_call_fallback
-            if (receipt.dispatched and receipt.usage.source != "replay"
-                    and os.environ.get(MODE_ENVIRONMENT) == "record" and receipt.response_sha256 is None):
-                # Record mode can replay a previously saved exception without a ModelResult.
-                outcome["application_dispatched"] = outcome["dispatched_evidence_ids"] = None
-            elif receipt.dispatched and receipt.usage.source != "replay":
+            if receipt.dispatched and receipt.usage.source != "replay":
                 outcome["application_dispatched"] = True
                 outcome["dispatched_evidence_ids"] = sorted(rows)
     return outcome

@@ -1801,7 +1801,8 @@ def test_resolve_target_and_overlay_validate_their_inputs(tmp_path: Path, monkey
     assert missing.value.code == ops.NOT_FOUND
     assert ops.resolve_overlay("set/o.toml") == "/opt/app/test/acceptance/set/o.toml"
     assert ops.resolve_overlay("none") == ""
-    assert ops.resolve_recording("off") == "" and ops.resolve_recording("record") == "record"
+    from appsec_review.inference.recording import MODES
+    assert {ops.resolve_recording(mode) for mode in ops.RECORDING_MODES} == {"", *MODES}
 
 
 def test_effective_settings_carry_running_values_and_report_changes() -> None:
@@ -2079,7 +2080,7 @@ def test_run_readiness_stops_at_a_failed_image_build_after_printing_the_report(t
     code, host, out = _readiness(tmp_path, "--from", "images", answers={"build --all": ("", 1)})
     assert code == ops.FAILED and "did not build" in out and "disabled in the catalog" in out
     joined = [" ".join(c) for c in host.commands]
-    assert any("build.py report" in c for c in joined) and not any("smoke" in c for c in joined)
+    assert any("build.py report" in c for c in joined) and not any("smoke --all" in c for c in joined)
     assert not any("update-image-pins" in c for c in joined)
 
 

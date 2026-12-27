@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest
+from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRequest, recording
 from appsec_review.inference.errors import ProviderError
 from appsec_review.review.capability import CellCapability
 from appsec_review.retrieval.core import RetrievalIntegrityError
@@ -701,6 +701,41 @@ def test_input_tokens_reaching_85_percent_of_cap_sets_final_required_without_tru
     projected_turn = projected_infer.requests[1].transcript[-1]
     assert projected_turn["final_required"] is True
     assert projected_turn["responses"][0]["results"][0]["text"] == huge_blob
+
+
+def test_a_reused_answer_near_the_input_cap_leads_to_the_same_next_request(tmp_path: Path) -> None:
+    def second_request(name: str, **source):
+        infer = ScriptedInfer(
+            ModelResult({"schema": TURN_SCHEMA, **retrieve({"tool": "search", "parameters": {"query": "q1"}})},
+                        input_tokens=27_200, output_tokens=400, **source),
+            final(SINK),
+        )
+        run(tmp_path / name, infer, cell_spec=spec(max_input_tokens=32_000))
+        return infer.requests[1]
+
+    live = second_request("live")
+    assert live.transcript[-1]["final_required"] is True
+    assert second_request("reused", usage_source="replay", usage_unavailable_reason="recorded_replay") == live
+
+
+@pytest.mark.parametrize("last, asked", [(final(LEAD), 0), (final(OUTSIDE), 3)], ids=["repaired", "used-up"])
+def test_a_restarted_cell_reuses_invalid_answers_only_if_a_valid_one_came(tmp_path, monkeypatch, last, asked) -> None:
+    monkeypatch.setenv(recording.MODE_ENVIRONMENT, "reuse")
+    script = (retrieve({"tool": "search", "parameters": {"query": "q1"}}),
+              ModelOutputError("no object", raw_response="prose"), final(OUTSIDE), last)
+
+    def attempt(number: int, infer: ScriptedInfer):
+        with recording.unit_scope(run_root=tmp_path / "2026-10-12-0001", job_id="job_x", repository_root=None,
+                                  target_root=None, attempt_id=f"attempt_{number:04d}"):
+            return run(tmp_path / str(number), recording.recorded(infer), response_remediation_attempts=2)
+
+    first = attempt(1, ScriptedInfer(*script))
+    again = ScriptedInfer(*script[len(script) - asked:])
+    second = attempt(2, again)
+    assert len(again.requests) == asked and not again.script
+    assert (second.record.status, second.result, second.counts["turns"]) == (
+        first.record.status, first.result, first.counts["turns"])
+    assert first.record.status is (CellStatus.INVALID if asked else CellStatus.SUCCEEDED)
 
 
 def test_reuse_basis_replaces_manifest_and_package_identity_in_the_fingerprint() -> None:

@@ -1,30 +1,51 @@
-"""Immutable, run-owned model recordings; replay never calls a provider.
+"""Immutable, run-owned model recordings: a restarted attempt may use an answer already paid for.
 
-V2 uses closed error categories, strict bounded JSON and a recording-root identity. Ordinals
-are reserved at admission, not completion, and reset with each unit invocation. Re-entering a
-recording unit never silently appends to stale evidence. V1 successes remain readable; V1
-errors cannot establish exception semantics and are explicitly rejected.
+APPSEC_REVIEW_MODEL_RECORDING selects what happens to the model calls of a job unit:
 
-APPSEC_REVIEW_MODEL_RECORDING=record writes <run>/data/inference-recordings/<job>/<key>.<ordinal>.json.
-Replay reads APPSEC_REVIEW_MODEL_REPLAY_DIR; copy its recording-root.json with the job directories.
-The root identity cannot change mid-unit. Documents are at most 16 MiB, with finite JSON of depth
-64 and at most 200,000 values. Error messages are at most 4 KiB, raw output 2 MiB and rejected
-output 128 KiB. Explicit causes (not suppressed implicit contexts) have at most four levels;
-each error has at most eight 1-KiB notes. Unsupported/oversized evidence is rejected, not guessed
-or silently truncated. Only closed application error types are reconstructed.
+- empty: nothing is recorded or reused.
+- `reuse`: every answer is recorded, and a request that is exactly identical to one of an earlier
+  attempt of the same run, job and unit gets that answer instead of a provider call. Files hold the
+  answer and the request's hash: <run>/data/inference-recordings/<job>/<2 hex>/<key>.<ordinal>.json.
+- `renew`: like `reuse`, but no answer of an earlier attempt is used, now or by any later attempt.
+- `record`: like `reuse`, but each file also holds the full request, directly in the job folder,
+  for a replay elsewhere. A repeated request keeps its answer, so a replay sees one conversation.
+- `replay`: never calls a provider; reads APPSEC_REVIEW_MODEL_REPLAY_DIR and fails on any mismatch.
 
-Replay keeps historical usage, but marks it as replay (not new billable usage). Failed replay
-requests and diagnostic-write failures belong to the replaying run, not the immutable source.
+An answer that failed validation is reused only as a step of its conversation: the caller validates it
+again, rejects it again and builds the repair request itself, which is then looked up like any other.
+It is never accepted as a result. `<key>.<ordinal>.ended` next to the conversation's first invalid
+answer says how the conversation ended: `valid`, or `failed` when no valid answer came, and then the
+provider is asked again from that answer on. A missing or damaged mark means it was still open; its
+recorded steps are reused and the next one is asked live, as it would have been without the stop.
+
+A refusal, a timeout, a provider failure, an answer over a limit (`answer_rejected`), one that secret
+redaction changed, a damaged file, another run ID and a request whose rendered text differs always go
+to the provider.
+
+Outside `replay` recording never fails a model call: a fault is logged and counted, and the call goes
+on. The one exception is a `renew` that cannot be written down, which stops the unit before it calls.
+
+Documents are at most 16 MiB, with finite JSON of depth 64 and at most 200,000 values. Error messages
+are at most 4 KiB, raw output 2 MiB and rejected output 128 KiB. Explicit causes (not suppressed
+implicit contexts) have at most four levels; each error has at most eight 1-KiB notes. Unsupported or
+oversized evidence is not recorded, never guessed or silently truncated. Only closed application
+error types are reconstructed. V1 successes remain readable; V1 errors are explicitly rejected.
+
+A reused or replayed answer keeps its historical usage but is marked as replay, not new billable
+usage. Failed replay requests belong to the replaying run, not the immutable source.
 """
 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 import hashlib
+import itertools
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -41,15 +62,21 @@ from .errors import (
     SCHEMA_FAILURE_CLASSES, CopilotRoutingError, ExecutionContractError, ExecutionLimit, FailureCategory, ModelCancelled,
     ModelOutputError, ModelTimeout, PromptLimitExceeded, ProviderError, failure_category,
 )
-from .request import FixedTextRequest, Infer, ModelRequest, ModelResult, ReviewModelRequest
+from .cyber_filter import _ACTIVE_DISPATCH, is_json_embedded_cyber_refusal
+from .request import (
+    FixedTextRequest, Infer, ModelRequest, ModelResult, ReviewModelRequest, plan_wire, review_user_text,
+)
 from .usage import Usage, token_count
 
 MODE_ENVIRONMENT = "APPSEC_REVIEW_MODEL_RECORDING"
 REPLAY_ENVIRONMENT = "APPSEC_REVIEW_MODEL_REPLAY_DIR"
 RECORDINGS = Path("data") / "inference-recordings"
-SCHEMA = "appsec-review/model-recording/2"
+MODES = ("record", "reuse", "renew", "replay")
+SCHEMA = "appsec-review/model-recording/3"
+_PREVIOUS_SCHEMA = "appsec-review/model-recording/2"
 _LEGACY_SCHEMA = "appsec-review/model-recording/1"
-_ROOT_SCHEMA = "appsec-review/model-recording-root/2"
+_ROOT_SCHEMA = "appsec-review/model-recording-root/3"
+_PREVIOUS_ROOT_SCHEMA = "appsec-review/model-recording-root/2"
 _ROOT_FILE = "recording-root.json"
 _DOCUMENT_BYTES = 16 * 1024 * 1024
 _RESPONSE_BYTES = 2 * 1024 * 1024
@@ -58,6 +85,11 @@ _MESSAGE_BYTES = 4096
 _MAX_SEQUENCE = 10_000
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 _CODE = re.compile(r"[a-z][a-z0-9_.-]{0,127}\Z")
+_ATTEMPT = re.compile(r"attempt_([0-9]{1,9})\Z")
+_RECORDING_NAME = re.compile(r"([0-9a-f]{64})\.([0-9]{4})\.(json|rejected|ended)\Z")
+_UNRECORDED = "-"
+_RENEWED = "renewed"
+_REPORTED_FAULTS = 3
 
 
 class ModelReplayMiss(ExecutionContractError):
@@ -71,36 +103,213 @@ class ModelReplayMiss(ExecutionContractError):
 
 
 @dataclass
+class _Shard:
+    """The recordings of one key prefix as they were when this unit first asked for one of them."""
+
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    earlier: dict[str, list[tuple[int, Path]]] | None = None  # not used yet, oldest first
+    rejected: set[Path] = field(default_factory=set)
+    ended: set[Path] = field(default_factory=set)
+    following: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass
+class _Store:
+    directory: Path
+    origin: str
+    reusable: bool
+    first_attempt: int  # answers of attempts before this one were renewed
+    flat: dict[str, list[str]]
+    shards: dict[str, _Shard] = field(
+        default_factory=lambda: {f"{prefix:02x}": _Shard() for prefix in range(256)})
+
+
+@dataclass
+class _Conversation:
+    """A conversation that has met an invalid answer. Only its caller's thread changes it."""
+
+    first: Path | None  # the recording of its first invalid answer; the end mark goes next to it
+    invalid: str = _UNRECORDED  # `<key>.<ordinal>` of the latest one
+    last: str = "invalid"  # what the latest call gave: "invalid", "answer" or "failure"
+    decided: str | None = None
+    marked: str | None = None
+
+
+@dataclass
 class _Scope:
     run_root: Path
     job_id: str
     literals: tuple[tuple[str, str], ...]
+    run_id: str
+    attempt_id: str
+    unit_id: str
+    events: Callable[..., None] | None
     counts: Counter = field(default_factory=Counter)
     replay_root: Path | None = None
     origins: dict[Path, str | None] = field(default_factory=dict)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    store: _Store | None = None
+    calls: Counter = field(default_factory=Counter)
+    conversations: dict[str, _Conversation] = field(default_factory=dict)
+
+    def count(self, name: str) -> int:
+        with self.lock:
+            self.calls[name] += 1
+            return self.calls[name]
+
+    def event(self, name: str, **fields: Any) -> None:
+        if self.events is None:
+            return
+        try:
+            self.events(name, unit_id=self.unit_id, **fields)
+        except Exception:
+            _LOG.warning("model recording event %s could not be written", name)
+
+    def fault(self, name: str, error: BaseException) -> None:
+        if self.count(name) <= _REPORTED_FAULTS:
+            cause = error.__cause__ or error
+            detail = f"{type(cause).__name__}: {getattr(cause, 'strerror', None) or error}"
+            self.event("MODEL_RECORDING_FAULT", fault=name, reason=detail[:256])
 
 
-_scope: _Scope | None = None
+_scope: ContextVar[_Scope | None] = ContextVar("model_recording_scope", default=None)
+_active: list[_Scope] = []
 _lock = threading.Lock()
+_answer = threading.local()
+_direct = itertools.count()
+_LOG = logging.getLogger(__name__)
 
 
 @contextmanager
 def unit_scope(*, run_root: Path, job_id: str, repository_root: Path | None,
-               target_root: Path | None) -> Iterator[None]:
-    """One process owns one unit; its worker threads share admission ordinals."""
-    global _scope
+               target_root: Path | None, run_id: str | None = None, attempt_id: str = "-",
+               unit_id: str = "-", events: Callable[..., None] | None = None) -> Iterator[None]:
+    """The calls of one unit and of the pools it starts. Units may overlap in one process."""
     if not isinstance(job_id, str) or not _IDENTIFIER.fullmatch(job_id):
         raise ExecutionContractError("invalid model recording job identity")
     run_root = Path(run_root).resolve()
     literals = [(str(run_root), "<run>")]
     literals += [(str(Path(root).resolve()), placeholder) for root, placeholder in
                  ((target_root, "<target>"), (repository_root, "<repo>")) if root is not None]
-    previous = _scope
-    _scope = _Scope(run_root, job_id, tuple(sorted(literals, key=lambda item: -len(item[0]))))
+    scope = _Scope(run_root, job_id, tuple(sorted(literals, key=lambda item: -len(item[0]))),
+                   run_id or run_root.name, attempt_id, unit_id, events)
+    mode = os.environ.get(MODE_ENVIRONMENT, "")
+    if mode == "renew":
+        _renew(scope)
+    token = _scope.set(scope)
+    with _lock:
+        _active.append(scope)
+    stopped = False
     try:
         yield
+    except BaseException as error:
+        stopped = not isinstance(error, Exception) or failure_category(error) is FailureCategory.CANCELLED
+        raise
     finally:
-        _scope = previous
+        _scope.reset(token)
+        with _lock:
+            _active[:] = [item for item in _active if item is not scope]
+        for name in () if stopped else list(scope.conversations):
+            _settle(scope, name)
+        if scope.calls:
+            scope.event("MODEL_RECORDING_SUMMARY", mode=mode, **{name: scope.calls[name] for name in (
+                "live", "reused", "recorded", "not_recorded", "invalid", "rejected", "damaged",
+                "conversations_asked_again")})
+
+
+def _current() -> _Scope | None:
+    """The unit of this call. A thread without a context can belong only to a unit that runs alone."""
+    scope = _scope.get()
+    if scope is None:
+        with _lock:
+            scope = _active[0] if len(_active) == 1 else None
+    return scope
+
+
+def answer_rejected(reason: str = "invalid") -> None:
+    """The caller of the last answer in this thread found it unusable.
+
+    `invalid` failed validation and stays a step of its conversation. `refused` is a refusal and
+    `limit` broke a cap or deadline: no later attempt may use those.
+    """
+    last = getattr(_answer, "last", None)
+    if last is None:
+        return
+    _answer.last = None
+    scope, path, name = last
+    if reason == "invalid":
+        _invalid(scope, name, path)
+        return
+    scope.count("rejected")
+    if name in scope.conversations:
+        scope.conversations[name].last = "failure"
+    if path is not None:
+        try:
+            _publish_bytes(path.with_suffix(".rejected"), f"{reason}\n".encode())
+        except Exception as error:
+            if not isinstance(error.__cause__, FileExistsError):
+                scope.fault("not_marked", error)
+
+
+def conversation_started() -> None:
+    """A new conversation starts in this thread; nothing it reports may reach back to the one before."""
+    current = getattr(_answer, "conversation", None)
+    if current is not None:
+        _settle(*current)
+    _answer.last = _answer.conversation = None
+
+
+def conversation_ended(valid: bool | None, cell_id: str = "") -> None:
+    """The conversation of this thread's last call, or of `cell_id`, is over; the last report counts.
+
+    None means that the run stopped in the middle of it.
+    """
+    current = getattr(_answer, "conversation", None)
+    if current is None:
+        return
+    scope, name = current
+    state = scope.conversations.get(f"cell:{cell_id}" if cell_id else name)
+    if state is not None:
+        # After a failed call there is nothing to mark: that call is asked again anyway.
+        failed = valid is False and state.last == "invalid"
+        _decide(scope, state, "valid" if valid else "failed" if failed else "open")
+
+
+def _invalid(scope: _Scope, name: str, path: Path | None) -> None:
+    scope.count("invalid")
+    state = scope.conversations.setdefault(name, _Conversation(path))
+    state.invalid = path.stem if path is not None else _UNRECORDED
+    state.last, state.decided = "invalid", None
+
+
+def _settle(scope: _Scope, name: str) -> None:
+    """Decide a conversation whose caller did not report its end by what its last call gave."""
+    state = scope.conversations.get(name)
+    if state is not None and state.decided is None and state.last != "failure":
+        _decide(scope, state, "failed" if state.last == "invalid" else "valid")
+
+
+def _decide(scope: _Scope, state: _Conversation, end: str) -> None:
+    state.decided = end
+    if state.first is None or end in ("open", state.marked):
+        return
+    try:
+        _publish_bytes(state.first.with_suffix(".ended"), _end_mark(state.first, end), replace=True)
+        state.marked = end
+    except Exception as error:
+        scope.fault("not_marked", error)
+
+
+def _end_mark(path: Path, end: str) -> bytes:
+    return f"{end} {path.stem}\n".encode()
+
+
+def _has_failed(path: Path) -> bool:
+    try:
+        with path.with_suffix(".ended").open("rb") as handle:
+            return handle.read(256) == _end_mark(path, "failed")
+    except OSError:
+        return False
 
 
 def _masked(value: Any, literals: tuple[tuple[str, str], ...]) -> Any:
@@ -150,24 +359,52 @@ def _json_tree(value: Any) -> None:
             raise ExecutionContractError("model recording requires finite JSON values")
 
 
-def _encoded(value: Any) -> bytes:
+def _encoded(value: Any, *, ordered: bool = False) -> bytes:
     _json_tree(value)
-    raw = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    raw = json.dumps(value, sort_keys=not ordered, separators=(",", ":"), ensure_ascii=False,
                      allow_nan=False).encode("utf-8")
     if len(raw) + 1 > _DOCUMENT_BYTES:
         raise ExecutionContractError("model recording exceeds its document bound")
     return raw
 
 
-def request_key(request: ModelRequest | ReviewModelRequest,
-                literals: tuple[tuple[str, str], ...] = ()) -> tuple[str, dict[str, Any]]:
+def _identified(request: ModelRequest | ReviewModelRequest,
+                literals: tuple[tuple[str, str], ...]) -> tuple[str, dict[str, Any]]:
     if type(request) not in (ModelRequest, FixedTextRequest, ReviewModelRequest):
         raise ExecutionContractError("unsupported model recording request")
-    raw_masked = {"type": type(request).__name__, **_masked(asdict(request), literals)}
-    canonical = _encoded(raw_masked)
-    redacted_masked = redact_secret_values(raw_masked)
-    _encoded(redacted_masked)
-    return hashlib.sha256(canonical).hexdigest(), redacted_masked
+    masked = {"type": type(request).__name__, **_masked(asdict(request), literals)}
+    return hashlib.sha256(_encoded(masked)).hexdigest(), masked
+
+
+def _redacted(masked: dict[str, Any]) -> dict[str, Any]:
+    redacted = redact_secret_values(masked)
+    _encoded(redacted)
+    return redacted
+
+
+def request_key(request: ModelRequest | ReviewModelRequest,
+                literals: tuple[tuple[str, str], ...] = ()) -> tuple[str, dict[str, Any]]:
+    key, masked = _identified(request, literals)
+    return key, _redacted(masked)
+
+
+def _wire_sha256(request: ModelRequest | ReviewModelRequest) -> str | None:
+    """The text the provider gets. The code that renders it may change between two attempts."""
+    try:
+        text = (review_user_text(request) if isinstance(request, ReviewModelRequest)
+                else "\0".join(part or "" for part in plan_wire(request)))
+    except Exception:
+        return None
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _sealed(document: Mapping[str, Any]) -> dict[str, Any]:
+    return {**document, "document_sha256": hashlib.sha256(_encoded(dict(document))).hexdigest()}
+
+
+def _seal_holds(document: Mapping[str, Any]) -> bool:
+    content = {name: value for name, value in document.items() if name != "document_sha256"}
+    return document.get("document_sha256") == hashlib.sha256(_encoded(content)).hexdigest()
 
 
 def _object(pairs):
@@ -214,10 +451,19 @@ def _run_recordings(scope: _Scope) -> Path:
     return root
 
 
-def _publish(path: Path, document: Mapping[str, Any]) -> None:
-    """Publish complete bytes with a no-replace link; never expose partial JSON."""
-    raw = _encoded(document) + b"\n"
-    path.parent.mkdir(parents=True, exist_ok=True)
+def _sync_directory(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _publish_bytes(path: Path, raw: bytes, *, replace: bool = False) -> None:
+    """Publish complete bytes, by default with a no-replace link; never expose a partial file."""
+    if not path.parent.is_dir():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _sync_directory(path.parent.parent)
     staging = path.with_name(f".{path.name}.{uuid4().hex}.pending")
     created = False
     try:
@@ -226,12 +472,8 @@ def _publish(path: Path, document: Mapping[str, Any]) -> None:
             handle.write(raw)
             handle.flush()
             os.fsync(handle.fileno())
-        os.link(staging, path)
-        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        (os.replace if replace else os.link)(staging, path)
+        _sync_directory(path.parent)
     except FileExistsError as error:
         raise ExecutionContractError("stale or competing model recording already exists") from error
     except OSError as error:
@@ -241,14 +483,18 @@ def _publish(path: Path, document: Mapping[str, Any]) -> None:
             staging.unlink(missing_ok=True)
 
 
-def _origin(root: Path, *, create: bool) -> str | None:
+def _publish(path: Path, document: Mapping[str, Any]) -> None:
+    _publish_bytes(path, _encoded(document, ordered=True) + b"\n")
+
+
+def _root_identity(root: Path, *, create_for: str | None) -> dict[str, Any] | None:
     path = root / _ROOT_FILE
     try:
         document = _read(path)
     except FileNotFoundError:
-        if not create:
+        if create_for is None:
             return None
-        document = {"schema": _ROOT_SCHEMA, "recording_id": uuid4().hex}
+        document = {"schema": _ROOT_SCHEMA, "recording_id": uuid4().hex, "run_id": create_for}
         try:
             _publish(path, document)
         except ExecutionContractError as error:
@@ -256,44 +502,252 @@ def _origin(root: Path, *, create: bool) -> str | None:
             if not isinstance(error.__cause__, FileExistsError):
                 raise
             document = _read(path)
-    if (set(document) != {"schema", "recording_id"} or document["schema"] != _ROOT_SCHEMA
-            or type(document["recording_id"]) is not str
-            or not re.fullmatch(r"[0-9a-f]{32}", document["recording_id"])):
+    fields = {_ROOT_SCHEMA: {"schema", "recording_id", "run_id"},
+              _PREVIOUS_ROOT_SCHEMA: {"schema", "recording_id"}}.get(str(document.get("schema")))
+    if (set(document) != fields or type(document["recording_id"]) is not str
+            or not re.fullmatch(r"[0-9a-f]{32}", document["recording_id"])
+            or type(document.get("run_id", "")) is not str):
         raise ExecutionContractError("invalid model recording root identity")
-    return document["recording_id"]
+    return document
 
 
-def _admit(scope: _Scope, mode: str, key: str) -> tuple[Path, int, str | None, bool]:
+def _attempt_number(attempt_id: Any) -> int:
+    found = _ATTEMPT.fullmatch(attempt_id) if isinstance(attempt_id, str) else None
+    return int(found[1]) if found else 0
+
+
+def _renew(scope: _Scope) -> None:
+    """Write down that no answer of an earlier attempt of this job may be used again."""
+    directory = _directory(_run_recordings(scope), scope.job_id)
+    if not directory.exists():
+        return
+    if not _attempt_number(scope.attempt_id):
+        raise ExecutionContractError("model recordings can be renewed only by a numbered attempt")
+    try:
+        _publish_bytes(directory / _RENEWED / scope.attempt_id, b"renewed\n")
+    except ExecutionContractError as error:
+        if not isinstance(error.__cause__, FileExistsError):
+            raise
+
+
+def _listed(directory: Path) -> list[str]:
+    try:
+        return os.listdir(directory)
+    except FileNotFoundError:
+        return []
+
+
+def _open_store(scope: _Scope) -> _Store:
+    root = _run_recordings(scope)
+    identity = _root_identity(root, create_for=scope.run_id)
+    assert identity is not None
+    directory = _directory(root, scope.job_id)
+    flat: dict[str, list[str]] = {}
+    for name in _listed(directory):
+        if _RECORDING_NAME.fullmatch(name):
+            flat.setdefault(name[:2], []).append(name)
+    first = max((_attempt_number(name) for name in _listed(directory / _RENEWED)), default=0)
+    reusable = identity.get("run_id") == scope.run_id
+    if not reusable:
+        scope.event("MODEL_RECORDING_REUSE_REFUSED", reason="the recordings belong to another run",
+                    recorded_run_id=identity.get("run_id"))
+    return _Store(directory, identity["recording_id"], reusable, first, flat)
+
+
+def _store(scope: _Scope) -> _Store:
+    with scope.lock:
+        if scope.store is None:
+            scope.store = _open_store(scope)
+        return scope.store
+
+
+def _open_shard(store: _Store, prefix: str) -> _Shard:
+    """The shard with its listing; the caller holds its lock."""
+    shard = store.shards[prefix]
+    if shard.earlier is None:
+        earlier: dict[str, list[tuple[int, Path]]] = {}
+        folders = [(store.directory, store.flat.pop(prefix, [])),
+                   (store.directory / prefix, _listed(store.directory / prefix))]
+        for folder, names in folders:
+            for name in names:
+                found = _RECORDING_NAME.fullmatch(name)
+                if found is None:
+                    continue
+                key, sequence = found[1], int(found[2])
+                shard.following[key] = max(shard.following.get(key, 0), sequence + 1)
+                if found[3] == "json":
+                    earlier.setdefault(key, []).append((sequence, folder / name))
+                else:
+                    marked = shard.rejected if found[3] == "rejected" else shard.ended
+                    marked.add((folder / name).with_suffix(".json"))
+        for entries in earlier.values():
+            entries.sort()
+        shard.earlier = earlier
+    return shard
+
+
+def _conversation(request: ModelRequest | ReviewModelRequest) -> str:
+    """Whose step this call is. Without any ID, a request that repairs nothing starts a new one."""
+    if cell_id := getattr(request, "cell_id", ""):
+        return f"cell:{cell_id}"
+    dispatch = _ACTIVE_DISPATCH.get()
+    if dispatch is not None:
+        return f"execution:{dispatch.execution_id}"
+    if not _is_repair(request) or not hasattr(_answer, "direct"):
+        _answer.direct = next(_direct)
+    return f"direct:{_answer.direct}"
+
+
+def _is_repair(request: ModelRequest | ReviewModelRequest) -> bool:
+    rejected = request.rejected_output if isinstance(request, ReviewModelRequest) else request.prior_response
+    return bool(request.repair_errors) or rejected is not None or request.remediation_attempt > 0
+
+
+def _next_step(scope: _Scope, name: str, request: ModelRequest | ReviewModelRequest) -> str | None:
+    """Start the next call of a conversation; returns the invalid answer that it follows, if any."""
+    before = getattr(_answer, "conversation", None)
+    if before is not None and before[0] is scope and before[1] != name:
+        _settle(*before)
+    _answer.conversation = (scope, name)
+    state = scope.conversations.get(name)
+    if state is None:
+        return None
+    if state.decided == "failed" and not name.startswith("cell:") and not _is_repair(request):
+        del scope.conversations[name]  # the same `Execution` goes on to its next question
+        return None
+    state.last, state.decided = "failure", None
+    return state.invalid
+
+
+def _refused(outcome: ModelResult | ModelOutputError) -> bool:
+    if isinstance(outcome, ModelResult):
+        return is_json_embedded_cyber_refusal(outcome.proposal)
+    from .response_remediation import classify_soft_cyber_refusal
+    return ("refusal" in (getattr(outcome, "failure_class", None), getattr(outcome, "stop_reason", None))
+            or classify_soft_cyber_refusal(outcome) is not None)
+
+
+def _came_in(scope: _Scope, name: str, outcome: ModelResult | BaseException, path: Path | None) -> None:
+    """Note what a call gave; `path` is its recording. The caller may still reject an answer."""
+    if not isinstance(outcome, (ModelResult, ModelOutputError)):
+        return
+    try:
+        refused = _refused(outcome)
+    except Exception as error:
+        scope.fault("not_marked", error)
+        return
+    if refused:
+        scope.count("rejected")
+    elif isinstance(outcome, ModelOutputError):
+        _invalid(scope, name, path)
+    else:
+        _answer.last = (scope, path, name)
+        if name in scope.conversations:
+            scope.conversations[name].last = "answer"
+
+
+def _usable(scope: _Scope, store: _Store, shard: _Shard, path: Path, key: str,
+            sequence: int) -> dict[str, Any] | None:
+    """The recording if this attempt may use it at some point of a conversation; a damaged one raises."""
+    document = _read(path)
+    if document.get("schema") != SCHEMA:
+        return None
+    if not _seal_holds(document):
+        raise ExecutionContractError("model recording was changed after publication")
+    if (document["run_id"], document["job_id"], document["unit_id"], document["key"], document["sequence"],
+            document["origin"]) != (scope.run_id, scope.job_id, scope.unit_id, key, sequence, store.origin):
+        return None
+    if (_attempt_number(document["attempt_id"]) < store.first_attempt or path in shard.rejected
+            or document["redacted"]):
+        return None
+    return document
+
+
+def _outcome(document: Mapping[str, Any]) -> ModelResult | ModelOutputError | None:
+    """The answer to use again, or the error that stands for an answer without a readable reply."""
+    outcome: ModelResult | ModelOutputError
+    if "error" in document:
+        error = _recorded_error(document["error"])
+        if not isinstance(error, ModelOutputError):
+            return None
+        error.usage_source = "replay"
+        outcome = error
+    else:
+        outcome = _as_replay(_result(document["result"]))
+    return None if _refused(outcome) else outcome
+
+
+def _earlier_outcome(scope: _Scope, store: _Store, key: str, wire: str | None,
+                     after: str | None) -> tuple[ModelResult | ModelOutputError, Path] | None:
+    """What an earlier call gave for this request at the same point of its conversation; used once."""
+    failed = False
+    with store.shards[key[:2]].lock:
+        shard = _open_shard(store, key[:2])
+        assert shard.earlier is not None
+        usable = store.reusable and wire is not None and after != _UNRECORDED
+        entries = shard.earlier.get(key, []) if usable else []
+        position = 0
+        while position < len(entries):
+            sequence, path = entries[position]
+            outcome = None
+            try:
+                document = _usable(scope, store, shard, path, key, sequence)
+                if document is not None and document["after"] != after:
+                    position += 1
+                    continue
+                if document is not None and document["wire_sha256"] == wire:
+                    outcome = _outcome(document)
+            except (OSError, ExecutionContractError, KeyError, TypeError) as error:
+                scope.fault("damaged", error)
+            del entries[position]
+            if outcome is None:
+                continue
+            if path in shard.ended and _has_failed(path):
+                failed = True
+                continue
+            return outcome, path
+    if failed:
+        scope.count("conversations_asked_again")
+    return None
+
+
+def _reserve(store: _Store, key: str) -> int:
+    """The ordinal of this call. Taken at dispatch, so a replay sees identical requests in that order."""
+    shard = store.shards[key[:2]]
+    with shard.lock:
+        _open_shard(store, key[:2])
+        sequence = shard.following.get(key, 0)
+        if sequence >= _MAX_SEQUENCE:
+            raise ExecutionContractError("model recording sequence space exhausted")
+        shard.following[key] = sequence + 1
+        return sequence
+
+
+def _admit(scope: _Scope, key: str) -> tuple[Path, int, str | None]:
+    """The next recording of this request in an explicit replay; every mismatch fails closed."""
     with _lock:
-        if mode == "record":
-            root = _run_recordings(scope)
-        else:
-            source = os.environ.get(REPLAY_ENVIRONMENT)
-            if not source:
-                raise ExecutionContractError(f"{MODE_ENVIRONMENT}=replay requires {REPLAY_ENVIRONMENT}")
-            root = Path(source).resolve()
-            if scope.replay_root is not None and scope.replay_root != root:
-                raise ExecutionContractError("model replay source changed during a unit invocation")
-            scope.replay_root = root
-        origin = _origin(root, create=mode == "record")
+        source = os.environ.get(REPLAY_ENVIRONMENT)
+        if not source:
+            raise ExecutionContractError(f"{MODE_ENVIRONMENT}=replay requires {REPLAY_ENVIRONMENT}")
+        root = Path(source).resolve()
+        if scope.replay_root is not None and scope.replay_root != root:
+            raise ExecutionContractError("model replay source changed during a unit invocation")
+        scope.replay_root = root
+        identity = _root_identity(root, create_for=None)
+        origin = identity["recording_id"] if identity is not None else None
         if root in scope.origins and scope.origins[root] != origin:
             raise ExecutionContractError("model recording root identity changed during invocation")
         scope.origins[root] = origin
         directory = _directory(root, scope.job_id)
-        while True:
-            sequence = scope.counts[(mode, root, key)]
-            if sequence >= _MAX_SEQUENCE:
-                raise ExecutionContractError("model recording sequence space exhausted")
-            path = directory / f"{key}.{sequence:04d}.json"
-            scope.counts[(mode, root, key)] += 1
-            if mode != "record" or not os.path.lexists(path):
-                return path, sequence, origin, False
-            # This run already recorded this request (an earlier attempt of the job under the same
-            # run root, re-run by a repair). A recorded result is served instead of a second live call,
-            # so a run answers each request once; a recorded error is skipped so the re-run may try
-            # the model again and append its own recording after it.
-            if "result" in _read(path):
-                return path, sequence, origin, True
+        if (directory / _RENEWED).exists():
+            raise ExecutionContractError("recordings with renewed answers hold more than one conversation")
+        sequence = scope.counts[(root, key)]
+        if sequence >= _MAX_SEQUENCE:
+            raise ExecutionContractError("model recording sequence space exhausted")
+        scope.counts[(root, key)] += 1
+        path = directory / f"{key}.{sequence:04d}.json"
+        compact = directory / key[:2] / path.name
+        return (compact if not os.path.lexists(path) and os.path.lexists(compact) else path), sequence, origin
 
 
 def _error_envelope(error: BaseException, *, depth: int = 0) -> dict[str, Any]:
@@ -457,6 +911,7 @@ def _result(value: Any, *, legacy: bool = False) -> ModelResult:
         "peak_output_tokens",
         "model_limits",
         "model_answer",
+        "refusal_fallback",
     }
     if type(value) is not dict or not required <= set(value) or set(value) - required - metadata - optional:
         raise ExecutionContractError("invalid model recording result fields")
@@ -473,7 +928,7 @@ def _result(value: Any, *, legacy: bool = False) -> ModelResult:
             raise ExecutionContractError("invalid recorded usage or connection duration")
     if value.get("client_reused") is not None and type(value["client_reused"]) is not bool:
         raise ExecutionContractError("invalid recorded client reuse")
-    for name in ("model_limits", "model_answer"):
+    for name in ("model_limits", "model_answer", "refusal_fallback"):
         if value.get(name) is not None and type(value[name]) is not dict:
             raise ExecutionContractError("invalid recorded " + name.replace("_", " "))
     _text(value["raw_response"], _RESPONSE_BYTES, optional=True)
@@ -494,26 +949,47 @@ def _result(value: Any, *, legacy: bool = False) -> ModelResult:
     return Usage.from_result(result).normalize(result)
 
 
-def _record(scope: _Scope, path: Path, key: str, sequence: int, origin: str | None,
-            masked: Mapping[str, Any], *, result: ModelResult | None = None,
-            error: BaseException | None = None) -> None:
-    document = {"schema": SCHEMA, "job_id": scope.job_id, "key": key, "sequence": sequence,
-                "origin": origin, "request": masked}
+def _record(scope: _Scope, store: _Store, key: str, sequence: int, wire: str | None, after: str | None,
+            masked: Mapping[str, Any] | None, *, result: ModelResult | None = None,
+            error: BaseException | None = None) -> Path:
+    """Publish one outcome; `masked` is the full request, or None for a compact recording."""
+    document = {"schema": SCHEMA, "run_id": scope.run_id, "job_id": scope.job_id, "unit_id": scope.unit_id,
+                "attempt_id": scope.attempt_id, "key": key, "sequence": 0, "origin": store.origin,
+                "wire_sha256": wire, "after": after, "redacted": False}
+    if masked is not None:
+        document["request"] = masked
     if error is not None:
-        document["error"] = _error_envelope(error)
+        kept = document["error"] = _error_envelope(error)
+        document["redacted"] = isinstance(error, ModelOutputError) and (
+            str(error), error.raw_response, error.rejected_output, getattr(error, "__notes__", [])) != (
+            kept["message"], kept["raw_response"], kept["rejected_output"], kept["notes"])
     else:
         result = Usage.from_result(result).normalize(result)
         serialized = asdict(result)
-        serialized.pop("refusal_fallback")  # a recording holds one call to one model
-        serialized["proposal"] = redact_secret_values(serialized["proposal"])
-        if isinstance(serialized.get("raw_response"), str):
-            serialized["raw_response"] = redact_secret_text(serialized["raw_response"])
+        if serialized["refusal_fallback"] is None:
+            serialized.pop("refusal_fallback")
+        proposal, raw = serialized["proposal"], serialized["raw_response"]
+        serialized["proposal"] = redact_secret_values(proposal)
+        if isinstance(raw, str):
+            serialized["raw_response"] = redact_secret_text(raw)
+        # A changed answer would lead the conversation somewhere else, so it is kept but not reused.
+        document["redacted"] = serialized["proposal"] != proposal or serialized["raw_response"] != raw
         peak_out = getattr(result, "peak_output_tokens", None)
         if peak_out is not None:
             serialized["peak_output_tokens"] = peak_out
         document["result"] = serialized
         _result(document["result"])
-    _publish(path, document)
+    directory = store.directory if masked is not None else store.directory / key[:2]
+    while True:
+        path = directory / f"{key}.{sequence:04d}.json"
+        try:
+            _publish(path, _sealed({**document, "sequence": sequence}))
+            return path
+        except ExecutionContractError as failure:
+            # Another unit process of this job made the same request.
+            if not isinstance(failure.__cause__, FileExistsError):
+                raise
+            sequence = _reserve(store, key)
 
 
 def _keep_miss(scope: _Scope, missed: ModelReplayMiss) -> None:
@@ -543,14 +1019,18 @@ def _replay(scope: _Scope, path: Path, key: str, sequence: int, origin: str | No
         missed = ModelReplayMiss(scope.job_id, key, sequence, masked)
         _keep_miss(scope, missed)
         raise missed from None
-    legacy = document.get("schema") == _LEGACY_SCHEMA
-    if document.get("schema") not in (SCHEMA, _LEGACY_SCHEMA):
+    schema = document.get("schema")
+    legacy = schema == _LEGACY_SCHEMA
+    if schema not in (SCHEMA, _PREVIOUS_SCHEMA, _LEGACY_SCHEMA):
         raise ExecutionContractError("unsupported model recording version")
+    compact = schema == SCHEMA and "request" not in document
     if (document.get("job_id") != scope.job_id or document.get("key") != key
             or type(document.get("sequence")) is not int or document["sequence"] != sequence
-            or _encoded(document.get("request")) != _encoded(masked)):
+            or not compact and _encoded(document.get("request")) != _encoded(masked)):
         raise ExecutionContractError("model recording does not match job/key/sequence/request")
-    fields = {"schema", "job_id", "key", "sequence", "request"}
+    fields = {"schema", "job_id", "key", "sequence"} | (set() if compact else {"request"})
+    if schema == SCHEMA:
+        fields |= {"run_id", "unit_id", "attempt_id", "wire_sha256", "after", "redacted", "document_sha256"}
     if legacy:
         if "error" in document:
             raise ExecutionContractError("v1 recorded errors have unsupported exception semantics")
@@ -564,9 +1044,14 @@ def _replay(scope: _Scope, path: Path, key: str, sequence: int, origin: str | No
         outcome = "result" if "result" in document else "error"
         if set(document) != fields | {"origin", outcome}:
             raise ExecutionContractError("invalid model recording envelope fields")
+        if schema == SCHEMA and not _seal_holds(document):
+            raise ExecutionContractError("model recording was changed after publication")
         if outcome == "error":
             raise _recorded_error(document["error"])
-    result = _result(document["result"], legacy=legacy)
+    return _as_replay(_result(document["result"], legacy=legacy))
+
+
+def _as_replay(result: ModelResult) -> ModelResult:
     from dataclasses import replace
     from .usage import attach_peak_tokens
 
@@ -589,32 +1074,66 @@ def _replay(scope: _Scope, path: Path, key: str, sequence: int, origin: str | No
 
 
 def recorded(infer: Infer) -> Infer:
+    """Wrap a provider call. Outside `replay` no recording fault reaches the caller."""
     def wrapper(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        _answer.last = None
         mode = os.environ.get(MODE_ENVIRONMENT, "")
         if not mode:
             return infer(request, timeout_seconds=timeout_seconds)
-        if mode not in {"record", "replay"}:
-            raise ValueError(f"{MODE_ENVIRONMENT} must be record or replay, not {mode!r}")
-        scope = _scope
-        if scope is None:
-            raise ExecutionContractError("a model call outside a job unit cannot be recorded or replayed")
-        key, masked = request_key(request, scope.literals)
-        path, sequence, origin, recorded_result = _admit(scope, mode, key)
-        if mode == "replay" or recorded_result:
+        if mode not in MODES:
+            raise ValueError(f"{MODE_ENVIRONMENT} must be {', '.join(MODES[:-1])} or {MODES[-1]}, not {mode!r}")
+        scope = _current()
+        if mode == "replay":
+            if scope is None:
+                raise ExecutionContractError("a model call outside a job unit cannot be replayed")
+            key, masked = request_key(request, scope.literals)
+            path, sequence, origin = _admit(scope, key)
             return _replay(scope, path, key, sequence, origin, masked)
+        if scope is None:
+            _LOG.warning("a model call that belongs to no single job unit is not recorded")
+            return infer(request, timeout_seconds=timeout_seconds)
+        name, after, store, earlier = "", None, None, None
+        try:
+            name = _conversation(request)
+            after = _next_step(scope, name, request)
+            store = _store(scope)
+            key, masked = _identified(request, scope.literals)
+            wire = _wire_sha256(request)
+            earlier = _earlier_outcome(scope, store, key, wire, after)
+            if earlier is None:
+                full = _redacted(masked) if mode == "record" else None
+                sequence = _reserve(store, key)
+        except Exception as error:
+            store = earlier = None
+            scope.fault("not_recorded", error)
+        if earlier is not None:
+            scope.count("reused")
+            _came_in(scope, name, *earlier)
+            if isinstance(earlier[0], ModelOutputError):
+                raise earlier[0]
+            return earlier[0]
+
+        def keep(**outcome: Any) -> Path | None:
+            if store is None:
+                return None
+            try:
+                path = _record(scope, store, key, sequence, wire, after, full, **outcome)
+            except Exception as error:
+                scope.fault("not_recorded", error)
+                return None
+            scope.count("recorded")
+            return path
+
+        scope.count("live")
         try:
             result = infer(request, timeout_seconds=timeout_seconds)
             if not isinstance(result, ModelResult):
                 raise ExecutionContractError("Infer must return ModelResult")
             result = Usage.from_result(result).normalize(result)
-        except BaseException as error:
-            try:
-                _record(scope, path, key, sequence, origin, masked, error=error)
-            except Exception as publication_error:
-                error.add_note("model error recording could not be published")
-                raise error from publication_error
+        except BaseException as failure:
+            _came_in(scope, name, failure, keep(error=failure))
             raise
-        _record(scope, path, key, sequence, origin, masked, result=result)
+        _came_in(scope, name, result, keep(result=result))
         return result
 
     return wrapper

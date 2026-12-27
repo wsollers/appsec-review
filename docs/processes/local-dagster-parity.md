@@ -174,12 +174,14 @@ that the model answered differently. Model variance is out of scope for parity.
 - **Switch.** The mode comes from the process environment
   (`APPSEC_REVIEW_MODEL_RECORDING=record|replay`), never from `appsec-review.toml`. A
   configuration change would change `resolved_config_sha256`, so the two sides would no longer be
-  the same run.
+  the same run. The other two modes, `reuse` and `renew`, are for
+  [restarted jobs](../operations/recovery-repair.md#reusing-paid-answers-after-a-restart). They store no
+  requests, so a parity walk needs `record`.
 - **Key.** A recording is keyed by the SHA-256 of the canonical request after the same masks the
   normalizer applies (repository, target and run roots). The `/opt/app` and host spellings of one
   request therefore produce one key.
 - **Recording.** The Dagster side writes each request, key and `ModelResult` to
-  `runs/<run>/data/inference-recordings/<job>/<key>.<sequence>.json`. V2 reserves repeated-request
+  `runs/<run>/data/inference-recordings/<job>/<key>.<sequence>.json`. Repeated requests get their
   sequence numbers before dispatch, not when concurrent calls finish. Copy the root's
   `recording-root.json` with its job directories when moving a recording set. Before the second restore, `parity`
   copies the recordings to `runs/metadata/stepwise/parity/<run>/<job>/recordings/`, and the local
@@ -187,7 +189,7 @@ that the model answered differently. Model variance is out of scope for parity.
 - **Fail closed.** A replay miss means the local driver built a different request. It raises,
   the job fails, and the parity report names the unmatched key and the masked request, so the
   difference is visible rather than answered by a live model.
-- **Errors and usage.** V2 uses closed typed error envelopes, including real timeout and
+- **Errors and usage.** V2 and V3 use closed typed error envelopes, including real timeout and
   cancellation semantics; no exception class is dynamically imported or invented. Legacy v1
   successful responses remain supported, but v1 errors are rejected explicitly. Replay retains
   historical token reports with replay provenance and records no new billable tokens. Missing or

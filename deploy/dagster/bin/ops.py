@@ -355,6 +355,11 @@ def resolve_overlay(value: str) -> str:
     raise OpsError(f"overlay file not found: {value}", NOT_FOUND)
 
 
+RECORDING_MODES = ("reuse", "renew", "record", "replay", "off")
+RECORDING_HELP = ("model recording mode: reuse keeps every answer and gives it to a restarted attempt of the same run, "
+                  "renew does the same but ignores the answers of earlier attempts, record also keeps the requests")
+
+
 def resolve_recording(value: str) -> str:
     return "" if value == "off" else value
 
@@ -413,7 +418,7 @@ def add_checker_options(parser: argparse.ArgumentParser, *, per_run: bool = Fals
 def add_deploy_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--target", help="review target: a name under targets/ or a container path")
     parser.add_argument("--overlay", help="capacity overlay file under test/acceptance, or 'none'")
-    parser.add_argument("--recording", choices=("record", "replay", "off"), help="model recording mode")
+    parser.add_argument("--recording", choices=RECORDING_MODES, help=RECORDING_HELP)
     parser.add_argument("--profile", choices=PROFILES,
                         help="runtime profile (Copilot profiles use a separate login; prod profiles use production limits)")
     add_checker_options(parser, per_run=False)
@@ -422,7 +427,7 @@ def add_deploy_options(parser: argparse.ArgumentParser) -> None:
 def add_review_options(parser: argparse.ArgumentParser) -> None:
     fixed = "must equal the running code-location's value (fixed at creation; change it with stack-restart)"
     parser.add_argument("--target", help=f"review target: a name under targets/ or a container path; {fixed}")
-    parser.add_argument("--recording", choices=("record", "replay", "off"), help=f"model recording mode; {fixed}")
+    parser.add_argument("--recording", choices=RECORDING_MODES, help=f"model recording mode; {fixed}")
     parser.add_argument("--profile", choices=PROFILES,
                         help="runtime profile for this run only (default: a resumed run's recorded profile, else the "
                              "container's); must keep the container's provider: dev/prod or copilot-*")
