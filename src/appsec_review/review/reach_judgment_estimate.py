@@ -8,17 +8,21 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
-from functools import lru_cache
+from collections.abc import Sequence
+from contextlib import ExitStack, closing
+from functools import cached_property, lru_cache
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import sys
 
 from appsec_review.config import PROFILES, InferenceSecurityReviewSettings, load_config
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
 from appsec_review.review.lead_first_check_sources import _File
+from appsec_review.review.line_owners import ParsedFile, read_parsed
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
 from appsec_review.review.reach_judgments import judge_reachability, load_reach_judgment_guidance
 from appsec_review.review.reach_outside_code import judge_outside_code, load_outside_code_guidance
@@ -27,15 +31,32 @@ from appsec_review.review.reach_outside_code import judge_outside_code, load_out
 _WORD = re.compile(r"[^\W_]+")          # as the text index of a run splits a name
 
 
-class FolderSources(AcceptedFunctionSources):
-    """The same source blocks from a folder. Only good for an estimate: the files aren't checked against a run."""
+class _NotChecked(ParsedFile):
+    def doubt(self, *_: object) -> None:
+        return None
 
-    def __init__(self, root: Path) -> None:
+
+class FolderSources(AcceptedFunctionSources):
+    """The same source blocks from a folder. Only good for an estimate: the files aren't checked against a run.
+
+    ``syntax`` has the files of tree-sitter's accepted output. Without them every line counts as confirmed.
+    """
+
+    def __init__(self, root: Path, syntax: Sequence[Path] = ()) -> None:
         super().__init__(None, job_id="reach_judgment_estimate")
-        self.root = root.resolve(strict=True)
+        self.root, self.syntax = root.resolve(strict=True), syntax
         self._file = lru_cache(maxsize=64)(self._file_at)
         self._spellings = lru_cache(maxsize=1)(self._all_spellings)
         self._words = lru_cache(maxsize=1)(self._all_words)
+
+    def parsed(self, path: str, *, name: str) -> ParsedFile | None:
+        return super().parsed(path, name=name) if self.syntax else _NotChecked()
+
+    @cached_property
+    def _parsed(self) -> dict[str, ParsedFile]:
+        with ExitStack() as opened:
+            return read_parsed(opened.enter_context(closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)))
+                               for path in self.syntax)
 
     def _code_file(self, path: str, name: str) -> _File | None:
         if (found := self._file(path)) is None:
@@ -85,8 +106,11 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--store", type=Path, action="append", required=True, help="program store, one per build")
     parser.add_argument("--items", type=Path, required=True,
                         help="JSON lines: item, and function or path and line; --outside needs a statement as well, and reads "
-                             "rule, family, package and advisory")
+                             "rule, family, package and advisory; weaknesses are the CWE names of a finding")
     parser.add_argument("--source-root", type=Path, required=True, help="folder that the paths in the stores start from")
+    parser.add_argument("--syntax", type=Path, nargs="+", default=(), metavar="FILE",
+                        help="SQLite files of the run's job_tree_sitter_ast; without them the lines of the findings aren't checked, "
+                             "and there are more questions than a review asks")
     parser.add_argument("--output", type=Path, required=True, help="JSON lines")
     parser.add_argument("--outside", type=Path, help="JSON lines: the same for the findings outside C++ functions")
     parser.add_argument("--cache", type=Path, help="folder that keeps finished passes")
@@ -101,7 +125,7 @@ def main(arguments: list[str] | None = None) -> int:
         asking = {
             "settings": settings.reach_judgments, "profile": settings.models[settings.reach_judgments.model_profile],
             "infer": None, "estimate_only": True, "schemas": SchemaSet(root / SCHEMA_DIRECTORY),
-            "sources": FolderSources(options.source_root), "log": lambda line: print(line, file=sys.stderr)}
+            "sources": FolderSources(options.source_root, options.syntax), "log": lambda line: print(line, file=sys.stderr)}
         summaries = [judge_reachability(options.store, items, options.output, cache=options.cache,
                                         guidance=load_reach_judgment_guidance(root), **asking)]
         if options.outside is not None:

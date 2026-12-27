@@ -433,7 +433,9 @@ rounds:
    call happen?". It shows the functions' source and where the input comes from. Steps that most items wait for go first.
    An item that an incomplete export keeps in, that no build has, or that is outside every function stays in scope whatever
    the answer, so a step that only such items wait for isn't asked about; `steps_only_for_items_with_gaps` counts these
-   steps. The last two kinds get a question of their own afterwards (see "Issues outside functions").
+   steps. The last two kinds get a question of their own afterwards (see "Issues outside functions"). An item of a type that
+   input doesn't decide, or on a line that isn't confirmed, stays in scope in the same way (see "Items that no answer is
+   about").
 2. Give the answers to the core as judgments and sweep again. A yes about a function makes its callers the next step.
 3. When no such step is left, ask about the gaps: "may a caller that isn't recorded give this function untrusted input?" It
    shows each file and line where a call may be missing, and the code around it. Functions with exactly the same places
@@ -461,13 +463,13 @@ asked (`source_unreadable`) and its items stay in scope.
 | `reachable` | `goes_on` | shown by the code, or by a name that its owner can point at something else (`movable_reference`) |
 | `model_judged` | `goes_on` | reached with at least one cited yes |
 | `unknown` | `goes_on` | not settled; `reasons` and `open` say why |
-| `set_aside_by_model` | `set_aside` | confirmed noes closed every way in, or the item's own question got one. Never for an item that an incomplete export keeps in. An item that no build has, or that is outside every function, can only get it from its question in "Issues outside functions". |
-| `not_reachable` | `set_aside` | the core's own answer |
+| `set_aside_by_model` | `set_aside` | confirmed noes closed every way in, or the item's own question got one. Never for an item that an incomplete export keeps in, or that no answer is about. An item that no build has, or that is outside every function, can only get it from its question in "Issues outside functions". |
+| `not_reachable` | `set_aside` | the core's own answer, for a line that a second parser puts in the same function |
 
 Beside the output are `<name>.estimate.json` (written before the first call), `<name>.judgments.jsonl` (each question with
 both answers and their citations) and `<name>.summary.json`. The settings are in
-`[jobs.job_inference_security_review.settings.reach_judgments]`. With `enabled = false` the decisions are the core's answers
-and no call is made; that is also what runs with an older configuration get.
+`[jobs.job_inference_security_review.settings.reach_judgments]`. With `enabled = false` the decisions are the core's answers,
+with the check of the line below, and no call is made; that is also what runs with an older configuration get.
 
 To see the numbers before anything is paid for, pass `estimate_only=True` (then `infer` can be `None`), or run:
 
@@ -479,12 +481,56 @@ python -m appsec_review.review.reach_judgment_estimate --profile <profile> --sto
 This writes the core's answers and the estimate and stops, without a model call, even if the step is switched off. The
 first questions are listed with the status `not_asked`. Give it an output of its own. The estimate has the count of each
 answer (`states`), the unknown items that no build has (`items_in_no_build`) and that an incomplete export keeps in
-(`items_kept_in_by_gaps`, by reason in `kept_in_by_reason`), the most questions about gaps, the questions, calls and tokens of the first level, and the most
+(`items_kept_in_by_gaps`), those that no answer is about (`items_kept_in_by_type_or_line`), the reasons of both in
+`kept_in_by_reason`, the most questions about gaps, the questions, calls and tokens of the first level, and the most
 questions about single items that can follow. Later levels depend on the answers, so the first level is a lower bound. If
 `level_1_without_source` is high, `--source-root` is probably not the folder that the paths in the stores start from.
+`--syntax` takes the SQLite files of the run's `job_tree_sitter_ast`. Without them every line counts as confirmed, so the
+estimate has more questions than a review asks.
 
 Two answers of one model can share a mistake, and a citation shows which line an answer rests on, not that it is right.
 `set_aside_by_model` items are therefore listed with their questions and can be checked.
+
+### Items that no answer is about
+
+"Can untrusted input get here?" doesn't help with every item. Two free checks find these before the first question. Such an
+item gets no question, and a no about its function, also a stored one, never sets it aside: it goes on as `unknown` with
+the check's reason. A proved path or a yes still makes it `reachable` or `model_judged`.
+
+The second check, the one of the line, also covers items that the core calls `not_reachable`, even with `enabled = false`:
+these become `unknown` as well, and the row's `answer` keeps the core's result. The type of weakness changes nothing about
+them, because code that nothing calls does no harm of any type.
+
+**The type of weakness.** `review/without_input.py` has one table of CWE types that do harm without any input. An item's
+`weaknesses` are looked up there; one match is enough.
+
+| Reason | Types |
+|---|---|
+| `wrong_whatever_the_input_is` | certificates that aren't checked, missing or weak encryption, values that can be guessed, passwords and keys in the program, unprotected secrets, permissions and defaults that give too much, libraries and programs loaded from a place that somebody else can write to |
+| `depends_on_who_can_run_it` | missing authentication or authorization, and debug, admin or hidden functions. The question for these would be who can make the code run. No step asks it yet, so they have a reason and a count of their own. |
+
+An issue with types from both groups gets the first reason. "Issues outside functions" uses the same table, except for
+dependencies: their question is whether the package is used, not whether input reaches it. Hard-coded credentials
+(CWE-259, CWE-321, CWE-798) and findings of the secret scanners never get this far: the gate in `review/issue_gate.py`
+passes them on without asking the core.
+
+**The line.** A model that is asked about the wrong function says no with good reason. That happens when the store lacks a
+function: the line then counts as one of the function around it. The store comes from CodeQL, so tree-sitter's parse of the
+same file (`job_tree_sitter_ast`) has to agree. The innermost function or lambda around the line must end on the same line
+as the store's function, and start on the same line or before. On the first and last line of a lambda, the lambda and
+the function around it must both be in the store. If not, the reason says why:
+
+| Reason | Meaning |
+|---|---|
+| `line_check_other_function` | tree-sitter finds other functions at the line: a lambda or a member of a local class that has no row in the store |
+| `line_check_no_function` | tree-sitter finds none: a macro makes the function |
+| `line_check_macro_definition` | the line is in a `#define`, whose code runs somewhere else |
+| `line_check_conditional_code` | the line is under an `#if` inside the function, and the store has no call of that function from the same side of it, so the build may have left it out |
+| `line_check_parse_incomplete` | a syntax error around the line, or a file that was parsed only in part |
+| `line_check_file_not_parsed` | tree-sitter has nothing for this version of the file, such as generated or third-party code |
+
+A lambda in the body of a macro isn't seen where the macro is used, and a condition with nothing but assignments under it is
+never confirmed.
 
 ### Issues outside functions
 
@@ -524,6 +570,7 @@ A no about part of the evidence would mean nothing. So an issue isn't asked abou
 | `issue_text_missing` | the item has no `statement`, `rule` or `advisory` |
 | `source_unavailable` | the file or the line can't be read |
 | `not_about_input` | a secret in the source does harm without any input |
+| `wrong_whatever_the_input_is`, `depends_on_who_can_run_it` | the type of weakness, see "Items that no answer is about" |
 | `uses_not_followed` | it isn't clear what names the subject, the search didn't see every file, or the lock file isn't a `Cargo.lock` |
 | `evidence_shortened` | the evidence doesn't fit: a long file without a function around the line, or a name in more than 200 files or 1,200 lines |
 

@@ -2,15 +2,19 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from contextlib import ExitStack, closing
 from functools import cached_property
 from typing import Any
 
+from appsec_review.indexing.store import open_shard
 from appsec_review.interchange import path_gap_records
 from appsec_review.reachability.store import short_name
+from appsec_review.retrieval.cfg_index import syntax_shards
 from appsec_review.review.lead_evidence_record import evidence_record
 from appsec_review.review.lead_families import Lead
 from appsec_review.review.lead_first_check_sources import AcceptedLookSources, SourceBlock, _File
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
+from appsec_review.review.line_owners import ParsedFile, read_parsed
 from appsec_review.review.neighborhood import function_extent
 
 # The source index always reports that it leaves out the folder of the version control, which holds no source.
@@ -58,6 +62,18 @@ class AcceptedFunctionSources(AcceptedLookSources):
         if file is None or not 1 <= line <= len(file.lines):
             return None
         return self._block("code", file, max(1, line - context), min(len(file.lines), line + context))
+
+    def parsed(self, path: str, *, name: str) -> ParsedFile | None:
+        """The functions that tree-sitter found in the file. ``None``: it didn't parse this version of it."""
+        file = self._code_file(path.replace("\\", "/"), short_name(name))
+        found = self._parsed.get(file.path) if file is not None else None
+        return found if file is not None and found is not None and found.versions <= {file.sha256} else None
+
+    @cached_property
+    def _parsed(self) -> dict[str, ParsedFile]:
+        with ExitStack() as opened:
+            return read_parsed(opened.enter_context(closing(open_shard(self.core.run_root, shard)))
+                               for shard in syntax_shards(self.core))
 
     # -- what isn't in a function of the code graph ---------------------------------------------------------
     def text(self, path: str) -> tuple[str, ...] | None:

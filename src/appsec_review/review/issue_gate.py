@@ -29,6 +29,7 @@ from .issue_stream import REACHABILITY_STATES, IssueGateWriter, IssueRecord, Rat
 from .lead_first_check import OUTAGE_LEADS, REACHED, UNAVAILABLE, LeadCheckOutageError
 from .lead_triage import OVERLOADED
 from .reach_outside_evidence import C_FAMILY, NOT_INPUT
+from .without_input import REASONS as WITHOUT_INPUT_REASONS, types_without_input
 
 #: ``judge(stores, items, output)`` decides one line per item in ``output`` and returns the step's summary.
 Judge = Callable[[Sequence[Path], Sequence[Mapping[str, Any]], Path], Mapping[str, Any]]
@@ -255,7 +256,9 @@ def _asked(issue: ScoredIssue) -> dict[Key, Asked]:
     exact = {(item["path"], item["start_line"]) for item in issue.locations if item.get("path") and item.get("start_line")}
     places: list[dict[str, Any]] = [{"path": path, "line": line} for path, line in sorted(exact)] or [
         {"path": path} for path in sorted({item["path"] for item in issue.locations if item.get("path")})] or [{}]
-    items = [{**place, "statement": issue.statement, **issue.facts} for place in places]
+    types = types_without_input(issue.weaknesses)
+    items = [{**place, "statement": issue.statement, **issue.facts, **({"weaknesses": types} if types else {})}
+             for place in places]
     return {hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest(): item for item in items}
 
 
@@ -338,8 +341,13 @@ def _together(calls: Mapping[str, Any], outside: Mapping[str, Any]) -> dict[str,
     added = {name: calls[name] + outside[name] for name in (
         "calls", "reused_answers", "second_looks", "second_look_disagreements", "citations_not_found", "seconds")}
     split = {name: dict(Counter(calls[name]) + Counter(outside[name])) for name in ("answers", "unanswered", "tokens")}
+    kept = Counter(calls["kept_in_by_reason"])
+    for row in outside["kinds"].values():
+        kept.update({reason: count for reason, count in row.get("items_not_asked", {}).items()
+                     if reason in WITHOUT_INPUT_REASONS})
     return {
-        **{name: calls[name] for name in ("items", "items_in_no_build", "in_no_build_by_reason", "kept_in_by_reason")},
-        **added, **split, "states": outside["states"], "items_without_a_function": outside["items_without_a_function"],
+        **{name: calls[name] for name in ("items", "items_in_no_build", "in_no_build_by_reason")},
+        **added, **split, "kept_in_by_reason": dict(sorted(kept.items())), "states": outside["states"],
+        "items_without_a_function": outside["items_without_a_function"],
         "outside": {f"{kind}:{state}": count for kind, row in outside["kinds"].items() for state, count in row["states"].items()},
         "stopped": calls["stopped"] or outside["stopped"], "model_switch": calls["model_switch"] or outside["model_switch"]}

@@ -20,9 +20,11 @@ from appsec_review.review import lead_first_check, reach_judgment_estimate
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.lead_first_check_sources import SourceBlock
 from appsec_review.review.lead_triage import TriageGuidance
+from appsec_review.review.line_owners import Node, ParsedFile
 from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
 from appsec_review.review.reach_judgments import judge_reachability, load_reach_judgment_guidance
+from appsec_review.review.without_input import WHO_CAN_RUN_IT, WRONG_ANYWAY
 from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner
 
 ROOT = Path(__file__).parents[3]
@@ -49,9 +51,17 @@ def build(path, edges=CALLS, *, roots=(MAIN, READER), gaps=(), name="server", co
     return path
 
 
+def node(kind, first, last):
+    """A node that starts at the first line's first byte and ends with its last line."""
+    return Node(kind, first, last, first * 100, last * 100 + 99)
+
+
+WHOLE = ParsedFile({node("function_definition", 1, 9)})         # tree-sitter sees the same functions as the store
+
+
 class Sources:
-    def __init__(self, missing=(), length=9, padding=""):
-        self.missing, self.length, self.padding, self.read = missing, length, padding, 0
+    def __init__(self, missing=(), length=9, padding="", files=None):
+        self.missing, self.length, self.padding, self.files, self.read = missing, length, padding, files or {}, 0
 
     def block(self, path, first, last, *, name, limit, around=None):
         self.read += 1
@@ -65,6 +75,9 @@ class Sources:
             return None
         first = max(1, line - context)
         return SourceBlock("code", path, first, tuple(f"{at}| place {at}" for at in range(first, line + context + 1)))
+
+    def parsed(self, path, *, name):
+        return self.files.get(path, WHOLE)
 
 
 class Model:
@@ -89,11 +102,12 @@ class Model:
 
 
 def judge(stores, model, *items, folder=None, sources=None, **options):
+    """``items`` are functions, or whole items."""
     stores = stores if isinstance(stores, list) else [stores]
     output = (folder or stores[0].parent) / "decisions.jsonl"
     settings = options.pop("settings", ReachJudgmentSettings(enabled=True))
     summary = judge_reachability(
-        stores, ({"item": item, "function": item} for item in items), output, settings=settings, profile=PROFILE,
+        stores, (item if isinstance(item, dict) else {"item": item, "function": item} for item in items), output, settings=settings, profile=PROFILE,
         infer=model, guidance=GUIDANCE, schemas=SCHEMAS, sources=sources or Sources(),
         **{"slots": lambda _live, _waiting: 1, **options})
     return {line["item"]: line for line in map(json.loads, output.read_text().splitlines())}, summary
@@ -191,6 +205,80 @@ def test_a_step_is_asked_about_for_the_items_that_an_answer_can_settle(tmp_path)
     assert summary["kept_in_by_reason"] == {"callers_not_recorded": 1}
     rows = [json.loads(line) for line in (tmp_path / "decisions.judgments.jsonl").read_text().splitlines()]
     assert [(row["kind"], row["items"]) for row in rows] == [("hand_back", 1), ("item", 1)]
+
+
+def test_no_answer_sets_aside_a_weakness_that_needs_no_input(tmp_path):
+    store = build(tmp_path / "a.sqlite", [*CALLS, ("dead", "deader", "direct_call")])
+    plain = {"item": "plain", "function": "parse0", "weaknesses": ["CWE-20"]}
+    alone = Model(lambda *_: "no")
+    assert states(judge(store, alone, plain)[0]) == {"plain": ASIDE}
+
+    named = {"cert": ("parse0", ["CWE-20", "CWE-295"]), "login": ("parse1", ["CWE-306"]), "both": ("parse2", ["CWE-862", "cwe-327"]),
+             "unused": ("deader", ["CWE-295"])}
+    model = Model(lambda *_: "no")
+    decisions, summary = judge(store, model, plain, *(
+        {"item": item, "function": function, "weaknesses": types} for item, (function, types) in named.items()))
+    assert states(decisions) == {"plain": ASIDE, "cert": KEPT, "login": KEPT, "both": KEPT, "unused": ("set_aside", "not_reachable", None)}
+    assert {item: decisions[item]["reasons"][0] for item in ("cert", "login", "both")} == {
+        "cert": WRONG_ANYWAY, "login": WHO_CAN_RUN_IT, "both": WRONG_ANYWAY}
+    assert summary["kept_in_by_reason"] == {WRONG_ANYWAY: 2, WHO_CAN_RUN_IT: 1}
+    assert summary["estimate"]["items_kept_in_by_type_or_line"] == 3 and summary["estimate"]["items_kept_in_by_gaps"] == 0
+    # The issue next to them is asked about as if it were alone.
+    assert [request.task_input for request in model.requests] == [request.task_input for request in alone.requests]
+
+    decisions, _ = judge(store, Model(lambda *_: "yes"), plain, {"item": "cert", "function": "parse0", "weaknesses": ["CWE-295"]})
+    assert states(decisions) == {"plain": JUDGED, "cert": JUDGED}
+
+
+def test_a_no_counts_only_for_a_line_that_the_parser_puts_in_the_same_function(tmp_path):
+    """The store has no row for the lambda in lines 3 to 6, so it takes them for lines of the function around it."""
+    store, shared = build(tmp_path / "a.sqlite"), shared_artifacts(tmp_path)
+    items = [{"item": f"line {line}", "path": "parse0.cpp", "line": line} for line in (2, 3, 4)]
+    callback = {"parse0.cpp": ParsedFile({*WHOLE.nodes, node("lambda_expression", 3, 6)})}
+    with publication_scope_for_owner(shared):
+        model = Model(lambda *_: "no")
+        assert set(states(judge(store, model, *items, shared=shared)[0]).values()) == {ASIDE} and len(model.asked) == 4
+
+        # The answers are stored now, and still they set aside only what they were about.
+        decisions, summary = judge(store, model, *items, shared=shared, sources=Sources(files=callback))
+        assert states(decisions) == {"line 2": ASIDE, "line 3": KEPT, "line 4": KEPT} and summary["reused_answers"] == 4
+        assert decisions["line 3"]["reasons"][0] == "line_check_other_function"
+        assert summary["kept_in_by_reason"] == {"line_check_other_function": 2}
+
+        decisions, _ = judge(store, model, "parse0", items[0], shared=shared, sources=Sources(files={"parse0.cpp": None}))
+        assert set(states(decisions).values()) == {KEPT} and len(model.asked) == 4
+        assert decisions["parse0"]["reasons"][0] == decisions["line 2"]["reasons"][0] == "line_check_file_not_parsed"
+
+    decisions, summary = judge(store, model, *items[1:], sources=Sources(files=callback))
+    assert set(states(decisions).values()) == {KEPT} and len(model.asked) == 4 and summary["steps_only_for_items_with_gaps"]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_cores_own_no_counts_only_for_a_confirmed_line(tmp_path, enabled):
+    """Nothing calls ``deader``'s caller, but line 4 is a lambda's, and the store doesn't know who calls that."""
+    store = build(tmp_path / "a.sqlite", [*CALLS, ("dead", "deader", "direct_call")])
+    items = [{"item": f"line {line}", "path": "deader.cpp", "line": line, "weaknesses": ["CWE-295"]} for line in (2, 4)]
+    sources = Sources(files={"deader.cpp": ParsedFile({*WHOLE.nodes, node("lambda_expression", 3, 6)})})
+    model = Model(lambda *_: "no")
+    decisions, summary = judge(store, model, *items, sources=sources, settings=ReachJudgmentSettings(enabled=enabled))
+    assert states(decisions) == {"line 2": ("set_aside", "not_reachable", None), "line 4": KEPT} and not model.asked
+    assert decisions["line 4"]["reasons"] == ["line_check_other_function"] and decisions["line 4"]["answer"]["result"] == "not_reachable"
+    assert summary["kept_in_by_reason"] == {"line_check_other_function": 1}
+    assert (summary["states"]["not_reachable"], summary["states"]["unknown"]) == (1, 1)
+    if enabled:
+        judge(store, None, *items, sources=sources, estimate_only=True)
+        estimate = json.loads((tmp_path / "decisions.estimate.json").read_text())
+        assert estimate["items_kept_in_by_type_or_line"] == 1 and estimate["items_kept_in_by_gaps"] == 0
+
+
+def test_code_that_the_build_left_out_is_not_ruled_out(tmp_path):
+    """The store has the function's calls on line 5."""
+    store = build(tmp_path / "a.sqlite")
+    for calls, state in ((5, ASIDE), (7, KEPT)):
+        file = ParsedFile({*WHOLE.nodes, node("preproc_ifdef", calls, calls + 1)})
+        decisions, _ = judge(store, Model(lambda *_: "no"), {"item": "a", "path": "serve.cpp", "line": calls},
+                             sources=Sources(files={"serve.cpp": file}))
+        assert states(decisions) == {"a": state}, calls
 
 
 HIDDEN = [("hidden", "helper", "direct_call"), *(("helper", f"late{number}", "direct_call") for number in range(3)),

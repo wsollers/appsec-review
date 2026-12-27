@@ -32,6 +32,7 @@ from appsec_review.review.reach_judgments import (GUIDANCE_ROLE, JUDGMENT, NO, S
                                                   _publish, _Question, _Step, judge_for)
 from appsec_review.review.reach_outside_evidence import (C_FAMILY, KINDS, NO_LOCATION, SHORTENED, Outside, OutsideSources,
                                                          Reference)
+from appsec_review.review.without_input import REASONS as WITHOUT_INPUT_REASONS
 from appsec_review.runtime.capacity import Slots, model_slots
 from appsec_review.storage.shared import SharedArtifacts
 
@@ -71,10 +72,11 @@ def judge_outside_code(decisions: Path | str, items: Iterable[Mapping[str, Any]]
     """Write the rows of ``decisions`` to ``output``, with an answer for the issues that aren't in a C++ function.
 
     ``decisions`` is the output of ``judge_reachability`` and ``items`` are the ones it got, in the same order. An item is
-    asked about only if it also has a ``statement``, a ``rule`` or an ``advisory``. ``family`` is used as well, and for a
-    dependency ``package``; ``AcceptedFunctionSources.facts`` gives all of these for a lead. The estimate, the questions and
-    the returned summary are written beside ``output``. When the model can't be reached, the issues that wait for it go on
-    as ``unknown``, and the summary says so in ``stopped`` and ``unanswered``, as that of ``judge_reachability``.
+    asked about only if it also has a ``statement``, a ``rule`` or an ``advisory``. ``family`` and ``weaknesses`` (CWE names)
+    are used as well, and for a dependency ``package``; ``AcceptedFunctionSources.facts`` gives a lead's facts except its
+    weaknesses. The estimate, the questions and the returned summary are written beside ``output``. When the model can't be
+    reached, the issues that wait for it go on as ``unknown``, and the summary says so in ``stopped`` and ``unanswered``, as
+    that of ``judge_reachability``.
 
     ``library`` takes the rows of the library check's ``vulnerabilities.jsonl``. They are noted on the issue with the same
     CVE and change no decision, whatever their status is.
@@ -226,6 +228,8 @@ class _OutsideStep(_Step):
             state, basis, reasons = "model_judged", "model_judged", []
         elif effect == NO:
             state, basis, reasons = "set_aside_by_model", None, ["ruled_out_by_model"]
+        elif question is not None and question.status in WITHOUT_INPUT_REASONS:
+            reasons = [question.status, *reasons]
         # The library check's result would be used here. Its first run had false calls and wrong versions, so it is only noted.
         if noted := [found for cve in sorted(_cves(self.items[number])) for found in library.get(cve, ())]:
             outside["library_check"] = noted

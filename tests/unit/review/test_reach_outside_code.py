@@ -26,6 +26,7 @@ from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
 from appsec_review.review.reach_judgments import judge_reachability, load_reach_judgment_guidance
 from appsec_review.review.reach_outside_code import judge_outside_code, load_outside_code_guidance
 from appsec_review.review.reach_outside_evidence import declared_names, movable_references
+from appsec_review.review.without_input import WRONG_ANYWAY
 from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner
 
 ROOT = Path(__file__).parents[3]
@@ -337,6 +338,16 @@ def test_nothing_is_asked_when_a_no_could_not_count(tmp_path, monkeypatch):
         "gone": "source_unavailable", "past_the_end": "source_unavailable", "long": "evidence_shortened",
         "everywhere": "evidence_shortened", "declares_nothing": "uses_not_followed", "other_lock": "uses_not_followed"}
     assert summary["kinds"]["no_place"]["items_not_asked"] == {"item_has_no_location": 1}
+
+
+def test_only_the_use_of_a_dependency_is_asked_about_if_the_weakness_needs_no_input(tmp_path):
+    types = {"weaknesses": ["CWE-862", "CWE-295"]}
+    model = always("no")
+    decisions, summary = decide(tmp_path, model, {**SCRIPT_READ, **types}, {**PACKAGE, **types}, {**TAGGED, **types})
+    script = decisions[SCRIPT_READ["item"]]
+    assert states(decisions)[SCRIPT_READ["item"]] == KEPT and script["reasons"][0] == WRONG_ANYWAY == script["open"][0]["status"]
+    assert summary["kinds"]["program"]["items_not_asked"] == {WRONG_ANYWAY: 1}
+    assert decisions[PACKAGE["item"]]["state"] == "set_aside_by_model" and decisions[TAGGED["item"]]["state"] == "reachable"
 
 
 def test_an_incomplete_search_or_a_shortened_source_is_not_asked_about(tmp_path):

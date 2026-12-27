@@ -6,8 +6,9 @@ unknown ones. Each such path has a first step that nobody proved: a function tha
 Its answers go back into the core as judgments (``reachability.Judgments``), the core sweeps again, and the next open
 steps are asked about, until no item depends on a step without an answer. There is no limit on rounds or questions. Then
 come the places where a caller may be missing (``gap``), if they are fewer than the items that only they keep in. Items that
-are still unknown after that get one question about their function (``item``). Only an item about which the export really
-knows too little, or that is in no build, goes on without a question.
+are still unknown after that get one question about their function (``item``). Only these go on without a question: an item
+about which the export really knows too little, one that is in no build, one whose weakness does harm without any input
+(``without_input``), and one whose line isn't confirmed as a line of the function in the store (``line_owners``).
 
 A yes keeps an item in scope with the basis ``model_judged``. A no counts only when the evidence was shown whole, a second
 request that doesn't mention the first answer says no as well, and both cite lines that were shown. Everything else, also
@@ -25,7 +26,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
-from itertools import pairwise
+from itertools import chain, pairwise
 import json
 import logging
 import os
@@ -48,7 +49,9 @@ from appsec_review.review.lead_first_check import _Check, _Entry, read_items
 from appsec_review.review.lead_first_check_sources import Look, SourceBlock
 from appsec_review.review.lead_triage import (ROLE, UNTRUSTED_NOTICE, TriageGuidance, _TriageCallAccounting,
                                               estimated_tokens, load_triage_guidance, run_queue)
+from appsec_review.review.line_owners import FILE_NOT_PARSED, Function, ParsedFile
 from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
+from appsec_review.review.without_input import reason_without_input
 from appsec_review.runtime.capacity import Slots, model_slots
 from appsec_review.storage.shared import SharedArtifacts
 
@@ -95,6 +98,8 @@ class FunctionSources(Protocol):
               ) -> SourceBlock | None: ...
 
     def lines(self, path: str, line: int, context: int) -> SourceBlock | None: ...
+
+    def parsed(self, path: str, *, name: str) -> ParsedFile | None: ...
 
 
 def load_reach_judgment_guidance(repository_root: Path) -> TriageGuidance:
@@ -353,9 +358,10 @@ def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str
                        estimate_only: bool = False) -> dict[str, Any]:
     """Decide for each item whether it goes on or is set aside, and write one line per item to ``output``.
 
-    ``stores`` and ``items`` are those of ``reachability.query``. The estimate, the questions and the returned summary are
-    written beside ``output``. When the model can't be reached, the items that wait for it go on as ``unknown`` and the
-    summary says so in ``stopped`` and ``unanswered``; the answers so far are stored and a rerun doesn't pay for them.
+    ``stores`` and ``items`` are those of ``reachability.query``. An item can also have ``weaknesses``, its CWE names. The
+    estimate, the questions and the returned summary are written beside ``output``. When the model can't be reached, the
+    items that wait for it go on as ``unknown`` and the summary says so in ``stopped`` and ``unanswered``; the answers so far
+    are stored and a rerun doesn't pay for them.
 
     ``estimate_only`` writes the core's answers, the estimate and the first questions, also when the step is switched off,
     and stops. It makes no call, so ``infer`` can be ``None``. Give it an ``output`` of its own.
@@ -380,13 +386,9 @@ def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str
             answers = stack.enter_context(_Answers(output.parent))
             step = _Step(check, sources, items, programs, output, log or _LOG.info, answers)
             views = [view_of(program, sweep(program, cache, progress)) for program in programs]
-            if settings.enabled or estimate_only:
-                for answer in answer_items(views, items):
-                    step.results.append(answer["result"])
-                    step.nowhere.append(answer["in_no_build"])
-                    step.missing.append(set(answer["reasons"]) - NOT_HERE
-                                        if all(not_here(build["reasons"]) for build in answer["builds"]) else set())
-            if estimate_only or "unknown" in step.results:
+            asks = settings.enabled or estimate_only
+            step.place(answer_items(views, items), asks)
+            if estimate_only or asks and "unknown" in step.results:
                 views.clear()
                 step.judge(Meter(progress), estimate_only)
                 views = [build.view for build in step.builds]
@@ -412,6 +414,7 @@ class _Step:
         self.places: list[list[tuple[int, int]]] = []       # per item: its functions, as (build, number)
         self.nowhere: list[bool] = []                       # per item: no build has its code
         self.missing: list[set[str]] = []   # per item: why no function was found there, if that hides something
+        self.own: list[set[str]] = []       # per item: why a no about its function says nothing about the item
         self.gap_room = 0                                   # how many more questions about gaps may be asked
         self.raised: list[set[Subject]] = [set() for _ in items]
         self.gap_steps: set[Subject] = set()                # not asked about: only items that a gap keeps in wait for them
@@ -421,6 +424,19 @@ class _Step:
         self.rounds = 0
         self.base = 0                                       # tokens of a request without questions
 
+    def place(self, answers: Iterable[Mapping[str, Any]], asks: bool) -> None:
+        """Take the core's answers, and check what a no may be about: the core's own, and a model's if one is asked."""
+        for item, answer in zip(self.items, answers, strict=True):
+            found = [locate(program, item) for program in self.programs]
+            self.results.append(answer["result"])
+            self.nowhere.append(answer["in_no_build"])
+            self.places.append([(at, number) for at, (functions, _) in enumerate(found) for number, _ in functions])
+            self.missing.append({
+                *(set(answer["reasons"]) - NOT_HERE if all(not_here(build["reasons"]) for build in answer["builds"]) else ()),
+                *(reason for functions, reasons in found if not functions and not not_here(reasons) for reason in reasons)})
+        checked = ("unknown", "not_reachable") if asks else ("not_reachable",)
+        self.own = [self._own_reasons(number) if result in checked else set() for number, result in enumerate(self.results)]
+
     # -- the rounds -------------------------------------------------------------------------------------
     def judge(self, meter: Meter, estimate_only: bool = False) -> None:
         self.base = estimated_tokens(self.check.request((), "reach", "size"))
@@ -428,11 +444,6 @@ class _Step:
             program.verify()
             graph, judgments = Graph(program, meter), Judgments()
             self.builds.append(_Build(program, graph, judgments, view_of(program, run(graph, meter, judgments), judgments)))
-        for item, missing in zip(self.items, self.missing, strict=True):
-            found = [locate(build.program, item) for build in self.builds]
-            self.places.append([(at, number) for at, (functions, _) in enumerate(found) for number, _ in functions])
-            missing.update(reason for functions, reasons in found if not functions and not not_here(reasons)
-                           for reason in reasons)
         fresh = self._questions(self._open_steps())
         self._estimate(fresh)
         if estimate_only:
@@ -603,8 +614,29 @@ class _Step:
         return any(self.builds[at].view.order[function] in BASES for at, function in self.places[number])
 
     def _gaps(self, number: int) -> bool:
-        """Whether the item goes on whatever a model says: no build has its code, or the export knows too little about it."""
-        return self.nowhere[number] or bool(self._incomplete(number))
+        """Whether the item goes on whatever a model says: no build has its code, the export knows too little about it, or
+        no answer would be about the item."""
+        return self.nowhere[number] or bool(self.own[number] or self._incomplete(number))
+
+    def _own_reasons(self, number: int) -> set[str]:
+        """Why a no about the item's functions says nothing about the item. Found before any question, so no stored answer
+        gets past it. The type of weakness only answers a model: what nothing calls does no harm of any type."""
+        item, found = self.items[number], set()
+        functions: dict[int, list[int]] = defaultdict(list)
+        for at, function in self.places[number]:
+            functions[at].append(function)
+        for at, numbers in functions.items():
+            program = self.programs[at]
+            rows = [program.function(function) for function in numbers]
+            parsed = self.sources.parsed(rows[0]["path"], name=rows[0]["name"])
+            found.add(FILE_NOT_PARSED if parsed is None else parsed.doubt(
+                item.get("line") or rows[0]["start_line"],
+                [Function(row["name"], row["start_line"], row["end_line"]) for row in rows],
+                lambda first, last, program=program, numbers=numbers: any(
+                    first <= line <= last for function in numbers for line in program.call_lines(function))))
+        if functions and self.results[number] == "unknown":
+            found.add(reason_without_input(item.get("weaknesses") or ()))
+        return found - {None}
 
     def _incomplete(self, number: int) -> set[str]:
         return self.missing[number].union(
@@ -938,14 +970,16 @@ class _Step:
         waiting = [number for number, result in enumerate(self.results) if result == "unknown" and not self._reached(number)]
         judgeable = [number for number in waiting if not self._gaps(number)]
         nowhere = sum(self.nowhere)
-        gaps = len(waiting) - len(judgeable) - nowhere
+        own = sum(bool(self.own[number]) and not self.nowhere[number] and not self._incomplete(number) for number in waiting)
+        gaps = len(waiting) - len(judgeable) - nowhere - own
+        own += sum(result == "not_reachable" and bool(why) for result, why in zip(self.results, self.own, strict=True))
         behind = self._only_behind_gaps((*OPEN_ORDERS, UNCOVERED, CLOSED))
         self.gap_room = min(len(behind), len(set(self._gap_groups(behind).values())))
         at_most = len({subject for number in judgeable for subject in self._rest(number)})
         self.estimate = {
             "schema": ESTIMATE, "items": len(self.items), "states": {state: states[state] for state in RESULTS},
             "items_not_reached": sum(not self._reached(number) for number in range(len(self.items))),
-            "items_in_no_build": nowhere, "items_kept_in_by_gaps": gaps,
+            "items_in_no_build": nowhere, "items_kept_in_by_gaps": gaps, "items_kept_in_by_type_or_line": own,
             "kept_in_by_reason": self._kept_in(), "steps_only_for_items_with_gaps": len(self.gap_steps),
             "level_1_questions": {kind: sum(question.kind == kind for question in questions) for kind in (HAND_BACK, CALL)},
             "level_1_without_source": len(questions) - len(asked),
@@ -956,15 +990,17 @@ class _Step:
                     "stored cost nothing."}
         _publish(self._beside("estimate.json"), [self.estimate], indent=2)
         self.log(f"reachability questions: {len(self.items)} items, {states['unknown']} unknown, {nowhere} of them in no "
-                 f"build and {gaps} kept in whatever a model says, which wait for {len(self.gap_steps)} more steps "
+                 f"build and {gaps + own} kept in whatever a model says, which wait for {len(self.gap_steps)} more steps "
                  f"that aren't asked about; level 1 has {len(asked)} questions in about {calls} calls, at most {2 * calls} with "
                  f"second looks; later levels depend on the answers; then at most {self.gap_room} questions about missing "
                  f"callers and {at_most} about single items")
 
     def _kept_in(self) -> dict[str, int]:
         """Why items go on without a question about them. An item can have several reasons."""
+        if not self.builds:
+            return dict(sorted(Counter(chain.from_iterable(self.own)).items()))
         return dict(sorted(Counter(reason for number in range(len(self.places)) if not self._reached(number)
-                                   for reason in self._incomplete(number)).items()))
+                                   for reason in self._incomplete(number) | self.own[number]).items()))
 
     def write(self, views: Sequence[View], started: float) -> dict[str, Any]:
         states: Counter[str] = Counter()
@@ -991,6 +1027,8 @@ class _Step:
         subjects = set(self.raised[number])
         if basis == "model_judged":
             state = basis
+        elif state == "not_reachable" and self.own[number]:
+            state, reasons = "unknown", sorted(self.own[number])
         elif state == "unknown" and self.builds:
             effects = [self.by_subject[subject].effect if subject in self.by_subject else None for subject in self._rest(number)]
             if YES in effects:
@@ -999,6 +1037,8 @@ class _Step:
                 state, reasons = "set_aside_by_model", ["ruled_out_by_model"]
                 subjects.update(self._gap_groups((place for place in self.places[number] if self._settled(*place)),
                                                  asked=True).values())
+            elif self.own[number]:
+                reasons = sorted(self.own[number]) + [reason for reason in reasons if reason != "ruled_out_by_model"]
         for at, build in enumerate(answer["builds"]):
             for before, after in pairwise(build["path"] or ()):
                 if after.get("judged") is not None:

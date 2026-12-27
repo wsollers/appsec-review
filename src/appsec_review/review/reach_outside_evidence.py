@@ -16,6 +16,7 @@ from typing import Any, NamedTuple, Protocol
 
 from appsec_review.review.reach_judgments import FunctionSources, Read, _Evidence
 from appsec_review.review.secret_redaction import redact_message
+from appsec_review.review.without_input import reason_without_input
 
 WORKFLOW, IMAGE, DEPENDENCY, DECLARATION, PROGRAM, CONFIG, NO_PLACE = KINDS = (
     "workflow", "container_image", "dependency", "declaration", "program", "config", "no_place")
@@ -274,6 +275,8 @@ class Outside:
                 raise _Unasked(NO_LOCATION)
             if item.get("family") == "secret":
                 raise _Unasked(NOT_INPUT)           # a secret in the source does harm without any input
+            if kind != DEPENDENCY and (reason := reason_without_input(item.get("weaknesses") or ())) is not None:
+                raise _Unasked(reason)              # a dependency isn't asked about input, but whether it is used
             if not any(map(item.get, ("statement", "rule", "advisory"))):
                 raise _Unasked(NO_TEXT)
             lines = self.sources.text(path)
@@ -283,7 +286,7 @@ class Outside:
                 return self._dependency(item, content, path, lines), None
             return self._place(item, content, kind, path, lines), None
         except _Unasked as reason:
-            return _Evidence(content, None), str(reason)
+            return _Evidence({**content, "not_asked": str(reason)}, None), str(reason)   # so that no other reason shares it
 
     def _place(self, item: Mapping[str, Any], content: dict[str, Any], kind: str, path: str, lines: Sequence[str]) -> _Evidence:
         line = _line(item)

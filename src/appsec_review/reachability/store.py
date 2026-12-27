@@ -678,6 +678,13 @@ class Program:
         return {"edge": KINDS[kinds[at]], "certain": at < certain, "via": self.text("vias", "text", via) or None,
                 "call_path": self.text("files", "path", file) or None, "call_line": line or None}
 
+    def call_lines(self, function: int) -> set[int]:
+        """Lines of the function's own file where it calls something, one for each function that it calls."""
+        file = self.store.execute("SELECT file FROM functions WHERE id=?", (function,)).fetchone()[0]
+        lines = {line for line, in self.store.execute("SELECT line FROM unresolved WHERE function=? AND file=?", (function, file))}
+        row = self.store.execute("SELECT sites FROM calls WHERE source=?", (function,)).fetchone()
+        return lines.union(line for at, line, _via in struct.iter_unpack("<III", row[0]) if at == file) if row else lines
+
     def _text(self, table: str, column: str, number: int) -> str:
         found: str = self.store.execute(f"SELECT {column} FROM {table} WHERE id=?", (number,)).fetchone()[0]  # noqa: S608
         return found

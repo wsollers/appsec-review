@@ -20,8 +20,10 @@ from appsec_review.review.issue_gate import (
 )
 from appsec_review.review.issue_stream import LEAD_SCOPE, Rating, merge_records, read_records
 from appsec_review.review.lead_first_check import OUTAGE_LEADS, LeadCheckOutageError
+from appsec_review.review.line_owners import Node, ParsedFile
 from appsec_review.review.reach_judgment_estimate import FolderSources
 from appsec_review.review.reach_judgments import judge_reachability, load_reach_judgment_guidance
+from appsec_review.review.without_input import WHO_CAN_RUN_IT, WRONG_ANYWAY
 from appsec_review.runtime.oom_guard import is_fail_closed_exception
 from appsec_review.storage.shared import SharedArtifacts
 from tests.reachability.test_reachability_core import build
@@ -33,6 +35,7 @@ from tests.unit.review.test_reach_outside_code import (
 ROOT = Path(__file__).parents[3]
 HIGH, LOW, UNKNOWN_RATING = Rating("high", "high"), Rating("low", "medium"), Rating()
 STORE = PublishedStores((Path("/stores/server.sqlite"),), ({"build": "server"},))
+SAME_FUNCTIONS = SimpleNamespace(parsed=lambda path, *, name: ParsedFile({Node("function_definition", 1, 9, 0, 99)}))
 
 
 class Judge:
@@ -136,7 +139,7 @@ def test_the_real_core_rules_out_only_what_nothing_calls(tmp_path) -> None:
 
     def judge(stores, items, output):
         summary = judge_reachability(stores, items, output, settings=ReachJudgmentSettings(enabled=False), profile=PROFILE,
-                                     infer=_no_call, guidance=load_reach_judgment_guidance(ROOT), schemas=None, sources=None)
+                                     infer=_no_call, guidance=load_reach_judgment_guidance(ROOT), schemas=None, sources=SAME_FUNCTIONS)
         return {**summary, "items_without_a_function": 0, "outside": {}}
 
     records = gate(tmp_path / "attempt", judge, stores=PublishedStores((store,), ({"build": "server"},))).settle(
@@ -359,3 +362,16 @@ def test_a_secret_is_not_asked_about_and_goes_on(tmp_path, weakness, facts) -> N
     records = gate(tmp_path, judge := Judge()).settle("lead", "", [secret, issue("dead", "not_reachable")], scope=LEAD_SCOPE)
     assert outcomes(records) == {"key": "passed", "dead": "not_reachable"} and len(judge.asked[0]) == 1
     assert records["key"].reachability.state == "unknown" and records["key"].reachability.reasons
+
+
+def test_a_weakness_that_needs_no_input_goes_on_and_both_steps_count_it(tmp_path) -> None:
+    given = Step(tmp_path, always("no"))
+    rows = [replace(scored({**SCRIPT_READ, "item": name}), weaknesses=(weakness,)) for name, weakness in (
+        ("read", "CWE-22"), ("tls", "CWE-295"), ("admin", "CWE-749"))]
+    main = ({"path": "src/main.cpp", "start_line": 5},)
+    records = gate(tmp_path / "attempt", given.step, stores=given.stores).settle("hunt", "p", [
+        *rows, *(replace(row, issue_id=f"{row.issue_id} in C++", locations=main) for row in rows[1:])])
+    assert {name: record.reachability.reasons[:1] for name, record in records.items() if name != "read"} == {
+        "tls": (WRONG_ANYWAY,), "tls in C++": (WRONG_ANYWAY,), "admin": (WHO_CAN_RUN_IT,), "admin in C++": (WHO_CAN_RUN_IT,)}
+    assert outcomes(records)["read"] == "set_aside_by_model"
+    assert reach_totals(tmp_path / "attempt")["kept_in_by_reason"] == {WRONG_ANYWAY: 2, WHO_CAN_RUN_IT: 2}
