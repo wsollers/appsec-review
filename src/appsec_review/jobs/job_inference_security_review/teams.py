@@ -612,6 +612,9 @@ ROLE_RELATION_KINDS = {
 GRAPH_FACT_KINDS = frozenset({"sink_site", "range_fact", "guard_fact", "call_site", "entry_point", "dataflow_path",
                               "flow_summary", "symbol"})
 MIN_MARKER_CHARACTERS = 16
+# Both ids are built from receipts, which differ in every attempt. A seed keeps them as a record, but no request
+# may hold them: a restarted run could not find its recorded answers again.
+_SEED_LEDGER_IDS = frozenset({"evidence_relations", "adjudication_id"})
 MAX_RESULT_BYTES: int | None = None
 
 
@@ -1608,7 +1611,10 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
         manifest_sha256=ctx.core.manifest_sha256, lane=work.lane, package_id=work.package_id,
         package_sha256=work.sha256, claim_id=claim.claim_id if claim else None, role=role, persona=persona,
         stack_profile=stack, strategy=strategy, task=task, task_input=bounded_task_input, round=work.round_index,
-        round_delta_sha256=sha256_hex({**{"round": work.round_index, "known_claims": work.known_claims,
+        round_delta_sha256=sha256_hex({**{"round": work.round_index,
+                                          "known_claims": [{key: value for key, value in seed.items()
+                                                            if key not in _SEED_LEDGER_IDS}
+                                                           for seed in work.known_claims],
                                           "prior_claim_ids": work.prior_claim_ids,
                                           "pending_requests": work.pending_requests},
                                        **({"fulfilled_evidence": bounded_work_fe}
@@ -2765,6 +2771,12 @@ def _select_hunt_panel_items(
     return panel_slice
 
 
+def _evidence_sha256(counted: Iterable[EvidenceRelation]) -> str:
+    """What the counted evidence of an accepted seed says, without the receipts it was read from."""
+    return sha256_hex(sorted([item.entity_id, item.predicate.value, item.kind.value, item.admissibility.value,
+                              item.content_sha256, item.complete] for item in counted))
+
+
 def _red_cells(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any]) -> list[_Cell]:
     view = ctx.package_view(work)
     fulfilled_entities = {
@@ -2777,7 +2789,8 @@ def _red_cells(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any]
                       | {identity for request in work.pending_requests for identity in request["anchors"]}
                       | fulfilled_entities)
     view, labels = view.with_extra(entities)
-    known = [{key: value for key, value in seed.items() if key not in {"evidence_entities", "affected_entities"}}
+    known = [{key: value for key, value in seed.items()
+              if key not in {"evidence_entities", "affected_entities", *_SEED_LEDGER_IDS}}
              | {"affected_labels": [labels.get(identity, "?") for identity in seed["affected_entities"]],
                 "evidence_labels": [labels.get(identity, "?") for identity in seed["evidence_entities"]]}
              for seed in work.known_claims]
@@ -3464,7 +3477,8 @@ def _round_state(ctx: ReviewContext, work: PackageWork, result: TeamResult) -> t
         known.append({"claim_id": claim.claim_id, "state": decision.state.value,
                       "security_predicate": str(claim.security_predicate), "weakness_cwe": claim.weakness_cwe,
                       "preconditions": list(claim.preconditions), "affected_entities": list(claim.affected_entities),
-                      "evidence_entities": entities, "evidence_relations": sorted(decision.counted_relation_ids),
+                      "evidence_entities": entities, "evidence_sha256": _evidence_sha256(counted),
+                      "evidence_relations": sorted(decision.counted_relation_ids),
                       "adjudication_id": decision.adjudication_id, "policy_sha256": decision.policy_sha256})
     result.obligations = _reconcile_team(ctx, result, current_round=work.round_index, terminal=False)
     obligation_fp = semantic_round_fingerprint(result.obligations)
@@ -8707,6 +8721,7 @@ def _on_streaming_reanalysis_inner(
                     "preconditions": list(claim.preconditions),
                     "affected_entities": list(claim.affected_entities),
                     "evidence_entities": seed_ents,
+                    "evidence_sha256": _evidence_sha256(counted),
                     "evidence_relations": sorted(prev_decision.counted_relation_ids),
                     "adjudication_id": prev_decision.adjudication_id,
                     "policy_sha256": prev_decision.policy_sha256,
@@ -8750,7 +8765,8 @@ def _on_streaming_reanalysis_inner(
             )
 
         known_labelled = [
-            {k: v for k, v in seed.items() if k not in {"evidence_entities", "affected_entities"}}
+            {k: v for k, v in seed.items()
+             if k not in {"evidence_entities", "affected_entities", *_SEED_LEDGER_IDS}}
             | {
                 "affected_labels": [labels.get(eid, "?") for eid in seed["affected_entities"]],
                 "evidence_labels": [labels.get(eid, "?") for eid in seed["evidence_entities"]],

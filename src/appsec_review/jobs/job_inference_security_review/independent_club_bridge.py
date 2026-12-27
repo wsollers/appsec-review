@@ -3426,7 +3426,7 @@ def preverify_independent_club_propositions(
             for offset in range(0, min(len(frontier), 16), 4):
                 c_ids, c_edges = lookup_sast_blind_caller_entities(
                     blind_raw_core,
-                    frontier[offset:offset + 4],
+                    sorted(frontier[offset:offset + 4]),  # shared by the set, so whoever asks first must not matter
                     proposition_texts=reanalysis_texts,
                     cache=caller_entities_cache,
                     lock=caller_entities_lock,

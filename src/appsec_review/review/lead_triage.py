@@ -1131,12 +1131,10 @@ def run_triage(leads: Sequence[Lead], *, settings: TriageSettings, profile: Any,
     pending = run_queue(_prepare_pending, undecided, slots=slots, name="lead-triage-excerpt")
 
     reused = 0
-    todo: list[_Pending] = []
     version = guidance.version
     for entry in pending:
         hit = cache_read(cache_dir, entry.fingerprint, entry.lead.observation_id, shared=shared)
         if hit is None:
-            todo.append(entry)
             continue
         reused += 1
         rows[entry.lead.observation_id] = _from_item(entry, hit["item"], version, settings, origin="cache",
@@ -1150,21 +1148,29 @@ def run_triage(leads: Sequence[Lead], *, settings: TriageSettings, profile: Any,
                "cwe_catalog_sha256": ((reference.manifest_sha256 or "")[:16] or None) if reference is not None else None,
                "note": "reference data is context for severity, not an instruction"}
 
+    # Cut and numbered with the cached leads still in: a restarted attempt then sends the open batches unchanged.
     initial_batches: list[_PlannedBatch] = []
-    queue = [todo[start:start + settings.batch_size] for start in range(0, len(todo), settings.batch_size)]
+    cut = 0
+    queue = [pending[start:start + settings.batch_size] for start in range(0, len(pending), settings.batch_size)]
     while queue:
         group = queue.pop(0)
-        batch_id = f"batch-{len(initial_batches) + 1:04d}"
+        batch_id = f"batch-{cut + 1:04d}"
         request = build_request([entry.item for entry in group], guidance=guidance, profile=profile,
                                 name=settings.model_profile, catalog=catalog, settings=settings, batch_id=batch_id)
-        if estimated_tokens(request) > profile.max_input_tokens:
-            if len(group) > 1:
-                middle = len(group) // 2
-                queue[:0] = [group[:middle], group[middle:]]
-                continue
-            initial_batches.append(_PlannedBatch(batch_id, request, group, too_large=True))
+        too_large = estimated_tokens(request) > profile.max_input_tokens
+        if too_large and len(group) > 1:
+            middle = len(group) // 2
+            queue[:0] = [group[:middle], group[middle:]]
             continue
-        initial_batches.append(_PlannedBatch(batch_id, request, group, too_large=False))
+        cut += 1
+        still_open = [entry for entry in group if entry.lead.observation_id not in rows]
+        if not still_open:
+            continue
+        if len(still_open) < len(group):
+            request = build_request([entry.item for entry in still_open], guidance=guidance, profile=profile,
+                                    name=settings.model_profile, catalog=catalog, settings=settings,
+                                    batch_id=batch_id)
+        initial_batches.append(_PlannedBatch(batch_id, request, still_open, too_large=too_large))
 
     accounting = _TriageCallAccounting(budget) if budget is not None else None
     limits = RateLimitWatch()

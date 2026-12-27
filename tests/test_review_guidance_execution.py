@@ -312,7 +312,7 @@ def test_variant_dispatch_requires_r5_r6_confirmed_seed(prepared):
     variant = next(cell for cell in cells if cell.strategy == "variant")
     assert variant.spec.round == variant.capability.round == variant.invocation.round == 1
     assert variant.spec.task_input["variant_seeds"]
-    evidence_changed = replace(hunt, known_claims=({**known[0], "evidence_relations": ["different-evidence"]},))
+    evidence_changed = replace(hunt, known_claims=({**known[0], "evidence_sha256": "different-evidence"},))
     other_variant = next(cell for cell in _red_cells(ctx, evidence_changed, route(ctx, evidence_changed))
                          if cell.strategy == "variant")
     assert other_variant.cell_id != variant.cell_id
@@ -324,6 +324,24 @@ def test_variant_dispatch_requires_r5_r6_confirmed_seed(prepared):
     result.independence.clear()
     known, _ = _round_state(ctx, work, result)
     assert known == []
+
+
+def test_a_seed_is_identified_by_what_its_evidence_says_not_by_its_receipts(prepared):
+    ctx = prepared.context(prepared.infer)
+    work = replace(prepared.work("lead", "ci_high"), lane=Lane.HUNT, round_index=1)
+    seed = {"claim_id": "claim-1", "state": "confirmed", "security_predicate": "missing_authorization",
+            "weakness_cwe": "CWE-862", "preconditions": [], "affected_entities": [work.entities[0]],
+            "evidence_entities": [work.entities[0]], "evidence_sha256": "a" * 64,
+            "evidence_relations": ["evrel-first"], "adjudication_id": "adj-first", "policy_sha256": "b" * 64}
+
+    def variant(**changes):
+        seeded = replace(work, known_claims=({**seed, **changes},))
+        return next(cell for cell in _red_cells(ctx, seeded, route(ctx, seeded)) if cell.strategy == "variant")
+
+    first, restarted = variant(), variant(evidence_relations=["evrel-second"], adjudication_id="adj-second")
+    assert restarted.cell_id == first.cell_id
+    assert restarted.spec.task_input == first.spec.task_input
+    assert variant(evidence_sha256="c" * 64).cell_id != first.cell_id
 
 
 def test_every_claim_is_judged_whatever_the_window_and_the_batch_size(prepared):

@@ -30,6 +30,8 @@ from appsec_review.graph.contract import (
 )
 from appsec_review.guidance import load_persona_covers, load_registry
 from appsec_review.inference import ModelResult, ReviewModelRequest
+from appsec_review.inference.recording import request_key
+from appsec_review.jobs import job_poc_generation  # noqa: F401 - slow import that run_lane makes on first use
 from appsec_review.jobs.job_inference_security_review import teams
 from appsec_review.jobs.job_inference_security_review.job import _taxonomy
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
@@ -1538,6 +1540,88 @@ def test_streaming_lane_output_and_ledger_shard_byte_identical_under_random_jitt
     }
     assert proj_a.judge_verdicts == proj_b.judge_verdicts
     assert proj_a.gaps == proj_b.gaps
+
+
+def test_a_second_attempt_asks_every_question_of_the_first_unchanged(
+    tmp_path: Path,
+    multi_hop_fixture: Mapping[str, Any],
+    shared_review_assets: Mapping[str, Any],
+) -> None:
+    """Request keys may depend on neither the number of teams, the timing, the folder nor the receipts."""
+    ids = multi_hop_fixture["ids"]
+    scope = (*multi_hop_fixture["src_ids"].values(), *ids.values())
+    functions = {
+        "router": ("src/auth_router.cpp", ids["sym_router"], "route_query", ids["entry_router"]),
+        "entry": ("src/rpc_entry.cpp", ids["sym_entry"], "handle_packet", ids["entry_packet"]),
+    }
+    packages = [
+        _make_hunt_work(multi_hop_fixture, f"hunt_pkg-{name}", rel_path=path, fn_id=fn_id, fn_name=fn_name,
+                        entry_id=entry_id, rank_idx=rank)
+        for rank, (name, (path, fn_id, fn_name, entry_id)) in enumerate(functions.items())
+    ]
+
+    def _attempt(number: int, review_teams: int, tokens: int) -> tuple[list[str], int]:
+        rng = random.Random(number)
+        lock = threading.Lock()
+        keys: list[str] = []
+        with_known_claims = 0
+
+        def _answer(req: ReviewModelRequest) -> dict[str, Any]:
+            inp = req.task_input["input"]
+            if req.role == Role.HYPOTHESIS_HUNTER.value:
+                package = inp["package"]
+                partition = str(package.get("partition") or package["scope"]["partition_key"])
+                _, fn_id, _, entry_id = functions[partition.rsplit("-", 1)[-1]]
+                sink = _find_label_in_view(inp["package"], "svc::exec_raw_sql")
+                support = {"affected_construct": [fn_id], "attacker_input_control": [entry_id]}
+                claim = {"id": "c1", "leads": [], "cwe": "CWE-89", "security_predicate": "sql_injection",
+                         "statement": "Raw SQL reaches the sink.", "affected": [fn_id], "support": support}
+                if sink is not None:
+                    support.update(source_to_sink_reachability=[sink], missing_or_ineffective_guard=[sink])
+                else:
+                    claim["evidence_requests"] = [{
+                        "predicate": "source_to_sink_reachability", "requested_kind": "dataflow",
+                        "anchors": [fn_id], "question": "trace the call to exec_raw_sql",
+                    }]
+                return {"claims": [claim]}
+            if req.role == Role.BLUE_TEAM_REFUTER.value:
+                return {"stance": "qualifies", "predicate": "missing_or_ineffective_guard",
+                        "cites": [inp["claim"]["affected"][0]["label"]], "why": "The guard is outside this file."}
+            if req.role == Role.INDEPENDENT_VERIFIER.value:
+                supports = {"stance": "supports", "cites": inp["claim"]["hypothesis"]["affected_labels"][:1],
+                            "why": "Read in the source."}
+                return {"disposition": "supported", "why": "The sink is outside this slice.",
+                        "per_predicate": {"affected_construct": supports, "attacker_input_control": supports}}
+            side = next(letter for letter, row in inp["sides"].items() if row["stance"] == "supports")
+            return {"verdict": side, "per_predicate": {}, "reason": "The construct is supported."}
+
+        def infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+            nonlocal with_known_claims
+            with lock:
+                keys.append(request_key(req)[0])
+                with_known_claims += bool(req.task_input["input"].get("known_claims"))
+                delay = rng.uniform(0.0002, 0.004)
+            time.sleep(delay)
+            if req.role == Role.INDEPENDENT_VERIFIER.value and not req.transcript:
+                turn = {"action": "retrieve",
+                        "requests": [{"tool": "find", "parameters": {"identity": ids["sym_router"]}}]}
+            else:
+                turn = {"action": "final", "result": _answer(req)}
+            return ModelResult(proposal={"schema": TURN_SCHEMA, **turn}, input_tokens=tokens, output_tokens=tokens)
+
+        folder = tmp_path / f"attempt-{number}"
+        ctx = _build_ctx(folder, multi_hop_fixture, shared_review_assets,
+                         _configure_settings(shared_review_assets["base_settings"], review_teams=review_teams,
+                                             max_reanalysis_bounces=1),
+                         infer, admitted_scope_entities=scope)
+        run_lane(ctx, Lane.HUNT, packages, other_lane_count=0, ledger_path=folder / "ledger.jsonl",
+                 stream="hunt_review.teams", signal_dir=folder / "signals")
+        return sorted(keys), with_known_claims
+
+    first, with_known_claims = _attempt(1, review_teams=1, tokens=40)
+    second, _ = _attempt(2, review_teams=2, tokens=0)  # a replayed answer costs no tokens
+    assert with_known_claims
+    assert second == first
 
 
 @pytest.mark.parametrize("stopped_by", ["failed_early", "aborted"])
