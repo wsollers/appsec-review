@@ -251,10 +251,14 @@ call, thread or lookup worker process may start. There is no fixed pool size: it
 |---|---|
 | Free memory of the container and the machine | New calls wait when it falls below `capacity.host_memory_floor_mb` plus `capacity.memory_reserve_mb`. One call always runs. |
 | Processor load | No growth below one free processor; lookup workers take at most half of the free ones at a time. |
-| Rate-limit and overload answers | The call is sent again after a pause of 2 to 60 seconds, and the model's limit drops by 30 %. After 15 minutes without any answer the error is returned. |
-| Response time | Compared with earlier answers of the same role and length. No growth from 1.5 times as long, a cut of 30 % from 2.5 times. |
+| Rate-limit and overload answers | The call is sent again after a pause of 2 to 60 seconds, and the model's limit drops by 30 %, further with every refusal in a row. After 15 minutes without any answer the error is returned. |
+| Response time | Compared with earlier answers of the same role and length. No growth from 1.5 times as long. From 2.5 times, or when 2 of the last 20 calls timed out, the limit drops to 70 % of the most calls that ran at once. |
 
 A model's limit grows by a twelfth at a time while it is full and everything above is healthy. After a
+refusal it returns to where it was within seconds, as soon as the provider accepts calls again. If the provider
+refuses calls above a certain number while it accepts that many, the limit stays there, and one more call is
+tried after every full round of answers, less often each time it is refused. After slow answers or timeouts, or
+while more than 10 % of the calls are refused, it returns by a twelfth every 30 seconds. After a
 retry because of a memory fault the job starts with 4 to 8 calls and grows back the same way. When memory
 can't be measured, nothing grows. What was started counts for 5 seconds with its planned memory and
 processors; after that the measurement shows it. A pool that ends earlier gives them back at once, and free

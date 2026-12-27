@@ -50,6 +50,17 @@ _GROW_SECONDS = 5.0
 _HOLD_AFTER_CUT_SECONDS = 60.0
 _GROW_AFTER_CUT_SECONDS = 30.0
 _GROWTH_SHARE = 12
+# After a refusal: back to the limit that worked in steps of a quarter. A call that is still out after this long was
+# accepted. Above a number the provider refuses, one more call is tried after this many answers or seconds.
+_RETURN_SHARE = 4
+_ACCEPTED_SECONDS = 10.0
+_PROBE_ANSWERS = 30
+_PROBE_SECONDS = 600.0
+# How much of the longest wait for a refusal is kept when a later refusal comes sooner.
+_FORGET = 0.8
+# Above this share of refused calls, counted over about this many calls, the lane neither returns quickly nor tries more.
+_REFUSED_SHARE = 0.10
+_SHARE_CALLS = 1000
 _CUT = 0.7
 _PAUSE_MAX_SECONDS = 60.0
 # A refused call stays queued while its lane still completes calls; this long without one is an outage.
@@ -365,8 +376,29 @@ class _Lane:
     paused_until: float = 0.0
     changed_at: float = 0.0
     hold_until: float = 0.0
-    was_cut: bool = False
     finished_since_change: int = 0
+    aim: int = 0
+    """After a cut, the limit that worked before it; 0 once the limit is back there."""
+    refused: bool = False
+    """The cut was a refusal, so the return is quick; slow answers and timeouts return slowly."""
+    probe: int = 0
+    """How many calls to try above a number the provider is known to refuse beyond; 0 when none is known."""
+    misses: int = 0
+    """How often in a row the provider refused the attempt to go above that number."""
+    accepted: int = 0
+    """Most calls the provider held at once since the last cut, without those it refused later."""
+    proved: bool = False
+    """A call sent since the last cut was accepted."""
+    most: int = 0
+    calls: deque[_Ticket] = field(default_factory=deque)
+    """Calls sent since the last cut whose number does not count as accepted yet, oldest first."""
+    earlier: deque[_Ticket] = field(default_factory=deque)
+    """The same calls of the round before; a slow refusal of one of them can still arrive."""
+    supposed: tuple[int, int] | None = None
+    """The number the last cut took for the provider's most, and the limit before that cut."""
+    refusal_seconds: float = 0.0
+    refused_share: float = 0.0
+    """Share of the recent calls that the provider refused."""
     last_success: float = 0.0
     timeouts: deque[bool] = field(default_factory=lambda: deque(maxlen=_WINDOW))
     ratios: deque[float] = field(default_factory=lambda: deque(maxlen=_WINDOW))
@@ -375,6 +407,54 @@ class _Lane:
     def slowness(self) -> float:
         """How much longer recent answers took than earlier answers of the same kind and length."""
         return median(self.ratios) if len(self.ratios) >= _WINDOW_MIN else 1.0
+
+    def careful(self) -> bool:
+        """Too many calls were refused, whatever the reason: leave the quick return and the tries aside."""
+        return self.refused_share > _REFUSED_SHARE
+
+    def note_share(self, refused: bool) -> None:
+        self.refused_share += (refused - self.refused_share) / max(_SHARE_CALLS, 10 * max(self.limit, self.aim))
+
+    def note_sent(self, ticket: _Ticket, now: float) -> None:
+        self.held += 1
+        ticket.round, ticket.sent_at, ticket.running, ticket.accepted_before = self.round, now, self.held, self.accepted
+        self.most = max(self.most, self.held)
+        self.calls.append(ticket)
+
+    def may_test(self) -> bool:
+        """After a short overload one call shows whether it is over, even while older calls fill the lower limit."""
+        return bool(self.aim and self.refused and not (self.probe or self.calls or self.proved))
+
+    def note_refused(self, ticket: _Ticket, seconds: float) -> None:
+        """The provider never held this call, so the calls sent after it ran beside one less than counted."""
+        self.refusal_seconds = max(seconds, self.refusal_seconds * _FORGET)
+        later = ticket not in self.calls and ticket not in self.earlier
+        for call in (*self.earlier, *self.calls):
+            if later:
+                call.running -= 1
+            later = later or call is ticket
+        if ticket in self.calls:
+            self.calls.remove(ticket)
+        elif ticket.round == self.round:
+            self.accepted = max(ticket.accepted_before, min(self.accepted, ticket.running - 1))
+        else:
+            self.accepted = max(min(1, self.accepted), self.accepted - 1)
+            if (self.supposed and not self.careful() and ticket.round == self.round - 1
+                    and ticket.running < self.supposed[0]):
+                # Fewer calls than the provider had just held at once were refused too: a short overload.
+                self.aim, self.probe, self.misses, self.refused = max(self.supposed[1], self.aim), 0, 0, True
+                self.supposed = None
+
+    def note_accepted(self, now: float, answered: _Ticket | None = None) -> int:
+        """Count calls that are out for longer than a refusal takes, or that were answered."""
+        quick = 2 * self.refusal_seconds
+        if answered is not None:
+            self.proved = True
+            if now - answered.sent_at >= quick and answered in self.calls:
+                self.accepted = max(self.accepted, answered.running)
+        while self.calls and now - self.calls[0].sent_at >= max(_ACCEPTED_SECONDS, quick):
+            self.accepted, self.proved, self.refusals = max(self.accepted, self.calls.popleft().running), True, 0
+        return self.accepted
 
     def record(self, role: str, tokens: int, seconds: float) -> None:
         # Phases ask for very different answers; comparing across them reads a change of work as overload.
@@ -390,6 +470,10 @@ class _Ticket:
     order: int
     granted: bool = False
     round: int = 0
+    sent_at: float = 0.0
+    running: int = 0
+    """Calls of the lane that were out when this one was sent, itself included and later refusals taken out."""
+    accepted_before: int = 0
 
 
 class Dispatcher:
@@ -513,6 +597,8 @@ class Dispatcher:
             with self._cond:
                 if ticket.granted:
                     lane.held -= 1
+                    if ticket in lane.calls:
+                        lane.calls.remove(ticket)
                 elif ticket in self._waiting:
                     self._waiting.remove(ticket)
                 self._cond.notify_all()
@@ -541,7 +627,7 @@ class Dispatcher:
                 lane = ticket.lane
                 if now < lane.paused_until:
                     continue
-                if lane.held >= lane.limit:
+                if lane.held >= lane.limit and not lane.may_test():
                     if not self._grow_locked(lane, free, copilot_bytes, now, events):
                         continue
                 total = sum(item.held for item in self._lanes.values())
@@ -557,8 +643,8 @@ class Dispatcher:
                     blocked_by_memory = True
                     break
                 self._waiting.remove(ticket)
-                ticket.granted, ticket.round = True, lane.round
-                lane.held += 1
+                ticket.granted = True
+                lane.note_sent(ticket, now)
                 self._peak_held = max(self._peak_held, total + 1)
                 granted = True
                 if cost:
@@ -636,23 +722,71 @@ class Dispatcher:
 
     def _grow_locked(self, lane: _Lane, free: Room, call_bytes: int, now: float,
                      events: list[dict[str, Any]]) -> bool:
-        """A full lane gets more calls while memory, processors and response time are all healthy."""
-        interval = _GROW_AFTER_CUT_SECONDS if lane.was_cut else _GROW_SECONDS
-        if (now < lane.hold_until or now - lane.changed_at < interval or not lane.finished_since_change
+        """A full lane gets more calls while memory, processors and response time are all healthy.
+
+        After a refusal it returns quickly to the limit that worked. Above a number the provider refused it
+        tries one more call after a full round of answers, then twice as many each time. Every refused try
+        doubles the answers it waits for.
+        """
+        before, accepted = lane.limit, lane.note_accepted(now)
+        # Where refusals take long, the next step waits until the last one could have been refused.
+        interval = max(_GROW_SECONDS, lane.refusal_seconds)
+        step, ready = max(1, before // _GROWTH_SHARE), lane.finished_since_change > 0
+        probing = not lane.aim and lane.probe > 0 and not lane.careful()
+        if lane.careful():
+            interval = max(_GROW_AFTER_CUT_SECONDS, lane.refusal_seconds)
+        elif lane.aim and lane.refused:
+            step, ready = min(max(1, before // _RETURN_SHARE), lane.aim - before), lane.proved
+            if not lane.probe:
+                interval = _GROW_SECONDS
+        elif lane.aim:
+            interval = _GROW_AFTER_CUT_SECONDS
+        elif probing:
+            answers = max(before, _PROBE_ANSWERS) * 2 ** lane.misses
+            ready = accepted >= before and (lane.finished_since_change >= answers
+                                            or now - lane.changed_at >= _PROBE_SECONDS)
+            step = min(step, lane.probe)
+        if (now < lane.hold_until or now - lane.changed_at < interval or not ready
                 or not self._healthy(lane, free, call_bytes)):
             return False
-        before = lane.limit
-        lane.limit += max(1, before // _GROWTH_SHARE)
+        lane.limit += step
         lane.changed_at, lane.finished_since_change = now, 0
+        if probing:
+            # A second attempt in a row means that the provider took the first.
+            lane.misses = lane.misses if lane.probe == 1 else 0
+            lane.probe = lane.probe * 2 if lane.probe <= step else 0
+        if lane.limit >= lane.aim:
+            lane.aim = 0
         events.append(self._event_locked("model_calls", "healthy_and_full", before, lane.limit, free, lane=lane))
         return True
 
-    def _cut_locked(self, lane: _Lane, reason: str, now: float, floor: int, **details: Any) -> dict[str, Any]:
-        before = lane.limit
-        lane.limit = max(1, min(before, max(floor, int(min(before, max(1, lane.held)) * _CUT))))
+    def _cut_locked(self, lane: _Lane, reason: str, now: float, floor: int, *, refused: _Ticket | None = None,
+                    **details: Any) -> dict[str, Any]:
+        before, lane.refused, supposed = lane.limit, refused is not None, None
+        if refused is None or lane.careful():
+            # The calls that ran were too many, however many more the limit would have allowed.
+            ran = min(before, max(lane.held, lane.most) if refused is None else lane.held)
+            limit, lane.aim = max(floor, int(ran * _CUT)), max(ran, 0 if refused else lane.aim)
+            lane.hold_until = now + _HOLD_AFTER_CUT_SECONDS
+            if refused:
+                lane.refused, lane.probe, lane.misses = False, 0, 0
+        elif 0 < lane.accepted < refused.running:
+            # Fewer calls were just accepted, so this looks like the most the provider takes at once.
+            limit = refused.running - 1
+            lane.aim = (max(refused.running, lane.aim) + limit) // 2
+            lane.probe, lane.misses = 1, lane.misses + 1 if lane.probe else 0
+            supposed = limit, before
+        else:
+            # A number of calls that worked is refused: a short overload. Every refusal in a row cuts deeper,
+            # but always from the limit that worked, so overloads far apart do not add up.
+            lane.aim, lane.probe, lane.misses = max(before, lane.aim), 0, 0
+            limit = int(lane.aim * _CUT ** lane.refusals)
+        lane.limit = max(1, min(before, limit))
+        if lane.limit >= lane.aim:
+            lane.aim = 0
         lane.round += 1
-        lane.was_cut, lane.changed_at, lane.finished_since_change = True, now, 0
-        lane.hold_until = now + _HOLD_AFTER_CUT_SECONDS
+        lane.changed_at, lane.finished_since_change, lane.accepted, lane.proved, lane.most = now, 0, 0, False, 0
+        lane.earlier, lane.calls, lane.supposed = lane.calls, deque(), supposed
         lane.ratios.clear()
         return self._event_locked("model_calls", reason, before, lane.limit, self._free_locked(Room(), now),
                                   lane=lane, **details)
@@ -666,17 +800,23 @@ class Dispatcher:
         slow_floor = max(1, self.settings.start_model_calls // 4)
         with self._cond:
             now = self._clock()
+            if refused or error is None:
+                lane.note_share(refused)
+            if refused:
+                lane.note_refused(ticket, seconds)
             if refused and ticket.round == lane.round:
+                lane.note_accepted(now)
                 pause = min(_PAUSE_MAX_SECONDS, 2.0 * 2 ** min(lane.refusals, 10))
                 lane.refusals += 1
                 lane.paused_until = now + pause
-                events.append(self._cut_locked(lane, "provider_refused", now, 1, pause_seconds=pause,
+                events.append(self._cut_locked(lane, "provider_refused", now, 1, refused=ticket, pause_seconds=pause,
                                                code=str(getattr(error, "code", ""))))
             elif error is None:
                 lane.last_success = now
                 lane.finished_since_change += 1
                 if ticket.round == lane.round:
                     lane.refusals = 0
+                    lane.note_accepted(now, ticket)
                     lane.timeouts.append(False)
                     if seconds > 0 and type(tokens) is int:
                         lane.record(role, tokens, seconds)
