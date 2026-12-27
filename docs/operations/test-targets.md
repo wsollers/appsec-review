@@ -160,11 +160,12 @@ shows the same text under "Code-graph quality". Read it top down: the first line
 first-party functions, call sites agreed versus CodeQL-only, paths and how many are eligible, unclassified
 sinks and excluded non-first-party facts. Per scope, `producers` names the cross-check producers that were
 attached; `none attached` means every call site is CodeQL-only and the run has no second opinion, which
-is what run `2026-11-14-0005` showed. The `fn` lines are the first-party functions (every one appears once
-in the JSON), each with its call-site verdicts and the producers that agreed; a function with
+is what run `2026-11-14-0005` showed. The `fn` lines are the first-party functions, those on a
+path or with a source or sink first (up to 5,000 per scope in the JSON, the rest and those without a
+location counted), each with its call-site verdicts and the producers that agreed; a function with
 `no agreeing producer` is unverified, not wrong. The `path` lines are the dataflow paths with source and
 sink class, the sink location, `eligible` or the ineligibility reasons, the SARIF correlation state and
-the producers. On a cpp smoke the paths in `src/request.cpp` into `send` must read `network_output ...
+the producers; code flows that found no path are counted on the `paths` line. On a cpp smoke the paths in `src/request.cpp` into `send` must read `network_output ...
 eligible` since T-5017; compare the path list against the answer key's planted flows, which all live in
 first-party code, and treat `excluded:` counts as vendored code the graph deliberately left out.
 

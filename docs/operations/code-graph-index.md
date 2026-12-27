@@ -120,15 +120,19 @@ build membership record.
 (`appsec-review/graph-quality-scorecard/1`, closed schema
 `docs/schemas/graph-quality-scorecard.schema.json`, dataset `code_graph_scorecard`) and a one-screen
 `graph-quality-scorecard.txt` beside `code-graph-summary.json`. Per scope it lists every first-party
-function once with its call edges by cross-check verdict (`agree`, `disagree`, `partial`, `not_covered`
+function that has a source location once with its call edges by cross-check verdict (`agree`, `disagree`, `partial`, `not_covered`
 = CodeQL only, `secondary_only`) and the producers that agreed; every dataflow path with its endpoints,
-classes, direct eligibility and SARIF correlation state (`bridged`, `partial`, `broken`,
-`uncorrelated`); sink classification coverage with the unclassified APIs; the cross-check producers
+classes, direct eligibility and SARIF correlation state (`bridged`, `partial`, `uncorrelated`); the
+code flows that found no path (`correlation.broken`, split in `broken_code_flows` into rules the graph
+does not model and real mismatches); sink classification coverage with the unclassified APIs; the cross-check producers
 attached; and the first-party exclusion counts. The report renders the text in its coverage section
 (`reporting/graph_quality.py`). It is a measurement of the published graph, never evidence about the
 target. [Smoke runs](test-targets.md#smoke-runs) says how to read it.
 
 Function and path detail arrays are bounded samples (5,000 functions and 1,000 paths per scope).
+Functions on a dataflow path come first, then those with a source, then those with the most sinks, then
+those with the most calls. A function without a source location is never listed or counted as
+first-party; `functions_without_location` counts it, and its calls are under `call_sites.unattributed`.
 Run totals count all analyzed functions and eligible paths, not just displayed rows; the
 `functions_omitted` and `paths_omitted` counts describe display omissions.
 SARIF correlation requires monotonically ordered step matches, including endpoints. An exact span

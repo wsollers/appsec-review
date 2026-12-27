@@ -579,7 +579,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                                          neighborhood=neighborhood, facts_dir=unit.job.output_dir(CODE_GRAPH_FACTS))
             scorecard = scope_scorecard(scope=scope, facts=facts, symbols=symbols, relations=all_relations,
                                         coverage=coverage, dispositions=dispositions,
-                                        cross_check={"producers": attached})
+                                        cross_check={"producers": attached}, correlation_summary=summary)
             gaps = [f"{row.area}: {row.status.value}" + (f": {row.gap}" if row.gap else "")
                     for row in coverage if row.status is not Coverage.COMPLETE]
             value = {"scope_id": scope["scope_id"], "language": scope["language"],

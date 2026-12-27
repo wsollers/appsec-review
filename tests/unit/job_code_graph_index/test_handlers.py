@@ -187,6 +187,7 @@ def test_full_unit_pipeline_publishes_shards_cards_scorecard_queries_matrix_and_
     assert (states["agree"], states["disagree"]) == (1, 1)
     corr_states = outputs["correlate.scopes"]["scopes"][0]["counts"]["correlation_states"]
     assert corr_states == {"bridged": 1, "partial": 0, "broken": 1}
+    assert outputs["correlate.scopes"]["scopes"][0]["scorecard"]["correlation"]["broken"] == 1
     broken = outputs["correlate.scopes"]["scopes"][0]["counts"]["correlation_broken"]
     assert broken["reasons"] == {"source_unmatched": 1} and broken["neither_endpoint"] == 0
     [flows_gap] = [gap for gap in outputs["correlate.scopes"]["scopes"][0]["gaps"] if ":dataflow_path:" in gap]
