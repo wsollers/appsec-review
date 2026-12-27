@@ -963,6 +963,9 @@
       "judge_reachability_step": {
         "path": "pipeline/guidance/tasks/inference-security-review/judge_reachability_step.md"
       },
+      "judge_outside_code": {
+        "path": "pipeline/guidance/tasks/inference-security-review/judge_outside_code.md"
+      },
       "compare_approved_question": {
         "path": "pipeline/guidance/tasks/inference-security-review/compare_approved_question.md"
       },

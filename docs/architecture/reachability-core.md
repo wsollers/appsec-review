@@ -432,8 +432,8 @@ rounds:
    asked about once. The question is either "does this function hand untrusted input on, and through what?" or "can this
    call happen?". It shows the functions' source and where the input comes from. Steps that most items wait for go first.
    An item that an incomplete export keeps in, that no build has, or that is outside every function stays in scope whatever
-   the answer, so a step that only
-   such items wait for isn't asked about; `steps_only_for_items_with_gaps` counts these steps.
+   the answer, so a step that only such items wait for isn't asked about; `steps_only_for_items_with_gaps` counts these
+   steps. The last two kinds get a question of their own afterwards (see "Issues outside functions").
 2. Give the answers to the core as judgments and sweep again. A yes about a function makes its callers the next step.
 3. When no such step is left, ask about the gaps: "may a caller that isn't recorded give this function untrusted input?" It
    shows each file and line where a call may be missing, and the code around it. Functions with exactly the same places
@@ -458,10 +458,10 @@ asked (`source_unreadable`) and its items stay in scope.
 
 | `state` | `decision` | Meaning |
 |---|---|---|
-| `reachable` | `goes_on` | shown by the code |
+| `reachable` | `goes_on` | shown by the code, or by a name that its owner can point at something else (`movable_reference`) |
 | `model_judged` | `goes_on` | reached with at least one cited yes |
 | `unknown` | `goes_on` | not settled; `reasons` and `open` say why |
-| `set_aside_by_model` | `set_aside` | confirmed noes closed every way in, or the item's own question got one. Never for an item that an incomplete export keeps in, that no build has, or that is outside every function. |
+| `set_aside_by_model` | `set_aside` | confirmed noes closed every way in, or the item's own question got one. Never for an item that an incomplete export keeps in. An item that no build has, or that is outside every function, can only get it from its question in "Issues outside functions". |
 | `not_reachable` | `set_aside` | the core's own answer |
 
 Beside the output are `<name>.estimate.json` (written before the first call), `<name>.judgments.jsonl` (each question with
@@ -485,6 +485,62 @@ questions about single items that can follow. Later levels depend on the answers
 
 Two answers of one model can share a mistake, and a citation shows which line an answer rests on, not that it is right.
 `set_aside_by_model` items are therefore listed with their questions and can be checked.
+
+### Issues outside functions
+
+A workflow, a Dockerfile, a lock file, a script or a declaration has no function in the program, so `judge_reachability`
+leaves an issue there `unknown`. `appsec_review.review.reach_outside_code.judge_outside_code` takes its rows with the same
+items and decides these. "Reachable" means here that somebody outside the project can influence it. A row is taken if it is
+`unknown`, no build found a function for it, and its only reasons are `file_not_in_program`, `source_file_not_compiled`,
+`function_without_body`, `line_not_in_a_function` and `item_has_no_location`. In a file that isn't C or C++,
+`callers_not_recorded` is accepted too, because its calls are never recorded. All other rows are copied as they are.
+
+**Without a model:** if the issue's line names a GitHub action, a reusable workflow or a container image by a tag, a branch
+or a short commit hash, the issue is `reachable` with the basis `movable_reference`: the owner can point the name at other
+code. This is read from the file, not from the rule's name. A full commit hash or digest, an action or image of the project
+itself, and a name with a variable in it don't count, and such an issue gets a question.
+
+**One question** for each other issue, by kind. Issues with the same question share it.
+
+| Kind | What the question shows |
+|---|---|
+| `workflow`, `container_image`, `config` | the file, its movable references, and every place that names the file |
+| `dependency` | the package's entry in `Cargo.lock`, the packages that need it, the advisory, and every place in that Rust project that names the package or the direct dependency that brings it along |
+| `program` | a script, or code that no build has: the file, and every place that names the script or the function |
+| `declaration` | the file, and every place in the code that names what the line declares; for a macro call also its definition |
+| `no_place` | nothing: there is no path, so it isn't asked |
+
+A file of more than 600 lines is shown as the function that holds the line, or as the 20 lines before and after a
+declaration. A place is shown with 8 lines before and after it. An answer counts as described above: only two noes that
+cite shown lines give `set_aside_by_model`, with the reason `ruled_out_by_model`, and that never means that the issue is
+false or the code safe. A yes gives `model_judged`. Everything else stays `unknown` and goes on.
+
+A no about part of the evidence would mean nothing. So an issue isn't asked about, and goes on, if something is missing.
+`open` then has one of these statuses:
+
+| Status | Meaning |
+|---|---|
+| `item_has_no_location` | the issue has no path, such as a finding on a binary |
+| `issue_text_missing` | the item has no `statement`, `rule` or `advisory` |
+| `source_unavailable` | the file or the line can't be read |
+| `not_about_input` | a secret in the source does harm without any input |
+| `uses_not_followed` | it isn't clear what names the subject, the search didn't see every file, or the lock file isn't a `Cargo.lock` |
+| `evidence_shortened` | the evidence doesn't fit: a long file without a function around the line, or a name in more than 200 files or 1,200 lines |
+
+The search reads the source index. Files that the run excluded and binary files aren't in it. Any gap of the index other
+than the version-control folder makes the search incomplete. The index holds only the first 131,072 characters of a file,
+so longer files are read whole. The search goes one step: it shows who names the function, not who calls that code.
+
+Each row it decided has `outside` with the `kind` and, if there is one, the `reference`. `library` takes the rows of the
+library check's `vulnerabilities.jsonl`; they are noted in `outside.library_check` on the issue with the same CVE. They
+decide nothing and aren't shown to the model, whatever their status is.
+
+The files beside the output, the settings, the stored answers and `estimate_only` are those of `judge_reachability`. With
+`enabled = false` only the movable references are decided. If the model can't be reached for long, the summary says why in
+`stopped`. That takes 30 failed requests in a row, which fewer than about 20 questions don't always make, so with a small
+number of issues look at `unanswered` too. For the estimate, add `--outside estimate/outside.jsonl` to the command above.
+
+The question hasn't been tried on a real model yet.
 
 ### Pairs
 

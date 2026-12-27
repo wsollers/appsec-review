@@ -1,7 +1,8 @@
 """Command line: what ``review.reach_judgments`` would ask about a set of findings. No model is called.
 
-Writes the core's answer per item to ``--output`` and beside it the estimate, the first questions and the summary. Give it
-an output of its own, so that it doesn't replace real decisions.
+Writes the core's answer per item to ``--output`` and beside it the estimate, the first questions and the summary. With
+``--outside`` it does the same for the findings that aren't in a C++ function (``review.reach_outside_code``). Give it
+outputs of its own, so that it doesn't replace real decisions.
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 from appsec_review.config import PROFILES, InferenceSecurityReviewSettings, load_config
@@ -19,6 +21,10 @@ from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRE
 from appsec_review.review.lead_first_check_sources import _File
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
 from appsec_review.review.reach_judgments import judge_reachability, load_reach_judgment_guidance
+from appsec_review.review.reach_outside_code import judge_outside_code, load_outside_code_guidance
+
+
+_WORD = re.compile(r"[^\W_]+")          # as the text index of a run splits a name
 
 
 class FolderSources(AcceptedFunctionSources):
@@ -29,6 +35,7 @@ class FolderSources(AcceptedFunctionSources):
         self.root = root.resolve(strict=True)
         self._file = lru_cache(maxsize=64)(self._file_at)
         self._spellings = lru_cache(maxsize=1)(self._all_spellings)
+        self._words = lru_cache(maxsize=1)(self._all_words)
 
     def _code_file(self, path: str, name: str) -> _File | None:
         if (found := self._file(path)) is None:
@@ -55,15 +62,33 @@ class FolderSources(AcceptedFunctionSources):
                 found[path.casefold()].append(path)
         return found
 
+    def naming(self, word: str) -> tuple[tuple[str, ...], bool]:
+        with self._lock:
+            words = self._words()
+        parts = _WORD.findall(word.casefold())
+        return tuple(sorted(set.intersection(*(words[part] for part in parts)))) if parts else (), bool(parts)
+
+    def _all_words(self) -> dict[str, set[str]]:
+        found: dict[str, set[str]] = defaultdict(set)
+        for path in (path for paths in self._spellings().values() for path in paths):
+            content = (self.root / path).read_bytes() if (self.root / path).is_file() else b"\0"
+            if b"\0" not in content:
+                for word in set(_WORD.findall(content.decode("utf-8", errors="replace").casefold())):
+                    found[word].add(path)
+        return found
+
 
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m appsec_review.review.reach_judgment_estimate", description=__doc__)
     parser.add_argument("--config", type=Path, default=Path("appsec-review.toml"), help="in the repository root")
     parser.add_argument("--profile", choices=PROFILES, default=None)
     parser.add_argument("--store", type=Path, action="append", required=True, help="program store, one per build")
-    parser.add_argument("--items", type=Path, required=True, help="JSON lines: item, and function or path and line")
+    parser.add_argument("--items", type=Path, required=True,
+                        help="JSON lines: item, and function or path and line; --outside needs a statement as well, and reads "
+                             "rule, family, package and advisory")
     parser.add_argument("--source-root", type=Path, required=True, help="folder that the paths in the stores start from")
     parser.add_argument("--output", type=Path, required=True, help="JSON lines")
+    parser.add_argument("--outside", type=Path, help="JSON lines: the same for the findings outside C++ functions")
     parser.add_argument("--cache", type=Path, help="folder that keeps finished passes")
     options = parser.parse_args(arguments)
     try:
@@ -73,15 +98,20 @@ def main(arguments: list[str] | None = None) -> int:
         root = options.config.resolve().parent
         with options.items.open(encoding="utf-8") as stream:
             items = [json.loads(line) for line in stream if line.strip()]
-        summary = judge_reachability(
-            options.store, items, options.output, settings=settings.reach_judgments,
-            profile=settings.models[settings.reach_judgments.model_profile], infer=None, estimate_only=True,
-            guidance=load_reach_judgment_guidance(root), schemas=SchemaSet(root / SCHEMA_DIRECTORY),
-            sources=FolderSources(options.source_root), cache=options.cache, log=lambda line: print(line, file=sys.stderr))
+        asking = {
+            "settings": settings.reach_judgments, "profile": settings.models[settings.reach_judgments.model_profile],
+            "infer": None, "estimate_only": True, "schemas": SchemaSet(root / SCHEMA_DIRECTORY),
+            "sources": FolderSources(options.source_root), "log": lambda line: print(line, file=sys.stderr)}
+        summaries = [judge_reachability(options.store, items, options.output, cache=options.cache,
+                                        guidance=load_reach_judgment_guidance(root), **asking)]
+        if options.outside is not None:
+            summaries.append(judge_outside_code(options.output, items, options.outside,
+                                                guidance=load_outside_code_guidance(root), **asking))
     except (ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    print(json.dumps(summary["estimate"], indent=2))
+    for summary in summaries:
+        print(json.dumps(summary["estimate"], indent=2))
     return 0
 
 

@@ -1,13 +1,24 @@
-"""Source of the functions that ``review.reach_judgments`` asks about, from one run's accepted indexes."""
+"""Source of the places that ``review.reach_judgments`` and ``review.reach_outside_code`` ask about, from one run's indexes."""
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from functools import cached_property
 from typing import Any
 
+from appsec_review.interchange import path_gap_records
 from appsec_review.reachability.store import short_name
+from appsec_review.review.lead_evidence_record import evidence_record
+from appsec_review.review.lead_families import Lead
 from appsec_review.review.lead_first_check_sources import AcceptedLookSources, SourceBlock, _File
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
 from appsec_review.review.neighborhood import function_extent
+
+# The source index always reports that it leaves out the folder of the version control, which holds no source.
+_NO_SOURCE_THERE = frozenset(gap["gap_id"] for gap in path_gap_records(
+    "retrieval_indexes.build_path_index",
+    [{"path": folder, "reason": "excluded_directory"} for folder in (".git", ".hg", ".svn")]))
+
+_INDEXED_CHARACTERS = 131_072       # of a file's text (retrieval.index); a search doesn't see the rest
 
 
 class AcceptedFunctionSources(AcceptedLookSources):
@@ -47,6 +58,56 @@ class AcceptedFunctionSources(AcceptedLookSources):
         if file is None or not 1 <= line <= len(file.lines):
             return None
         return self._block("code", file, max(1, line - context), min(len(file.lines), line + context))
+
+    # -- what isn't in a function of the code graph ---------------------------------------------------------
+    def text(self, path: str) -> tuple[str, ...] | None:
+        """The lines of the file."""
+        file = self._code_file(path.replace("\\", "/"), "")
+        return file.lines if file is not None else None
+
+    def function_at(self, path: str, line: int) -> tuple[str, int, int] | None:
+        """Name, first and last line of the function around the line, as the text shows it."""
+        file = self._code_file(path.replace("\\", "/"), "")
+        if file is None or not 1 <= line <= len(file.lines):
+            return None
+        found = self._extent(file, line)
+        return (found.name, found.first, found.last) if found is not None and found.name and not found.truncated else None
+
+    def naming(self, word: str) -> tuple[tuple[str, ...], bool]:
+        """The files with the word, maybe as part of a longer one or in another case, and whether these are all."""
+        gaps: set[str] = set()
+
+        def search(**parameters: Any) -> Mapping[str, Any]:
+            answer = self.core.search(query=word, **parameters)
+            gaps.update(str(gap).rpartition(" ")[2] for gap in answer.get("coverage_gaps") or ())
+            return answer
+
+        rows, cut = self._rows(search, pages=None, kinds=("source_file",), indexes=("source",))
+        paths = {str((row.get("location") or {}).get("path") or "") for row in rows}
+        long, complete = self._long_files
+        for path in long:
+            if (lines := self.text(path)) is None:
+                complete = False
+            elif any(word in line for line in lines):
+                paths.add(path)
+        return tuple(sorted(paths - {""})), complete and cut is None and gaps <= _NO_SOURCE_THERE
+
+    @cached_property
+    def _long_files(self) -> tuple[tuple[str, ...], bool]:
+        """The files that the source index may have only the beginning of, and whether these are all."""
+        rows, cut = self._rows(self.core.find, pages=None, kind="source_file", indexes=("source",))
+        return tuple(sorted(str(row["location"]["path"]) for row in rows
+                            if row["location"]["end_byte"] - row["location"]["start_byte"] > _INDEXED_CHARACTERS)), cut is None
+
+    def facts(self, lead: Lead) -> dict[str, Any]:
+        """What a question about the lead says of it, as fields of its item."""
+        found: dict[str, Any] = {"statement": lead.message, "rule": lead.rule_id, "family": lead.family}
+        if lead.family == "dependency_advisory":
+            record, _failed = evidence_record(lead, lambda **filters: self._rows(self.core.find, **filters))
+            if record is not None and record.get("package"):
+                found["package"] = record["package"]
+                found["advisory"] = {name: record[name] for name in ("advisories", "advisory_text") if record.get(name)}
+        return found
 
     def _code_file(self, path: str, name: str) -> _File | None:
         rows, _cut = self._rows(self.core.find, kind="symbol", path=path, indexes=("graph",))

@@ -210,6 +210,7 @@ class _Judge(_Check):
     result_schema = RESULT_SCHEMA
     object_schema = "appsec-review/reach-judgment-object/1"
     namespace = "reach-judgment"
+    task = TASK
 
     def __init__(self, **fields: Any):
         super().__init__(**fields)
@@ -249,7 +250,7 @@ class _Judge(_Check):
         from appsec_review.inference import ReviewModelRequest
         labels = _labels(entries)
         task_input = {
-            "task": TASK, "untrusted": UNTRUSTED_NOTICE,
+            "task": self.task, "untrusted": UNTRUSTED_NOTICE,
             "findings": [{"lead_id": entry.lead.observation_id, **entry.finding,
                           "sources": [labels[block] for block in entry.look.blocks]} for entry in entries],
             "sources": {label: block.content() for block, label in labels.items()},
@@ -326,6 +327,21 @@ def _publish(path: Path, lines: Iterable[Mapping[str, Any]], *, indent: int | No
         partial.unlink(missing_ok=True)
 
 
+def judge_for(
+        judge: type[_Judge], *, settings: ReachJudgmentSettings, profile: Any, infer: Callable[..., Any], guidance: TriageGuidance,
+        schemas: Any, sources: FunctionSources, shared: SharedArtifacts | None, budget: JobBudget | None, slots: Slots,
+        **turn: Any) -> _Judge:
+    """The way to ask, with the outage model of the settings. ``turn`` says when a request is repeated."""
+    profiles = [profile]
+    if settings.outage_fallback_model not in {"", profile.model}:
+        profiles.append(replace(profile, model=settings.outage_fallback_model))
+    return judge(
+        settings=settings, profiles=profiles, infer=infer, sources=sources,  # type: ignore[arg-type]
+        reference=None, guidance=guidance, schemas=schemas, shared=shared, slots=slots,
+        turn={**turn, "run_root": shared.run_root if shared is not None else None},
+        accounting=_TriageCallAccounting(budget) if budget is not None else None)
+
+
 def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str, Any]], output: Path | str, *,
                        settings: ReachJudgmentSettings, profile: Any, infer: Callable[..., Any] | None,
                        guidance: TriageGuidance, schemas: Any, sources: FunctionSources,
@@ -352,17 +368,11 @@ def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     items = list(items)
-    profiles = [profile]
-    if settings.outage_fallback_model not in {"", profile.model}:
-        profiles.append(replace(profile, model=settings.outage_fallback_model))
-    check = _Judge(
-        settings=settings, profiles=profiles, infer=infer, sources=sources,  # type: ignore[arg-type]
-        reference=None, guidance=guidance, schemas=schemas, shared=shared, slots=slots,
-        turn={"max_attempts": max_attempts, "retry_on_timeout": retry_on_timeout,
-              "retry_on_provider_error": retry_on_provider_error, "backoff_seconds": backoff_seconds,
-              "response_remediation_attempts": response_remediation_attempts,
-              "run_root": shared.run_root if shared is not None else None},
-        accounting=_TriageCallAccounting(budget) if budget is not None else None)
+    check = judge_for(
+        _Judge, settings=settings, profile=profile, infer=infer, guidance=guidance, schemas=schemas, sources=sources,
+        shared=shared, budget=budget, slots=slots, max_attempts=max_attempts, retry_on_timeout=retry_on_timeout,
+        retry_on_provider_error=retry_on_provider_error, backoff_seconds=backoff_seconds,
+        response_remediation_attempts=response_remediation_attempts)
     failed = True
     try:
         with ExitStack() as stack:
@@ -910,15 +920,20 @@ class _Step:
     def _beside(self, name: str) -> Path:
         return self.output.with_name(f"{self.output.stem}.{name}")
 
-    def _estimate(self, questions: Sequence[_Question]) -> None:
-        asked = [question for question in questions if question.status is None]
-        tokens = [question.tokens for question in asked]
+    def _calls(self, tokens: Iterable[int]) -> int:
+        """How many requests questions of these sizes take."""
         room = self._room()
         calls = size = used = 0
         for count in tokens:
             if not size or size >= self.settings.batch_size or used + count > room:
                 calls, size, used = calls + 1, 0, 0
             size, used = size + 1, used + count
+        return calls
+
+    def _estimate(self, questions: Sequence[_Question]) -> None:
+        asked = [question for question in questions if question.status is None]
+        tokens = [question.tokens for question in asked]
+        calls = self._calls(tokens)
         states = Counter(self.results)
         waiting = [number for number, result in enumerate(self.results) if result == "unknown" and not self._reached(number)]
         judgeable = [number for number in waiting if not self._gaps(number)]
@@ -1012,12 +1027,26 @@ class _Step:
         return {**{name: answer[name] for name in kept if answer.get(name) is not None},
                 "model": answer.get("answered_by"), "reused": look.reused}
 
+    def _answered(self) -> dict[str, Any]:
+        """What came of the questions, for the summary."""
+        questions = self.questions.values()
+        looks = [look for question in questions for look in question.looks]
+        return {
+            "effects": dict(sorted(Counter(question.effect or question.status or "" for question in questions).items())),
+            "answers": {answer: sum(look.answer == answer for look in looks) for answer in ANSWERS},
+            "citations_not_found": sum(look.uncited for look in looks),
+            "second_looks": sum(len(question.looks) > 1 for question in questions),
+            "second_look_disagreements": sum(question.status == "disagreement" for question in questions),
+            "reused_answers": sum(look.reused for look in looks), "calls": self.check.calls,
+            "tokens": {name: self.check.tokens[name] for name in TOKENS},
+            "stopped": self.check.stopped, "model_switch": self.check.switch,
+            "unanswered": dict(sorted(Counter(look.cause or "" for look in looks if look.answer is None).items()))}
+
     def _summary(self, states: Counter[str], nowhere: Counter[str], started: float) -> dict[str, Any]:
         questions = self.questions.values()
         kinds: dict[str, Counter[str]] = {kind: Counter() for kind in (HAND_BACK, CALL, GAP, ITEM)}
         for question in questions:
             kinds[question.kind][str(question.level or "all")] += 1
-        looks = [look for question in questions for look in question.looks]
         settled = states["model_judged"] + states["set_aside_by_model"]
         calls = self.check.calls
         return {
@@ -1026,16 +1055,8 @@ class _Step:
             "in_no_build_by_reason": dict(sorted(nowhere.items())), "kept_in_by_reason": self._kept_in(),
             "questions": {kind: dict(sorted(levels.items())) for kind, levels in kinds.items()}, "rounds": self.rounds,
             "steps_only_for_items_with_gaps": len(self.gap_steps),
-            "effects": dict(sorted(Counter(question.effect or question.status or "" for question in questions).items())),
-            "answers": {answer: sum(look.answer == answer for look in looks) for answer in ANSWERS},
-            "citations_not_found": sum(look.uncited for look in looks),
-            "second_looks": sum(len(question.looks) > 1 for question in questions),
-            "second_look_disagreements": sum(question.status == "disagreement" for question in questions),
-            "reused_answers": sum(look.reused for look in looks), "calls": calls,
-            "tokens": {name: self.check.tokens[name] for name in TOKENS},
+            **self._answered(),
             "items_settled": settled, "items_settled_per_call": round(settled / calls, 2) if calls else None,
-            "stopped": self.check.stopped, "model_switch": self.check.switch,
-            "unanswered": dict(sorted(Counter(look.cause or "" for look in looks if look.answer is None).items())),
             "builds": {program.build: {"program_sha256": program.sha256, "judgments_sha256": (
                 self.builds[at].judgments.sha256 if self.builds else None)} for at, program in enumerate(self.programs)},
             "seconds": round(time.monotonic() - started, 1)}
