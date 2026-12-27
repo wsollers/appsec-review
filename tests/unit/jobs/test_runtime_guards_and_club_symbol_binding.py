@@ -6,7 +6,6 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
-import tomllib
 from typing import Any
 
 import pytest
@@ -43,6 +42,7 @@ from appsec_review.review.independent_club import (
 )
 from appsec_review.review.labels import LabelTable
 from appsec_review.storage import canonical_json, file_sha256
+from tests.config_support import profile_settings
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SNAPSHOT = "d" * 64
@@ -132,25 +132,8 @@ def _loc(path: str, content: bytes, start_line: int = 1, end_line: int | None = 
 
 
 def _club_settings(*, teams: int = 1, max_areas: int = 8) -> Any:
-    base_raw = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))["jobs"][
-        "job_independent_review_club"
-    ]["settings"]
-    hybrid_raw = tomllib.loads((REPO_ROOT / "profiles" / "copilot-prod-hybrid.toml").read_text(encoding="utf-8"))[
-        "jobs"
-    ]["job_independent_review_club"]["settings"]
-    merged = {
-        **base_raw,
-        **hybrid_raw,
-        "models": {**base_raw.get("models", {}), **hybrid_raw.get("models", {})},
-        "roles": {**base_raw.get("roles", {}), **hybrid_raw.get("roles", {})},
-        "budgets": {**base_raw.get("budgets", {}), **hybrid_raw.get("budgets", {})},
-        "deadlines": {**base_raw.get("deadlines", {}), **hybrid_raw.get("deadlines", {})},
-        "coordination": {
-            **base_raw.get("coordination", {}),
-            **hybrid_raw.get("coordination", {}),
-            "max_areas_per_run": max_areas,
-        },
-    }
+    merged = profile_settings(REPO_ROOT, "copilot-prod-hybrid", "job_independent_review_club")
+    merged["coordination"]["max_areas_per_run"] = max_areas
     return replace(
         parse_independent_club_settings(merged),
         teams=teams,

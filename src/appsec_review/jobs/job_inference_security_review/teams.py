@@ -261,6 +261,7 @@ from appsec_review.review.warrants import (
     warrant_from_json,
     warrant_json,
 )
+from appsec_review.stall import work_finished
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from appsec_review.storage.lock import FileLock, LockUnavailable
 
@@ -1994,7 +1995,9 @@ def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping
     except Exception as exc:
         _mark_aborted(ctx)
         raise IntegrityError(f"review execution contract failed: {type(exc).__name__}") from exc
-    if not outcome.reused and outcome.counts.get("queries"):
+    if outcome.reused:
+        work_finished()
+    elif outcome.counts.get("queries"):
         ctx.budget.charge(retrieval_queries=int(outcome.counts["queries"]))
     if guard.active_started:
         terminal_receipt = outcome.receipt_paths[-1]

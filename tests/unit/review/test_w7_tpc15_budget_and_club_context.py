@@ -52,6 +52,7 @@ from appsec_review.review.lead_families import (
 )
 from appsec_review.review.lead_filters import STYLISTIC, LeadFilters
 from appsec_review.review.models import CellStatus, Lane, Role
+from tests.config_support import toml_document
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -1040,7 +1041,6 @@ def test_club_manager_wires_inline_doc_drift_owasp_gaps_and_steals_straggler_bat
 ) -> None:
     from dataclasses import replace as dc_replace
     import hashlib as _hl
-    import tomllib
 
     from appsec_review.config.independent_club import parse_independent_club_settings
     from appsec_review.inference import ReviewModelRequest
@@ -1212,7 +1212,7 @@ def test_club_manager_wires_inline_doc_drift_owasp_gaps_and_steals_straggler_bat
     )
     msha = file_sha256(manifest_path)
 
-    base_raw = tomllib.loads((ROOT / "appsec-review.toml").read_text(encoding="utf-8"))["jobs"]["job_independent_review_club"]["settings"]
+    base_raw = toml_document(ROOT / "appsec-review.toml")["jobs"]["job_independent_review_club"]["settings"]
     settings = dc_replace(
         parse_independent_club_settings(base_raw),
         teams=3,

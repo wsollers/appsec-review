@@ -53,6 +53,12 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_code_graph_index', ('settings', 'workers'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_tree_sitter_ast', ('settings', 'workers'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_independent_review_club', ('settings', 'coordination', 'max_areas_per_run'), category='coverage', value_type='positive_integer_or_all'),
+    OperationalSetting('job_independent_review_club', ('settings', 'deadlines', 'club_deadline_seconds'), category='coverage', value_type='nonnegative_integer'),
+    OperationalSetting('job_independent_review_club', ('settings', 'deadlines', 'stage_stall_seconds'), category='coverage', value_type='nonnegative_integer'),
+    OperationalSetting('job_independent_review_club', ('settings', 'deadlines', 'worker_assignment_timeout_seconds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_independent_review_club', ('settings', 'models', 'default', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_independent_review_club', ('settings', 'models', 'astra', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_independent_review_club', ('settings', 'models', 'fast', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_codeql_analysis', ('settings', 'concurrency'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_codeql_analysis', ('settings', 'threads'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_codeql_analysis', ('settings', 'ram_mb'), category='execution', value_type='positive_integer'),
@@ -253,7 +259,8 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_inference_security_review', ('settings', 'budgets', 'max_model_turns'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'budgets', 'max_output_tokens'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'budgets', 'max_retrieval_queries'), category='coverage', value_type='positive_integer'),
-    OperationalSetting('job_inference_security_review', ('settings', 'budgets', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'budgets', 'stage_stall_seconds'), category='coverage', value_type='nonnegative_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'budgets', 'timeout_seconds'), category='coverage', value_type='nonnegative_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'decision_audit', 'max_input_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'decision_audit', 'max_page_size'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'decision_audit', 'max_records'), category='coverage', value_type='positive_integer'),
@@ -272,7 +279,10 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'default', 'max_output_tokens'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'default', 'max_queries'), category='coverage', value_type='nonnegative_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'default', 'max_turns'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'blue', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'default', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'fallback', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'models', 'strong', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'planner', 'max_input_tokens'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'planner', 'max_output_tokens'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'models', 'planner', 'max_queries'), category='coverage', value_type='nonnegative_integer'),
@@ -619,6 +629,13 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting(None, ('capacity', 'host_memory_floor_mb'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('capacity', 'memory_reserve_mb'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('inference', 'refusal_fallback_models'), category='execution', value_type='model_list'),
+    OperationalSetting(None, ('timeouts', 'quick_model_seconds'), category='execution', value_type='positive_integer'),
+    OperationalSetting(None, ('timeouts', 'detailed_model_seconds'), category='execution', value_type='positive_integer'),
+    OperationalSetting(None, ('timeouts', 'lookup_seconds'), category='execution', value_type='positive_integer'),
+    OperationalSetting(None, ('timeouts', 'quick_tool_seconds'), category='execution', value_type='positive_integer'),
+    OperationalSetting(None, ('timeouts', 'long_tool_seconds'), category='execution', value_type='positive_integer'),
+    OperationalSetting(None, ('timeouts', 'network_seconds'), category='execution', value_type='positive_integer'),
+    OperationalSetting(None, ('timeouts', 'stage_stall_seconds'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'min_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_text_chars'), category='coverage', value_type='positive_integer'),
@@ -712,7 +729,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_lean_formalization', ('settings', 'max_negative_controls'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_source_only_judgment', ('settings', 'enabled'), category='coverage', value_type='boolean'),
     OperationalSetting('job_source_only_judgment', ('settings', 'parallel_findings'), category='execution', value_type='positive_integer'),
-    OperationalSetting('job_source_only_judgment', ('settings', 'finding_timeout_seconds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_source_only_judgment', ('settings', 'finding_timeout_seconds'), category='coverage', value_type='nonnegative_integer'),
     OperationalSetting('job_source_only_judgment', ('settings', 'max_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_source_only_judgment', ('settings', 'max_window_lines'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_source_only_judgment', ('settings', 'max_search_matches'), category='coverage', value_type='positive_integer'),
@@ -788,6 +805,9 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str] = {
     ('jobs', 'job_owasp_control_assessment', 'settings', 'max_obligations_per_batch'): 48,
     ('jobs', 'job_owasp_control_assessment', 'settings', 'high_reasoning_tokens_per_subject'): 1250,
     ('jobs', 'job_owasp_control_assessment', 'settings', 'standard_tokens_per_subject'): 250,
+    # 0: a run frozen before the stall limit had only the total cap.
+    ('jobs', 'job_independent_review_club', 'settings', 'deadlines', 'stage_stall_seconds'): 0,
+    ('jobs', 'job_inference_security_review', 'settings', 'budgets', 'stage_stall_seconds'): 0,
     ('jobs', 'job_inference_security_review', 'settings', 'budgets', 'min_requests_per_turn'): 1,
     ('jobs', 'job_inference_security_review', 'settings', 'budgets', 'max_requests_per_turn'): 16,
     ('jobs', 'job_inference_security_review', 'settings', 'budgets', 'max_window_lines'): 120,
@@ -865,6 +885,7 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
     from .capacity import CapacitySettings
     from .efficacy_report import EfficacyReportSettings
     from .inference_settings import InferenceSettings
+    from .timeouts import TimeoutSettings
     # Keep historical d26ca274 section defaults frozen so persisted configuration revisions
     # predating these tables verify base_resolved_sha256 without drift, while widened shipped
     # appsec-review.toml values classify cleanly as coverage operational deltas.
@@ -872,6 +893,7 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
         ("reporting", "efficacy_report"): EfficacyReportSettings().view(),
         ("inference",): InferenceSettings().view(),
         ("capacity",): CapacitySettings().view(),
+        ("timeouts",): TimeoutSettings().view(),
         ("turn_limits",): {
             "min_requests_per_turn": 1,
             "max_requests_per_turn": 12,

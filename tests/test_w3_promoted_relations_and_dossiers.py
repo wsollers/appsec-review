@@ -13,7 +13,6 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
-import tomllib
 from types import SimpleNamespace
 from typing import Any, Mapping
 
@@ -99,6 +98,7 @@ from appsec_review.review.scope import AcceptedScope, SourceFile
 from appsec_review.runtime import JobContext
 from appsec_review.runtime.artifacts import flip_current_symlink, write_instance_status
 from appsec_review.storage import atomic_json, file_sha256
+from tests.config_support import toml_document
 from tests.dossier_fixture import ROOT, seed as seed_dossier_fixture, settings as dossier_settings
 from tests.openvex_input_support import AcceptedInputDisk
 
@@ -450,7 +450,7 @@ def _build_club_bridge_fixture(
         freshness={},
         gaps=(),
     )
-    raw_toml = tomllib.loads((ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw_toml = toml_document(ROOT / "appsec-review.toml")
     settings = settings_override or parse_inference_review_settings(
         raw_toml["jobs"]["job_inference_security_review"]["settings"]
     )
@@ -1037,7 +1037,7 @@ def test_club_verifier_last_resort_fallback_to_primary_records_v_model_distinct_
     tmp_path: Path,
     failure_kind: str,
 ) -> None:
-    raw_toml = tomllib.loads((ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw_toml = toml_document(ROOT / "appsec-review.toml")
     raw_settings = copy.deepcopy(raw_toml["jobs"]["job_inference_security_review"]["settings"])
     # Configure verifier primary = gemini-4-neon, fallback = gemini-4-hydrogen, max_attempts = 2, backoff = 0
     raw_settings["retry"]["max_attempts"] = 2

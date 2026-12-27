@@ -6,7 +6,6 @@ from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
-import tomllib
 from typing import Any
 
 import jsonschema
@@ -44,6 +43,7 @@ from appsec_review.review.sast_accounting import build_sast_alert_accounting
 from appsec_review.review.scope import accept_manifest
 from appsec_review.runtime.artifacts import seal_tree, unseal_tree
 from appsec_review.storage import atomic_json, file_sha256
+from tests.config_support import toml_document
 from tests.fixtures.inference_review.builder import SNAPSHOT, FixtureRun, build_accepted_index_set
 from tests.review.test_graph_admissibility import graph_entity, results_for
 from tests.unit.review.test_team_contracts import EXPECTED_DEFAULT_SEMANTIC_SHA256
@@ -59,7 +59,7 @@ UNIT_CTX_SCHEMA = json.loads(
 
 
 def _raw_inference_settings() -> dict[str, Any]:
-    doc = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    doc = toml_document(REPO_ROOT / "appsec-review.toml")
     return copy.deepcopy(doc["jobs"]["job_inference_security_review"]["settings"])
 
 

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
-import tomllib
 from typing import Any, Mapping
 
 import pytest
@@ -36,6 +35,7 @@ from appsec_review.review.warrants import (
     PredicateWarrant, WarrantReasonCode, WarrantResult, bind_warrant_relation_id,
 )
 from appsec_review.storage import atomic_json, file_sha256
+from tests.config_support import toml_document
 from tests.handoff_fixture import write_fixture_handoff
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -328,7 +328,7 @@ def wiring_core(tmp_path: Path) -> tuple[RetrievalCore, dict[str, str]]:
 # ---------------------------------------------------------------------------
 
 def test_warrant_policy_defaults_off_and_versions_semantic_hash(tmp_path: Path) -> None:
-    raw = tomllib.loads((ROOT / "appsec-review.toml").read_text(encoding="utf-8"))[
+    raw = toml_document(ROOT / "appsec-review.toml")[
         "jobs"]["job_inference_security_review"]["settings"]
     absent = parse_inference_review_settings({k: v for k, v in raw.items() if k != "warrant_policy"})
     explicit_off = parse_inference_review_settings(raw | {"warrant_policy": {"enabled": False}})

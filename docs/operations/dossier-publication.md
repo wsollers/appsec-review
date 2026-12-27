@@ -76,7 +76,7 @@ checkout, determines an older run's configuration.
 | `max_source_excerpts`, `max_evidence_rows` | 4 excerpts / 24 citation rows. Cited accepted identities only; source retrieval uses two context lines. |
 | `max_text_chars`, `max_code_lines`, `max_code_chars` | 1800 text characters / 40 lines and 4000 characters per code block; truncation records preserve omitted counts/hashes. |
 | `image_tag` | `appsec-review/tool-report-latex:1.0.0` (`image_id` resolved from host-local `deploy/dagster/host-pins.toml`) |
-| `render_timeout_seconds` | 600 seconds. A configured pin mismatch is an integrity failure, not successful degraded rendering. |
+| `render_timeout_seconds` | `"long_tool"`, a [shared timeout](job-tuning.md#shared-timeouts) (1800 seconds). A configured pin mismatch is an integrity failure, not successful degraded rendering. |
 
 ## Required retained evidence
 
@@ -314,7 +314,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.max_packages` | `100000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_source_excerpts` | `4` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_text_chars` | `1800` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.render_timeout_seconds` | `600` | execution | 1..600 seconds |
+| `settings.render_timeout_seconds` | `"long_tool"` (1800) | execution | a [shared timeout](job-tuning.md#shared-timeouts) or 1..28800 seconds |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_dossier_publication/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

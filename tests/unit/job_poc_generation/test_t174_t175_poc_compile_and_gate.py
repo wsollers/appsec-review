@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import tomllib
 from pathlib import Path
 
 from jsonschema import Draft202012Validator, ValidationError
@@ -21,6 +20,7 @@ from appsec_review.jobs.job_poc_generation import (
     validate_static_poc_harness,
 )
 from appsec_review.jobs.job_poc_generation.settings import PocGenerationSettings
+from tests.config_support import toml_document
 
 ROOT = Path(__file__).resolve().parents[3]
 CLAIM_ID = "claim-" + "a" * 64
@@ -187,7 +187,7 @@ def test_t175_strict_poc_non_execution_gate_blocks_all_execution_attempts() -> N
         with pytest.raises(PocExecutionBlockedByPolicyError, match=POC_EXECUTION_BLOCKED_CODE):
             enforce_poc_non_execution(**bad_kwargs)
 
-    base_raw = tomllib.loads((ROOT / "appsec-review.toml").read_text(encoding="utf-8"))["jobs"]["job_poc_generation"]["settings"]
+    base_raw = toml_document(ROOT / "appsec-review.toml")["jobs"]["job_poc_generation"]["settings"]
     ok_cfg = PocGenerationSettings.from_mapping(base_raw)
     assert ok_cfg.enabled is True
 

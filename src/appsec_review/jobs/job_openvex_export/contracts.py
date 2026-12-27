@@ -19,6 +19,7 @@ from typing import Any
 import unicodedata
 from urllib.parse import unquote, urlsplit
 
+from appsec_review.config.timeouts import TimeoutSettings
 from appsec_review.jobs.engineering_contracts import (
     FINAL_PUBLICATION_GATE_SCHEMA,
     OPENVEX_EXPORT_HANDOFF_SCHEMA,
@@ -46,7 +47,7 @@ DEFAULT_DOCUMENT_BYTES = 33554432
 DEFAULT_MANIFEST_BYTES = 134217728
 DEFAULT_ACTION_BYTES = 8192
 DEFAULT_IDENTIFIER_BYTES = 2048
-DEFAULT_TIMEOUT_SECONDS = 1800
+DEFAULT_TIMEOUT_SECONDS = TimeoutSettings().long_tool_seconds
 MAX_PACKAGES = 1000000
 MAX_BINDINGS = 3000000
 MAX_DOCUMENT_BYTES = 536870912
