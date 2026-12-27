@@ -6,35 +6,22 @@ written is counted.
 """
 from __future__ import annotations
 
-from collections import Counter, deque
-from collections.abc import Callable, Iterable, Mapping
+from array import array
+from bisect import bisect_right
+from collections import Counter
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import accumulate, pairwise
 from pathlib import Path
 
-from .callgraph import DIRECT, IMPORT, INLINE, Graph
+from .callgraph import IMPORT, Graph
+from .packed import CODES, KINDS, LAST_STRONG, Callers
 
-STRONG = frozenset((DIRECT, IMPORT, INLINE, "name", "code_graph"))
 _WEAKEST_FIRST = ("inferred", "ambiguous", "table", "name", "code_graph", IMPORT)
+_CHUNK = 500  # callees are taken in address order within groups of this size; decides which of equally good paths is shown
 Node = tuple[int, int]  # index of the binary, function address (negative: data object)
-
-
-@dataclass(slots=True)
-class Walk:
-    """Reverse closure. ``step`` maps a node to the callee it was reached from and the kind of that edge."""
-    step: dict[Node, tuple[Node | None, str]] = field(default_factory=dict)
-    weak: dict[Node, int] = field(default_factory=dict)
-    ends: list[Node] = field(default_factory=list)
-    edges: Counter = field(default_factory=Counter)
-
-    def path(self, node: Node) -> list[tuple[Node, str]]:
-        """From ``node`` down to the vulnerable function; each item carries the kind of the edge to the next one."""
-        found = []
-        at: Node | None = node
-        while at is not None:
-            following, kind = self.step[at]
-            found.append((at, kind))
-            at = following
-        return found
+Imported = tuple[str, int, array, bytes]  # symbol, function that exports it, its importers and their kinds
+Edges = tuple[memoryview, memoryview, memoryview]  # where the callers of each node start, the callers, their kinds
 
 
 class Program:
@@ -84,8 +71,14 @@ class Program:
     def importers(self, number: int, symbol: str) -> list[tuple[int, int, str]]:
         return self._importers.get((number, symbol), [])
 
+    def imported(self) -> Iterator[tuple[Node, str, list[tuple[int, int, str]]]]:
+        """(exported function, symbol, its importers) for every import that another analysed binary provides."""
+        for (number, symbol), importers in self._importers.items():
+            row = self.graphs[number].store.execute("SELECT rva FROM export WHERE symbol=?", (symbol,)).fetchone()
+            yield (number, row[0]), symbol, importers
+
     def callers(self, nodes: Iterable[Node]) -> Iterable[tuple[Node, Node, str]]:
-        """(callee, caller, kind) for every caller of ``nodes``."""
+        """(callee, caller, kind) for every caller of ``nodes``. For a few nodes; ``walk`` uses the packed lists."""
         grouped: dict[int, list[int]] = {}
         for number, address in nodes:
             grouped.setdefault(number, []).append(address)
@@ -101,44 +94,155 @@ class Program:
         return self.graphs[node[0]].name_of(node[1])
 
 
-def walk(program: Program, seeds: Iterable[tuple[Node, str]], *, progress: Callable[[int], None] | None = None) -> Walk:
+class Reverse:
+    """The packed caller lists of several graphs under one numbering, which has the order of the nodes."""
+
+    def __init__(self, graphs: Sequence[Path], imported: Iterable[tuple[Node, str, list[tuple[int, int, str]]]] = ()):
+        self.graphs = [Callers(path) for path in graphs]
+        self.bases = list(accumulate((graph.size for graph in self.graphs), initial=0))
+        self.size = self.bases[-1]
+        self.data = b"".join(graph.data for graph in self.graphs)
+        self.starts = [base + item for base, graph in zip(self.bases, self.graphs, strict=False) for item in graph.starts]
+        self.imported: list[dict[int, list[Imported]]] = [{} for _ in self.graphs]
+        for (graph, address), symbol, importers in imported:
+            callee = self.graphs[graph].number(address)
+            if callee is not None and address > 0:
+                self.imported[graph].setdefault(callee, []).append((
+                    symbol, callee, array("i", (self.number((other, source)) for other, source, _kind in importers)),
+                    bytes(CODES[kind] for _other, _source, kind in importers)))
+
+    def close(self) -> None:
+        for graph in self.graphs:
+            graph.close()
+
+    def number(self, node: Node) -> int | None:
+        found = self.graphs[node[0]].number(node[1])
+        return None if found is None else self.bases[node[0]] + found
+
+    def node(self, number: int) -> Node:
+        graph = bisect_right(self.bases, number) - 1
+        return graph, self.graphs[graph].nodes[number - self.bases[graph]]
+
+
+@dataclass(slots=True)
+class Walk:
+    """Reverse closure by node number. ``kind`` is 0 for what wasn't reached, else the edge to ``via``, the callee."""
+    lists: Reverse
+    kind: bytearray
+    via: array
+    weak: array
+    order: array = field(default_factory=lambda: array("i"))  # a callee comes before the callers reached from it
+    ends: list[int] = field(default_factory=list)
+    edges: Counter = field(default_factory=Counter)
+
+    def __contains__(self, node: Node) -> bool:
+        number = self.lists.number(node)
+        return number is not None and self.kind[number] != 0
+
+    def path(self, number: int) -> list[tuple[Node, str]]:
+        """From a node down to the vulnerable function; each item carries the kind of the edge to the next one."""
+        found = []
+        while number >= 0:
+            found.append((self.lists.node(number), KINDS[self.kind[number]]))
+            number = self.via[number]
+        return found
+
+
+def walk(lists: Reverse, seeds: Iterable[tuple[Node, str]]) -> Walk:
     """Everything that can reach ``seeds``. A seed's kind is ``inline`` if the function was inlined into it."""
-    result = Walk()
+    result = Walk(lists, bytearray(lists.size), array("i", bytes(4 * lists.size)), array("i", bytes(4 * lists.size)))
+    reached, via, weak, order, bases = result.kind, result.via, result.weak, result.order, lists.bases
+    seen = [memoryview(reached)[start:end] for start, end in pairwise(bases)]
+    counts = [0] * len(KINDS)
+    frontier: list[list[int]] = [[] for _ in lists.graphs]
     level = 0
-    frontier: list[Node] = []
+
+    def reach(number: int, code: int, callee: int) -> None:
+        reached[number], via[number], weak[number] = code, callee, level
+        order.append(number)
+
     for node, kind in seeds:
-        if node not in result.step:
-            result.step[node] = None, kind
-            result.weak[node] = 0
-            frontier.append(node)
-    later: deque[tuple[Node, Node, str]] = deque()
-    called: set[Node] = set()
-    while frontier:
-        while frontier:
-            following: list[Node] = []
-            for callee, caller, kind in program.callers(frontier):
-                called.add(callee)
-                result.edges[kind] += 1
-                if caller in result.step:
-                    continue
-                if kind in STRONG:
-                    result.step[caller] = callee, kind
-                    result.weak[caller] = level
-                    following.append(caller)
-                else:
-                    later.append((callee, caller, kind))
+        number = lists.number(node)
+        if number is None:
+            raise ValueError(f"start {node} is not in the call graph")
+        if not reached[number]:
+            reach(number, CODES[kind], -1)
+            frontier[node[0]].append(number - bases[node[0]])
+    while any(frontier):
+        # All certain steps first. What is only reached by an uncertain one waits until none is left.
+        waiting: list[tuple[int, list[int], list[Imported]]] = []
+        while any(frontier):
+            following: list[list[int]] = [[] for _ in lists.graphs]
+            for graph, callees in enumerate(frontier):
+                base = bases[graph]
+                for at in range(0, len(callees), _CHUNK):
+                    chunk = sorted(callees[at:at + _CHUNK])
+                    waiting.append((graph, chunk, []))
+                    for callee, caller, code in _new_callers(lists.graphs[graph].strong, chunk, seen[graph], counts):
+                        reach(base + caller, code, base + callee)
+                        following[graph].append(caller)
+                for imports in _imports(lists, graph, callees):
+                    waiting.append((graph, [], imports))
+                    for _symbol, callee, importers, codes in imports:
+                        _count(counts, codes)
+                        for number, code in zip(importers, codes, strict=True):
+                            if code <= LAST_STRONG and not reached[number]:
+                                reach(number, code, base + callee)
+                                other = bisect_right(bases, number) - 1
+                                following[other].append(number - bases[other])
             frontier = following
-            if progress is not None:
-                progress(len(result.step))
         level += 1
-        for callee, caller, kind in later:
-            if caller not in result.step:
-                result.step[caller] = callee, kind
-                result.weak[caller] = level
-                frontier.append(caller)
-        later.clear()
-    result.ends = sorted((node for node in result.step if node not in called), key=lambda item: (result.weak[item], item))
+        frontier = [[] for _ in lists.graphs]
+        for graph, chunk, imports in waiting:
+            base, packed = bases[graph], lists.graphs[graph]
+            for callee, caller, code in _new_callers(packed.weak, chunk, seen[graph], counts):
+                reach(base + caller, code, base + callee)
+                frontier[graph].append(caller)
+            for _symbol, callee, importers, codes in imports:
+                for number, code in zip(importers, codes, strict=True):
+                    if not reached[number]:
+                        reach(number, code, base + callee)
+                        other = bisect_right(bases, number) - 1
+                        frontier[other].append(number - bases[other])
+            certain, uncertain = packed.strong[0], packed.weak[0]
+            result.ends += [base + callee for callee in chunk if certain[callee] == certain[callee + 1]
+                            and uncertain[callee] == uncertain[callee + 1] and callee not in lists.imported[graph]]
+    result.ends.sort(key=lambda number: (weak[number], number))
+    result.edges.update({KINDS[code]: count for code, count in enumerate(counts) if count})
     return result
+
+
+def _new_callers(edges: Edges, chunk: list[int], seen: memoryview, counts: list[int]) -> Iterator[tuple[int, int, int]]:
+    """(callee, caller, kind) for the callers of ``chunk`` that aren't ``seen``. The user of this marks them."""
+    offsets, callers, kinds = edges
+    codes = []
+    for callee in chunk:
+        start, end = offsets[callee], offsets[callee + 1]
+        if start == end:
+            continue
+        codes.append(kinds[start:end])
+        for edge, caller in enumerate(callers[start:end], start):
+            if not seen[caller]:
+                yield callee, caller, kinds[edge]
+    _count(counts, b"".join(codes))
+
+
+def _imports(lists: Reverse, graph: int, callees: list[int]) -> Iterator[list[Imported]]:
+    """The imports of ``callees`` by other binaries, by symbol within each group."""
+    imported = lists.imported[graph]
+    if not imported:
+        return
+    first = lists.graphs[graph].first_address
+    addresses = [callee for callee in callees if callee >= first]
+    for at in range(0, len(addresses), _CHUNK):
+        rows = [row for callee in addresses[at:at + _CHUNK] if callee in imported for row in imported[callee]]
+        if rows:
+            yield sorted(rows, key=lambda row: row[0])
+
+
+def _count(counts: list[int], codes: bytes) -> None:
+    for code in range(1, len(counts)):
+        counts[code] += codes.count(code)
 
 
 def grade(kinds: Iterable[str]) -> str:

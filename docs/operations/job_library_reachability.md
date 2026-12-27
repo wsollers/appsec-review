@@ -200,10 +200,17 @@ Exit code 0 means the analysis finished, also with gaps. 2 means a wrong argumen
 | | | `--feeds-root` | Synced feeds; default `data/feeds` |
 
 `processes`, `memory_mib` and `max_paths` can change between a run and its restart. Memory and worker counts never
-change the result.
+change the result. `memory_mib` limits the worker count in both ways to run. A binary over 100 MiB counts as 2.5 GiB
+while its call graph is built, so with the default such binaries are read one at a time; raise the limit to read more
+of them at once.
 
 The cache is shared by all runs and both ways to run. A second pass over the same binaries reads their call graphs
-from it. An interrupted pass continues with the binaries that are missing. Delete the folder at any time.
+from it. An interrupted pass continues with the binaries that are missing. Delete the folder when no pass is running.
+
+The step `call_trees` first writes the caller lists of each call graph as a `*.callers-*` file next to it, then walks
+back from every vulnerable function. A test with invented data (74 binaries, 3.4 million functions, 29 million calls,
+234 walks) took 6 minutes with 6 workers on a busy machine. Each worker used up to 330 MiB of its own, and all of them
+shared 209 MiB of caller lists.
 
 ## Reading the result
 

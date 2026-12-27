@@ -33,7 +33,8 @@ feed verification are the functions of `job_dependency_intelligence/native_advis
 | 5 | Binaries and PDBs are read directly. The sealed symbol index is not scanned. | The index hashes some names and is far larger than the PDBs. |
 | 6 | Call edges go to one SQLite file per binary, keyed by the content of binary, PDB and reader version. | Work resumes and is shared by all CVEs. |
 | 7 | The walk back has no depth limit. It visits each function once and stops only when nothing is left. Only the number of example paths that are written out is limited. | A limit that drops paths silently would look like "not reachable". |
-| 8 | Missing data never improves a status. `not_present` needs complete symbols. | A gap isn't evidence of safety. |
+| 8 | Before the walks, the caller lists of each graph are written once as plain arrays, in the same order as the rows of the SQLite file. All workers map the same files. | Most vulnerable functions of a binary lead back to the same large part of it. Reading it from SQLite again for each of them would make this step take more than an hour on a large product. |
+| 9 | Missing data never improves a status. `not_present` needs complete symbols. | A gap isn't evidence of safety. |
 
 ## Data flow
 

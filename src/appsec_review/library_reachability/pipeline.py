@@ -32,6 +32,7 @@ from .linkage import (
     CONTAINS, LINKED, MIN_FUNCTIONS, NO_ANSWER, STRING_ONLY, Binary, Instance, Knowledge, link, provide_versions,
 )
 from .metrics import collect
+from .packed import pack
 from .recipe import scan
 from .score import NOT_IN_BINARY, judge, rank, score
 from .source_graph import COMPILED_SUFFIXES, READER_VERSION, SOURCE_SUFFIXES, Capture, SourceProgram, build, source_prefix
@@ -40,6 +41,8 @@ SCHEMA = "appsec-review/library-reachability/1"
 ANALYSIS_VERSION = "library-analysis/1"
 MIB = 1024 ** 2
 _BIG_BINARY = 100 * MIB
+# A worker had at most 330 MiB of its own with 74 binaries and 3.6 million functions. This reserves about 500 MiB there.
+_WALK_BYTES, _WALK_BYTES_PER_FUNCTION = 256 * MIB, 72
 
 Log = Callable[..., None]
 
@@ -218,8 +221,11 @@ class _Analysis:
             row["items_out"] = len(self.graphs)
 
     def _pool(self, pool: str, function: Callable, items: Sequence, worker_bytes: int, initializer: Callable | None = None,
-              arguments: tuple = ()) -> Iterator[tuple]:
-        """(item, result or exception). A worker that dies takes only its own item with it."""
+              arguments: tuple = (), shared_bytes: int = 0) -> Iterator[tuple]:
+        """(item, result or exception). A worker that dies takes only its own item with it.
+
+        ``worker_bytes`` is what each worker needs for itself, ``shared_bytes`` what all of them map together.
+        """
         if not items:
             return
         if not self.options.processes:
@@ -231,8 +237,9 @@ class _Analysis:
                 except (OSError, ValueError, sqlite3.Error) as error:
                     yield item, error
             return
-        count = workers(pool, READER_PROCESSES, len(items), fixed=self.options.processes, worker_bytes=worker_bytes,
-                        ceiling=max(1, self.options.memory_bytes // worker_bytes))
+        ceiling = max(1, (self.options.memory_bytes - shared_bytes) // worker_bytes)
+        count = workers(pool, READER_PROCESSES, len(items), fixed=min(self.options.processes, ceiling), worker_bytes=worker_bytes,
+                        ceiling=ceiling)
         alone: list[object] = []
         yield from self._pool_once(function, list(items), count, initializer, arguments, alone)
         for item in alone:
@@ -466,13 +473,13 @@ class _Analysis:
                               {binary.identity: str(binary.path) for binary in self.facts.binaries if binary.identity in self.graphs},
                               str(self.source_path) if self.source_path else None, self.library_names,
                               {copy.root: copy.library for copy in self.copies}, self.facts.entries, self.options.max_paths)
-            shared = _digest(ANALYSIS_VERSION, json.dumps([sorted(self.graph_keys[key] + key for key in self.graph_paths), self.source_key,
+            facts_key = _digest(ANALYSIS_VERSION, json.dumps([sorted(self.graph_keys[key] + key for key in self.graph_paths), self.source_key,
                                                            sorted(self.library_names.items()), sorted(context.roots.items()),
                                                            [[entry.path, entry.line, entry.tag, entry.name] for entry in context.entries],
                                                            self.options.max_paths]))
             found: dict[Task, dict] = {}
             waiting = []
-            files = {task: self.options.cache / "walks" / f"{_digest(shared, _task_id(task))}.json" for task in tasks}
+            files = {task: self.options.cache / "walks" / f"{_digest(facts_key, _task_id(task))}.json" for task in tasks}
             for task in sorted(tasks, key=_task_id):
                 try:
                     found[task] = json.loads(files[task].read_text(encoding="utf-8"))
@@ -480,8 +487,18 @@ class _Analysis:
                 except (OSError, ValueError):
                     waiting.append(task)
             functions = sum(item.get("functions", 0) for item in self.graph_metrics.values()) + self.source_metrics.get("functions", 0)
-            worker_bytes = 256 * MIB + functions * 500
-            for task, result in self._pool("library_call_trees", analysis.run_task, waiting, worker_bytes, analysis.start_worker, (context,)):
+            graphs = [*self.graph_paths.values(), *([self.source_path] if self.source_path else [])] if waiting else []
+            graphs.sort(key=lambda path: -path.stat().st_size)
+            shared = 0
+            # Packing the largest graph file, 95 MiB, took 74 MiB.
+            for _graph, result in self._pool("library_caller_lists", pack, graphs, 64 * MIB + (graphs[0].stat().st_size if graphs else 0)):
+                if isinstance(result, BaseException):
+                    self.facts.gap("call_tree_failed", "every library", f"the caller lists couldn't be written ({_reason(result)})")
+                    waiting = []
+                    continue
+                shared += result
+            worker_bytes = _WALK_BYTES + functions * _WALK_BYTES_PER_FUNCTION
+            for task, result in self._pool("library_call_trees", analysis.run_task, waiting, worker_bytes, analysis.start_worker, (context,), shared):
                 if isinstance(result, BaseException):
                     self.facts.gap("call_tree_failed", f"{task.library} in {task.binary or 'source'}", _reason(result))
                     continue

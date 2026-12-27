@@ -1,11 +1,11 @@
 """Reverse call paths of one vulnerable function: in the binaries, in the source, and both compared."""
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 from functools import lru_cache
+from itertools import islice
 from pathlib import Path
 import time
 
@@ -14,11 +14,10 @@ from .ends import REMOTE, Entry, attacker_input
 from .images import ImageError, debug_text, open_image
 from .linkage import COMPLETE_SYMBOLS
 from .names import qualified, short
-from .reverse import Node, Program, Walk, grade, walk
+from .packed import CODES, ROOTS
+from .reverse import Node, Program, Reverse, Walk, grade, walk
 from .source_graph import SourceProgram
 
-ROOTS = frozenset("""main wmain WinMain wWinMain DllMain _start mainCRTStartup wmainCRTStartup WinMainCRTStartup wWinMainCRTStartup
-_DllMainCRTStartup GuardedMain""".split())
 FOUND, INLINED, MAYBE_INLINED, ABSENT, UNKNOWN = "found", "inlined", "maybe_inlined", "absent", "unknown"
 
 
@@ -122,6 +121,8 @@ class Analyzer:
         self.binary_view = _BinaryView(self.binary, context)
         self.source = SourceProgram(Path(context.source)) if context.source else None
         self.source_view = _SourceView(self.source, context) if self.source else None
+        self.binary_lists = Reverse([graph.path for graph in self.binary.graphs], self.binary.imported())
+        self.source_lists = Reverse([Path(context.source)]) if context.source else None
         self._debug_names: dict[str, bytes] = {}
         self._entries()
 
@@ -129,6 +130,9 @@ class Analyzer:
         self.binary.close()
         if self.source is not None:
             self.source.close()
+        for lists in (self.binary_lists, self.source_lists):
+            if lists is not None:
+                lists.close()
 
     def _entries(self) -> None:
         self.source_entries: dict[Node, set[str]] = {}
@@ -239,11 +243,11 @@ class Analyzer:
         seeds, where = self.locate(task)
         result: dict = {"where": where, "binary": None, "source": None}
         if seeds:
-            result["binary"] = self._trace(self.binary, self.binary_view, seeds, self.binary_entries, self.binary_entry_callers)
+            result["binary"] = self._trace(self.binary_lists, self.binary_view, seeds, self.binary_entries, self.binary_entry_callers)
         if self.source is not None:
             starts = [((0, number), "name") for name in task.functions for number in self._definitions(task, name)]
             if starts:
-                result["source"] = self._trace(self.source, self.source_view, starts, self.source_entries, self.source_entry_callers)
+                result["source"] = self._trace(self.source_lists, self.source_view, starts, self.source_entries, self.source_entry_callers)
         if result["binary"] and result["source"]:
             self._join(result["binary"], result["source"])
         for side in (result["binary"], result["source"]):
@@ -252,47 +256,63 @@ class Analyzer:
         result["milliseconds"] = int((time.monotonic() - started) * 1000)
         return result
 
-    def _trace(self, program: Program | SourceProgram, view: _BinaryView | _SourceView, seeds: Sequence[tuple[Node, str]],
+    def _trace(self, lists: Reverse, view: _BinaryView | _SourceView, seeds: Sequence[tuple[Node, str]],
                entries: Mapping[Node, set[str]], entry_callers: Mapping[Node, set[str]]) -> dict:
-        found = walk(program, seeds)
-        inside: dict[Node, bool] = {}
-        first: list[Node] = []
-        for node, (following, kind) in found.step.items():
-            before = inside[following] if following is not None else True
-            if not before:
-                inside[node] = False
-            elif view.data(node):
-                inside[node] = True
+        found = walk(lists, seeds)
+        weak, via, data = found.weak, found.via, lists.data
+        apart = {CODES[kind] for kind in (INLINE, INFERRED, "import")}
+        inside = bytearray(lists.size)
+        first: list[int] = []
+        for number in found.order:
+            following = via[number]
+            if following >= 0 and not inside[following]:
+                continue
+            if data[number] or view.library(lists.node(number)) or following < 0 and found.kind[number] not in apart:
+                inside[number] = 1
             else:
-                inside[node] = view.library(node) or following is None and kind not in (INLINE, INFERRED, "import")
-                if not inside[node]:
-                    first.append(node)
-        first.sort(key=lambda item: (found.weak[item], item))
-        outside = {node for node, value in inside.items() if not value}
-        answer = attacker_input(entries, entry_callers, found.step, lambda node: view.describe(node)["function"])
-        ends = [node for node in found.ends if node in outside and not view.data(node)]
-        roots = [node for node in outside if not view.data(node) and view.short(node) in ROOTS] if outside else []
-        targets: list[tuple[Node, str]] = []
-        for nodes, kind in ((sorted(answer.nodes, key=lambda item: found.weak[item]), "input"),
-                            (sorted(roots, key=lambda item: (found.weak[item], item)), "program_start"),
-                            (ends, "no_known_caller"), (first, "first_caller")):
-            targets += ((node, kind) for node in nodes if all(node != other for other, _kind in targets))
+                first.append(number)
+
+        def nearest(number: int) -> tuple[int, int]:
+            return weak[number], number
+
+        first.sort(key=nearest)
+        answer = attacker_input(entries, entry_callers, found, lambda node: view.describe(node)["function"])
+        inputs = [lists.number(node) for node in answer.nodes]
+        ends = [number for number in found.ends if not inside[number] and not data[number]]
+        roots = sorted((number for number in lists.starts if found.kind[number] and not inside[number]), key=nearest)
+        targets: dict[int, str] = {}
+        for numbers, kind in ((sorted(inputs, key=lambda number: weak[number]), "input"), (roots, "program_start"),
+                              (ends, "no_known_caller"), (first, "first_caller")):
+            for number in numbers:
+                targets.setdefault(number, kind)
             if len(targets) > 2000:
                 break
-        total = len({*answer.nodes, *roots, *ends}) or len(first)
+        total = len({*inputs, *roots, *ends}) or len(first)
         limit = self.context.max_paths
-        reaches = Counter(program.ids[node[0]] for node in outside if node[1] > 0) if isinstance(program, Program) else {}
-        return {"functions_walked": sum(not view.data(node) for node in found.step), "edges": dict(sorted(found.edges.items())),
-                "first_callers": [{**view.describe(node), "uncertain_steps": found.weak[node]} for node in first[:10]],
-                "first_caller_count": len(first), "callers": sorted({view.short(node) for node in first}),
-                "program_starts": len(roots), "ends_without_caller": len(ends), "reached_in": dict(sorted(reaches.items())),
+        nodes = [lists.node(number) for number in first]
+        return {"functions_walked": len(found.order) - sum(map(data.__getitem__, found.order)), "edges": dict(sorted(found.edges.items())),
+                "first_callers": [{**view.describe(node), "uncertain_steps": weak[number]}
+                                  for node, number in zip(nodes[:10], first, strict=False)],
+                "first_caller_count": len(first), "callers": sorted({view.short(node) for node in nodes}),
+                "program_starts": len(roots), "ends_without_caller": len(ends),
+                "reached_in": self._reached_in(found, inside) if lists is self.binary_lists else {},
                 "input": {"verdict": answer.verdict, "reason": answer.reason, "entries": answer.entries[:10], "entry_count": len(answer.entries),
                           "returned_to": answer.returned_to[:10], "local_entries": answer.local[:10]},
-                "paths": [self._path(view, found, node, kind) for node, kind in targets[:limit]],
+                "paths": [self._path(view, found, number, kind) for number, kind in islice(targets.items(), limit)],
                 "paths_found": total, "paths_not_written": max(0, total - limit)}
 
+    def _reached_in(self, found: Walk, inside: bytearray) -> dict[str, int]:
+        """Functions outside the library per binary."""
+        reached = {}
+        for name, graph, base in zip(self.binary.ids, found.lists.graphs, found.lists.bases, strict=False):
+            start, end = base + graph.first_address, base + graph.size
+            count = end - start - found.kind.count(0, start, end) - inside.count(1, start, end)
+            if count:
+                reached[name] = count
+        return reached
+
     @staticmethod
-    def _path(view: _BinaryView | _SourceView, found: Walk, start: Node, kind: str) -> dict:
+    def _path(view: _BinaryView | _SourceView, found: Walk, start: int, kind: str) -> dict:
         items = found.path(start)
         steps = []
         for node, edge in items:
@@ -353,4 +373,3 @@ def start_worker(context: Context) -> None:
 def run_task(task: Task) -> dict:
     assert _ANALYZER is not None
     return _ANALYZER.run(task)
-
