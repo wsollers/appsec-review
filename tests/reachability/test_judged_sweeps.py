@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import random
 
+from appsec_review.config.declared_entry_points import parse_declared_entry_points
 from appsec_review.reachability import Function, Gap, Judgments, Program, Root, sweep
+from appsec_review.reachability.declared import declared_roots
 
-from .test_reachability_core import ask, build, result, steps
+from .test_reachability_core import MAIN, READER, ask, build, result, steps
 
 # main -> loop -> reader (reads input); loop -> parse -> copy. Only the hand-back of ``reader`` brings input to ``loop``.
 READ_LOOP = [("main", "loop"), ("loop", "reader", "direct_call", "loop.cpp", 4), ("loop", "parse", "direct_call", "loop.cpp", 5),
@@ -52,6 +54,16 @@ def test_a_function_that_is_only_ruled_out_does_not_hide_one_that_is_open(tmp_pa
                   functions=copies)
     [answer] = judged(store, {"item": "x", "path": "t.h", "line": 3}, calls={("reader", "copy<1>"): False})
     assert result(answer) == ("unknown", None, ["only_through_possible_calls"])
+
+
+def test_a_no_never_sets_aside_what_an_uncertain_declared_function_calls(tmp_path):
+    functions = [Function("handler", "Basket::Serialize", "src/Basket.cpp", 1, 9, True, False)]
+    entry = {"function": "Basket::Serialize", "path": "src/Basket.cpp", "certain": False}
+    found = declared_roots(parse_declared_entry_points({"entries": [entry]}).entries, functions)
+    store = build(tmp_path / "s", [("reader", "handler", "pointer_call"), ("handler", "copy")],
+                  [MAIN, READER, *found.roots], functions=functions)
+    for answer in judged(store, "handler", "copy", calls={("reader", "handler"): False}):
+        assert result(answer) == ("unknown", None, ["input_path_not_shown"])
 
 
 def test_judgments_have_their_own_cached_sweep(tmp_path):
