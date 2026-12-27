@@ -155,6 +155,17 @@ The score comes from a cheap model before the vetting starts:
 A continued run accepts changes to all of them. How the score works, and when it isn't used, is described in
 [Score before vetting](../architecture/inference-security-review.md#score-before-vetting).
 
+A known library vulnerability needs no model call: `src/appsec_review/review/library_scores.py` takes the
+score from its published CVSS base score. The first check of the leads uses it, see
+[First check of every lead](lead-severity-triage.md#first-check-of-every-lead).
+
+- From 9.0 it is `critical`, from 7.0 `high`, from 4.0 `medium`, below that `low`, and 0 is `info`. If sources
+  disagree, the score is a range. If an advisory names several CVEs, the worst counts.
+- A vulnerability in the KEV list (known to be exploited) is at least `high`.
+- It has no valid score, and so is vetted, without a usable CVSS score, when the advisory was withdrawn, or
+  when the record leaves out CVEs that could be worse.
+- The score doesn't say whether this copy of the library has the flaw or whether an attacker can reach it.
+
 ## Global controls
 
 Exact global declarations cover the [shared timeouts](#shared-timeouts) and runtime observation intervals; existing named Dagster
