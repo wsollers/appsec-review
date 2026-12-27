@@ -7,6 +7,7 @@ this file covers its bounds, joins, selection and failure answers.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -191,6 +192,37 @@ def test_syntax_rows_over_the_bound_are_withheld_with_a_named_gap(tmp_path) -> N
                                  "not read the file",)
     assert len(AcceptedSliceSources(_scope(tmp_path, [_ast_shard(tmp_path, 4)]), max_syntax_rows=4)
                .syntax_rows(C)) == 4
+
+
+def test_syntax_rows_that_had_to_go_from_the_cache_are_read_again_unchanged(tmp_path) -> None:
+    scope = _scope(tmp_path, [_ast_shard(tmp_path, 3), _ast_shard(tmp_path, 2, PY)])
+    roomy = AcceptedSliceSources(scope)
+    # Room for the larger file only, then for none.
+    for budget in (3 * 6000, 0):
+        tight = AcceptedSliceSources(scope, syntax_cache_bytes=budget)
+        for path in (C, PY, C, "native/none.c", PY):
+            assert tight.syntax_rows(path) == roomy.syntax_rows(path)
+            assert tight._syntax_used <= budget
+        assert tight.gaps() == ()
+
+
+def test_reading_one_file_does_not_walk_the_other_files_of_its_shard(tmp_path, monkeypatch) -> None:
+    nodes = [_entity(EntityKind.AST_NODE, f"{path}:{n}", {"n": n}, _location(path, n + 1))
+             for path, count in ((C, 3), (PY, 2000)) for n in range(count)]
+    shard = _shard(tmp_path, "analysis", "ts", {"job": facade.TREE_SITTER_JOB}, nodes)
+    steps, open_shard = [], facade.open_shard
+
+    @contextmanager
+    def counted(*args):
+        with open_shard(*args) as database:
+            database.set_progress_handler(lambda: steps.append(1), 100)
+            yield database
+
+    monkeypatch.setattr(facade, "open_shard", counted)
+    sources = AcceptedSliceSources(_scope(tmp_path, [shard]))
+    assert len(sources.syntax_rows(C)) == 3
+    assert len(steps) < 10
+    assert len(sources.syntax_rows(PY)) == 2000 and len(steps) > 100
 
 
 # --- source text ---------------------------------------------------------------------------------------------
