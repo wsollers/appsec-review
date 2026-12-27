@@ -20,7 +20,7 @@ from appsec_review.inference.errors import ModelTimeout, ProviderError
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.review import pre_vetting
 from appsec_review.review.budget import JobBudget
-from appsec_review.review.issue_scores import combined, score_counts, settled
+from appsec_review.review.issue_scores import combined, in_scope, score_counts, settled
 from appsec_review.review.lead_first_check import LeadCheckOutageError
 from appsec_review.review.lead_triage import request_sha256
 from appsec_review.review.references import CweConsequence, CweEntry, CweReference
@@ -49,7 +49,9 @@ def fresh(monkeypatch) -> None:
     monkeypatch.setattr(pre_vetting, "_reaches", {})
     monkeypatch.setattr(pre_vetting, "_reference", lambda _run_root: CweReference("mitre_catalog", {
         "CWE-787": CweEntry("CWE-787", "Out-of-bounds Write", "Base", (CweConsequence(
-            1, ("Integrity",), ("Execute Unauthorized Code or Commands",)),))}, snapshot_id="cwe", consequences_indexed=True))
+            1, ("Integrity",), ("Execute Unauthorized Code or Commands",)),)),
+        "CWE-125": CweEntry("CWE-125", "Out-of-bounds Read", "Base", (CweConsequence(
+            1, ("Integrity",), ("Modify Memory",)),))}, snapshot_id="cwe", consequences_indexed=True))
     monkeypatch.setattr("appsec_review.review.lead_triage._pause", lambda _execution, _seconds: None)
 
 
@@ -230,6 +232,35 @@ def test_a_low_rating_of_what_a_tool_or_its_type_calls_serious_needs_a_second_mo
     assert again.task_input["issues"] == first.task_input["issues"][:1]       # nothing about the first answer
     assert again.task_input.keys() - first.task_input.keys() == {"copy"}
     assert "reported" not in json.dumps([first.task_input, again.task_input])
+
+
+@pytest.mark.parametrize(("lane", "weakness", "goes_on", "counted"), [
+    ("hunt", "CWE-787", True, {"kept_critical_type": 1}),
+    ("lead", "CWE-787", True, {"kept_critical_type": 1}),
+    ("club", "CWE-787", False, {"set_aside_critical_type": 1, "set_aside_critical_type_CWE-787": 1}),
+    ("hunt", "CWE-125", False, {})])        # its usual impact is high
+def test_two_low_ratings_set_a_usually_critical_type_aside_only_outside_hunt_and_lead_claims(
+        lane, weakness, goes_on, counted, tmp_path, settings) -> None:
+    model = _Model(lambda _number: "medium")
+
+    score = score_issues(_context(tmp_path, settings, model), settings, scope_id="package-1", lane=lane,
+                         issues=[_issue(1, weakness=weakness)])["claim-001"]
+
+    assert (score.floor, score.ceiling, score.second_opinion) == ("medium", "medium", "confirmed")
+    assert in_scope(score, VettingSettings()) is score.document()["goes_on"] is goes_on
+    assert ("CWE-787 usually has a critical impact" in score.reason) is goes_on
+    details, = _events(tmp_path, "PRE_VETTING_SCORED")
+    assert {key: value for key, value in details.items() if "critical_type" in key} == counted
+
+
+def test_a_usually_critical_type_also_keeps_a_claim_with_a_low_library_score_or_an_id_that_comes_twice(
+        tmp_path, settings) -> None:
+    scores = score_issues(_context(tmp_path, settings, _Model(lambda _number: "low")), settings, scope_id="package-1",
+                          lane="hunt", issues=[_issue(1), _issue(1, statement="statement 2", weakness="CWE-787")])
+
+    joined = combined(_given("low", basis="cvss"), scores["claim-001"])
+    assert (joined.ceiling, joined.critical_type, in_scope(joined, VettingSettings())) == ("low", "CWE-787", True)
+    assert not in_scope(_given("low", basis="cvss"), VettingSettings())
 
 
 def test_a_rating_that_reaches_the_setting_or_a_setting_with_all_levels_asks_no_second_time(tmp_path, settings) -> None:

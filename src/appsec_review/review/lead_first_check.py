@@ -66,8 +66,8 @@ from appsec_review.review.issue_scores import (
 from appsec_review.review.lead_families import (
     ADVISORY_FAMILIES, FIRST_CHECK_ADMITTED, FIRST_CHECK_HARMLESS, FIRST_CHECK_HARMLESS_SET_ASIDE,
     FIRST_CHECK_LOOKS_REAL, FIRST_CHECK_NO_SOURCE, FIRST_CHECK_RATED, FIRST_CHECK_RATED_BELOW, FIRST_CHECK_REASONS,
-    FIRST_CHECK_REJECTED, FIRST_CHECK_REJECTED_ADMITTED, FIRST_CHECK_SET_ASIDE, FIRST_CHECK_STATES,
-    FIRST_CHECK_UNCHECKED, FIRST_CHECK_UNDECIDED, FIRST_CHECK_UNRATED, SEVERITY_ORDER, Lead,
+    FIRST_CHECK_REJECTED, FIRST_CHECK_REJECTED_ADMITTED, FIRST_CHECK_RESIDUALS, FIRST_CHECK_SET_ASIDE,
+    FIRST_CHECK_STATES, FIRST_CHECK_UNCHECKED, FIRST_CHECK_UNDECIDED, FIRST_CHECK_UNRATED, SEVERITY_ORDER, Lead,
 )
 from appsec_review.review.lead_first_check_sources import Look, SourceBlock, without_repeats
 from appsec_review.review.lead_triage import (
@@ -156,10 +156,12 @@ def _worst(values: Iterable[Any]) -> str | None:
     return min(levels, key=SEVERITY_LEVELS.index, default=None)
 
 
-def _usual_impact(lead: Lead, impact: ImpactCatalog | None) -> str | None:
-    """Over all weakness types of the lead; the request shows only the first ``MAX_CWES`` of them."""
-    found = (derive(tuple(impact.consequences.get(cwe, ()))) for cwe in lead.rule_cwe) if impact is not None else ()
-    return _worst(item.impact_class for item in found if item is not None)
+def _usual_impacts(lead: Lead, impact: ImpactCatalog | None) -> dict[str, str | None]:
+    """For every weakness type of the lead; the request shows only the first ``MAX_CWES`` of them."""
+    if impact is None:
+        return {}
+    found = {cwe: derive(tuple(impact.consequences.get(cwe, ()))) for cwe in lead.rule_cwe}
+    return {cwe: severity_level(item.impact_class) for cwe, item in found.items() if item is not None}
 
 
 @dataclass(frozen=True, slots=True)
@@ -447,7 +449,7 @@ class _Check:
         evidence = sha256_hex({"stage": stage, **content})
         entry = _Entry(lead, look, finding, references, evidence, self._fingerprint(evidence, self.profile), tokens,
                        note, self.unused_ratings.get(lead.observation_id, frozenset()),
-                       _usual_impact(lead, self.impact))
+                       _worst(_usual_impacts(lead, self.impact).values()))
         if tokens > room:
             entry.cause, entry.detail = "request_too_large", "the evidence does not fit the profile's input limit"
         if look.unreadable:
@@ -875,7 +877,11 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         elif rates and harmless and not below(score):       # the rating decides, although no effect was seen
             row["state"] = FIRST_CHECK_HARMLESS
         ratings.append((lead.scanner, score))
-        row["score"] = {key: value for key, value in score.document().items() if key != "issue_id"}
+        row["score"] = {key: value for key, value in score.document().items()
+                        if key not in {"issue_id", "critical_type", "goes_on"}}     # the last two are rules for claims
+        if row["state"] in FIRST_CHECK_RESIDUALS and row["looks"]:                  # a model's answer set it aside
+            row["critical_types"] = [cwe for cwe, level in _usual_impacts(lead, check.impact).items()
+                                     if level == "critical"]
         return {**row, "same_as": asked_id} if asked_id not in {None, lead_id} else row
 
     ratings: list[tuple[str, PreVettingScore]] = []
@@ -884,6 +890,10 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
     states = Counter(row["state"] for row in rows)
     causes = Counter(row["gap"]["code"] for row in rows if row.get("gap"))
     rated = score_counts((SCORE_LANE, score) for _scanner, score in ratings).get(SCORE_LANE, {})
+    critical: dict[str, Counter[str]] = {}
+    for row in rows:
+        for cwe in row.get("critical_types", ()):
+            critical.setdefault(cwe, Counter())[row["state"]] += 1
     doubts = Counter(row["not_real"]["outcome"] for row in rows if "not_real" in row)
     counts = {"in_scope_leads": len(rows), **{state: states[state] for state in FIRST_CHECK_STATES},
               "asked": len(first), "same_as_another_lead": sum(1 for row in rows if "same_as" in row),
@@ -891,6 +901,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                                                if row.get("answered_by") not in (None, profile.model)),
               "second_looks": len(second), "second_opinions_asked": len(opinions),
               **{f"not_real_{outcome}": doubts[outcome] for outcome in (CONFIRMED, DISPUTED, MISSING)},
+              "set_aside_critical_type": sum(1 for row in rows if row.get("critical_types")),
               "shortened": sum(1 for row in rows if row.get("shortened")),
               "reused_from_cache": sum(1 for entry in (*first.values(), *second.values(), *opinions.values())
                                        if entry.origin == "cache"),
@@ -911,6 +922,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         "models": dict(sorted(Counter(row["answered_by"] for row in rows if row.get("answered_by")).items())),
         "model_switch": check.switch, "estimate": estimate, "counts": counts,
         "sources": _by_source(zip((lead.scanner for lead in ordered), rows), ratings, by_cert),
+        "critical_types_set_aside": {cwe: dict(sorted(critical[cwe].items())) for cwe in sorted(critical)},
         "causes": dict(sorted(causes.items())),
         "batches": check.batches, "leads": rows}
     check_accounting(document, in_scope)

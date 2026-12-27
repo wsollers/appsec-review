@@ -734,7 +734,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 checked = first_check(unit, collection, document, core, turn)
                 document["first_check"] = checked.document
                 gaps.extend(checked.gaps)
-                unit.job.events.write("INFERENCE_REVIEW_LEADS_FIRST_CHECKED", **checked.document["counts"])
+                unit.job.events.write(
+                    "INFERENCE_REVIEW_LEADS_FIRST_CHECKED", **checked.document["counts"],
+                    critical_types_set_aside=checked.document["critical_types_set_aside"])
         finally:
             core.close()
         document.update(run_id=unit.job.run_id, manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"])

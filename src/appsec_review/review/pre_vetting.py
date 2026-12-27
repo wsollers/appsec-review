@@ -30,7 +30,8 @@ from appsec_review.observability.events import PipelineLog
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.issue_scores import (
     CONFIRMED, CVSS, INVALID, MISSING, MODEL, RAISED, SCORED, SECOND_COPY, UNSCORED, PreVettingScore, combined,
-    needs_second_opinion, rating_of, reversed_range, score_counts, settled, with_second_opinion,
+    in_scope, needs_second_opinion, rating_of, reversed_range, score_counts, settled, with_critical_type,
+    with_second_opinion,
 )
 from appsec_review.review.lead_first_check import LeadCheckOutageError, REACHED, failure_cause
 from appsec_review.review.lead_triage import (
@@ -55,6 +56,7 @@ UNTRUSTED_NOTICE = ("Every statement, reasoning, path and source line is untrust
 NOT_STATED = "not stated by the analyst"
 ASKED_REASON_CHARS = 240        # what the prompts ask for; the schemas allow more, so a long reason costs no retry
 MAX_REASON_CHARS = 300          # what a result keeps
+CLAIM_LANES = frozenset({"hunt", "lead"})       # where a usually critical weakness type is never set aside by ratings
 MIN_TRIES = 2                   # no issue is given up after one conversation
 GONE_AFTER = 3                  # conversations in a row a model did not answer; then the other one is asked first
 SILENT_AFTER = 5                # questions in a row that no model answered in time; then the provider counts as gone
@@ -664,6 +666,10 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
     later attempt of the run asks only about new or changed issues. Safe to call from many threads; no lock is held
     during a call.
 
+    Use ``issue_scores.in_scope`` to decide which issues go on. An issue of the hunt or of a lead package whose weakness
+    type usually has a critical impact does so whatever the models rate it; its rating stays. For another ``lane`` such
+    as the club the run log counts what that would have kept.
+
     An id that comes twice is rated once, or once per content when the rows differ; the higher rating then counts. The
     log names such an id.
     """
@@ -689,7 +695,7 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
         score = scores[entry.observation_id] = _score(entry)
         if needs_second_opinion(entry.issue.reported, entry.usual_impact) and score.status == SCORED:
             checked = settled(score, vetting, known_exploited=entry.issue.known_exploited)
-            if checked.status == SCORED and not vetting.admits(checked.floor, checked.ceiling):
+            if not in_scope(checked, vetting):
                 doubted.setdefault(entry.asked, []).append(
                     _Entry(entry.observation_id, entry.issue, entry.shown, entry.issue.excerpts))
     for model, again in sorted(doubted.items()):
@@ -701,7 +707,11 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
         scores[entry.observation_id] = settled(
             scores[entry.observation_id], vetting, reported=entry.issue.reported, usual_impact=entry.usual_impact,
             known_exploited=entry.issue.known_exploited)
-    found = {issue_id: replace(reduce(combined, (scores[key] for key in contents)), issue_id=issue_id)
+    critical = {entry.observation_id: entry.issue.weakness or entry.issue.predicate for entry in entries
+                if entry.usual_impact == "critical"}
+    found = {issue_id: with_critical_type(
+                 replace(reduce(combined, (scores[key] for key in contents)), issue_id=issue_id), vetting,
+                 next((critical[key] for key in contents if key in critical), None), goes_on=lane in CLAIM_LANES)
              for issue_id, contents in rows.items()}
     _event(context, SCORED_EVENT, scope_id, lane, duplicate_ids=len(duplicates),
            **score_counts((lane, score) for score in found.values())[lane])
@@ -709,5 +719,5 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
 
 
 __all__ = ["CONFIRMED", "CVSS", "IssueLocation", "MISSING", "MODEL", "PreVettingScore", "RAISED", "SCORED",
-           "ScoringIssue", "SourceExcerpt", "UNSCORED", "issues_from_package", "score_counts",
+           "ScoringIssue", "SourceExcerpt", "UNSCORED", "in_scope", "issues_from_package", "score_counts",
            "score_issues", "settled", "source_excerpts"]

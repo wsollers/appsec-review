@@ -161,6 +161,8 @@ set a lead aside (`review/issue_scores.py`, shared with the
   one. The higher rating counts, and it is enough when one of the two names lines. Without a second answer the lead
   is unrated. The CWE's impact is the worst one of all the lead's CWEs. The CERT tag rates the rule in general, so it
   is not used as the lead's reported severity and not shown to the model.
+- A usually critical CWE asks for the second opinion and does nothing more: two low ratings set the lead aside. (A claim
+  of the hunt or of a lead package goes on in that case.) `critical_types_set_aside` counts such leads per CWE and state.
 - A KEV-listed lead is never rated below high.
 - A known library vulnerability is rated by its published CVSS score, without a model. Without a usable score it is
   unrated. The two rules on cited lines and on a second answer don't apply to it.
@@ -215,7 +217,11 @@ call and also goes to the run log (`INFERENCE_REVIEW_FIRST_CHECK_ESTIMATED`); `c
 (`score_*`), the leads without a rating per cause (`score_unscored_<cause>`), the second opinions asked for and the
 outcomes of `not_real` (`not_real_confirmed`, `not_real_disputed`, `not_real_missing`). `sources` has the same per
 scanner: leads, rated, unscored and why, second opinions, how many of them changed what happens, and how many only the
-CERT tag asked for (`second_opinions_by_cert_severity`). Model calls, tokens and cost appear under the task
+CERT tag asked for (`second_opinions_by_cert_severity`). `critical_types_set_aside` has, per CWE that usually has a
+critical impact, the leads that a model's answer set aside, by state: what a rule that always keeps such types would
+have brought back. A lead with two such CWEs counts under both; `counts.set_aside_critical_type` counts it once, and its
+row names them in `critical_types`. Leads rated by their CVSS score are not part of it. The run log has the same numbers
+(`INFERENCE_REVIEW_LEADS_FIRST_CHECKED`). Model calls, tokens and cost appear under the task
 `lead_first_check`, apart from the severity turns.
 
 The run-owned `lead-triage.json` artifact records every deterministic decision, bounded model batch,

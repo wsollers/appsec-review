@@ -435,9 +435,16 @@ is vetted. A range whose upper end lies below its lower end is an invalid answer
   second conversation that doesn't mention the first one. The higher rating counts. Without a second answer the issue is
   unscored. In the first check of the leads, "does not look real" needs a second answer under the same condition, and
   a high severity that CERT gives the lead's rule asks for one too.
+- A claim of the hunt or of a lead package whose weakness type usually has a critical impact is never set aside by model
+  ratings alone. It goes on with its real rating, `goes_on` is set, and the reason says so. This is only about the
+  severity: what is known about reachability still applies to it. Raw scanner leads and club propositions don't have
+  this rule; for them the second opinion decides, and the counts say what the rule would have kept.
 - An issue known to be exploited (KEV) is never rated below high.
 - A score with the basis `cvss`, the published score of a known library vulnerability, stands without cited lines and
   without a second answer.
+
+`issue_scores.in_scope` is the one test for whether an issue goes on: its rating reaches a vetted level, it is unscored,
+or its weakness type keeps it. The setting alone (`[vetting]`) doesn't know the last two.
 
 An unscored issue stays in scope; it is never treated as low. Missing or invalid items are asked again in smaller
 batches and then left unscored. A rate limit is waited out. After a refusal the other model is asked once. When the
@@ -447,8 +454,10 @@ rated, the higher rating counts for the id, and the run log names it (`PRE_VETTI
 
 The run log has `PRE_VETTING_ESTIMATED` before the first call of a scope (issues, questions, calls) and
 `PRE_VETTING_SCORED` afterwards: issues per source and severity, unscored ones with their causes
-(`unscored_<cause>`, also in the score's `cause`), ranges, and second opinions asked for, missing or higher than the
-first. Calls and cost appear under the task `pre_vetting_score`.
+(`unscored_<cause>`, also in the score's `cause`), ranges, second opinions asked for, missing or higher than the
+first, claims that go on because of a usually critical type (`kept_critical_type`), and issues set aside although their
+type is usually critical (`set_aside_critical_type`, and `set_aside_critical_type_<CWE>` per type). Calls and cost appear
+under the task `pre_vetting_score`.
 
 The scanner leads get the same kind of rating before review packages exist, in the
 [first check of every lead](../operations/lead-severity-triage.md#first-check-of-every-lead).

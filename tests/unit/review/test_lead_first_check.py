@@ -1191,6 +1191,27 @@ def test_the_record_says_per_source_what_was_rated_doubted_changed_and_left_unsc
     assert all(type(count) is int for count in counts.values())
 
 
+def test_a_usually_critical_type_does_not_keep_a_lead_but_the_record_counts_what_models_set_aside(monkeypatch) -> None:
+    _library(monkeypatch, {"CVE-2099-0001": ("medium", "medium")})
+    answers = {"rated": "looks_real", "unreal": "does_not_look_real", "other": "looks_real", "high": "looks_real"}
+    leads = [replace(_lead(lead_id, "medium", line=line), rule_cwe=("CWE-1",) if lead_id == "other" else ("CWE-787",))
+             for line, lead_id in enumerate(answers, 1)]
+    leads.append(replace(_advisory("adv"), rule_cwe=("CWE-787",)))
+    model = _Model(lambda lead_id, _stage: answers[lead_id],
+                   lambda lead_id, _request: "high" if lead_id == "high" else "medium",
+                   again=lambda lead_id, _stage: answers[lead_id])
+
+    outcome = _run(leads, model, admitted={"rated": ["assessed_severity"], "adv": ["assessed_severity"]},
+                   vetting=VETTED, reference=CWE_787)
+
+    assert _states(outcome) == {"rated": "rated_below_vetting", "unreal": "does_not_look_real", "high": "looks_real",
+                                "other": "rated_below_vetting", "adv": "rated_below_vetting"}
+    assert outcome.document["critical_types_set_aside"] == {
+        "CWE-787": {"does_not_look_real": 1, "rated_below_vetting": 1}}
+    assert outcome.document["counts"]["set_aside_critical_type"] == 2
+    assert {lead_id for lead_id, row in _rows(outcome).items() if row.get("critical_types")} == {"rated", "unreal"}
+
+
 @pytest.mark.parametrize("answer, rating, source, state", [
     ("does_not_look_real", "critical", True, "does_not_look_real"),
     ("true_but_harmless", "high", True, "true_but_harmless"),

@@ -39,6 +39,8 @@ class PreVettingScore:
     second_opinion: str | None = None           # CONFIRMED, RAISED or MISSING; None when none was needed
     basis: str = MODEL                          # MODEL or CVSS
     cause: str | None = None                    # short code of ``reason`` when unscored, for counting
+    critical_type: str | None = None            # the usually critical weakness type of an issue rated below the setting
+    goes_on: bool = False                       # in scope all the same, because of that type
 
     def __post_init__(self) -> None:
         if self.basis not in BASES:
@@ -48,11 +50,17 @@ class PreVettingScore:
         return {"issue_id": self.issue_id, "status": self.status, "severity_floor": self.floor,
                 "severity_ceiling": self.ceiling, "model": self.model, "reason": self.reason,
                 "lines": list(self.lines), "second_opinion": self.second_opinion, "basis": self.basis,
-                "cause": self.cause}
+                "cause": self.cause, "critical_type": self.critical_type, "goes_on": self.goes_on}
 
 
 def unscored(score: PreVettingScore, reason: str, **values: Any) -> PreVettingScore:
-    return replace(score, status=UNSCORED, floor=None, ceiling=None, reason=reason, **values)
+    return replace(score, status=UNSCORED, floor=None, ceiling=None, reason=reason, critical_type=None, goes_on=False,
+                   **values)
+
+
+def in_scope(score: PreVettingScore, vetting: VettingSettings) -> bool:
+    """Whether the issue is vetted: its rating reaches ``vetting``, it has none, or its weakness type keeps it."""
+    return score.status != SCORED or score.goes_on or vetting.admits(score.floor, score.ceiling)
 
 
 def reversed_range(severity: str | None, ceiling: str | None) -> bool:
@@ -122,10 +130,25 @@ def settled(score: PreVettingScore, vetting: VettingSettings, *, reported: objec
     return score
 
 
+def with_critical_type(score: PreVettingScore, vetting: VettingSettings, weakness: str | None, *,
+                       goes_on: bool) -> PreVettingScore:
+    """Notes the usually critical weakness type on a model's score that would set the issue aside.
+
+    With ``goes_on`` the issue stays in scope: model ratings alone do not set it aside. Its rating stays as it is.
+    """
+    if weakness is None or score.basis != MODEL or in_scope(score, vetting):
+        return score
+    if goes_on:
+        score = replace(score, goes_on=True, reason=(
+            f"{score.reason} Goes on although rated {score.ceiling}: {weakness} usually has a critical impact."))
+    return replace(score, critical_type=weakness)
+
+
 def combined(first: PreVettingScore, second: PreVettingScore) -> PreVettingScore:
     """One score from two that belong to the same issue id, such as a claim about own code and a library vulnerability.
 
-    Each end is the higher one of the two. It is unscored when either of them is.
+    Each end is the higher one of the two. It is unscored when either of them is. What keeps one of them in scope keeps
+    both.
     """
     for score in (first, second):
         if score.status != SCORED:
@@ -134,13 +157,16 @@ def combined(first: PreVettingScore, second: PreVettingScore) -> PreVettingScore
                       for ends in ((first.floor, second.floor), (first.ceiling, second.ceiling)))
     return replace(first, floor=floor, ceiling=ceiling, reason=f"{first.reason} {second.reason}",
                    lines=tuple(dict.fromkeys((*first.lines, *second.lines))),
-                   second_opinion=first.second_opinion or second.second_opinion, basis=higher(first, second).basis)
+                   second_opinion=first.second_opinion or second.second_opinion, basis=higher(first, second).basis,
+                   critical_type=first.critical_type or second.critical_type, goes_on=first.goes_on or second.goes_on)
 
 
 def score_counts(scores: Iterable[tuple[Any, PreVettingScore]]) -> dict[str, dict[str, int]]:
     """Per source (lane): the issues by their score's worst level or ``unscored``, and the second opinions.
 
-    ``unscored_<cause>`` splits the unscored ones; a cause that does not occur has no key.
+    ``unscored_<cause>`` splits the unscored ones. ``set_aside_critical_type`` counts the issues that model ratings set
+    aside although their weakness type is usually critical, ``set_aside_critical_type_<type>`` splits them, and
+    ``kept_critical_type`` counts those that go on because of it. What does not occur has no such key.
     """
     counts: dict[str, Counter[str]] = {}
     for lane, score in scores:
@@ -156,4 +182,9 @@ def score_counts(scores: Iterable[tuple[Any, PreVettingScore]]) -> dict[str, dic
         found["second_opinions"] += score.second_opinion is not None
         found["second_opinions_changed"] += score.second_opinion == RAISED
         found["second_opinions_missing"] += score.second_opinion == MISSING
+        if score.goes_on:
+            found["kept_critical_type"] += 1
+        elif score.critical_type is not None:
+            found["set_aside_critical_type"] += 1
+            found[f"set_aside_critical_type_{score.critical_type}"] += 1
     return {lane: dict(found) for lane, found in sorted(counts.items())}
