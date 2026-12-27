@@ -1941,6 +1941,16 @@ def cmd_review_recover(args: argparse.Namespace) -> int:
     return cmd_review_start(build_parser().parse_args(resume))
 
 
+def cmd_host_limits(args) -> int:
+    import ops_host_limits
+
+    memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    physical = args.physical_memory_gb
+    say(ops_host_limits.report(ROOT, cpus=len(os.sched_getaffinity(0)), memory_bytes=memory,
+                               physical_bytes=physical * 1024 ** 3 if physical else None))
+    return 0
+
+
 # -- command line ---------------------------------------------------------------------------------
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ops.py", description=__doc__.split("\n\n")[0])
@@ -1978,6 +1988,10 @@ def build_parser() -> argparse.ArgumentParser:
     stop.add_argument("--purge-volumes", action="store_true", help="also remove the containers and the Postgres/Dagster volumes")
     stop.add_argument("--yes", action="store_true", help="confirm --purge-volumes")
     add("stack-status", cmd_stack_status, "One-screen status of the stack, its runs and disk.")
+    limits = add("host-limits", cmd_host_limits, "Print the memory limits and CodeQL settings that fit this machine, "
+                 "next to the current ones; changes nothing.", url=False)
+    limits.add_argument("--physical-memory-gb", type=int, metavar="GB",
+                        help="memory of the whole computer, which Windows containers share with WSL")
     logs = add("stack-logs", cmd_stack_logs, "Show container logs.", url=False)
     logs.add_argument("service", nargs="?", choices=ALL_SERVICES, help="one service (default: all)")
     logs.add_argument("--tail", type=int, default=100, help="lines per service (default %(default)s)")
