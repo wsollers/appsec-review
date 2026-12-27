@@ -54,6 +54,7 @@ from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import observed_digest, remember_digest, validation_scope
 from appsec_review.retrieval import INDEX_SCHEMA, IndexBuilder, IndexIdentity
 from appsec_review.retrieval._query_work import read_packed
+from appsec_review.retrieval.cpg_index import ALTERNATE_CPG_SHARD_ID
 from appsec_review.retrieval.model import (
     EntityKind,
     EntityRecord,
@@ -68,7 +69,6 @@ from appsec_review.retrieval.model import (
 from appsec_review.storage import atomic_json, file_sha256
 
 ALTERNATE_CPG_SCHEMA = "appsec-review/alternate-cpg/1"
-ALTERNATE_CPG_SHARD_ID = "alternate-cpg"
 MAX_PATH_STATES = 1024
 MAX_PATH_FRONTIER = 1024
 MAX_TRAVERSAL_EDGES = 16384

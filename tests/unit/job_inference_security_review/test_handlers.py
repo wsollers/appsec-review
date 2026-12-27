@@ -316,6 +316,7 @@ def _clone_workspace(template_base: Path, run_id: str, tmp_path: Path):
     return config_path, run_root
 
 
+@pytest.mark.usefixtures("lookups_in_process")
 def test_scope_and_package_units_execute_directly_and_reject_manifest_drift(_index_template, tmp_path) -> None:
     assert tuple(f"{step}.{task}" for step, tasks in TOPOLOGY.items() for task in tasks) == EARLY_UNITS + LATE_UNITS
     config_path, run_root = _clone_workspace(_index_template.base, _index_template.run_id, tmp_path)
@@ -337,6 +338,7 @@ def test_scope_and_package_units_execute_directly_and_reject_manifest_drift(_ind
         _run_unit(job, job_ctx, "scope.assemble_scope", drifted)
 
 
+@pytest.mark.usefixtures("lookups_in_process")
 def test_lane_units_execute_directly(_packages_template, tmp_path) -> None:
     config_path, run_root = _clone_workspace(_packages_template.base, _packages_template.run_id, tmp_path)
     base_settings = load_config(config_path).job(JOB_ID).typed_settings

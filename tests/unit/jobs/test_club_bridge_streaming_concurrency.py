@@ -555,6 +555,7 @@ def _build_two_hop_club_fixture(
     }
 
 
+@pytest.mark.usefixtures("lookups_in_process")
 def test_club_verification_runs_concurrently_with_lane_teams_in_job_execution(tmp_path: Path) -> None:
     work = tmp_path / "work"
     work.mkdir(parents=True, exist_ok=True)

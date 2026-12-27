@@ -332,6 +332,25 @@ def _no_telemetry_report_container(request: pytest.FixtureRequest, monkeypatch: 
 
 
 @pytest.fixture
+def lookups_in_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Open the reviews' retrieval cores in the test process.
+
+    For tests about something else than lookup worker processes: each of a job's stages would start its own
+    helper process, which takes about a second. ``tests/test_retrieval_workers.py`` tests the processes.
+    """
+    from importlib import import_module
+
+    from appsec_review.retrieval.worker_process import resolve
+
+    def opened(run_root, *, opener="appsec_review.retrieval.worker_process:open_retrieval_core", log=None,
+               workers_allowed=None, on_lookup=None, stopping=None, **options):
+        return resolve(opener)(run_root, **options)
+
+    for job in ("job_independent_review_club", "job_inference_security_review"):
+        monkeypatch.setattr(import_module(f"appsec_review.jobs.{job}.job"), "open_worker_core", opened)
+
+
+@pytest.fixture
 def acceptance_workspace(tmp_path: Path):
     """Use the supervisor's immutable workspace, or an isolated workspace for focused unit tests."""
     import json
