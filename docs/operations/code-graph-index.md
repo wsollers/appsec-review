@@ -185,9 +185,21 @@ primary graph's admissibility rules (T-5098/T-5099).
   evidence marks. A file counts as not compiled only when every native scope that plans it has a compile
   record without it. If one of these scopes has no usable record, for example because its database
   failed, membership is unknown and the function is marked as before.
-- Stored paths show that a sink can be reached from the start through calls, together with the flow steps the
-  graph happens to have. They don't prove that received data reaches the sink. The search goes forward from the
-  start, so data a reading function returns to its caller gives no path from the reading function.
+- Stored paths are candidates: they show that a sink can be reached from the start, not that data an attacker
+  controls gets there. They follow calls and the steps of data flows that a tool found between two functions.
+  A step goes into a called function or back to the calling one. `flow_direction` of the `TAINT_STEP` edge says
+  which: `call`, `return`, `both`, or `unknown` when neither function calls the other, for example with a global
+  or a callback. It is what the flow's producer states for the step, or else what the `CALLS` edges between the
+  two functions say; calls known by name alone count only without a better one. CodeQL's export also calls a step
+  through a global a `return`.
+- A path returns to callers only before its first call. After a call, a return could only lead back to the
+  function that made it, so a path over another caller describes no run and is not stored. `path_kind` says what a
+  path is worth: `calls` (each function calls the next one), `returns_first` (the start hands data back to a
+  caller, which goes on to the sink; the start itself doesn't call it), or `unproven_flow` (a step of unknown
+  direction, so nothing says that the path can happen). An unknown step counts as a call and is used only where
+  no better one exists. The gap `alternate_cpg_flow_direction_unknown` counts these steps. Paths stored
+  before these fields existed have no `path_kind` and can contain reversed steps. `query_call_paths` applies the
+  same rules, also to such older graphs, where it works out the directions from the calls.
 - At most 2000 paths are stored (`max_precomputed_paths`, at most 5000). If all of them fit, all are stored.
   Otherwise the room is shared out in rounds: each start function that reaches a sink gets one path before any
   gets a second one, with one path for each pair of start function and sink. The order in each round is:

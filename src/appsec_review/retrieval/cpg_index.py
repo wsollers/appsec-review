@@ -556,6 +556,7 @@ class DiskCpgView:
         self._full: dict[str, dict[str, Any]] = {}
         self._guards: dict[int, list[Any]] = {}
         self._seed_ranks: dict[str, int] = {}
+        self._definitions: dict[str, tuple[str, ...]] = {}   # A node with all nodes of its definition, if several.
         self._interprocedural: dict[str, dict[str, list[dict[str, Any]]]] = {"forward": {}, "backward": {}}
         self.nodes = _Nodes(database)
         self.max_slice_depth = int(meta["max_slice_depth"])
@@ -710,8 +711,63 @@ class DiskCpgView:
             self._load_guard_sets(edge["guard_set"] for edge in edges)
             for edge in edges:
                 edge["guard_dominators"] = [] if edge["guard_set"] is None else self._guards[edge["guard_set"]]
+            self._mark_flow_directions([edge for edge in edges if edge["edge_kind"] == "TAINT_STEP"])
             known.update(found)
         return known[node_id]
+
+    def _mark_flow_directions(self, steps: Sequence[dict[str, Any]]) -> None:
+        """Which way each data-flow step goes: as published, or for an older graph as the calls say."""
+        from appsec_review.jobs.job_code_graph_index.flow_direction import FlowCalls
+
+        unmarked = []
+        for step, record in zip(steps, self.full_edges(steps), strict=True):
+            if "flow_direction" in record:
+                step["flow_direction"] = record["flow_direction"]
+            else:
+                unmarked.append(step)
+        if not unmarked:
+            return
+        ends = [(step["source_id"], step["target_id"]) for step in unmarked]
+        self._load_definitions(end for step in ends for end in step)
+        calls = FlowCalls(ends, lambda node_id: self._definitions[node_id])
+        self.nodes.load(calls.nodes())
+        ranks = json.dumps([self.nodes[node_id]["rank"] for node_id in calls.nodes()])
+        for source, target, tier, line in read_packed(
+                self._database, "e.source, e.target, e.resolution_tier, e.line",
+                f"edges e WHERE e.source {_LISTED} AND +e.target {_LISTED} AND e.edge_kind='CALLS'", (ranks, ranks)):
+            calls.add({"source_id": self.nodes.at(source)["node_id"], "target_id": self.nodes.at(target)["node_id"],
+                       "resolution_tier": tier, "line": line})
+        for step in unmarked:
+            step["flow_direction"] = calls.direction(step["source_id"], step["target_id"], line=int(step["line"] or 0))
+
+    def _load_definitions(self, node_ids: Iterable[str]) -> None:
+        """Find the other nodes of these nodes' functions, all of one file and name at once."""
+        from appsec_review.jobs.job_code_graph_index.function_identity import definition_key, same_definitions
+
+        missing = [node_id for node_id in dict.fromkeys(node_ids) if node_id not in self._definitions]
+        self.nodes.load(missing)
+        self._definitions.update(dict.fromkeys(missing, ()))
+        wanted = {definition_key(self.nodes[node_id]) for node_id in missing
+                  if self.nodes[node_id]["node_kind"] == "function"}
+        if not wanted:
+            return
+        # A graph can have one name in thousands of files, so the files are part of the question.
+        rows = read_packed(
+            self._database, "n.rank", "node_keys k CROSS JOIN nodes n ON n.rank = k.rank "
+            f"WHERE k.key IN ({','.join('?' * len({name for _path, name, _language in wanted}))}) "
+            f"AND n.node_kind='function' AND n.path {_LISTED}",
+            [*sorted({_key("x", name) for _path, name, _language in wanted}),
+             json.dumps(sorted({path for path, _name, _language in wanted}))])
+        named: dict[tuple[str, str, str], list[str]] = defaultdict(list)
+        self.nodes.load_ranks(row[0] for row in rows)
+        for node in map(self.nodes.at, sorted({row[0] for row in rows})):
+            if definition_key(node) in wanted:
+                named[definition_key(node)].append(node["node_id"])
+        shared = [node_ids for node_ids in named.values() if len(node_ids) > 1]
+        full = self.full_nodes(node_id for node_ids in shared for node_id in node_ids)
+        for ids in shared:
+            for group in same_definitions(full[node_id] for node_id in ids):
+                self._definitions.update(dict.fromkeys(group, group))
 
     def _load_guard_sets(self, numbers: Iterable[int | None]) -> None:
         missing = {number for number in numbers if number is not None and number not in self._guards}

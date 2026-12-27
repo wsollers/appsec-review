@@ -7,6 +7,11 @@ as long as the program itself has something to store.
 The work is done over arrays, because a large program has millions of functions and calls: one search backwards
 from all sinks gives the number of calls from each function to the nearest sink, and the searches from the starts
 never leave the ways that still reach one.
+
+A path may return data to a caller only before its first call (``flow_direction``). A search therefore moves over
+states, not functions: each function counts once before and once after the first call. The state of function ``f``
+is ``f`` before it and ``f + graph.nodes`` after it, and what follows from the first always includes what follows
+from the second.
 """
 from __future__ import annotations
 
@@ -17,6 +22,8 @@ from dataclasses import dataclass, field
 import itertools
 from typing import NamedTuple
 
+from appsec_review.jobs.job_code_graph_index.flow_direction import STEP_CALL, STEP_KEEP, STEP_RETURN, STEP_UNKNOWN
+
 NO_SINK = 255
 MAX_CALLS = 15   # A path has at most 16 edges, and the last one may lead to a sink of the function itself.
 MAX_FOLDERS = 12
@@ -24,7 +31,12 @@ FIRST_SUPPORT_RANK = 6
 SUPPORT_FOLDERS = frozenset({
     "benchmark", "benchmarks", "demo", "demos", "example", "examples", "sample", "samples", "script", "scripts",
     "test", "testing", "tests", "tool", "tools", "unittest", "unittests"})
-_FREE = 1   # An edge into a sink that belongs to the function itself is no call.
+# An edge mark, from the low bits: the edge leads into a sink of the function itself and is no call, its step class,
+# its tier, and if nothing proves the call. An edge with a lower ``mark >> _PREFERENCE`` is the better one.
+_FREE = 1
+_STEP, _STEPS = 1, 3
+_PREFERENCE = 3
+_WEAK = 128
 
 
 class StartFunction(NamedTuple):
@@ -49,9 +61,10 @@ def is_support_code(path: str) -> bool:
     return not SUPPORT_FOLDERS.isdisjoint(path.lower().split("/")[:-1])
 
 
-def edge_mark(tier: int, *, free: bool) -> int:
-    """What the selection has to know of an edge: how good its source is, and if it counts as a call."""
-    return tier * 2 + free
+def edge_mark(tier: int, *, free: bool, step: int) -> int:
+    """What the selection has to know of an edge: how good its source is, its step class and if it is a call."""
+    weak = step in (STEP_RETURN, STEP_UNKNOWN)
+    return weak * _WEAK + (tier << _PREFERENCE) + (step << _STEP) + free
 
 
 class GroupedEdges:
@@ -101,29 +114,61 @@ class Selection:
 
 
 def sink_distances(graph: PathGraph, sinks: Sequence[int]) -> bytearray:
-    """The calls from each node to the nearest sink, ``NO_SINK`` if none is reached. No way leads through a sink."""
-    distance = bytearray([NO_SINK]) * graph.nodes
-    for sink in sinks:
-        distance[sink] = 0
+    """The calls from each state to the nearest sink, ``NO_SINK`` if none is reached. No way leads through a sink."""
+    nodes = graph.nodes
+    distance = bytearray([NO_SINK]) * (2 * nodes)
     sources, marks, backward = graph.sources, graph.marks, graph.backward
-    layer = list(sinks)
+    # Only over these edges does a state before the first call lead anywhere that the one after it does not.
+    before_call = bytearray(nodes)
+    for number, mark in enumerate(marks):
+        if mark >> _STEP & _STEPS in (STEP_RETURN, STEP_KEEP):
+            before_call[graph.targets[number]] = 1
+
+    def reach(position: int, calls: int) -> None:
+        if distance[position] == NO_SINK:
+            distance[position] = calls
+            if before_call[position]:
+                following.append(position)
+
+    def reach_both(position: int, calls: int) -> None:
+        reach(position, calls)
+        if distance[position + nodes] == NO_SINK:
+            distance[position + nodes] = calls
+            following.append(position + nodes)
+
+    following: list[int] = []
+    for sink in sinks:
+        reach_both(sink, 0)
     for sink in sinks:
         for number in backward.at(sink):
-            if marks[number] & _FREE and distance[sources[number]] == NO_SINK:
-                distance[sources[number]] = 0
-                layer.append(sources[number])
+            if marks[number] & _FREE:
+                reach_both(sources[number], 0)
     for calls in range(1, NO_SINK):
-        following = []
-        for position in layer:
-            for number in backward.at(position):
-                source = sources[number]
-                if distance[source] == NO_SINK:
-                    distance[source] = calls
-                    following.append(source)
-        if not following:
+        layer, following = following, []
+        if not layer:
             break
-        layer = following
+        for state in layer:
+            called = state >= nodes
+            for number in backward.at(state - nodes if called else state):
+                step = marks[number] >> _STEP & _STEPS
+                if step == STEP_CALL or step == STEP_UNKNOWN:
+                    if called:
+                        reach_both(sources[number], calls)
+                elif not called:
+                    reach(sources[number], calls)
+                elif step == STEP_KEEP:
+                    reach_both(sources[number], calls)
     return distance
+
+
+def _state_after(state: int, number: int, graph: PathGraph) -> int | None:
+    """Where an edge leads from a state, or None if a path may not take it there."""
+    nodes, step = graph.nodes, graph.marks[number] >> _STEP & _STEPS
+    if step == STEP_CALL or step == STEP_UNKNOWN:
+        return graph.targets[number] + nodes
+    if state < nodes:
+        return graph.targets[number]
+    return None if step == STEP_RETURN else graph.targets[number] + nodes
 
 
 class _FurtherSinks:
@@ -144,55 +189,61 @@ class _FurtherSinks:
 
     def _search(self, graph: PathGraph, distance: bytearray, is_sink: bytearray, start: StartFunction, known: int,
                 limit: int, states: int, edges: int) -> Iterator[ChosenPath]:
-        targets, marks, forward = graph.targets, graph.marks, graph.forward
-        came: dict[int, int] = dict.fromkeys(start.positions, -1)
-        came[known] = -1
+        nodes, marks, forward = graph.nodes, graph.marks, graph.forward
+        # Each state with the edge and the state that led to it.
+        came: dict[int, tuple[int, int] | None] = dict.fromkeys(start.positions)
+        found = {known}
         layer = [position for position in start.positions if distance[position] <= limit]
         calls = 0
         while layer:
             following = []
-            for position in layer:
+            for state in layer:
                 if self.visited >= states:
                     self.stopped = True
                     return
                 self.visited += 1
-                for number in sorted(forward.at(position), key=lambda number: marks[number] >> 1):
+                for number in sorted(forward.at(state % nodes), key=lambda number: marks[number] >> _PREFERENCE):
                     if self.inspected >= edges:
                         self.stopped = True
                         return
                     self.inspected += 1
-                    target = targets[number]
-                    if target in came or calls + (not marks[number] & _FREE) + distance[target] > limit:
+                    after = _state_after(state, number, graph)
+                    if after is None or calls + (not marks[number] & _FREE) + distance[after] > limit:
                         continue
-                    came[target] = number
+                    target = after % nodes
                     if is_sink[target]:
-                        yield _path_to(target, came, graph)
-                    else:
-                        following.append(target)
+                        if target not in found:
+                            found.add(target)
+                            came[after] = number, state
+                            yield _path_to(after, came, graph)
+                    elif after not in came and target not in came:
+                        came[after] = number, state
+                        following.append(after)
             layer = following
             calls += 1
 
 
-def _path_to(position: int, came: dict[int, int], graph: PathGraph) -> ChosenPath:
-    positions, edges = [position], []
-    while (number := came[position]) >= 0:
-        position = graph.sources[number]
-        positions.append(position)
+def _path_to(state: int, came: dict[int, tuple[int, int] | None], graph: PathGraph) -> ChosenPath:
+    positions, edges = [state % graph.nodes], []
+    while (step := came[state]) is not None:
+        number, state = step
+        positions.append(state % graph.nodes)
         edges.append(number)
     return ChosenPath(tuple(reversed(positions)), tuple(reversed(edges)))
 
 
 def _nearest(graph: PathGraph, distance: bytearray, is_sink: bytearray, start: StartFunction) -> ChosenPath:
     """The path to the nearest sink. Of several, edges with the better source win."""
-    position = min(start.positions, key=lambda place: distance[place])
-    positions, edges = [position], []
-    while not is_sink[position]:
-        left = distance[position]
-        number = min((number for number in graph.forward.at(position)
-                      if (distance[graph.targets[number]] == left - 1 if left else graph.marks[number] & _FREE)),
-                     key=lambda number: (graph.marks[number] >> 1, number))
-        position = graph.targets[number]
-        positions.append(position)
+    state = min(start.positions, key=lambda place: distance[place])
+    positions, edges = [state], []
+    while not is_sink[state % graph.nodes]:
+        left = distance[state]
+        _preference, number, state = min(
+            (graph.marks[number] >> _PREFERENCE, number, after)
+            for number in graph.forward.at(state % graph.nodes)
+            if (after := _state_after(state, number, graph)) is not None
+            and (distance[after] == left - 1 if left else graph.marks[number] & _FREE))
+        positions.append(state % graph.nodes)
         edges.append(number)
     return ChosenPath(tuple(positions), tuple(edges))
 

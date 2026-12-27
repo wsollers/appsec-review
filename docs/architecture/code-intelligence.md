@@ -249,6 +249,8 @@ identities are not merged by nearby line numbers.
 The job precomputes bounded entry-to-sink paths (default 10 call hops; maximum 16) and exposes
 on-demand backward/forward program slices. Traversals bound states, frontier and edge inspections
 separately from output limits; cut branches are gaps, not evidence that no path exists.
+A path never returns to a function that did not make the call, and its `path_kind` tells a chain of calls from one
+that first hands data back to callers or that has a step of unknown direction.
 The build streams one source file at a time through scratch files, so its memory does not follow the
 size of the target. The two query tools walk a compact on-disk index of the published graph, which the
 review club and the inference review build once before their first lookup.

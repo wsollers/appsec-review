@@ -1,0 +1,184 @@
+"""Paths of the code graph describe runs that can happen: data returns to callers only before the first call."""
+from __future__ import annotations
+
+from array import array
+import random
+
+import pytest
+
+from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
+from appsec_review.jobs.job_code_graph_index import path_selection as chosen
+from appsec_review.jobs.job_code_graph_index.flow_direction import (
+    STEP_CALL,
+    STEP_KEEP,
+    STEP_RETURN,
+    STEP_UNKNOWN,
+    FlowCalls,
+    reported_direction,
+)
+from appsec_review.jobs.job_code_graph_index.function_identity import same_definitions
+from tests.unit.job_code_graph_index.test_graph_truth import _query_core, _wide
+
+LINES = {"handler": 1, "warn": 11, "copy_text": 21}
+
+
+def _program(*, calls, flow=("warn", "copy_text"), entries=("handler", "warn")):
+    """Functions of ten lines each, the calls between them, one data flow, and a sink in ``copy_text``."""
+    return alt.synthesize_alternate_cpg(
+        clangd_symbols=[{"identity": name, "kind": "Function", "name": name, "path": "src/a.cpp", "start_line": line,
+                         "end_line": line + 8} for name, line in LINES.items()],
+        clangd_relations=[{"kind": "CALLS", "source_id": source, "target_id": target, "payload": {
+            "locations": [{"path": "src/a.cpp", "line": LINES[source] + 5, "column": 1}], "occurrences": 1}}
+                          for source, target in calls],
+        codeql_facts=[
+            {"kind": "dataflow_path", "language": "cpp", "producer": {"name": "codeql-export"},
+             "steps": [{"path": "src/a.cpp", "start_line": LINES[name] + 5} for name in flow]},
+            {"kind": "sink_site", "language": "cpp", "path": "src/a.cpp", "start_line": 27, "name": "strcpy",
+             "sink_class": "memory_corruption", "producer": {"name": "codeql-export"}}],
+        route_entrypoints=[{"route_pattern": f"/{name}", "http_method": "POST", "handler_symbol": name,
+                            "path": "src/a.cpp", "line": LINES[name], "framework": "x", "language": "cpp"}
+                           for name in entries],
+        run_id="2026-11-19-0001", target_snapshot="a" * 64)
+
+
+def _routes(cpg, paths):
+    names = {node["node_id"]: node["name"] for node in cpg["nodes"]}
+    return {(tuple(names[path["source_id"]] if not position else names[path["hops"][position - 1]["target_id"]]
+                   for position in range(path["hop_count"])), path["path_kind"])
+            for path in paths if names[path["source_id"]] in LINES}
+
+
+def test_data_returned_to_one_caller_does_not_lead_another_caller_there():
+    cpg = _program(calls=[("handler", "warn"), ("copy_text", "warn")])
+
+    assert _routes(cpg, cpg["paths"]) == {(("warn", "copy_text"), "returns_first")}
+    assert [edge["flow_direction"] for edge in cpg["edges"] if edge["edge_kind"] == "TAINT_STEP"] == ["return"]
+    [path] = [path for path in cpg["paths"] if path["path_kind"] == "returns_first"][:1]
+    assert [hop.get("flow_direction") for hop in path["hops"]] == ["return", None]
+
+
+def test_a_flow_into_a_called_function_continues_a_path():
+    cpg = _program(calls=[("handler", "warn"), ("warn", "copy_text")])
+    assert _routes(cpg, cpg["paths"]) == {(("warn", "copy_text"), "calls"), (("handler", "warn", "copy_text"), "calls")}
+
+
+def test_a_flow_that_no_call_explains_is_counted_and_marks_its_paths():
+    cpg = _program(calls=[("handler", "warn")])
+    assert _routes(cpg, cpg["paths"]) == {(("warn", "copy_text"), "unproven_flow"),
+                                          (("handler", "warn", "copy_text"), "unproven_flow")}
+    assert not any(path["exact"] for path in cpg["paths"] if path["path_kind"] == "unproven_flow")
+    assert any(gap.startswith("alternate_cpg_flow_direction_unknown: 1 of 1 ") for gap in cpg["gaps"])
+
+
+@pytest.mark.parametrize("arguments", [{"source": "handler", "sink": "strcpy"}, {"sink": "strcpy"},
+                                       {"source": "warn", "sink": "strcpy"}, {"entrypoint_only": True}])
+@pytest.mark.parametrize("marked", [True, False])
+def test_a_published_graph_gives_the_same_paths_with_and_without_directions(tmp_path, arguments, marked):
+    cpg = _program(calls=[("handler", "warn"), ("copy_text", "warn")])
+    for edge in () if marked else cpg["edges"]:
+        edge.pop("flow_direction", None)
+    core = _query_core(tmp_path, cpg)
+
+    response = core.query_call_paths(**arguments)
+
+    routes = _routes(cpg, response["results"])
+    assert not any(route[0][0] == "handler" for route in routes)
+    assert ((("warn", "copy_text"), "returns_first") in routes) is (arguments.get("source") != "handler")
+    expected = alt.find_interprocedural_paths(cpg, **arguments)
+    assert [path["path_id"] for path in response["results"]] == [path["path_id"] for path in expected]
+
+
+def _legal_sinks(graph, sinks, state, visited=frozenset()):
+    """Every sink on a way that visits no function twice, with the fewest calls to it, by trying all of them."""
+    position, best = state % graph.nodes, {}
+    if position in sinks:
+        return {position: 0}
+    for number in graph.forward.at(position):
+        after = chosen._state_after(state, number, graph)
+        if after is None or after % graph.nodes in visited | {position}:
+            continue
+        for sink, calls in _legal_sinks(graph, sinks, after, visited | {position}).items():
+            best[sink] = min(best.get(sink, 99), calls + (not graph.marks[number] & 1))
+    return best
+
+
+def _random_graph(seed):
+    dice = random.Random(seed)
+    nodes, sinks = 8, {6, 7}
+    pairs = sorted({(dice.randrange(6), dice.randrange(8)) for _ in range(14)})
+    steps = [(source, target, STEP_KEEP if target in sinks else
+              dice.choice([STEP_CALL, STEP_CALL, STEP_RETURN, STEP_RETURN, STEP_KEEP, STEP_UNKNOWN]))
+             for source, target in pairs if source != target]
+    sources, targets = array("I", [step[0] for step in steps]), array("I", [step[1] for step in steps])
+    marks = array("B", [chosen.edge_mark(3, free=target in sinks, step=step) for _source, target, step in steps])
+    return steps, sinks, chosen.PathGraph(nodes, sources, targets, marks, chosen.GroupedEdges(sources, nodes),
+                                          chosen.GroupedEdges(targets, nodes))
+
+
+def test_no_possible_path_is_lost_and_no_impossible_one_found():
+    seen = 0
+    for seed in range(400):
+        steps, sinks, graph = _random_graph(seed)
+        distance = chosen.sink_distances(graph, sorted(sinks))
+        legal = [_legal_sinks(graph, sinks, state) for state in range(2 * graph.nodes)]
+        assert list(distance) == [min(found.values(), default=chosen.NO_SINK) for found in legal], seed
+        starts = [chosen.StartFunction((position,), 0, ("cpp",)) for position in range(6) if legal[position]]
+        paths = chosen.select_paths(graph, starts, sorted(sinks), distance, max_hops=8, max_paths=100,
+                                    states=10**6, states_each=1000, edges=10**6).paths
+        assert {(path.positions[0], path.positions[-1]) for path in paths} == {
+            (position, sink) for position in range(6) for sink in legal[position]}, seed
+        nodes = [{"node_id": str(index), "node_kind": "sink" if index in sinks else "function", "name": str(index),
+                  "path": "a.cpp", "start_line": index + 1, "language": "cpp", "is_entrypoint": index not in sinks}
+                 for index in range(graph.nodes)]
+        kinds = {STEP_CALL: ("CALLS", None), STEP_RETURN: ("TAINT_STEP", "return"), STEP_KEEP: ("TAINT_STEP", "both"),
+                 STEP_UNKNOWN: ("TAINT_STEP", "unknown")}
+        edges = [{"edge_id": f"{source}>{target}", "source_id": str(source), "target_id": str(target),
+                  "edge_kind": "FN_TO_SINK" if target in sinks else kinds[step][0], "flow_direction": kinds[step][1],
+                  "resolution_tier": "syntactic_fallback"} for source, target, step in steps]
+        for arguments in ({"entrypoint_only": True}, {"sink": "6"}, {"source": "0"}):
+            records = alt.find_interprocedural_paths({"nodes": nodes, "edges": edges}, max_paths=1000, **arguments)
+            assert {(int(path["source_id"]), int(path["sink_id"])) for path in records} >= {
+                (position, sink) for position in range(6) for sink in legal[position]
+                if arguments.get("source", str(position)) == str(position)
+                and arguments.get("sink", str(sink)) == str(sink)}, (seed, arguments)
+            for record in records:
+                classes = [hop.get("flow_direction") for hop in record["hops"] if hop["edge_kind"] != "FN_TO_SINK"]
+                calls = [index for index, value in enumerate(classes) if value in (None, "unknown")]
+                assert not calls or "return" not in classes[calls[0]:], (seed, record)
+        seen += len(paths)
+    assert seen > 500
+
+
+def test_a_producer_that_names_the_direction_is_believed():
+    into = {"source_name": "outer", "parameters": ["const char* text"], "start_line": 10}
+    assert reported_direction({"role": "call"}, line=30, **into) == "call"
+    assert reported_direction({"message": "text"}, line=10, **into) == "call"
+    assert reported_direction({"message": "call to outer"}, line=14, **into) == "return"
+    assert reported_direction({"message": "text"}, line=30, **into) is None
+
+
+def test_two_functions_that_call_each_other_are_told_apart_by_the_lines():
+    calls = FlowCalls([("a", "b")], lambda _node: ())
+    for source, target, line in (("a", "b", 5), ("b", "a", 25)):
+        calls.add({"source_id": source, "target_id": target, "line": line, "resolution_tier": "codeql_semantic"})
+    assert calls.direction("a", "b", line=21, from_line=5) == "call"
+    assert calls.direction("a", "b", line=25, from_line=7) == "return"
+    assert calls.direction("a", "b", line=22, from_line=7) == "both"
+
+
+def _node(node_id, start, end, qualified_name="ns::Box::put", **location):
+    return {"node_id": node_id, "path": "a.cpp", "name": "put", "language": "cpp", "start_line": start, "end_line": end,
+            "qualified_name": qualified_name, "location": location}
+
+
+def test_nodes_are_one_definition_only_by_place_and_name():
+    def groups(*nodes):
+        return {frozenset(group) for group in same_definitions(nodes)}
+
+    whole, name = _node("whole", 10, 30), _node("name", 12, 12, "Box::put")
+    assert groups(whole, name) == {frozenset({"whole", "name"})}
+    assert groups(whole, _node("other", 12, 12, "Bag::put")) == set()
+    assert groups(whole, _node("overload", 32, 50)) == set()
+    assert groups(whole, _node("declared", 4, 4)) == set()
+    one, two = (_node(key, 10, 10, start_byte=start, end_byte=start + 20) for key, start in (("one", 0), ("two", 30)))
+    assert groups(one, two, _node("name", 10, 10)) == set()
