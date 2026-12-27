@@ -127,6 +127,17 @@ def test_branch_selective_force_and_repaired_job_preserve_independent_branch(tmp
     assert resolve_current_attempt(root, "job_b", "default").name == "attempt_0002"
 
 
+def test_restart_with_new_code_keeps_finished_predecessors_of_the_restart_job(tmp_path: Path):
+    config, jobs, _ = fixture(tmp_path, ("job_a", "job_b", "job_c"))
+    dependencies = {"job_a": (), "job_b": ("job_a",), "job_c": ("job_b",)}
+    before = tuple(replace(job, implementation_identity="old code") for job in jobs)
+    run_id = GraphRunner(config, before, dependencies=dependencies).run(
+        target_root=tmp_path, source_fingerprint="none")["run_id"]
+    after = tuple(replace(job, implementation_identity="new code") for job in jobs)
+    plan = GraphRunner(config, after, dependencies=dependencies).plan(run_id, "none", force_from="job_b")
+    assert [(item.job_id, item.action) for item in plan] == [("job_a", "REUSE"), ("job_b", "RUN"), ("job_c", "RUN")]
+
+
 def test_active_workers_and_cleanup_uncertainty_refuse(tmp_path: Path):
     config, (job,), _ = fixture(tmp_path)
     outcome = JobRunner(config).run(job)
