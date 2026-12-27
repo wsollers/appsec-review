@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from appsec_review.jobs.job_code_graph_index import alternate_cpg
 from appsec_review.jobs.job_code_graph_index.alternate_cpg import synthesize_alternate_cpg
 from appsec_review.jobs.job_code_graph_index.build_membership import builds_of_files
 from appsec_review.jobs.job_code_graph_index.call_targets import name_behind_call
@@ -421,3 +422,40 @@ def test_name_behind_a_call_is_no_sink_by_itself() -> None:
         return [node["name"] for node in graph["nodes"] if node["node_kind"] == "sink"]
     assert sinks("system(line);") == ["system"]
     assert sinks("Outside(line).system(1);") == []
+
+
+def test_closure_hangs_on_the_function_around_it_but_is_not_called() -> None:
+    def function(name: str, first: int, last: int, **more: Any) -> dict[str, Any]:
+        return {"function_id": f"{name}@{first}", "name": name, "qualified_name": name, "start_line": first,
+                "end_line": last, "parameters": [], "evidence": {}, **more}
+    graph = synthesize_alternate_cpg(tree_sitter_files=[{"path": "main.cpp", "language": "cpp", "functions": [
+        function("Start", 1, 9, qualified_name="Desk::Start"),
+        function("<anonymous@2>", 2, 8, closure=True),
+        function("<anonymous@4>", 4, 5, closure=True, qualified_name="Desk::inner"),
+        function("Run", 6, 7), function("<anonymous@12>", 12, 13, closure=True),
+        function("Later", 20, 21)], "calls": [], "cfg_nodes": [], "cfg_edges": []}])
+    names = {node["node_id"]: node["qualified_name"] for node in graph["nodes"]}
+    edges = [edge for edge in graph["edges"] if edge["edge_subtype"] == "lambda_defined_in"]
+    outer = "Desk::Start::<anonymous@2>"
+    assert {(names[edge["source_id"]], names[edge["target_id"]]) for edge in edges} == {
+        ("Desk::Start", outer), (outer, "Desk::inner")}
+    assert {(edge["edge_kind"], edge["resolution_tier"], edge["exact"]) for edge in edges} == {
+        ("REFERENCES", "syntactic_fallback", False)}
+    assert not [edge for edge in graph["edges"] if edge["edge_kind"] == "CALLS"]
+
+
+def test_reader_tells_a_closure_from_a_definition_without_a_name(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    def entity(name: str, native_type: str, line: int) -> dict[str, Any]:
+        return {"identity": name, "location": {"path": "main.cpp", "start_line": line, "end_line": line}, "payload": {
+            "language": "cpp", "grammar_native_type": native_type, "cfg": {"function_id": name, "function_name": name}}}
+    monkeypatch.setattr(alternate_cpg, "ShardSet", lambda *args: None)
+    monkeypatch.setattr(alternate_cpg, "_located_entities", lambda *args, **more: [
+        entity("Start", "function_definition", 1), entity("<anonymous@2>", "lambda_expression", 2),
+        entity("<anonymous@9>", "function_definition", 9)])
+    files: dict[str, dict[str, Any]] = {}
+    for _, _, row in alternate_cpg._tree_sitter_ast_rows(
+            tmp_path, {}, target_snapshot="0" * 64, dispositions=None, encoded=False):
+        entry = files.setdefault("main.cpp", {"_fn_by_id": {}, "functions": [], "cfg_nodes": [], "cfg_edges": [],
+                                              "_cfg_node_seen": set(), "_cfg_edge_seen": set()})
+        alternate_cpg._add_ast_function(entry, row[-1], "main.cpp", "cpp")
+    assert [one["name"] for one in files["main.cpp"]["functions"] if one.get("closure")] == ["<anonymous@2>"]

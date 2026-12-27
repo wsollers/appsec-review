@@ -1107,6 +1107,7 @@ def _written_callee(call_rec: Mapping[str, Any], callee: str) -> dict[str, Any]:
 
 
 def _qualify_nested_ts_functions(functions: list[dict[str, Any]]) -> None:
+    """Name nested functions after the one around them. A ``closure`` also gets the ID of that one as ``enclosing``."""
     if len(functions) <= 1:
         return
     spans: list[tuple[int | None, int | None, int, int, int]] = []
@@ -1129,7 +1130,7 @@ def _qualify_nested_ts_functions(functions: list[dict[str, Any]]) -> None:
         fn = functions[idx]
         fname = str(fn.get("name") or "anonymous")
         qname = str(fn.get("qualified_name") or fname)
-        if qname != fname:
+        if qname != fname and not fn.get("closure"):
             continue
         sb, eb, sl, el, _ = spans[idx]
         best_parent: int | None = None
@@ -1150,6 +1151,10 @@ def _qualify_nested_ts_functions(functions: list[dict[str, Any]]) -> None:
                 best_size = cand_size
                 best_parent = pidx
         if best_parent is not None:
+            if fn.get("closure"):
+                fn["enclosing"] = functions[best_parent].get("function_id")
+            if qname != fname:
+                continue
             parent_q = str(functions[best_parent].get("qualified_name") or functions[best_parent].get("name") or "")
             if parent_q:
                 fn["qualified_name"] = f"{parent_q}::{fname}"
@@ -1908,6 +1913,14 @@ def synthesize_alternate_cpg(
             )
             if fn.get("function_id"):
                 ts_fn_to_cpg[str(fn["function_id"])] = cpg_fn_id
+        for fn in raw_fns:
+            # Not a call: the function around a closure may run it, keep it for later or drop it.
+            outer, closure = (ts_fn_to_cpg.get(str(fn.get(key) or "")) for key in ("enclosing", "function_id"))
+            if outer and closure and outer != closure:
+                _add_edge(edge_kind="REFERENCES", edge_subtype="lambda_defined_in", source_id=outer, target_id=closure,
+                          language=flang, producer="tree_sitter", path=fpath, line=int(fn.get("start_line") or 1),
+                          location=_node_location_or_none(fn.get("location"), path=fpath, snapshot=target_snapshot),
+                          store=file_edges)
 
         raw_nodes = [n for n in ts_file.get("cfg_nodes", ()) if isinstance(n, Mapping)]
         raw_edges = [e for e in ts_file.get("cfg_edges", ()) if isinstance(e, Mapping)]
@@ -5230,6 +5243,8 @@ def _add_ast_function(entry: dict[str, Any], row: Mapping[str, Any], fpath: str,
             "location": row["location"],
             "evidence": row["evidence"],
         }
+        if row.get("closure"):
+            fn_obj["closure"] = True
         fn_by_id[fn_id] = fn_obj
         entry["functions"].append(fn_obj)
     else:
@@ -5247,6 +5262,8 @@ def _add_ast_function(entry: dict[str, Any], row: Mapping[str, Any], fpath: str,
         if row["location"] is not None:
             fn_item["location"] = row["location"]
         fn_item["evidence"] = row["evidence"]
+        if row.get("closure"):
+            fn_item["closure"] = True
     for list_key, id_key, seen_key in (
         ("cfg_nodes", "node_id", "_cfg_node_seen"), ("cfg_edges", "edge_id", "_cfg_edge_seen"),
     ):
@@ -5470,6 +5487,9 @@ def _tree_sitter_ast_rows(
                 "cfg_nodes": [cn for cn in payload.get("cfg_nodes", ()) if isinstance(cn, Mapping)] if has_cfg else [],
                 "cfg_edges": [ce for ce in payload.get("cfg_edges", ()) if isinstance(ce, Mapping)] if has_cfg else [],
             }
+            # In C++ a definition without a name is a declaration that the parser did not understand.
+            if written_name.startswith("<anonymous@") and native_type != "function_definition":
+                value["closure"] = True
             if first_party:
                 yield from (str(gap) for gap in cfg_blk.get("gaps", ()))
                 if cfg_blk.get("truncated"):
