@@ -15,17 +15,23 @@ import json
 import os
 from pathlib import Path
 import re
-import resource
 import sqlite3
 import time
+
+try:
+    import resource
+except ImportError:  # Windows
+    resource = None
 
 from . import x64
 from .images import Function, Image, ImageError, Starts, debug_text, open_image
 from .names import short
 from .pdb import Pdb, PdbError
 
-READER_VERSION = "library-callgraph/1"
+READER_VERSION = "library-callgraph/2"
 DIRECT, IMPORT, TABLE, INFERRED, INLINE = "direct", "import", "table", "inferred", "inline"
+LOADERS = frozenset(("LoadLibraryA", "LoadLibraryW", "LoadLibraryExA", "LoadLibraryExW", "dlopen", "SDL_LoadObject"))
+SOURCE_FOLDER, LIBRARY_FILE = "source_folder", "library_file"
 _SOURCE = (".c", ".cc", ".cpp", ".cxx", ".asm", ".m", ".mm")
 _BATCH = 20000
 _SCHEMA = """
@@ -41,6 +47,7 @@ CREATE TABLE export(symbol TEXT PRIMARY KEY, rva INTEGER NOT NULL) WITHOUT ROWID
 CREATE TABLE forward(symbol TEXT PRIMARY KEY, target TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE data(rva INTEGER PRIMARY KEY, name TEXT NOT NULL);
 CREATE TABLE marker(library TEXT NOT NULL, strength TEXT NOT NULL, version TEXT NOT NULL, text TEXT NOT NULL);
+CREATE TABLE mention(kind TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(kind, text)) WITHOUT ROWID;
 """
 
 
@@ -85,6 +92,7 @@ def build(binary: Path, pdb_path: Path | None, destination: Path, markers: list[
                 _named(image, rva, symbol)
         _analyse(image, store, modules, metrics, gaps)
         _scan(image, store, markers)
+        _mentions(image, store)
         meta = {"reader": READER_VERSION, "format": image.kind, "machine": image.machine, "symbols": symbols,
                 "linked": image.linked, "managed": image.managed, "soname": image.soname, "needed": image.needed,
                 "entry": image.entry, "debug_id": image.debug_id, "size": len(image.data), "gaps": sorted(set(gaps)),
@@ -93,7 +101,7 @@ def build(binary: Path, pdb_path: Path | None, destination: Path, markers: list[
         store.commit()
     os.replace(partial, destination)
     metrics["milliseconds"] = int((time.monotonic() - started) * 1000)
-    metrics["peak_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+    metrics["peak_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024 if resource else 0
     metrics["bytes_read"] = binary.stat().st_size + (pdb_path.stat().st_size if pdb_path else 0)
     return dict(metrics)
 
@@ -402,6 +410,37 @@ def _scan(image: Image, store: sqlite3.Connection, markers: list[tuple[str, str,
     store.executemany("INSERT INTO marker VALUES(?,?,?,?)", sorted(found))
 
 
+_PATH = re.compile(rb"[\w.+@~:/ -]+\Z")
+_FILE_NAME = re.compile(rb"(?<![\w./-])[\w.+-]{3,60}\.(?:dll|so(?:\.\d+)*)(?=\0)", re.IGNORECASE)
+_WIDE_NAME = re.compile(rb"(?:[\w.+-]\0){3,60}\.\0[dD]\0[lL]\0[lL]\0(?=\0\0)")
+
+
+def _paths(text: bytes) -> Iterator[str]:
+    """Zero-terminated strings with a slash in them."""
+    at = text.find(b"/")
+    while at >= 0:
+        end = text.find(b"\0", at)
+        end = len(text) if end < 0 else end
+        match = _PATH.search(text[max(text.rfind(b"\0", 0, at) + 1, end - 4096):end])
+        if match is not None:
+            yield match.group().decode("ascii", "replace")
+        at = text.find(b"/", end)
+
+
+def _mentions(image: Image, store: sqlite3.Connection) -> None:
+    """Source folders of the debug information, and library files that the code may load by name."""
+    folders: set[str] = set()
+    if image.kind == "elf":
+        for text in debug_text(image, ".debug_line_str", ".debug_str", ".debug_line"):
+            for path in _paths(text):
+                folders.add(path.rsplit("/", 1)[0] if path.lower().endswith((*_SOURCE, ".h", ".hpp", ".inl")) else path.rstrip("/"))
+    store.executemany("INSERT OR IGNORE INTO mention VALUES(?,?)", ((SOURCE_FOLDER, item) for item in folders if item))
+    if any(item.symbol in LOADERS for item in image.imports):
+        names = {match.decode("ascii") for match in _FILE_NAME.findall(image.data)}
+        names |= {match.decode("utf-16-le", "ignore") for match in _WIDE_NAME.findall(image.data)}
+        store.executemany("INSERT OR IGNORE INTO mention VALUES(?,?)", ((LIBRARY_FILE, item) for item in names))
+
+
 class Graph:
     """Read access to a stored graph."""
 
@@ -434,6 +473,9 @@ class Graph:
             part = nodes[at:at + 500]
             yield from self.store.execute(f"SELECT rva,symbol FROM export WHERE rva IN ({','.join('?' * len(part))})", part)
 
+    def mentions(self, kind: str) -> list[str]:
+        return [row[0] for row in self.store.execute("SELECT text FROM mention WHERE kind=? ORDER BY text", (kind,))]
+
     def names_among(self, wanted: Iterable[str]) -> set[str]:
         items = sorted(set(wanted))
         found: set[str] = set()
@@ -444,5 +486,5 @@ class Graph:
         return found
 
 
-__all__ = ["DIRECT", "Graph", "IMPORT", "INFERRED", "INLINE", "ImageError", "READER_VERSION", "TABLE", "build",
+__all__ = ["DIRECT", "Graph", "IMPORT", "INFERRED", "INLINE", "ImageError", "LIBRARY_FILE", "READER_VERSION", "SOURCE_FOLDER", "TABLE", "build",
            "graph_key", "sha256_file"]

@@ -1,0 +1,647 @@
+"""The library analysis from collected facts to rows. The job and the operator command run this same code."""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import Future, ProcessPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+import hashlib
+import json
+import os
+from pathlib import Path
+import time
+
+try:
+    import resource
+except ImportError:  # Windows
+    resource = None
+
+from appsec_review.runtime.host_sizing import READER_PROCESSES, workers
+
+from . import analysis, callgraph
+from .analysis import ROOTS, Context, Task
+from .callgraph import Graph, graph_key, sha256_file
+from .functions import FUNCTION, LIBRARY, code_check, compare_release, load_patterns, vulnerable
+from .harvest import Feeds, details, harvest, open_feeds
+from .images import ImageError, archive_symbols
+from .inputs import Gap, RunFacts
+from .inventory import Copy, Signature, find_copies, load_signatures, marker_rows, normal
+from .linkage import (
+    CONTAINS, LINKED, MIN_FUNCTIONS, NO_ANSWER, STRING_ONLY, Binary, Instance, Knowledge, link, provide_versions,
+)
+from .metrics import collect
+from .recipe import scan
+from .score import NOT_IN_BINARY, judge, rank, score
+from .source_graph import COMPILED_SUFFIXES, READER_VERSION, SOURCE_SUFFIXES, Capture, SourceProgram, build, source_prefix
+
+SCHEMA = "appsec-review/library-reachability/1"
+ANALYSIS_VERSION = "library-analysis/1"
+MIB = 1024 ** 2
+_BIG_BINARY = 100 * MIB
+
+Log = Callable[..., None]
+
+
+@dataclass(frozen=True, slots=True)
+class Options:
+    """Settings of one analysis. None of the limits changes a result, except ``max_paths``, which counts what it leaves out."""
+    feeds: Mapping[str, Mapping]
+    cache: Path
+    memory_bytes: int = 4096 * MIB
+    processes: int = 4
+    max_paths: int = 5
+    environment: Mapping[str, str] = field(default_factory=dict)
+    signatures: Path | None = None
+    patterns: Path | None = None
+    releases: Path | None = None
+
+
+class Steps:
+    """Time, memory, bytes read and item counts of each step."""
+
+    def __init__(self, log: Log):
+        self.log = log
+        self.rows: list[dict] = []
+
+    @contextmanager
+    def step(self, name: str) -> Iterator[dict]:
+        row = {"step": name, "items_in": 0, "items_out": 0, "bytes_read": 0, "reused": 0}
+        self.log("LIBRARY_STEP_STARTED", step=name)
+        started = time.monotonic()
+        try:
+            yield row
+        finally:
+            row["milliseconds"] = int((time.monotonic() - started) * 1000)
+            if resource is not None:
+                row["peak_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+                row["largest_worker_rss_bytes"] = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * 1024
+            self.rows.append(row)
+            self.log("LIBRARY_STEP_FINISHED", **row)
+
+    def progress(self, name: str, done: int, total: int) -> None:
+        self.log("LIBRARY_STEP_PROGRESS", step=name, done=done, total=total)
+
+
+def run(facts: RunFacts, options: Options, out: Path, log: Log) -> dict:
+    """Analyse and write ``library-reachability.json``, ``vulnerabilities.jsonl`` and ``traces.jsonl`` to ``out``."""
+    return _Analysis(facts, options, out, log).run()
+
+
+class _Analysis:
+    def __init__(self, facts: RunFacts, options: Options, out: Path, log: Log):
+        self.facts, self.options, self.out = facts, options, out
+        self.steps = Steps(log)
+        self.signatures = load_signatures(options.signatures)
+        self.patterns = load_patterns(options.patterns)
+        self.capture: Capture | None = None
+        self.copies: list[Copy] = []
+        self.missing: list[dict] = []
+        self.source_path: Path | None = None
+        self.source_key = ""
+        self.source: SourceProgram | None = None
+        self.source_metrics: dict = {}
+        self.graph_paths: dict[str, Path] = {}
+        self.graph_keys: dict[str, str] = {}
+        self.graph_metrics: dict[str, dict] = {}
+        self.graphs: dict[str, Graph] = {}
+        self.archives: dict[str, frozenset[str]] = {}
+        self.names: dict[str, frozenset[str]] = {}
+        self.library_names: dict[str, str] = {}
+        self.instances: list[Instance] = []
+        self.releases: dict[str, dict] = {}
+        self.recipe: dict[str, list[dict]] = {}
+
+    def run(self) -> dict:
+        self.out.mkdir(parents=True, exist_ok=True)
+        for name in ("source", "graphs", "walks"):
+            (self.options.cache / name).mkdir(parents=True, exist_ok=True)
+        feeds = open_feeds(self.options.feeds)
+        try:
+            self._inventory()
+            self._source_graph()
+            self._binary_graphs()
+            self._linkage()
+            harvested, facts = self._harvest(feeds)
+            rows, traces = self._assess(harvested, facts)
+            return self._write(feeds, harvested, rows, traces)
+        finally:
+            feeds.close()
+            if self.source is not None:
+                self.source.close()
+            for graph in self.graphs.values():
+                graph.close()
+
+    # --- what is there --------------------------------------------------------------------------------------
+
+    def _inventory(self) -> None:
+        with self.steps.step("inventory") as row:
+            if self.facts.captures:
+                self.capture = Capture()
+                for archive, database in self.facts.captures:
+                    try:
+                        self.capture.add(archive, source_prefix(database))
+                    except (OSError, ValueError) as exc:
+                        self.facts.gap("captured_source_unreadable", archive.parent.name, f"its files are not analysed ({type(exc).__name__})")
+                row["items_in"] = len(self.capture.files)
+                self.copies, self.missing = find_copies(self.capture, self.signatures, self.facts.target_files)
+                row["bytes_read"] = self.capture.bytes_read
+            for item in self.missing:
+                if not item["generated"]:
+                    self.facts.gap("compiled_folder_not_in_target", item["folder"],
+                                   f"{item['source_files']} source files were compiled that the reviewed target copy doesn't have; "
+                                   "other jobs that read only the target copy didn't see them")
+            row["items_out"] = len(self.copies)
+
+    def _source_graph(self) -> None:
+        if self.capture is None:
+            return
+        with self.steps.step("source_graph") as row:
+            paths = [path for path in self.capture.files if path.lower().endswith(SOURCE_SUFFIXES)]
+            calls = hashlib.sha256(json.dumps(self.facts.calls).encode()).hexdigest()
+            self.source_key = _digest(READER_VERSION, self.capture.key(paths), calls)
+            self.source_path = self.options.cache / "source" / f"{self.source_key}.sqlite"
+            row["items_in"] = len(paths)
+            if self.source_path.is_file():
+                row["reused"] = 1
+            else:
+                count = workers("library_source", READER_PROCESSES, max(1, len(paths) // 50), fixed=self.options.processes,
+                                ceiling=max(1, self.options.memory_bytes // (512 * MIB)))
+                self.source_metrics = build(self.capture, paths, self.source_path, workers=count, code_graph=self.facts.calls,
+                                            progress=lambda done: self.steps.progress("source_graph", done, len(paths)))
+                row["bytes_read"] = self.source_metrics["bytes_read"]
+            self.source = SourceProgram(self.source_path)
+            self.source_metrics = dict(self.source.metrics)
+            row["items_out"] = self.source_metrics.get("functions", 0)
+            if self.source_metrics.get("files_too_large"):
+                self.facts.gap("source_files_too_large", "source", f"{self.source_metrics['files_too_large']} files were not read")
+
+    def _binary_graphs(self) -> None:
+        with self.steps.step("binary_graphs") as row:
+            markers = marker_rows(self.signatures)
+            marker_key = hashlib.sha256(json.dumps(markers).encode()).hexdigest()
+            waiting = []
+            row["items_in"] = len(self.facts.binaries)
+            for binary in self.facts.binaries:
+                pdb = self.facts.hashes.get(f"{binary.identity}|pdb", "")
+                key = graph_key(self.facts.hashes[binary.identity], pdb, marker_key)
+                self.graph_keys[binary.identity] = key
+                self.graph_paths[binary.identity] = self.options.cache / "graphs" / f"{key}.sqlite"
+                if self.graph_paths[binary.identity].is_file():
+                    row["reused"] += 1
+                else:
+                    waiting.append(binary)
+            big = [item for item in waiting if item.path.stat().st_size > _BIG_BINARY]
+            small = [item for item in waiting if item.path.stat().st_size <= _BIG_BINARY]
+            done = row["reused"]
+            for group, worker_bytes in ((big, 2560 * MIB), (small, 768 * MIB)):
+                jobs = [(binary, self.graph_paths[binary.identity], markers, self.facts.hashes[binary.identity],
+                         self.facts.hashes.get(f"{binary.identity}|pdb", "")) for binary in sorted(group, key=lambda item: -item.path.stat().st_size)]
+                for (binary, *_rest), result in self._pool("library_binaries", _build_graph, jobs, worker_bytes):
+                    done += 1
+                    self.steps.progress("binary_graphs", done, len(self.facts.binaries))
+                    if isinstance(result, BaseException):
+                        self.facts.gap("binary_not_analysed", binary.identity, f"no linkage, function or call data ({_reason(result)})")
+                        continue
+                    row["bytes_read"] += result["bytes_read"]
+                    self.graph_metrics[binary.identity] = {name: result[name] for name in ("milliseconds", "peak_rss_bytes")}
+            for binary in self.facts.binaries:
+                path = self.graph_paths[binary.identity]
+                if not path.is_file():
+                    del self.graph_paths[binary.identity]
+                    continue
+                graph = self.graphs[binary.identity] = Graph(path)
+                self.graph_metrics[binary.identity] = {**graph.meta["metrics"], **self.graph_metrics.get(binary.identity, {})}
+                for name in graph.meta["gaps"]:
+                    self.facts.gap(name, binary.identity, _BINARY_GAPS.get(name.partition(":")[0], "the call tree of this binary has holes"))
+            row["items_out"] = len(self.graphs)
+
+    def _pool(self, pool: str, function: Callable, items: Sequence, worker_bytes: int, initializer: Callable | None = None,
+              arguments: tuple = ()) -> Iterator[tuple]:
+        """(item, result or exception). A worker that dies takes only its own item with it."""
+        if not items:
+            return
+        count = workers(pool, READER_PROCESSES, len(items), fixed=self.options.processes, worker_bytes=worker_bytes,
+                        ceiling=max(1, self.options.memory_bytes // worker_bytes))
+        alone: list[object] = []
+        yield from self._pool_once(function, list(items), count, initializer, arguments, alone)
+        for item in alone:
+            yield from self._pool_once(function, [item], 1, initializer, arguments, alone=None)
+
+    @staticmethod
+    def _pool_once(function: Callable, items: list, processes: int, initializer: Callable | None, arguments: tuple,
+                   alone: list | None) -> Iterator[tuple]:
+        with ProcessPoolExecutor(processes, initializer=initializer, initargs=arguments) as executor:
+            futures: dict[Future, object] = {executor.submit(function, item): item for item in items}
+            for future in as_completed(futures):
+                error = future.exception()
+                if isinstance(error, BrokenProcessPool) and alone is not None:
+                    alone.append(futures[future])
+                else:
+                    yield futures[future], error if error is not None else future.result()
+
+    # --- how it got into the binaries -----------------------------------------------------------------------
+
+    def _collect_names(self) -> None:
+        """Function names by copy. A name that is also defined elsewhere in the product says nothing about a library."""
+        everything: dict[str, set[str]] = {}
+        for copy in self.copies:
+            everything.setdefault(copy.library, set())
+        roots: dict[str, list[str]] = {}
+        for copy in self.copies:
+            roots.setdefault(copy.library, []).append(copy.root)
+        shared: dict[str, bool] = {}
+
+        def only_here(name: str, library: str) -> bool:
+            if (key := f"{library}:{name}") not in shared:
+                paths = (self.source.describe(number)["path"] for number in self.source.named(name))
+                shared[key] = all(any(path == root or path.startswith(root + "/") for root in roots.get(library, ())) for path in paths)
+            return shared[key]
+
+        if self.source is not None:
+            for copy in self.copies:
+                usable = [(name, static, path) for _number, name, static, path in self.source.in_folder(copy.root)
+                          if len(name) > 3 and only_here(name, copy.library)]
+                everything[copy.library].update(name for name, _static, _path in usable)
+                self.names[copy.identity] = frozenset(name for name, static, path in usable
+                                                      if not copy.compiled or not static and path.lower().endswith(COMPILED_SUFFIXES))
+        for library, item in self.signatures.items():
+            everything.setdefault(library, set()).update(item.functions)
+        for name, symbols in self.archives.items():
+            for library in self._libraries_of_archive(name, symbols, everything):
+                everything[library].update(symbol for symbol in symbols if len(symbol) > 3 and (self.source is None or only_here(symbol, library)))
+        for library, names in everything.items():
+            for name in names:
+                self.library_names.setdefault(name, library)
+
+    def _libraries_of_archive(self, name: str, symbols: frozenset[str], names: Mapping[str, set[str]]) -> list[str]:
+        return [library for library, known in names.items() if (item := self.signatures.get(library)) is not None and item.is_file(name)
+                or len(symbols & known) * 2 >= max(len(symbols), 2 * MIN_FUNCTIONS)]
+
+    def _linkage(self) -> None:
+        with self.steps.step("linkage") as row:
+            for path in self.facts.archives:
+                try:
+                    symbols, _members = archive_symbols(path)
+                except (ImageError, OSError):
+                    self.facts.gap("archive_unreadable", path.name, "it can't show where a library came from")
+                    continue
+                self.archives[path.name] = frozenset(symbol for symbol in symbols if not symbol.startswith(("_Z", "?")))
+            self._collect_names()
+            for root, paths in self.facts.recipes:
+                rows, read = scan(root, paths, self.signatures)
+                row["bytes_read"] += read
+                for item in rows:
+                    self.recipe.setdefault(item["library"], []).append(item)
+            libraries = sorted({*self.signatures, *(copy.library for copy in self.copies)})
+            row["items_in"] = len(libraries) * len(self.graphs)
+            for library in libraries:
+                known = self._knowledge(library, self.recipe.get(library, []))
+                for binary in self.facts.binaries:
+                    if binary.identity in self.graphs:
+                        self.instances += link(binary, self.graphs[binary.identity], known)
+            files = {binary.identity: {binary.name, str(self.graphs[binary.identity].meta["soname"] or binary.name)}
+                     for binary in self.facts.binaries if binary.identity in self.graphs}
+            provide_versions(self.instances, files, self.copies)
+            self.instances += self._not_in_a_binary()
+            unknown: dict[str, list[str]] = {}
+            for item in self.instances:
+                if item.linkage in LINKED and not item.version:
+                    unknown.setdefault(item.library, []).append(item.binary)
+            for library, where in sorted(unknown.items()):
+                self.facts.gap("library_version_unknown", library, f"known vulnerabilities can't be matched in {len(where)} binaries: "
+                               + ", ".join(sorted(where)[:10]))
+            row["items_out"] = sum(item.linkage in LINKED for item in self.instances)
+
+    def _knowledge(self, library: str, recipe: list[dict]) -> Knowledge:
+        copies = [copy for copy in self.copies if copy.library == library]
+        names = {copy.identity: self.names.get(copy.identity, frozenset()) for copy in copies}
+        item = self.signatures.get(library)
+        wanted = frozenset().union(*names.values(), item.functions if item else ())
+        archives = {}
+        for name, symbols in self.archives.items():
+            if item is not None and item.is_file(name):
+                archives[name] = symbols
+                if not any(copy.compiled for copy in copies):
+                    names[f"archive:{name}"] = symbols
+            elif len(symbols & wanted) >= MIN_FUNCTIONS:
+                archives[name] = symbols
+        return Knowledge(library, item, copies, names, archives, recipe, self.facts.link_inputs)
+
+    def _not_in_a_binary(self) -> list[Instance]:
+        """Copies that were compiled although no binary that could be checked holds them."""
+        held = {item.copy for item in self.instances if item.linkage in CONTAINS}
+        rows = []
+        for copy in self.copies:
+            if copy.compiled and copy.version and copy.identity not in held:
+                rows.append(Instance(copy.library, "", NO_ANSWER, version=copy.version, version_state=copy.version_state,
+                                     version_reason="compiled copy", copy=copy.identity, copy_reason="compiled", evidence=copy.evidence[:3],
+                                     gaps=[NOT_IN_BINARY] if self.graphs else ["no_binary_to_check"]))
+        return rows
+
+    # --- what is known about it -----------------------------------------------------------------------------
+
+    def _harvest(self, feeds: Feeds) -> tuple[dict[tuple[str, str], dict], dict[str, dict]]:
+        with self.steps.step("harvest") as row:
+            for item in feeds.gaps:
+                self.facts.gap("feed_missing", item["feed"], item["effect"])
+            wanted = sorted({(item.library, item.version) for item in self.instances if item.version and _assessed(item)})
+            row["items_in"] = len(wanted)
+            found = {key: harvest(feeds, *key, self.signatures.get(key[0])) for key in wanted}
+            for (library, version), item in found.items():
+                if item["undecided"]:
+                    self.facts.gap("version_range_not_comparable", f"{library} {version}",
+                                   f"{len(item['undecided'])} CVEs could not be matched: " + ", ".join(entry["cve_id"] for entry in item["undecided"][:10]))
+                if not item["candidates"] and not any(entry["feed"] == "cve-bin-tool" for entry in feeds.gaps):
+                    self.facts.gap("library_not_in_feed", f"{library} {version}", "the feed has no product of this name, so nothing is known about it")
+            cves = sorted({entry["cve_id"] for item in found.values() for entry in item["affected"]})
+            known = details(feeds, cves)
+            row["items_out"] = len(cves)
+        return found, known
+
+    # --- can it be reached ----------------------------------------------------------------------------------
+
+    def _assess(self, harvested: Mapping, known: Mapping) -> tuple[list[dict], dict[str, dict]]:
+        copies = {copy.identity: copy for copy in self.copies}
+        binaries = {binary.identity: binary for binary in self.facts.binaries}
+        with self.steps.step("functions") as row:
+            drafts = []
+            checked: dict[tuple[str, str], tuple[dict, dict]] = {}
+            for instance in self.instances:
+                if not instance.version or not _assessed(instance):
+                    continue
+                copy = copies.get(instance.copy)
+                if copy is not None and copy.identity not in self.releases:
+                    self.releases[copy.identity] = compare_release(copy, self.capture, self.options.releases)
+                for match in harvested[instance.library, instance.version]["affected"]:
+                    row["items_in"] += 1
+                    cve = match["cve_id"]
+                    key = (cve, copy.identity if copy else instance.identity)
+                    if key not in checked:
+                        named = vulnerable(known[cve], self._exists(instance, copy), self._file_functions(copy),
+                                           [item for item in self.patterns.get(cve, ()) if item["library"] == instance.library])
+                        checked[key] = named, code_check(cve, copy, self.capture, self.patterns, named)
+                    named, code = checked[key]
+                    row["items_out"] += named["level"] == FUNCTION
+                    drafts.append((instance, copy, match, named, code, self._task(instance, copy, named)))
+        traces = self._walks({task for *_rest, task in drafts if task is not None})
+        with self.steps.step("score") as row:
+            row["items_in"] = len(drafts)
+            rows = [self._row(draft, binaries, known, traces) for draft in drafts]
+            rows.sort(key=rank)
+            row["items_out"] = len(rows)
+        return rows, {_task_id(task): trace for task, trace in traces.items()}
+
+    def _exists(self, instance: Instance, copy: Copy | None) -> Callable[[str], bool]:
+        item = self.signatures.get(instance.library)
+        own = set(item.functions if item else ())
+        for name, symbols in self.archives.items():
+            if item is not None and item.is_file(name):
+                own |= symbols
+        graph = self.graphs.get(instance.binary)
+
+        def exists(name: str) -> bool:
+            if name in ROOTS:
+                return False
+            if name in own:
+                return True
+            if self.source is not None:
+                paths = [self.source.describe(number)["path"] for number in self.source.named(name)]
+                if copy is not None and any(path == copy.root or path.startswith(copy.root + "/") for path in paths):
+                    return True
+                if paths:
+                    return False
+            if graph is None:
+                return False
+            if instance.provider and graph.store.execute("SELECT 1 FROM import WHERE symbol=? LIMIT 1", (name,)).fetchone():
+                return True
+            return bool(copy is None and instance.linkage in CONTAINS and graph.functions_named(name))
+        return exists
+
+    def _file_functions(self, copy: Copy | None) -> Callable[[str], list[str]]:
+        def functions(path: str) -> list[str]:
+            if copy is None or self.source is None:
+                return []
+            wanted = "/" + path.casefold()
+            return [name for _number, name, _static, at in self.source.in_folder(copy.root) if f"/{at.casefold()}".endswith(wanted)]
+        return functions
+
+    def _task(self, instance: Instance, copy: Copy | None, named: Mapping) -> Task | None:
+        if instance.linkage == STRING_ONLY:
+            return None
+        if named["level"] != LIBRARY and named["only_if_called"]:
+            functions = named["only_if_called"]
+        elif named["level"] != LIBRARY:
+            functions = [item["name"] for item in named["functions"]]
+        else:
+            item = self.signatures.get(instance.library)
+            functions = [*(self.names.get(copy.identity, ()) if copy else ()), *(item.functions if item else ())]
+            graph = self.graphs.get(instance.binary)
+            if instance.provider and graph is not None:
+                functions += (row[0] for row in graph.store.execute("SELECT DISTINCT symbol FROM import WHERE library=? COLLATE NOCASE", (instance.provider,)))
+        if not functions:
+            return None
+        return Task(instance.binary, instance.library, copy.root if copy else "", tuple(sorted(set(functions))), instance.linkage, instance.provider)
+
+    def _walks(self, tasks: set[Task]) -> dict[Task, dict]:
+        with self.steps.step("call_trees") as row:
+            row["items_in"] = len(tasks)
+            context = Context({key: str(path) for key, path in self.graph_paths.items()},
+                              {binary.identity: sorted({binary.name, str(self.graphs[binary.identity].meta["soname"] or binary.name)})
+                               for binary in self.facts.binaries if binary.identity in self.graphs},
+                              {binary.identity: str(binary.path) for binary in self.facts.binaries if binary.identity in self.graphs},
+                              str(self.source_path) if self.source_path else None, self.library_names,
+                              {copy.root: copy.library for copy in self.copies}, self.facts.entries, self.options.max_paths)
+            shared = _digest(ANALYSIS_VERSION, json.dumps([sorted(self.graph_keys[key] + key for key in self.graph_paths), self.source_key,
+                                                           sorted(self.library_names.items()), sorted(context.roots.items()),
+                                                           [[entry.path, entry.line, entry.tag, entry.name] for entry in context.entries],
+                                                           self.options.max_paths]))
+            found: dict[Task, dict] = {}
+            waiting = []
+            files = {task: self.options.cache / "walks" / f"{_digest(shared, _task_id(task))}.json" for task in tasks}
+            for task in sorted(tasks, key=_task_id):
+                try:
+                    found[task] = json.loads(files[task].read_text(encoding="utf-8"))
+                    row["reused"] += 1
+                except (OSError, ValueError):
+                    waiting.append(task)
+            functions = sum(item.get("functions", 0) for item in self.graph_metrics.values()) + self.source_metrics.get("functions", 0)
+            worker_bytes = 256 * MIB + functions * 500
+            for task, result in self._pool("library_call_trees", analysis.run_task, waiting, worker_bytes, analysis.start_worker, (context,)):
+                if isinstance(result, BaseException):
+                    self.facts.gap("call_tree_failed", f"{task.library} in {task.binary or 'source'}", _reason(result))
+                    continue
+                found[task] = result
+                partial = files[task].with_suffix(f".{os.getpid()}.partial")
+                partial.write_text(json.dumps(result), encoding="utf-8")
+                os.replace(partial, files[task])
+                self.steps.progress("call_trees", len(found), len(tasks))
+            row["items_out"] = sum(any(result[side] and result[side]["first_caller_count"] for side in ("binary", "source")) for result in found.values())
+        return found
+
+    def _row(self, draft: tuple, binaries: Mapping[str, Binary], known: Mapping, traces: Mapping[Task, dict]) -> dict:
+        instance, copy, match, named, code, task = draft
+        cve = match["cve_id"]
+        trace = traces.get(task) if task is not None else None
+        binary = binaries.get(instance.binary)
+        release = self.releases.get(copy.identity) if copy else None
+        patch = self._patch(cve, copy, release, named)
+        verdict = judge(instance, named, code, trace, shipping=binary is not None and binary.delivery == "delivered", patch=patch)
+        return {"id": f"{cve}:{instance.identity}", "cve_id": cve, "instance_id": instance.identity, "library": instance.library,
+                "version": instance.version, "version_state": instance.version_state, "binary": instance.binary,
+                "binary_role": binary.role if binary else "unknown", "variant": binary.variant if binary else "", "linkage": instance.linkage,
+                **verdict, "score": score(known[cve], self.options.environment), "affected_range": match["range"], "fixed_in": match["fixed_in"],
+                "vulnerable": named, "function_in_binary": (trace or {}).get("where", {}) if named["level"] == FUNCTION else {},
+                "code": code, "patch": patch, "trace_id": _task_id(task) if trace else None,
+                "example_path": _example(trace), "fix_commits": known[cve]["fix_commits"], "published": known[cve]["published"],
+                "description": known[cve]["description"][:2000]}
+
+    def _patch(self, cve: str, copy: Copy | None, release: Mapping | None, named: Mapping) -> dict:
+        """Could somebody have fixed this in the copy by hand?"""
+        if copy is None:
+            return {"state": "unknown", "reason": "no source of this copy", "mentions_cve": False, "changed_files": []}
+        changed = set(release["changed"]) if release else set()
+        touched = sorted({self.source.describe(number)["path"] for item in named["functions"] for number in self.source.named(item["name"])}
+                         & changed) if self.source is not None and changed else []
+        return {"state": release["state"], "reason": release["reason"], "mentions_cve": cve in copy.cve_mentions, "changed_files": touched}
+
+    # --- results --------------------------------------------------------------------------------------------
+
+    def _write(self, feeds: Feeds, harvested: Mapping, rows: Sequence[dict], traces: Mapping[str, dict]) -> dict:
+        used = {row["trace_id"] for row in rows}
+        _lines(self.out / "vulnerabilities.jsonl", rows)
+        _lines(self.out / "traces.jsonl", ({"trace_id": key, **trace} for key, trace in sorted(traces.items()) if key in used))
+        libraries = self._libraries()
+        scanner = self._scanner(rows)
+        summary = {
+            "schema": SCHEMA, "run_id": self.facts.run_id, "analysis_version": ANALYSIS_VERSION,
+            "feeds": feeds.provenance, "environment": dict(self.options.environment),
+            "libraries": libraries,
+            "instances": [item.as_dict() for item in self.instances if _shown(item)],
+            "binaries": [self._binary(binary) for binary in self.facts.binaries],
+            "folders_not_in_target": self.missing,
+            "undecided_cves": {f"{library}@{version}": item["undecided"] for (library, version), item in sorted(harvested.items()) if item["undecided"]},
+            "scanner_only": scanner,
+            "gaps": _unique(self.facts.gaps),
+            "metrics": collect(self.instances, self.copies, libraries, harvested, rows, traces, self.graph_metrics, self.source_metrics, scanner, self.facts),
+            "steps": self.steps.rows,
+        }
+        text = json.dumps(summary, indent=1, sort_keys=False) + "\n"
+        (self.out / "library-reachability.json").write_text(text, encoding="utf-8")
+        return summary
+
+    def _binary(self, binary: Binary) -> dict:
+        graph = self.graphs.get(binary.identity)
+        meta = graph.meta if graph else {}
+        return {"binary": binary.identity, "sha256": self.facts.hashes[binary.identity], "role": binary.role, "role_reason": binary.role_reason,
+                "delivery_status": binary.delivery or "unknown", "variant": binary.variant, "analysed": graph is not None,
+                "format": meta.get("format"), "machine": meta.get("machine"), "symbols": meta.get("symbols"), "managed": meta.get("managed"),
+                "metrics": self.graph_metrics.get(binary.identity, {})}
+
+    def _libraries(self) -> list[dict]:
+        """One row per library with every source that points to it."""
+        rows: dict[str, dict] = {}
+
+        def seen(library: str, source: str) -> dict:
+            row = rows.setdefault(library, {"library": library, "found_by": [], "copies": [], "recipe": []})
+            if source not in row["found_by"]:
+                row["found_by"].append(source)
+            return row
+
+        for copy in self.copies:
+            release = self.releases.get(copy.identity)
+            seen(copy.library, "captured_source")["copies"].append({**copy.as_dict(), "patch_state": release and
+                                                                    {**release, "changed": release["changed"][:50], "added": release["added"][:50]}})
+        for item in self.instances:
+            for evidence in item.evidence:
+                source = _EVIDENCE_SOURCES.get(evidence.get("kind", ""))
+                if source and _shown(item):
+                    seen(item.library, source)
+        for library, items in self.recipe.items():
+            seen(library, "build_recipe")["recipe"] = items[:20]
+        for name, version in self.facts.packages:
+            if library := self._library_of(name):
+                row = seen(library, "bill_of_materials")
+                row.setdefault("bill_of_materials_versions", []).append(version)
+        for item in self.facts.scanner:
+            if library := self._library_of(item["library"]):
+                seen(library, "scanner")
+        for row in rows.values():
+            row["found_by"].sort()
+        return [rows[name] for name in sorted(rows)]
+
+    def _library_of(self, name: str) -> str:
+        wanted = normal(name)
+        return next((item.library for item in self.signatures.values() if wanted == normal(item.library) or wanted in item.folders), "")
+
+    def _scanner(self, rows: Iterable[Mapping]) -> list[dict]:
+        """CVEs of the version-string scanner that this analysis doesn't have. They stay visible."""
+        by_hash = {sha: name for name, sha in self.facts.hashes.items()}
+        have = {(row["cve_id"], row["binary"]) for row in rows}
+        return [{**item, "binary": by_hash.get(item["sha256"], "")} for item in self.facts.scanner
+                if (item["cve_id"], by_hash.get(item["sha256"], "?")) not in have]
+
+
+_BINARY_GAPS = {
+    "no_pdb": "function names are missing, so only imports and strings can be used",
+    "pdb_does_not_match_binary": "the symbols of another build were not used, so function names are missing",
+    "stripped_binary": "function names are missing, so only exports, imports and strings can be used",
+    "machine_not_disassembled": "calls inside this binary aren't known",
+    "managed_code_not_disassembled": "calls inside managed code aren't followed",
+}
+_EVIDENCE_SOURCES = {"library_functions": "binary_symbols", "pdb_module": "pdb_modules", "import_table": "import_tables",
+                     "delay_import_table": "import_tables", "string": "version_strings", "link_command": "link_commands",
+                     "file_name_and_loader": "run_time_loading"}
+
+
+def _assessed(item: Instance) -> bool:
+    """Instances that get their own rows. An importing binary refers to the library file that is checked itself."""
+    if item.provided_by:
+        return False
+    return item.linkage in LINKED or not item.binary or item.linkage == STRING_ONLY and bool(item.gaps)
+
+
+def _shown(item: Instance) -> bool:
+    return item.linkage not in ("not_linked", NO_ANSWER) or bool(item.gaps) or any(row["kind"] != "string" for row in item.evidence)
+
+
+def _build_graph(job: tuple) -> dict:
+    binary, destination, markers, sha, pdb_sha = job
+    if sha256_file(binary.path) != sha or binary.pdb is not None and sha256_file(binary.pdb) != pdb_sha:
+        raise ValueError("file_changed_since_the_build")
+    return callgraph.build(binary.path, binary.pdb, destination, markers)
+
+
+def _reason(error: BaseException) -> str:
+    text = str(error)
+    return text if isinstance(error, (ImageError, ValueError)) and text.replace("_", "").isalnum() else type(error).__name__
+
+
+def _digest(*parts: str) -> str:
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()
+
+
+def _task_id(task: Task) -> str:
+    return "trace-" + _digest(task.binary, task.library, task.root, "\n".join(task.functions), task.linkage, task.provider)[:24]
+
+
+def _example(trace: Mapping | None) -> dict | None:
+    """The most certain path as one line of names, from the start to the vulnerable function."""
+    found = [(side, path) for side in ("binary", "source") if trace and trace[side] for path in trace[side]["paths"]]
+    if not found:
+        return None
+    side, path = min(found, key=lambda item: (item[1]["starts_at"] != "input", item[1]["starts_at"] != "program_start",
+                                              item[1]["weakest_edge"] in ("inferred", "ambiguous"), item[0] != "binary"))
+    return {"from": side, "starts_at": path["starts_at"], "weakest_edge": path["weakest_edge"], "agreement": path.get("agreement"),
+            "functions": [step["function"] for step in path["steps"]]}
+
+
+def _lines(path: Path, rows: Iterable[Mapping]) -> None:
+    with path.open("w", encoding="utf-8") as stream:
+        for row in rows:
+            stream.write(json.dumps(row, sort_keys=True) + "\n")
+
+
+def _unique(gaps: Iterable[Gap]) -> list[dict]:
+    seen = {(item.name, item.scope, item.effect): item for item in gaps}
+    return [item.as_dict() for _key, item in sorted(seen.items())]

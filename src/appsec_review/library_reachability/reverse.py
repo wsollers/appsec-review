@@ -9,13 +9,12 @@ from __future__ import annotations
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-import json
 from pathlib import Path
-import sqlite3
 
 from .callgraph import DIRECT, IMPORT, INLINE, Graph
 
-STRONG = frozenset((DIRECT, IMPORT, INLINE))
+STRONG = frozenset((DIRECT, IMPORT, INLINE, "name", "code_graph"))
+_WEAKEST_FIRST = ("inferred", "ambiguous", "table", "name", "code_graph", IMPORT)
 Node = tuple[int, int]  # index of the binary, function address (negative: data object)
 
 
@@ -145,42 +144,7 @@ def walk(program: Program, seeds: Iterable[tuple[Node, str]], *, progress: Calla
 def grade(kinds: Iterable[str]) -> str:
     """A path is as good as its weakest edge."""
     found = set(kinds)
-    for kind in ("inferred", "table", "import"):
+    for kind in _WEAKEST_FIRST:
         if kind in found:
             return kind
     return "direct"
-
-
-def save(result: Walk, path: Path) -> None:
-    """Keep a finished walk, so a restarted analysis doesn't repeat it."""
-    partial = path.with_suffix(".partial")
-    partial.unlink(missing_ok=True)
-    store = sqlite3.connect(partial)
-    store.execute("CREATE TABLE step(binary INTEGER, node INTEGER, next_binary INTEGER, next_node INTEGER, kind TEXT, weak INTEGER)")
-    store.execute("CREATE TABLE meta(key TEXT, value TEXT)")
-    store.executemany("INSERT INTO step VALUES(?,?,?,?,?,?)",
-                      ((*node, *(following or (None, None)), kind, result.weak[node])
-                       for node, (following, kind) in result.step.items()))
-    store.executemany("INSERT INTO meta VALUES(?,?)", (("ends", json.dumps(result.ends)), ("edges", json.dumps(result.edges))))
-    store.commit()
-    store.close()
-    partial.replace(path)
-
-
-def load(path: Path) -> Walk | None:
-    if not path.is_file():
-        return None
-    store = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-    try:
-        result = Walk()
-        for binary, node, next_binary, next_node, kind, weak in store.execute("SELECT * FROM step ORDER BY rowid"):
-            result.step[(binary, node)] = (None if next_node is None else (next_binary, next_node)), kind
-            result.weak[(binary, node)] = weak
-        meta = dict(store.execute("SELECT key,value FROM meta"))
-        result.ends = [tuple(item) for item in json.loads(meta["ends"])]
-        result.edges = Counter(json.loads(meta["edges"]))
-        return result
-    except (sqlite3.DatabaseError, KeyError):
-        return None
-    finally:
-        store.close()
