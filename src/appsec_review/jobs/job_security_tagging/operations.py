@@ -289,10 +289,11 @@ def _shard_rows(indexes: AcceptedIndexes, reads: Sequence[_ShardRead], target_sn
         workers = (host_sizing.one_worker(pool, kind, len(reads), reason) if reason is not None else
                    host_sizing.workers(pool, kind, len(reads), fixed=min(_SHARD_READERS, os.cpu_count() or 1)))
     if scratch is None or workers < 2:
-        for read in reads:
-            yield from _read_shard(indexes, *settings, read)
+        with host_sizing.held(workers):
+            for read in reads:
+                yield from _read_shard(indexes, *settings, read)
         return
-    with SpillArea(scratch) as area:
+    with host_sizing.held(workers), SpillArea(scratch) as area:
         yield from read_in_processes(partial(_read_shard_in_process, indexes.for_reader(), *settings), reads, area,
                                      workers=workers, pool=pool)
 

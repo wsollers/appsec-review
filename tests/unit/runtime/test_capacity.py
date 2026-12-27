@@ -25,6 +25,9 @@ class Machine:
     def read(self) -> Room:
         return self.room
 
+    def forget(self) -> None:
+        pass
+
     def copilot_worker_bytes(self) -> int:
         return 200 * MIB
 

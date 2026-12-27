@@ -7,7 +7,7 @@ one-off tools) keeps fixed defaults and sends model calls straight through.
 """
 from __future__ import annotations
 
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import Future
 from contextlib import contextmanager, suppress
@@ -36,6 +36,7 @@ EVENT = "CAPACITY_CHANGED"
 MIB = 1024 * 1024
 
 _READING_SECONDS = 1.0
+# By then a started worker's memory is in the readings. It also ends the promise of a process that died.
 _PROMISE_SECONDS = 5.0
 _WORKER_MEASURE_SECONDS = 30.0
 _COPILOT_WORKER_START_BYTES = 200 * MIB
@@ -80,6 +81,11 @@ def _read_text(path: Path) -> str | None:
         return None
 
 
+def _is_recent(at: float | None, now: float, seconds: float) -> bool:
+    """Whether ``at`` is less than ``seconds`` ago; a time in the future comes from a clock that was set back."""
+    return at is not None and 0 <= now - at < seconds
+
+
 class Machine:
     """Free memory and processor room of this container and its host, read at most once a second."""
 
@@ -91,7 +97,7 @@ class Machine:
         self._proc = proc_root
         self._clock = clock
         self._lock = threading.Lock()
-        self._room = Room()
+        self._memory: int | None = None
         self._read_at: float | None = None
         self._cpu_at: float | None = None
         self._container_cpu: float | None = None
@@ -103,10 +109,16 @@ class Machine:
     def read(self) -> Room:
         with self._lock:
             now = self._clock()
-            if self._read_at is None or now - self._read_at >= _READING_SECONDS:
-                self._read_at = now
-                self._room = Room(self._free_memory(), self._free_processors(now))
-            return self._room
+            if not _is_recent(self._read_at, now, _READING_SECONDS):
+                self._read_at, self._memory = now, self._free_memory()
+            if not _is_recent(self._cpu_at, now, _READING_SECONDS):
+                self._processors = self._free_processors(now)
+            return Room(self._memory, self._processors)
+
+    def forget(self) -> None:
+        """Measure free memory again at the next reading, however recent the last one is."""
+        with self._lock:
+            self._read_at = None
 
     def _free_memory(self) -> int | None:
         from appsec_review.runtime.oom_guard import reclaimable_file_cache_bytes, sample_memory_telemetry
@@ -212,35 +224,57 @@ def _meminfo_available(path: Path) -> int | None:
 class _Promises:
     """Memory and processors given to starts too recent to show up in a reading.
 
-    With a folder, every process writes its own file there and adds the others' to its count. A file
-    has one writer and is replaced whole, so no process ever waits for another.
+    A promise ends after ``_PROMISE_SECONDS``, or earlier when its owner is done. With a folder, every
+    process writes its own file there and adds the others' to its count. A file has one writer and is
+    replaced whole, so no process ever waits for another.
     """
 
     _names = count(1)
 
     def __init__(self, folder: Path | None) -> None:
-        self._own: deque[tuple[float, int, float]] = deque()
+        self._own: list[tuple[float, int, float, object]] = []
+        self._ended_early = False
         self._folder = folder
         self._file = folder / f"{os.getpid()}-{next(self._names)}.json" if folder is not None else None
         self._others: list[tuple[float, int, float]] = []
         self._read_at: float | None = None
 
-    def add(self, now: float, memory: int, processors: float) -> None:
-        self._own.append((now + _PROMISE_SECONDS, memory, processors))
+    def add(self, now: float, memory: int, processors: float, owner: object = None) -> None:
+        self._own.append((now + _PROMISE_SECONDS, memory, processors, owner))
+        self._write()
+
+    def release(self, owner: object) -> None:
+        kept = [item for item in self._own if item[3] is not owner]
+        if len(kept) < len(self._own):
+            self._own, self._ended_early = kept, True
+            self._write()
+
+    def _write(self) -> None:
         if self._file is None:
             return
         draft = self._file.with_suffix(".new")
         with suppress(OSError):
-            draft.write_text(json.dumps(list(self._own)), encoding="ascii")
+            draft.write_text(json.dumps([item[:3] for item in self._own]), encoding="ascii")
             os.replace(draft, self._file)
 
-    def total(self, now: float) -> tuple[int, float]:
-        while self._own and self._own[0][0] <= now:
-            self._own.popleft()
-        if self._folder is not None and (self._read_at is None or now - self._read_at >= _SHARED_READ_SECONDS):
+    def refresh(self, now: float) -> bool:
+        """Read the other processes' promises. True if one has ended early since the last call.
+
+        What its workers still hold then counts only through a reading taken after this call.
+        """
+        if self._folder is not None and not _is_recent(self._read_at, now, _SHARED_READ_SECONDS):
             self._read_at = now
+            before = Counter(item for item in self._others if item[0] > now)
             self._others = list(self._read_others(now))
-        live = [*self._own, *(item for item in self._others if item[0] > now)]
+            self._ended_early = self._ended_early or bool(before - Counter(self._others))
+        ended, self._ended_early = self._ended_early, False
+        return ended
+
+    def total(self, now: float) -> tuple[int, float]:
+        # After a clock was set back an entry still counts for the usual time, not until the old time returns.
+        latest = now + _PROMISE_SECONDS
+        self._own = [(min(item[0], latest), *item[1:]) for item in self._own if item[0] > now]
+        live = [*(item[:3] for item in self._own), *(item for item in self._others if item[0] > now)]
         return sum(item[1] for item in live), sum(item[2] for item in live)
 
     def _read_others(self, now: float) -> Iterator[tuple[float, int, float]]:
@@ -346,6 +380,7 @@ class Dispatcher:
         self._waiting: list[_Ticket] = []
         self._order = 0
         self._promises = _Promises(shared)
+        self._pid = os.getpid()
         self._memory_blocked = False
         self._memory_unknown = False
         self._ceiling: int | None = None
@@ -457,13 +492,13 @@ class Dispatcher:
 
     def _admit(self) -> None:
         """Grant every waiting call there is room for, oldest first."""
-        room = self._machine.read()
         copilot_bytes = self._machine.copilot_worker_bytes()
         live_daemons = _live_daemons()
         reduced = _reduced_call_ceiling()
         events: list[dict[str, Any]] = []
         with self._cond:
             now = self._clock()
+            room = self._read_locked(now)
             free = self._free_locked(room, now)
             self._ceiling_locked(reduced, now)
             if (room.memory_bytes is None) != self._memory_unknown:
@@ -514,6 +549,12 @@ class Dispatcher:
     def _copilot_held_locked(self) -> int:
         return sum(lane.held for lane in self._lanes.values() if _is_copilot(lane.provider))
 
+    def _read_locked(self, now: float) -> Room:
+        """A reading that has everything the current promises no longer count."""
+        if self._promises.refresh(now):
+            self._machine.forget()
+        return self._machine.read()
+
     def _free_locked(self, room: Room, now: float) -> Room:
         """The reading less what was started since and is not yet visible in it."""
         memory, processors = self._promises.total(now)
@@ -522,14 +563,21 @@ class Dispatcher:
 
     def free_room(self) -> Room:
         """What a pool that is not sized here may still use; see ``runtime/host_sizing.py``."""
-        room = self._machine.read()
         with self._cond:
-            return self._free_locked(room, self._clock())
+            now = self._clock()
+            return self._free_locked(self._read_locked(now), now)
 
-    def promise(self, memory: int, processors: float) -> None:
+    def promise(self, memory: int, processors: float, owner: object = None) -> None:
         """Count a start of such a pool, so model calls and lookups do not use the same room."""
         with self._cond:
-            self._promises.add(self._clock(), memory, processors)
+            self._promises.add(self._clock(), memory, processors, owner)
+
+    def release(self, owner: object) -> None:
+        """End the promises of a pool whose workers are gone; a second call does nothing."""
+        if os.getpid() != self._pid:
+            return  # A forked child has a copy of the pool; the workers belong to the parent.
+        with self._cond:
+            self._promises.release(owner)
 
     def _ceiling_locked(self, reduced: int | None, now: float) -> None:
         """After a memory fault the retry starts with fewer calls over all models, then grows back."""
@@ -617,11 +665,11 @@ class Dispatcher:
 
     def slots(self, live: int, waiting: int) -> int:
         """Threads for work that mostly waits for a model: the call limit plus what keeps it busy."""
-        room = self._machine.read()
         reduced = _reduced_call_ceiling()
         events: list[dict[str, Any]] = []
         with self._cond:
             now = self._clock()
+            room = self._read_locked(now)
             free = self._free_locked(room, now)
             self._ceiling_locked(reduced, now)
             base = max((lane.limit for lane in self._lanes.values() if lane.held or self._waits_locked(lane)),
@@ -663,13 +711,12 @@ class Dispatcher:
 
     def lookup_workers(self, live: int, waiting: int) -> int:
         """Lookup worker processes: more while queued lookups, memory and processors allow it."""
-        room = self._machine.read()
         size = self._lookup_bytes()
         with self._cond:
             now = self._clock()
             if waiting:
                 self._lookups_waiting_at = now
-            free = self._free_locked(room, now)
+            free = self._free_locked(self._read_locked(now), now)
             if free.memory_bytes is not None and free.memory_bytes < 0:
                 return max(1, live - 1)
             if not waiting:
@@ -696,10 +743,10 @@ class Dispatcher:
 
     def daemons(self) -> int:
         """Copilot daemons to keep: one per call that may run, idle ones only while memory allows."""
-        room = self._machine.read()
         with self._cond:
+            now = self._clock()
             held = self._copilot_held_locked()
-            free = self._free_locked(room, self._clock())
+            free = self._free_locked(self._read_locked(now), now)
             if free.memory_bytes is not None and free.memory_bytes < 0:
                 return max(1, held)
             wanted = sum(lane.limit for lane in self._lanes.values() if _is_copilot(lane.provider))
@@ -974,3 +1021,6 @@ class CapacityExecutor(PublicationThreadPoolExecutor):
             # Code that forks only does so once no thread of a closed pool is left.
             ticker.join()
         super().shutdown(wait=wait)
+        # Not reached when a wait above is interrupted: threads may still run then, so the promise ends by time.
+        if (close := getattr(self._slots, "close", None)) is not None:
+            close()

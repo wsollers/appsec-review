@@ -255,8 +255,10 @@ call, thread or lookup worker process may start. There is no fixed pool size: it
 
 A model's limit grows by a twelfth at a time while it is full and everything above is healthy. After a
 retry because of a memory fault the job starts with 4 to 8 calls and grows back the same way. When memory
-can't be measured, nothing grows. Processes of one container see each other's new starts through files
-in `/tmp/appsec-review-capacity-<uid>/`, without a lock.
+can't be measured, nothing grows. What was started counts for 5 seconds with its planned memory and
+processors; after that the measurement shows it. A pool that ends earlier gives them back at once, and free
+memory is then measured again, so anything it still holds counts. Processes of one container see each other's
+new starts through files in `/tmp/appsec-review-capacity-<uid>/`, without a lock.
 
 Every change is a `CAPACITY_CHANGED` entry in the pipeline log with its reason and the measured values.
 
@@ -281,7 +283,7 @@ always runs:
 | processors | Half of what the process may use (its affinity or its container's limit). |
 | free processors | Half of the idle ones, but never less than an eighth of all, because up to eight long steps run at once. |
 | memory | Half of the total less the floor and the reserve, divided by the memory per worker. |
-| free memory | What is free now, less what other processes have just started. When nothing is left, a pool gives up one worker. |
+| free memory | What is free now, less what open pools and other processes have just started. When nothing is left, a pool gives up one worker. |
 
 | Kind of work | Memory per worker | Cap | Pools |
 |---|---|---|---|

@@ -17,7 +17,7 @@ import sys
 import tempfile
 from array import array
 from collections import OrderedDict, deque
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from itertools import accumulate, islice
 from multiprocessing.connection import Connection
 from pathlib import Path
@@ -552,7 +552,7 @@ def no_reader_processes() -> str | None:
 
 
 def read_in_processes(read: Callable[[Any], Iterable[Any]], items: Iterable[Any], area: SpillArea,
-                      *, workers: int, pool: str, inherited: Iterable[SpillFile] = ()) -> Iterator[Any]:
+                      *, workers: int, pool: str, inherited: Iterable[SpillFile] = ()) -> Generator[Any, None, None]:
     """Every value of ``read(item)`` for each item, in the order a plain loop would give them.
 
     Up to ``workers`` processes read ahead, one item each, and leave their values in a private file,
