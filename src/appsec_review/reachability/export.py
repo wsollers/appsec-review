@@ -4,18 +4,23 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Iterable, Iterator
 import json
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .store import GAPS, Builder, Edge, Function, Gap, Output, Progress, Root, Unresolved
+from .declared import declared_roots
+from .store import GAPS, UNRESOLVED, Builder, Edge, Function, Gap, Output, Progress, Root, Unresolved
+
+if TYPE_CHECKING:
+    from appsec_review.config.declared_entry_points import DeclaredEntryPoint
 
 COLUMNS = {
-    "functions": ("key", "name", "path", "start_line", "end_line", "has_body", "is_virtual"),
-    "calls": ("caller", "callee", "kind", "path", "line", "target_text"),
+    "functions": ("key", "name", "path", "start_line", "end_line", "has_body", "is_virtual", "parameters",
+                  "variadic", "signature"),
+    "calls": ("caller", "callee", "kind", "path", "line", "target_text", "arguments"),
     "roots": ("function", "kind", "path", "line"),
     "inputs": ("function", "source", "api", "argument", "path", "line"),
     "input_returned": ("function", "output", "source", "path", "line", "certain", "reader"),
     "input_parameters": ("function", "parameter", "source"),
-    "gaps": ("kind", "path", "reason", "name"),
+    "gaps": ("kind", "path", "reason", "name", "function", "line"),
 }
 # Facts that may be missing or partial, with the gap that this is. "pointer_targets" are the function_pointer rows of calls.
 OPTIONAL = {"inputs": "input_facts_missing", "input_returned": "input_facts_missing", "input_parameters": "input_facts_missing",
@@ -33,7 +38,8 @@ SOURCES = {"network": "network", "remote": "network", "pipe": "ipc", "ipc": "ipc
 
 def load_export(directory: Path | str, store: Path | str, *, build: str, windows_paths: bool = False,
                 untrusted_sources: Collection[str] = ("network", "ipc", "file"),
-                progress: Progress | None = None) -> dict[str, Any]:
+                declared: Iterable[DeclaredEntryPoint] = (), progress: Progress | None = None) -> dict[str, Any]:
+    """``declared``: the functions that the operator listed as receivers of outside data."""
     folder = Path(directory)
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
 
@@ -55,17 +61,17 @@ def load_export(directory: Path | str, store: Path | str, *, build: str, windows
     with Builder(store, build=build, producer="codeql-export/1", origin=manifest["database_sha256"],
                  windows_paths=windows_paths, progress=progress) as builder:
         builder.add_functions(Function(row["key"], row["name"], row["path"], row["start_line"] or 0, row["end_line"] or 0,
-                                       row["has_body"], row["is_virtual"]) for row in rows("functions"))
+                                       row["has_body"], row["is_virtual"], -1 if row["parameters"] is None else row["parameters"],
+                                       bool(row["variadic"])) for row in rows("functions"))
         present = [table for table in OPTIONAL if (folder / f"{table}.jsonl").exists()]
         returned = _Returned(root, rows("input_returned") if "input_returned" in present else ())
-        builder.add_edges(edge for row in rows("calls") if row["callee"] and row["kind"] != "unresolved"
+        builder.add_edges(edge for row in rows("calls") if not _is_unresolved(row)
                           for edge in (Edge(row["caller"], row["callee"], _name(CALLS, row["kind"], "call kind"), row["path"],
                                             row["line"]), *returned.to_caller(row)))
-        builder.add_unresolved(Unresolved(row["caller"], row["target_text"] or "", row["path"], row["line"])
-                               for row in rows("calls") if not row["callee"] or row["kind"] == "unresolved")
+        builder.add_unresolved(_unresolved(row) for row in rows("calls") if _is_unresolved(row))
         builder.add_roots(Root(row["function"], _name(ROOTS, row["kind"], "root kind"), path=row["path"], line=row["line"])
                           for row in rows("roots"))
-        builder.add_gaps(Gap(row["kind"], path=row["path"], name=row["name"] or "", detail=row["reason"] or "")
+        builder.add_gaps(Gap(row["kind"], row["function"] or "", row["path"], row["name"] or "", row["reason"] or "", row["line"])
                          if row["kind"] in GAPS else
                          Gap("producer_gap", path=row["path"], detail=f"{row['kind']}: {row['reason']}") for row in rows("gaps"))
         finished = [part for part in manifest.get("finished", ()) if part in present or part == "pointer_targets"]
@@ -81,7 +87,26 @@ def load_export(directory: Path | str, store: Path | str, *, build: str, windows
         builder.add_edges(returned.readers)
         if returned.unread:
             builder.add_gaps([Gap("input_facts_missing", detail="readers of members that hold input: missing")])
-        return builder.finish(complete=manifest.get("complete") is True)
+        problems = []
+        if declared := list(declared):
+            found = declared_roots(declared, (Function(row["key"], row["signature"] or row["name"], row["path"], row["start_line"] or 0,
+                                                       row["end_line"] or 0, row["has_body"]) for row in rows("functions")),
+                                   windows_paths=windows_paths)
+            builder.add_roots(found.roots)
+            builder.add_gaps(found.gaps())
+            problems = [{"path": entry.path, "function": entry.function, "reason": reason, "matched": matched}
+                        for entry, reason, matched in found.problems]
+        return {**builder.finish(complete=manifest.get("complete") is True), "declared_problems": problems}
+
+
+def _is_unresolved(row: dict[str, Any]) -> bool:
+    return not row["callee"] or row["kind"].startswith("unresolved")
+
+
+def _unresolved(row: dict[str, Any]) -> Unresolved:
+    kind = row["kind"].removeprefix("unresolved_")
+    return Unresolved(row["caller"], row["target_text"] or "", row["path"], row["line"], kind if kind in UNRESOLVED else "",
+                      -1 if row["arguments"] is None else row["arguments"])
 
 
 class _Returned:

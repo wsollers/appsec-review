@@ -39,6 +39,8 @@ def main(arguments: list[str] | None = None) -> int:
     command.add_argument("--results", type=Path, required=True, help="folder with QUERY.RESULTSET.csv and QUERY.json")
     command.add_argument("--source-root", type=Path, required=True, help="the reviewed source")
     command.add_argument("--source-files", type=Path, help="text file with one reviewed file per line; default: all files")
+    command.add_argument("--compile-list", type=Path, action="append", default=[],
+                         help="what the build compiles: compile_commands.json or a text file with one path per line; may be repeated")
     command.add_argument("--database-sha256", required=True, help="identity of the database")
     command.add_argument("--windows-paths", action="store_true", help="upper and lower case mean the same file")
     command.add_argument("--output", type=Path, required=True, help="new folder")
@@ -62,7 +64,7 @@ def main(arguments: list[str] | None = None) -> int:
         elif options.command == "export":
             files = options.source_files and options.source_files.read_text(encoding="utf-8").splitlines()
             metrics = build_export(options.results, options.output, database_sha256=options.database_sha256,
-                                   source_root=options.source_root, source_files=files or None,
+                                   source_root=options.source_root, source_files=files or None, compile_lists=options.compile_list,
                                    windows_paths=options.windows_paths, progress=progress)
         elif options.command == "load":
             metrics = load_export(options.export, options.output, build=options.build,

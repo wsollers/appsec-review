@@ -207,11 +207,11 @@ Ids are the rank of the key, or of the path, so the same facts give the same fil
 | `meta` | `key`, `value` (JSON): `format`, `build`, `producer`, `origin`, `windows_paths`, `complete`, `counts`, `content_sha256` |
 | `files` | `id`, `path`, `folded` (lower case) |
 | `vias` | `id`, `text` |
-| `functions` | `id`, `key`, `name`, `short` (name without scope and arguments), `file`, `start_line`, `end_line`, `has_body`, `is_virtual` (-1 for not known) |
+| `functions` | `id`, `key`, `name`, `short` (name without scope and arguments), `file`, `start_line`, `end_line`, `has_body`, `is_virtual` (-1 for not known), `parameters` (-1 for not known), `variadic` |
 | `calls` | `source`, `certain` (how many of the targets are certain), `targets`, `kinds`, `sites` |
-| `unresolved` | `function`, `short`, `target`, `file`, `line` |
+| `unresolved` | `function`, `short`, `target`, `file`, `line`, `kind` (`pointer`, `virtual`, `thread`, `template`; NULL for not known), `arguments` (-1 for not known) |
 | `roots` | `function`, `kind`, `basis`, `source`, `detail`, `file`, `line` |
-| `gaps` | `kind`, `function` (-1 for none), `file` (0 for none), `name`, `detail` |
+| `gaps` | `kind`, `function` (-1 for none), `file` (0 for none), `name`, `detail`, `line` |
 
 `calls` has one row per source. `targets` is a list of little-endian 32-bit ids, `kinds` one byte per target (the position
 in the table of edge kinds, from 0), `sites` a file id, a line and a `via` id per target. Targets are sorted by kind, then
@@ -219,22 +219,55 @@ id. One row per edge would make the pass several times slower.
 
 ### Whole-program export
 
-`appsec_review.reachability.export.load_export(directory, store, build=...)` turns the planned CodeQL export into a store. The
-format is planned, so this file is the only place that knows it. The directory holds `manifest.json` and one JSON-lines
-file per table. The manifest has `database_sha256`, `complete` (see above; it covers the calls and functions, not the
+The query pack `rules/codeql-program-calls/cpp` reads a finished CodeQL database: every function and call, no seed, no row
+limit. Two steps turn its results into a store:
+
+```text
+python -m appsec_review.reachability export --results RESULTS --source-root SOURCE --database-sha256 SHA \
+    --compile-list compile_commands.json --output EXPORT
+python -m appsec_review.reachability load --export EXPORT --build NAME --output STORE
+```
+
+`RESULTS` holds one `QUERY.RESULTSET.csv` per result set and one `QUERY.json` with the `exit_code` per query. Add
+`--windows-paths` to both commands for a program that was built on Windows. `functions`, `calls`, `roots` and `gaps` must be
+there. The other queries may be missing or partial, and `warnings` in the manifest says what that costs.
+
+**What the database can't show** (`outside.py`). The answers are for the reviewed build, so the build's own compile list
+decides about the source files that the database doesn't have. `--compile-list` takes `compile_commands.json` or a text file
+with one path per line, may be repeated, and may use the paths of the build container.
+
+| File without a compiled copy in the database | Effect |
+|---|---|
+| neither in the compile list nor in the database; Java, Kotlin, C# | `source_file_not_compiled`: not part of this build. It blocks nothing. |
+| in the compile list; any C or C++ file if there is no compile list | `callers_not_recorded` for every function that its code names, comments left out |
+| a header, while a listed file is missing or there is no compile list | the same |
+| assembler, Rust, Go, Swift, D | the same, but only for functions with C linkage and for C++ names in the linker's form |
+| in the compile list, but not in the source | `caller_files_missing`: nothing can be ruled out |
+| compiled with an error | its own row, and `callers_not_recorded` for every function that its code names |
+
+Code that isn't in the database can also call these, whether or not a file names them: a function with C linkage that nobody
+in the database calls, and an override whose base method a library calls and whose class has no known constructor. Each gets
+`callers_not_recorded` with its key. Nobody has to call the start of a program, so roots never get this gap. Exports are
+roots, also those that only a `.def` file (Windows) or `#pragma comment(linker, "/EXPORT:...")` names.
+
+Left out, with the number in `left_out`: unresolved calls in a template that is never instantiated, and calls through a
+pointer that a library filled.
+
+`appsec_review.reachability.export.load_export(directory, store, build=...)` reads the export and is the only place that knows
+its format. The directory holds `manifest.json` and one JSON-lines file per table. The manifest has `database_sha256`, `complete` (see above; it covers the calls and functions, not the
 data flow) and `finished`: which of `inputs`, `input_returned`, `input_parameters` and `pointer_targets` (the
 `function_pointer` rows) ran to the end. **What isn't in `finished` counts as partial**, or as missing if there is no file,
 and becomes a gap. A row is an object with the names below, or a list in this order:
 
 | File | Columns | Becomes |
 |---|---|---|
-| `functions.jsonl` | `key`, `name`, `path`, `start_line`, `end_line`, `has_body`, `is_virtual` (optional) | functions |
-| `calls.jsonl` | `caller`, `callee`, `kind`, `path`, `line`, `target_text` | `direct`: `direct_call`; `virtual`: `virtual_call_by_site`; `function_pointer`: `pointer_call`; `lambda`, `address_taken`: `address_taken`; `thread_start`: `thread_start`; `unresolved` or an empty callee: unresolved call |
+| `functions.jsonl` | `key`, `name`, `path`, `start_line`, `end_line`, `has_body`; optional `is_virtual`, `parameters`, `variadic`, `signature` | functions |
+| `calls.jsonl` | `caller`, `callee`, `kind`, `path`, `line`, `target_text`; optional `arguments` | `direct`: `direct_call`; `virtual`: `virtual_call_by_site`; `function_pointer`: `pointer_call`; `lambda`, `address_taken`: `address_taken`; `thread_start`: `thread_start`; `callback`: `callback`; `unresolved_pointer`, `_virtual`, `_thread`, `_template`: unresolved call of that kind; `unresolved` or an empty callee: unresolved call |
 | `roots.jsonl` | `function`, `kind`, `path`, `line` | roots; `winmain` is `main`, `dllmain` is `entry_point`, `static_initializer` is `static_initialiser` |
 | `inputs.jsonl` | `function`, `source`, `api`, `argument`, `path`, `line` | `untrusted_input` with `call_path` for network, pipe or IPC, and file; `local_input` for command line and environment. `untrusted_sources` changes that. |
 | `input_returned.jsonl` | `function`, `output`, `source`, `path`, `line` | outputs. `output` is `return`, a parameter index or a member name |
 | `input_parameters.jsonl` | `function`, `parameter`, `source` | `untrusted_input` with `data_flow` |
-| `gaps.jsonl` | `kind`, `path`, `reason` | gaps; an unknown kind becomes `producer_gap` |
+| `gaps.jsonl` | `kind`, `path`, `reason`; optional `name`, `function`, `line` | gaps; an unknown kind becomes `producer_gap` |
 
 A row for a member gives the gap `input_facts_missing`, because the format doesn't say who reads the member. Any
 other missing file is an error.
