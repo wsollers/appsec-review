@@ -257,6 +257,7 @@ def _variant(receipt: Mapping) -> list[str]:
 def _pair(facts: RunFacts, pdbs: Mapping[Path, str]) -> None:
     """Give each PE file the PDB with its build id."""
     by_id: dict[str, Path] = {}
+    names = {path.stem.casefold() for path in pdbs}
     for path in sorted(pdbs):
         try:
             pdb = Pdb(path)
@@ -276,6 +277,8 @@ def _pair(facts: RunFacts, pdbs: Mapping[Path, str]) -> None:
             binary.pdb = by_id.get(image.debug_id.rsplit("-", 1)[0])
             if binary.pdb is not None:
                 facts.hashes[f"{binary.identity}|pdb"] = pdbs[binary.pdb]
+            elif binary.path.stem.casefold() in names:
+                facts.gap("pdb_does_not_match_binary", binary.identity, "the symbols of another build were not used, so function names are missing")
         image.close()
 
 

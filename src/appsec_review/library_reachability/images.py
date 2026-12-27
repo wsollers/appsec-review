@@ -5,6 +5,7 @@ because a shared object is linked to base 0 and an executable's symbols are abso
 """
 from __future__ import annotations
 
+from array import array
 from bisect import bisect_right
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -47,6 +48,25 @@ class Function:
     names: list[str] = field(default_factory=list)
 
 
+class Pointers:
+    """(slot, target) pairs of the relocation table: millions in a game, so without a tuple for each."""
+    __slots__ = ("_slots", "_targets")
+
+    def __init__(self) -> None:
+        self._slots, self._targets = array("q"), array("q")
+
+    def add(self, slot: int, target: int) -> None:
+        if abs(target) < 1 << 62:
+            self._slots.append(slot)
+            self._targets.append(target)
+
+    def __iter__(self) -> Iterator[tuple[int, int]]:
+        return zip(self._slots, self._targets, strict=True)
+
+    def __len__(self) -> int:
+        return len(self._slots)
+
+
 @dataclass(slots=True)
 class Image:
     path: Path
@@ -65,7 +85,7 @@ class Image:
     functions: dict[int, Function] = field(default_factory=dict)
     fragments: dict[int, int] = field(default_factory=dict)
     data_symbols: dict[int, tuple[int, str]] = field(default_factory=dict)
-    pointers: list[tuple[int, int]] = field(default_factory=list)
+    pointers: Pointers = field(default_factory=Pointers)
     entry: int = 0
     debug_id: str = ""
     soname: str = ""
@@ -268,7 +288,7 @@ def _pe_relocations(image: Image, rva: int, size: int) -> None:
                 slot = page + (value & 0xFFF)
                 target = image.read(slot, 8)
                 if len(target) == 8:
-                    image.pointers.append((slot, int.from_bytes(target, "little") - image.base))
+                    image.pointers.add(slot, int.from_bytes(target, "little") - image.base)
         at += block
 
 
@@ -391,11 +411,11 @@ def _elf_relocations(image: Image, headers: list[_Header], symbols: dict[int, li
             for slot, info, addend in struct.iter_unpack("<QQq", raw):
                 kind, index = info & 0xFFFFFFFF, info >> 32
                 if kind in (8, 37):
-                    image.pointers.append((slot, addend))
+                    image.pointers.add(slot, addend)
                 elif kind in (1, 6, 7) and index < len(rows):
                     name, value, section = rows[index]
                     if section and value and kind == 1:
-                        image.pointers.append((slot, value + addend))
+                        image.pointers.add(slot, value + addend)
                     else:
                         image.imports.append(Import("", name, slot))
         elif table.type == 19:
@@ -404,8 +424,9 @@ def _elf_relocations(image: Image, headers: list[_Header], symbols: dict[int, li
         for section in image.sections:
             if section.name in (".data", ".rodata", ".data.rel.ro", ".init_array", ".fini_array"):
                 raw = image.data[section.offset:section.offset + section.file_size // 8 * 8]
-                image.pointers.extend((section.rva + 8 * index, value) for index, (value,) in
-                                      enumerate(struct.iter_unpack("<Q", raw)) if value in starts or value in image.data_symbols)
+                for index, (value,) in enumerate(struct.iter_unpack("<Q", raw)):
+                    if value in starts or value in image.data_symbols:
+                        image.pointers.add(section.rva + 8 * index, value)
 
 
 def _elf_relr(image: Image, table: _Header) -> None:
@@ -421,7 +442,7 @@ def _elf_relr(image: Image, table: _Header) -> None:
     for slot in slots:
         raw = image.read(slot, 8)
         if len(raw) == 8:
-            image.pointers.append((slot, int.from_bytes(raw, "little")))
+            image.pointers.add(slot, int.from_bytes(raw, "little"))
 
 
 def _elf_unwind(image: Image) -> None:

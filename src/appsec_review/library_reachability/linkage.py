@@ -170,7 +170,7 @@ def link(binary: Binary, graph: Graph, known: Knowledge) -> list[Instance]:
         else:
             return []
     base = Instance(known.library, binary.identity, linkage, evidence=evidence, functions_expected=len(expected), functions_found=len(present),
-                    conditions=sorted({" and ".join(row["conditions"]) or "always" for row in known.recipe}))
+                    conditions=sorted({" and ".join(row["conditions"]) or "always" for row in _linking(known.recipe)}))
     if linkage in (DYNAMIC, DELAY, RUNTIME):
         base.provider = imports[0][0] if imports else loaded
     if linkage == STRING_ONLY and present_marker:
@@ -182,6 +182,11 @@ def link(binary: Binary, graph: Graph, known: Knowledge) -> list[Instance]:
     if linkage not in CONTAINS:
         return [base]
     return _versions(base, binary, graph, known, present, strong)
+
+
+def _linking(rows: Sequence[Mapping]) -> Sequence[Mapping]:
+    """The recipe lines that link the library; if none does so recognisably, all that name it."""
+    return [row for row in rows if row.get("links")] or rows
 
 
 def _loads(graph: Graph, signature: Signature | None, binary: Binary) -> str:

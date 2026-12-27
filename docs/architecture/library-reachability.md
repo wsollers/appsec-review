@@ -32,8 +32,8 @@ feed verification are the functions of `job_dependency_intelligence/native_advis
 | 4 | Own small PE, PDB, ELF and x86-64 readers in plain Python. | The application image has no disassembler. No new dependency means no image rebuild. |
 | 5 | Binaries and PDBs are read directly. The sealed symbol index is not scanned. | The index hashes some names and is far larger than the PDBs. |
 | 6 | Call edges go to one SQLite file per binary, keyed by the content of binary, PDB and reader version. | Work resumes and is shared by all CVEs. |
-| 7 | The walk back has no depth limit. It visits each function once and stops only when nothing is left. | A limit that drops paths silently would look like "not reachable". |
-| 8 | Missing data never improves a status. `not_present` needs complete symbols for every binary. | A gap isn't evidence of safety. |
+| 7 | The walk back has no depth limit. It visits each function once and stops only when nothing is left. Only the number of example paths that are written out is limited. | A limit that drops paths silently would look like "not reachable". |
+| 8 | Missing data never improves a status. `not_present` needs complete symbols. | A gap isn't evidence of safety. |
 
 ## Data flow
 
@@ -58,13 +58,17 @@ and an older one inside a UI framework, so there is no "version of the product".
 is tied to a binary by the source paths of its PDB modules or by its functions, and gives that binary its version.
 
 A version is `proven` (version macro of the copy that was compiled into this binary, or a marker string that
-only this library writes), `guessed` (folder name, scanner) or `unknown`. A bare `X.Y.Z` in a binary is recorded as
-`weak` and never chooses the version: object identifiers and other data look the same.
+only this library writes), `guessed` (folder name, scanner), `weak` or `unknown`. A bare `X.Y.Z` in a binary is
+not used: object identifiers and other data look the same. One next to the library's name is `weak`; it lowers the
+confidence of everything that follows from it. Versions with a letter (`1.0.2k`, `9e`) are compared as such.
 
 `signatures.json` holds what can't be derived: CPE product names, macro names, marker functions and version
 strings for well-known libraries. A library outside the table is still found by its folder and macros.
 
 A folder that the build compiled and the target copy doesn't hold is the gap `compiled_folder_not_in_target`.
+A folder of bundled code that has neither a version nor a row in the table is `bundled_code_not_identified`: its
+CVEs can't be looked up. Prebuilt libraries in the build's workspace are read like build outputs. An operator can
+add a folder with the files that really ship (`--shipped`); only those count as shipping binaries.
 
 ### 2. Linkage
 
@@ -77,16 +81,18 @@ One value per library and binary:
 | `dynamic_import` | import table or `DT_NEEDED` |
 | `delay_load` | delay-import table |
 | `runtime_load` | the file name as a string, plus an import of a loader function |
-| `recipe_only` | the build recipe or link command names it, but complete symbols show nothing of it |
+| `recipe_only` | the link inputs of this binary name it, but complete symbols show nothing of it |
 | `string_only` | only a name or version string |
 | `not_linked` | complete symbols, and none of the above |
 | `unknown` | none of the above, and the symbols are missing or partial |
 
 Evidence ranks as symbols and import tables first, then link inputs, then the recipe. A recipe is never
-proof of linkage.
+proof of linkage. A binary with strings of a library but none of its functions keeps the gap
+`library_string_without_its_functions`: the library may be there under changed names.
 
 **Variants.** Linkage can depend on platform and configuration. Each instance records the variant that was
-analysed and the conditions under which the build recipe names the library. If the recipe names it only
+analysed and the conditions under which the build recipe links the library. Lines that only declare or configure
+it don't count. If the recipe names it only
 for developer variants, the score says so and marks it unproven until a shipping binary was checked. The
 status doesn't change.
 
@@ -101,11 +107,14 @@ date. A missing feed is a gap for every library, never an empty list.
 Taken from OSV symbols, then from the description text. A name counts only if the library's source or a binary
 that holds the library has it. Each CVE is analysed at the best level available: `function`, `file` (every
 function of a named source file) or `library` (every function of the library that outside code calls). The level
-is part of the result.
+is part of the result. Only the function level can give a `reachable` status.
+
+Some advisories affect only programs that call another function ("only applications that call X", "via X()"). The
+walk then starts at X, and the record says so.
 
 **Does the advisory's code exist in this copy?** A matching version range isn't enough: old releases can
-predate the code that an advisory describes. `code_patterns.json` holds reviewed patterns per CVE (file,
-function, expression); an operator can add a file of the same format. If the compiled source is complete and the
+predate the code that an advisory describes. `code_patterns.json` holds reviewed rows per CVE (file,
+function, expression, or just the functions when the advisory names none); an operator can add a file of the same format. If the compiled source is complete and the
 pattern, or every function that the advisory names, isn't there, the status is `version_match_code_absent`, with
 the pattern, the files searched and their hashes. That isn't `affected`, and it isn't "not affected" either.
 
@@ -145,8 +154,16 @@ source shows may be inlined, compiled out or dead.
 ### 7. Ends of a path
 
 For each path: the first product function that calls the library, the function where the walk ends, and any function on
-the way that existing facts mark as an entry for untrusted data (security tags, code-graph entry points, threat
-model). Binaries are grouped as client, server, tool, test or unknown, with the reason.
+the way that the security tags mark as a remote entry for untrusted data. Binaries are grouped as client, server,
+tool, test or unknown, with the reason.
+
+This step answers only "was untrusted input shown to arrive". It has no answer for the opposite: functions that read
+input often return it to their caller, so a path without a receive function proves nothing. Such a path is
+`reachable_input_unproven`.
+
+One function, `ends.attacker_input`, holds this step. The shared reachability core, which sweeps forward from
+untrusted input over the whole program, replaces its facts when it is available. This package doesn't build a
+second forward sweep. Its graphs keep what the core needs: binary, function, address, module source files and edge kind.
 
 ### 8. Status and score
 
@@ -154,10 +171,10 @@ model). Binaries are grouped as client, server, tool, test or unknown, with the 
 |---|---|
 | `reachable_attacker_input` | a path passes a function that receives untrusted data |
 | `reachable_input_unproven` | a path from product code exists, input not shown |
-| `reachable_trusted_input` | every end is recorded as trusted input, and the graph has no gap |
+| `reachable_trusted_input` | reserved for the shared core's answer that only trusted input arrives; not given today |
 | `present_reachability_unknown` | the code is there, no path was shown, or data is missing |
 | `version_match_code_absent` | the range matches, but the advisory's code isn't in the compiled source |
-| `not_present` | complete symbols for every binary, and the function and its inlined copies are in none |
+| `not_present` | this binary has complete symbols, the compiled copy defines the function, and the binary has neither it nor an inlined copy |
 | `fixed` | the proven version is outside every affected range |
 
 "Passes a function" is control flow. The record says so: it doesn't claim that the bytes arrive unchanged.

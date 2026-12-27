@@ -23,6 +23,8 @@
 /data/target-acquisitions/
 # Tool-output cache and per-item memo (brief N): pointers into run trees, never committed.
 /data/caches/
+# Official library releases for patch comparison, put there by the operator.
+/data/library-releases/
 # Operator-edited development input-override copies (config/development.py); host-local.
 /data/development/
 *.jsonl

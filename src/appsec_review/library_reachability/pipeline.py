@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import time
 
 try:
@@ -49,7 +50,7 @@ class Options:
     feeds: Mapping[str, Mapping]
     cache: Path
     memory_bytes: int = 4096 * MIB
-    processes: int = 4
+    processes: int = 4  # 0 does everything in the calling process
     max_paths: int = 5
     environment: Mapping[str, str] = field(default_factory=dict)
     signatures: Path | None = None
@@ -165,7 +166,7 @@ class _Analysis:
             if self.source_path.is_file():
                 row["reused"] = 1
             else:
-                count = workers("library_source", READER_PROCESSES, max(1, len(paths) // 50), fixed=self.options.processes,
+                count = workers("library_source", READER_PROCESSES, max(1, len(paths) // 50), fixed=max(1, self.options.processes),
                                 ceiling=max(1, self.options.memory_bytes // (512 * MIB)))
                 self.source_metrics = build(self.capture, paths, self.source_path, workers=count, code_graph=self.facts.calls,
                                             progress=lambda done: self.steps.progress("source_graph", done, len(paths)))
@@ -220,6 +221,15 @@ class _Analysis:
               arguments: tuple = ()) -> Iterator[tuple]:
         """(item, result or exception). A worker that dies takes only its own item with it."""
         if not items:
+            return
+        if not self.options.processes:
+            if initializer is not None:
+                initializer(*arguments)
+            for item in items:
+                try:
+                    yield item, function(item)
+                except (OSError, ValueError, sqlite3.Error) as error:
+                    yield item, error
             return
         count = workers(pool, READER_PROCESSES, len(items), fixed=self.options.processes, worker_bytes=worker_bytes,
                         ceiling=max(1, self.options.memory_bytes // worker_bytes))
@@ -309,6 +319,10 @@ class _Analysis:
                 if item.linkage in LINKED and not item.version:
                     unknown.setdefault(item.library, []).append(item.binary)
             for library, where in sorted(unknown.items()):
+                if library not in self.signatures:
+                    self.facts.gap("bundled_code_not_identified", library, f"a folder of bundled code in {len(where)} binaries has neither a "
+                                   "version nor an entry in the library table, so nothing was looked up for it")
+                    continue
                 self.facts.gap("library_version_unknown", library, f"known vulnerabilities can't be matched in {len(where)} binaries: "
                                + ", ".join(sorted(where)[:10]))
             row["items_out"] = sum(item.linkage in LINKED for item in self.instances)
