@@ -11,7 +11,6 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from appsec_review.indexing.store import accepted_handoff
 from appsec_review.jobs.artifacts import CODEQL_DATABASE
 from appsec_review.runtime.artifacts import resolve_artifact_inputs, sanitize_instance_slug
 
@@ -21,23 +20,21 @@ NOT_COMPILED_GAP = "not_compiled_by_build: the build neither compiled this file 
 _NOT_SUPPLIED = "no list of the files the build compiled was supplied"
 
 
-def build_memberships(run_root: Path, source_fingerprint: str, scopes: Iterable[Mapping[str, Any]],
+def build_memberships(run_root: Path, scopes: Iterable[Mapping[str, Any]],
                       summary: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
-    """Per planned native scope, the plan files its build read and the build unit, or why they are unknown."""
+    """Per planned native scope, the plan files its build read, or why they are unknown, and the build unit.
+
+    The plan names no build unit for an imported database. Its ``external_database_id`` is the id of the
+    database, not of the unit that captured it, so the unit stays ``None`` there.
+    """
     recorded: dict[str, list[Mapping[str, Any]]] = {}
     for row in (summary or {}).get("scopes") or ():
         if isinstance(row, Mapping) and isinstance(row.get("source_coverage"), Mapping):
             recorded.setdefault(str(row.get("scope_id")), []).append(row["source_coverage"])
     folders = {item.instance: item.path for item in resolve_artifact_inputs(run_root, CODEQL_DATABASE)}
-    units: dict[str, set[str]] | None = None
     memberships: dict[str, dict[str, Any]] = {}
     for scope in scopes:
         scope_id, unit = str(scope["scope_id"]), scope.get("build_unit_id")
-        if scope.get("mode") == "imported":
-            if units is None:
-                units = _captured_units(run_root, source_fingerprint)
-            found = units.get(str(scope.get("external_database_id") or ""), set())
-            unit = next(iter(found)) if len(found) == 1 else None
         compiled, reason = _compiled_files(scope, folders.get(sanitize_instance_slug(scope_id)),
                                            recorded.get(scope_id, []))
         memberships[scope_id] = {
@@ -80,25 +77,3 @@ def _compiled_files(scope: Mapping[str, Any], folder: Path | None,
     if problem is None and not held:
         problem = "its CodeQL database holds none of the scope's source files"
     return (None, problem) if problem else (sorted(held), None)
-
-
-def _captured_units(run_root: Path, source_fingerprint: str) -> dict[str, set[str]]:
-    """Captured CodeQL database ids and the accepted build units that captured them."""
-    from appsec_review.jobs.job_language_build import load_accepted_language_build
-
-    accepted = accepted_handoff(run_root, "job_language_build")
-    if accepted is None or (accepted.handoff.get("source_fingerprint")
-                            or accepted.handoff.get("target_snapshot")) != source_fingerprint:
-        return {}
-    try:
-        receipts = load_accepted_language_build(run_root, required=False).get("receipts") or ()
-    except (OSError, ValueError):
-        return {}
-    units: dict[str, set[str]] = {}
-    for receipt in receipts:
-        if not isinstance(receipt, Mapping):
-            continue
-        captured, unit = receipt.get("captured_codeql_database"), receipt.get("build_unit_id")
-        if isinstance(captured, Mapping) and isinstance(unit, str) and unit:
-            units.setdefault(str(captured.get("id") or unit), set()).add(unit)
-    return units

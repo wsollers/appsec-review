@@ -19,7 +19,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Stage / Subsystem** | Stage 3 (Analyze) / `code intelligence` |
 | **Execution Mode** | Index |
 | **Steps / Tasks** | 5 steps / 5 tasks (max workers: `2`) |
-| **Accepted Inputs** | 49 artifacts (24 required, 25 optional) from 10 upstream producer(s) |
+| **Accepted Inputs** | 48 artifacts (23 required, 25 optional) from 9 upstream producer(s) |
 | **Published Datasets** | 7 datasets (2 indexed, 5 artifact-only) |
 | **Downstream Consumers** | 14 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `analysis`, `graph` / `coverage`, `list_codeql_databases`, `query_call_paths`, `query_code_graph`, `query_codeql_neighborhood`, `query_cpg_slice`, `query_dataset_inventory`, `query_observations` |
@@ -63,7 +63,6 @@ flowchart LR
     UP6["job_cpp_symbol_index<br/>4 artifacts (2 req / 2 opt)<br/>clangd_symbols, clangd_coverage +2"]:::up
     UP7["job_svf_alias_analysis<br/>4 artifacts (2 req / 2 opt)<br/>svf_alias_sets, svf_alias_scope_coverage +2"]:::up
     UP8["job_review_prioritization<br/>3 artifacts (2 req / 1 opt)<br/>priority_items, prioritization_documents +1"]:::up
-    UP9["job_language_build<br/>1 artifacts (1 req / 0 opt)<br/>language_build_receipts"]:::up
   end
 
   subgraph JOB["job_code_graph_index (5 steps · 5 tasks)"]
@@ -96,7 +95,6 @@ flowchart LR
   UP6 --> ENGINE
   UP7 --> ENGINE
   UP8 --> ENGINE
-  UP9 --> ENGINE
   SEAL --> DN0
   SEAL --> DN1
   SEAL --> DN2
@@ -223,7 +221,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.accepted_inputs` | **INDEX** | `1` / `index` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L299`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L299) |
+| W0 | `load.accepted_inputs` | **INDEX** | `1` / `index` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L295`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L295) |
 
 ### Step 2: `normalize` (1 task)
 
@@ -243,7 +241,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `normalize.scopes` | **INDEX** | `1` / `index` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L373`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L373) |
+| W1 | `normalize.scopes` | **INDEX** | `1` / `index` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L369`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L369) |
 
 ### Step 3: `crosscheck` (1 task)
 
@@ -259,7 +257,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `crosscheck.scopes` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `normalize.scopes` | In-process / undeclared (`T-147`) · [`job.py#L400`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L400) |
+| W2 | `crosscheck.scopes` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `normalize.scopes` | In-process / undeclared (`T-147`) · [`job.py#L396`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L396) |
 
 ### Step 4: `correlate` (1 task)
 
@@ -276,7 +274,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `correlate.scopes` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `crosscheck.scopes` | In-process / undeclared (`T-147`) · [`job.py#L522`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L522) |
+| W3 | `correlate.scopes` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `crosscheck.scopes` | In-process / undeclared (`T-147`) · [`job.py#L518`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L518) |
 
 ### Step 5: `acceptance` (1 task)
 
@@ -332,7 +330,7 @@ function" and "not indexed" stay apart. The rules above apply: here the gap mean
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W4 | `acceptance.publish_handoff` | **SEAL** | `1` / `index` | `load.accepted_inputs`, `correlate.scopes` | In-process / undeclared (`T-147`) · [`job.py#L611`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L611) |
+| W4 | `acceptance.publish_handoff` | **SEAL** | `1` / `index` | `load.accepted_inputs`, `correlate.scopes` | In-process / undeclared (`T-147`) · [`job.py#L607`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L607) |
 
 ---
 
@@ -390,7 +388,6 @@ function" and "not indexed" stay apart. The rules above apply: here the gap mean
 | `job_tree_sitter_ast` | `tree_sitter_acceptance` | `appsec-review/tree-sitter-ast/1` | `required` | `reject` |
 | `job_tree_sitter_ast` | `generated_source_backing` | `appsec-review/generated-source-backing/1` | `optional` | `gap` |
 | `job_tree_sitter_ast` | `tree_sitter_tool_io` | `appsec-review/container-execution/1` | `optional` | `gap` |
-| `job_language_build` | `language_build_receipts` | `appsec-review/language-build-handoff/2` | `required` | `reject` |
 
 ### Published Datasets & Retrieval Routes
 

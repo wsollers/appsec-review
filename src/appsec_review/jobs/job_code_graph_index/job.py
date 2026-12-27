@@ -86,7 +86,6 @@ from appsec_review.jobs.artifacts import (
     CODE_GRAPH_SCORECARD,
     CODE_GRAPH_STAGES,
     CODE_GRAPH_SUMMARY,
-    LANGUAGE_BUILD_RECEIPTS,
 )
 
 JOB_ID = s.JOB_ID
@@ -111,10 +110,7 @@ _UPSTREAM_JOBS = (
     "job_target_catalog",
     "job_tree_sitter_ast",
 )
-CONSUMES = (
-    *(artifact for job_name in _UPSTREAM_JOBS for artifact in ARTIFACTS_BY_JOB[job_name]),
-    LANGUAGE_BUILD_RECEIPTS,
-)
+CONSUMES = tuple(artifact for job_name in _UPSTREAM_JOBS for artifact in ARTIFACTS_BY_JOB[job_name])
 SCHEDULE_AFTER = (
     "job_codeql_analysis",
     "job_cpp_compiled_analysis",

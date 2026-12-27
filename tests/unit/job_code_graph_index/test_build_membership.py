@@ -13,10 +13,8 @@ from appsec_review.graph.normalize import CoverageRow
 from appsec_review.indexing.store import ShardSet
 from appsec_review.jobs.job_code_graph_index.build_membership import build_memberships
 from appsec_review.jobs.job_code_graph_index.syntactic_models import supplement_scope_graph_facts
-from appsec_review.jobs.job_language_build.job import SCHEMA as BUILD_SCHEMA
-from appsec_review.storage import atomic_json
 from tests.fixtures.graph.job.builder import (
-    CODEQL, SNAPSHOT, SYNTHETIC, SYNTHETIC_PATH, TWIN, _publish_instance, publish_archive, stage_run,
+    SNAPSHOT, SYNTHETIC, SYNTHETIC_PATH, TWIN, publish_archive, stage_run,
 )
 from tests.unit.job_code_graph_index.test_handlers import _execute_units, _publish_unit_handoff
 
@@ -130,15 +128,10 @@ def _summary(held: int) -> dict[str, Any]:
         "scope_files_in_database": held, "outside_target_files_in_database": 0}}]}
 
 
-def test_an_imported_windows_database_names_its_files_and_the_build_that_captured_it(tmp_path: Path) -> None:
+def test_an_imported_windows_database_names_its_files_but_no_build_unit(tmp_path: Path) -> None:
     publish_archive(tmp_path, "scope-a", ["d_\\WORK\\App\\Src\\Server.cpp"])
-    build = _publish_instance(tmp_path, "job_language_build", outputs={}, resolved_config_sha256="0" * 64)
-    atomic_json(build / "out" / "language_build_receipts" / "accepted-language-builds.json", {
-        "schema": BUILD_SCHEMA, "receipts": [
-            {"build_unit_id": "unit-a", "captured_codeql_database": {"id": "capture-a"}},
-            {"build_unit_id": "unit-b", "captured_codeql_database": {"id": "capture-b"}}]})
-    found = build_memberships(tmp_path, SNAPSHOT, [_scope()], _summary(1))["scope-a"]
-    assert (found["compiled"], found["build_unit_id"], found["reason"]) == (["src/server.cpp"], "unit-a", None)
+    found = build_memberships(tmp_path, [_scope()], _summary(1))["scope-a"]
+    assert (found["compiled"], found["build_unit_id"], found["reason"]) == (["src/server.cpp"], None, None)
 
 
 @pytest.mark.parametrize(("changes", "summary", "archive", "reason"), [
@@ -151,5 +144,5 @@ def test_an_imported_windows_database_names_its_files_and_the_build_that_capture
 def test_an_unusable_compile_record_is_unknown_with_its_reason(tmp_path: Path, changes, summary, archive, reason) -> None:
     if archive is not None:
         publish_archive(tmp_path, "scope-a", archive)
-    found = build_memberships(tmp_path, SNAPSHOT, [_scope(**changes)], summary)["scope-a"]
+    found = build_memberships(tmp_path, [_scope(**changes)], summary)["scope-a"]
     assert found["compiled"] is None and reason in found["reason"]

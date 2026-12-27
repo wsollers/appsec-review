@@ -24,7 +24,7 @@ accepted CodeQL plan names, each verified against its accepted SHA-256.
 | Raw exports | `data/codeql/scopes/<scope>/exports/` | `export-manifest.json` must equal the manifest identity bound to the accepted handoff, then `codeql.runtime.load_graph_exports` checks every file. The CodeQL job's own `export-checkpoint.json` is never read |
 | Scope files | The accepted CodeQL plan (`plan.inventory`) | Bytes are read from the target root and must match the planned SHA-256 |
 | clangd, LLVM IR, Clang AST and tree-sitter shards | `analysis` shards of `job_cpp_symbol_index` (`clangd-*`), `job_cpp_compiled_analysis` (`branch` `ir` and `ast`) and `job_tree_sitter_ast` (one per component, build unit and language; the `tree-sitter-coverage-*` shard is not a producer), from the accepted manifest or, when the `job_codeql_analysis` manifest rewrite dropped them, from those jobs' own accepted handoffs (`restored_secondary` in the load output) | Accepted manifest verification; a restored shard's handoff manifest is re-verified and the shard must be produced by that handoff's job |
-| Compiled files of a native scope | `src.zip` of the scope's published CodeQL database, with `source_coverage` in the CodeQL `summary.json`; the build unit of an imported database comes from the accepted build receipts of `job_language_build` | The archive's file counts must match `source_coverage`. A missing or mismatched archive makes build membership unknown for the scope and records a gap; it never fails the job |
+| Compiled files of a native scope | `src.zip` of the scope's published CodeQL database, with `source_coverage` in the CodeQL `summary.json` | The archive's file counts must match `source_coverage`. A missing or mismatched archive makes build membership unknown for the scope and records a gap; it never fails the job |
 | Source dispositions | `settings.source_dispositions`, the review's T-165 table frozen into this job by the loader (`config/first_party.py`) | A table that differs from `jobs.job_inference_security_review.settings.source_dispositions` fails loading |
 | CodeQL observations | Accepted `observations` shards `codeql-<language>-<scope>-*` | Accepted manifest verification |
 | Prioritization flow steps | Accepted `priority` shards of `job_review_prioritization`, when present | Accepted manifest verification |
@@ -88,7 +88,7 @@ point, sink and path of a native scope carries `result.build_membership`:
 
 | Value | Meaning | Fact |
 |---|---|---|
-| `compiled` | The build compiled the file or included it as a header | Directly eligible. `build_unit_id` is set when the build is known |
+| `compiled` | The build compiled the file or included it as a header | Directly eligible. `build_unit_id` is the plan's build unit; it is `null` for an imported database, whose plan entry names only the database |
 | `not_compiled` | No record that this build read the file | Kept, with `build_unit_id: null`, `coverage_status: partial`, a `not_compiled_by_build` gap and `direct_eligible: false`. These facts take what is left of the per-family limit after the others |
 | `unknown` | The scope has no usable record of compiled files | Eligible as before |
 

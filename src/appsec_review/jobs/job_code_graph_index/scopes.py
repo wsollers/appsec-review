@@ -239,7 +239,7 @@ def load_codeql_inputs(run_root: Path, source_fingerprint: str) -> dict[str, Any
     summary_paths = [path for path in bound if path.endswith(f"/{CODEQL_PLAN_AND_SUMMARY.name}/summary.json")]
     summary = (read_bound({"path": summary_paths[0], "sha256": bound[summary_paths[0]]}, "summary")
                if built and len(summary_paths) == 1 else None)
-    memberships = build_memberships(run_root, source_fingerprint, built, summary) if built else {}
+    memberships = build_memberships(run_root, built, summary) if built else {}
     records: list[dict[str, Any]] = []
     for item in index.get("exports", ()):
         scope_id = str(item.get("scope_id") or "")
