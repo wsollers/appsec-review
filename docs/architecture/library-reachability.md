@@ -51,9 +51,15 @@ captured source + code graph ─> source call graph ──> walk back ──┴�
 
 Sources, strongest first: version macros in the compiled source, a `<library>/<version>` or
 `<library>-<version>` folder, a version string in a binary, PDB module and archive names, import names, results
-of the existing scanners and the native SBOM. Every entry keeps all its evidence. A version is `proven` (macro,
-or a version string in the binary), `guessed` (folder or scanner) or `unknown`. Two proven versions of one
-library are two entries.
+of the existing scanners and the native SBOM. Every entry keeps all its evidence.
+
+The unit is an **instance**: one copy of a library in one binary. A product can hold its own copy of a library
+and an older one inside a UI framework, so there is no "version of the product". A source copy (one folder)
+is tied to a binary by the source paths of its PDB modules or by its functions, and gives that binary its version.
+
+A version is `proven` (version macro of the copy that was compiled into this binary, or a marker string that
+only this library writes), `guessed` (folder name, scanner) or `unknown`. A bare `X.Y.Z` in a binary is recorded as
+`weak` and never chooses the version: object identifiers and other data look the same.
 
 `signatures.json` holds what can't be derived: CPE product names, macro names, marker functions and version
 strings for well-known libraries. A library outside the table is still found by its folder and macros.
@@ -71,9 +77,18 @@ One value per library and binary:
 | `dynamic_import` | import table or `DT_NEEDED` |
 | `delay_load` | delay-import table |
 | `runtime_load` | the file name as a string, plus an import of a loader function |
+| `recipe_only` | the build recipe or link command names it, but complete symbols show nothing of it |
 | `string_only` | only a name or version string |
 | `not_linked` | complete symbols, and none of the above |
 | `unknown` | none of the above, and the symbols are missing or partial |
+
+Evidence ranks as symbols and import tables first, then link inputs, then the recipe. A recipe is never
+proof of linkage.
+
+**Variants.** Linkage can depend on platform and configuration. Each instance records the variant that was
+analysed and the conditions under which the build recipe names the library. If the recipe names it only
+for developer variants, the score says so and marks it unproven until a shipping binary was checked. The
+status doesn't change.
 
 ### 3. Harvest
 
@@ -87,6 +102,20 @@ Taken from OSV symbols, then from the description text. A name counts only if th
 that holds the library has it. Each CVE is analysed at the best level available: `function`, `file` (every
 function of a named source file) or `library` (every function of the library that outside code calls). The level
 is part of the result.
+
+**Does the advisory's code exist in this copy?** A matching version range isn't enough: old releases can
+predate the code that an advisory describes. `code_patterns.json` holds reviewed patterns per CVE (file,
+function, expression); an operator can add a file of the same format. If the compiled source is complete and the
+pattern, or every function that the advisory names, isn't there, the status is `version_match_code_absent`, with
+the pattern, the files searched and their hashes. That isn't `affected`, and it isn't "not affected" either.
+
+**Was it patched?** The copy's files are compared with the official release, if the operator has put that release
+under `data/library-releases/<library>/<version>/`. Line endings are normalised first. Result: `unmodified`,
+`modified` with the changed files and whether the vulnerable function is in one of them, or `unknown`.
+A release is never downloaded.
+
+**Is it switched on?** The `#if` conditions around the function are recorded. The symbols of the binary decide;
+without them the conditions stay an open question.
 
 ### 5. Binary call graph
 
@@ -127,6 +156,7 @@ model). Binaries are grouped as client, server, tool, test or unknown, with the 
 | `reachable_input_unproven` | a path from product code exists, input not shown |
 | `reachable_trusted_input` | every end is recorded as trusted input, and the graph has no gap |
 | `present_reachability_unknown` | the code is there, no path was shown, or data is missing |
+| `version_match_code_absent` | the range matches, but the advisory's code isn't in the compiled source |
 | `not_present` | complete symbols for every binary, and the function and its inlined copies are in none |
 | `fixed` | the proven version is outside every affected range |
 
@@ -162,5 +192,6 @@ the counts described in the operations page. The share of CVEs with an answer ot
 - Name-based source edges can join two functions with the same name.
 - A table edge shows that the address is available to the caller, not that the call happens.
 - Release PDBs without private symbols have no inline records, so an inlined copy can't be excluded.
-- A fix backported without a version change can't be seen from version ranges. A CVE id in the
+- Without the official release, a fix backported without a version change can't be seen. A CVE id in the
   library's source is reported as a hint, not as proof.
+- Which variant ships can't be derived from a build. It takes a shipping binary.
