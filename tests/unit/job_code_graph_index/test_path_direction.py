@@ -175,7 +175,7 @@ def _node(node_id, start, end, qualified_name="ns::Box::put", **location):
 
 def test_nodes_are_one_definition_only_by_place_and_name():
     def groups(*nodes):
-        return {frozenset(group) for group in same_definitions(nodes)}
+        return {frozenset(found.nodes) for found in same_definitions(nodes)}
 
     whole, name = _node("whole", 10, 30), _node("name", 12, 12, "Box::put")
     assert groups(whole, name) == {frozenset({"whole", "name"})}
@@ -184,6 +184,65 @@ def test_nodes_are_one_definition_only_by_place_and_name():
     assert groups(whole, _node("declared", 4, 4)) == set()
     one, two = (_node(key, 10, 10, start_byte=start, end_byte=start + 20) for key, start in (("one", 0), ("two", 30)))
     assert groups(one, two, _node("name", 10, 10)) == set()
+    # On one line, the name's place in the text tells which one it is.
+    assert groups(one, two, _node("name", 10, 10, start_byte=33, end_byte=36)) == {frozenset({"two", "name"})}
+
+
+def test_a_class_is_not_its_constructor_and_a_left_out_scope_is_no_other_function():
+    def groups(*nodes):
+        return {frozenset(found.nodes) for found in same_definitions(nodes)}
+
+    parsed = {"producers": ["tree_sitter"]}
+    the_class = _node("class", 10, 14, "Box::put", start_byte=0, end_byte=90) | parsed
+    constructor = _node("constructor", 12, 12, "Box::put::put", start_byte=40, end_byte=60) | parsed
+    name = _node("name", 12, 12, "Box::put::put", start_byte=40, end_byte=43)
+    assert groups(the_class, constructor, name) == {frozenset({"constructor", "name"})}
+    assert groups(the_class, name) == set()
+
+    whole = _node("whole", 10, 30, "Outer::put", start_byte=0, end_byte=90) | parsed
+    assert groups(whole, _node("name", 10, 10, "Outer::Inner::put", start_byte=5, end_byte=8)) == {
+        frozenset({"whole", "name"})}
+    assert groups(whole, _node("name", 10, 10, "Other::put", start_byte=5, end_byte=8)) == set()
+
+
+def test_a_path_through_one_instance_of_a_template_does_not_go_on_from_another_one(tmp_path):
+    """``warn`` is a template. The handler calls one instance of it, and another one calls ``copy_text``."""
+    def program(*, own_sink):
+        cpg = _program(calls=[("handler", "warn"), ("warn", "copy_text")], flow=("handler", "warn"),
+                       entries=("handler",))
+        nodes = {node["name"]: node for node in cpg["nodes"] if node["name"] in LINES}
+        template = nodes["warn"]
+        used, other = ({**template, "node_id": f"{template['node_id']}:{kind}", "end_line": template["start_line"],
+                        "qualified_name": f"warn<{kind}>", "producers": ["codeql"]} for kind in ("char", "int"))
+        template["producers"] = ["tree_sitter"]
+        cpg["nodes"] += [used, other]
+        for edge in list(cpg["edges"]):
+            if edge["target_id"] == template["node_id"]:
+                edge["target_id"] = used["node_id"]
+            elif edge["source_id"] == template["node_id"]:
+                edge["source_id"] = other["node_id"]
+            elif own_sink and edge["source_id"] == nodes["copy_text"]["node_id"]:
+                cpg["edges"].append({**edge, "edge_id": edge["edge_id"] + ":own", "source_id": template["node_id"]})
+        cpg["nodes"].sort(key=lambda node: node["node_id"])
+        cpg["edges"].sort(key=lambda edge: edge["edge_id"])
+        return cpg
+
+    for own_sink, routes in ((False, set()), (True, {(("handler", "warn"), "calls")})):
+        cpg = program(own_sink=own_sink)
+        (tmp_path / str(own_sink)).mkdir()
+        core = _query_core(tmp_path / str(own_sink), cpg)
+        for arguments in ({"entrypoint_only": True}, {"source": "handler"}, {"sink": "strcpy"}):
+            paths = alt.find_interprocedural_paths(cpg, **arguments)
+            assert {route for route in _routes(cpg, paths) if route[0][0] == "handler"} == routes
+            assert core.query_call_paths(**arguments)["results"] == paths
+        selected = alt.find_interprocedural_paths(cpg, entrypoint_only=True, wide=True)
+        assert _routes(cpg, selected) == routes
+        assert _stored_paths(tmp_path, cpg, entrypoint_only=True, wide=True) == selected
+        # Whoever calls the template itself may mean the instance that goes on.
+        [call] = [edge for edge in cpg["edges"] if edge["edge_kind"] == "CALLS" and edge["target_id"].endswith(":char")]
+        call["target_id"] = call["target_id"].removesuffix(":char")
+        paths = alt.find_interprocedural_paths(cpg, entrypoint_only=True)
+        assert (("handler", "warn", "copy_text"), "calls") in _routes(cpg, paths)
 
 
 def _split(cpg, *names):

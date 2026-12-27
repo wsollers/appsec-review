@@ -94,7 +94,7 @@ from appsec_review.jobs.job_code_graph_index.flow_direction import (
     step_class,
 )
 from appsec_review.jobs.job_code_graph_index.function_identity import (
-    between_functions, definition_key, same_definitions, standing_for,
+    all_definitions, between_functions, definition_key, same_definitions,
 )
 from appsec_review.jobs.job_code_graph_index.path_selection import (
     FIRST_SUPPORT_RANK,
@@ -1849,7 +1849,7 @@ def synthesize_alternate_cpg(
             return ()
         own = definition_key(nodes_by_id[node_id])
         nodes = [node for node in map(nodes_by_id.__getitem__, others) if definition_key(node) == own]
-        return next((group for group in same_definitions(nodes) if node_id in group), ())
+        return next((found.nodes for found in same_definitions(nodes) if node_id in found.nodes), ())
 
     ts_cfg_node_map: dict[str, str] = {}
     route_lines_by_path: dict[str, set[int]] = defaultdict(set)
@@ -4185,41 +4185,77 @@ class _MappingCpgView:
         self._order = sorted(self.nodes, key=lambda nid: _location_order(nid, self.nodes[nid]))
         self._rank = {nid: rank for rank, nid in enumerate(self._order)}
         self._cpg_edges = cpg.get("edges", ())
-        self._standing_for: dict[str, str] | None = None
+        self._merged = False
+        self._function_of: dict[str, str] = {}
+        self._definition_of: dict[str, str] = {}
+        self._instances: dict[str, list[str]] = {}
         self._check_deadline = check_deadline
         self._interprocedural: dict[str, dict[str, list[Mapping[str, Any]]]] | None = None
         self._cross_language = False
         self.max_slice_depth = int(cpg.get("max_slice_depth", 16))
 
-    def _merge_functions(self, read: Callable[[str], Mapping[str, Any]]) -> dict[str, str]:
+    def _merge_functions(self, read: Callable[[str], Mapping[str, Any]]) -> None:
         """Find the nodes of each definition. A function counts as the best entry point that one of them is."""
-        others = standing_for(((nid, node) for nid, node in self.nodes.items() if node["node_kind"] == "function"), read)
-        for node_id, first in others.items():
-            if node_id in self._entry_ranks:
-                self._entry_ranks[first] = min(self._entry_ranks[first], self._entry_ranks[node_id])
-        return others
+        self._function_of, self._definition_of, self._instances = {}, {}, {}
+        functions = ((nid, node) for nid, node in self.nodes.items() if node["node_kind"] == "function")
+        for found in all_definitions(functions, read):
+            first = found.nodes[0]
+            for node_id, function in found.functions().items():
+                if node_id != first:
+                    self._definition_of[node_id] = first
+                if node_id != function:
+                    self._function_of[node_id] = function
+                if node_id in self._entry_ranks:
+                    for other in {function, first} & self._entry_ranks.keys():
+                        self._entry_ranks[other] = min(self._entry_ranks[other], self._entry_ranks[node_id])
+            if found.instances:
+                self._instances[first] = [instance[0] for instance in found.instances]
+        self._merged = True
 
     def function_of(self, node_id: str, upcoming: Iterable[str] = ()) -> str:
-        """The node that stands for this node's definition; paths go from one such node to the next."""
-        if self._standing_for is None:
-            self._standing_for = self._merge_functions(self.nodes.__getitem__)
-        return self._standing_for.get(node_id, node_id)
+        """The node that stands for this node's function; paths go from one such node to the next.
+
+        Each instance of a template is a function of its own (``function_identity``).
+        """
+        if not self._merged:
+            self._merge_functions(self.nodes.__getitem__)
+        return self._function_of.get(node_id, node_id)
+
+    def definition_of(self, node_id: str) -> str:
+        """The node that stands for this node's definition. All instances of a template have the same one."""
+        self.function_of(node_id)
+        return self._definition_of.get(node_id, node_id)
 
     def _path_edges(self) -> Iterator[tuple[str, str, Mapping[str, Any]]]:
         """The edges of paths, between functions.
 
-        A data-flow step of an older graph gets the direction that the calls say it has.
+        A data-flow step of an older graph gets the direction that the calls say it has. An edge of a template
+        leaves each of its instances too, and one of an instance leaves the template too, whose callers do not say
+        which instance they mean. Data returned to the callers of the one is not returned to those of the other.
         """
-        for source, target, edge in self._directed_edges():
-            source, target = self.function_of(source), self.function_of(target)
+        edges = [(self.function_of(source), self.function_of(target), edge)
+                 for source, target, edge in self._directed_edges()]
+        called = {target for _source, target, _edge in edges} if self._instances else set()
+        for source, target, edge in edges:
             yield source, target, between_functions(edge, source, target)
+            if step_class(edge) != STEP_RETURN:
+                for other in self._sharing(source, called):
+                    yield other, target, between_functions(edge, other, target)
+
+    def _sharing(self, function: str, called: Collection[str]) -> list[str]:
+        """The functions that make the calls of this one too. No path has an instance that nothing calls or starts."""
+        first = self._definition_of.get(function)
+        if first is not None:
+            return [first]
+        return [instance for instance in self._instances.get(function, ())
+                if instance in called or instance in self._entry_ranks]
 
     def _directed_edges(self) -> Iterator[tuple[str, str, Mapping[str, Any]]]:
         unmarked = [(source, target) for source, target, edge in self._edges({FLOW_KIND}) if "flow_direction" not in edge]
         if not unmarked:
             yield from self._edges(INTERPROCEDURAL_EDGE_KINDS)
             return
-        whole = self.function_of
+        whole = self.definition_of
         calls = FlowCalls(((whole(source), whole(target)) for source, target in unmarked), lambda _node_id: ())
         for source, target, edge in self._edges({"CALLS"}):
             calls.add({**edge, "source_id": whole(source), "target_id": whole(target)})
@@ -4428,11 +4464,11 @@ class _SpilledCpgView(_MappingCpgView):
             self._entry_ranks[node_id] = (2 if 2 < rank < FIRST_SUPPORT_RANK
                                           else min(rank, FIRST_SUPPORT_RANK))
         self._order = sorted(self.nodes, key=lambda nid: _location_order(nid, self.nodes[nid]))
-        self._standing_for = self._merge_functions(lambda node_id: nodes.read(places[self.nodes[node_id].position]))
+        self._merge_functions(lambda node_id: nodes.read(places[self.nodes[node_id].position]))
         self._ids = ids = list(self.nodes)
         whole = array("I", range(len(ids)))
-        for node_id, first in self._standing_for.items():
-            whole[self.nodes[node_id].position] = self.nodes[first].position
+        for node_id, function in self._function_of.items():
+            whole[self.nodes[node_id].position] = self.nodes[function].position
         sources, targets, marks, handles = array("I"), array("I"), array("B"), array("Q")
         self._cross_language = False
         for _edge_id, handle, raw in edges.raw_items():
@@ -4447,6 +4483,16 @@ class _SpilledCpgView(_MappingCpgView):
                 marks.append(_edge_mark(edge, target))
                 handles.append(handle)
                 self._cross_language |= source.language != target.language
+        called = {ids[position] for position in set(targets)} if self._instances else set()
+        shared = {self.nodes[function].position: [self.nodes[other].position for other in self._sharing(function, called)]
+                  for first, instances in self._instances.items() for function in (first, *instances)}
+        for number in range(len(sources) if shared else 0):
+            if marks[number] >> 1 & 3 != STEP_RETURN:
+                for other in shared.get(sources[number], ()):
+                    sources.append(other)
+                    targets.append(targets[number])
+                    marks.append(marks[number])
+                    handles.append(handles[number])
         self._read_edge = lambda number: between_functions(
             edges.read(handles[number]), ids[sources[number]], ids[targets[number]])
         count = len(ids)
@@ -4563,10 +4609,11 @@ def _search_paths(
             cuts["work_limit"] += len(queue)
             break
         curr_id, visited, node_chain, edge_chain, call_hops, bound = queue.popleft()
-        if not edge_chain and view.function_of(curr_id, (entry[0] for entry in queue)) != curr_id:
+        if not edge_chain and (view.function_of(curr_id, (entry[0] for entry in queue)) != curr_id
+                               or forward and not _is_start(view, curr_id, starts)):
             continue
         stats["visited_states"] += 1
-        if edge_chain and curr_id in goals:
+        if edge_chain and curr_id in goals and (forward or _is_start(view, curr_id, starts)):
             signature = tuple(str(e.get("edge_id")) for e in edge_chain)
             if signature not in seen_signatures:
                 seen_signatures.add(signature)
@@ -4697,6 +4744,12 @@ def interprocedural_path_chains(
     return finish(results)
 
 
+def _is_start(view: Any, node_id: str, starts: Collection[str]) -> bool:
+    """If paths start at this node, and not at another one of its definition, which has all paths of this one."""
+    first = view.definition_of(node_id)
+    return first == node_id or (first not in starts and view.function_of(node_id) == node_id)
+
+
 def _start_functions(view: Any, starts: Candidates, distance: bytearray, positions: Mapping[str, int]
                      ) -> list[StartFunction]:
     """The starts that reach a sink, one per definition: tools can report one function as several nodes."""
@@ -4727,8 +4780,8 @@ def choose_path_chains(view: Any, chains: list[PathChain], *, entrypoint_only: b
     """
     if not stats["cuts"].keys() - {"hop_limit"}:
         return chains
-    starts = Candidates((nid, language) for nid, language in view.candidates(
-        None, {"function"}, entrypoint_only=entrypoint_only).items() if view.function_of(nid) == nid)
+    starts = view.candidates(None, {"function"}, entrypoint_only=entrypoint_only)
+    starts = Candidates((nid, language) for nid, language in starts.items() if _is_start(view, nid, starts))
     targets = view.candidates(None, {"sink"})
     graph, ids, edge_at = view.path_graph()
     positions = dict(zip(ids, range(len(ids)), strict=True))
