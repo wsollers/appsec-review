@@ -42,6 +42,7 @@ class Signature:
     single_file: bool = False
     letter_versions: bool = False
     plugins: tuple[re.Pattern[str], ...] = ()
+    repositories: tuple[str, ...] = ()
 
     def is_file(self, name: str) -> bool:
         return any(item.fullmatch(name) for item in self.files)
@@ -63,7 +64,7 @@ def signature(library: str, row: Mapping | None = None) -> Signature:
                      tuple((item["function"], item["version"]) for item in row.get("since", ())),
                      tuple((item["function"], item["version"]) for item in row.get("until", ())),
                      bool(row.get("single_file")), bool(row.get("letter_versions")),
-                     tuple(re.compile(item, re.IGNORECASE) for item in row.get("plugins", ())))
+                     tuple(re.compile(item, re.IGNORECASE) for item in row.get("plugins", ())), tuple(row.get("repositories", ())))
 
 
 def load_signatures(extra: Path | None = None) -> dict[str, Signature]:

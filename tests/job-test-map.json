@@ -588,6 +588,7 @@
       "unit": [
         "tests/unit/job_library_reachability/test_consumers.py",
         "tests/unit/job_library_reachability/test_job.py",
+        "tests/unit/test_library_fix_commits.py",
         "tests/unit/test_library_reachability.py",
         "tests/unit/test_library_reachability_evidence.py",
         "tests/unit/test_library_reachability_rules.py",
