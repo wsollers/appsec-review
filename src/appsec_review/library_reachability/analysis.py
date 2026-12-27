@@ -33,6 +33,7 @@ class Context:
     roots: dict[str, str]
     entries: list[Entry] = field(default_factory=list)
     max_paths: int = 5
+    modules: dict[str, frozenset[int]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +45,8 @@ class Task:
     functions: tuple[str, ...]
     linkage: str = ""
     provider: str = ""
+    modules: tuple[int, ...] = ()
+    other_copies: tuple[int, ...] = ()
 
 
 class _BinaryView:
@@ -52,14 +55,7 @@ class _BinaryView:
     def __init__(self, program: Program, context: Context):
         self.program, self.context = program, context
         self.short = lru_cache(maxsize=65536)(self._short)
-        self._modules: list[dict[int, bool]] = []
-        roots = [f"/{root.casefold()}/" for root in context.roots]
-        for graph in program.graphs:
-            inside: dict[int, bool] = {}
-            for module, path in graph.store.execute("SELECT module,path FROM module_source"):
-                text = "/" + path.replace("\\", "/").casefold()
-                inside[module] = inside.get(module, False) or any(root in text for root in roots)
-            self._modules.append(inside)
+        self._modules = [context.modules.get(name, frozenset()) for name in program.ids]
 
     def data(self, node: Node) -> bool:
         return node[1] < 0
@@ -71,9 +67,11 @@ class _BinaryView:
         number, address = node
         if self._modules[number]:
             row = self.program.graphs[number].store.execute("SELECT module FROM function WHERE rva=?", (address,)).fetchone()
-            if row is not None and self._modules[number].get(row[0]):
+            if row is not None and row[0] in self._modules[number]:
                 return True
-        return self.short(node) in self.context.library_names
+        name = self.short(node)
+        # Product classes also have members called "read" or "decode", so only a plain C name counts here.
+        return name in self.context.library_names and qualified(self.program.name(node)) == name
 
     def describe(self, node: Node) -> dict:
         graph = self.program.graphs[node[0]]
@@ -82,19 +80,27 @@ class _BinaryView:
         return {"binary": self.program.ids[node[0]], "function": name, "rva": abs(node[1]),
                 **({"other_functions_at_address": others[:_OTHER_NAMES], "other_function_count": len(others)} if others else {})}
 
-    def closest(self, number: int, name: str, root: str) -> list[int]:
-        """Addresses of ``name``: those compiled from the library's folder, else those with exactly this name, else all."""
-        graph = self.program.graphs[number]
-        rows = graph.names_like(name)
-        exact = {rva for rva, full in rows if qualified(full) == name}
-        folder = f"/{root.casefold().removeprefix('outside/')}/" if root else ""
+    def _of_library(self, task: Task, name: str, full: str, module: int | None) -> int:
+        """0 if the function is in the library's own modules, 1 if it has exactly this name, 2 for any other class member."""
+        if module is not None and module in task.modules:
+            return 0
+        if module is not None and module in task.other_copies:
+            return 2
+        return 1 if qualified(full) == name else 2
+
+    def closest(self, number: int, name: str, task: Task) -> list[int]:
+        """Addresses of ``name`` with the best match. A binary that says which modules are the library needs no guess."""
+        store = self.program.graphs[number].store
         ranks: dict[int, int] = {}
-        for rva, _full in rows:
-            paths = graph.store.execute("SELECT s.path FROM function f JOIN module_source s ON s.module=f.module WHERE f.rva=?", (rva,))
-            own = bool(folder) and any(folder in "/" + path.replace("\\", "/").casefold() for (path,) in paths)
-            ranks[rva] = 0 if own else 1 if rva in exact else 2
+        for rva, full in self.program.graphs[number].names_like(name):
+            row = store.execute("SELECT module FROM function WHERE rva=?", (rva,)).fetchone()
+            ranks[rva] = min(self._of_library(task, name, full, row[0] if row else None), ranks.get(rva, 2))
         best = min(ranks.values(), default=0)
-        return [rva for rva, rank in ranks.items() if rank == best]
+        return [rva for rva, rank in ranks.items() if rank == best] if best < 2 or not task.modules else []
+
+    def inline_hosts(self, number: int, name: str, task: Task) -> list[int]:
+        rows = self.program.graphs[number].inline_hosts(name)
+        return sorted({host for host, full, module in rows if not task.modules or self._of_library(task, name, full, module) < 2})
 
     def nodes(self, name: str) -> Iterable[Node]:
         wanted = qualified(name)
@@ -205,9 +211,9 @@ class Analyzer:
         seeds: list[tuple[Node, str]] = []
         where: dict[str, str] = {}
         for name in task.functions:
-            addresses = self.binary_view.closest(number, name, task.root)
+            addresses = self.binary_view.closest(number, name, task)
             seeds += (((number, item), "direct") for item in addresses)
-            hosts = graph.inline_hosts(name)
+            hosts = self.binary_view.inline_hosts(number, name, task)
             seeds += (((number, item), INLINE) for item in hosts)
             if addresses:
                 where[name] = FOUND
@@ -386,7 +392,7 @@ class Analyzer:
             seen = {source for _target, source, _kind in graph.callers(targets)}
             seen |= {source for _target, source, _kind in graph.callers([item for item in seen if item < 0])}
             seen |= {row[0] for row in graph.store.execute("SELECT DISTINCT src FROM import WHERE symbol=?", (callee,))}
-            if sources & seen or sources & set(graph.inline_hosts(callee)):
+            if sources & seen or sources & {row[0] for row in graph.inline_hosts(callee)}:
                 return True
         return False
 

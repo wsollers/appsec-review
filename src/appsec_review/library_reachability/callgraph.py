@@ -32,7 +32,7 @@ from .images import Function, Image, ImageError, Starts, debug_text, open_image
 from .names import qualified, short
 from .pdb import Pdb, PdbError
 
-READER_VERSION = "library-callgraph/3"
+READER_VERSION = "library-callgraph/4"
 DIRECT, IMPORT, TABLE, INFERRED, INLINE, FOLDED = "direct", "import", "table", "inferred", "inline", "folded"
 LOADERS = frozenset(("LoadLibraryA", "LoadLibraryW", "LoadLibraryExA", "LoadLibraryExW", "dlopen", "SDL_LoadObject"))
 SOURCE_FOLDER, LIBRARY_FILE = "source_folder", "library_file"
@@ -42,6 +42,7 @@ _SCHEMA = """
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE module(id INTEGER PRIMARY KEY, name TEXT NOT NULL, object TEXT NOT NULL);
 CREATE TABLE module_source(module INTEGER NOT NULL, path TEXT NOT NULL);
+CREATE TABLE header(path TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE function(rva INTEGER PRIMARY KEY, end INTEGER NOT NULL, name TEXT NOT NULL, module INTEGER, folded INTEGER NOT NULL);
 CREATE TABLE name(short TEXT NOT NULL, name TEXT NOT NULL, rva INTEGER NOT NULL, PRIMARY KEY(short, name, rva)) WITHOUT ROWID;
 CREATE TABLE shared(rva INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY(rva, name)) WITHOUT ROWID;
@@ -99,7 +100,7 @@ def build(binary: Path, pdb_path: Path | None, destination: Path, markers: list[
         _scan(image, store, markers)
         _mentions(image, store)
         meta = {"reader": READER_VERSION, "format": image.kind, "machine": image.machine, "symbols": symbols,
-                "linked": image.linked, "managed": image.managed, "soname": image.soname, "needed": image.needed,
+                "linked": image.linked, "managed": image.managed, "soname": image.soname, "version": image.version, "needed": image.needed,
                 "entry": image.entry, "debug_id": image.debug_id, "size": len(image.data), "gaps": sorted(set(gaps)),
                 "debug_names": sum(1 for _ in debug_text(image, ".debug_str")) > 0, "metrics": dict(sorted(metrics.items()))}
         store.executemany("INSERT INTO meta VALUES(?,?)", ((key, json.dumps(value)) for key, value in meta.items()))
@@ -146,6 +147,7 @@ def _read_pdb(image: Image, path: Path, store: sqlite3.Connection, modules: dict
             store.execute("INSERT INTO module VALUES(?,?,?)", (number, module.name, module.object_name))
             sources = sorted({item for item in module.sources if item.lower().endswith(_SOURCE)})
             store.executemany("INSERT INTO module_source VALUES(?,?)", ((number, item) for item in sources))
+            store.executemany("INSERT OR IGNORE INTO header VALUES(?)", ((item,) for item in set(module.sources) if not item.lower().endswith(_SOURCE)))
             symbols = pdb.symbols(module)
             for item in symbols.procedures:
                 if 0 < item.segment <= len(bases):
@@ -574,12 +576,30 @@ class Graph:
     def functions_named(self, name: str) -> list[int]:
         return [row[0] for row in self.store.execute("SELECT DISTINCT rva FROM name WHERE short=? ORDER BY rva", (name,))]
 
+    def plain_functions(self, wanted: Iterable[str]) -> dict[str, set[int | None]]:
+        """Modules of the functions with exactly these names. ``Reader::open`` isn't the C function ``open``."""
+        items = sorted(set(wanted))
+        found: dict[str, set[int | None]] = {}
+        for at in range(0, len(items), 500):
+            part = items[at:at + 500]
+            for name, module in self.store.execute(
+                    "SELECT n.short,f.module FROM name n LEFT JOIN function f ON f.rva=n.rva "
+                    f"WHERE n.name=n.short AND n.short IN ({','.join('?' * len(part))})", part):
+                found.setdefault(name, set()).add(module)
+        return found
+
     def names_like(self, name: str) -> list[tuple[int, str]]:
         """Address and full name of every function whose last name component is ``name``."""
         return self.store.execute("SELECT rva,name FROM name WHERE short=? ORDER BY rva,name", (name,)).fetchall()
 
-    def inline_hosts(self, name: str) -> list[int]:
-        return [row[0] for row in self.store.execute("SELECT DISTINCT host FROM inline_name WHERE short=? ORDER BY host", (name,))]
+    def inlined(self, name: str) -> set[str]:
+        """Full names of the inlined functions whose last name component is ``name``."""
+        return {row[0] for row in self.store.execute("SELECT DISTINCT name FROM inline_name WHERE short=?", (name,))}
+
+    def inline_hosts(self, name: str) -> list[tuple[int, str, int | None]]:
+        """Address, full inlined name and module of every function that holds an inlined copy of ``name``."""
+        return self.store.execute("SELECT i.host,i.name,f.module FROM inline_name i LEFT JOIN function f ON f.rva=i.host "
+                                  "WHERE i.short=? ORDER BY i.host,i.name", (name,)).fetchall()
 
     def name_of(self, node: int) -> str:
         table, key = ("data", -node) if node < 0 else ("function", node)

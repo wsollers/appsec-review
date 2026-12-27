@@ -11,6 +11,7 @@ import re
 from .source_graph import COMPILED_SUFFIXES, SOURCE_SUFFIXES, Capture
 
 PROVEN, GUESSED, WEAK, UNKNOWN = "proven", "guessed", "weak", "unknown"
+FROM_COPY = "from_source_copy"  # the source of a copy says it, not the binary itself
 _VERSION = re.compile(r"^v?(\d+(?:[._]\d+){1,3}(?:[-._]?(?:rc|beta|alpha|p)?\d*[a-z]?)?)$", re.IGNORECASE)
 _NAME_VERSION = re.compile(r"^([A-Za-z][A-Za-z0-9+]*(?:[-_][A-Za-z][A-Za-z0-9+]*)*)[-_]v?(\d+(?:\.\d+){1,3}[a-z]?)$")
 _CONTAINERS = frozenset("""third_party thirdparty third-party 3rdparty 3rd_party external externals extern deps vendor vendors libs
@@ -37,6 +38,7 @@ class Signature:
     markers: tuple[tuple[str, str], ...] = ()
     files: tuple[re.Pattern[str], ...] = ()
     since: tuple[tuple[str, str], ...] = ()
+    until: tuple[tuple[str, str], ...] = ()
     single_file: bool = False
     letter_versions: bool = False
 
@@ -54,6 +56,7 @@ def signature(library: str, row: Mapping | None = None) -> Signature:
                      tuple((item["strength"], item["pattern"]) for item in row.get("markers", ())),
                      tuple(re.compile(item, re.IGNORECASE) for item in row.get("files", ())),
                      tuple((item["function"], item["version"]) for item in row.get("since", ())),
+                     tuple((item["function"], item["version"]) for item in row.get("until", ())),
                      bool(row.get("single_file")), bool(row.get("letter_versions")))
 
 
@@ -170,7 +173,7 @@ def _macros(text: str, names: Sequence[str]) -> tuple[str, int]:
         parts.append(match.group(1))
         line = line or text.count("\n", 0, match.start()) + 1
     version = ".".join(parts)
-    return (version, line) if re.search(r"\d", version) else ("", 0)
+    return (version, line) if re.search(r"[1-9]", version) else ("", 0)
 
 
 def _library_root(path: str, item: Signature) -> str:
@@ -242,7 +245,7 @@ def _macro_version(capture: Capture, item: Copy) -> None:
     for path, data in capture.read_many(headers[:400]):
         text = data.decode("utf-8", "replace")
         for match in _GENERIC.finditer(text):
-            if stem and normal(match.group(1)) and (normal(match.group(1)) in stem or stem in normal(match.group(1))):
+            if stem and re.search(r"[1-9]", match.group(3)) and normal(match.group(1)) and (normal(match.group(1)) in stem or stem in normal(match.group(1))):
                 item.evidence.append({"kind": "version_macro", "version": match.group(3), "path": path,
                                       "line": text.count("\n", 0, match.start()) + 1})
                 return
@@ -254,6 +257,8 @@ def _macro_version(capture: Capture, item: Copy) -> None:
             if key and (key in stem or stem in key) and "MAJOR" in found and "MINOR" in found:
                 last = next((found[name] for name in ("PATCH", "MICRO", "RELEASE", "REVISION") if name in found), None)
                 version = ".".join([found["MAJOR"], found["MINOR"], *([last] if last else [])])
+                if not re.search(r"[1-9]", version):  # a placeholder that the build replaces
+                    continue
                 item.evidence.append({"kind": "version_macro", "version": version, "path": path, "line": 1})
                 return
 
@@ -261,7 +266,9 @@ def _macro_version(capture: Capture, item: Copy) -> None:
 def _decide(item: Copy) -> None:
     macros = sorted({row["version"] for row in item.evidence if row["kind"] == "version_macro"})
     folders = sorted({row["version"].replace("_", ".") for row in item.evidence if row["version"] and row["kind"] != "version_macro"})
-    if len(macros) == 1:
+    if len(macros) == 1 and not item.known and folders and macros[0] not in folders:
+        item.version, item.version_state = folders[0], GUESSED  # a macro found by its name alone can mean something else
+    elif len(macros) == 1:
         item.version, item.version_state = macros[0], PROVEN
     elif macros:
         item.version, item.version_state = next((version for version in macros if version in folders), macros[0]), GUESSED

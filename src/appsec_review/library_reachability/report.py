@@ -1,16 +1,29 @@
 """The analysis as a short Markdown page."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from .linkage import LINKED
-from .score import ATTACKER, CODE_ABSENT, FIXED, NOT_PRESENT, PRESENT, STATUSES, TRUSTED, UNPROVEN
+from .score import ATTACKER, CODE_ABSENT, FIXED, NOT_PRESENT, PRESENT, STATUSES, TRUSTED, UNPROVEN, rank
 
 LABELS = {ATTACKER: "Reachable with attacker input", UNPROVEN: "Reachable, input not proven", TRUSTED: "Reachable, trusted input only",
           PRESENT: "Present, reachability unknown", CODE_ABSENT: "Version matches, but the vulnerable code isn't in this copy",
           NOT_PRESENT: "Vulnerable function not in this binary", FIXED: "Fixed in this copy"}
+REASONS = {
+    "in_no_checked_binary": ("The library was compiled, but no checked binary holds it", "check the binary that it was built for"),
+    "only_a_string": ("The binary has only a text of the library", "symbols of that binary"),
+    "only_a_file_named": ("The advisory names a file, but no function", "a rule in the pattern file, or the fix commit"),
+    "no_function_known": ("No vulnerable function is known, and no call into the library was found", "a rule in the pattern file, or the fix commit"),
+    "no_function_known_but_library_called": ("No vulnerable function is known, but the product calls the library", "a rule in the pattern file, or the fix commit"),
+    "caller_condition_not_found": ("Only some callers are affected, and they weren't found", "a person or model that reads the callers"),
+    "no_caller_found": ("The function is there, but no caller outside the library was found", "a look at calls through pointers"),
+    "not_followed": ("The function is there, but calls couldn't be followed", "symbols or source of that binary"),
+    "shared_address_only": ("Calls only reach an address that several functions share", "a build without identical code folding"),
+}
 _MAX_ROWS = 200
+_LISTED_BINARIES = 6
 _LISTED_SCOPES = 5
 
 
@@ -28,7 +41,7 @@ def grouped(rows: Iterable[Mapping[str, Any]]) -> list[list[Mapping[str, Any]]]:
     groups: dict[tuple[str, str, str], list[Mapping[str, Any]]] = {}
     for row in rows:
         groups.setdefault((row["library"], str(row.get("version") or ""), row["cve_id"]), []).append(row)
-    return [sorted(groups[key], key=lambda row: (STATUSES.index(row["status"]), row["binary"], row["id"])) for key in sorted(groups)]
+    return [sorted(groups[key], key=lambda row: (STATUSES.index(row["status"]), not row["binary"], row["binary"], row["id"])) for key in sorted(groups)]
 
 
 def gap_texts(gaps: Sequence[Mapping[str, str]]) -> list[str]:
@@ -48,28 +61,34 @@ def render(summary: Mapping, rows: Sequence[Mapping]) -> str:
     """Findings first, then what is linked where, then what the analysis couldn't see."""
     metrics = summary["metrics"]
     lines = ["# Known vulnerabilities in bundled libraries", "", f"Run `{cell(summary['run_id'])}`. " + _feeds(summary["feeds"]), "",
-             f"{metrics['cves']['distinct']} CVEs match {len({row['instance_id'] for row in rows})} library copies in binaries "
-             f"({len(rows)} results).", "", "| Result | Count |", "|---|---:|"]
-    lines += [f"| {LABELS[name]} | {metrics['statuses'][name]} |" for name in STATUSES if metrics["statuses"][name]]
+             f"{metrics['cves']['distinct']} CVEs match {len({(row['library'], row['version']) for row in rows})} library versions. "
+             "The table below has one row per CVE and library version. `vulnerabilities.jsonl` has one per binary.", "",
+             "| Best result | CVEs per library version | Results per binary |", "|---|---:|---:|"]
+    groups = sorted(grouped(rows), key=lambda group: rank(group[0]))
+    best = Counter(group[0]["status"] for group in groups)
+    lines += [f"| {LABELS[name]} | {best[name]} | {metrics['statuses'][name]} |" for name in STATUSES if metrics["statuses"][name]]
     lines += ["", "## Results", ""]
     if not rows:
         lines += ["No known vulnerability matched. Read the gaps below before you take this as good news.", ""]
     for status in STATUSES:
-        chosen = [row for row in rows if row["status"] == status]
+        chosen = [group for group in groups if group[0]["status"] == status and group[0]["binary"]]
         if not chosen:
             continue
-        lines += [f"### {LABELS[status]}", "", "| CVE | CVSS | EPSS | KEV | Library | Binary | Confidence | Why |", "|---|---:|---:|---|---|---|---|---|"]
-        for row in chosen[:_MAX_ROWS]:
-            score = row["score"]
-            lines.append("| " + " | ".join(cell(value) for value in (
-                row["cve_id"], score["cvss_base"] if score["cvss_base"] is not None else "?", (score["epss"] or {}).get("score", "?"),
-                "yes" if (score["kev"] or {}).get("listed") else "", f"{row['library']} {row['version']}", row["binary"] or "none checked",
-                row["confidence"], row["reason"])) + " |")
+        lines += [f"### {LABELS[status]}", "", *_HEADER]
+        lines += map(_line, chosen[:_MAX_ROWS])
         if len(chosen) > _MAX_ROWS:
             lines += ["", f"{len(chosen) - _MAX_ROWS} more are in `vulnerabilities.jsonl`."]
         lines.append("")
         if status in (ATTACKER, UNPROVEN, TRUSTED):
-            lines += _paths(chosen)
+            lines += _paths(row for group in chosen for row in group)
+    if compiled := [group for group in groups if not group[0]["binary"]]:
+        lines += ["### Compiled, but in no checked binary", "", *_HEADER, *map(_line, compiled[:_MAX_ROWS]), ""]
+        if len(compiled) > _MAX_ROWS:
+            lines += [f"{len(compiled) - _MAX_ROWS} more are in `vulnerabilities.jsonl`.", ""]
+    if reasons := metrics["unknown_reasons"]:
+        lines += ["## Why reachability is unknown", "", "| Reason | Results | What would answer it |", "|---|---:|---|"]
+        lines += [f"| {REASONS[name][0]} | {count} | {REASONS[name][1]} |" for name, count in sorted(reasons.items(), key=lambda item: (-item[1], item[0]))]
+        lines.append("")
     lines += ["## Libraries", "", "| Library | Version | Version is | Linkage | Binary | Built only when |", "|---|---|---|---|---|---|"]
     linked = [item for item in summary["instances"] if item["linkage"] in LINKED or item["gaps"]]
     lines += ["| " + " | ".join(cell(value) for value in (
@@ -82,6 +101,24 @@ def render(summary: Mapping, rows: Sequence[Mapping]) -> str:
     if len(summary["gaps"]) > _MAX_ROWS:
         lines.append(f"- {len(summary['gaps']) - _MAX_ROWS} more are in `library-reachability.json`.")
     return "\n".join(lines) + "\n"
+
+
+_HEADER = ("| CVE | CVSS | EPSS | KEV | Library | Version is | Binaries | Confidence | Why |", "|---|---:|---:|---|---|---|---|---|---|")
+
+
+def _line(group: Sequence[Mapping[str, Any]]) -> str:
+    """One CVE of one library version. The first row has the best result; its reason is shown."""
+    row = group[0]
+    score = row["score"]
+    here = [item["binary"] for item in group if item["binary"] and item["status"] == row["status"]]
+    listed = ", ".join(here[:_LISTED_BINARIES]) + (f" and {len(here) - _LISTED_BINARIES} more" if len(here) > _LISTED_BINARIES else "")
+    others = sum(bool(item["binary"]) for item in group) - len(here)
+    if others:
+        listed += f" ({others} more with a lower result)"
+    return "| " + " | ".join(cell(value) for value in (
+        row["cve_id"], score["cvss_base"] if score["cvss_base"] is not None else "?", (score["epss"] or {}).get("score", "?"),
+        "yes" if (score["kev"] or {}).get("listed") else "", f"{row['library']} {row['version']}", row["version_state"].replace("_", " "),
+        listed or "none checked", row["confidence"], row["reason"])) + " |"
 
 
 def _feeds(feeds: Mapping[str, Mapping]) -> str:

@@ -27,9 +27,9 @@ from .functions import FUNCTION, LIBRARY, code_check, compare_release, load_patt
 from .harvest import Feeds, details, harvest, open_feeds
 from .images import ImageError, archive_symbols
 from .inputs import Gap, RunFacts
-from .inventory import Copy, Signature, find_copies, load_signatures, marker_rows, normal
+from .inventory import FROM_COPY, PROVEN, Copy, Signature, find_copies, load_signatures, marker_rows, normal
 from .linkage import (
-    CONTAINS, LINKED, MIN_FUNCTIONS, NO_ANSWER, STRING_ONLY, Binary, Instance, Knowledge, link, provide_versions,
+    CONTAINS, HEADERS_ONLY, LINKED, MIN_FUNCTIONS, NO_ANSWER, STRING_ONLY, Binary, Instance, Knowledge, Layout, link, provide_versions,
 )
 from .metrics import collect
 from .packed import pack
@@ -38,7 +38,7 @@ from .score import NOT_IN_BINARY, judge, rank, score
 from .source_graph import COMPILED_SUFFIXES, READER_VERSION, SOURCE_SUFFIXES, Capture, SourceProgram, build, source_prefix
 
 SCHEMA = "appsec-review/library-reachability/1"
-ANALYSIS_VERSION = "library-analysis/1"
+ANALYSIS_VERSION = "library-analysis/2"
 MIB = 1024 ** 2
 _BIG_BINARY = 100 * MIB
 # A worker had at most 330 MiB of its own with 74 binaries and 3.6 million functions. This reserves about 500 MiB there.
@@ -113,6 +113,7 @@ class _Analysis:
         self.names: dict[str, frozenset[str]] = {}
         self.library_names: dict[str, str] = {}
         self.instances: list[Instance] = []
+        self.modules: dict[str, frozenset[int]] = {}
         self.releases: dict[str, dict] = {}
         self.recipe: dict[str, list[dict]] = {}
 
@@ -312,14 +313,20 @@ class _Analysis:
                     self.recipe.setdefault(item["library"], []).append(item)
             libraries = sorted({*self.signatures, *(copy.library for copy in self.copies)})
             row["items_in"] = len(libraries) * len(self.graphs)
+            layout = Layout(self.copies)
+            places = {key: layout.place(graph) for key, graph in self.graphs.items()}
             for library in libraries:
                 known = self._knowledge(library, self.recipe.get(library, []))
                 for binary in self.facts.binaries:
                     if binary.identity in self.graphs:
-                        self.instances += link(binary, self.graphs[binary.identity], known)
+                        self.instances += link(binary, self.graphs[binary.identity], known, places[binary.identity])
             files = {binary.identity: {binary.name, str(self.graphs[binary.identity].meta["soname"] or binary.name)}
                      for binary in self.facts.binaries if binary.identity in self.graphs}
             provide_versions(self.instances, files, self.copies)
+            inside = {key: place.library_modules() for key, place in places.items()}
+            for item in self.instances:
+                inside[item.binary] |= item.modules
+            self.modules = {key: frozenset(modules) for key, modules in inside.items()}
             self.instances += self._not_in_a_binary()
             unknown: dict[str, list[str]] = {}
             for item in self.instances:
@@ -355,7 +362,8 @@ class _Analysis:
         rows = []
         for copy in self.copies:
             if copy.compiled and copy.version and copy.identity not in held:
-                rows.append(Instance(copy.library, "", NO_ANSWER, version=copy.version, version_state=copy.version_state,
+                rows.append(Instance(copy.library, "", NO_ANSWER, version=copy.version,
+                                     version_state=FROM_COPY if copy.version_state == PROVEN else copy.version_state,
                                      version_reason="compiled copy", copy=copy.identity, copy_reason="compiled", evidence=copy.evidence[:3],
                                      gaps=[NOT_IN_BINARY] if self.graphs else ["no_binary_to_check"]))
         return rows
@@ -391,6 +399,7 @@ class _Analysis:
             for instance in self.instances:
                 if not instance.version or not _assessed(instance):
                     continue
+                skipped = 0
                 copy = copies.get(instance.copy)
                 if copy is not None and copy.identity not in self.releases:
                     self.releases[copy.identity] = compare_release(copy, self.capture, self.options.releases)
@@ -403,8 +412,14 @@ class _Analysis:
                                            [item for item in self.patterns.get(cve, ()) if item["library"] == instance.library])
                         checked[key] = named, code_check(cve, copy, self.capture, self.patterns, named)
                     named, code = checked[key]
+                    if instance.linkage == HEADERS_ONLY and not self._inline_code(instance, named):
+                        skipped += 1
+                        continue
                     row["items_out"] += named["level"] == FUNCTION
                     drafts.append((instance, copy, match, named, code, self._task(instance, copy, named)))
+                if skipped:
+                    self.facts.gap("headers_only_not_assessed", f"{instance.library} {instance.version} in {instance.binary}",
+                                   f"only headers of it were used; {skipped} CVEs whose function isn't known or isn't in this binary have no row")
         traces = self._walks({task for *_rest, task in drafts if task is not None})
         with self.steps.step("score") as row:
             row["items_in"] = len(drafts)
@@ -436,8 +451,14 @@ class _Analysis:
                 return False
             if instance.provider and graph.store.execute("SELECT 1 FROM import WHERE symbol=? LIMIT 1", (name,)).fetchone():
                 return True
-            return bool(copy is None and instance.linkage in CONTAINS and graph.functions_named(name))
+            return bool(copy is None and instance.linkage in CONTAINS and graph.plain_functions([name]))
         return exists
+
+    def _inline_code(self, instance: Instance, named: Mapping) -> bool:
+        """Whether a header left the vulnerable function in this binary."""
+        names = [item["name"] for item in named["functions"]] if named["level"] == FUNCTION else []
+        graph = self.graphs[instance.binary]
+        return bool(names) and bool(graph.plain_functions(names) or any(name in graph.inlined(name) for name in names))
 
     def _file_functions(self, copy: Copy | None) -> Callable[[str], list[str]]:
         def functions(path: str) -> list[str]:
@@ -462,7 +483,13 @@ class _Analysis:
                 functions += (row[0] for row in graph.store.execute("SELECT DISTINCT symbol FROM import WHERE library=? COLLATE NOCASE", (instance.provider,)))
         if not functions:
             return None
-        return Task(instance.binary, instance.library, copy.root if copy else "", tuple(sorted(set(functions))), instance.linkage, instance.provider)
+        return Task(instance.binary, instance.library, copy.root if copy else "", tuple(sorted(set(functions))), instance.linkage, instance.provider,
+                    tuple(sorted(instance.modules)), self._other_copies(instance))
+
+    def _other_copies(self, instance: Instance) -> tuple[int, ...]:
+        """Modules of the same binary that hold another copy of the library."""
+        others = (item.modules for item in self.instances if item is not instance and item.binary == instance.binary and item.library == instance.library)
+        return tuple(sorted(frozenset().union(*others) - instance.modules)) if instance.modules else ()
 
     def _walks(self, tasks: set[Task]) -> dict[Task, dict]:
         with self.steps.step("call_trees") as row:
@@ -472,11 +499,11 @@ class _Analysis:
                                for binary in self.facts.binaries if binary.identity in self.graphs},
                               {binary.identity: str(binary.path) for binary in self.facts.binaries if binary.identity in self.graphs},
                               str(self.source_path) if self.source_path else None, self.library_names,
-                              {copy.root: copy.library for copy in self.copies}, self.facts.entries, self.options.max_paths)
+                              {copy.root: copy.library for copy in self.copies}, self.facts.entries, self.options.max_paths, self.modules)
             facts_key = _digest(ANALYSIS_VERSION, json.dumps([sorted(self.graph_keys[key] + key for key in self.graph_paths), self.source_key,
                                                            sorted(self.library_names.items()), sorted(context.roots.items()),
                                                            [[entry.path, entry.line, entry.tag, entry.name] for entry in context.entries],
-                                                           self.options.max_paths]))
+                                                           self.options.max_paths, sorted((key, sorted(value)) for key, value in self.modules.items())]))
             found: dict[Task, dict] = {}
             waiting = []
             files = {task: self.options.cache / "walks" / f"{_digest(facts_key, _task_id(task))}.json" for task in tasks}
@@ -622,6 +649,7 @@ _BINARY_GAPS = {
 }
 _EVIDENCE_SOURCES = {"library_functions": "binary_symbols", "pdb_module": "pdb_modules", "import_table": "import_tables",
                      "delay_import_table": "import_tables", "string": "version_strings", "link_command": "link_commands",
+                     "library_file": "library_files", "headers": "pdb_headers",
                      "file_name_and_loader": "run_time_loading"}
 
 
@@ -629,7 +657,7 @@ def _assessed(item: Instance) -> bool:
     """Instances that get their own rows. An importing binary refers to the library file that is checked itself."""
     if item.provided_by:
         return False
-    return item.linkage in LINKED or not item.binary or item.linkage == STRING_ONLY and bool(item.gaps)
+    return item.linkage in LINKED or item.linkage == HEADERS_ONLY or not item.binary or item.linkage == STRING_ONLY and bool(item.gaps)
 
 
 def _shown(item: Instance) -> bool:
@@ -653,7 +681,8 @@ def _digest(*parts: str) -> str:
 
 
 def _task_id(task: Task) -> str:
-    return "trace-" + _digest(task.binary, task.library, task.root, "\n".join(task.functions), task.linkage, task.provider)[:24]
+    return "trace-" + _digest(task.binary, task.library, task.root, "\n".join(task.functions), task.linkage, task.provider,
+                               repr(task.modules), repr(task.other_copies))[:24]
 
 
 def _example(trace: Mapping | None) -> dict | None:
@@ -662,7 +691,7 @@ def _example(trace: Mapping | None) -> dict | None:
     if not found:
         return None
     side, path = min(found, key=lambda item: (item[1]["starts_at"] != "input", item[1]["starts_at"] != "program_start",
-                                              item[1]["weakest_edge"] in ("inferred", "ambiguous"), item[0] != "binary"))
+                                              item[1]["weakest_edge"] in ("inferred", "ambiguous", "folded"), item[0] != "binary"))
     return {"from": side, "starts_at": path["starts_at"], "weakest_edge": path["weakest_edge"], "agreement": path.get("agreement"),
             "functions": [step["function"] for step in path["steps"]]}
 

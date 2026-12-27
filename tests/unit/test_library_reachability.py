@@ -48,7 +48,7 @@ def test_each_cve_gets_the_status_that_the_evidence_supports(product: Path, tmp_
     # Reached from the packet handler through the driver table, in the binary and in the source.
     row = rows["CVE-2099-0001", "arena_client"]
     assert row["status"] == "reachable_attacker_input", row["reason"]
-    assert row["linkage"] == "static_lib" and row["version"] == "2.4.0" and row["version_state"] == "proven"
+    assert row["linkage"] == "static_lib" and row["version"] == "2.4.0" and row["version_state"] == "from_source_copy"
     assert row["example_path"]["functions"][-1] == "Load_SBit_Png"
     assert "Chat_OnPacket" in row["example_path"]["functions"]
     assert row["score"]["cvss_base"] == 8.8 and row["score"]["epss"]["score"] == 0.4 and row["score"]["kev"]

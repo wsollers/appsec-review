@@ -90,6 +90,7 @@ class Image:
     entry: int = 0
     debug_id: str = ""
     soname: str = ""
+    version: dict[str, str] = field(default_factory=dict)
     has_symbols: bool = False
     gaps: list[str] = field(default_factory=list)
 
@@ -181,6 +182,7 @@ def _pe(path: Path, data: mmap.mmap) -> Image:
     if machine == 0x8664:
         _pe_functions(image, *directory(3))
         _pe_relocations(image, *directory(5))
+    _pe_version(image, *directory(2))
     _pe_debug(image, *directory(6))
     image.managed = directory(14)[0] != 0
     if image.managed:
@@ -291,6 +293,21 @@ def _pe_relocations(image: Image, rva: int, size: int) -> None:
                 if len(target) == 8:
                     image.pointers.add(slot, int.from_bytes(target, "little") - image.base)
         at += block
+
+
+def _pe_version(image: Image, rva: int, size: int) -> None:
+    """The texts of the version resource. Its keys are unique enough to find them without walking the resource tree."""
+    raw = image.read(rva, size) if rva else b""
+    at = raw.find("VS_VERSION_INFO".encode("utf-16-le"))
+    block = raw[at:at + 8192] if at >= 0 else b""
+    for key in ("ProductName", "ProductVersion", "FileVersion"):
+        wanted = (key + "\0").encode("utf-16-le")
+        place = block.find(wanted)
+        if place >= 4 and struct.unpack_from("<H", block, place - 4)[0]:
+            rest = block[place + len(wanted):]
+            text = rest[:len(rest) // 2 * 2].decode("utf-16-le", "ignore").lstrip("\0").split("\0", 1)[0].strip()
+            if text:
+                image.version[key] = text[:120]
 
 
 def _pe_debug(image: Image, rva: int, size: int) -> None:

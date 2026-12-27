@@ -145,6 +145,7 @@
               "dynamic_import",
               "delay_load",
               "runtime_load",
+              "headers_only",
               "recipe_only",
               "string_only",
               "not_linked",
@@ -160,6 +161,7 @@
           "version_state": {
             "enum": [
               "proven",
+              "from_source_copy",
               "guessed",
               "weak",
               "unknown"
@@ -462,6 +464,14 @@
             "type": "integer",
             "minimum": 0
           }
+        },
+        "unknown_reasons": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "description": "Rows with present_reachability_unknown by what stopped the answer."
         },
         "confidence": {
           "type": "object",

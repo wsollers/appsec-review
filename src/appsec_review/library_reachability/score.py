@@ -8,7 +8,7 @@ from .analysis import ABSENT, FOUND, INLINED, MAYBE_INLINED
 from .ends import SHOWN
 from .functions import FUNCTION
 from .inventory import PROVEN
-from .linkage import CONTAINS, Instance
+from .linkage import CONTAINS, STRING_ONLY, Instance
 
 ATTACKER, UNPROVEN, TRUSTED = "reachable_attacker_input", "reachable_input_unproven", "reachable_trusted_input"
 PRESENT, CODE_ABSENT, NOT_PRESENT, FIXED = "present_reachability_unknown", "version_match_code_absent", "not_present", "fixed"
@@ -16,7 +16,7 @@ STATUSES = (ATTACKER, UNPROVEN, TRUSTED, PRESENT, CODE_ABSENT, NOT_PRESENT, FIXE
 NOT_IN_BINARY = "compiled_but_in_no_checked_binary"
 REACHABLE = frozenset((ATTACKER, UNPROVEN, TRUSTED))
 _LEVELS = ("low", "medium", "high")
-_UNSURE = frozenset(("inferred", "ambiguous"))
+_UNSURE = frozenset(("inferred", "ambiguous", "folded"))
 
 
 def _has_path(trace: Mapping | None, *, source: bool = False) -> bool:
@@ -41,19 +41,24 @@ def judge(instance: Instance, details: Mapping, code: Mapping, trace: Mapping | 
         limits.append((1, "the build recipe links it only when: " + "; ".join(instance.conditions[:4])))
     if not instance.binary and NOT_IN_BINARY in instance.gaps:
         return _verdict(PRESENT, "it was compiled, but no binary that was checked contains it", [*limits, (0, "no binary")],
-                        library_reached=_has_path(source, source=True))
+                        library_reached=_has_path(source, source=True), unknown_because="in_no_checked_binary")
+    if instance.linkage == STRING_ONLY:
+        return _verdict(PRESENT, "the binary has a text of the library, but none of its functions could be found", [*limits, (0, "no function to follow")],
+                        unknown_because="only_a_string")
     if details["level"] != FUNCTION:
         reached = _has_path(binary) or _has_path(source, source=True)
         reason = ("the advisory names only a file" if details["level"] == "file" else "no vulnerable function is known") + (
             "; product code calls into " + ("that file" if details["level"] == "file" else "the library") if reached else "")
-        return _verdict(PRESENT, reason, [*limits, (0, "no function to follow")], library_reached=reached)
+        return _verdict(PRESENT, reason, [*limits, (0, "no function to follow")], library_reached=reached,
+                        unknown_because="only_a_file_named" if details["level"] == "file" else
+                        "no_function_known_but_library_called" if reached else "no_function_known")
     where = (trace or {}).get("where", {})
-    if where and all(value == ABSENT for value in where.values()) and instance.linkage in CONTAINS and instance.functions_found:
+    if where and all(value == ABSENT for value in where.values()) and instance.linkage in CONTAINS:
         return _verdict(NOT_PRESENT, f"complete symbols of this binary hold neither {', '.join(sorted(where))} nor an inlined copy", limits)
     if details["only_if_called_not_found"]:
         text = "only programs that call this are affected, and it wasn't found: " + ", ".join(details["only_if_called_not_found"])
         if not details["only_if_called"]:
-            return _verdict(PRESENT, text, [*limits, (0, "no function to follow")])
+            return _verdict(PRESENT, text, [*limits, (0, "no function to follow")], unknown_because="caller_condition_not_found")
         limits.append((1, text))
     if any(item["confidence"] != "high" for item in details["functions"]):
         limits.append((1, "the function name was taken from a word in the description"))
@@ -65,8 +70,13 @@ def judge(instance: Instance, details: Mapping, code: Mapping, trace: Mapping | 
         limits.append((1, "linkage has gaps: " + ", ".join(sorted(instance.gaps))))
     seen_binary, seen_source = _has_path(binary), _has_path(source, source=True)
     if not (seen_binary or seen_source):
+        shared = next((side for side in (binary, source) if side and side["shared_address_only"]), None)
+        if shared:
+            return _verdict(PRESENT, "calls only reach an address that the linker gave to several functions with the same code, so they may mean another one; "
+                            "calls through unknown pointers can't be excluded", [*limits, (0, "no path")], unknown_because="shared_address_only")
         why = f"no caller of {', '.join(sorted(where)[:3])} outside the library was found" if binary or source else "neither the binary nor the source could be followed"
-        return _verdict(PRESENT, f"{why}; calls through unknown pointers can't be excluded", [*limits, (0, "no path")])
+        return _verdict(PRESENT, f"{why}; calls through unknown pointers can't be excluded", [*limits, (0, "no path")],
+                        unknown_because="no_caller_found" if binary or source else "not_followed")
     if seen_binary:
         weakest = _best_edge(binary)
         if weakest in _UNSURE:

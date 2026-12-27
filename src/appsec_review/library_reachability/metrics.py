@@ -53,6 +53,7 @@ def collect(instances: Sequence[Instance], copies: Sequence[Copy], libraries: Se
                   "compared": agreement,
                   "ending_without_known_caller": sum(trace["ends_without_caller"] for _side, trace in sides)},
         "statuses": {name: sum(row["status"] == name for row in rows) for name in STATUSES},
+        "unknown_reasons": _counts(row["unknown_because"] for row in rows if row["status"] == PRESENT),
         "confidence": _counts(row["confidence"] for row in rows),
         "answered_share": round(answered / len(rows), 4) if rows else None,
         "gaps": _counts(item.name for item in facts.gaps),
