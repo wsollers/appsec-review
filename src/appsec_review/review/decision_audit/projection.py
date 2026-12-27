@@ -126,6 +126,8 @@ class _Projector:
     def __init__(self, inputs: ProjectionInputs, settings: DecisionAuditSettings, directory: str):
         self.i, self.settings, self.directory = inputs, settings, directory
         self.records: list[c.Product] = []
+        self.decisions_of: dict[str | None, list[c.DecisionRecord]] = defaultdict(list)
+        self.verifications_of: dict[str | None, list[c.VerificationRecord]] = defaultdict(list)
         self.unavailable_decisions = 0
         self.unavailable_verifications = 0
         self.unavailable_proposal_membership = False
@@ -229,6 +231,10 @@ class _Projector:
         if self.projected_bytes > self.settings.max_input_bytes:
             raise AuditUnavailable("max_input_bytes:projected_output")
         self.records.append(record)
+        if isinstance(record, c.DecisionRecord):
+            self.decisions_of[record.context.subject.claim_id.value].append(record)
+        elif isinstance(record, c.VerificationRecord):
+            self.verifications_of[record.context.subject.claim_id.value].append(record)
         return record
 
     def subject(self, *, lead: str | None = None, proposal: str | None = None, claim: str | None = None,
@@ -743,11 +749,9 @@ class _Projector:
                                    finding=body["finding_package_id"], round_index=row["round"])
             self.decision(subject, c.Stage.PUBLICATION, body["state"],
                           sources=(finding.ref(body["finding_package_id"]),), reason=c.ReasonCode.PUBLICATION_POLICY)
-            decisions = tuple(c.RecordRef.of(item) for item in self.records if isinstance(item, c.DecisionRecord)
-                              and item.context.subject.claim_id.value == identity)
-            verifications = [item for item in self.records if isinstance(item, c.VerificationRecord)
-                             and item.context.subject.claim_id.value == identity]
-            verifications.sort(key=lambda item: (item.existing_r6_passed.value is not True, item.record_id))
+            decisions = tuple(map(c.RecordRef.of, self.decisions_of[identity]))
+            verifications = sorted(self.verifications_of[identity],
+                                   key=lambda item: (item.existing_r6_passed.value is not True, item.record_id))
             if len(decisions) > c.MAX_INLINE_REFERENCES:
                 raise AuditUnavailable("decision_basis_reference_limit")
             self.add(c.DecisionBasisRecord(

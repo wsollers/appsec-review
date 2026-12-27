@@ -145,27 +145,24 @@ def _object(pairs):
 
 
 class BoundReader:
-    """Hash exact bytes once per pin; all reads share the configured aggregate budget."""
+    """Hash exact bytes per pin; all files share the configured aggregate budget.
+
+    Only a file's digest and size are kept. A repeated read takes and checks the bytes again.
+    """
 
     def __init__(self, run_root: Path, settings: DecisionAuditSettings):
         self.root = Path(run_root).absolute()
         self.remaining = settings.max_input_bytes
-        self.cache: dict[str, tuple[str, bytes]] = {}
+        self.sizes: dict[str, tuple[str, int]] = {}
 
     def read(self, reference: Mapping[str, Any], *, namespace: str | None = None) -> bytes:
         path, digest = reference.get("path"), reference.get("sha256")
         if not isinstance(path, str) or not isinstance(digest, str) or len(digest) != 64:
             raise IntegrityError("malformed audit input reference")
-        if path in self.cache:
-            previous, data = self.cache[path]
-            if previous != digest:
-                raise IntegrityError("conflicting audit input hashes")
-            if "size_bytes" in reference and (type(reference["size_bytes"]) is not int
-                                              or reference["size_bytes"] != len(data)):
-                raise IntegrityError("audit input size differs from its reference")
-            if namespace is not None and current() is not None:
-                consume_named(self.root, self.root / path, namespace=namespace, expected_sha256=digest)
-            return data
+        known = self.sizes.get(path)
+        if known is not None and known[0] != digest:
+            raise IntegrityError("conflicting audit input hashes")
+        allowed = self.remaining if known is None else known[1]
         with _directory(self.root, path) as (parent, name):
             descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
             with os.fdopen(descriptor, "rb") as stream:
@@ -173,18 +170,19 @@ class BoundReader:
                 if not stat.S_ISREG(info.st_mode):
                     raise IntegrityError("audit input is not a regular file")
                 # A read of the whole allowance would reserve that much memory before the first byte.
-                data = stream.read(min(self.remaining, info.st_size) + 1)
-        if len(data) > self.remaining:
+                data = stream.read(min(allowed, info.st_size) + 1)
+        if known is None and len(data) > allowed:
             raise AuditUnavailable("max_input_bytes")
         if hashlib.sha256(data).hexdigest() != digest:
             raise IntegrityError("audit input bytes changed after acceptance")
         if "size_bytes" in reference and (type(reference["size_bytes"]) is not int
                                           or reference["size_bytes"] != len(data)):
             raise IntegrityError("audit input size differs from its reference")
-        self.remaining -= len(data)
+        if known is None:
+            self.remaining -= len(data)
+            self.sizes[path] = (digest, len(data))
         if namespace is not None and current() is not None:
             consume_named(self.root, self.root / path, namespace=namespace, expected_sha256=digest)
-        self.cache[path] = (digest, data)
         return data
 
     def json(self, reference: Mapping[str, Any], *, namespace: str | None = None) -> Mapping[str, Any]:
@@ -235,26 +233,33 @@ def publish_bundle(*, run_root: Path, attempt_root: Path, origin: c.Origin,
     if len(records) + sum(len(rows) for rows in continuations.values()) > settings.max_records:
         raise AuditUnavailable("max_records")
     shards: dict[str, tuple[c.Product, ...]] = {}
+    payloads: dict[str, bytes] = {}
     refs = []
     for kind, cls in ((c.ProductKind.DECISION, c.DecisionRecord),
                       (c.ProductKind.VERIFICATION, c.VerificationRecord),
                       (c.ProductKind.BASIS, c.DecisionBasisRecord)):
-        group: list[c.Product] = []
+        group: list[tuple[c.Product, c.Encoded]] = []
         size = 0
 
         def finish() -> None:
             path = f"{directory}/{kind}/{len(shards):06d}.jsonl"
-            shards[path] = tuple(group)
-            refs.append(c.make_shard(path, group))
+            shards[path] = tuple(record for record, _ in group)
+            refs.append(c.shard_of(path, (item for _, item in group)))
+            payloads[path] = b"".join(item.line for _, item in group)
 
-        for record in sorted((item for item in records if isinstance(item, cls)), key=lambda item: item.record_id):
-            length = len(c.canonical_bytes(record))
+        # A record computes its identity and its line anew on every request, so each is asked for once.
+        rows = sorted(((record, c.encoded(record)) for record in records if isinstance(record, cls)),
+                      key=lambda pair: pair[1].ref.record_id, reverse=True)
+        while rows:
+            # Taken off the list, so that a line is not held next to the payload it became part of.
+            record, item = rows.pop()
+            length = len(item.line)
             if length > settings.shard_bytes:
                 raise AuditUnavailable("record_exceeds_shard_bytes")
             if group and (len(group) >= settings.shard_records or size + length > settings.shard_bytes):
                 finish()
                 group, size = [], 0
-            group.append(record)
+            group.append((record, item))
             size += length
         if group:
             finish()
@@ -262,7 +267,6 @@ def publish_bundle(*, run_root: Path, attempt_root: Path, origin: c.Origin,
     reference = c.ManifestRef.of(directory + "/manifest.json", manifest)
     c.validate_bundle(manifest, shards, expected_origin=origin, manifest_reference=reference,
                       continuations=continuations)
-    payloads = {path: b"".join(c.canonical_bytes(row) for row in rows) for path, rows in shards.items()}
     for record in records:
         for ref in record.context.continuations:
             if not ref.path.startswith(directory + "/continuations/") or not ref.path.endswith(".jsonl"):

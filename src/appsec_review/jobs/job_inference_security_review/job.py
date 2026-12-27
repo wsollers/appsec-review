@@ -2011,6 +2011,10 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             scores=unit.output("scoring.score_claims")["artifact"], triage=triage_out["artifact"],
             additional_expected_cells=chain_cells(unit),
             verification_inputs=(config_ref, unit.output("scope.accept_manifest")["artifact"]))
+        # The audit reads the published files itself: none of these documents is held next to its copy.
+        del (merged, completeness_doc, adjudications, merged_doc, scores, documents, verified_chain_manifest,
+             hunt_packages, lead_packages, matrix, triage_doc, lanes_docs, briefs, candidates, excluded_doc,
+             sast_terminal_doc)
         audit_gap = False
         try:
             published_audit = audit.publish_decision_audit(

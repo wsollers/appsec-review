@@ -12,6 +12,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 import hashlib
+import io
 import json
 from pathlib import Path
 import struct
@@ -591,11 +592,41 @@ def merge_shards(paths: Iterable[Path]) -> MergedLedger:
         if stream in streams:
             raise IntegrityError(f"ledger stream appears in more than one shard: {stream}")
         streams.add(stream)
+    return MergedLedger(_in_order(paths, keys), tuple(sorted(streams)))
+
+
+def _in_order(paths: Sequence[Path], keys: list[bytes]) -> LedgerEvents:
     keys.sort()
     events = LedgerEvents(FileSet(paths), (_PLACE.unpack_from(key, len(key) - _PLACE.size) for key in keys))
     keys.clear()
     events.head = _lines_sha256(map(_content_line, events.raws()))
-    return MergedLedger(events, tuple(sorted(streams)))
+    return events
+
+
+def published_events(path: Path, ledger: bytes) -> LedgerEvents:
+    """The events of a published ledger, given with its bytes: every stream in it is verified.
+
+    Like the events of :func:`merge_shards` they stay in the file, and each is read when it is used.
+    """
+    keys: list[bytes] = []
+    streams: dict[str, list[tuple[int, int, int]]] = defaultdict(list)
+    offset = 0
+    for index, line in enumerate(io.BytesIO(ledger)):
+        event = json.loads(line)
+        if canonical_json(event) != line:
+            raise IntegrityError(f"ledger event {index} is not canonical: {path}")
+        try:
+            streams[event["stream"]].append((event["sequence"], offset, len(line)))
+            keys.append(_packed_key(event, line) + _PLACE.pack(0, offset, len(line), row_check(line)))
+        except (AttributeError, KeyError, OverflowError, TypeError, ValueError) as exc:
+            raise IntegrityError("ledger event body is malformed") from exc
+        offset += len(line)
+    for places in streams.values():
+        check = _EventCheck()
+        for _sequence, start, length in sorted(places):
+            line = ledger[start:start + length]
+            check.add(json.loads(line), line)
+    return _in_order([path], keys)
 
 
 # Projection.

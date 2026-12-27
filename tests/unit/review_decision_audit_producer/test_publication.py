@@ -1,7 +1,9 @@
+from collections import Counter
 from dataclasses import replace
 import hashlib
 import json
 import os
+import tracemalloc
 
 import pytest
 
@@ -106,6 +108,22 @@ def test_input_total_bound_cache_and_size(tmp_path):
         reader.read({**reference(first), "size_bytes": False})
     with pytest.raises(IntegrityError, match="size"):
         BoundReader(tmp_path, DecisionAuditSettings()).read({**reference(first), "size_bytes": 1})
+
+
+def test_a_reader_keeps_no_contents_and_checks_them_again(tmp_path):
+    source = document(tmp_path, "first.json", {"data": "x" * 200_000})
+    reader = BoundReader(tmp_path, DecisionAuditSettings())
+    tracemalloc.start()
+    try:
+        size = len(reader.read(reference(source)))
+        kept, _ = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert size > 200_000 > 10 * kept
+    path = tmp_path / source.source.path
+    path.write_bytes(path.read_bytes().replace(b"x", b"y"))
+    with pytest.raises(IntegrityError, match="changed after acceptance"):
+        reader.read(reference(source))
 
 
 @pytest.mark.parametrize("ref", [{}, {"path": "file", "sha256": "short"}, {"path": 1, "sha256": "a" * 64}])
@@ -300,6 +318,23 @@ def test_output_and_descriptor_bytes_fit_remaining_consumer_budget_before_writes
         publish_bundle(run_root=f.root, attempt_root=f.attempt, origin=f.inputs.origin, settings=f.settings,
                        records=result.records, coverage=result.coverage, continuations={}, byte_budget=1)
     assert not (f.root / f.directory).exists()
+
+
+def test_each_record_is_encoded_once_to_write_and_once_to_verify(tmp_path, monkeypatch):
+    f = fixture(tmp_path)
+    result = f.project()
+    encodings = Counter()
+
+    def counted(value):
+        if isinstance(value, dict) and value.get("record_id") in identities:
+            encodings[value["record_id"]] += 1
+        return canonical_json(value)
+
+    identities = {record.record_id for record in result.records}
+    monkeypatch.setattr(c, "canonical_json", counted)
+    publish_bundle(run_root=f.root, attempt_root=f.attempt, origin=f.inputs.origin, settings=f.settings,
+                   records=result.records, coverage=result.coverage, continuations=result.continuations)
+    assert encodings == dict.fromkeys(identities, 2)
 
 
 def test_continuation_rows_count_toward_total_capacity(tmp_path):

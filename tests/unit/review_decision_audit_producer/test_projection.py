@@ -7,7 +7,7 @@ import pytest
 from appsec_review.config.inference_review import PocCandidateSettings
 from appsec_review.jobs.job_inference_security_review import stages
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
-from appsec_review.review.decision_audit import contracts as c
+from appsec_review.review.decision_audit import contracts as c, projection
 from appsec_review.review.decision_audit.projection import explanation, labelled_text, link, policy_sha256
 from appsec_review.review.decision_audit.publication import AuditUnavailable, publish_bundle
 from appsec_review.review.models import CellStatus, IntegrityError, Role
@@ -18,6 +18,29 @@ from .helpers import ROOT, document, fixture, digest
 
 def decisions(result, stage):
     return [row for row in result.records if isinstance(row, c.DecisionRecord) and row.stage == stage]
+
+
+def test_a_finding_reads_only_the_records_of_its_own_claim(tmp_path, monkeypatch):
+    class Records(list):
+        def __iter__(self):
+            raise AssertionError("a finding read the records of the whole review")
+
+    claims = projection._Projector.claims
+
+    def without_full_reads(projector):
+        projector.records = Records(projector.records)
+        claims(projector)
+        projector.records = [projector.records[index] for index in range(len(projector.records))]
+
+    f = fixture(tmp_path)
+    expected = f.project()
+    monkeypatch.setattr(projection._Projector, "claims", without_full_reads)
+    result = f.project()
+    assert result == expected
+    basis = next(row for row in result.records if isinstance(row, c.DecisionBasisRecord))
+    assert set(basis.decisions) == {
+        c.RecordRef.of(row) for row in result.records if isinstance(row, c.DecisionRecord)
+        and row.context.subject.claim_id == basis.context.subject.claim_id}
 
 
 def test_real_adjudication_and_finding_bytes_are_unchanged(tmp_path):
