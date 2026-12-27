@@ -88,10 +88,10 @@ class _Model:
         return ModelResult({"schema": RESULT_SCHEMA, "items": items}, input_tokens=100, output_tokens=10)
 
 
-def _run(leads, model, *, admitted=None, sources=None, batch_size=4, shared=None, at_once=1, profile=PROFILE,
+def _run(leads, model, *, admitted=None, would_admit=None, sources=None, batch_size=4, shared=None, at_once=1, profile=PROFILE,
          **switches):
     return run_first_check(
-        leads, admitted or {}, settings=FirstCheckSettings(True, batch_size, **switches), profile=profile, infer=model,
+        leads, admitted or {}, would_admit=would_admit, settings=FirstCheckSettings(True, batch_size, **switches), profile=profile, infer=model,
         sources=sources or _Sources(), reference=None, guidance=GUIDANCE, schemas=SCHEMAS, shared=shared,
         slots=lambda _live, _waiting: at_once)
 
@@ -892,6 +892,25 @@ def test_leads_with_the_same_statement_are_asked_once_and_each_gets_a_row() -> N
     next(row for row in astray["leads"] if row["lead_id"] == "lead-a")["same_as"] = "lead-c"
     with pytest.raises(FirstCheckAccountingError):
         check_accounting(astray, list(rows))
+
+
+def test_a_lead_that_admission_takes_is_asked_once_with_its_twin_and_keeps_its_own_reasons() -> None:
+    twins = [replace(_lead("lead-a", "info"), message="same remark"),
+             replace(_lead("lead-b", "medium"), message="same remark", scanner="tool-opengrep"), _lead("lead-c", "high")]
+    model = _Model(lambda _lead_id, _stage: "does_not_look_real")
+    reasons = {"lead-a": ["assessed_severity"], "lead-b": ["assessed_severity"]}
+
+    outcome = _run(twins, model, admitted={"lead-c": ["reported_severity"]}, would_admit=reasons, check_admitted="assessed")
+
+    assert [lead_id for _stage, lead_ids in model.asked for lead_id in lead_ids] == ["lead-b"]
+    rows = {row["lead_id"]: row for row in outcome.document["leads"]}
+    assert {lead_id: (row["state"], row.get("same_as"), row.get("would_admit")) for lead_id, row in rows.items()} == {
+        "lead-a": ("does_not_look_real", "lead-b", ["assessed_severity"]),
+        "lead-b": ("does_not_look_real", None, ["assessed_severity"]), "lead-c": ("admitted_without_check", None, None)}
+    assert outcome.document["counts"]["checked_before_review"] == 2
+    assert outcome.document["settings"]["check_admitted"] == "assessed"
+    with pytest.raises(FirstCheckAccountingError, match="not both"):
+        _run(twins, model, admitted=reasons, would_admit=reasons)
 
 
 def test_file_texts_are_shared_by_scanners_and_dropped_by_size() -> None:

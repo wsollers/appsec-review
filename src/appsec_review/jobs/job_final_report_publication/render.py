@@ -290,7 +290,7 @@ def _truncation_banner_lines(funnel: Mapping[str, Any]) -> list[str]:
         f"adjudication judge mode {code(jmode_str)}{judge_suffix}.",
         f"> - Skipped & capped counts: skipped medium leads {code(_fmt_funnel_int(trunc.get('skipped_medium_leads')))}, "
         f"skipped low leads {code(_fmt_funnel_int(trunc.get('skipped_low_leads')))}, "
-        f"severity-policy skips {code(_fmt_funnel_int(trunc.get('skipped_severity_policy_total')))}, "
+        f"left out by severity policy or first check {code(_fmt_funnel_int(trunc.get('skipped_severity_policy_total')))}, "
         f"excluded out-of-scope observations {code(_fmt_funnel_int(trunc.get('excluded_observations_total')))}, "
         f"budget-truncated packages {code(_fmt_funnel_int(trunc.get('truncated_packages_count')))}, "
         f"capped remediation candidates {code(_fmt_funnel_int(trunc.get('capped_remediation_candidates')))}.",

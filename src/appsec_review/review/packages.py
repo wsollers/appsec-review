@@ -3,7 +3,8 @@
 Lane A: every accepted lead of every family whose normalized reported severity is in the admitted
 list (default critical, high, unknown), and every KEV-listed advisory lead when
 ``admit_kev`` is set, gets exactly one ``finding_lead`` package, including suppressed and
-duplicate leads; each lead records its ``admission_reasons``. Lane B: ranked review units above
+duplicate leads; each lead records its ``admission_reasons``. With ``first_check.check_admitted`` the first check
+may set such a lead aside; its answer is then the residual coverage. Lane B: ranked review units above
 the cutoff get ``hunt`` packages whose lead menus list every lead in the unit, partitioned and never
 truncated. Lane A leads carry the bounded ``advisory_context``; hunt-menu leads carry the compact
 ``advisory_summary``; every lead with a CWE carries ``weaknesses`` blocks (CWE id, name,
@@ -594,15 +595,34 @@ def severity_admission(lead: Lead, settings: PackageSettings) -> list[str]:
 
 
 def admission_reasons(lead: Lead, settings: PackageSettings) -> list[str]:
-    """Why lane A admits ``lead``: reported and/or assessed severity, a KEV listing, the first check, or nothing."""
+    """Why lane A admits ``lead``: reported and/or assessed severity, a KEV listing, the first check, or nothing.
+
+    A lead that was checked although its severity qualifies (``first_check_first``) has both reasons when the check
+    lets it through, and none when it does not.
+    """
     reasons = severity_admission(lead, settings)
     if settings.admit_kev and lead.kev_listed is True:
         reasons.append("kev_listed")
-    if lead.first_check in FIRST_CHECK_REASONS:         # only leads the rules above leave out are checked
+    elif reasons and lead.first_check in FIRST_CHECK_RESIDUALS:
+        return []
+    if lead.first_check in FIRST_CHECK_REASONS:
         reasons.append(FIRST_CHECK_REASONS[lead.first_check])
     if not reasons and settings.exploration_enabled and lead.effective_severity in {"medium", "low"}:
         reasons.append("exploration_reserve")
     return reasons
+
+
+def first_check_first(lead: Lead, settings: PackageSettings, check_admitted: str) -> bool:
+    """Whether ``first_check.check_admitted`` wants ``lead``, which admission takes, checked before its review.
+
+    ``assessed``: the assessed severity alone admits it, and its scanner reported a known severity that does not.
+    ``all``: any reason admits it. A KEV-listed lead always goes to the review directly.
+    """
+    if check_admitted == "none" or lead.kev_listed is True:
+        return False
+    return check_admitted == "all" or (
+        severity_admission(lead, settings) == ["assessed_severity"]
+        and lead.reported_severity not in {"unknown", *settings.admit_severities})
 
 
 def reviewable_leads(collection: LeadCollection) -> list[Lead]:
@@ -617,6 +637,7 @@ def admitted_leads(collection: LeadCollection, settings: PackageSettings) -> lis
     urgent = [lead for lead in leads
               if admission_reasons(lead, settings) and admission_reasons(lead, settings) != ["exploration_reserve"]]
     populations = [sorted((lead for lead in leads if lead.effective_severity == severity
+                           and lead.first_check not in FIRST_CHECK_RESIDUALS
                            and admission_reasons(lead, settings) == ["exploration_reserve"]),
                           key=lambda lead: lead.observation_id) for severity in ("medium", "low")]
     exploratory = [lead for pair in zip_longest(*populations) for lead in pair if lead is not None]
@@ -4935,6 +4956,22 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
     reviewed_groups = reviewed_patterns(collection.repeated_patterns, admitted_ids)
     represented_by = {member: representatives[0]
                       for pattern, representatives in reviewed_groups for member in pattern.members}
+    # The other sites of a group whose representatives the first check set aside share that answer; no severity rule
+    # leaves them out.
+    set_aside: dict[str, Lead] = {}
+    lead_of = {lead.observation_id: lead for lead in collection.leads}
+    for pattern in collection.repeated_patterns:
+        checked = next((lead_of[lead_id] for lead_id in pattern.representatives
+                        if lead_of[lead_id].first_check in FIRST_CHECK_RESIDUALS), None)
+        members = [lead_id for lead_id in pattern.members if severity_admission(lead_of[lead_id], settings)]
+        if checked is None or not members or not admitted_ids.isdisjoint(pattern.representatives):
+            continue
+        set_aside.update(dict.fromkeys(members, checked))
+        assembler.extra_gaps.append(ScopeGap(
+            "repeated_patterns", pattern.group_id, "partial",
+            f"{pattern.statement}; {pattern.scanner} {pattern.rule_id}: {pattern.shape}; the first check took none of "
+            f"its {len(pattern.representatives)} representative(s) further, and its {len(members)} other site(s) were "
+            "not checked themselves; excluded-leads.json lists every site"))
     assembler.extra_gaps.extend(
         ScopeGap("repeated_patterns", pattern.group_id, "partial",
                  f"{pattern.statement}; {pattern.scanner} {pattern.rule_id}: {pattern.shape}; "
@@ -5039,9 +5076,11 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
             *({"lead_id": lead.observation_id, "effective_severity": lead.effective_severity,
                "reported_severity": lead.reported_severity, "assessed_severity": lead.assessed_value,
                "status": "admitted" if lead.observation_id in admitted_ids else "not_admitted",
-               "reasons": admission_reasons(lead, settings),
+               "reasons": [] if lead.observation_id in set_aside else admission_reasons(lead, settings),
                "residual_coverage": "review_pending" if lead.observation_id in admitted_ids
                else REPEATED_PATTERN_RESIDUAL if lead.observation_id in represented_by
+               else FIRST_CHECK_RESIDUALS[set_aside[lead.observation_id].first_check]
+               if lead.observation_id in set_aside
                else FIRST_CHECK_RESIDUALS[lead.first_check] if lead.first_check in FIRST_CHECK_RESIDUALS
                else "exploration_reserve_cutoff" if admission_reasons(lead, settings)
                else "unassessed_unknown" if lead.effective_severity == "unknown"
@@ -5050,7 +5089,9 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
                    "canonical_lead_id": clustered_siblings[lead.observation_id][1]}
                   if lead.observation_id in clustered_siblings else {}),
                **({"canonical_lead_id": represented_by[lead.observation_id]}
-                  if lead.observation_id in represented_by else {})} for lead in collection.leads),
+                  if lead.observation_id in represented_by else {}),
+               **({"canonical_lead_id": set_aside[lead.observation_id].observation_id}
+                  if lead.observation_id in set_aside else {})} for lead in collection.leads),
             # Leads outside the review scope (T-165 dispositions, T-167 stylistic classes): not admitted
             # by scope, with the reason; the observation remains scanner coverage, never a gap.
             *({"lead_id": item.lead.observation_id, "effective_severity": item.lead.effective_severity,

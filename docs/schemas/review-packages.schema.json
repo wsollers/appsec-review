@@ -1681,7 +1681,13 @@
               "reported_severity",
               "assessed_severity",
               "kev_listed",
-              "exploration_reserve"
+              "exploration_reserve",
+              "first_check_looks_real",
+              "first_check_true_but_harmless",
+              "first_check_does_not_look_real",
+              "first_check_undecided",
+              "first_check_no_source",
+              "first_check_unchecked"
             ]
           },
           "minItems": 1,

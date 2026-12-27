@@ -1,4 +1,4 @@
-"""The first check: a cheap model's look at every in-scope lead that admission would leave out.
+"""The first check: a cheap model's look at in-scope leads before they are left out or get a full review.
 
 Severity admission (``review.packages.admission_reasons``) decides which leads get a review package. Before this
 step the other leads were only accounted for; nobody looked at them. The first check asks one bounded question about
@@ -22,6 +22,11 @@ each of them, is this real and could it matter, with the scanner's observation a
   it. A failure is never read as a rejection: the lead is admitted with the reason ``first_check_unchecked``. When the
   model is gone, at the start or partway, the model named by ``outage_fallback_model`` answers the remaining leads.
   Without one, or when that is gone too, the step fails (``LeadCheckOutageError``, ``check_reachable``).
+
+The setting ``check_admitted`` puts the same question about leads that admission takes: with ``assessed`` about those
+taken only for their assessed severity, which comes from a rule table or a CWE and not from a look at the place; with
+``all`` about every one but the KEV-listed. The answer decides in the same way, and ``would_admit`` in their row keeps
+the reasons for which admission would have taken them without it.
 
 Leads that make the same statement about the same line, as two scanners with one rule set do, are asked about once.
 Each of them has its own row, which names the lead that was asked (``same_as``) and the model that answered
@@ -560,17 +565,22 @@ def _gone(unreached: int, checked: int, stopped: str | None) -> bool:
 
 def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]], *, settings: FirstCheckSettings,
                     profile: Any, infer: Callable[..., Any], sources: LookSources, reference: CweReference | None,
-                    guidance: TriageGuidance, schemas: Any, shared: SharedArtifacts | None = None,
-                    budget: JobBudget | None = None, slots: Slots = model_slots, max_attempts: int = 2,
-                    retry_on_timeout: bool = False, retry_on_provider_error: bool = False,
-                    backoff_seconds: Sequence[int] = (), response_remediation_attempts: int | None = None) -> FirstCheckOutcome:
+                    guidance: TriageGuidance, schemas: Any, would_admit: Mapping[str, Sequence[str]] | None = None,
+                    shared: SharedArtifacts | None = None, budget: JobBudget | None = None, slots: Slots = model_slots,
+                    max_attempts: int = 2, retry_on_timeout: bool = False, retry_on_provider_error: bool = False,
+                    backoff_seconds: Sequence[int] = (),
+                    response_remediation_attempts: int | None = None) -> FirstCheckOutcome:
     """Check every lead of ``leads`` that ``admitted`` (lead id -> admission reasons) does not name.
 
+    ``would_admit`` holds the reasons of the leads that admission takes and that are checked first all the same.
     ``slots`` bounds the evidence reads and the requests that run at once (``lead_triage.run_queue``).
     """
     in_scope = sorted({lead.observation_id for lead in leads})
-    if len(in_scope) != len(leads) or not set(admitted) <= set(in_scope):
+    would_admit = would_admit or {}
+    if len(in_scope) != len(leads) or not {*admitted, *would_admit} <= set(in_scope):
         raise FirstCheckAccountingError("the first check needs each in-scope lead once, and admitted leads among them")
+    if not admitted.keys().isdisjoint(would_admit):
+        raise FirstCheckAccountingError("a lead is either admitted without a check or checked, not both")
     profiles = [profile]
     if settings.outage_fallback_model not in {"", profile.model}:
         profiles.append(replace(profile, model=settings.outage_fallback_model))
@@ -623,16 +633,18 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         if lead_id in admitted:
             return {"lead_id": lead_id, "state": FIRST_CHECK_ADMITTED, "reasons": list(admitted[lead_id])}
         asked_id = asked_for[statement_key(lead)]
+        before = {"would_admit": list(would_admit[lead_id])} if lead_id in would_admit else {}
         if asked_id == lead_id:
-            return results[lead_id]
+            return {**results[lead_id], **before}
         return {**results[asked_id], "lead_id": lead_id, "effective_severity": lead.effective_severity,
-                "same_as": asked_id}
+                "same_as": asked_id, **before}
 
     rows = [row_of(lead) for lead in sorted(leads, key=lambda lead: lead.observation_id)]
     states = Counter(row["state"] for row in rows)
     causes = Counter(row["gap"]["code"] for row in rows if row.get("gap"))
     counts = {"in_scope_leads": len(rows), **{state: states[state] for state in FIRST_CHECK_STATES},
-              "asked": len(first), "same_as_another_lead": sum(1 for row in rows if "same_as" in row),
+              "checked_before_review": len(would_admit), "asked": len(first),
+              "same_as_another_lead": sum(1 for row in rows if "same_as" in row),
               "answered_by_another_model": sum(1 for row in rows if row.get("answered_by") not in (None, profile.model)),
               "second_looks": len(second), "shortened": sum(1 for row in rows if row.get("shortened")),
               "reused_from_cache": sum(1 for entry in (*first.values(), *second.values()) if entry.origin == "cache"),
@@ -644,6 +656,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         "settings": {"batch_size": settings.batch_size, "max_function_lines": settings.max_function_lines,
                      "max_excerpt_lines": settings.max_excerpt_lines,
                      "max_context_lines": settings.max_context_lines,
+                     "check_admitted": settings.check_admitted,
                      "admit_undecided": settings.admit_undecided,
                      "admit_true_but_harmless": settings.admit_true_but_harmless,
                      "admit_not_real": settings.admit_not_real,

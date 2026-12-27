@@ -106,7 +106,8 @@ from appsec_review.review.packages import (
     resolve_sca_review_lens, verify_package_manifest,
 )
 from appsec_review.review.packages import (
-    GraphContext, admission_reasons, admitted_leads, rank_hunt_candidates, reviewable_leads, sorted_collection,
+    GraphContext, admission_reasons, admitted_leads, first_check_first, rank_hunt_candidates, reviewable_leads,
+    sorted_collection,
 )
 from appsec_review.review.references import load_cwe_reference
 from appsec_review.review.result_cache import cache_from_settings
@@ -682,7 +683,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
     # triage -------------------------------------------------------------------------------------
     def triage_leads(unit: UnitContext) -> Mapping[str, Any]:
         """Audited severity for leads the scanner left unknown (``review/lead_triage.py``), then the first check of
-        every lead that admission would leave out (``review/lead_first_check.py``).
+        every lead that admission would leave out or ``check_admitted`` names (``review/lead_first_check.py``).
 
         An undecided lead stays unknown, a lead without an answer is recorded as unchecked and still reviewed, each
         with a named gap. Only a first-check model that cannot be reached fails the job (``LeadCheckOutageError``),
@@ -743,19 +744,25 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
 
     def first_check(unit: UnitContext, collection, document: Mapping[str, Any], core: RetrievalCore,
                     turn: Mapping[str, Any]):
-        """The first check over the leads that the package step's own admission would leave out."""
+        """The first check over the leads that the package step's own admission would leave out, and over those it
+        takes and ``check_admitted`` wants checked before their review."""
         settings = _settings(unit)
         if document["enabled"]:         # an assessed severity can move a lead into or out of a repeated pattern
             collection = collect_leads(_scope(unit), assessments_from_document(document),
                                        filters=settings.lead_filters, exceptions=job_policy(unit))
         policy = PackageSettings.from_review_settings(settings)
-        admitted = {lead.observation_id: admission_reasons(lead, policy) for lead in admitted_leads(collection, policy)}
+        admitted: dict[str, list[str]] = {}
+        would_admit: dict[str, list[str]] = {}
+        for lead in admitted_leads(collection, policy):
+            check = first_check_first(lead, policy, settings.first_check.check_admitted)
+            (would_admit if check else admitted)[lead.observation_id] = admission_reasons(lead, policy)
         guidance = load_first_check_guidance(repo(unit))
         pin_bundle(unit.job.run_root, guidance.bundle, files={"prompt.md": guidance.text})
         sources = AcceptedLookSources(
             core, settings=settings.first_check, job_id=JOB_ID,
             secret_paths=secret_paths((*collection.leads, *(item.lead for item in collection.excluded))))
-        return run_first_check(reviewable_leads(collection), admitted, settings=settings.first_check,
+        return run_first_check(reviewable_leads(collection), admitted, would_admit=would_admit,
+                               settings=settings.first_check,
                                profile=settings.models[settings.first_check.model_profile], sources=sources,
                                guidance=guidance, **turn)
 
@@ -1120,7 +1127,10 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                             "lead_admission_basis": settings.lanes.lead_admission_basis,
                             "lead_admission_kev": settings.lanes.lead_admission_kev,
                             "exploration_enabled": settings.lanes.exploration_enabled,
-                            "exploration_reserve": settings.lanes.exploration_reserve})
+                            "exploration_reserve": settings.lanes.exploration_reserve,
+                            "first_check": {"enabled": settings.first_check.enabled,
+                                            "check_admitted": settings.first_check.check_admitted}},
+                    triage=_read(unit.job.run_root, unit.output("triage.lead_severity")["artifact"]))
                 result["excluded_leads"] = _write(
                     unit, "excluded-leads.json", excluded_doc, artifact=INFERENCE_REVIEW_PACKAGES
                 )

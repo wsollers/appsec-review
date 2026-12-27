@@ -103,7 +103,27 @@ role `lead_first_checker`, task `lead_first_check`) runs after the severity asse
 counted and priced under the role `lead_triager`, like the severity turns. It asks about every in-scope lead
 that the reported and assessed severities, the KEV rule and the exploration reserve would leave out: known medium,
 low and info as well as undecided unknown. Leads excluded from the review scope (tests, style rules, vendored code)
-are never sent. No count limits the queue; it is worked through in batches, KEV-listed leads first, then by severity.
+are never sent. It also asks about leads that admission takes, as far as `check_admitted` names them:
+
+| `check_admitted` | Leads that are checked before their full review |
+| --- | --- |
+| `none` | none; every lead that admission takes goes straight to the full review |
+| `assessed` (shipped) | those with the single reason `assessed_severity` whose scanner reported a known severity outside `lead_admission`. The assessed severity comes from a rule table or a CWE; nobody has looked at the place |
+| `all` | every lead that admission takes |
+
+A KEV-listed lead is never checked first. The answer decides about these leads as about the others, so one of them
+stays out only after a model answered; without a usable answer it goes to the full review. Its row keeps in
+`would_admit` the reasons for which admission would have taken it. A lead that passes has both reasons on record, for
+example `assessed_severity` and `first_check_looks_real`; one that doesn't has none, and the answer as
+`residual_coverage`. `excluded-leads.json` shows the state, the model's reason and `would_admit` beside each lead that
+the check set aside. Such a lead was checked and not taken further; that is neither a full review nor proof that the
+place is safe, and it stays on the hunt menus.
+
+The other sites of a repeated pattern are not asked about. When the check sets all representatives of a group aside,
+the sites share their `residual_coverage`, name a representative in `canonical_lead_id`, and the package manifest
+records a gap with their number.
+
+No count limits the queue; it is worked through in batches, KEV-listed leads first, then by severity.
 
 The model sees the scanner's rule, message, CWE reference and position, and the enclosing function or a window around
 the line. It does not see the severity. A lead without source text, and every dependency advisory, comes with its
@@ -122,7 +142,7 @@ The model answers per lead, with a short reason and the evidence labels it used:
 | `no_source` | the lead points at no source text, and its record does not settle it | admitted with the reason `first_check_no_source`, and a gap |
 | `undecided_not_admitted` | undecided although the lead's own function was shown whole, with `admit_undecided = false` | `not_admitted`, `residual_coverage: first_check_undecided`, and a gap |
 | `unchecked` | no usable answer, or the source could not be read | admitted with the reason `first_check_unchecked`, and a gap that names the cause |
-| `admitted_without_check` | admission takes the lead anyway | not sent |
+| `admitted_without_check` | admission takes the lead, and `check_admitted` does not name it | not sent |
 
 Leads with the same rule and message on the same line, as two scanners with one rule set report them, are asked about
 once. Each has its own row, and `same_as` names the lead that was asked. `answered_by` names the model that gave the
@@ -174,7 +194,12 @@ Changing any semantic setting invalidates the affected triage fingerprints. Set 
 to restore unassessed `unknown` ordering while retaining an explicit disabled artifact.
 
 The `settings.first_check` table holds the first check's switch, batch size, line bounds, model profile
-(`settings.models.first_check`), the model for an outage and three switches for what the check admits:
+(`settings.models.first_check`), the model for an outage, one switch for the leads that are checked although admission takes them, and three for what
+the check admits:
+
+- `check_admitted` (`assessed` in `appsec-review.toml`): `none`, `assessed` or `all`, as described
+  [above](#first-check-of-the-leads-left-out). A configuration without it, as a run frozen before it existed has,
+  means `none`.
 
 - `admit_true_but_harmless` (default `true`): `false` keeps out the leads whose report holds without a visible effect. They are recorded
   as `true_but_harmless_not_admitted` with the model's reason, not as rejected.
@@ -188,7 +213,8 @@ The `settings.first_check` table holds the first check's switch, batch size, lin
 
 A profile can override each of them, for example with
 `[jobs.job_inference_security_review.settings.first_check]` and `admit_true_but_harmless = false`. The answers don't
-depend on the switches, so changing one asks no model again. Without the table the check is off, as in runs frozen
+depend on the switches, so changing one asks no model again about a lead it already answered; a wider
+`check_admitted` asks only about the added leads. `copilot-prod-neon` sets `admit_true_but_harmless = false`. Without the table the check is off, as in runs frozen
 before it existed; a table without a switch means its default. All its settings and the profile's provider, model and
 reasoning are operational: a continued run can switch the check on, change its model or change what it admits.
 

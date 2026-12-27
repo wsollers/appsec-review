@@ -271,7 +271,7 @@ class LeadTriage:
 
 
 # The outcome of the first check (review.lead_first_check) for one in-scope lead; every such lead has exactly one.
-FIRST_CHECK_ADMITTED = "admitted_without_check"     # admission took the lead, so no model looked at it here
+FIRST_CHECK_ADMITTED = "admitted_without_check"     # admission took the lead and no check was wanted
 FIRST_CHECK_LOOKS_REAL = "looks_real"
 FIRST_CHECK_HARMLESS = "true_but_harmless"          # the remark is right, without an effect on security or stability
 FIRST_CHECK_HARMLESS_SET_ASIDE = "true_but_harmless_not_admitted"   # the same, and admit_true_but_harmless is off
@@ -284,7 +284,8 @@ FIRST_CHECK_UNCHECKED = "unchecked"                 # no valid answer or no read
 FIRST_CHECK_STATES = (FIRST_CHECK_ADMITTED, FIRST_CHECK_LOOKS_REAL, FIRST_CHECK_HARMLESS,
                       FIRST_CHECK_HARMLESS_SET_ASIDE, FIRST_CHECK_REJECTED, FIRST_CHECK_REJECTED_ADMITTED,
                       FIRST_CHECK_UNDECIDED, FIRST_CHECK_NO_SOURCE, FIRST_CHECK_SET_ASIDE, FIRST_CHECK_UNCHECKED)
-# Why the first check admits a lead: the report holds, nobody could tell, or the settings want the rejected ones too.
+# Why the first check lets a lead into lane A: the report holds, nobody could tell, or the settings want the rejected
+# ones too.
 FIRST_CHECK_REASONS = {FIRST_CHECK_LOOKS_REAL: "first_check_looks_real",
                        FIRST_CHECK_HARMLESS: "first_check_true_but_harmless",
                        FIRST_CHECK_REJECTED_ADMITTED: "first_check_does_not_look_real",
