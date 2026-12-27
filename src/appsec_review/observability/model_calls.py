@@ -42,7 +42,8 @@ def call_model(infer: Infer, request: ModelRequest | ReviewModelRequest, *, time
         with model_activity(run_root, "model.replay" if replay else "model.dispatch", fields):
             result = infer(request, timeout_seconds=timeout_seconds)
     except BaseException as exc:
-        fields.update(fault_context_fields(exc))
+        replay = replay or getattr(exc, "usage_source", None) == "replay"
+        fields.update(fault_context_fields(exc), execution_mode="replay" if replay else "inference")
         status = ("TIMED_OUT" if isinstance(exc, (TimeoutError, TimeoutExpired)) else
                   "CANCELLED" if not isinstance(exc, Exception) else "FAILED")
         emit_model_event(log, event_type="MODEL_CALL_COMPLETED", **fields,
@@ -50,6 +51,8 @@ def call_model(infer: Infer, request: ModelRequest | ReviewModelRequest, *, time
                          duration_ms=max(0, int((time.monotonic() - started) * 1000)),
                          error_class=type(exc).__name__)
         raise
+    replay = replay or result.usage_source == "replay"
+    fields["execution_mode"] = "replay" if replay else "inference"
     usage = {name: getattr(result, name) for name in ("input_tokens", "output_tokens", "cache_tokens")}
     invalid = any(value is not None and (type(value) is not int or value < 0)
                   for value in usage.values())

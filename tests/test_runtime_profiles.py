@@ -247,8 +247,9 @@ def test_prod_loads_the_exact_models_and_limits(monkeypatch) -> None:
         "claude-cli", "claude-fable-5-2", "high", 200000, 64000, 60, 16, 2400)
     assert (blue.provider, blue.model, blue.reasoning) == ("claude-cli", "claude-sonnet-5-5", "high")
     assert (verifier.provider, verifier.model, verifier.reasoning) == ("claude-cli", "claude-opus-5-5", "high")
-    assert {model.model for model in review.models.values()} == {
+    assert {model.model for name, model in review.models.items() if name != "first_check"} == {
         "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"}
+    assert review.models["first_check"].model == "claude-haiku-5-5"
     assert review.verification.require_distinct_model_for_ship_blocking is True
     assert review.verifier_distinctness()["distinct"] is True
     assert review.verifier_distinctness()["warning"] is None
@@ -353,6 +354,10 @@ BAD = [
     (f"[jobs.{JOB}.settings.models.Strong]\nmodel = 'x'\n", "model profile name is invalid"),
     (f"[jobs.{JOB}.settings.roles.independent_verifier]\nworkers = 9\n", "roles.independent_verifier.workers"),
     (f"[jobs.{JOB}.settings.budgets]\nmax_model_turns = 1.5\n", "max_model_turns must be"),
+    (f"[jobs.{JOB}.settings.first_check]\nadmit_everything = true\n", "first_check.*admit_everything"),
+    (f"[jobs.{JOB}.settings.first_check]\nadmit_not_real = 'yes'\n", "first_check.*admit_not_real"),
+    (f"[jobs.{JOB}.settings.first_check]\noutage_fallback_model = 'two words'\n", "first_check.*outage_fallback_model"),
+    (f"[jobs.{JOB}.settings.first_check]\ncheck_admitted = 'most'\n", "first_check.*check_admitted"),
     (f"[jobs.{JOB}.settings.budgets]\n", "non-empty table"),
     ("", "non-empty table"),
 ]
@@ -377,12 +382,13 @@ def test_package_budget_profile_selection_preserves_other_safeguards(profile, ex
     assert review.budgets.budget_team_packages == expected
     assert json.loads(config.resolved_json)["jobs"][JOB]["settings"]["budgets"]["budget_team_packages"] == expected
     production = expected == "all"
-    assert review.teams == replace(_review(dev).teams, review_teams=7 if production else 3)
+    teams = "auto" if profile == "copilot-dev" else 7 if production else 3
+    assert review.teams == replace(_review(dev).teams, review_teams=teams)
     assert review.rounds == replace(_review(dev).rounds, max_active_claims=1000 if production else 10000)
     assert review.lanes == replace(_review(dev).lanes, exploration_enabled=production,
                                    exploration_reserve=20 if production else 1)
     resolved = json.loads(config.resolved_json)["jobs"][JOB]["settings"]
-    assert resolved["teams"]["review_teams"] == (7 if production else 3)
+    assert resolved["teams"]["review_teams"] == teams
     assert resolved["rounds"]["max_active_claims"] == (1000 if production else 10000)
     assert review.retry == _review(dev).retry
     assert config.dagster.pool_limits == dev.dagster.pool_limits
@@ -417,6 +423,32 @@ def test_profile_team_capacity_is_overridable_without_changing_claim_policy(tmp_
     changed = _review(load_config(path, profile="prod", overlay=overlay))
     assert base.teams.review_teams == 7 and changed.teams.review_teams == 2
     assert replace(changed, teams=base.teams) == base
+
+
+def test_a_profile_sets_what_the_first_check_admits_and_its_second_model(tmp_path) -> None:
+    from appsec_review.config import semantic_settings_sha256, semantic_settings_view
+
+    path = _checkout(tmp_path, profile_text=f"[jobs.{JOB}.settings.first_check]\nadmit_true_but_harmless = false\n"
+                                            "admit_not_real = true\noutage_fallback_model = 'model-b'\n")
+    dev, changed = _review(load_config(path, profile="dev")), _review(load_config(path, profile="prod"))
+
+    assert (dev.first_check.admit_true_but_harmless, dev.first_check.admit_not_real,
+            dev.first_check.outage_fallback_model) == (True, False, "")
+    assert changed == replace(dev, first_check=replace(
+        dev.first_check, admit_true_but_harmless=False, admit_not_real=True, outage_fallback_model="model-b"))
+    # The defaults leave the hash of the settings as it was before these existed.
+    assert not {"admit_not_real", "outage_fallback_model"} & set(semantic_settings_view(dev)["settings"]["first_check"])
+    assert semantic_settings_sha256(dev) != semantic_settings_sha256(changed)
+
+    unchecked = replace(dev, first_check=replace(dev.first_check, check_admitted="none"))
+    assert "check_admitted" not in semantic_settings_view(unchecked)["settings"]["first_check"]
+    assert semantic_settings_sha256(dev) != semantic_settings_sha256(unchecked)
+    neon = _review(load_config(ROOT / "appsec-review.toml", profile="copilot-prod-neon")).first_check
+    assert neon == replace(dev.first_check, admit_true_but_harmless=False)
+
+    copilot = _review(load_config(ROOT / "appsec-review.toml", profile="copilot-dev"))
+    assert (copilot.models["first_check"].model, copilot.first_check.outage_fallback_model) == (
+        "gemini-4-hydrogen", "claude-haiku-5.5")
 
 
 @pytest.mark.parametrize("value,expected", [('"all"', "all"), ("1", 1), ("599", 599)])
@@ -478,7 +510,7 @@ def test_model_preflight_and_connectivity_list_the_active_profiles_models(tmp_pa
     target = _target(tmp_path)
     for name, expected in (
         ("dev", ("claude-haiku-5-5", "claude-sonnet-4-6", "claude-sonnet-5-5")),
-        ("prod", ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5")),
+        ("prod", ("claude-fable-5-2", "claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5")),
     ):
         config = load_config(path, profile=name)
         calls: list = []

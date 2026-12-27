@@ -29,23 +29,23 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `audit` | `audit.inventory` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1544) |
-| `fts` | `fts.image_validation` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1507) |
-| `links` | `links.cross_domain` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1329) |
-| `load` | `load.accepted_inputs` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1158) |
-| `matrix` | `matrix.coverage` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1600) |
-| `precompute` | `precompute.artifact_inventory` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1353) |
-| `precompute` | `precompute.build_provenance` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1353) |
-| `precompute` | `precompute.ci_trust` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1353) |
-| `precompute` | `precompute.control_evidence` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1353) |
-| `precompute` | `precompute.dependency_advisories` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1353) |
-| `precompute` | `precompute.document_context` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1353) |
-| `precompute` | `precompute.history_context` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1353) |
-| `precompute` | `precompute.reference_intelligence` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1353) |
-| `precompute` | `precompute.scanner_correlation` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1353) |
-| `precompute` | `precompute.symbol_links` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1353) |
-| `precompute` | `precompute.threat_boundaries` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1353) |
-| `publish` | `publish.inventory_index` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1658) |
+| `audit` | `audit.inventory` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1587) |
+| `fts` | `fts.image_validation` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1550) |
+| `links` | `links.cross_domain` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1370) |
+| `load` | `load.accepted_inputs` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1199) |
+| `matrix` | `matrix.coverage` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1643) |
+| `precompute` | `precompute.artifact_inventory` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1394) |
+| `precompute` | `precompute.build_provenance` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1394) |
+| `precompute` | `precompute.ci_trust` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1394) |
+| `precompute` | `precompute.control_evidence` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1394) |
+| `precompute` | `precompute.dependency_advisories` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1394) |
+| `precompute` | `precompute.document_context` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1394) |
+| `precompute` | `precompute.history_context` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1394) |
+| `precompute` | `precompute.reference_intelligence` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1394) |
+| `precompute` | `precompute.scanner_correlation` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1394) |
+| `precompute` | `precompute.symbol_links` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1394) |
+| `precompute` | `precompute.threat_boundaries` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1394) |
+| `publish` | `publish.inventory_index` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_review_data_indexing/job.py#L1701) |
 
 ### Accepted input declarations
 
@@ -218,7 +218,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `fts_image_validation` | `fts` | `appsec-review/sqlite-fts-validation/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `index_manifest` | `index` | `appsec-review/retrieval-manifest/2` | artifact_only | Not indexed | `query_dataset_inventory` |
 | `precomputed_products` | `precompute` | `appsec-review/retrieval-index/2` | indexed | `precomputed` | `query_observations`, `query_precomputed` |
-| `validation_snapshot` | `publish` | `appsec-review/validation-snapshot/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `validation_snapshot` | `publish` | `appsec-review/validation-snapshot/2` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
 
@@ -1048,7 +1048,7 @@ flowchart LR
   job --> output8
   output8 -. schema .-> output_schema8
   output9["validation_snapshot"]
-  output_schema9["appsec-review/validation-snapshot/1"]
+  output_schema9["appsec-review/validation-snapshot/2"]
   job --> output9
   output9 -. schema .-> output_schema9
 ```
@@ -1107,6 +1107,8 @@ See the [handler](../../src/appsec_review/jobs/job_review_data_indexing/job.py),
    neither runtime exposure proof nor adjudicated findings. Build-provenance and history
    composition enforce `max_facts_per_product` after supplemental facts are merged, removing
    relations to omitted facts and retaining composition gaps.
+   A generated threat model whose own publication ended degraded, or whose producer recorded gaps that
+   the model doesn't list, is still projected, but with status `degraded` and those gaps first.
 
 `precompute.threat_boundaries` also indexes the **behavior cloud** from accepted tagging shards.
 Use `find` in `precomputed` with `name:"behavior func:memory:release"` (or

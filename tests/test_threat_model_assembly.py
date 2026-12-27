@@ -18,7 +18,10 @@ from appsec_review.threat_model.contract import (
     element_id,
 )
 from appsec_review.threat_model.reference import Reference, load_reference
-from tests.threat_model_support import record, span
+from appsec_review.threat_model.lanes.interactions import interactions
+from appsec_review.threat_model.lanes.structure import structure
+from appsec_review.threat_model.view import CapturedBuild
+from tests.threat_model_support import FakeEvidenceView, record, span
 
 ROOT = Path(__file__).resolve().parents[1]
 LIMITS = Limits()
@@ -757,3 +760,57 @@ def test_multilang_unowned_script_and_web_sites_bind_to_scoped_processes_without
     js_refs = {ref.ref for ref in js_web.evidence}
     js_threats = [t for t in threats if any(item.ref in js_refs for item in t.evidence)]
     assert js_threats and len({t.template_id for t in js_threats}) == len(js_threats)
+
+
+def _graph_receive(path: str, line: int, *, scope_id: str) -> Any:
+    return record("job_code_graph_index", "code_graph_facts", "entry_point", f"ent:{path}:{line}", {
+        "family": "entry_point", "exact": True, "producer": {"name": "codeql-export"}, "coverage_status": "complete",
+        "cross_check": {"state": "not_covered"}, "admissibility": {"direct_eligible": True},
+        "scope": {"scope_id": scope_id, "language": "cpp", "build_unit_id": None, "component_id": None},
+        "result": {"source_class": "remote", "api_or_parameter": {"api": "recv"},
+                   "enclosing_function": {"display": "net::serve"}}}, at=span(path, line))
+
+
+def test_a_script_build_without_a_compile_graph_owns_the_native_network_reads_it_compiled() -> None:
+    """Nothing but the build's capture says what a script compiled: no compile graph, no root."""
+    view = FakeEvidenceView()
+    for name in ("server", "client"):
+        view.add(record("job_artifact_indexing", "artifact_catalog", "executable", f"ent:{name}", {
+            "workspace_path": f"out/{name}.exe", "sha256": "e" * 64, "size_bytes": 1, "kind": "executable",
+            "build_unit_id": f"script_{name}", "mapping": "exact-workspace-path", "scope_role": "deliverable",
+            "delivery_status": "delivered", "artifact_origin": "build-output"}, name=f"{name}.exe"))
+        plan = record("job_codeql_analysis", "codeql_plan_and_summary", "plan.json", "plan.json")
+        view.add_captured_build(CapturedBuild(
+            f"script_{name}", f"scope-{name}", (f"src/{name}/net.cpp", "src/shared/log.cpp"), (plan,)))
+    # The graph names the CodeQL scope; a tree-sitter call names only its file.
+    view.add(_graph_receive("src/server/net.cpp", 10, scope_id="scope-server"))
+    view.add(_graph_receive("src/shared/log.cpp", 20, scope_id="scope-client"))
+    view.add_call("recv", record("job_tree_sitter_ast", "tree_sitter_ast", "ast_node", "ent:ast", {
+        "language": "C/C++", "build_unit_id": None, "scope_id": "scope-ts",
+        "syntax": {"category": "call_expression", "written_name": "recv"}}, at=span("src/client/net.cpp", 30)))
+    limits = Limits()
+    assembly = assemble([structure(view, limits), interactions(view, reference(), limits)], reference(), limits)
+    names = {process.id: process.name for process in assembly.elements if process.kind is ElementKind.PROCESS}
+    inbound = {names[flow.target]: (flow.attributes["site_count"], flow.attributes["ownership"])
+               for flow in assembly.flows if flow.target in names}
+    assert inbound == {"server": (1, "build_unit"), "client": (2, "build_unit")}
+    assert not [gap for gap in assembly.gaps if gap["scope_id"] == "assembly.unowned_interactions"]
+
+
+def test_sites_known_only_by_a_build_of_several_programs_are_a_counted_gap() -> None:
+    assembly = built(process("server", unit="unit-a"), process("client", unit="unit-a"), process("tool", unit="unit-b"),
+                     site(Interaction.NETWORK_RECEIVE, "app/net.cpp", unit="unit-a"),
+                     site(Interaction.FILE_READ, "app/run.cpp", unit="unit-b"))
+    (gap,) = [item for item in assembly.gaps if item["scope_id"] == "assembly.build_wide_interactions"]
+    assert gap["reason"].startswith("1 of 2 interaction sites are known only by the build that compiled them")
+
+
+def test_sites_without_an_owner_are_one_named_gap_with_their_count_and_kind() -> None:
+    assembly = built(process("server", unit="unit-a", roots=("app/",)),
+                     site(Interaction.NETWORK_RECEIVE, "app/net.cpp"),
+                     site(Interaction.NETWORK_RECEIVE, "lib/one.cpp"), site(Interaction.NETWORK_RECEIVE, "lib/two.cpp"),
+                     site(Interaction.FILE_READ, "tools/run.cpp"))
+    (gap,) = [item for item in assembly.gaps if item["scope_id"] == "assembly.unowned_interactions"]
+    assert gap["code"] == GapCode.LOCATION_UNRESOLVED.value
+    assert gap["reason"].startswith("3 of 4 interaction sites belong to no known process")
+    assert "network_receive" in gap["reason"] and "file_read" in gap["reason"]

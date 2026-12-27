@@ -1451,7 +1451,8 @@ def test_restart_plan_picks_the_fewest_roots_and_reruns_placeholder_only_jobs(tm
 
 
 def test_review_restart_waits_for_the_error_state_run_before_the_reload_and_launches_once(box: Sandbox) -> None:
-    box.stack(settings={ops.OVERLAY_VARIABLE: "/opt/app/test/acceptance/cap.toml"})  # the parent recorded none
+    box.stack(settings={ops.OVERLAY_VARIABLE: "/opt/app/test/acceptance/cap.toml",  # the parent recorded none
+                        ops.RECORDING_VARIABLE: "reuse"})
     now = time.time()
     active = restartable(box, "STARTED", end=None)
     ended = {**active, "status": "CANCELED", "endTime": now}
@@ -1479,6 +1480,7 @@ def test_review_restart_waits_for_the_error_state_run_before_the_reload_and_laun
     assert box.dagster.calls("RecoverRun") == [{"runId": UUID_ONE, "policy": "MARK_AS_CANCELED_IMMEDIATELY"}]
     assert [call["argv"] for call in box.lifecycle_calls()] == [["reload"]]
     assert box.lifecycle_calls()[0]["env"][ops.OVERLAY_VARIABLE] == ""
+    assert box.lifecycle_calls()[0]["env"][ops.RECORDING_VARIABLE] == "reuse"  # the parent has no tag for it
     requests = launch_requests(box)
     assert [request["action"] for request in requests] == ["preview", "preview", "launch"]
     assert requests[-1]["plan"] == preview and requests[0]["from_job"] == RESTART_JOB
@@ -1981,7 +1983,8 @@ def test_resolve_target_and_overlay_validate_their_inputs(tmp_path: Path, monkey
     assert missing.value.code == ops.NOT_FOUND
     assert ops.resolve_overlay("set/o.toml") == "/opt/app/test/acceptance/set/o.toml"
     assert ops.resolve_overlay("none") == ""
-    assert ops.resolve_recording("off") == "" and ops.resolve_recording("record") == "record"
+    from appsec_review.inference.recording import MODES
+    assert {ops.resolve_recording(mode) for mode in ops.RECORDING_MODES} == {"", *MODES}
 
 
 def test_effective_settings_carry_running_values_and_report_changes() -> None:

@@ -50,9 +50,10 @@ def _job_ctx(
     *,
     produces: tuple[Any, ...] = (),
     consumes: tuple[Any, ...] = (),
+    assess_workers: int = 1,
 ) -> JobContext:
     step_map = {
-        step: StepConfig(step, 1, {}, {tasks[0]: TaskConfig(tasks[0], 1, {})})
+        step: StepConfig(step, assess_workers if step == "assess" else 1, {}, {tasks[0]: TaskConfig(tasks[0], 1, {})})
         for step, tasks in topology.items()
     }
     cfg = JobConfig(job_id, name, 1, None, settings, step_map)
@@ -469,6 +470,7 @@ def test_parallel_remediation_validation_executes_concurrently_with_isolated_scr
         build_tracker = _ConcurrencyTracker()
         observed_scratch_roots: set[str] = set()
         scratch_lock = threading.Lock()
+        last_answered = threading.Event()
 
         def reviewer_infer(request: Any, *, timeout_seconds: int) -> ModelResult:
             assert timeout_seconds > 0
@@ -476,8 +478,8 @@ def test_parallel_remediation_validation_executes_concurrently_with_isolated_scr
             idx = int(cid.split("-")[1]) - 1
             tracker.enter()
             try:
-                if jittered:
-                    time.sleep(0.09 + 0.02 * (3 - idx))
+                if jittered and idx != 3:
+                    assert last_answered.wait(5)
                 rel = request.task_input["task"]["accepted_evidence"][0]["relation_id"]
                 return ModelResult(
                     {
@@ -494,6 +496,8 @@ def test_parallel_remediation_validation_executes_concurrently_with_isolated_scr
                 )
             finally:
                 tracker.exit(idx)
+                if idx == 3:
+                    last_answered.set()
 
         class ConcurrentCompilerExecutor:
             def resolve(self) -> None:
@@ -531,11 +535,12 @@ def test_parallel_remediation_validation_executes_concurrently_with_isolated_scr
             support.validation_settings(),
             produces=job.produces,
             consumes=job.consumes,
+            assess_workers=max_workers,
         )
         res = job.execute(ctx)
         return res, ctx, tracker, build_tracker, observed_scratch_roots
 
-    # 1. Parallel validation (max_workers=4) with reverse completion jitter (~0.15 + 0.04 * (3 - idx) per candidate)
+    # 1. Parallel validation (max_workers=4); the last finding's reviewer answers first
     par_env, par_accepted = prepare_planned_env(tmp_path / "par")
     guidance_calls = 0
 

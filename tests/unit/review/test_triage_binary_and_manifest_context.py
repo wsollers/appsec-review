@@ -604,7 +604,7 @@ def test_code_files_preserve_exact_max_excerpt_lines_and_manifest_batches_prespl
         reference=None,
         guidance=GUIDANCE,
         schemas=SCHEMAS,
-        max_workers=1,
+        slots=lambda _live, _waiting: 1,
     )
     assert outcome.model_calls == 2
     assert dispatched_batches == [

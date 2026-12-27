@@ -53,7 +53,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | Producer | Dataset | Schema | Channel | Availability | Missing policy |
 | --- | --- | --- | --- | --- | --- |
 | `job_review_data_indexing` | `index_manifest` | `appsec-review/retrieval-manifest/2` | current_out | required | reject |
-| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/1` | current_out | optional | gap |
+| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/2` | current_out | optional | gap |
 | `job_review_data_indexing` | `accepted_input_summary` | `appsec-review/review-data-indexing-inputs/2` | current_out | required | reject |
 | `job_review_data_indexing` | `cross_domain_links` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_review_data_indexing` | `precomputed_products` | `appsec-review/retrieval-index/2` | current_out | required | reject |
@@ -130,7 +130,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_change_context_analysis` | `change_context` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_change_context_analysis` | `change_context_documents` | `appsec-review/change-context-analysis/1` | current_out | required | reject |
 | `job_document_issue_analysis` | `document_navigation` | `appsec-review/retrieval-index/2` | current_out | required | reject |
-| `job_document_issue_analysis` | `validation_snapshot` | `appsec-review/validation-snapshot/1` | current_out | optional | gap |
+| `job_document_issue_analysis` | `validation_snapshot` | `appsec-review/validation-snapshot/2` | current_out | optional | gap |
 | `job_document_issue_analysis` | `document_issue_ledger` | `appsec-review/document-issue-ledger/1` | current_out | required | reject |
 | `job_document_issue_analysis` | `document_drift_issues` | `appsec-review/document-drift-issue/1` | current_out | required | reject |
 
@@ -209,7 +209,7 @@ flowchart LR
   input0 -. schema .-> input_schema0
   producer1["job_review_data_indexing"]
   input1["validation_snapshot"]
-  input_schema1["appsec-review/validation-snapshot/1"]
+  input_schema1["appsec-review/validation-snapshot/2"]
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
   producer2["job_review_data_indexing"]
@@ -594,7 +594,7 @@ flowchart LR
   input77 -. schema .-> input_schema77
   producer78["job_document_issue_analysis"]
   input78["validation_snapshot"]
-  input_schema78["appsec-review/validation-snapshot/1"]
+  input_schema78["appsec-review/validation-snapshot/2"]
   producer78 --> input78 --> job
   input78 -. schema .-> input_schema78
   producer79["job_document_issue_analysis"]
@@ -698,7 +698,8 @@ Source: [job handler](../../src/appsec_review/jobs/job_independent_review_club/j
 1. Initialize the deterministic Python `ClubManager` (`manager.py`) and `ClubCoordinationStore`
    (`coordination.py`, backed by `out/club_coordination_store/coordination.sqlite3` in WAL mode) to
    schedule `teams` (`2`) independent teams (`team_alpha`, `team_beta`) under an
-   `asyncio.Semaphore` enforcing `max_concurrent_inflight_calls` (`4`) and global call/token
+   semaphore enforcing `max_concurrent_inflight_calls` (`4`; none with `"auto"`, where the shared
+   dispatcher decides) and global call/token
    budgets.
 2. Have each [`club_team_lead`](../generated/guidance.md#roles-club_team_lead) frame the assigned
    `DissectionBoardScope`, then execute [`club_outside_in_reviewer`](../generated/guidance.md#roles-club_outside_in_reviewer)

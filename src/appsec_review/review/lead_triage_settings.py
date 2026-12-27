@@ -1,9 +1,12 @@
-"""Typed settings and the versioned deterministic rule table of lead severity triage.
+"""Typed settings of lead severity triage and the first check, and the versioned deterministic rule table.
 
 ``jobs.job_inference_security_review.settings.triage`` holds the switch, the batching and prompt bounds, the
 model profile name, and the ``lead-severity-rules/1`` table that decides the clearly decidable leads before any
 model call. The table is semantic configuration: it enters the configuration hash, and every triage fingerprint
 names its version and content hash, so editing a row invalidates cached triage results.
+
+``jobs.job_inference_security_review.settings.first_check`` holds the switch and the prompt bounds of the first
+check (``review/lead_first_check.py``): the cheap look every in-scope lead gets that admission would leave out.
 
 Light on purpose (no guidance, retrieval or scoring imports): the central configuration parser imports it.
 """
@@ -22,6 +25,7 @@ RULE_BASES = ("rule_semantics", "exposure")
 _CWE = re.compile(r"CWE-[1-9][0-9]{0,5}")
 _SCANNER = re.compile(r"\*|[a-z0-9][a-z0-9_.-]{0,63}")
 _PROFILE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_OPTIONAL_MODEL = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9._-]{0,127})?")
 MAX_REASON = 200
 
 
@@ -97,7 +101,12 @@ def table_sha256(rules: tuple[TriageRule, ...]) -> str:
 
 @dataclass(frozen=True, slots=True)
 class TriageSettings:
-    """``settings.triage``. Absent from a configuration means triage is off and no model profile is needed."""
+    """``settings.triage``. Absent from a configuration means triage is off and no model profile is needed.
+
+    ``max_leads`` is retired: every lead the table and the catalog leave undecided gets its model turn, in batches,
+    whatever the count. The field stays accepted and validated so frozen configurations still parse; nothing reads
+    it as a limit.
+    """
 
     enabled: bool = False
     batch_size: int = 20
@@ -157,5 +166,78 @@ class TriageSettings:
             raise ValueError(f"{field}: {exc}") from exc
 
 
-__all__ = ["ASSESSABLE", "MAX_REASON", "RULE_BASES", "RULE_TABLE_VERSION", "TriageRule", "TriageSettings",
-           "scanner_key", "table_sha256"]
+CHECK_ADMITTED = ("none", "assessed", "all")
+
+
+@dataclass(frozen=True, slots=True)
+class FirstCheckSettings:
+    """``settings.first_check``. Absent from a configuration means the first check is off.
+
+    There is deliberately no lead limit: the batches run until every lead to check has an answer or a named cause
+    why it has none. The line bounds limit one lead's evidence, and a shortened excerpt is recorded.
+
+    ``admit_true_but_harmless`` sends the leads whose report holds without a visible effect to the full review. Off, they
+    stay out with that reason on record.
+
+    ``admit_undecided`` concerns only the leads whose own code was shown whole and that the model still could not
+    decide. Undecided leads without source text, or with only a part of it, are admitted in any case.
+
+    ``admit_not_real`` sends the leads whose evidence speaks against the report to the full review as well.
+
+    ``outage_fallback_model`` answers the remaining leads when the profile's model cannot be reached any more, with the
+    profile's other values. Empty means none: the job stops then.
+
+    ``check_admitted`` names the leads that admission takes and that are checked first all the same: ``none``,
+    ``assessed`` (those taken only for their assessed severity, whose scanner reported a known, lower one) or ``all``
+    (every one but the KEV-listed). Their answer decides as it does for a left-out lead.
+    """
+
+    enabled: bool = False
+    batch_size: int = 10
+    model_profile: str = "first_check"
+    max_function_lines: int = 160  # an enclosing function up to this size is sent whole
+    max_excerpt_lines: int = 80    # window around the cited line when no function of that size is known
+    max_context_lines: int = 400   # second look: lines of the function, and again for callees, callers and types
+    admit_undecided: bool = True
+    admit_true_but_harmless: bool = True
+    admit_not_real: bool = False
+    outage_fallback_model: str = ""
+    check_admitted: str = "none"
+
+    def __post_init__(self) -> None:
+        for name in ("enabled", "admit_undecided", "admit_true_but_harmless", "admit_not_real"):
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f"first_check.{name} must be a Boolean")
+        if self.check_admitted not in CHECK_ADMITTED:
+            raise ValueError(f"first_check.check_admitted must be one of {', '.join(CHECK_ADMITTED)}")
+        for name, low, high in (("batch_size", 1, 100), ("max_function_lines", 1, 1_000),
+                                ("max_excerpt_lines", 1, 1_000), ("max_context_lines", 1, 4_000)):
+            value = getattr(self, name)
+            if type(value) is not int or not low <= value <= high:
+                raise ValueError(f"first_check.{name} must be an integer between {low} and {high}")
+        if self.max_context_lines < self.max_excerpt_lines:
+            raise ValueError("first_check.max_context_lines must not be below max_excerpt_lines")
+        if not isinstance(self.model_profile, str) or not _PROFILE.fullmatch(self.model_profile):
+            raise ValueError("first_check.model_profile is invalid")
+        if not isinstance(self.outage_fallback_model, str) or not _OPTIONAL_MODEL.fullmatch(self.outage_fallback_model):
+            raise ValueError("first_check.outage_fallback_model must be a model name, or empty for none")
+
+    @classmethod
+    def from_mapping(cls, value: object, field: str) -> "FirstCheckSettings":
+        if value is None:
+            return cls()
+        if not isinstance(value, Mapping):
+            raise ValueError(f"{field} must be a table")
+        unknown = sorted(str(key) for key in set(value) - {item.name for item in fields(cls)})
+        if unknown:
+            raise ValueError(f"{field} has unknown settings: {', '.join(unknown)}")
+        if "enabled" not in value:
+            raise ValueError(f"{field} is missing settings: enabled")
+        try:
+            return cls(**value)
+        except ValueError as exc:
+            raise ValueError(f"{field}: {exc}") from exc
+
+
+__all__ = ["ASSESSABLE", "CHECK_ADMITTED", "FirstCheckSettings", "MAX_REASON", "RULE_BASES", "RULE_TABLE_VERSION",
+           "TriageRule", "TriageSettings", "scanner_key", "table_sha256"]

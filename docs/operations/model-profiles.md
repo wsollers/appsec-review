@@ -85,7 +85,12 @@ fallback or Claude CLI routing in any of the three uniform comparison profiles.
 
 All three files override all configured model slots, not just inference discovery: target planning,
 post-build assessment, dependency intelligence, OWASP worker and nested reviewer, project-build
-model, inference `default`/`triage`/`planner`/`verifier`, PoC writer and remediation writer/reviewer.
+model, inference `default`/`triage`/`first_check`/`planner`/`verifier`, PoC writer and remediation writer/reviewer.
+`copilot-dev` runs inference `first_check` on `gemini-4-hydrogen` and continues with `claude-haiku-5.5` when that can't
+be reached. In every other profile it stays on Haiku (`claude-haiku-5.5` through `copilot-sdk` in the `copilot-*`
+files). In a uniform profile the
+first check costs correspondingly more: one call for every ten leads that it looks at. Except in a uniform
+profile, the first check keeps the base limits (128000 input and 32000 output tokens), not the per-call limits below.
 The base has no optional `strong` profile; these comparisons do not introduce one or remap roles.
 The actual resolved `configured_models` inventory is checked in offline regressions.
 
@@ -95,7 +100,7 @@ All eight `copilot-*` profiles (`copilot-dev`, `copilot-dev-astra-6.2`, `copilot
 OWASP `max_turns = 8`, inference `default.max_turns = 16`, `verifier.max_turns = 6`,
 `planner.max_turns = 2`, `triage.max_turns = 1`, PoC and remediation `writer.max_turns = 6`,
 remediation `reviewer.max_turns = 2`), exploration (`exploration_enabled = true`,
-`exploration_reserve = 20`), `review_teams = 7`, `max_active_claims = 1000`, and identical
+`exploration_reserve = 20`), `review_teams = 7` (`"auto"` in `copilot-dev`), `max_active_claims = 1000`, and identical
 aggregate inference-review ceilings:
 
 | Budget | Unchanged `dev` | All nine `copilot-*` profiles |
@@ -379,10 +384,11 @@ rejected with a message that names the key.
 | `jobs.job_inference_security_review.settings.roles.<role>` (the role must exist in the base) | `model_profile` (plus `when` and `r3_tiebreak_enabled` on `adjudication_judge`) |
 | `jobs.job_inference_security_review.settings.red_output` | `max_result_bytes`, `max_proposals`, `max_obligations`, `max_taint_paths`, `max_path_nodes`, `max_chain_seeds`, `max_chain_steps`, `max_evidence_refs`, `max_evidence_requests`, `max_gaps`, `max_text_chars` |
 | `jobs.job_inference_security_review.settings.budgets` | `budget_team_packages` (positive integer or `"all"`), `max_model_turns`, `max_input_tokens`, `max_output_tokens`, `max_retrieval_queries`, `timeout_seconds`, `page_size` |
+| `jobs.job_inference_security_review.settings.first_check` | `enabled`, `admit_true_but_harmless`, `admit_undecided`, `admit_not_real`, `outage_fallback_model`, `check_admitted` (`none`, `assessed`, `all`), `batch_size`, `model_profile`, `max_function_lines`, `max_excerpt_lines`, `max_context_lines` |
 | `jobs.job_inference_security_review.settings.lanes` | `exploration_enabled` (Boolean), `exploration_reserve` (positive integer) |
-| `jobs.job_inference_security_review.settings.teams` | `review_teams` (integer 1-64, capacity only) |
+| `jobs.job_inference_security_review.settings.teams` | `review_teams` (integer 1-64 or `"auto"`, capacity only) |
 | `jobs.job_inference_security_review.settings.rounds` | `max_active_claims` (integer 1-100,000), `selective_followup_enabled` (Boolean), `max_reanalysis_bounces` (integer 0-4) |
-| `jobs.job_independent_review_club.settings` | `enabled` (Boolean), `teams` (integer 1-16; `6` on `copilot-prod-neon`/`copilot-prod-hybrid`, `4` on single-family/legacy `copilot-*`, `2` on `dev`/`prod`/`wsollers1-dev`, disabled on `fast-triage`/`copilot-fast-triage`), `deadlines`, `concurrency`, `coordination` (including `max_reanalysis_bounces`), `models.<profile>`, `roles.<role>`, `budgets` |
+| `jobs.job_independent_review_club.settings` | `enabled` (Boolean), `teams` (integer 1-16 or `"auto"`; `"auto"` on `copilot-dev`, `6` on `copilot-prod-neon`/`copilot-prod-hybrid`, `4` on single-family/legacy `copilot-*`, `2` on `dev`/`prod`/`wsollers1-dev`, disabled on `fast-triage`/`copilot-fast-triage`), `deadlines`, `concurrency`, `coordination` (including `max_reanalysis_bounces`), `models.<profile>`, `roles.<role>`, `budgets` |
 
 Medium/low exploration is **on in `prod` and all nine `copilot-*` profiles**, and remains **off in
 `dev` and `wsollers1-dev`**. `prod` and all `copilot-*` files explicitly set `exploration_enabled = true` and
@@ -420,6 +426,7 @@ than being inferred from this core-family summary.
 | `job_project_build` | `claude-fable-5-2` | medium | 128000 | 16000 | 600 |
 | inference review `models.default` | `claude-fable-5-2` | high | 200000 | 64000 | 1800 |
 | inference review `models.triage` | `claude-fable-5-2` | medium | 64000 | 16000 | 600 |
+| inference review `models.first_check` | `claude-haiku-5-5` | medium | 128000 | 32000 | 900 |
 | inference review `models.planner` | `claude-fable-5-2` | high | 200000 | 32000 | 1200 |
 | inference review `models.blue` | `claude-sonnet-5-5` | high | 128000 | 32000 | 600 |
 | inference review `models.verifier` | `claude-opus-5-5` | high | 128000 | 32000 | 600 |

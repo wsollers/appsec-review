@@ -12,8 +12,8 @@ from appsec_review.interchange import GapCode
 from appsec_review.threat_model.contract import (
     Basis, EvidenceRecord, Fact, FactKind, InputState, LaneResult, Limits, canonical,
 )
-from appsec_review.threat_model.lanes.structure import structure
-from appsec_review.threat_model.view import Page
+from appsec_review.threat_model.lanes.structure import CAPTURE_INPUTS, INPUTS, structure
+from appsec_review.threat_model.view import CapturedBuild, Page
 from tests.threat_model_support import FakeEvidenceView, record
 
 CATALOG, INDEXING = "job_target_catalog", "job_artifact_indexing"
@@ -151,7 +151,8 @@ def test_library_with_no_link_evidence_yields_no_link() -> None:
     view.set_status(INDEXING, "artifact_relationships", InputState.READ)
     result = structure(view, Limits())
     assert [(fact.kind, fact.name) for fact in result.facts] == [(FactKind.LIBRARY, "core"), (FactKind.PROCESS, "server")]
-    assert result.unknowns == () and _gaps(result, GapCode.EMPTY_RESULT) == []
+    assert result.unknowns == ()
+    assert _gaps(result, GapCode.EMPTY_RESULT) == [f"{INDEXING}/artifact_relationships"]
 
 
 def test_absent_build_inputs_are_named_gaps_and_declared_units_still_yield_processes() -> None:
@@ -164,14 +165,16 @@ def test_absent_build_inputs_are_named_gaps_and_declared_units_still_yield_proce
         FactKind.PROCESS, False, ("component:0001",))
     assert sorted(_gaps(result, GapCode.INPUT_UNAVAILABLE)) == [INDEXING, INDEXING, BUILD]
     assert _gaps(result, GapCode.PRODUCER_REPORTED_GAP) == [f"{CPP}/cpp_build_graph"]
-    assert all(gap["unit_id"] == "facts.structure" for gap in result.gaps) and len(result.gaps) == 4
+    assert _gaps(result, GapCode.EMPTY_RESULT) == [f"{CPP}/cpp_build_graph"]
+    assert all(gap["unit_id"] == "facts.structure" for gap in result.gaps) and len(result.gaps) == 5
     states = {(row.producer, row.output_kind): (row.state, row.records_read) for row in result.ledger}
     assert states == {
         (CATALOG, "build_units"): (InputState.READ, 1), (CATALOG, "components"): (InputState.READ, 1),
         (INDEXING, "artifact_catalog"): (InputState.ABSENT, 0),
         (INDEXING, "artifact_relationships"): (InputState.ABSENT, 0),
-        (BUILD, "build_actions"): (InputState.DISABLED, 0), (CPP, "cpp_build_graph"): (InputState.PARTIAL, 0)}
-    assert [(row.producer, row.output_kind) for row in result.ledger] == sorted(states)
+        (BUILD, "build_actions"): (InputState.DISABLED, 0), (CPP, "cpp_build_graph"): (InputState.PARTIAL, 0),
+        **dict.fromkeys(CAPTURE_INPUTS, (InputState.ABSENT, 0))}
+    assert [(row.producer, row.output_kind) for row in result.ledger] == [*INPUTS, *CAPTURE_INPUTS]
     assert not any(query[1] in {INDEXING, BUILD} for query in view.queries), "an unreadable input is never queried"
 
 
@@ -374,3 +377,38 @@ def test_cmake_add_subdirectory_duplicates_dedupe_and_test_executables_are_exclu
     assert procs["studio-udp-server"].attributes["build_unit_id"] == "cmake-game"
     assert procs["studio-udp-server"].attributes["source_roots"] == ("gameserver/",)
     assert libs["intake"].attributes["build_unit_id"] == "cmake-app"
+
+
+def _capture(unit: str, scope: str | None, *paths: str, problem: str | None = None) -> CapturedBuild:
+    plan = record("job_codeql_analysis", "codeql_plan_and_summary", "plan.json", "plan.json")
+    return CapturedBuild(unit, scope, paths, (plan,), problem)
+
+
+def test_program_of_a_captured_build_carries_its_scope_and_the_sources_of_the_whole_build() -> None:
+    view = FakeEvidenceView().add(_artifact("out/server.exe", unit="script_server"),
+                                  _artifact("out/other.exe", unit="script_other"))
+    view.add_captured_build(_capture("script_server", "scope-cpp", "src/net.cpp", "src/net.h"))
+    result = structure(view, Limits())
+    server, other = (next(fact for fact in result.facts if fact.name == name) for name in ("server", "other"))
+    assert server.attributes["codeql_scope_ids"] == ("scope-cpp",)
+    assert server.attributes["unit_source_paths"] == ("src/net.cpp", "src/net.h")
+    assert server.attributes["source_paths"] == (), "a list per build is not a list per program"
+    assert "structure.captured_build_sources" in {ref.rule for ref in server.evidence}
+    assert not {"codeql_scope_ids", "unit_source_paths"} & set(other.attributes)
+
+
+def test_a_capture_adds_only_its_scope_to_a_program_whose_own_sources_are_known() -> None:
+    view = FakeEvidenceView().add(_unit(_point("server", "executable", "src/main.c")))
+    view.add_captured_build(_capture(UNIT, "scope-cpp", "src/main.c", "src/other.c"))
+    (server,) = _facts(structure(view, Limits()), FactKind.PROCESS)
+    assert server.attributes["source_paths"] == ("src/main.c",)
+    assert server.attributes["codeql_scope_ids"] == ("scope-cpp",) and "unit_source_paths" not in server.attributes
+
+
+def test_an_unusable_capture_is_a_named_gap_with_its_reason() -> None:
+    view = FakeEvidenceView().add(_artifact("out/server.exe", unit="script_server"))
+    view.add_captured_build(_capture("script_server", None, problem="no CodeQL scope read the sources"))
+    view.set_status("job_codeql_analysis", "codeql_plan_and_summary", InputState.READ)
+    (gap,) = [item for item in structure(view, Limits()).gaps if item["scope_id"] == "structure.captured_builds"]
+    assert gap["code"] == GapCode.PROVENANCE_UNAVAILABLE.value
+    assert "build script_server" in gap["reason"] and "no CodeQL scope read the sources" in gap["reason"]

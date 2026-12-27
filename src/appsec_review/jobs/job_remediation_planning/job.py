@@ -36,6 +36,7 @@ from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds, MissingBuild
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.capacity import CapacityExecutor, model_slots
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_json
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
@@ -97,10 +98,10 @@ def _remediation_validation_scope(root: Path):
 
 def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], AcceptedBuilds] | None = None,
               core_factory: CoreFactory | None = None, repository_root: Path | None = None,
-              max_workers: int = 12) -> Job:
-    if isinstance(max_workers, bool) or not isinstance(max_workers, int):
+              max_workers: int | None = None) -> Job:
+    """``max_workers`` fixes the number of findings planned at once; None follows the shared dispatcher."""
+    if max_workers is not None and (isinstance(max_workers, bool) or not isinstance(max_workers, int)):
         raise ValueError("max_workers must be an integer")
-    configured_max_workers = max(1, max_workers)
 
     def repo(unit: UnitContext) -> Path:
         return Path(repository_root or unit.job.repository_root)
@@ -115,7 +116,8 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
         configured = settings(unit)
         review = load_review(unit.job.run_root, repo(unit), configured.bounds)
         candidates = confirmed_findings(review)
-        priority_ranking = build_priority_ranking_record(candidates, max_candidates=configured.bounds.max_candidates)
+        admitted = configured.bounds.admitted(len(candidates))
+        priority_ranking = build_priority_ranking_record(candidates, max_candidates=admitted)
         SchemaSet(repo(unit) / RANKING_SCHEMA_ROOT).validate("priority-ranking", priority_ranking)
         priority_ref = write_json(unit, "priority-ranking.json", priority_ranking)
         gaps: list[str] = []
@@ -139,8 +141,7 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
                 retryable=False,
             )
         unit.job.events.write("REMEDIATION_PLANNING_INPUTS_VERIFIED", confirmed_count=len(candidates),
-                              admitted_count=min(len(candidates), configured.bounds.max_candidates),
-                              omitted_count=max(0, len(candidates) - configured.bounds.max_candidates),
+                              admitted_count=admitted, omitted_count=len(candidates) - admitted,
                               supported_excluded_count=len(review["partition"]["supported"]))
         return {"artifact": write_json(unit, "inputs.json", {"review": review, "candidates": candidates, "priority_ranking": priority_ref}),
                 "item_count": len(candidates), "gaps": gaps,
@@ -151,6 +152,7 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
         document = loaded(unit)
         review = document["review"]
         candidates = list(document["candidates"])
+        admitted = configured.bounds.admitted(len(candidates))
         builds = (builds_factory or optional_builds)(root)
         proposals_dir = unit.job.output_dir(REMEDIATION_PROPOSALS)
         from appsec_review.inference import infer as default_infer
@@ -158,7 +160,7 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
         relations_by_index: dict[int, list[dict[str, Any]]] = {}
         eligible_indices: list[int] = []
         for index, finding in enumerate(candidates):
-            if index < configured.bounds.max_candidates:
+            if index < admitted:
                 relations = evidence_relations(root, review, finding)
                 relations_by_index[index] = relations
                 if relations:
@@ -279,17 +281,15 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
             duration_ms = max(0, int((time.monotonic() - started) * 1000))
             return row, receipt, duration_ms, output_bytes
 
-        worker_count = max(1, min(eligible_count, configured_max_workers))
         eligible_outcomes: dict[int, tuple[dict[str, Any], dict[str, Any], int, int]] = {}
         try:
-            if eligible_count <= 1 or worker_count == 1:
+            if eligible_count <= 1 or (max_workers is not None and max_workers <= 1):
                 for index in eligible_indices:
                     eligible_outcomes[index] = _propose_eligible(index, candidates[index], relations_by_index[index])
             else:
-                with PublicationThreadPoolExecutor(
-                    max_workers=worker_count,
-                    thread_name_prefix="remediation-plan",
-                ) as pool:
+                with (CapacityExecutor(model_slots, thread_name_prefix="remediation-plan") if max_workers is None
+                      else PublicationThreadPoolExecutor(max_workers=min(eligible_count, max_workers),
+                                                         thread_name_prefix="remediation-plan")) as pool:
                     futures = {
                         index: pool.submit(_propose_eligible, index, candidates[index], relations_by_index[index])
                         for index in eligible_indices
@@ -322,7 +322,7 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
                 gap_ids: list[str] = []
                 row = {"finding": identity, "status": "insufficient_evidence", "plan": None,
                        "reason": "", "gap_ids": gap_ids}
-                if index >= configured.bounds.max_candidates:
+                if index >= admitted:
                     row.update(status="capped", reason="candidate_bound_reached")
                 else:
                     row["reason"] = "confirmed_finding_has_no_resolving_evidence"

@@ -18,6 +18,7 @@ from types import MappingProxyType
 from typing import Any, Mapping
 
 from appsec_review.graph.contract import SinkClass, SourceClass
+from appsec_review.indexing.matrix import canonical_language
 from appsec_review.observability.findings.contracts import AttackerPosition
 from appsec_review.owasp_workbench import crosswalk as asvs
 from appsec_review.threat_model.contract import (
@@ -59,6 +60,15 @@ _TEMPLATE_ID = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 _KEY = re.compile(r"[a-z][a-z0-9_]*")
 _CALLEE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _DEPENDENCY_MATCH = re.compile(r"[a-z0-9][a-z0-9+._-]*\*?")
+
+
+def language_matches(language: str, allowed: tuple[str, ...]) -> bool:
+    """Whether an index language is one of the catalog's, on the canonical form of both.
+
+    The catalog says ``cpp`` where the index stores ``C++`` or ``C/C++``. The canonical form keeps
+    one name per language family, so a name listed for ``c`` also matches a C++ call.
+    """
+    return canonical_language(language) in {canonical_language(item) for item in allowed}
 
 
 @dataclass(frozen=True, slots=True)

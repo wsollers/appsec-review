@@ -229,15 +229,13 @@ def test_query_bound_reached_is_a_truncated_gap_naming_the_query() -> None:
     view.add_call("accept", call_site("ast:9", "accept", "src/b.c", 2), call_site("ast:8", "accept", None))
     result = run(view, Limits(max_query_rows=2))
     assert codes(result) == [
-        (GapCode.TRUNCATED.value, "graph.entry_point"), (GapCode.TRUNCATED.value, "syntax.call.recv"),
-        (GapCode.LOCATION_UNRESOLVED.value, "syntax.call"), (GapCode.TRUNCATED.value, "signal.review_signal"),
+        (GapCode.TRUNCATED.value, "syntax.call.recv"), (GapCode.LOCATION_UNRESOLVED.value, "syntax.call"),
         *((GapCode.INPUT_UNAVAILABLE.value, p) for p, _ in EXTRA_CPP),
     ]
     assert "bound of 2" in result.gaps[0]["reason"]
-    assert "1 records without a source span" in result.gaps[2]["reason"]
-    assert [row.records_read for row in result.ledger] == [3, 4, 2, 0, 0, 0], "the tree-sitter row totals every name query"
-    assert len(result.facts) == 2 + 1 + 2 + 1 + 2
-    assert all(query[-1] == 2 for query in view.queries)
+    assert "1 records without a source span" in result.gaps[1]["reason"]
+    assert [row.records_read for row in result.ledger] == [4, 4, 3, 0, 0, 0], "the tree-sitter row totals every name query"
+    assert len(result.facts) == 3 + 1 + 2 + 1 + 3
 
 
 def test_entry_point_limit_reached_is_a_truncated_gap() -> None:
@@ -312,11 +310,13 @@ def test_nothing_established_is_an_empty_result_gap() -> None:
     result = run(view)
     assert result.facts == ()
     assert codes(result) == [(GapCode.PRODUCER_REPORTED_GAP.value, "/".join(SYNTAX)),
+                             (GapCode.EMPTY_RESULT.value, "/".join(SYNTAX)),
                              (GapCode.INPUT_UNAVAILABLE.value, SIGNALS[0]),
                              *((GapCode.INPUT_UNAVAILABLE.value, p) for p, _ in EXTRA_CPP),
                              (GapCode.EMPTY_RESULT.value, "interactions")]
     assert [row.state for row in result.ledger] == [InputState.READ, InputState.PARTIAL, InputState.ABSENT,
                                                     InputState.ABSENT, InputState.ABSENT, InputState.ABSENT]
+    assert "0 records were read from it for " in result.gaps[1]["reason"]
     nothing_read = run(FakeEvidenceView())
     assert nothing_read.facts == () and [code for code, _ in codes(nothing_read)] == [GapCode.INPUT_UNAVAILABLE.value] * 6
 
@@ -403,3 +403,37 @@ def test_job_dispositions_loads_from_settings_or_resolved_configuration(tmp_path
     direct_disp = _dispositions(direct_ctx)
     assert direct_disp is not None
     assert direct_disp.classify("external_sdk/api.h") == "sdk"
+
+
+def test_calls_are_matched_by_language_family_under_the_names_the_index_stores() -> None:
+    view = FakeEvidenceView()
+    for number, language in enumerate(("C", "C++", "C/C++", "Python")):
+        item = call_site(f"ast:{number}", "recv", f"src/file{number}", 1)
+        view.add_call("recv", replace(item, payload={**item.payload, "language": language}))
+    result = run(view)
+    assert sorted(fact.attributes["path"] for fact in result.facts) == ["src/file0", "src/file1", "src/file2"]
+    assert result.ledger[1].records_read == 3 and not [gap for gap in result.gaps if gap["scope_id"] == "/".join(SYNTAX)]
+
+
+def test_one_call_seen_by_graph_and_syntax_is_one_site_even_when_syntax_knows_no_build() -> None:
+    graph = entry_point("entry:1", "remote", "src/net.cpp", 42, api="accept")
+    graph = replace(graph, span=replace(graph.span, start_byte=100, end_byte=120))
+    same = replace(call_site("ast:1", "accept", "src/net.cpp", 42, enclosing=None, build_unit_id=None), span=graph.span)
+    elsewhere = replace(same, entity_id="ast:2", span=replace(graph.span, start_byte=130, end_byte=150))
+    result = run(FakeEvidenceView().add(graph).add_call("accept", same, elsewhere))
+    assert sorted((fact.basis.value, len(fact.evidence)) for fact in result.facts) == sorted(
+        [(Basis.VERIFIED_SEMANTIC.value, 2), (Basis.OBSERVED_SYNTAX.value, 1)])
+
+
+def test_a_review_signal_at_a_known_call_adds_evidence_not_a_second_site() -> None:
+    def at(item: EvidenceRecord, start: int, end: int) -> EvidenceRecord:
+        return replace(item, span=replace(item.span, start_byte=start, end_byte=end))
+
+    def lead(entity_id: str, start: int, end: int) -> EvidenceRecord:
+        return at(signal(entity_id, "network", "ingress", "route_handler", "src/net.cpp", 42), start, end)
+
+    call = at(call_site("ast:1", "recv", "src/net.cpp", 42), 100, 120)
+    view = FakeEvidenceView().add(lead("sig:same", 100, 120), lead("sig:longer", 100, 140)).add_call("recv", call)
+    sites = {frozenset(ref.entity_id for ref in fact.evidence): fact for fact in run(view).facts}
+    assert set(sites) == {frozenset({"ast:1", "sig:same"}), frozenset({"sig:longer"})}
+    assert sites[frozenset({"ast:1", "sig:same"})].attributes["build_unit_id"] == "unit-server"

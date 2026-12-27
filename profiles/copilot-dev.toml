@@ -59,7 +59,7 @@ exploration_enabled = true
 exploration_reserve = 20
 
 [jobs.job_inference_security_review.settings.teams]
-review_teams = 7
+review_teams = "auto"
 
 [jobs.job_inference_security_review.settings.rounds]
 max_active_claims = 1000
@@ -81,6 +81,15 @@ max_output_tokens = 256000
 max_queries = 0
 max_turns = 1
 thinking_min_output_tokens = 4096
+
+# First check (settings.first_check): the cheap look at leads before the full review stays on a cheap model
+# in every tier. For the other candidate set model = "claude-haiku-5.5"; the limits fit both.
+[jobs.job_inference_security_review.settings.models.first_check]
+provider = "copilot-sdk"
+model = "gemini-4-hydrogen"
+
+[jobs.job_inference_security_review.settings.first_check]
+outage_fallback_model = "claude-haiku-5.5"
 
 [jobs.job_inference_security_review.settings.models.planner]
 max_input_tokens = 800000
@@ -128,7 +137,10 @@ max_queries = 0
 max_turns = 2
 
 [jobs.job_independent_review_club.settings]
-teams = 4
+teams = "auto"
+
+[jobs.job_independent_review_club.settings.concurrency]
+max_concurrent_inflight_calls = "auto"
 
 [jobs.job_independent_review_club.settings.models.default]
 provider = "copilot-sdk"
@@ -140,12 +152,18 @@ max_queries = 40
 max_turns = 8
 thinking_min_output_tokens = 4096
 
+[jobs.job_source_only_judgment.settings]
+parallel_findings = "auto"
+
 [jobs.job_source_only_judgment.settings.models.default]
 provider = "copilot-sdk"
 model = "claude-haiku-5.5"
 reasoning = "high"
 max_input_tokens = 800000
 max_output_tokens = 256000
+
+[jobs.job_lean_finding_verification.settings]
+formulation_workers = "auto"
 
 [jobs.job_lean_finding_verification.settings.models.default]
 provider = "copilot-sdk"

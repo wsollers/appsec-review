@@ -49,11 +49,13 @@ from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRE
 from appsec_review.jobs.job_inference_security_review.teams import (
     LANE_COMPLETED_SCHEMA,
     CrossLaneTeamSemaphore,
+    OpenTeamSemaphore,
     PackageWork,
     ReviewContext,
     boosted_review_teams,
     lane_completed_marker_path,
     run_lane,
+    team_semaphore_for_run,
     write_lane_completed_marker,
 )
 from appsec_review.retrieval import (
@@ -799,6 +801,176 @@ def _make_hunt_packages(fx: dict[str, Any], count: int) -> list[PackageWork]:
     return works
 
 
+def _one_round_settings(base: InferenceSecurityReviewSettings, review_teams: Any) -> InferenceSecurityReviewSettings:
+    return replace(
+        base,
+        teams=replace(base.teams, review_teams=review_teams, red_per_team=1, blue_per_team=1, verifier_per_team=1),
+        rounds=replace(base.rounds, max_rounds=1, stable_rounds_required=1, selective_followup_enabled=False,
+                       max_reanalysis_bounces=0),
+        retry=replace(base.retry, max_attempts=1),
+    )
+
+
+def _run_hunt_lane(case_dir: Path, fx: dict[str, Any], settings: InferenceSecurityReviewSettings,
+                   packages: list[PackageWork], infer: Any, semaphore: Any) -> tuple[dict[str, Any], bytes]:
+    """Run the hunt lane on a copy of the fixture run; ``semaphore`` builds the lane's team limit."""
+    run_copy = case_dir / "runs" / fx["run_id"]
+    shutil.copytree(fx["run_root"], run_copy)
+    manifest_path = run_copy / "data" / "manifest.json"
+    attempt_root = run_copy / "jobs" / "job_inference_security_review" / "default" / "attempt_0001"
+    ledger_path = attempt_root / "hunt_review" / "teams" / "ledger.jsonl"
+    ledger_path.parent.mkdir(parents=True)
+    ctx = ReviewContext(
+        run_root=run_copy,
+        run_id=fx["run_id"],
+        repository_root=REPO_ROOT,
+        settings=settings,
+        core=RetrievalCore(run_copy.parent, fx["run_id"], manifest_path=manifest_path,
+                           manifest_sha256=file_sha256(manifest_path)),
+        infer=infer,
+        attempt_id="attempt_0001",
+        attempt_root=attempt_root,
+        receipts_root=attempt_root / "cells",
+        budget=JobBudget(attempt_root / "budget", settings.budgets),
+        semaphore=semaphore(run_copy, attempt_root),
+        vocabulary=fx["vocabulary"],
+        crosswalk=fx["crosswalk"],
+        covers=fx["covers"],
+        role_tools=fx["role_tools"],
+        schemas=fx["schemas"],
+        accepted_cwe_ids=frozenset({"CWE-89"}),
+        rule_predicates={},
+        source_languages={fx["src_id"]: "cpp"},
+        build_unit_languages={"svc": ("cpp",)},
+        index_names=("source", "graph"),
+        available_sources=(),
+        _bundles=fx["bundles"],
+        _populations=fx["populations"],
+        _population_lock=fx["population_lock"],
+    )
+    doc = run_lane(ctx, Lane.HUNT, packages, other_lane_count=2, ledger_path=ledger_path,
+                   stream="hunt_review.teams", signal_dir=attempt_root / "lanes")
+    assert lane_completed_marker_path(attempt_root, Lane.HUNT).is_file()
+    return doc, ledger_path.read_bytes()
+
+
+def _team_limit(review_teams: Any) -> Any:
+    return lambda run_root, attempt_root: team_semaphore_for_run(
+        run_root, review_teams, attempt_root=attempt_root,
+        lane_events={Lane.LEAD: threading.Event(), Lane.HUNT: threading.Event()})
+
+
+def _no_claims() -> ModelResult:
+    return ModelResult(proposal={"schema": TURN_SCHEMA, "action": "final", "result": {"claims": []}},
+                       input_tokens=25, output_tokens=10)
+
+
+def test_open_lane_runs_a_team_per_free_slot_with_the_result_of_a_fixed_count(
+    tmp_path: Path, minimal_review_fixture: dict[str, Any],
+) -> None:
+    fx = minimal_review_fixture
+    packages = _make_hunt_packages(fx, 6)
+    limits: dict[Any, Any] = {}
+    peaks: dict[Any, int] = {}
+    held_files: dict[Any, int] = {}
+
+    def run(review_teams: Any, together: int) -> tuple[dict[str, Any], bytes]:
+        lock, active = threading.Lock(), 0
+        reached = threading.Event()
+
+        def infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+            nonlocal active
+            with lock:
+                active += 1
+                peaks[review_teams] = max(peaks.get(review_teams, 0), active)
+                held = sum(1 for number in range(8) if limits[review_teams].slot_path(number).exists())
+                held_files[review_teams] = max(held_files.get(review_teams, 0), held)
+                if active == together:
+                    reached.set()
+            reached.wait(timeout=3.0)
+            with lock:
+                active -= 1
+            return _no_claims()
+
+        def limit(run_root: Path, attempt_root: Path) -> Any:
+            limits[review_teams] = _team_limit(review_teams)(run_root, attempt_root)
+            return limits[review_teams]
+
+        return _run_hunt_lane(tmp_path / str(review_teams), fx, _one_round_settings(fx["base_settings"], review_teams),
+                              packages, infer, limit)
+
+    open_doc, open_ledger = run("auto", together=6)
+    fixed_doc, fixed_ledger = run(2, together=2)
+
+    assert peaks == {"auto": 6, 2: 2}
+    assert isinstance(limits["auto"], OpenTeamSemaphore) and not isinstance(limits[2], OpenTeamSemaphore)
+    assert held_files["auto"] == 0 and held_files[2] >= 1
+    assert _normalize_ledger(open_ledger) == _normalize_ledger(fixed_ledger)
+    assert set(open_doc) == set(fixed_doc)
+    for key in LANE_RESULT_KEYS:
+        assert _strip_execution_paths_and_receipts(open_doc[key]) == _strip_execution_paths_and_receipts(
+            fixed_doc[key]), key
+
+
+def test_open_lane_accounts_for_every_package_when_the_budget_runs_out(
+    tmp_path: Path, minimal_review_fixture: dict[str, Any],
+) -> None:
+    fx = minimal_review_fixture
+    settings = _one_round_settings(fx["base_settings"], "auto")
+    settings = replace(settings, budgets=replace(settings.budgets, max_model_turns=2))
+    packages = _make_hunt_packages(fx, 40)
+    calls: list[str] = []
+
+    def infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        calls.append(req.role)
+        return _no_claims()
+
+    doc, _ledger = _run_hunt_lane(tmp_path, fx, settings, packages, infer, _team_limit("auto"))
+
+    assert len(calls) == 2
+    assert set(doc["packages"]) == {work.package_id for work in packages}
+    assert len(doc["launched"]) < len(packages)
+    unlaunched = set(doc["packages"]) - set(doc["launched"])
+    assert unlaunched <= {row["package_id"] for row in doc["coverage"] if row.get("package_id")}, doc["coverage"][:2]
+
+
+LANE_RESULT_KEYS = ("allocation", "packages", "launched", "expected_cells", "proposals", "triage", "proposal_audit",
+                    "judging", "rounds", "variant_seeds", "coverage", "capabilities", "counts")
+
+
+def _normalize_ledger(raw: bytes) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for line in raw.decode("utf-8").splitlines():
+        ev = json.loads(line)
+        ev.pop("event_id", None)
+        ev.pop("prev_event_sha256", None)
+        body = ev.get("body")
+        if isinstance(body, dict):
+            if isinstance(body.get("cell"), dict):
+                body["cell"]["receipt_sha256"] = "<receipt>"
+            if isinstance(body.get("relation"), dict) and body["relation"].get("retrieval_receipt_sha256"):
+                body["relation"]["retrieval_receipt_sha256"] = "<receipt>"
+        rows.append(ev)
+    return rows
+
+
+def _strip_execution_paths_and_receipts(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return {
+            k: (
+                "<receipt>"
+                if k in {"receipt_sha256", "retrieval_receipt_sha256"} and v is not None
+                else "<path>"
+                if k == "path" and isinstance(v, str)
+                else _strip_execution_paths_and_receipts(v)
+            )
+            for k, v in obj.items()
+        }
+    if isinstance(obj, list):
+        return [_strip_execution_paths_and_receipts(x) for x in obj]
+    return obj
+
+
 @pytest.mark.parametrize("trigger", ["in_memory", "disk_marker"])
 def test_streaming_hunt_lane_expands_on_lead_completion_preserving_cell_fingerprints_and_ledger(
     tmp_path: Path,
@@ -806,45 +978,24 @@ def test_streaming_hunt_lane_expands_on_lead_completion_preserving_cell_fingerpr
     trigger: str,
 ) -> None:
     fx = minimal_review_fixture
-    base_settings: InferenceSecurityReviewSettings = fx["base_settings"]
-    settings = replace(
-        base_settings,
-        teams=replace(
-            base_settings.teams,
-            review_teams=2,
-            red_per_team=1,
-            blue_per_team=1,
-            verifier_per_team=1,
-        ),
-        rounds=replace(
-            base_settings.rounds,
-            max_rounds=1,
-            stable_rounds_required=1,
-            selective_followup_enabled=False,
-            max_reanalysis_bounces=0,
-        ),
-        retry=replace(base_settings.retry, max_attempts=1),
-    )
+    settings = _one_round_settings(fx["base_settings"], 2)
     packages = _make_hunt_packages(fx, 6)
 
     def _execute_hunt(*, boost: bool, label: str) -> tuple[dict[str, Any], bytes, int, int]:
-        case_dir = tmp_path / label
-        runs_dir = case_dir / "runs"
-        run_copy = runs_dir / fx["run_id"]
-        shutil.copytree(fx["run_root"], run_copy)
-        manifest_path = run_copy / "data" / "manifest.json"
-        attempt_root = run_copy / "jobs" / "job_inference_security_review" / "default" / "attempt_0001"
-        attempt_root.mkdir(parents=True, exist_ok=True)
-
         shared_events = {Lane.LEAD: threading.Event(), Lane.HUNT: threading.Event()}
-        sem = CrossLaneTeamSemaphore.for_run(
-            run_copy,
-            2,
-            attempt_root=attempt_root,
-            lane_events=shared_events if trigger == "in_memory" else None,
-            boosted_slots=4 if boost else 2,
-            poll_seconds=0.01,
-        )
+        built: dict[str, Any] = {}
+
+        def limit(run_root: Path, attempt_root: Path) -> CrossLaneTeamSemaphore:
+            built["attempt_root"] = attempt_root
+            built["semaphore"] = CrossLaneTeamSemaphore.for_run(
+                run_root,
+                2,
+                attempt_root=attempt_root,
+                lane_events=shared_events if trigger == "in_memory" else None,
+                boosted_slots=4 if boost else 2,
+                poll_seconds=0.01,
+            )
+            return built["semaphore"]
 
         active_lock = threading.Lock()
         active_red = 0
@@ -885,40 +1036,6 @@ def test_streaming_hunt_lane_expands_on_lead_completion_preserving_cell_fingerpr
                 output_tokens=10,
             )
 
-        local_core = RetrievalCore(
-            runs_dir,
-            fx["run_id"],
-            manifest_path=manifest_path,
-            manifest_sha256=file_sha256(manifest_path),
-        )
-        ctx = ReviewContext(
-            run_root=run_copy,
-            run_id=fx["run_id"],
-            repository_root=REPO_ROOT,
-            settings=settings,
-            core=local_core,
-            infer=infer_fn,
-            attempt_id="attempt_0001",
-            attempt_root=attempt_root,
-            receipts_root=attempt_root / "cells",
-            budget=JobBudget(attempt_root / "budget", settings.budgets),
-            semaphore=sem,
-            vocabulary=fx["vocabulary"],
-            crosswalk=fx["crosswalk"],
-            covers=fx["covers"],
-            role_tools=fx["role_tools"],
-            schemas=fx["schemas"],
-            accepted_cwe_ids=frozenset({"CWE-89"}),
-            rule_predicates={},
-            source_languages={fx["src_id"]: "cpp"},
-            build_unit_languages={"svc": ("cpp",)},
-            index_names=("source", "graph"),
-            available_sources=(),
-            _bundles=fx["bundles"],
-            _populations=fx["populations"],
-            _population_lock=fx["population_lock"],
-        )
-
         def _controller() -> None:
             nonlocal lead_marked
             assert two_entered.wait(timeout=3.0)
@@ -928,28 +1045,17 @@ def test_streaming_hunt_lane_expands_on_lead_completion_preserving_cell_fingerpr
                     lead_marked = True
                 if trigger == "in_memory":
                     shared_events[Lane.LEAD].set()
-                    sem._notify_listeners()
+                    built["semaphore"]._notify_listeners()
                 else:
-                    write_lane_completed_marker(attempt_root, Lane.LEAD)
+                    write_lane_completed_marker(built["attempt_root"], Lane.LEAD)
                 time.sleep(0.08)
             release_wave1.set()
 
         ctrl = threading.Thread(target=_controller)
         ctrl.start()
-        ledger_path = attempt_root / "hunt_review" / "teams" / "ledger.jsonl"
-        ledger_path.parent.mkdir(parents=True, exist_ok=True)
-        doc = run_lane(
-            ctx,
-            Lane.HUNT,
-            packages,
-            other_lane_count=2,
-            ledger_path=ledger_path,
-            stream="hunt_review.teams",
-            signal_dir=attempt_root / "lanes",
-        )
+        doc, ledger = _run_hunt_lane(tmp_path / label, fx, settings, packages, infer_fn, limit)
         ctrl.join(timeout=5.0)
-        assert lane_completed_marker_path(attempt_root, Lane.HUNT).is_file()
-        return doc, ledger_path.read_bytes(), peak_before, peak_after
+        return doc, ledger, peak_before, peak_after
 
     boosted_doc, boosted_ledger, peak_before_boost, peak_after_boost = _execute_hunt(
         boost=True, label=f"boosted-{trigger}"
@@ -963,55 +1069,10 @@ def test_streaming_hunt_lane_expands_on_lead_completion_preserving_cell_fingerpr
     assert peak_after_boost >= 3, f"expected dynamic expansion >=3 after {trigger}, got {peak_after_boost}"
     assert peak_after_boost <= 4
 
-    def _normalize_ledger(raw: bytes) -> list[dict[str, Any]]:
-        rows: list[dict[str, Any]] = []
-        for line in raw.decode("utf-8").splitlines():
-            ev = json.loads(line)
-            ev.pop("event_id", None)
-            ev.pop("prev_event_sha256", None)
-            body = ev.get("body")
-            if isinstance(body, dict):
-                if isinstance(body.get("cell"), dict):
-                    body["cell"]["receipt_sha256"] = "<receipt>"
-                if isinstance(body.get("relation"), dict) and body["relation"].get("retrieval_receipt_sha256"):
-                    body["relation"]["retrieval_receipt_sha256"] = "<receipt>"
-            rows.append(ev)
-        return rows
-
-    def _strip_execution_paths_and_receipts(obj: Any) -> Any:
-        if isinstance(obj, dict):
-            return {
-                k: (
-                    "<receipt>"
-                    if k in {"receipt_sha256", "retrieval_receipt_sha256"} and v is not None
-                    else "<path>"
-                    if k == "path" and isinstance(v, str)
-                    else _strip_execution_paths_and_receipts(v)
-                )
-                for k, v in obj.items()
-            }
-        if isinstance(obj, list):
-            return [_strip_execution_paths_and_receipts(x) for x in obj]
-        return obj
-
     assert _normalize_ledger(boosted_ledger) == _normalize_ledger(baseline_ledger)
     assert boosted_doc["expected_cells"] == baseline_doc["expected_cells"]
     assert boosted_doc["packages"] == baseline_doc["packages"]
-    for key in (
-        "allocation",
-        "packages",
-        "launched",
-        "expected_cells",
-        "proposals",
-        "triage",
-        "proposal_audit",
-        "judging",
-        "rounds",
-        "variant_seeds",
-        "coverage",
-        "capabilities",
-        "counts",
-    ):
+    for key in LANE_RESULT_KEYS:
         assert _strip_execution_paths_and_receipts(boosted_doc[key]) == _strip_execution_paths_and_receipts(
             baseline_doc[key]
         ), f"Lane document key {key!r} differed after dynamic cross-lane boost"

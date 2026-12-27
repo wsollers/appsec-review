@@ -24,6 +24,7 @@ from appsec_review.reporting.suite._common import (
     iter_jsonl_ro,
     read_json_ro,
 )
+from appsec_review.storage import repository_root_of_run
 
 _MAX_INMEMORY_LOG_BYTES = 32 * 1024 * 1024
 
@@ -5256,7 +5257,7 @@ def _load_run_source_texts_ro(
             if not cand_root.is_dir() and str(cfg_target_root).startswith("/opt/app/"):
                 rel_from_app = str(cfg_target_root).removeprefix("/opt/app/").strip("/")
                 for host_base in (
-                    run_root.resolve().parents[1],
+                    repository_root_of_run(run_root.resolve()),
                     Path(__file__).resolve().parents[4],
                 ):
                     alt = host_base.joinpath(*rel_from_app.split("/"))

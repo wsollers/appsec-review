@@ -672,6 +672,27 @@
               "type": "integer",
               "minimum": 0
             },
+            "first_check": {
+              "type": "object",
+              "description": "Counts of the first check of the leads that admission would leave out or that first_check.check_admitted names; absent when it did not run. admitted_without_check + looks_real + true_but_harmless + true_but_harmless_not_admitted + does_not_look_real + does_not_look_real_admitted + undecided + no_source + undecided_not_admitted + unchecked = in_scope_leads.",
+              "required": [
+                "in_scope_leads",
+                "admitted_without_check",
+                "looks_real",
+                "true_but_harmless",
+                "true_but_harmless_not_admitted",
+                "does_not_look_real",
+                "does_not_look_real_admitted",
+                "undecided",
+                "no_source",
+                "undecided_not_admitted",
+                "unchecked"
+              ],
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
             "artifact": {
               "type": "object",
               "additionalProperties": false,

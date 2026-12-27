@@ -246,7 +246,7 @@ flowchart LR
 ### Step 3: `crosscheck` (1 task)
 
 1. Read that stage and independent call producers (`clangd`, Clang AST, LLVM IR, and `tree-sitter`
-   syntax call expressions matched by exact span). Compare supported call locations/targets;
+   syntax call expressions matched by exact span or C/C++ callee-name position). Compare supported call locations/targets;
    preserve agree, disagree, partial and not-covered states and bounded secondary-only sites
    (syntax never contradicts).
 2. Apply analyzer sink corroboration when available, then SVF cross-checking. Only appropriately

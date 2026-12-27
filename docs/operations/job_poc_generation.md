@@ -46,13 +46,13 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `compile` | `compile.build_check` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L496) |
-| `load` | `load.verify_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L298) |
-| `package` | `package.files` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L528) |
-| `plan` | `plan.briefs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L372) |
-| `publish` | `publish.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L547) |
-| `validate` | `validate.policy` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L465) |
-| `write` | `write.poc_writer` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L408) |
+| `compile` | `compile.build_check` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L503) |
+| `load` | `load.verify_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L299) |
+| `package` | `package.files` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L535) |
+| `plan` | `plan.briefs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L374) |
+| `publish` | `publish.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L554) |
+| `validate` | `validate.policy` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L472) |
+| `write` | `write.poc_writer` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L410) |
 
 ### Accepted input declarations
 
@@ -114,7 +114,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_review_data_indexing` | `cross_domain_links` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_review_data_indexing` | `precomputed_products` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_review_data_indexing` | `index_manifest` | `appsec-review/retrieval-manifest/2` | current_out | required | reject |
-| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/1` | current_out | optional | gap |
+| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/2` | current_out | optional | gap |
 | `job_review_prioritization` | `priority_items` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_review_prioritization` | `prioritization_documents` | `appsec-review/review-prioritization/1` | current_out | required | reject |
 | `job_security_tagging` | `tag_assignments` | `appsec-review/tag-assignment/1` | current_out | required | reject |
@@ -506,7 +506,7 @@ flowchart LR
   input55 -. schema .-> input_schema55
   producer56["job_review_data_indexing"]
   input56["validation_snapshot"]
-  input_schema56["appsec-review/validation-snapshot/1"]
+  input_schema56["appsec-review/validation-snapshot/2"]
   producer56 --> input56 --> job
   input56 -. schema .-> input_schema56
   producer57["job_review_prioritization"]
@@ -750,8 +750,8 @@ The [handler](../../src/appsec_review/jobs/job_poc_generation/job.py) uses the t
    via `ctx.inputs(...)`, `ctx.read_json_inputs(...)`, `ctx.sqlite_inputs(...)`, and
    `ctx.dir_inputs(...)` from `jobs/<upstream>/*/current/out/<artifact>/`. Missing required
    candidate fields are rejected rather than treated as an empty candidate list.
-2. Order confirmed candidates before supported candidates, then by claim ID. Plan the bounded
-   prefix (`max_candidates`) and retain every omitted claim. Record resolved `job_language_build`
+2. Order confirmed candidates before supported candidates, then by claim ID. Plan all of
+   them, or the first `max_candidates` when that is a number, and retain every omitted claim. Record resolved `job_language_build`
    `BUILD_WORKSPACES` / receipt identity when available.
 3. Write the immutable `inputs.json` snapshot into the attempt step directory and retain
    candidate-bound and build-availability reasons.

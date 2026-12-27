@@ -10,7 +10,8 @@ x-dagster-environment: &dagster-environment
   APPSEC_REVIEW_SYSTEM: ${APPSEC_REVIEW_SYSTEM:-}
   # Optional product slug storing runs under /opt/app/runs/<product>/<run-id>; empty keeps /opt/app/runs/<run-id>.
   APPSEC_REVIEW_PRODUCT: ${APPSEC_REVIEW_PRODUCT:-}
-  # "record" during a stepwise parity walk (docs/processes/local-dagster-parity.md); empty otherwise.
+  # "reuse" keeps every model answer for a restarted attempt of the same run, "renew" ignores the earlier ones
+  # (docs/operations/recovery-repair.md); "record" is for a parity walk (docs/processes/local-dagster-parity.md).
   APPSEC_REVIEW_MODEL_RECORDING: ${APPSEC_REVIEW_MODEL_RECORDING:-}
   # A capacity overlay under /opt/app/test/acceptance (docs/operations/inference-security-review.md); empty otherwise.
   APPSEC_REVIEW_CONFIG_OVERLAY: ${APPSEC_REVIEW_CONFIG_OVERLAY:-}

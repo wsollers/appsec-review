@@ -39,6 +39,11 @@ is ``cpp:<root>``, :908, and no ``build_unit_id`` is published), ``compile_unit`
 ``target_path`` (:466-475), and relations ``COMPILES_TO`` (compile unit to object, :492-499) and
 ``LINKS_INTO`` (link input to output, :500-509).
 
+The capture inputs (``view.captured_builds``) - ``job_language_build/language_build_receipts``,
+``job_codeql_analysis/codeql_plan_and_summary`` and ``job_codeql_analysis/codeql_database``. A build
+run by a script publishes no compile graph, and the catalog gives it no root, so what it compiled is
+known only from the CodeQL database captured while it ran.
+
 Relation convention: an index relation is not an entity. The job's view presents a relation as an
 ``EvidenceRecord`` whose ``entity_kind`` is the relation type (``LINKS_INTO``, ``COMPILES_TO``) and
 whose payload is ``{"source_id": <entity id>, "target_id": <entity id>, ...relation payload}``;
@@ -57,6 +62,10 @@ Decisions:
 - A ``cpp_build_graph`` artifact has no build unit. It joins the one fact of the same kind and name
   the other inputs established; with no such fact, or more than one, it is its own fact identified
   by ``{"project_id", "name"}`` with ``build_unit_id: None``.
+- A program of a captured build carries the CodeQL scope that read the capture in
+  ``codeql_scope_ids``. When no other evidence lists the program's sources it also carries the
+  target files in the capture as ``unit_source_paths``. That list is per build: when a build made
+  several programs each of them carries it, so it is kept apart from ``source_paths``.
 - ``component_ids`` are the components whose root is the deepest one containing the unit root.
 - ``test_only: True`` is set only from a build point of kind ``test`` or ``test_program``; no
   artifact producer publishes a test role, so it is otherwise omitted.
@@ -84,10 +93,12 @@ from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.retrieval.model import EntityKind, RelationKind
 from appsec_review.review.dispositions import SourceDispositions
 from appsec_review.threat_model.contract import (
-    Basis, EvidenceRecord, EvidenceRef, Fact, FactKind, InputLedgerRow, LaneResult, Limits, canonical, cite,
-    merge_evidence,
+    Basis, EvidenceRecord, EvidenceRef, Fact, FactKind, InputLedgerRow, InputState, LaneResult, Limits, canonical,
+    cite, cite_artifact, merge_evidence,
 )
-from appsec_review.threat_model.view import EvidenceView, empty_gap, open_input, truncated_gap, with_count
+from appsec_review.threat_model.view import (
+    EvidenceView, empty_gap, no_records_gap, open_input, truncated_gap, with_count,
+)
 
 LANE = "structure"
 BUILD_UNITS = ("job_target_catalog", "build_units")
@@ -98,6 +109,8 @@ BUILD_ACTIONS = ("job_language_build", "build_actions")
 CPP_BUILD_GRAPH = ("job_cpp_compiled_analysis", "cpp_build_graph")
 INPUTS = tuple(sorted((BUILD_UNITS, COMPONENTS, ARTIFACT_CATALOG, ARTIFACT_RELATIONSHIPS, BUILD_ACTIONS,
                        CPP_BUILD_GRAPH)))
+CAPTURE_INPUTS = (("job_codeql_analysis", "codeql_database"), ("job_codeql_analysis", "codeql_plan_and_summary"),
+                  ("job_language_build", "language_build_receipts"))
 
 TEST_POINT_KINDS = frozenset({"test", "test_program"})
 EXECUTABLE_POINT_KINDS = frozenset({"executable", "bin", "main_package", "program"}) | TEST_POINT_KINDS
@@ -106,6 +119,8 @@ LIBRARY_POINT_KINDS = frozenset({"static_library", "shared_library", "module_lib
 RULE_DECLARED = "structure.declared_build_point"
 RULE_BUILT = "structure.built_artifact"
 RULE_LINK = "structure.link_relation"
+RULE_CAPTURED = "structure.captured_build_sources"
+CAPTURED_SCOPE = "structure.captured_builds"
 # What ``retrieval.model.sanitize_producer_data`` leaves in place of a withheld string.
 INDEX_MARKERS = frozenset({"<redacted>", "<truncated>"})
 REDACTED_NAME = "redacted-name"
@@ -125,6 +140,8 @@ class _Thing:
     evidence: list[EvidenceRef] = field(default_factory=list)
     artifact_paths: set[str] = field(default_factory=set)
     sources: set[str] = field(default_factory=set)
+    codeql_scopes: set[str] = field(default_factory=set)
+    unit_sources: set[str] = field(default_factory=set)
     built: bool = False
     test_only: bool = False
     record: str | None = None  # set when the index withheld the name: the identity uses it instead
@@ -454,6 +471,49 @@ def _compiled_sources(reader: _Reader, things: dict[_Key, _Thing], by_entity: di
             things[by_entity[ends[1]]].sources.update(compiled[ends[0]])
 
 
+def _captured(view: EvidenceView, things: Mapping[_Key, _Thing],
+              unit_id: str) -> tuple[list[InputLedgerRow], list[Mapping[str, Any]]]:
+    """Give the programs of a captured build its CodeQL scope and, when they list none, its sources.
+
+    The inputs are optional: a target without a captured build has no such record and no gap.
+    """
+    rows: list[InputLedgerRow] = []
+    for producer, output_kind in CAPTURE_INPUTS:
+        status = view.input_status(producer, output_kind)
+        rows.append(InputLedgerRow(producer, output_kind, status.state, status.handoff_sha256,
+                                   status.coverage_disposition, status.upstream_gap_count))
+    if not any(row.state in {InputState.READ, InputState.PARTIAL} for row in rows):
+        return rows, []
+    by_unit: dict[str, list[_Thing]] = {}
+    for thing in things.values():
+        if thing.scope == "build_unit_id":
+            by_unit.setdefault(thing.scope_id, []).append(thing)
+    listed = {id(thing) for thing in things.values() if thing.sources}
+    counts = dict.fromkeys(CAPTURE_INPUTS, 0)
+    gaps: list[Mapping[str, Any]] = []
+    for build in view.captured_builds():
+        cited = {(record.publication.job, record.publication.output_kind) for record in build.evidence}
+        if build.paths:
+            cited.add(CAPTURE_INPUTS[0])
+        for key in cited & set(CAPTURE_INPUTS):
+            counts[key] += 1
+        programs = by_unit.get(build.build_unit_id, [])
+        unlisted = [thing for thing in programs if id(thing) not in listed]
+        if unlisted and build.problem is not None:
+            gaps.append(producer_gap(
+                GapCode.PROVENANCE_UNAVAILABLE,
+                f"the sources of build {build.build_unit_id} are not known for {len(unlisted)} of its programs and "
+                f"libraries: {build.problem}", unit_id=unit_id, scope_id=CAPTURED_SCOPE))
+        for thing in programs:
+            if build.scope_id is not None:
+                thing.codeql_scopes.add(build.scope_id)
+            if id(thing) not in listed:
+                thing.unit_sources.update(build.paths)
+            if build.scope_id is not None or thing.unit_sources:
+                thing.evidence.extend(cite_artifact(record, Basis.DECLARED, RULE_CAPTURED) for record in build.evidence)
+    return [with_count(row, counts[(row.producer, row.output_kind)]) for row in rows], gaps
+
+
 def _component_ids(reader: _Reader) -> dict[str, list[str]]:
     by_root: dict[str, list[str]] = {}
     for record in reader.query(COMPONENTS, EntityKind.COMPONENT.value):
@@ -477,6 +537,10 @@ def _fact(thing: _Thing, roots: Mapping[str, str], components: Mapping[str, list
     }
     if thing.test_only:
         attributes["test_only"] = True
+    if thing.codeql_scopes:
+        attributes["codeql_scope_ids"] = tuple(sorted(thing.codeql_scopes))
+    if thing.unit_sources:
+        attributes["unit_source_paths"] = tuple(sorted(thing.unit_sources))
     return Fact(thing.kind, thing.identity, thing.name, Basis.DECLARED,
                 merge_evidence(tuple(thing.evidence), limit=limits.max_evidence_refs_per_element), attributes)
 
@@ -510,6 +574,7 @@ def structure(
     ]:
         del things[key]
     components = _component_ids(reader)
+    capture_rows, capture_gaps = _captured(view, things, unit_id)
 
     link_evidence: dict[tuple[_Key, _Key], list[EvidenceRef]] = {}
     for record in (*relations[0], *relations[1]):
@@ -521,7 +586,9 @@ def structure(
                 and source != target and source[0] == FactKind.LIBRARY.value):
             link_evidence.setdefault((source, target), []).append(cite(record, Basis.DECLARED, RULE_LINK))
 
-    gaps = [*reader.input_gaps, *reader.truncated]
+    ledger = reader.ledger()
+    gaps = [*reader.input_gaps, *reader.truncated, *capture_gaps,
+            *(gap for row in ledger for gap in no_records_gap(row, unit_id=unit_id))]
     if withheld.count:
         gaps.append(producer_gap(
             GapCode.PROVENANCE_UNAVAILABLE,
@@ -531,7 +598,8 @@ def structure(
                        key=lambda key: canonical(things[key].identity))
     dropped = set(processes[limits.max_processes:])
     if dropped:
-        gaps.append(truncated_gap(f"{LANE}.max_processes", limits.max_processes, unit_id=unit_id))
+        gaps.append(truncated_gap(f"{LANE}.max_processes", limits.max_processes, unit_id=unit_id,
+                                  dropped=len(dropped)))
     facts = [_fact(thing, roots, components, limits) for key, thing in things.items() if key not in dropped]
     for (source, target), evidence in link_evidence.items():
         if source in dropped or target in dropped:
@@ -542,4 +610,4 @@ def structure(
     facts.sort(key=lambda fact: (fact.kind.value, canonical(fact.native_identity)))
     if reader.readable and not facts:
         gaps.append(empty_gap(LANE, unit_id=unit_id))
-    return LaneResult(tuple(facts), tuple(gaps), reader.ledger())
+    return LaneResult(tuple(facts), tuple(gaps), (*ledger, *capture_rows))

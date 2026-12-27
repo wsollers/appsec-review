@@ -1293,7 +1293,7 @@ def _render_truncation_banner_html(funnel: Mapping[str, Any]) -> str:
         ("Profile", prof_str),
         ("Skipped medium leads", _fmt_int(trunc.get("skipped_medium_leads"))),
         ("Skipped low leads", _fmt_int(trunc.get("skipped_low_leads"))),
-        ("Severity-policy skips", _fmt_int(trunc.get("skipped_severity_policy_total"))),
+        ("Left out by severity policy or first check", _fmt_int(trunc.get("skipped_severity_policy_total"))),
         ("Excluded observations", _fmt_int(trunc.get("excluded_observations_total"))),
         ("Truncated packages", _fmt_int(trunc.get("truncated_packages_count"))),
         ("Capped remediations", _fmt_int(trunc.get("capped_remediation_candidates"))),

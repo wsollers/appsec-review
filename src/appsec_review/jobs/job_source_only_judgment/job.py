@@ -17,6 +17,7 @@ from typing import Any
 
 from appsec_review.guidance.workers import publish_worker_guidance
 from appsec_review.inference import Infer
+from appsec_review.config.limits import AUTO
 from appsec_review.inference.execution import CallContext
 from appsec_review.inference.response_remediation import resolve_response_remediation_attempts
 from appsec_review.inference.usage import total_reported
@@ -33,10 +34,10 @@ from appsec_review.lean.fault_barrier import (
 )
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import iter_instance_gaps
+from appsec_review.runtime.capacity import CapacityExecutor, model_slots, slots_for
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.runtime.job import JobContext
 from appsec_review.storage import atomic_json
-from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from .findings import load_findings
 from .judge import RECORD_SCHEMA, VERDICTS, Guidance, judge_finding
@@ -172,7 +173,9 @@ def _judge(unit: UnitContext, *, infer: Infer | None, repository_root: Path) -> 
         guidance = Guidance(*publish_worker_guidance(repository_root, job.run_root, WORKER,
                                                      model=asdict(settings.model)))
     repairs = resolve_response_remediation_attempts(settings=job.config.settings, run_root=job.run_root)
-    outage = _Outage(2 * settings.parallel_findings)
+    together = (max(8, model_slots(0, len(findings))) if settings.parallel_findings == AUTO
+                else settings.parallel_findings)
+    outage = _Outage(2 * together)
     context = CallContext(Path(job.run_root), job.run_id, JOB_ID, job.attempt_id, step_id="judge",
                           task_id="judge_findings")
 
@@ -196,8 +199,7 @@ def _judge(unit: UnitContext, *, infer: Infer | None, repository_root: Path) -> 
             on_fault=lambda reason: {**_unjudged(claim_id, row["brief"], settings, "internal_error", reason),
                                      "gap_recorded": True})
 
-    with PublicationThreadPoolExecutor(max_workers=settings.parallel_findings,
-                                       thread_name_prefix="source-only") as pool:
+    with CapacityExecutor(slots_for(settings.parallel_findings), thread_name_prefix="source-only") as pool:
         records = list(pool.map(guarded, range(1, len(findings) + 1), findings))
     references = []
     for position, record in enumerate(records, 1):

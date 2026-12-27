@@ -214,8 +214,9 @@ cross-lane team slot reclamation and pre-fanout claim deduplication while
 `club_verification.verify_propositions` overlaps `lead_review.teams` + `hunt_review.teams`), and
 dual-gated conflict tie-breaking on `roles.adjudication_judge`
 (`when = "conflict"` and `r3_tiebreak_enabled = true` under `r3-verifier-judge-tiebreak/1`).
-Lead triage (`triage.lead_severity`) runs `4` parallel workers combining `binary-hardening-rules/1`
-and structural YAML/HCL/Dockerfile/JSON manifest excerpts, feeding deduplicated consolidated Lead
+Lead triage (`triage.lead_severity`) runs in parallel, combining `binary-hardening-rules/1`
+and structural YAML/HCL/Dockerfile/JSON manifest excerpts, then gives every lead that admission would leave out a
+[first check](lead-severity-triage.md#first-check-of-the-leads-left-out), feeding deduplicated consolidated Lead
 packages (`max_leads_per_package = 16`) and Hunt packages (`max_operations_per_hunt_package = 10`
 across unclamped multi-wave `hunt_plan` areas, `gpt-6.3-astra` `planner` in `copilot-prod-hybrid`)
 evaluated under `obligation-rules/2` (`access_control`, `concurrency`, `resource_consumption`,
@@ -382,9 +383,10 @@ Coverage is derived from hunt cells and their receipts, never from the plan.
 
 ## Capacity and local runs
 
-`[...settings.teams].review_teams` is **3 in dev/copilot-dev and 7 in all three production profiles**.
-It limits concurrent package-review teams within one run, not individual model calls or all runs
-on a host. The shipped team settings are `red_per_team = 1`, `blue_per_team = 1` and
+`[...settings.teams].review_teams` is **3 in dev, `"auto"` in copilot-dev and 7 in the production profiles**.
+A number limits concurrent package-review teams within one run, not individual model calls or all runs
+on a host. With `"auto"` the [shared dispatcher](job-tuning.md#how-many-calls-and-workers-run-at-once)
+starts another team whenever a model call can be made. The shipped team settings are `red_per_team = 1`, `blue_per_team = 1` and
 `verifier_per_team = 1`; widths are not logical task counts (see
 [effective assignments](#effective-production-assignments-and-bounds)). To run a single team locally without
 editing the checked-in file, supply a capacity overlay:
@@ -641,6 +643,7 @@ The following assignments apply to the initial and subsequent rounds, including 
 | `blind_verifier` / `independent_verifier` | `verifier` (development), `strong` (all production profiles), high | Proposing claim's persona and package stack | `predicate-verification` |
 | `adjudicate_claim` / `adjudication_judge` | `default` (development), `strong` (all production profiles), high | `generalist` and package stack, with blinded A/B sides | `conflict-resolution` |
 | Upstream `triage.lead_severity` / `lead_triager` | `triage`, medium (high for Carbon) | Lean governing-rule/role/task bundle; no routed persona or stack | None |
+| Upstream `triage.lead_severity` / `lead_triager`, first check | `first_check`, medium; a cheap model in every profile: Haiku, in `copilot-dev` `gemini-4-hydrogen` with Haiku as its outage model | Lean governing-rule/role/task bundle; no routed persona or stack | None |
 
 For dev, `default` and `triage` use `claude-haiku-5-5`, while `verifier` uses `claude-sonnet-5-5`.
 For `prod`, `default`, `triage` and `strong` all use `claude-fable-5-2` through `claude-cli`.
@@ -701,11 +704,12 @@ three logical tasks per admitted claim. The judge phase permits up to four worke
 Capacity overlays can change team/pool capacity but do not enable exploration. These descriptions
 preserve the existing typed configuration; they do not redefine worker settings as task counts.
 
-The two lane executors each have `review_teams` worker threads, but compete for the same
+With a number, the two lane executors each have `review_teams` worker threads, but compete for the same
 run-owned kernel-lock semaphore: they cannot each launch seven teams independently. One
 lane can use all seven slots when the other has no work. The Dagster pool stays at two
 lane units, not seven; the existing eight-unit job/executor bounds do not cap their internal
-model calls. The transport adds no lower application-wide call semaphore.
+model calls. The shared dispatcher can hold calls back when memory, load, rate limits or response times
+call for it.
 At full utilization, discovery permits up to 7 production / 3 development concurrent model calls;
 blue/verifier phases permit up to 14 / 6. Judge-heavy phases can reach 28 / 12 because each team can have four
 judges in flight. These are upper bounds, not always six simultaneous calls per team: phases

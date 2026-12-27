@@ -15,6 +15,7 @@ import weakref
 import pytest
 
 import appsec_review.jobs.job_review_package_assembly.job as job_module
+from appsec_review import review_packages
 from appsec_review.jobs.job_review_package_assembly.job import _validate_output, build_job
 from appsec_review.retrieval import (
     EntityKind,
@@ -1008,6 +1009,15 @@ def test_function_scope_falls_back_to_ast_and_symbols_and_handles_module_level(t
         manifest_sha256=manifest_sha,
     )
     core.target_root = target
+    # Functions are kept only for files that hold a lead: a large target's others don't fit in memory.
+    view = review_packages.AcceptedShards(core.run_root, core.manifest["indexes"], core.manifest["target_snapshot"])
+    every = {"app/preferred.py", "app/ts_fallback.py", "app/sym_fallback.py"}
+    ts, symbols, _compiled, _complete = review_packages._load_analysis_scopes_and_compiled(view, [], {}, every)
+    assert set(ts) == {"app/preferred.py", "app/ts_fallback.py"} and "app/sym_fallback.py" in symbols
+    ts_one, symbols_one, _compiled, _complete = review_packages._load_analysis_scopes_and_compiled(
+        view, [], {}, {"app/ts_fallback.py"})
+    assert ts_one == {"app/ts_fallback.py": ts["app/ts_fallback.py"]} and "app/sym_fallback.py" not in symbols_one
+
     packages, _manifest = assemble_review_packages(core, max_page_size=20)
     lead_pkgs = {pkg["scope"]["component_id"]: pkg for pkg in packages if pkg["kind"] == "finding_lead"}
 

@@ -6,7 +6,9 @@ this file covers its bounds, joins, selection and failure answers.
 """
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Sequence
+from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,7 @@ from appsec_review.review.scope import AcceptedScope, SourceFile
 from appsec_review.review.slicing import sources as facade
 from appsec_review.review.slicing.contract import GAP_TRUNCATED
 from appsec_review.review.slicing.sources import AcceptedSliceSources, UnavailableSliceSources
+from appsec_review.review.slicing.syntax_table import SyntaxTable
 
 SNAPSHOT = "e" * 64
 SHA = "a" * 64
@@ -90,11 +93,6 @@ def test_shards_are_selected_by_index_name_and_producer_identity(tmp_path) -> No
                           [_entity(EntityKind.POINTS_TO_SET, "s", {}, _location(C, 3))])
     sources = AcceptedSliceSources(_scope(tmp_path, [wrong_kind, wrong_name, svf_wrong_id]))
     assert sources.ir_flows(C) is None and sources.svf_records(C, 3) is None
-
-
-def test_max_syntax_rows_must_be_positive(tmp_path) -> None:
-    with pytest.raises(ValueError, match="positive"):
-        AcceptedSliceSources(_scope(tmp_path, []), max_syntax_rows=0)
 
 
 def test_unavailable_sources_answer_none_with_the_reason() -> None:
@@ -168,29 +166,84 @@ def test_svf_records_drop_ambiguous_records_and_answer_none_off_the_analyzed_c_f
 # --- tree-sitter rows ----------------------------------------------------------------------------------------
 
 
-def _ast_shard(run_root: Path, count: int, path: str = C) -> dict[str, Any]:
-    nodes = [_entity(EntityKind.AST_NODE, f"{path}:{n}", {"grammar_native_type": "identifier", "n": n},
-                     _location(path, n + 1)) for n in range(count)]
-    return _shard(run_root, "analysis", f"ts-{path.replace('/', '-')}", {"job": facade.TREE_SITTER_JOB}, nodes)
+def _ast_nodes(count: int, path: str = C) -> list[EntityRecord]:
+    """``count`` children of one root, each on its own line and with its number as written name."""
+    return [EntityRecord(LogicalIdentity.derive(EntityKind.AST_NODE, SNAPSHOT, {"fixture": f"{path}:{n}"}), str(n),
+                         "identifier", "identifier",
+                         {"grammar_native_type": "identifier", "syntax": {"written_name": f"n{n}"}},
+                         _location(path, n + 1)) for n in range(count)]
 
 
-def test_syntax_rows_return_every_node_of_the_path_with_payload_and_location(tmp_path) -> None:
-    sources = AcceptedSliceSources(_scope(tmp_path, [_ast_shard(tmp_path, 3), _ast_shard(tmp_path, 2, PY)]))
-    rows = sources.syntax_rows(C)
-    assert [row["payload"]["n"] for row in sorted(rows, key=lambda row: row["location"]["start_line"])] == [0, 1, 2]
-    assert all(row["kind"] == "ast_node" and row["location"]["path"] == C and row["native_id"] for row in rows)
-    assert [row["identity"] for row in rows] == sorted(row["identity"] for row in rows)
-    assert sources.syntax_rows(C) is rows and len(sources.syntax_rows(PY)) == 2
-    assert sources.syntax_rows("native/none.c") == []
+def _ast_shard(run_root: Path, count: int, path: str = C, shard_id: str | None = None) -> dict[str, Any]:
+    return _shard(run_root, "analysis", shard_id or f"ts-{path.replace('/', '-')}", {"job": facade.TREE_SITTER_JOB},
+                  _ast_nodes(count, path))
 
 
-def test_syntax_rows_over_the_bound_are_withheld_with_a_named_gap(tmp_path) -> None:
-    sources = AcceptedSliceSources(_scope(tmp_path, [_ast_shard(tmp_path, 4)]), max_syntax_rows=3)
-    assert sources.syntax_rows(C) is None
-    assert sources.gaps([C]) == (f"{GAP_TRUNCATED}: tree_sitter rows for {C} exceed 3; the syntax strategy does "
-                                 "not read the file",)
-    assert len(AcceptedSliceSources(_scope(tmp_path, [_ast_shard(tmp_path, 4)]), max_syntax_rows=4)
-               .syntax_rows(C)) == 4
+def _written(table: SyntaxTable, path: str = C) -> list[tuple[int, str | None]]:
+    """``(line, written name)`` of every node, by line."""
+    nodes = table.file(SHA, path)
+    return sorted((nodes.first[node], nodes.written(node)) for node in range(len(nodes.first))) if nodes else []
+
+
+def test_syntax_rows_hold_every_node_of_the_path_once_over_all_shards(tmp_path) -> None:
+    sources = AcceptedSliceSources(_scope(tmp_path, [
+        _ast_shard(tmp_path, 2, shard_id="ts-1"), _ast_shard(tmp_path, 3, shard_id="ts-2"),
+        _ast_shard(tmp_path, 2, PY)]))
+    table = sources.syntax_rows(C)
+    assert len(table) == 3 and _written(table) == [(1, "n0"), (2, "n1"), (3, "n2")]
+    assert sources.syntax_rows(C) is table and _written(sources.syntax_rows(PY), PY) == [(1, "n0"), (2, "n1")]
+    assert table.file("b" * 64, C) is None and table.file(SHA, PY) is None
+    assert len(sources.syntax_rows("native/none.c")) == 0 and sources.gaps() == ()
+
+
+def test_no_number_of_rows_keeps_a_file_out(tmp_path) -> None:
+    sources = AcceptedSliceSources(_scope(tmp_path, [_ast_shard(tmp_path, 20_500)]))
+    table = sources.syntax_rows(C)
+    assert len(table) == 20_500 and _written(table)[-1] == (20_500, "n20499")
+    assert table.size < 200 * 20_500 and sources.gaps() == ()
+
+
+def test_a_payload_that_cannot_be_read_loses_that_row_only(tmp_path) -> None:
+    shard = _ast_shard(tmp_path, 3)
+    path = tmp_path / shard["relative_path"]
+    path.chmod(0o600)
+    with closing(sqlite3.connect(path)) as database, database:
+        database.execute("UPDATE entities SET payload_json = '[]' WHERE native_id = '1'")
+    table = AcceptedSliceSources(_scope(tmp_path, [shard])).syntax_rows(C)
+    assert _written(table) == [(1, "n0"), (3, "n2")]
+    nodes = table.file(SHA, C)
+    assert nodes.unreadable == [(2, 2)] and nodes.unreadable_in(1, 2) and not nodes.unreadable_in(3, 9)
+
+
+def test_syntax_rows_that_had_to_go_from_the_cache_are_read_again_unchanged(tmp_path) -> None:
+    scope = _scope(tmp_path, [_ast_shard(tmp_path, 3), _ast_shard(tmp_path, 2, PY)])
+    roomy = AcceptedSliceSources(scope)
+    larger = roomy.syntax_rows(C).size
+    # Room for the larger file only, then for none: the file in use stays, whatever its size.
+    for budget in (larger, 0):
+        tight = AcceptedSliceSources(scope, syntax_cache_bytes=budget)
+        for path in (C, PY, C, "native/none.c", PY):
+            assert _written(tight.syntax_rows(path), path) == _written(roomy.syntax_rows(path), path)
+            assert tight._syntax_used <= max(budget, larger) and path in tight._syntax
+        assert tight.gaps() == () and C not in tight._syntax
+
+
+def test_reading_one_file_does_not_walk_the_other_files_of_its_shard(tmp_path, monkeypatch) -> None:
+    nodes = [_entity(EntityKind.AST_NODE, f"{path}:{n}", {"n": n}, _location(path, n + 1))
+             for path, count in ((C, 3), (PY, 2000)) for n in range(count)]
+    shard = _shard(tmp_path, "analysis", "ts", {"job": facade.TREE_SITTER_JOB}, nodes)
+    steps, open_shard = [], facade.open_shard
+
+    def counted(*args):
+        database = open_shard(*args)
+        database.set_progress_handler(lambda: steps.append(1), 100)
+        return database
+
+    monkeypatch.setattr(facade, "open_shard", counted)
+    sources = AcceptedSliceSources(_scope(tmp_path, [shard]))
+    assert len(sources.syntax_rows(C)) == 3
+    assert len(steps) < 10
+    assert len(sources.syntax_rows(PY)) == 2000 and len(steps) > 100
 
 
 # --- source text ---------------------------------------------------------------------------------------------

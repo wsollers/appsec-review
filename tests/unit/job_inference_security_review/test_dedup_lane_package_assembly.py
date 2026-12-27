@@ -22,6 +22,7 @@ from appsec_review.jobs.job_inference_security_review.job import JOB_ID, PRODUCE
 from appsec_review.observability import EventLog
 from appsec_review.retrieval.core import resolve_accepted_manifest
 from appsec_review.review import hunt_plan
+from appsec_review.review.lead_first_check import first_check_states
 from appsec_review.review.lead_triage import assessments_from_document
 from appsec_review.review.lead_families import collect_leads
 from appsec_review.review.models import Lane
@@ -235,6 +236,7 @@ def _direct_reference_assembly(job_ctx: JobContext, settings: Any, pre_outputs: 
             scope,
             assessments_from_document(triage_doc) if triage_doc.get("enabled") else None,
             filters=settings.lead_filters,
+            first_check=first_check_states(triage_doc),
         )
         reference = load_cwe_reference(job_ctx.run_root)
         core = RetrievalCore(

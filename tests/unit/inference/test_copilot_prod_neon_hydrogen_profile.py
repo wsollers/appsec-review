@@ -109,8 +109,10 @@ def test_copilot_prod_neon_hydrogen_profile_sizing_preflight_and_operator_parity
 
     assert {(m["job_id"], m["reason"]) for m in not_req_models} == {("inference", "used only after a refusal")}
     assert {m["provider"] for m in models} == {"copilot-sdk"}
-    assert {m["model"] for m in models} == {"gemini-4-neon", "gemini-4-hydrogen"}
-    assert {m["model"] for m in req_models} == {"gemini-4-neon", "gemini-4-hydrogen"}
+    # claude-haiku-5.5 only takes the first check.
+    assert [m["setting"] for m in models if m["model"] == "claude-haiku-5.5"] == ["settings.models.first_check"]
+    assert {m["model"] for m in models} == {"gemini-4-neon", "gemini-4-hydrogen", "claude-haiku-5.5"}
+    assert {m["model"] for m in req_models} == {"gemini-4-neon", "gemini-4-hydrogen", "claude-haiku-5.5"}
     assert all(m["model"] != "gpt-6.3-astra" for m in models)
     assert sorted(
         (m["job_id"], m["setting"]) for m in models if m["model"] == "gemini-4-hydrogen"

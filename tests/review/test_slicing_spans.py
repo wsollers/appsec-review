@@ -20,6 +20,7 @@ from appsec_review.jobs.job_tree_sitter_ast.generated_sources import _LANGUAGES 
 from appsec_review.jobs.job_tree_sitter_ast.projection import project
 from appsec_review.review.slicing import spans
 from appsec_review.review.slicing.spans import Header, resolve, text_extent
+from appsec_review.review.slicing.syntax_table import SyntaxTable
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "function_spans"
 SOURCE = FIXTURES / "source"
@@ -192,9 +193,10 @@ def test_long_functions_are_windowed_and_marked_truncated():
     body = ["def big(x):"] + [f"    x += {index}" for index in range(300)] + ["    return x"]
     resolution = resolve(body, 30, "big.py", "f" * 64, max_lines=50)
     assert (resolution.extent.first, resolution.extent.last, resolution.extent.truncated) == (1, 50, True)
-    # The header is beyond the text scan bound: a named gap, never an invented window.
+    # The header is further away than one window: the window lies around the line, inside the function.
     resolution = resolve(body, 250, "big.py", "f" * 64, max_lines=50)
-    assert resolution.extent is None and "within 50 lines" in resolution.reason
+    assert resolution.extent == spans.Extent(225, 274, True, spans.SPAN_TEXT, "big", 1)
+    assert resolution.extent.begins == 1
     first, last, truncated = text_extent(body, 1, "big.py", max_lines=50)
     assert (first, last, truncated) == (1, 50, True)
 
@@ -213,3 +215,67 @@ def test_brace_declarations_and_callbacks_are_not_functions():
     resolution = resolve(lines, 3, "a.c", "c" * 64)
     assert (resolution.extent.first, resolution.extent.last) == (2, 4)
     assert resolve(lines, 1, "a.c", "c" * 64).extent is None
+
+
+def _long_c(statements: int) -> list[str]:
+    """``small`` on 1-3, then ``big`` from 5 with a nested block and a lambda, then ``last``."""
+    return ["int small(int a) {", "    return a;", "}", "",
+            "int CGame::big(int a)", "{", *(f"    a += f({number});" for number in range(statements)),
+            "    if (a) {", "        a = 1;", "    }", "    return a;", "}", "",
+            "#define STEP(x) do { \\", "    x++; } while (0)", "int table[] = {", "    1,", "};", "",
+            "int last(void) {", "    return 2;", "}"]
+
+
+@pytest.mark.parametrize("headers, basis", [((), "text"), ((Header(1, "small"), Header(5, "big", "asr:symbol:big")),
+                                                           "graph_symbol")], ids=["text", "graph"])
+def test_a_line_hundreds_of_lines_into_a_function_resolves_without_syntax_rows(headers, basis) -> None:
+    lines = _long_c(600)
+
+    def at(line: int) -> spans.Resolution:
+        return resolve(lines, line, "src/game.cpp", "f" * 64, headers=headers, function="asr:symbol:big")
+
+    for line in (305, 606, 610):
+        extent = at(line).extent
+        assert (extent.basis, extent.begins, extent.truncated) == (basis, 5, True) and extent.name.endswith("big")
+        assert extent.first <= line <= extent.last <= 611 and extent.last - extent.first < 160
+    # Behind the function: neither a macro, a table nor an empty line belongs to it.
+    for line in (612, 615, 616, 618):
+        assert at(line).extent is None and "no enclosing named" in at(line).reason
+    assert (at(620).extent.first, at(620).extent.last) == (619, 621)
+
+
+def test_a_far_function_is_refused_when_another_one_stands_between() -> None:
+    # One arm of an #ifdef opens a brace too many, so by its braces ``big`` closes on the last line only.
+    head = ["int big(int a)", "{", "    if (a) {", "#ifdef X", "    if (a > 1) {", "#endif", "    }", "}"]
+    between, rest = ["int last(void) {", "    return 2;", "}"], [*["int row;"] * 300, "}"]
+
+    def at(lines: list[str], **headers) -> spans.Extent | None:
+        return resolve(lines, len(lines) - 100, "src/game.c", "f" * 64, **headers).extent
+
+    assert at([*head, *rest]).name == "big"
+    assert at([*head, *between, *rest]) is None
+    assert at([*head, *rest], headers=(Header(1, "asr:big"),)).name == "asr:big"
+    assert at([*head, *between, *rest], headers=(Header(1, "asr:big"), Header(9, "asr:last"))) is None
+
+
+def test_a_syntax_row_that_cannot_be_read_costs_its_own_function_only() -> None:
+    data, lines, sha = _load("rust/spans.rs")
+    marked, anchors = _markers(data.decode())
+    line_of = {name: number for number, name in anchors.items()}
+    rows = _rows("rust/spans.rs", data)
+    whole = {name: resolve(lines, line_of[name], "rust/spans.rs", sha, rows=rows) for name in ("helper", "get")}
+    assert {item.extent.basis for item in whole.values()} == {spans.SPAN_TREE_SITTER}
+
+    def damaged(chosen) -> dict[str, spans.Resolution]:
+        table = SyntaxTable()
+        for row in rows:
+            table.add(row["native_id"], row["name"], None if chosen(row) else row["payload"], row["location"])
+        table.finish()
+        return {name: resolve(lines, line_of[name], "rust/spans.rs", sha, rows=table) for name in whole}
+
+    found = damaged(lambda row: row["payload"]["grammar_native_type"] == "function_item"
+                    and row["location"]["start_line"] == marked["helper"][0])
+    assert found["get"] == whole["get"]
+    assert found["helper"].extent.basis == spans.SPAN_TEXT and "could not be read" in found["helper"].notes[0]
+    assert (found["helper"].extent.first, found["helper"].extent.last) == marked["helper"]
+    assert damaged(lambda row: row["native_id"] == "root") == whole

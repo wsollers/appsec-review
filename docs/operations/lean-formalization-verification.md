@@ -77,8 +77,9 @@ Both jobs are enabled by default in `appsec-review.toml` and parsed fail-closed 
 | --- | --- | --- | --- |
 | `enabled` | `true` | `bool` | Enables forked candidate finding verification after `job_inference_security_review`. |
 | `tool_id` | `"tool-lean"` | `tool-*` catalog ID | Catalog tool image used for obligation checking and `leanchecker` replay. |
-| `workers` | `2` | `1..8` | Parallel candidate obligation formulation and kernel-checking workers. |
-| `max_candidates` | `64` | `1..10000` | Maximum candidate/adjudicated findings evaluated per run. |
+| `workers` | `2` | `1..8` | Kernel checks (Lean containers) at the same time. |
+| `formulation_workers` | `6` (`"auto"` in `copilot-dev`) | `1..16` or `"auto"` | Obligation writers at the same time. `"auto"` follows the [shared dispatcher](job-tuning.md#how-many-calls-and-workers-run-at-once). |
+| `max_candidates` | `"all"` | `"all"` or `1..10000` | Candidate/adjudicated findings evaluated per run. |
 | `max_excerpt_lines` | `120` | `1..1000` | Bounded source-excerpt window supplied to `lean_obligation_writer`. |
 | `max_lean_module_bytes` | `65536` | `1..1048576` | Byte cap on each generated or read `.lean` module (`64 KiB`). |
 | `memory` / `memory_swap` | `"4g"` / `"4g"` | `<N>[mg]` | Hard Docker `--memory` and `--memory-swap` caps. |

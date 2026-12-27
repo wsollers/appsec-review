@@ -7,6 +7,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+import pytest
+
 from appsec_review.graph.contract import (
     Family,
     GraphFact,
@@ -133,6 +135,52 @@ void beast_handler(const boost::beast::http::request<boost::beast::http::string_
     assert len(entries) == 3
     assert all(e.payload["result"]["source_class"] == SourceClass.REMOTE.value for e in entries)
     assert len(paths) == 3
+
+
+def _remote_entries(source: str, path: str = "net/service.cpp") -> list[str]:
+    facts = extract_file_model_facts(path=path, source=source).facts
+    return [f.payload["result"]["api_or_parameter"]["display"] for f in facts if f.family is Family.ENTRY_POINT]
+
+
+@pytest.mark.parametrize("source", [
+    pytest.param("void send(const myHttpRequestPtr& req) { use(req); }", id="own-type-with-the-suffix"),
+    pytest.param("#include <drogon/drogon.h>\nvoid send(const myHttpRequestPtr& req) { use(req); }", id="suffix-beside-drogon"),
+    pytest.param("void send(net::HttpRequestPtr req) { use(req); }", id="own-namespace"),
+    pytest.param("void send(HttpRequestPtr req) { use(req); }", id="no-framework"),
+    pytest.param("void send(myhttp::request& req) { use(req); }", id="http-suffix"),
+    pytest.param("int Limit() { return 4; }\nvoid f(Settings* x) { x->Get(\"name\", Limit()); }", id="call-result"),
+    pytest.param("void changed(int v) {}\nvoid f(Settings* x) { x->Get(\"name\", changed); }", id="callback"),
+    pytest.param("#include <httplib.h>\nvoid changed(int v) {}\nvoid f(Settings* x) { x->Get(\"name\", changed); }",
+                 id="callback-beside-httplib"),
+    pytest.param("void changed(int v) {}\nvoid f(ChatServer& s) { s.Get(\"name\", changed); }", id="own-server-suffix"),
+    pytest.param("void changed(int v) {}\nvoid f(Bus* b) { b->registerHandler(\"name\", changed); }", id="own-register"),
+    pytest.param("void f(S& s) { myhttp::read(s, buffer); }", id="own-read"),
+])
+def test_own_types_and_ordinary_getters_are_not_remote_http_entry_points(source: str) -> None:
+    assert _remote_entries(source) == []
+
+
+@pytest.mark.parametrize("source, expected", [
+    pytest.param("void on(const drogon::HttpRequestPtr& req) { use(req); }", "const drogon::HttpRequestPtr& req", id="drogon"),
+    pytest.param("using namespace drogon;\nvoid on(const HttpRequestPtr& req) { use(req); }",
+                 "const HttpRequestPtr& req", id="drogon-using"),
+    pytest.param("namespace http = boost::beast::http;\nvoid on(http::request<Body>& req) { use(req); }",
+                 "http::request<Body>& req", id="beast-alias"),
+    pytest.param("void on(Req in) {}\nvoid f() { httplib::Server svr; svr.Get(\"/a\", on); }", "Req in", id="local"),
+    pytest.param("void on(Req in) {}\nvoid f() { auto s = std::make_unique<httplib::Server>(); s->Get(\"/a\", on); }",
+                 "Req in", id="constructed"),
+    pytest.param("void on(Req in) {}\nvoid f() { httplib::Server s; s.Get(\"/z\", none).Post(\"/a\", on); }",
+                 "Req in", id="chained"),
+    pytest.param("static httplib::Server g_http;\nvoid on(Req in) {}\nvoid f() { g_http.Get(\"/a\", on); }", "Req in", id="global"),
+    pytest.param("struct Api { std::unique_ptr<httplib::Server> svr_;\n  void f() { this->svr_->Get(\"/a\", [](Req in) {}); } };",
+                 "Req in", id="member"),
+    pytest.param("void f() { uWS::App().get(\"/a\", [](auto* res, uWS::HttpRequest* in) {}); }",
+                 "uWS::HttpRequest* in", id="temporary"),
+    pytest.param("void f(Holder& h) { h.http().Get(\"/a\", [](const httplib::Request& in, httplib::Response& res) {}); }",
+                 "const httplib::Request& in", id="handler-signature"),
+])
+def test_real_http_servers_are_remote_entry_points(source: str, expected: str) -> None:
+    assert _remote_entries(source) == [expected]
 
 
 def test_cpp_udp_recvfrom_one_and_two_hop_helpers_to_strcpy_and_exec() -> None:

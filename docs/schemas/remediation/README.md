@@ -17,7 +17,7 @@ repository_root=...)` exposes `load.verify_inputs`, `assess.propose`, and
 verifier and admits exactly the confirmed `remediation_intake` partition. Supported findings,
 including supported findings with compile-checked PoCs, never enter planning.
 
-Before applying `max_candidates`, planning orders the confirmed population by accepted technical
+Before applying `max_candidates` (`"all"` or a number), planning orders the confirmed population by accepted technical
 severity, chain-priority context and explicit reachability, with stable finding/claim tie breaks.
 `priority-ranking.json` (`remediation-priority-ranking/2`) records selected and capped items.
 An unrated accepted policy value stays unknown; independent score-provider dimensions are not
@@ -93,7 +93,7 @@ workers = 1
 [jobs.job_remediation_planning.settings]
 enabled = true
 [jobs.job_remediation_planning.settings.bounds]
-max_candidates = 16
+max_candidates = "all"
 max_packages = 10000
 max_source_files = 8
 max_source_bytes = 64000
@@ -130,7 +130,7 @@ adapters = ["native_syntax"]
 command_timeout_seconds = "quick_tool"
 output_bytes = 65536
 [jobs.job_remediation_validation.settings.bounds]
-max_candidates = 16
+max_candidates = "all"
 max_packages = 10000
 max_source_files = 8
 max_source_bytes = 64000

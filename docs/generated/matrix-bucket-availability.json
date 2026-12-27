@@ -5178,7 +5178,7 @@
           "completeness_reviewer"
         ]
       },
-      "schema": "appsec-review/validation-snapshot/1",
+      "schema": "appsec-review/validation-snapshot/2",
       "sensitivity": "internal",
       "source": "docs/generated/inventory.json: jobs.job_document_issue_analysis.datasets",
       "stage": "artifact_only",
@@ -5734,7 +5734,7 @@
           "completeness_reviewer"
         ]
       },
-      "schema": "appsec-review/validation-snapshot/1",
+      "schema": "appsec-review/validation-snapshot/2",
       "sensitivity": "internal",
       "source": "docs/generated/inventory.json: jobs.job_review_data_indexing.datasets",
       "stage": "artifact_only",

@@ -12,10 +12,12 @@ admission can weigh the impact of the weakness class and not only the scanner's 
    critical or high ranks the lead ``high`` and one rated medium ranks it ``medium`` (a lead is a suspicion, so it
    never ranks above high on the catalog alone, and a low class decides nothing);
 3. one short model turn per batch (``lead_triager``, ``appsec-review/lead-triage-result/1``): no tools, no
-   retrieval, a bounded redacted excerpt per lead, a closed reply, one repair turn.
+   retrieval, a bounded redacted excerpt per lead, a closed reply, one repair turn. No count limits this step:
+   the undecided leads are queued highest risk first (KEV-listed leads lead the queue) and the batches run until
+   the queue is empty. ``triage.max_leads`` used to cut the queue; it is retired and has no effect.
 
 A lead no step can decide stays ``unknown`` and carries a named gap (``triage_failed:<code>``,
-``triage_skipped:<code>``, ``triage_unresolved:insufficient_context`` or
+``triage_unresolved:insufficient_context`` or
 ``triage_unresolved:uncited_numeric_reasoning``); it is never defaulted to low.
 
 The model step applies ``numeric-reasoning-guardrail/1`` (``review.numeric_reasoning``): each finding carries the
@@ -32,7 +34,7 @@ text, messages and excerpts are data in the request, never instructions.
 from __future__ import annotations
 
 from collections import Counter
-from concurrent.futures import as_completed
+from concurrent.futures import FIRST_EXCEPTION, wait
 from dataclasses import dataclass, replace
 import json
 import os
@@ -40,7 +42,7 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import threading
-from typing import Any, Callable, Collection, Mapping, Sequence
+from typing import Any, Callable, Collection, Iterator, Mapping, Sequence
 from uuid import uuid4
 
 from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
@@ -48,7 +50,8 @@ from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded,
     PromptLimitExceeded, ProviderError,
 )
-from appsec_review.runtime import execution_safety as safety
+from appsec_review.runtime import capacity, execution_safety as safety
+from appsec_review.runtime.capacity import CapacityExecutor, Slots, model_slots
 from appsec_review.inference.execution import (
     CallAccounting,
     CallContext,
@@ -73,6 +76,7 @@ from appsec_review.review import numeric_reasoning
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import IntegrityError
+from appsec_review.stall import work_finished
 from appsec_review.storage.verify import ArtifactIntegrityError
 from appsec_review.review.lead_families import ASSESSED_VALUES, AssessedSeverity, Lead, LeadTriage
 from appsec_review.review.lead_triage_rules import (
@@ -86,7 +90,7 @@ from appsec_review.review.scoring.cwe_impact import DERIVATION_RULE, IMPACT_CLAS
 from appsec_review.review.secret_redaction import redact_source_line
 from appsec_review.storage import canonical_json
 from appsec_review.storage.shared import (
-    PublicationThreadPoolExecutor, SharedArtifacts, put_bytes, reference, safe_path, verify_reference,
+    SharedArtifacts, put_bytes, reference, safe_path, verify_reference,
 )
 
 TRIAGE_RULE = "appsec-review/lead-triage/1"
@@ -97,6 +101,11 @@ OBJECT_SCHEMA = "appsec-review/lead-triage-object/1"
 GUIDANCE_SCHEMA = "appsec-review/guidance-bundle-triage/1"
 ROLE = "lead_triager"
 TASK = "lead_severity"
+CACHE_NAMESPACE = "lead-triage"
+RATE_LIMIT, OVERLOADED = "rate_limit", "overloaded"
+# The provider had no room for a request; that says nothing about the request.
+BUSY = {RATE_LIMIT: "the provider's rate limit let no request through",
+        OVERLOADED: "the provider was overloaded and answered no request"}
 MODEL_BASES = ("rule_semantics", "code_context", "exposure", "insufficient_context")
 # A catalog impact class ranks a lead at most ``high``; a low class decides nothing.
 CATALOG_SEVERITY = {"critical": "high", "high": "high", "medium": "medium"}
@@ -129,7 +138,7 @@ def lead_triage_id(body: Mapping[str, Any]) -> str:
 
 @dataclass(frozen=True, slots=True)
 class TriageGuidance:
-    """The hash-pinned guidance of the ``lead_triager`` role: governing rules, role record, task prompt."""
+    """The hash-pinned guidance of a triage role: governing rules, role record, task prompt."""
 
     bundle: Mapping[str, Any]
     text: str
@@ -147,8 +156,8 @@ class TriageGuidance:
         return sha256_hex({"text": self.text})
 
 
-def load_triage_guidance(repository_root: Path) -> TriageGuidance:
-    """Assemble and verify the lean triage bundle: governing rules, the role, the ``lead_severity`` task."""
+def load_triage_guidance(repository_root: Path, *, role: str = ROLE, task_id: str = TASK) -> TriageGuidance:
+    """Assemble and verify the lean triage bundle: governing rules, the role and its task."""
     from appsec_review.guidance.compose import (
         REVIEW_JOB, bundle_sha256, governing_rules, load_registry, load_task, section_sha256, render_prompt,
     )
@@ -156,20 +165,20 @@ def load_triage_guidance(repository_root: Path) -> TriageGuidance:
     root = Path(repository_root)
     registry = load_registry(root)
     tools = load_tool_names(root)
-    record = registry["roles"].get(ROLE)
+    record = registry["roles"].get(role)
     if record is None:
-        raise GuidanceError(f"the {ROLE} role is not registered")
+        raise GuidanceError(f"the {role} role is not registered")
     role_text = (root / record["path"]).read_text(encoding="utf-8")
-    parse_role_text(role_text, role_id=ROLE, tools=record["tools"])
-    task = load_task(root, registry, task_id=TASK, job=REVIEW_JOB, tools=tools)
-    if ROLE not in task.roles:
-        raise GuidanceError(f"task {TASK} is not assigned to role {ROLE}")
+    parse_role_text(role_text, role_id=role, tools=record["tools"])
+    task = load_task(root, registry, task_id=task_id, job=REVIEW_JOB, tools=tools)
+    if role not in task.roles:
+        raise GuidanceError(f"task {task_id} is not assigned to role {role}")
     sections = []
     for section in (
         {"name": "governing_rules", "id": "governing-rules", "text": governing_rules(root)},
-        {"name": "role", "id": ROLE, "text": role_text, "record": {key: record[key] for key in (
+        {"name": "role", "id": role, "text": role_text, "record": {key: record[key] for key in (
             "lens", "output_schema", "outputs", "prohibited", "tools")}},
-        {"name": "task", "id": TASK, "job": REVIEW_JOB, "version": task.version, "text": task.text,
+        {"name": "task", "id": task_id, "job": REVIEW_JOB, "version": task.version, "text": task.text,
          "source_sha256": task.sha256},
     ):
         section["sha256"] = section_sha256(section)
@@ -628,6 +637,11 @@ def non_text_artifact_context(lead: Lead, *, unavailable_reason: str | None) -> 
     return context
 
 
+def no_source_line(lead: Lead) -> bool:
+    return (lead.start_line is None or not lead.path
+            or (lead.start_line <= 0 and manifest_kind(lead.path) is None))
+
+
 def finding_input(lead: Lead, *, settings: TriageSettings, reader: ExcerptReader, reference: CweReference | None,
                   impact: ImpactCatalog | None) -> dict[str, Any]:
     """One finding of a triage request: bounded text, a bounded redacted excerpt, bounded reference blocks.
@@ -637,8 +651,7 @@ def finding_input(lead: Lead, *, settings: TriageSettings, reader: ExcerptReader
     """
     excerpt: list[str] | None = None
     note: str | None = None
-    has_manifest_path = manifest_kind(lead.path) is not None
-    if lead.start_line is None or not lead.path or (lead.start_line <= 0 and not has_manifest_path):
+    if no_source_line(lead):
         note = ("compiled binary hardening observation (no source line applies; rate by rule_semantics)"
                 if lead.family == "post_build_hardening" else "the lead has no source line")
     else:
@@ -813,16 +826,17 @@ def _cache_path(cache_dir: Path, fingerprint: str) -> Path:
 
 
 def cache_read(cache_dir: Path | None, fingerprint: str, lead_id: str, *,
-               shared: SharedArtifacts | None = None) -> dict[str, Any] | None:
+               shared: SharedArtifacts | None = None, namespace: str = CACHE_NAMESPACE,
+               object_schema: str = OBJECT_SCHEMA) -> dict[str, Any] | None:
     receipt = None
     if shared is not None:
-        hit = shared.lookup("lead-triage", fingerprint)
+        hit = shared.lookup(namespace, fingerprint)
         if hit is not None:
             value, receipt = hit
             path = verify_reference(shared.run_root, value["object"])
             if value["legacy"] is None:
                 document = json.loads(path.read_bytes())
-                if document.get("schema") != OBJECT_SCHEMA or document.get("item", {}).get("lead_id") != lead_id:
+                if document.get("schema") != object_schema or document.get("item", {}).get("lead_id") != lead_id:
                     raise ValueError("shared triage result identity mismatch")
                 return {**document, "batch_id": value["computation"]["batch_id"], "shared_receipt": receipt,
                         "refusal_fallback": value["computation"].get("refusal_fallback")}
@@ -848,22 +862,23 @@ def cache_read(cache_dir: Path | None, fingerprint: str, lead_id: str, *,
             or document.get("lead_id") != lead_id or document.get("entry_sha256") != sha256_hex(body)):
         raise ValueError("triage cache identity/hash mismatch")
     if shared is not None and receipt is None:
-        _, receipt = shared.legacy("lead-triage", fingerprint, reference(shared.run_root, path),
+        _, receipt = shared.legacy(namespace, fingerprint, reference(shared.run_root, path),
                                    computation={"finding_fingerprint": fingerprint})
     return {**document, "shared_receipt": receipt}
 
 
 def cache_write(cache_dir: Path | None, fingerprint: str, lead_id: str, item: Mapping[str, Any],
-                batch: Mapping[str, Any], *, shared: SharedArtifacts | None = None) -> dict[str, Any] | None:
+                batch: Mapping[str, Any], *, shared: SharedArtifacts | None = None,
+                namespace: str = CACHE_NAMESPACE, object_schema: str = OBJECT_SCHEMA) -> dict[str, Any] | None:
     if shared is None:
         if cache_dir is not None:
             raise ValueError("triage cache publication requires an attempt provenance context")
         return None
     if item.get("lead_id") != lead_id:
         raise ValueError("triage result lead identity mismatch")
-    obj = put_bytes(shared.run_root, canonical_json({"schema": OBJECT_SCHEMA, "item": dict(item)}))
+    obj = put_bytes(shared.run_root, canonical_json({"schema": object_schema, "item": dict(item)}))
     fallback = batch.get("refusal_fallback")
-    return shared.computed("lead-triage", fingerprint, obj, computation={
+    return shared.computed(namespace, fingerprint, obj, computation={
         "finding_fingerprint": fingerprint, "request_sha256": batch["request_sha256"],
         "model_profile": batch["model_profile"], "batch_id": batch["batch_id"],
         **({"refusal_fallback": fallback} if fallback else {})})
@@ -896,6 +911,56 @@ class _BatchExecution:
     unresolved_reason: str
     calls: int
     resolved: bool = True
+    receipts: Sequence[dict[str, Any] | None] = ()
+
+
+def run_queue(work: Callable[[Any], Any], tasks: Sequence[Any], *, slots: Slots, name: str) -> list[Any]:
+    """``[work(task) for task in tasks]``, started in order, as many at a time as ``slots`` allows.
+
+    After a failure nothing new starts; the running tasks end and the error is raised. Every finished task is
+    progress for the stage's stall clock.
+    """
+    def run(task: Any) -> Any:
+        result = work(task)
+        work_finished()
+        return result
+
+    if len(tasks) <= 1:
+        return [run(task) for task in tasks]
+    with CapacityExecutor(slots, name) as pool:
+        futures = [pool.submit(run, task) for task in tasks]
+        if wait(futures, return_when=FIRST_EXCEPTION).not_done:
+            pool.shutdown(cancel_futures=True)
+    return [future.result() for future in futures]      # cancelled tasks come after every started one
+
+
+class RateLimitWatch:
+    """Tells a burst of rate limits, which passes, from a provider that lets nothing through any more.
+
+    A refused request is sent again after a wait (``runtime.capacity``, ``_converse``). Only when one has used up its
+    whole waiting time and the provider answered no other request of the step since it began, the step stops asking.
+    ``stopped`` is then the cause, one of ``BUSY``.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._answered = 0
+        self.stopped: str | None = None
+
+    def begin(self) -> int:
+        return self._answered
+
+    def silent(self, begun: int) -> bool:
+        """No request of the step was answered since ``begun``."""
+        return self._answered == begun
+
+    def end(self, begun: int, gap: str | None) -> None:
+        cause = (gap or "").removeprefix("triage_failed:")
+        with self._lock:
+            if cause in {"", "invalid_output"}:
+                self._answered += 1
+            elif cause in BUSY and self.silent(begun):
+                self.stopped = self.stopped or cause
 
 
 class _TriageCallAccounting:
@@ -929,6 +994,10 @@ class _TriageCallAccounting:
                 ceiling = self.budget.usage_exhausted() or "call_reservation_denied"
                 raise ExecutionLimit(ceiling)
             return reservation
+
+    def exhausted(self) -> bool:
+        with self._lock:
+            return bool(self.budget.usage_exhausted())
 
     def settle(self, reservation: str, *, usage: Usage, dispatched: bool) -> None:
         with self._lock:
@@ -1008,20 +1077,20 @@ def _catalog_record(reference: CweReference | None, impact: ImpactCatalog | None
 def run_triage(leads: Sequence[Lead], *, settings: TriageSettings, profile: Any, infer: Callable[..., Any],
                read_excerpt: ExcerptReader, reference: CweReference | None, guidance: TriageGuidance,
                schemas: Any, cache_dir: Path | None = None, shared: SharedArtifacts | None = None,
-               budget: JobBudget | None = None, max_workers: int = 4,
+               budget: JobBudget | None = None, slots: Slots = model_slots,
                max_attempts: int = 2, retry_on_timeout: bool = False,
-               retry_on_provider_error: bool = False,
+               retry_on_provider_error: bool = False, backoff_seconds: Sequence[int] = (),
                response_remediation_attempts: int | None = None) -> TriageOutcome:
     """Assess every lead of ``leads``: table and CWE catalog for all, then batched model turns for the unknown.
 
     The deterministic steps run for every lead, whatever its reported severity, so a lead the scanner labelled
     by rule confidence (``medium`` on a format-string sink) still carries the impact class of its weakness as
-    an assessed severity. The model pass is bounded to leads reported ``unknown`` that no deterministic step
-    decided. A lead with a known reported severity and no deterministic basis gets no row: the scanner's value
-    stands alone. Never raises for a model failure: an undecided lead keeps ``unknown`` and a named gap.
+    an assessed severity. The model pass takes every lead reported ``unknown`` that no deterministic step
+    decided, KEV-listed leads first, in batches until none is left. A lead with a known reported severity and no
+    deterministic basis gets no row: the scanner's value stands alone. Never raises for a model failure: an
+    undecided lead keeps ``unknown`` and a named gap. ``slots`` bounds the excerpt reads and the model turns that run
+    at once (``run_queue``).
     """
-    if isinstance(max_workers, bool) or not isinstance(max_workers, int):
-        raise ValueError("max_workers must be an integer")
     impact = ImpactCatalog.from_reference(reference) if reference is not None else None
     ordered_leads = sorted(leads, key=lambda lead: lead.observation_id)
     unknown_count = sum(1 for lead in ordered_leads if lead.reported_severity == "unknown")
@@ -1051,35 +1120,20 @@ def run_triage(leads: Sequence[Lead], *, settings: TriageSettings, profile: Any,
             continue                      # the scanner's value stands; the model pass is for unknown leads only
         undecided.append((lead, references))
 
+    undecided.sort(key=lambda pair: (pair[0].kev_listed is not True, pair[0].observation_id))
+
     def _prepare_pending(pair: tuple[Lead, list[dict[str, Any]]]) -> _Pending:
         lead_item, refs = pair
         item = finding_input(lead_item, settings=settings, reader=read_excerpt, reference=reference, impact=impact)
         return _Pending(lead_item, item, finding_fingerprint(item, settings=settings, profile=profile,
                                                              guidance=guidance), refs)
 
-    nominal_prep_batches = (len(undecided) + settings.batch_size - 1) // settings.batch_size if undecided else 0
-    prep_workers = max(1, min(nominal_prep_batches, max_workers)) if nominal_prep_batches else 1
-    if nominal_prep_batches <= 1 or prep_workers == 1:
-        pending = [_prepare_pending(pair) for pair in undecided]
-    else:
-        with PublicationThreadPoolExecutor(max_workers=prep_workers, thread_name_prefix="lead-triage-excerpt") as pool:
-            prep_futures = [pool.submit(_prepare_pending, pair) for pair in undecided]
-            for done in as_completed(prep_futures):
-                if done.exception() is not None:
-                    for pending_future in prep_futures:
-                        pending_future.cancel()
-                    done.result()
-            pending = [future.result() for future in prep_futures]
-
-    capped, skipped = pending[:settings.max_leads], pending[settings.max_leads:]
-    for entry in skipped:
-        rows[entry.lead.observation_id] = _unresolved(entry, "triage_skipped:max_leads",
-                                                      f"over triage.max_leads={settings.max_leads}")
+    pending = run_queue(_prepare_pending, undecided, slots=slots, name="lead-triage-excerpt")
 
     reused = 0
     todo: list[_Pending] = []
     version = guidance.version
-    for entry in capped:
+    for entry in pending:
         hit = cache_read(cache_dir, entry.fingerprint, entry.lead.observation_id, shared=shared)
         if hit is None:
             todo.append(entry)
@@ -1113,6 +1167,7 @@ def run_triage(leads: Sequence[Lead], *, settings: TriageSettings, profile: Any,
         initial_batches.append(_PlannedBatch(batch_id, request, group, too_large=False))
 
     accounting = _TriageCallAccounting(budget) if budget is not None else None
+    limits = RateLimitWatch()
 
     def _execute_batch_tree(planned: _PlannedBatch) -> list[_BatchExecution]:
         if planned.too_large:
@@ -1146,13 +1201,23 @@ def run_triage(leads: Sequence[Lead], *, settings: TriageSettings, profile: Any,
                         unresolved_reason="the finding does not fit the triage profile's input limit",
                         calls=0, resolved=True))
                     continue
+            if limits.stopped:
+                gap = f"triage_failed:{limits.stopped}"
+                steps.append(_BatchExecution(
+                    record=_batch_record(sub_id, sub_req, settings, profile, sub_group, status="failed", gap=gap,
+                                         attempts=[]),
+                    group=sub_group, items=None, gap=gap, calls=0,
+                    unresolved_reason=BUSY[limits.stopped]))
+                continue
+            begun = limits.begin()
             items, attempts, gap, used = _converse(
                 sub_req, sub_group, infer=infer, profile=profile, settings=settings, guidance=guidance,
                 name=settings.model_profile, catalog=catalog, schemas=schemas, batch_id=sub_id,
                 accounting=accounting, max_attempts=max_attempts,
                 retry_on_timeout=retry_on_timeout, retry_on_provider_error=retry_on_provider_error,
-                response_remediation_attempts=response_remediation_attempts,
+                backoff_seconds=backoff_seconds, response_remediation_attempts=response_remediation_attempts,
                 run_root=shared.run_root if shared is not None else None)
+            limits.end(begun, gap)
             over_cap_failed = items is None and bool(
                 attempts and ("over_cap" in attempts[-1] or attempts[-1].get("error") == "input_byte_bound")
             )
@@ -1167,32 +1232,22 @@ def run_triage(leads: Sequence[Lead], *, settings: TriageSettings, profile: Any,
                 sub_queue[:0] = [(f"{sub_id}-1", None, sub_group[:middle]),
                                  (f"{sub_id}-2", None, sub_group[middle:])]
                 continue
+            record = _batch_record(sub_id, sub_req, settings, profile, sub_group,
+                                   status="completed" if items is not None else "failed",
+                                   gap=gap, attempts=attempts)
+            # Kept at once: an interrupted step must not pay for a finished batch twice.
+            receipts = [cache_write(cache_dir, entry.fingerprint, entry.lead.observation_id, item, record,
+                                    shared=shared) for entry, item in zip(sub_group, items or ())]
             steps.append(_BatchExecution(
-                record=_batch_record(sub_id, sub_req, settings, profile, sub_group,
-                                     status="completed" if items is not None else "failed",
-                                     gap=gap, attempts=attempts),
-                group=sub_group, items=items, gap=gap,
+                record=record, group=sub_group, items=items, gap=gap,
                 unresolved_reason="the batch produced no valid result",
-                calls=used, resolved=True))
+                calls=used, resolved=True, receipts=receipts))
         return steps
 
     batch_trees: list[list[_BatchExecution]] = []
     batch_failed_exc = False
     try:
-        if initial_batches:
-            worker_count = max(1, min(len(initial_batches), max_workers))
-            if len(initial_batches) <= 1 or worker_count == 1:
-                batch_trees = [_execute_batch_tree(planned) for planned in initial_batches]
-            else:
-                with PublicationThreadPoolExecutor(max_workers=worker_count,
-                                                   thread_name_prefix="lead-triage") as pool:
-                    futures = [pool.submit(_execute_batch_tree, planned) for planned in initial_batches]
-                    for done in as_completed(futures):
-                        if done.exception() is not None:
-                            for pending_future in futures:
-                                pending_future.cancel()
-                            done.result()
-                    batch_trees = [future.result() for future in futures]
+        batch_trees = run_queue(_execute_batch_tree, initial_batches, slots=slots, name="lead-triage")
     except BaseException:
         batch_failed_exc = True
         raise
@@ -1220,8 +1275,7 @@ def run_triage(leads: Sequence[Lead], *, settings: TriageSettings, profile: Any,
                 if step.record.get("refusal_fallback"):
                     rows[lead_id]["refusal_fallback"] = step.record["refusal_fallback"]
                 step.record["results"].append(item)
-                rows[lead_id]["shared_receipt"] = cache_write(
-                    cache_dir, entry.fingerprint, lead_id, item, step.record, shared=shared)
+                rows[lead_id]["shared_receipt"] = step.receipts[position]
 
     ordered = [rows[lead.observation_id] for lead in ordered_leads if lead.observation_id in rows]
     document = {
@@ -1233,8 +1287,8 @@ def run_triage(leads: Sequence[Lead], *, settings: TriageSettings, profile: Any,
         "guidance": {"role": ROLE, "task": TASK, "bundle_sha256": guidance.bundle_sha256,
                      "prompt_sha256": guidance.prompt_sha256, "version": guidance.version,
                      "result_schema": RESULT_SCHEMA},
-        "settings": {"batch_size": settings.batch_size, "max_leads": settings.max_leads,
-                     "max_excerpt_lines": settings.max_excerpt_lines, "max_reason_chars": settings.max_reason_chars},
+        "settings": {"batch_size": settings.batch_size, "max_excerpt_lines": settings.max_excerpt_lines,
+                     "max_reason_chars": settings.max_reason_chars},
         "counts": counts_of(ordered, unknown_leads=unknown_count, leads_total=len(leads), reused_from_cache=reused,
                             batches=len(batches), model_calls=calls),
         "numeric_reasoning": numeric_guardrail_record(ordered),
@@ -1297,16 +1351,42 @@ def _batch_record(batch_id: str, request: Any, settings: TriageSettings, profile
                if fallback else {})}
 
 
+def _limit_delays(schedule: Sequence[int]) -> Iterator[float]:
+    """The configured waits, then twice the previous one each time; without a configuration from one second on."""
+    last = 0.0
+    for last in schedule:
+        yield float(last)
+    while True:
+        last = max(1.0, 2.0 * last)
+        yield last
+
+
+def _pause(execution: Execution, seconds: float) -> None:
+    execution.deadline.wait(seconds, sleep=execution.sleep)
+
+
 def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., Any], profile: Any,
               settings: TriageSettings, guidance: TriageGuidance, name: str, catalog: Mapping[str, Any],
               schemas: Any, batch_id: str,
               accounting: CallAccounting | None = None,
               max_attempts: int = 2, retry_on_timeout: bool = False,
-              retry_on_provider_error: bool = False,
+              retry_on_provider_error: bool = False, backoff_seconds: Sequence[int] = (),
               response_remediation_attempts: int | None = None,
-              run_root: Path | None = None
-              ) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]], str | None, int]:
-    """One model turn, then bounded response-remediation or timeout/provider failover turns."""
+              run_root: Path | None = None, schema: str = RESULT_SCHEMA, role: str = ROLE,
+              rebuild: Callable[..., Any] | None = None,
+              validate: Callable[[Any], tuple[list[Any] | None, list[str]]] | None = None
+              ) -> tuple[list[Any] | None, list[dict[str, Any]], str | None, int]:
+    """One model turn, then bounded response-remediation or timeout/provider failover turns.
+
+    ``rebuild`` and ``validate`` let the first check (``review.lead_first_check``) hold the same conversation with
+    its own request and reply; the defaults are the severity turn's. A validator may accept a reply in part: the
+    items it returns are the answer, and its errors are only recorded.
+
+    A rate limit or an overloaded provider says nothing about the request, so it is no try. The job's dispatcher
+    (``runtime.capacity``) already sends such a call again until its patience ends; what still arrives here is final.
+    Without a dispatcher the turn waits itself (``backoff_seconds``, then twice as long each time) and asks again, until
+    it has waited as long as the conversation may take.
+    """
     attempts: list[dict[str, Any]] = []
     if not profile.enabled:
         return None, attempts, "triage_failed:model_profile_disabled", 0
@@ -1340,6 +1420,9 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
     non_schema_turn = 0
     rem_used = 0
     last_fault_cause = ""
+    limited = False                 # the previous call met a rate limit
+    delays = _limit_delays(backoff_seconds)
+    patience = float(max(1, policy.attempts) * profile.timeout_seconds)
     while True:
         turn += 1
         attempt: dict[str, Any] = {"turn": turn, "request_sha256": request_sha256(current)}
@@ -1356,9 +1439,12 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
         candidate_gap: str | None = None
         errors: list[str] = []
         diag = None
+        after_limit, limited = limited, False
+        asked_at = execution.deadline.clock()
         try:
             result = execution.call(infer, current, timeout_seconds=profile.timeout_seconds,
-                                    retry_count=turn - 1, retry_reason=retry_reason if turn > 1 else None)
+                                    retry_count=turn - 1, retry_reason=retry_reason if turn > 1 else None,
+                                    step_down_on_timeout=not after_limit)
             if is_json_embedded_cyber_refusal(result.proposal):
                 result = None
                 raise ProviderError(
@@ -1387,11 +1473,19 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
             return None, attempts, f"triage_failed:{exc.code}", execution.calls
         except ProviderError as exc:
             last_error = exc
+            limited = capacity._is_refusal(exc)
+            busy = (OVERLOADED if (exc.provider_detail or {}).get("status_code") in {503, 529}
+                    and exc.code != RATE_LIMIT else RATE_LIMIT)
             attempt["error"] = (
-                "cyber_policy_refusal" if exc.code == "content_filter_json" else type(exc).__name__
+                "cyber_policy_refusal" if exc.code == "content_filter_json" else
+                busy if limited else type(exc).__name__
             )
+            attempt["code"] = exc.code
+            if not exc.retryable:
+                attempt["retryable"] = False
             category = FailureCategory.PROVIDER
-            candidate_gap = with_refusals("triage_failed:provider_error", exc)
+            candidate_gap = (f"triage_failed:{busy}" if limited
+                             else with_refusals("triage_failed:provider_error", exc))
         except ModelOutputError as exc:
             if not is_remediable_output_failure(exc):
                 last_error = exc
@@ -1400,7 +1494,7 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
             else:
                 last_error = None
                 attempt["error"] = "ModelOutputError"
-                diag = extract_output_fault_diagnostics(exc, expected_schema=RESULT_SCHEMA)
+                diag = extract_output_fault_diagnostics(exc, expected_schema=schema)
                 errors = list(diag.fault_reasons)
                 prior = diag.previous_response
                 attempt["errors"] = errors
@@ -1410,6 +1504,22 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
                 current = execution.last_request
                 attempt.update(model=current.model, reasoning=current.reasoning,
                                refusal_fallback=execution.last_call_fallback)
+        if limited and capacity.dispatcher() is not None:
+            return None, attempts, candidate_gap, execution.calls
+        if limited and not safety.active():
+            delay = next(delays)
+            if delay > patience:
+                return None, attempts, candidate_gap, execution.calls
+            patience -= delay
+            attempt["waited_seconds"] = delay
+            execution.extend_for_remediation(
+                extra_calls=1, extra_timeout_seconds=delay + execution.deadline.clock() - asked_at)
+            try:
+                _pause(execution, delay)
+            except ExecutionLimit:
+                return None, attempts, candidate_gap, execution.calls
+            retry_reason = category.value
+            continue
         if over_cap is not None and result is None:
             if execution.receipts:
                 usage = execution.last_call_usage
@@ -1440,19 +1550,23 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
                 attempt["replayed_usage"] = {"input_tokens": usage.input_tokens,
                                             "output_tokens": usage.output_tokens,
                                             "cache_tokens": usage.cache_tokens}
-            items, errors = validate_result(result.proposal, expected, max_reason_chars=settings.max_reason_chars,
-                                            schemas=schemas, fact_ids={entry.lead.observation_id:
-                                                                       supplied_fact_ids(entry.item)
-                                                                       for entry in group})
+            if validate is not None:
+                items, errors = validate(result.proposal)
+            else:
+                items, errors = validate_result(
+                    result.proposal, expected, max_reason_chars=settings.max_reason_chars, schemas=schemas,
+                    fact_ids={entry.lead.observation_id: supplied_fact_ids(entry.item) for entry in group})
             if items is not None:
                 attempt["valid"] = True
+                if errors:
+                    attempt["errors"] = errors
                 if rem_used > 0:
                     emit_remediation_succeeded(
                         attempt=rem_used,
                         max_attempts=eff_remediation,
                         fault_cause_resolved=last_fault_cause,
-                        schema=RESULT_SCHEMA,
-                        role=ROLE,
+                        schema=schema,
+                        role=role,
                         cell_id=batch_id,
                         provider=current.provider,
                         model=current.model,
@@ -1468,7 +1582,7 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
                 errors,
                 raw_output=result.raw_response,
                 parsed_proposal=result.proposal,
-                expected_schema=RESULT_SCHEMA,
+                expected_schema=schema,
             )
             errors = list(diag.fault_reasons)
             prior = diag.previous_response
@@ -1481,8 +1595,8 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
                 emit_remediation_exhausted(
                     attempts_tried=rem_used,
                     last_fault_cause=diag.fault_cause,
-                    schema=RESULT_SCHEMA,
-                    role=ROLE,
+                    schema=schema,
+                    role=role,
                     cell_id=batch_id,
                     provider=current.provider,
                     model=current.model,
@@ -1505,8 +1619,8 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
                 max_attempts=eff_remediation,
                 fault_cause=diag.fault_cause,
                 error_count=len(diag.fault_reasons),
-                schema=RESULT_SCHEMA,
-                role=ROLE,
+                schema=schema,
+                role=role,
                 cell_id=batch_id,
                 provider=current.provider,
                 model=current.model,
@@ -1514,19 +1628,11 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
                 context=call_context,
             )
             retry_reason = FailureCategory.SCHEMA.value
-            rebuilt = build_request(
-                [entry.item for entry in group],
-                guidance=guidance,
-                profile=profile,
-                name=name,
-                catalog=catalog,
-                settings=settings,
-                batch_id=batch_id,
-                repair_errors=errors,
-                prior=prior,
-                rejected_output=prior,
-                remediation_attempt=rem_used,
-            )
+            repair = {"repair_errors": errors, "prior": prior, "rejected_output": prior,
+                      "remediation_attempt": rem_used}
+            rebuilt = rebuild(**repair) if rebuild is not None else build_request(
+                [entry.item for entry in group], guidance=guidance, profile=profile, name=name, catalog=catalog,
+                settings=settings, batch_id=batch_id, **repair)
             if (rebuilt.model, rebuilt.reasoning) != (current.model, current.reasoning):
                 rebuilt = replace(rebuilt, model=current.model, reasoning=current.reasoning)
             current = rebuilt
@@ -1579,6 +1685,9 @@ def handoff_summary(document: Mapping[str, Any], artifact: Mapping[str, Any] | N
                "unresolved": int(counts.get("unresolved", 0)), "model_calls": int(counts.get("model_calls", 0))}
     if artifact is not None:
         summary["artifact"] = {"path": str(artifact["path"]), "sha256": str(artifact["sha256"])}
+    first_check = document.get("first_check")
+    if isinstance(first_check, Mapping):
+        summary["first_check"] = dict(first_check["counts"])
     return summary
 
 
@@ -1614,6 +1723,6 @@ __all__ = [
     "Decision", "TriageGuidance", "TriageOutcome", "assessments_from_document", "binary_hardening_decision",
     "build_request", "catalog_decision", "disabled_document", "display_severity", "finding_input",
     "handoff_summary", "load_triage_guidance", "manifest_kind", "menu_effective_severity",
-    "non_text_artifact_context", "read_manifest_or_source_excerpt", "rule_table_decision", "run_triage",
+    "no_source_line", "non_text_artifact_context", "read_manifest_or_source_excerpt", "rule_table_decision", "run_triage",
     "supplied_fact_ids", "tool_facts", "validate_result",
 ]

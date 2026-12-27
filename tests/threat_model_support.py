@@ -1,10 +1,11 @@
 """In-memory evidence for threat-model unit tests (T-107). No files, no shards, no shared state."""
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 
 from appsec_review.threat_model.contract import EvidenceRecord, InputState, Publication, SourceSpan
-from appsec_review.threat_model.view import InputStatus, Page
+from appsec_review.threat_model.reference import language_matches
+from appsec_review.threat_model.view import CapturedBuild, InputStatus, Page
 
 SHA_A = "a" * 64
 SHA_B = "b" * 64
@@ -33,6 +34,7 @@ class FakeEvidenceView:
         self._calls: dict[str, list[EvidenceRecord]] = {}
         self._owasp: dict[str, list[EvidenceRecord]] = {}
         self._artifacts: dict[tuple[str, str], list[EvidenceRecord]] = {}
+        self._builds: tuple[CapturedBuild, ...] = ()
         self.queries: list[tuple[Any, ...]] = []
 
     def add(self, *records: EvidenceRecord) -> "FakeEvidenceView":
@@ -83,9 +85,28 @@ class FakeEvidenceView:
         self.queries.append(("search_calls", name, limit))
         found = sorted((item for item in self._calls.get(name, [])
                         if languages is None or not isinstance(item.payload.get("language"), str)
-                        or not item.payload["language"].strip() or item.payload["language"] in languages),
+                        or not item.payload["language"].strip() or language_matches(item.payload["language"], languages)),
                        key=lambda item: item.entity_id)
         return Page(tuple(found[:limit]), len(found) > limit)
+
+    def add_captured_build(self, *builds: CapturedBuild) -> "FakeEvidenceView":
+        self._builds += builds
+        self.set_status("job_codeql_analysis", "codeql_plan_and_summary", InputState.READ)
+        return self
+
+    def captured_builds(self) -> tuple[CapturedBuild, ...]:
+        return self._builds
+
+    def entity_batches(self, producer: str, output_kind: str, kind: str, *,
+                       batch: int) -> Iterator[tuple[EvidenceRecord, ...]]:
+        found = self.entities(producer, output_kind, kind, limit=10**9).records
+        for start in range(0, len(found), batch):
+            yield found[start:start + batch]
+
+    def owasp_batches(self, family: str, *, batch: int) -> Iterator[tuple[EvidenceRecord, ...]]:
+        found = self.owasp_records(family, limit=10**9).records
+        for start in range(0, len(found), batch):
+            yield found[start:start + batch]
 
     def owasp_records(self, family: str, *, limit: int) -> Page:
         self.queries.append(("owasp_records", family, limit))

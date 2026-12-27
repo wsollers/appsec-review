@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 import re
 from typing import Any
 
+from appsec_review.config.limits import limit_count
 from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.interchange import ProducerStatus
 from appsec_review.jobs.accepted_review import open_source_context_core
@@ -1094,15 +1095,16 @@ def _build_candidates(
     scored_candidates.sort(key=lambda pair: pair[0])
     candidates = [pair[1] for pair in scored_candidates]
 
-    if len(candidates) > settings.max_candidates:
-        omitted = len(candidates) - settings.max_candidates
+    admitted = limit_count(settings.max_candidates, len(candidates))
+    if len(candidates) > admitted:
+        omitted = len(candidates) - admitted
         record_lean_gap(
             job_ctx,
             f"candidate finding count ({len(candidates)}) exceeded max_candidates ({settings.max_candidates}); omitted {omitted}",
             unit_id=unit_id,
             category="capacity_cap",
         )
-        candidates = candidates[: settings.max_candidates]
+        candidates = candidates[:admitted]
 
     return candidates
 

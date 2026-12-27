@@ -213,7 +213,7 @@ loop or PoC execution unit. The two publication units are serialized.
 flowchart TD
   A[accept immutable run/index manifest] --> B[assemble review scope and evidence map]
   A --> CV{{club_verification.verify_propositions\nconcurrent blind independent_verifier + bounded SAST-blind reanalysis}}
-  B --> T[triage.lead_severity: 4-worker parallel triage + binary-hardening-rules/1 + YAML/HCL/Dockerfile excerpts]
+  B --> T[triage.lead_severity: parallel severity triage + binary-hardening-rules/1 + YAML/HCL/Dockerfile excerpts, then a first check of every lead left out]
   T --> HP[packages.plan_hunt_campaign: unclamped multi-wave Astra/Sonnet plan or rank fallback]
   HP --> C1[lane A: deduplicated finding-lead packages, max_leads_per_package=16]
   HP --> C2[lane B: deduplicated sibling hunt packages, max_operations_per_hunt_package=10]
@@ -318,6 +318,8 @@ The lead-lane assembly task also publishes `excluded-leads.json` beside `lead-pa
 (`review/excluded_leads.py`, `inference-review-excluded-leads/1`): every lead the manifest did not admit to
 lane A, with its scanner, rule, location, reported, assessed (with the assessment's source) and effective
 severity, the admission basis, the reason (a scope exclusion such as `vendored` or `stylistic`,
+`first_check_does_not_look_real`, or where the settings keep them out `first_check_true_but_harmless` and
+`first_check_undecided`; without a first check
 `outside_admission_policy`, `unassessed_unknown`, or the exploration cutoff), and whether a lane B hunt menu
 still lists it, so an operator can tell "reported medium, assessed high, admitted" from "reported medium,
 assessed medium, excluded". Messages are omitted so a secret lead's literal never leaves the redacted
@@ -679,7 +681,15 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
   admission list and `excluded-leads.json` carry both severities beside every lead. An unknown lead without
   an assessment is not admitted: the manifest records it with `residual_coverage: unassessed_unknown` and a
   `lead_admission` skipped gap, and it reaches lane B through its unit. Adding `unknown` to the policy admits
-  unassessed leads too. Admission applies to **every** lead family:
+  unassessed leads too. Every lead these rules leave out, and every lead that only its assessed severity admits
+  (`first_check.check_admitted`), gets a
+  [first check](../operations/lead-severity-triage.md#first-check-of-the-leads-left-out); one that looks real is
+  admitted with the reason `first_check_looks_real`, one that is right without a visible effect with
+  `first_check_true_but_harmless`, one without a judgement with `first_check_undecided`, `first_check_no_source` or
+  `first_check_unchecked`; the others carry the result as `residual_coverage`, or are admitted with
+  `first_check_does_not_look_real` where `first_check.admit_not_real` is set. The members of a repeated pattern are
+  not checked: they follow their representatives, which are. A lead that was checked although its severity qualifies
+  has both reasons when it passes, and only the `residual_coverage` when it does not. Admission applies to **every** lead family:
   - source SAST;
   - CodeQL;
   - artifact scanners;
@@ -850,8 +860,11 @@ capacity come separately from `judges_per_claim` and judge `workers`.
     effective guard or control (`blue_control`), the other seeks a reachability or configuration
     break (`blue_reachability`). The blues never see each other's output.
   - *The verifier* stays blind under [R6](#r6-independence).
-- **Concurrency.** `review_teams` (3 dev / 7 prod, including Copilot equivalents) is the number of
-  teams that may run at once within one run. A local overlay may lower it. Teams are slots in one application-owned
+- **Concurrency.** `review_teams` (3 dev / 7 prod, `"auto"` in `copilot-dev`) is the number of
+  teams that may run at once within one run. With `"auto"` the
+  [shared dispatcher](../operations/job-tuning.md#how-many-calls-and-workers-run-at-once) starts teams as
+  capacity allows, and the semaphore described here is not used.
+  A local overlay may lower it. With a number, teams are slots in one application-owned
   cross-process semaphore, built on the kernel file locks in `storage/lock.py` and held under the
   run's data directory. Both lane units acquire teams from it, so `review_teams = 1` means exactly
   one team in that run regardless of how many Dagster units are active. Concurrent runs have
@@ -1965,7 +1978,7 @@ or timeout setting is embedded in a prompt.
 - The lane A admission audit covers every lead family, including unknown severity. Lane B ranking,
   cutoff gaps, triage ordering and caps, and the unit × strategy × persona coverage matrix are
   exact.
-- The review-team semaphore admits at most `review_teams` concurrent teams across processes. The
+- With a number, the review-team semaphore admits at most `review_teams` concurrent teams across processes. The
   scheduler is fair-share and work-conserving. Changing `review_teams` changes no cell
   fingerprint.
 - A whole-lane failure publishes `DEGRADED` with gaps. `review_incomplete` is set above
@@ -2820,6 +2833,17 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.decision_audit.page_size` | `50` | coverage | 1..200; cross-field checks apply |
 | `settings.decision_audit.shard_bytes` | `8388608` | coverage | 4096..8388608; cross-field checks apply |
 | `settings.decision_audit.shard_records` | `5000` | coverage | 1..5000; cross-field checks apply |
+| `settings.first_check.admit_not_real` | `false` | coverage | true/false |
+| `settings.first_check.admit_true_but_harmless` | `true` | coverage | true/false |
+| `settings.first_check.admit_undecided` | `true` | coverage | true/false |
+| `settings.first_check.batch_size` | `10` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.first_check.check_admitted` | `assessed` | coverage | `none`, `assessed` or `all`; absent in an older run means `none` |
+| `settings.first_check.enabled` | `true` | coverage | true/false |
+| `settings.first_check.max_context_lines` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.first_check.max_excerpt_lines` | `80` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.first_check.max_function_lines` | `160` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.first_check.model_profile` | `first_check` | coverage | name of a `settings.models` profile |
+| `settings.first_check.outage_fallback_model` | empty | coverage | model id, or empty for none |
 | `settings.hunting.agents` | `4` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.hunting.brief_bounds.max_files` | `120` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.hunting.brief_bounds.max_functions` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
@@ -2835,6 +2859,15 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.models.default.max_queries` | `40` | coverage | 0..1000 |
 | `settings.models.default.max_turns` | `4` | coverage | 1..1000; cross-field checks apply |
 | `settings.models.default.timeout_seconds` | `"detailed_model"` (1800) | coverage | a [shared timeout](../operations/job-tuning.md#shared-timeouts) or 1..86400 seconds |
+| `settings.models.first_check.max_input_tokens` | `128000` | coverage | 1..2000000; cross-field checks apply |
+| `settings.models.first_check.max_output_tokens` | `32000` | coverage | 1..1000000; cross-field checks apply |
+| `settings.models.first_check.max_queries` | `0` | coverage | must stay 0 |
+| `settings.models.first_check.max_turns` | `1` | coverage | 1..1000; cross-field checks apply |
+| `settings.models.first_check.model` | `claude-haiku-5-5` | coverage | a model of the provider |
+| `settings.models.first_check.provider` | `claude-cli` | coverage | a registered provider |
+| `settings.models.first_check.reasoning` | `medium` | coverage | an effort the model supports |
+| `settings.models.first_check.thinking_min_output_tokens` | `4096` | coverage | cross-field checks apply |
+| `settings.models.first_check.timeout_seconds` | `"quick_model"` (900) | coverage | a [shared timeout](../operations/job-tuning.md#shared-timeouts) or 1..86400 seconds |
 | `settings.models.planner.max_input_tokens` | `128000` | coverage | 1..2000000; cross-field checks apply |
 | `settings.models.planner.max_output_tokens` | `32000` | coverage | 1..1000000; cross-field checks apply |
 | `settings.models.planner.max_queries` | `0` | coverage | 0..1000 |
@@ -2891,7 +2924,6 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.rounds.max_rounds` | `1` | coverage | 1..16; cross-field checks apply |
 | `settings.triage.batch_size` | `20` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.triage.max_excerpt_lines` | `24` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.triage.max_leads` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.triage.max_reason_chars` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.retry.retry_on_provider_error` | `true` | coverage | true/false; maximum attempts and deadline still apply |
 | `settings.retry.retry_on_invalid_output` | `true` | coverage | true/false; maximum attempts and deadline still apply |

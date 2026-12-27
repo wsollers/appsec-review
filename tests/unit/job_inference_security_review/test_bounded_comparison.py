@@ -186,12 +186,12 @@ def test_replay_final_is_not_a_new_evidence_dispatch(cell):
     assert not out["application_dispatched"] and not out["dispatched_evidence_ids"] and out["cited_evidence_ids"] == [A, B]
 
 
-def test_record_mode_limit_without_response_cannot_prove_new_dispatch(cell, monkeypatch):
+def test_a_recorded_limit_without_response_is_a_new_dispatch(cell, monkeypatch):
     def limit(*args, **kwargs):
         raise ExecutionLimit("model_token_cap")
     monkeypatch.setenv(MODE_ENVIRONMENT, "record")
     cell.ctx.infer = limit
     out = cell.compare()
     assert out["execution"] == "exhausted" and out["receipt"]["transport_invoked"]
-    assert out["application_dispatched"] is out["dispatched_evidence_ids"] is None
+    assert out["application_dispatched"] and out["dispatched_evidence_ids"]
     assert not out["cited_evidence_ids"]

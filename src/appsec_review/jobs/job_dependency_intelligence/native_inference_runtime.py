@@ -20,6 +20,7 @@ from appsec_review.inference.errors import (
     failure_category,
 )
 from appsec_review.inference.execution import Execution, RetryPolicy
+from appsec_review.inference.recording import answer_rejected
 from appsec_review.inference.usage import Usage, total_reported
 from appsec_review.observability.events import EventLog
 from appsec_review.runtime import execution_safety as safety
@@ -515,6 +516,7 @@ class NativeProposer:
                     )
                 return proposal
             self.metrics["model_failures"] += 1
+            answer_rejected()
             remediable_invalid = (
                 error.kind == "invalid_output"
                 and "byte bound" not in str(error)

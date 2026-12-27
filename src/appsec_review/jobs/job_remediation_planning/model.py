@@ -23,7 +23,7 @@ from appsec_review.inference.execution import (
     RetryPolicy,
     step_down_gemini_reasoning_on_timeout,
 )
-from appsec_review.inference.recording import MODE_ENVIRONMENT
+from appsec_review.inference.recording import MODE_ENVIRONMENT, answer_rejected
 from appsec_review.inference.refusal_fallback import with_refusals
 from appsec_review.inference.response_remediation import (
     emit_remediation_exhausted,
@@ -262,7 +262,7 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
                         break
                     if (unit is not None and unit.job.resolved_config_sha256 and exc.code == "served_model_mismatch"
                             and call.dispatched and call.served_model and call.served_model != call.requested_model
-                            and not os.environ.get(MODE_ENVIRONMENT)):
+                            and os.environ.get(MODE_ENVIRONMENT) != "replay"):
                         config = context_configuration(unit.job)
                         if (config["configuration_profile"]["name"] == "copilot-dev"
                                 and "defensive_evidence_arm" not in config):
@@ -455,6 +455,7 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
             except (ValueError, TypeError, KeyError, PatchError) as exc:
                 validation_exc = exc
             if validation_exc is not None:
+                answer_rejected()
                 receipt["reason"] = f"invalid_output:{str(validation_exc)[:180]}"
                 if not non_remediable_invalid and rem_used < eff_remediation and not execution_safety.active():
                     diag = extract_output_fault_diagnostics(
@@ -533,6 +534,7 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
                     raise
                 except ValueError as exc:
                     receipt["reason"] = f"invalid_output:{str(exc)[:180]}"
+                    answer_rejected()
                     failed_retrieve = True
                     break
             engine.deadline.remaining()

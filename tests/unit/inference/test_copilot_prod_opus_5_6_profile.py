@@ -108,7 +108,7 @@ def test_copilot_prod_opus_5_6_profile_sizing_preflight_and_operator_parity() ->
     assert semantic_settings_sha256(dev_isr) == EXPECTED_DEFAULT_SEMANTIC_SHA256
     dev_lean = dev_cfg.job("job_lean_finding_verification").typed_settings
     assert isinstance(dev_lean, LeanFindingVerificationSettings)
-    assert dev_lean.max_candidates == 64
+    assert dev_lean.max_candidates == "all"
 
     nh_cfg = load_config(REPO_ROOT / "appsec-review.toml", profile="copilot-prod-neon-hydrogen", overlay="")
     nh_lean = nh_cfg.job("job_lean_finding_verification").typed_settings
@@ -131,8 +131,10 @@ def test_copilot_prod_opus_5_6_profile_sizing_preflight_and_operator_parity() ->
 
     assert {(m["job_id"], m["reason"]) for m in not_req_models} == {("inference", "used only after a refusal")}
     assert {m["provider"] for m in models} == {"copilot-sdk"}
-    assert {m["model"] for m in models} == {"claude-opus-5.6", "gemini-4-hydrogen"}
-    assert {m["model"] for m in req_models} == {"claude-opus-5.6", "gemini-4-hydrogen"}
+    # claude-haiku-5.5 only takes the first check.
+    assert [m["setting"] for m in models if m["model"] == "claude-haiku-5.5"] == ["settings.models.first_check"]
+    assert {m["model"] for m in models} == {"claude-opus-5.6", "gemini-4-hydrogen", "claude-haiku-5.5"}
+    assert {m["model"] for m in req_models} == {"claude-opus-5.6", "gemini-4-hydrogen", "claude-haiku-5.5"}
     assert [(m["job_id"], m["setting"]) for m in models if m["model"] == "gemini-4-hydrogen"] == [
         ("job_inference_security_review", "settings.models.fallback")
     ]

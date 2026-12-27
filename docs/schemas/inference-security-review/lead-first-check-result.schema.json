@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/inference-security-review/lead-first-check-result.schema.json",
+  "title": "Lead first check result",
+  "description": "The closed reply of one lead_first_checker batch turn (appsec-review/lead-first-check-result/1). One item per lead of the request. An item that is missing, repeated, invalid or cites a label its finding does not have is no answer: the lead is asked again and is never read as rejected.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/lead-first-check-result/1"
+    },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "lead_id",
+          "answer",
+          "evidence",
+          "reason"
+        ],
+        "properties": {
+          "lead_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "answer": {
+            "enum": [
+              "looks_real",
+              "true_but_harmless",
+              "does_not_look_real",
+              "needs_more_context"
+            ],
+            "description": "looks_real: the report holds and plausibly affects security or stability, so the lead goes to a full review. true_but_harmless: the report holds without such an effect. needs_more_context gets one second look with more source; a lead that stays undecided goes to a full review."
+          },
+          "evidence": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^(O1|A1|R1|S[1-9][0-9]{0,3})$"
+            },
+            "description": "The labels of the supplied evidence the answer rests on: the scanner observation O1, the artifact context A1, the evidence record R1, or the finding's own source blocks S<n>."
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          }
+        }
+      }
+    }
+  }
+}

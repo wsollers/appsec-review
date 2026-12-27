@@ -364,6 +364,44 @@ def test_new_tunables_are_operationally_compatible_with_legacy_snapshots():
     assert all(item["category"] == "coverage" for item in changes)
 
 
+def test_a_run_frozen_without_the_first_check_continues_with_it_and_can_switch_its_model():
+    from pathlib import Path
+
+    after = json.loads(load_config(Path(__file__).resolve().parents[1] / "appsec-review.toml").resolved_json)
+    before = deepcopy(after)
+    old = before["jobs"]["job_inference_security_review"]["settings"]
+    assert old.pop("first_check")["enabled"] is True and old["models"].pop("first_check")
+    old["triage"]["max_leads"] = 5000
+
+    changes = operational_changes(before, after)
+    assert {(item["job_id"], item["category"]) for item in changes} == {("job_inference_security_review", "coverage")}
+    assert any("first_check" in item["path"] and "enabled" in item["path"] for item in changes)
+
+    # A run frozen before these existed behaves like their defaults; only another value is a change.
+    for name, value in (("admit_true_but_harmless", False), ("admit_not_real", True),
+                        ("outage_fallback_model", "claude-haiku-5.5"), ("check_admitted", "all")):
+        earlier, changed = deepcopy(after), deepcopy(after)
+        del earlier["jobs"]["job_inference_security_review"]["settings"]["first_check"][name]
+        # The shipped check_admitted is not what a run without it did, so such a run takes it as a coverage change.
+        assert [(item["path"][-1], item["category"]) for item in operational_changes(earlier, after)] == (
+            [(name, "coverage")] if name == "check_admitted" else [])
+        changed["jobs"]["job_inference_security_review"]["settings"]["first_check"][name] = value
+        for frozen in (earlier, after, before):
+            assert ("coverage", name) in {
+                (item["category"], item["path"][-1]) for item in operational_changes(frozen, changed)}
+        assert [item["path"][-1] for item in operational_changes(changed, after)] == [name]       # and back
+
+    unknown = deepcopy(after)
+    unknown["jobs"]["job_inference_security_review"]["settings"]["first_check"]["check_admitted"] = "most"
+    with pytest.raises(ValueError):
+        operational_changes(after, unknown)
+
+    switched = deepcopy(after)
+    model = switched["jobs"]["job_inference_security_review"]["settings"]["models"]["first_check"]
+    model["model"] = "gemini-4-hydrogen"
+    assert [item["category"] for item in operational_changes(after, switched)] == ["coverage"]
+
+
 def test_all_other_new_job_tunables_load_and_validate_ranges():
     from pathlib import Path
     from appsec_review.config.cbmc import CbmcSettings

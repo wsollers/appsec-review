@@ -291,6 +291,13 @@ def test_capacity_overlay_values_are_still_range_checked(tmp_path: Path) -> None
         _variant(tmp_path, overlay="[review_policy.resources]\nio_slots = 0\n")
 
 
+def test_capacity_overlay_can_leave_the_team_count_to_the_dispatcher(tmp_path: Path) -> None:
+    base = _variant(tmp_path / "base")
+    config = _variant(tmp_path / "overlaid", overlay=f"[jobs.{JOB}.settings.teams]\nreview_teams = \"auto\"\n")
+    assert _settings(config).teams.review_teams == "auto"
+    assert semantic_settings_sha256(_settings(config)) == semantic_settings_sha256(_settings(base))
+
+
 def test_capacity_overlay_sets_the_resource_budget(tmp_path: Path) -> None:
     base = _variant(tmp_path / "base")
     config = _variant(tmp_path / "overlaid", overlay="[review_policy.resources]\nio_slots = 8\n")
@@ -340,6 +347,10 @@ def test_checked_in_wsollers1_capacity_overlay_and_copilot_carbon_prod_profile()
         for part in entry["setting"].split("."):
             model_cfg = model_cfg[part]
         assert entry["provider"] == model_cfg["provider"] == "copilot-sdk"
+        # The first check of the leads left out stays on a cheap model in every profile.
+        if entry["setting"] == "settings.models.first_check":
+            assert (entry["model"], model_cfg["reasoning"]) == ("claude-haiku-5.5", "medium")
+            continue
         assert entry["model"] == model_cfg["model"] == "gemini-4-carbon"
         assert model_cfg["reasoning"] == "high"
         assert model_cfg["max_output_tokens"] <= 256000
@@ -687,8 +698,8 @@ def test_ship_block_and_verification_default_to_the_recorded_decisions(tmp_path:
     # T-5055: the verifier runs on a second model, so verification is distinct; the hunt planner (settings.hunting,
     # no claims) is the other frontier-model profile; analysts, hunters, refuters and judge stay on default.
     assert {name: profile.model for name, profile in settings.models.items()} == {
-        "default": "claude-haiku-5-5", "triage": "claude-haiku-5-5", "verifier": "claude-sonnet-5-5",
-        "planner": "claude-sonnet-5-5"}
+        "default": "claude-haiku-5-5", "triage": "claude-haiku-5-5", "first_check": "claude-haiku-5-5",
+        "verifier": "claude-sonnet-5-5", "planner": "claude-sonnet-5-5"}
     record = settings.verifier_distinctness()
     assert record["distinct"] is True and record["warning"] is None
     # Omitting both tables keeps the same defaults.

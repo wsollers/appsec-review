@@ -63,6 +63,13 @@ SCANNER_JOBS: tuple[str, ...] = (
     "job_dependency_intelligence",
 )
 
+# How the accounting (reason) and the package manifest (residual coverage) name a lead that the severity
+# policy or the first check left out.
+_FIRST_CHECK_OUTCOMES = ("first_check_true_but_harmless", "first_check_does_not_look_real", "first_check_undecided")
+SEVERITY_POLICY_REASONS = ("severity_policy", "exploration_cutoff", *_FIRST_CHECK_OUTCOMES)
+SEVERITY_POLICY_RESIDUALS = ("outside_admission_policy", "exploration_reserve_cutoff", "exploration_cutoff",
+                             *_FIRST_CHECK_OUTCOMES)
+
 _NON_SUBSET_TRANSITIONS: frozenset[tuple[str, str]] = frozenset({
     ("review_packages", "analyzed_claims"),
     ("poc_compiled", "remediation_generated"),
@@ -1429,6 +1436,11 @@ def _build_conversions_and_rows(
     return stage_rows, conversions
 
 
+def severity_policy_skips(by_disposition: Mapping[str, Any]) -> int:
+    """Eligible alerts that the severity policy or the first check left without a full review."""
+    return sum(_nonneg_int(by_disposition.get(f"incomplete:{reason}")) or 0 for reason in SEVERITY_POLICY_REASONS)
+
+
 def _compute_has_truncations_or_skips(summary: Mapping[str, Any]) -> bool:
     for int_field in (
         "skipped_medium_leads",
@@ -1566,10 +1578,7 @@ def compute_run_funnel(
             )
         by_disp = sast_doc.get("by_disposition")
         if isinstance(by_disp, Mapping):
-            skipped_sev_policy = (
-                (_nonneg_int(by_disp.get("incomplete:severity_policy")) or 0)
-                + (_nonneg_int(by_disp.get("incomplete:exploration_cutoff")) or 0)
-            )
+            skipped_sev_policy = severity_policy_skips(by_disp)
             budget_def = _nonneg_int(by_disp.get("incomplete:budget_deferred"))
             if budget_def is not None:
                 truncated_pkgs = budget_def
@@ -1617,7 +1626,7 @@ def compute_run_funnel(
                     for r in adm_rows
                     if r.get("status") != "admitted"
                     and str(r.get("residual_coverage") or "")
-                    in {"outside_admission_policy", "exploration_reserve_cutoff", "exploration_cutoff"}
+                    in SEVERITY_POLICY_RESIDUALS
                 )
 
         pkgs = pkg_manifest.get("packages")
@@ -1652,10 +1661,7 @@ def compute_run_funnel(
             excluded_obs_total = excl_sum
         by_rc = ec.get("by_residual_coverage")
         if skipped_sev_policy is None and isinstance(by_rc, Mapping):
-            skipped_sev_policy = (
-                (_nonneg_int(by_rc.get("outside_admission_policy")) or 0)
-                + (_nonneg_int(by_rc.get("exploration_reserve_cutoff")) or 0)
-            )
+            skipped_sev_policy = sum(_nonneg_int(by_rc.get(name)) or 0 for name in SEVERITY_POLICY_RESIDUALS)
         if (skipped_medium is None or skipped_low is None) and isinstance(excluded_doc.get("leads"), Sequence):
             in_scope_unadmitted = [
                 r
@@ -2245,7 +2251,7 @@ def render_funnel_markdown_section(funnel: Mapping[str, Any]) -> list[str]:
                 f"judge mode `{jmode}`",
                 f"skipped medium leads `{_fmt_int(trunc.get('skipped_medium_leads'))}`",
                 f"skipped low leads `{_fmt_int(trunc.get('skipped_low_leads'))}`",
-                f"severity-policy skips `{_fmt_int(trunc.get('skipped_severity_policy_total'))}`",
+                f"left out by severity policy or first check `{_fmt_int(trunc.get('skipped_severity_policy_total'))}`",
                 f"out-of-scope exclusions `{_fmt_int(trunc.get('excluded_observations_total'))}`",
                 f"truncated packages `{_fmt_int(trunc.get('truncated_packages_count'))}`",
                 f"capped remediation candidates `{_fmt_int(trunc.get('capped_remediation_candidates'))}`",

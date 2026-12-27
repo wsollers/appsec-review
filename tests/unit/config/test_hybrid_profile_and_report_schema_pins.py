@@ -51,7 +51,8 @@ def test_copilot_prod_hybrid_loads_with_distinct_verifier_and_ship_blocking() ->
     models = configured_models(resolved)
     assert models
     assert {entry["provider"] for entry in models} == {"copilot-sdk"}
-    assert {entry["model"] for entry in models} == {"gemini-4-neon", "claude-sonnet-5.5", "gpt-6.3-astra"}
+    assert {entry["model"] for entry in models} == {"gemini-4-neon", "claude-sonnet-5.5", "gpt-6.3-astra",
+                                                    "claude-haiku-5.5"}     # haiku: only the first check
 
     settings = config.job("job_inference_security_review").typed_settings
     assert isinstance(settings, InferenceSecurityReviewSettings)
