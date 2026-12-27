@@ -948,6 +948,17 @@ def _require_windows_analysis(value: Any) -> None:
             f"operational setting must be valid: {'.'.join(_CODEQL_WINDOWS_ANALYSIS)}: {exc}") from exc
 
 
+_RISK_EXCEPTIONS = ("risk_exceptions",)
+
+
+def _require_risk_exceptions(value: Any) -> None:
+    from .risk_exceptions import parse_risk_exceptions
+    try:
+        parse_risk_exceptions(value)
+    except ValueError as exc:
+        raise MaterialConfigurationChange(f"operational setting must be valid: {exc}") from exc
+
+
 def _development(path: tuple[str, ...]) -> bool:
     """``jobs.<job>.development``: loader-validated, development-profile-only input overrides."""
     return len(path) >= 3 and path[0] == "jobs" and path[2] == "development"
@@ -1035,7 +1046,8 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
                             raise MaterialConfigurationChange(
                                 "operational setting must retain sha256: " + ".".join((*path, "document", *key)))
                     continue
-                if key[:4] == _CODEQL_WINDOWS_ANALYSIS:
+                if key[:4] == _CODEQL_WINDOWS_ANALYSIS or (
+                        path == ("configuration_exclusions",) and key[:1] == _RISK_EXCEPTIONS):
                     # The effective table is validated and recorded below.
                     continue
                 if (len(key) == 6
@@ -1076,6 +1088,13 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
             changes.append({"job_id": "job_codeql_analysis", "path": ["settings", "asset_lock_sha256"],
                             "category": "coverage", "before": left, "after": right})
             return
+        if path == _RISK_EXCEPTIONS:
+            for present in (left, right):
+                if present is not None:
+                    _require_risk_exceptions(present)
+            changes.append({"job_id": None, "path": list(path), "category": "coverage",
+                            "before": left, "after": right})
+            return
         if path == _CODEQL_WINDOWS_ANALYSIS:
             for present in (left, right):
                 _require_windows_analysis(present)
@@ -1111,7 +1130,7 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
                 if key not in left or key not in right:
                     if not path and key in ("configuration_profile", "configuration_overlay", "configuration_exclusions"):
                         compare(left.get(key, {}), right.get(key, {}), (key,))
-                    elif child_path == _CODEQL_WINDOWS_ANALYSIS:
+                    elif child_path in (_CODEQL_WINDOWS_ANALYSIS, _RISK_EXCEPTIONS):
                         compare(left.get(key), right.get(key), child_path)
                     elif _development(child_path):
                         compare(left.get(key), right.get(key), child_path)
