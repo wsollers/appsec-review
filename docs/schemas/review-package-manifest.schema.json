@@ -150,6 +150,7 @@
             "enum": [
               "review_pending",
               "exploration_reserve_cutoff",
+              "repeated_pattern",
               "outside_admission_policy",
               "unassessed_unknown",
               "outside_review_scope"
@@ -175,7 +176,7 @@
             "pattern": "^finding_lead-[0-9a-f]{64}$"
           },
           "canonical_lead_id": {
-            "description": "Canonical primary lead_id when clustered into a multi-lead finding_lead package.",
+            "description": "Canonical primary lead_id when clustered into a multi-lead finding_lead package, or the first lane A representative of a repeated_pattern lead.",
             "type": "string",
             "minLength": 1
           }

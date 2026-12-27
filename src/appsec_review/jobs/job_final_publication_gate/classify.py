@@ -19,6 +19,7 @@ from appsec_review.review.models import IntegrityError
 
 LIMITATION_ORDER = (
     "review_degraded", "review_empty", "review_incomplete", "lane_degraded", "gaps_recorded", "coverage_incomplete",
+    "repeated_patterns",
     "pending_distinct_verification", "technical_severity_unrated", "decision_pending", "findings_without_scores",
     "withheld_packages", "possible_duplicates", "reference_feed_unavailable", "reference_feed_stale",
     "remediation_planning_not_run", "remediation_validation_not_run",
@@ -157,6 +158,19 @@ def limitations(verified: Mapping[str, Any], packages: Sequence[Mapping[str, Any
         add("coverage_incomplete", "gap", f"{uncovered} of {verified['coverage']['rows']} lane B coverage cells are not "
             "reviewed (" + ", ".join(f"{key} {value}" for key, value in sorted(summary.items())) + "). "
             + verified["coverage"]["statement"] + ".", uncovered)
+    patterns = verified.get("repeated_patterns", ())
+    if patterns:
+        further = sum(group["further_sites"] for group in patterns)
+        found_real = [group for group in patterns if group["same_pattern_claim_ids"]]
+        statement = (f"{further} further sites of the same pattern, not individually reviewed: {len(patterns)} repeated "
+                     "scanner pattern(s) were reviewed through a few representative sites each. The SAST alert "
+                     "accounting lists every site.")
+        if found_real:
+            detail = "; ".join(f"{group['further_sites']} sites of {group['rule_id']} ({group['group_id']}) with "
+                               + ", ".join(group["same_pattern_claim_ids"][:3]) for group in found_real[:5])
+            statement += (f" {sum(group['further_sites'] for group in found_real)} of them repeat the pattern of a "
+                          f"supported or confirmed claim and need review with it: {detail}.")
+        add("repeated_patterns", "gap", statement, further)
     pending = [item for item in packages if item["ship_block"]["status"] == "ship_blocking_pending_distinct_verification"]
     if pending:
         warning = verified["verification"]["warning"]

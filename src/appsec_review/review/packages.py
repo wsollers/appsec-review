@@ -59,6 +59,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 import hashlib
 from itertools import zip_longest
 import json
+import math
 from pathlib import Path, PurePosixPath
 import re
 from typing import Callable, Any
@@ -94,6 +95,9 @@ from appsec_review.review.neighborhood import (
 )
 from appsec_review.review.ranking import DEFAULT_RANK_WEIGHTS, RankWeights
 from appsec_review.review.references import CweReference
+from appsec_review.review.repeated_patterns import (
+    RESIDUAL as REPEATED_PATTERN_RESIDUAL, grouped_members, reviewed_patterns,
+)
 from appsec_review.review.schemas import (
     MANIFEST_SCHEMA_FILE, UNIT_CONTEXT_SCHEMA_FILE, validate as validate_schema,
 )
@@ -592,9 +596,12 @@ def admission_reasons(lead: Lead, settings: PackageSettings) -> list[str]:
 
 
 def admitted_leads(collection: LeadCollection, settings: PackageSettings) -> list[Lead]:
-    urgent = [lead for lead in collection.leads
+    """The lane A leads; a repeated pattern (``review/repeated_patterns.py``) enters through its representatives."""
+    grouped = grouped_members(collection.repeated_patterns)
+    leads = [lead for lead in collection.leads if lead.observation_id not in grouped]
+    urgent = [lead for lead in leads
               if admission_reasons(lead, settings) and admission_reasons(lead, settings) != ["exploration_reserve"]]
-    populations = [sorted((lead for lead in collection.leads if lead.effective_severity == severity
+    populations = [sorted((lead for lead in leads if lead.effective_severity == severity
                            and admission_reasons(lead, settings) == ["exploration_reserve"]),
                           key=lambda lead: lead.observation_id) for severity in ("medium", "low")]
     exploratory = [lead for pair in zip_longest(*populations) for lead in pair if lead is not None]
@@ -4214,18 +4221,34 @@ class _Assembler:
         part_size = int(self.settings.hunt_menu_partition_size)
         omitted_menu_leads = 0
         menu_cap_gaps: list[ScopeGap] = []
+        grouped = grouped_members(self.collection.repeated_patterns)
+        repeated = [item for item in menu if item[0].observation_id in grouped]
+        if repeated:
+            # Members of a repeated pattern take only the room that the unit's other leads leave in their partitions.
+            distinct = len(menu) - len(repeated)
+            room = part_size * max(1, math.ceil(distinct / part_size)) - distinct
+            if len(repeated) > room:
+                left_out = {item[0].observation_id for item in repeated[room:]}
+                menu = [item for item in menu if item[0].observation_id not in left_out]
+                omitted_menu_leads = len(left_out)
+                menu_cap_gaps.append(ScopeGap(
+                    "lane_b_hunt", unit.key, "truncated",
+                    f"{len(left_out)} hunt lead_menu hint(s) omitted: further sites of a repeated pattern, not "
+                    "individually reviewed; excluded-leads.json lists each one"))
         if not scanner_blind and max_menu_parts > 0 and len(menu) > part_size * max_menu_parts:
             limit = part_size * max_menu_parts
             prioritized = sorted(
                 menu,
                 key=lambda item: (
+                    item[0].observation_id in grouped,
                     item[0].observation_id in self.admitted_ids,
                     item[0].duplicate_of is not None,
                     SEVERITY_ORDER[item[0].reported_severity],
                     item[0].observation_id,
                 ),
             )
-            omitted_menu_leads = len(menu) - limit
+            over_cap = len(menu) - limit
+            omitted_menu_leads += over_cap
             menu = sorted(
                 prioritized[:limit],
                 key=lambda item: (SEVERITY_ORDER[item[0].reported_severity], item[0].observation_id),
@@ -4235,7 +4258,7 @@ class _Assembler:
                     "lane_b_hunt",
                     unit.key,
                     "truncated",
-                    f"{omitted_menu_leads} hunt lead_menu hint(s) omitted beyond "
+                    f"{over_cap} hunt lead_menu hint(s) omitted beyond "
                     f"hunt_max_menu_partitions={max_menu_parts} (partition_size={part_size}) to avoid "
                     "redundant unit re-hunting; lane A lead packages remain lossless",
                 )
@@ -4789,7 +4812,8 @@ def sorted_collection(collection: LeadCollection) -> LeadCollection:
     return LeadCollection(tuple(sorted(collection.leads, key=lambda lead: lead.observation_id)),
                           collection.gaps, collection.available, collection.correlation_audit,
                           collection.correlation_shards, collection.non_lead_counts,
-                          tuple(sorted(collection.excluded, key=lambda item: item.lead.observation_id)))
+                          tuple(sorted(collection.excluded, key=lambda item: item.lead.observation_id)),
+                          collection.repeated_patterns)
 
 
 def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = None, *,
@@ -4827,6 +4851,14 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
                  "not reviewed in lane A and reaches lane B only through its unit")
         for lead in collection.leads
         if lead.effective_severity == "unknown" and lead.observation_id not in admitted_ids)
+    reviewed_groups = reviewed_patterns(collection.repeated_patterns, admitted_ids)
+    represented_by = {member: representatives[0]
+                      for pattern, representatives in reviewed_groups for member in pattern.members}
+    assembler.extra_gaps.extend(
+        ScopeGap("repeated_patterns", pattern.group_id, "partial",
+                 f"{pattern.statement}; {pattern.scanner} {pattern.rule_id}: {pattern.shape}; "
+                 f"{len(representatives)} representative(s) in lane A; excluded-leads.json lists every site")
+        for pattern, representatives in reviewed_groups)
     site_groups = cluster_leads(admitted, assembler.graph.enclosing_functions, settings.lead_cluster_lines,
                                 site=assembler.graph.lead_site)
     consolidated_groups = assembler.consolidate_lead_groups(site_groups)
@@ -4928,12 +4960,15 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
                "status": "admitted" if lead.observation_id in admitted_ids else "not_admitted",
                "reasons": admission_reasons(lead, settings),
                "residual_coverage": "review_pending" if lead.observation_id in admitted_ids
+               else REPEATED_PATTERN_RESIDUAL if lead.observation_id in represented_by
                else "exploration_reserve_cutoff" if admission_reasons(lead, settings)
                else "unassessed_unknown" if lead.effective_severity == "unknown"
                else "outside_admission_policy",
                **({"package_id": clustered_siblings[lead.observation_id][0],
                    "canonical_lead_id": clustered_siblings[lead.observation_id][1]}
-                  if lead.observation_id in clustered_siblings else {})} for lead in collection.leads),
+                  if lead.observation_id in clustered_siblings else {}),
+               **({"canonical_lead_id": represented_by[lead.observation_id]}
+                  if lead.observation_id in represented_by else {})} for lead in collection.leads),
             # Leads outside the review scope (T-165 dispositions, T-167 stylistic classes): not admitted
             # by scope, with the reason; the observation remains scanner coverage, never a gap.
             *({"lead_id": item.lead.observation_id, "effective_severity": item.lead.effective_severity,

@@ -318,6 +318,18 @@ still lists it, so an operator can tell "reported medium, assessed high, admitte
 assessed medium, excluded". Messages are omitted so a secret lead's literal never leaves the redacted
 projections.
 
+**Repeated patterns.** `collect_leads` groups static-analysis leads (CodeQL and the source-SAST scanners) that
+repeat one code pattern (`review/repeated_patterns.py`, `repeated-pattern/1`): the same scanner, rule, severity and
+message template, and the same shape in the accepted source of how the named variable gets its value and is later
+dereferenced. A group needs at least 25 leads. Three to ten representatives, spread over directories and files and
+over the calls the values come from, stay ordinary leads. The other members form no lead-lane package; they fill
+only the room distinct leads leave on hunt menus, and `excluded-leads.json` lists each with its location, group
+and representative (`repeated_pattern`). A lead with a data flow, a counterexample or an unreadable source line is
+never grouped. Members are not labelled safe: SAST accounting records them as `incomplete:repeated_pattern`, and the
+gaps and the final report state "N further sites of the same pattern, not individually reviewed". No second pass
+runs when a representative's claim is supported or confirmed; the accounting and the final report then name the
+claim whose pattern the remaining sites repeat.
+
 - A **finding-lead package** consolidates related defect-site and manifest leads cohesively
   (`max_leads_per_package = 16`, `packages.lead_cluster_lines`, `cluster_leads`) with deduplicated
   assembly/publication I/O, source/artifact identities, original evidence, known supporting and

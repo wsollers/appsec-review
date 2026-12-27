@@ -9,6 +9,9 @@ cutoffs, each with its scanner, rule, location, both severities (reported and as
 source) and the admission basis, the reason, and whether lane B still sees it on a hunt menu, so a reader can
 tell "reported medium, assessed high, admitted" from "reported medium, assessed medium, excluded". Messages are left out: a
 secret-family lead's message may carry the literal (``secret-redaction/1``); the rule and location identify it.
+
+``repeated_patterns`` lists the groups whose representatives lane A reviews for them (``repeated-pattern/1``); each
+further site is a row with ``residual_coverage`` ``repeated_pattern`` and its group id, and was not reviewed itself.
 """
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ from typing import Any, Mapping
 
 from appsec_review.review.lead_families import Lead, LeadCollection
 from appsec_review.review.packages import Assembly
+from appsec_review.review.repeated_patterns import RESIDUAL, reviewed_patterns
 
 SCHEMA = "appsec-review/inference-review-excluded-leads/1"
 
@@ -46,6 +50,9 @@ def excluded_leads_document(collection: LeadCollection, assembly: Assembly, *, r
     by_id: dict[str, Lead] = {lead.observation_id: lead for lead in collection.leads}
     by_id.update({item.lead.observation_id: item.lead for item in collection.excluded})
     hunted = {lead_id for package in assembly.packages if package.kind == "hunt" for lead_id in package.lead_ids}
+    groups = reviewed_patterns(collection.repeated_patterns, {
+        entry["lead_id"] for entry in assembly.manifest["admission"] if entry["status"] == "admitted"})
+    group_of = {member: pattern.group_id for pattern, _ in groups for member in pattern.members}
     basis = str(policy.get("lead_admission_basis") or assembly.manifest["settings"].get("admission_basis") or "either")
     rows = []
     for entry in assembly.manifest["admission"]:
@@ -54,7 +61,10 @@ def excluded_leads_document(collection: LeadCollection, assembly: Assembly, *, r
         lead = by_id.get(entry["lead_id"])
         if lead is None:          # the manifest and the collection come from one assembly; this never happens
             raise ValueError(f"admission entry names a lead the collection does not hold: {entry['lead_id']}")
-        rows.append(_lead_row(lead, entry, entry["lead_id"] in hunted, basis))
+        row = _lead_row(lead, entry, entry["lead_id"] in hunted, basis)
+        if entry["residual_coverage"] == RESIDUAL:
+            row["repeated_pattern"] = group_of[entry["lead_id"]]
+        rows.append(row)
     rows.sort(key=lambda row: (row["residual_coverage"], row["exclusion"] or "", row["path"] or "",
                                row["start_line"] or 0, row["lead_id"]))
     counts = Counter(row["residual_coverage"] for row in rows)
@@ -67,5 +77,7 @@ def excluded_leads_document(collection: LeadCollection, assembly: Assembly, *, r
                    "excluded": len(rows), "by_residual_coverage": dict(sorted(counts.items())),
                    "by_exclusion": dict(sorted(exclusions.items())),
                    "hunted": sum(1 for row in rows if row["hunted"])},
+        "repeated_patterns": [{**pattern.record(), "admitted_representatives": list(representatives)}
+                              for pattern, representatives in groups],
         "leads": rows,
     }

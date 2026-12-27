@@ -43,6 +43,7 @@ class SastIncompleteReason(StrEnum):
     SEVERITY_POLICY = "severity_policy"
     UNASSESSED_UNKNOWN = "unassessed_unknown"
     EXPLORATION_CUTOFF = "exploration_cutoff"
+    REPEATED_PATTERN = "repeated_pattern"
     BUDGET_DEFERRED = "budget_deferred"
     PACKAGE_UNLINKED = "package_unlinked"
     CELL_BLOCKED = "cell_blocked"

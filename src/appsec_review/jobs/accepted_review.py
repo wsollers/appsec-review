@@ -892,6 +892,7 @@ def load_accepted_review(run_root: Path, schemas: SchemaSet, *, max_packages: in
         resolved_status_path = (run_root / status_rel).resolve()
         if resolved_status_path.is_file():
             extra_handoff_refs.append(artifact_ref(run_root, resolved_status_path))
+    repeated_patterns: list[dict[str, Any]] = []
     raw_sast_acc = review.get("sast_alert_accounting")
     if (
         isinstance(raw_sast_acc, Mapping)
@@ -899,7 +900,11 @@ def load_accepted_review(run_root: Path, schemas: SchemaSet, *, max_packages: in
         and isinstance(raw_sast_acc.get("sha256"), str)
     ):
         sast_acc_ref = _ref(raw_sast_acc, "SAST alert accounting")
-        resolve_bound(run_root, sast_acc_ref)
+        repeated_patterns = [
+            {"group_id": group["group_id"], "rule_id": group["rule_id"], "further_sites": group["further_sites"],
+             "representatives": len(group["admitted_representatives"]),
+             "same_pattern_claim_ids": group["same_pattern_claim_ids"]}
+            for group in read_bound_json(run_root, sast_acc_ref).get("repeated_patterns") or ()]
         extra_handoff_refs.append(sast_acc_ref)
     bindings = {(item["path"], item["sha256"]) for item in (
         job_handoff_ref, *extra_handoff_refs, review_ref, receipt_ref, ledger_ref, projection_ref, coverage_ref,
@@ -935,6 +940,7 @@ def load_accepted_review(run_root: Path, schemas: SchemaSet, *, max_packages: in
         "possible_duplicate_pairs": len(review.get("possible_duplicates", ())),
         "packages": projected,
         "gap_ids": list(review["gap_ids"]),
+        "repeated_patterns": repeated_patterns,
         "bindings": [{"path": path, "sha256": digest} for path, digest in sorted(bindings)],
     }
     if not include_decision_audit:
