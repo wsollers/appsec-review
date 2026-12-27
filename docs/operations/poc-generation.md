@@ -125,7 +125,8 @@ load.verify_inputs -> plan.briefs -> write.poc_writer -> validate.policy -> comp
 ```
 
 1. **`load.verify_inputs`** re-verifies the accepted review directly with the shared reader and reads
-   `poc_candidates`. Confirmed claims are attempted first, in claim-id order, all of them with
+   `poc_candidates`. It keeps those in the [filtered issue stream](../architecture/filtered-issue-stream.md), one
+   per claim. Confirmed claims are attempted first, in claim-id order, all of them with
    `max_candidates = "all"`. Beyond an integer the rest are named in the gap `candidate_bound_reached` and count as
    waiting in the summary's `work_accounting`.
 2. **`plan.briefs`** decides what can be attempted and builds each brief from the finding package, the `poc_basis` with

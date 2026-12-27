@@ -131,16 +131,26 @@ at the provider isn't part of a model call's limit.
 
 Hunters and lead analysts see all code whatever the value is, and every issue they find is scored and
 reported. Refutation, verification, judgment, attack chains, the judgment from source, proofs of concept,
-remediation and Lean only take the issues that reach the listed severities:
+remediation and Lean only take issues from the [filtered issue stream](../architecture/filtered-issue-stream.md).
+An issue gets there in two steps:
 
-- An issue whose range reaches a listed severity is vetted (`low` to `high` with the default).
-- An issue without a valid score is vetted. It is never treated as low.
-- All others stay in the report with their score and location as "not vetted". That says nothing about
-  whether they are real.
+1. **Severity.** An issue whose range reaches a listed severity goes on (`low` to `high` with the default). So
+   does an issue without a valid score. It is never treated as low. All others stay in the report as "not
+   vetted".
+2. **Reachability.** An issue that untrusted input can reach goes on. So does one for which this can't be decided.
+   All others stay in the report as "not reachable" (the code shows no way in) or "no input path found
+   (model-judged)" (a model ruled out every way in).
+
+The issues left out are in the reports with their score, location and reason, and they count in the totals.
+Being left out says nothing about whether they are real.
+
+Vetting can lower the severity of a finding. If it no longer reaches a listed severity, the finding stays in the
+report, but proofs of concept, remediation, Lean and the other later stages don't work on it.
 
 The list goes from `critical` downwards without a gap: `critical`, `high`, `medium`, `low`, `info`. All five
 vet everything. Add `medium` for a small target or before a release; the cost grows with the number of
-vetted issues. A continued run accepts a changed value and keeps its finished jobs.
+vetted issues. A continued run accepts a changed value and keeps its finished jobs. The new value takes effect
+when the review job runs again: the jobs after it use the value that the review ran with.
 
 ## Global controls
 

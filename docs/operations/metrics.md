@@ -70,7 +70,9 @@ inclusive process resource samples must not be added across overlapping spans.
 The current summary schema is `appsec-review/run-metrics/7`. `/7` adds `triage_reduction` (see
 [triage reduction](#triage-reduction)); historical `/6` summaries lack it, and its absence is not
 zero reduction. Newer `/7` summaries also have `source_only_judgment` (see
-[judgment from the source alone](#judgment-from-the-source-alone)); its absence says nothing about agreement. `/6` added `operation_progress`,
+[judgment from the source alone](#judgment-from-the-source-alone)); its absence says nothing about agreement. The
+newest also have `issue_gate` (see [filter before vetting](#filter-before-vetting)); its absence doesn't mean that
+every issue was vetted. `/6` added `operation_progress`,
 `operation_hotspots` and the `resource_spans` `phases`, `expected`, `thread_states` and
 `progress_count` fields (see [operation progress and hotspots](#operation-progress-and-hotspots)).
 Historical `/5` summaries lack them, and their absence is not zero; `/4` summaries also lack
@@ -143,7 +145,9 @@ against its reference: the review handoff, the lane A lead package manifest, the
   `no_claim_raised` (the red cells examined it and proposed nothing) or `unresolved`. A `duplicate`
   claim resolves through its `duplicate_of` chain; the strongest linked claim decides.
 - `unresolved_by_reason` — `blocked`, `unaccounted`, `insufficient_evidence`, `coverage_gap`,
-  `claim_not_final` and `proposal_without_claim`. Unresolved leads never count as reduced.
+  `claim_not_final`, `proposal_without_claim` and `set_aside_by_issue_gate` (the
+  [filter before vetting](#filter-before-vetting) set the issue aside, so nobody examined it further).
+  Unresolved leads never count as reduced.
 - `dismissed_by_claim_state` counts each distinct dismissing state once per dismissed lead, so its
   sum may exceed `dismissed_by_adjudication`.
 - `by_family` and `by_scanner` break admitted dispositions down by lead family and scanner.
@@ -161,6 +165,28 @@ is incomplete, or `integrity_gap_codes` is non-empty (`review_handoff_unavailabl
 `lead_outcome_mismatch`, `lead_outcome_missing`, `lead_package_unlinked`, `duplicate_unresolved`,
 `review_incomplete`, `proposal_claim_missing`). When the inputs cannot be read or verified the
 section is `available: false` with null counts and ratios, never zero.
+
+## Filter before vetting
+
+The `issue_gate` section (`appsec-review/issue-gate-metrics/1`) says how many issues the severity score and the
+reachability step let through, and how many they set aside. It has the numbers of the review's own summary. The
+[filtered issue stream](../architecture/filtered-issue-stream.md) describes the rule.
+
+- `status`: `published`, `not_in_this_run` (the review ran without the filter) or `review_not_published`.
+- `severities`: the severities that were vetted.
+- `lanes`: one entry each for `lead` and `hunt` (SAST) and for `club`. `sast` has both SAST lanes together, and
+  `total` has all. An issue that two lanes found counts in both of them, but once in `sast` and in `total`.
+- Each entry has `in` = `passed` + `below_severity` + `not_reachable` + `set_aside_by_model`, and `marks` for
+  issues that went on although something about them isn't known.
+- `steps.severity`: issues per level (`by_severity`, with `not_rated`), and `from_cvss`, the number whose level is a
+  published CVSS score instead of a model's.
+- `steps.reachability`: issues per state, and why it stayed `unknown`.
+- `lead_scoring`: all leads that were scored without a lead package.
+- `proposals`: rows before issues found several times were joined, and how many of those were set aside although the
+  same issue went on elsewhere.
+
+An issue that was set aside is unexamined, not disproved. Without a published summary the section has
+`available: false` and null values, never zeros.
 
 ## Judgment from the source alone
 

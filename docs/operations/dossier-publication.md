@@ -30,7 +30,7 @@ still need an accounted dossier with their limitations. Supported claims are not
 confirmed findings by PoC generation or dossier rendering.
 
 The registered graph is review (including chain ledger/manifest before sealing), decoupled parallel
-compile-only PoC (`job_poc_generation`) and `4x` parallel confirmed-only planning/validation
+compile-only PoC (`job_poc_generation`) and `4x` parallel planning/validation
 (`job_remediation_planning` -> `job_remediation_validation`), then `4x` parallel dossier PDF
 publication (`job_dossier_publication`, embedding deterministic source/binary `FlowDiagram`
 code-flow visuals across Markdown, HTML and TikZ/PDF), **one final gate**,
@@ -48,7 +48,8 @@ load.verify_inputs -> dossiers.create -> acceptance.publish_handoff
 ```
 
 `load_inputs` uses the shared accepted-review verifier, exact claim/package/hash binding and source
-manifest. It verifies optional producer summary/item/gap accounting, confirmed-only remediation,
+manifest. It verifies optional producer summary/item/gap accounting, that remediation only concerns
+confirmed and supported findings in the [filtered issue stream](../architecture/filtered-issue-stream.md),
 planning-to-validation identity, all nested artifact references and the chain manifest.
 At combined source `6975aef2`, review `/3` requires and verifies both separate hunt and lead
 package-manifest content hashes. Additional accepted binary/syntax/system-acquisition surfaces

@@ -19,6 +19,9 @@ offline `tool-exe-viewer` `peelf_viewer --graph fanout,cfg`), and **3c** (intra-
 rendered across JSON, Markdown, HTML, LaTeX and PDF without re-adjudicating findings, reading the
 live target tree or upgrading assurance.
 
+After the defects, Markdown, HTML and PDF list the issues that weren't examined further, from the certified
+[`review_scope`](../architecture/filtered-issue-stream.md#what-the-reports-show). The JSON doesn't have them.
+
 With the [Lean coverage index](job_lean_coverage_indexing.md) switched on, the job also writes
 `lean-coverage.json` with what the index has on the functions of each reported defect. This file is
 not part of the report or of any export.

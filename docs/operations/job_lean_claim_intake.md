@@ -28,7 +28,8 @@ One unit, `collect.claims`, does all of the work:
 2. Read the function inventory of every build. Each has to be about this source, and no two may be of the same
    build.
 3. Read the vulnerability lists, the SARIF files and, if `run_findings` is on, the findings of this run. A
-   record that can't be used is listed as excluded, with the reason.
+   record that can't be used is listed as excluded, with the reason. So are findings of this run that aren't in
+   the [filtered issue stream](../architecture/filtered-issue-stream.md).
 4. Load the previous run and its rounds, and [follow every earlier claim](#earlier-claims) to the code as it is
    now.
 5. Join new and earlier claims into one set. Its hash is the hash that later jobs name.
@@ -67,7 +68,7 @@ sarif = [{ path = "path/to/alerts.sarif", sha256 = "<SHA-256 of the file>", sour
 
 | Setting | Meaning |
 | --- | --- |
-| `run_findings` | Include the findings of `job_inference_security_review`. This needs the review data index, so the job fails when the run has none. Lists and SARIF files don't need it. |
+| `run_findings` | Include the findings of `job_inference_security_review` that are in the [filtered issue stream](../architecture/filtered-issue-stream.md). This needs the review data index, so the job fails when the run has none. Lists and SARIF files don't need it. |
 | `run_states` | Include only findings in these states. Empty means all. The rest are listed as excluded. |
 | `lists` | Vulnerability lists, each with its path and SHA-256. |
 | `sarif` | SARIF files. `source_id` is part of every alert's claim ID, so keep it the same between rounds. `query_suite` is optional. |
