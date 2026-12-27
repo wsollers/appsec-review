@@ -400,3 +400,154 @@ def test_a_path_goes_on_into_a_closure_and_does_not_call_it_a_call(tmp_path):
         ("REFERENCES", "lambda_defined_in"), ("FN_TO_SINK", None)]
     assert _stored_paths(tmp_path, cpg, entrypoint_only=True, wide=True) == [path]
     assert not path["exact"] and not list(_validator().iter_errors(path))
+
+
+def _classed_routes(steps, starts, classes, *, weak=(), tools="", max_paths=2000, max_hops=8, states_each=1000):
+    """The chosen routes, one name per step. ``classes`` gives the class of each sink, ``tools`` are support code."""
+    at, names, graph = _named_graph(steps, classes, weak)
+    positions = sorted(at[sink] for sink in classes)
+    selection = chosen.select_paths(
+        graph, [chosen.StartFunction((at[start],), chosen.FIRST_SUPPORT_RANK * (start in tools), ("cpp",))
+                for start in starts], positions, chosen.sink_distances(graph, positions), max_hops=max_hops,
+        max_paths=max_paths, states=10**6, states_each=states_each, edges=10**6,
+        class_of={at[sink]: key for sink, key in classes.items()})
+    routes = [[names[position] for position in path.positions] for path in selection.paths]
+    assert len(routes) == len({tuple(route) for route in routes}) <= max_paths
+    return routes, selection
+
+
+COMMON, RARE = ("cpp", "common"), ("cpp", "rare")
+
+
+def test_a_rare_class_is_not_crowded_out_by_a_common_one():
+    starts = "abcd"
+    steps = [(start, f"{start}{number}") for start in starts for number in range(5)]
+    classes = {target: COMMON for _source, target in steps}
+    steps += [("b", "f"), ("f", "g"), ("g", "R"), ("c", "f")]
+    routes, _ = _classed_routes(steps, starts, classes | {"R": RARE}, max_paths=len(starts))
+    assert sorted(route[0] for route in routes) == [*starts]   # Every start still has its path.
+    assert [route for route in routes if route[-1] == "R"] == [["b", "f", "g", "R"]]
+
+
+@pytest.mark.parametrize(("states_each", "max_paths"), [(1000, 100), (20, 2000)])
+def test_hundreds_of_common_sinks_before_a_rare_one_do_not_hide_it(states_each, max_paths):
+    # The first case has more common sinks than a start looks at, the second one stops at its work limit before.
+    steps = [step for number in range(400) for step in (("a", f"f{number}"), (f"f{number}", f"S{number}"))]
+    classes = {f"S{number}": COMMON for number in range(400)} | {"R": RARE}
+    steps += [("f399", "g"), ("g", "h"), ("h", "R")]
+    routes, selection = _classed_routes(steps, "a", classes, states_each=states_each, max_paths=max_paths)
+    assert ["a", "f399", "g", "h", "R"] in routes
+    assert bool(selection.stopped) == (states_each == 20)
+
+
+def test_a_class_gets_paths_from_other_starts_to_other_functions():
+    steps = [(start, f"{start}{number}") for start in "abcdef" for number in range(50)]
+    classes = {target: COMMON for _source, target in steps}
+    steps += [("a", "p"), ("b", "p"), ("c", "q"), ("p", "P"), ("p", "P2"), ("q", "Q")]
+    routes, _ = _classed_routes(steps, "abcdef", classes | dict.fromkeys(("P", "P2", "Q"), RARE), max_paths=24)
+    rare = [route for route in routes if route[-1] in {"P", "P2", "Q"}]
+    assert {route[1] for route in rare} == {"p", "q"} and {route[0] for route in rare} == {*"abc"}
+    assert len(routes) == 24 and len(rare) < 12
+
+
+def test_more_classes_than_room_share_it_between_the_languages():
+    classes = {f"C{number:02}": ("cpp", f"class{number:02}") for number in range(30)}
+    classes |= {f"J{number}": ("java", f"class{number}") for number in range(4)}
+    steps = [(start, sink) for start in "abc" for sink in classes]
+    routes, _ = _classed_routes(steps, "abc", classes, max_paths=10)
+    assert len(routes) == 10 and {route[0] for route in routes} == {*"abc"}
+    kept = {classes[route[-1]] for route in routes}
+    assert len(kept) == 10 and {key for key in kept if key[0] == "java"} == {classes[f"J{n}"] for n in range(4)}
+
+
+def test_tools_give_a_class_only_what_no_other_start_reaches():
+    steps = [(start, f"{start}{number}") for start in "abctu" for number in range(20)]
+    classes = {target: COMMON for _source, target in steps} | {"T": ("cpp", "tools"), "R": RARE}
+    steps += [("t", "T"), ("t", "R"), ("a", "f"), ("f", "g"), ("g", "R")]
+    routes, _ = _classed_routes(steps, "tuabc", classes, tools="tu", max_paths=8)
+    assert [route[0] for route in routes if route[-1] == "R"] == ["a"]
+    assert [route[0] for route in routes if route[-1] == "T"] == ["t"]
+    assert len(routes) == 8 and sum(route[0] in "tu" for route in routes) <= 2
+
+
+def test_a_class_prefers_a_longer_way_of_known_calls():
+    steps = [("a", "b"), ("b", "R"), ("c", "d"), ("d", "e"), ("e", "R")]
+    steps += [(start, f"{start}{number}") for start in "ac" for number in range(9)]
+    classes = {target: COMMON for _source, target in steps[5:]} | {"R": RARE}
+    routes, _ = _classed_routes(steps, "ac", classes, weak={("a", "b")}, max_paths=2)
+    assert [route for route in routes if route[-1] == "R"] == [["c", "d", "e", "R"]]
+    routes, _ = _classed_routes(steps, "ac", classes, weak={("a", "b"), ("c", "d")}, max_paths=3)
+    assert [route for route in routes if route[-1] == "R"] == [["a", "b", "R"]]
+
+
+def test_the_choice_does_not_depend_on_the_order_of_the_sinks():
+    rng = random.Random(7)
+    names = [f"n{number}" for number in range(60)]
+    classes = {f"S{number}": ("cpp" if number % 3 else "java", f"class{number % 7}") for number in range(40)}
+    steps = sorted({(rng.choice(names), rng.choice(names)) for _ in range(150)})
+    steps += [(rng.choice(names), sink) for sink in classes]
+    chosen_routes, _ = _classed_routes(steps, names[:12], classes, max_paths=25)
+    again, _ = _classed_routes(steps, names[:12], dict(reversed(classes.items())), max_paths=25)
+    assert again == chosen_routes and len(again) == 25
+
+
+def _program_with_command(calls, name_only=()):
+    """``_program``, also with a sink of another class in ``warn``. The calls in ``name_only`` are guesses."""
+    cpg = _program(calls=calls, flow=("copy_text", "copy_text"), entries=("handler",))
+    names = {node["node_id"]: node["name"] for node in cpg["nodes"]}
+    [warn] = [node["node_id"] for node in cpg["nodes"] if node["name"] == "warn" and node["node_kind"] == "function"]
+    [sink] = [node for node in cpg["nodes"] if node["node_kind"] == "sink"]
+    [edge] = [edge for edge in cpg["edges"] if edge["edge_kind"] == "FN_TO_SINK"]
+    cpg["nodes"].append({**sink, "node_id": sink["node_id"] + ":own", "sink_class": "command_injection"})
+    cpg["edges"].append({**edge, "edge_id": edge["edge_id"] + ":own", "source_id": warn,
+                         "target_id": sink["node_id"] + ":own"})
+    for call in cpg["edges"]:
+        if (names.get(call["source_id"]), names.get(call["target_id"])) in name_only:
+            call["evidence"] = [{"call_resolution": "name_only", "name_only": True}]
+    cpg["nodes"].sort(key=lambda node: node["node_id"])
+    cpg["edges"].sort(key=lambda edge: edge["edge_id"])
+    return cpg
+
+
+@pytest.mark.parametrize(("calls", "name_only", "limits", "gap"), [
+    ([("handler", "warn"), ("warn", "copy_text")], (), {}, None),
+    ([("handler", "warn")], (), {},
+     "without_path: 1 class(es) of sinks have no stored path, because no entry point leads to them in this graph. "
+     "Not assessed: cpp memory_corruption (1 sink)"),
+    ([("handler", "warn"), ("warn", "copy_text")], (), {"max_hops": 1},
+     "without_path: 1 class(es) of sinks have no stored path, because each entry point that leads to them needs more "
+     "than the limit of 1 calls. Not assessed: cpp memory_corruption (1 sink, shortest way 2 calls)"),
+    ([("handler", "warn"), ("warn", "copy_text")], (), {"max_paths": 1},
+     "without_path: 1 class(es) of sinks have no stored path, because at most 1 paths are stored. "
+     "Not assessed: cpp memory_corruption (1 sink, shortest way 2 calls)"),
+    ([("handler", "warn"), ("warn", "copy_text")], [("warn", "copy_text")], {},
+     "weak_paths_only: 1 class(es) of sinks have only stored paths with a weak step, which is a call linked by name "
+     "only, a return or a flow of unknown direction. Not proven routes: "
+     "cpp memory_corruption (1 sink, shortest way 2 calls, none without a weak step)"),
+    ([("handler", "warn"), ("warn", "copy_text"), ("handler", "copy_text")], [("handler", "copy_text")],
+     {"max_hops": 1},
+     "weak_paths_only: 1 class(es) of sinks have only stored paths with a weak step, which is a call linked by name "
+     "only, a return or a flow of unknown direction. Not proven routes: "
+     "cpp memory_corruption (1 sink, shortest way 1 call, 2 without a weak step)"),
+], ids=["all_stored", "no_start", "too_far", "no_room", "weak_only", "weak_within_the_limit"])
+def test_a_class_without_a_good_path_is_named_with_the_reason(tmp_path, calls, name_only, limits, gap):
+    cpg = _program_with_command(calls, name_only)
+    diagnostics = {}
+    arguments = {"entrypoint_only": True, "wide": True, **limits}
+    paths = alt.find_interprocedural_paths(cpg, diagnostics=diagnostics, **arguments)
+    gaps = [text for text in diagnostics["gaps"] if text.startswith("alternate_cpg_sink_class_")]
+    assert gaps == ([f"alternate_cpg_sink_class_{gap}"] if gap else [])
+    assert alt.bucket_call_site_coverage_gaps(gaps) == gaps   # It is published as it is.
+    on_disk = {}
+    assert _stored_paths(tmp_path, cpg, diagnostics=on_disk, **arguments) == paths
+    assert on_disk["gaps"] == diagnostics["gaps"]
+
+
+def test_the_gaps_of_many_classes_stay_short():
+    found = {("cpp" if number % 9 else "java", f"class_{number}"): chosen.ClassGap(reason, calls)
+             for number in range(300)
+             for reason, calls in [[(chosen.NO_START, None), (chosen.TOO_FAR, 11 + number)][number % 2]]}
+    gaps = alt._class_gap_texts(found, dict.fromkeys(found, 2), start="entry point", limit=10, max_paths=2000)
+    assert len(gaps) == 2 and all(" more" in gap and "java class_" in gap for gap in gaps)
+    assert sum(len(gap.encode()) for gap in gaps) < 1500
+    assert "cpp class_1 (2 sinks, shortest way 12 calls" in gaps[1]   # What is nearest to the limit is named first.

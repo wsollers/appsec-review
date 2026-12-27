@@ -106,11 +106,19 @@ from appsec_review.jobs.job_code_graph_index.path_selection import (
     FIRST_SUPPORT_RANK,
     MAX_CALLS,
     MAX_FOLDERS,
+    NO_ROOM,
     NO_SINK,
+    NO_START,
+    TOO_FAR,
+    WEAK_ONLY,
+    ClassGap,
     GroupedEdges,
     PathGraph,
+    SinkClass,
     StartFunction,
+    class_gaps,
     edge_mark,
+    is_weak_mark,
     is_support_code,
     select_paths,
     sink_distances,
@@ -145,6 +153,7 @@ ALTERNATE_CPG_SCHEMA = "appsec-review/alternate-cpg/1"
 MAX_PATH_STATES = 1024
 MAX_PATH_FRONTIER = 1024
 MAX_NAMED_WITHOUT_PATH_BYTES = 900   # All gaps of the graph together have room for 3,800.
+MAX_NAMED_SINK_CLASSES_BYTES = 1_000   # For all reasons why classes of sinks have no stored path, together.
 MAX_TRAVERSAL_EDGES = 16384
 # In total, for the further sinks of all start functions when a build has to choose its stored paths.
 MAX_WIDE_PATH_STATES = 1_048_576
@@ -4814,6 +4823,52 @@ def _start_functions(view: Any, starts: Candidates, distance: bytearray, positio
     return found
 
 
+def _class_gap_texts(found: Mapping[SinkClass, ClassGap], sinks: Mapping[SinkClass, int], *, start: str, limit: int,
+                     max_paths: int) -> list[str]:
+    """One gap for each reason why classes of sinks have no stored path or only weak ones.
+
+    It names as many classes as there is room for, those with the shortest way first, each language in turn.
+    """
+    without = "alternate_cpg_sink_class_without_path: {} class(es) of sinks have no stored path, because "
+    texts = {
+        NO_START: without + f"no {start} leads to them in this graph. Not assessed: ",
+        TOO_FAR: without + f"each {start} that leads to them needs more than the limit of {limit} calls. "
+                           "Not assessed: ",
+        NO_ROOM: without + f"at most {max_paths} paths are stored. Not assessed: ",
+        WEAK_ONLY: "alternate_cpg_sink_class_weak_paths_only: {} class(es) of sinks have only stored paths with a weak "
+                   "step, which is a call linked by name only, a return or a flow of unknown direction. "
+                   "Not proven routes: ",
+    }
+    groups = {reason: [key for key, gap in found.items() if gap.reason == reason] for reason in texts}
+    groups = {reason: keys for reason, keys in groups.items() if keys}
+    gaps = []
+    for reason, keys in groups.items():
+        turn: Counter[str] = Counter()
+        order = []
+        for key in sorted(keys, key=lambda key: (found[key].calls or 0, -sinks[key], key)):
+            order.append((turn[key[0]], key[0], len(order), key))
+            turn[key[0]] += 1
+        named: list[str] = []
+        room = MAX_NAMED_SINK_CLASSES_BYTES // len(groups)
+        for *_order, key in sorted(order):
+            calls, sure = found[key].calls, found[key].sure_calls
+            text = f"{key[0]} {key[1]} ({sinks[key]} sink{'s' if sinks[key] > 1 else ''}"
+            if calls is not None:
+                text += f", shortest way {calls} call{'s' if calls != 1 else ''}"
+                if sure is None:
+                    text += ", none without a weak step"
+                elif sure != calls or reason == WEAK_ONLY:
+                    text += f", {sure} without a weak step"
+            room -= len(text.encode()) + 3
+            if room < 0:
+                break
+            named.append(text + ")")
+        more = len(order) - len(named)
+        gaps.append(texts[reason].format(len(order)) + ", ".join(named)
+                    + (f"{', ' if named else ''}and {more} more" if more else ""))
+    return gaps
+
+
 def choose_path_chains(view: Any, chains: list[PathChain], *, entrypoint_only: bool, max_hops: int, max_paths: int,
                        stats: dict[str, Any]) -> list[PathChain]:
     """The stored paths of a program that one search does not cover (``path_selection``).
@@ -4821,19 +4876,48 @@ def choose_path_chains(view: Any, chains: list[PathChain], *, entrypoint_only: b
     ``chains`` is what that search found. If it found everything it is returned as it is; otherwise it only fills
     room that is left when each start function has a path to each sink it reaches.
     """
-    if not stats["cuts"].keys() - {"hop_limit"}:
+    targets = view.candidates(None, {"sink"})
+    classes: dict[str, SinkClass] = {
+        nid: (language, str(view.nodes[nid].get("sink_class") or "unclassified")) for nid, language in targets.items()}
+
+    def stored(found: list[PathChain]) -> dict[str, bool]:
+        """The sinks with a path, and if one of these has no weak step."""
+        sure: dict[str, bool] = {}
+        for nodes, edges, _signature in found:
+            sure[nodes[-1]] = sure.get(nodes[-1], False) or not any(
+                is_weak_mark(_edge_mark(edge, view.nodes[target]))
+                for edge, target in zip(edges, nodes[1:], strict=True))
+        return sure
+
+    complete = not stats["cuts"].keys() - {"hop_limit"}
+    if complete and {classes[nid] for nid, sure in stored(chains).items() if sure} == set(classes.values()):
         return chains
     starts = view.candidates(None, {"function"}, entrypoint_only=entrypoint_only)
     starts = Candidates((nid, language) for nid, language in starts.items() if _is_start(view, nid, starts))
-    targets = view.candidates(None, {"sink"})
     graph, ids, edge_at = view.path_graph()
     positions = dict(zip(ids, range(len(ids)), strict=True))
+    class_of = {positions[nid]: key for nid, key in classes.items()}
+    limit = min(max_hops, MAX_CALLS)
+
+    def gaps_of(found: list[PathChain]) -> dict[SinkClass, ClassGap]:
+        return class_gaps(graph, [positions[nid] for nid in starts], class_of,
+                          {positions[nid]: sure for nid, sure in stored(found).items()}, limit)
+
+    gap_texts = partial(_class_gap_texts, sinks=Counter(classes.values()), limit=limit, max_paths=max_paths,
+                        start="entry point" if entrypoint_only else "function")
+    if complete:
+        lacking = gaps_of(chains)
+        # A class whose only path is weak is searched again if there is a better way within the limit.
+        if not any(gap.reason == NO_ROOM or gap.reason == WEAK_ONLY and gap.sure_calls is not None
+                   and gap.sure_calls <= limit for gap in lacking.values()):
+            stats["gaps"] = [*stats["gaps"], *gap_texts(lacking)]
+            return chains
     sinks = [positions[nid] for nid in targets]
     distance = sink_distances(graph, sinks)
     chosen = select_paths(graph, _start_functions(view, starts, distance, positions), sinks, distance,
                           max_hops=max_hops, max_paths=max_paths, states=MAX_WIDE_PATH_STATES,
                           states_each=MAX_PATH_STATES, edges=MAX_WIDE_TRAVERSAL_EDGES,
-                          file_of=lambda position: view.nodes[ids[position]]["path"])
+                          file_of=lambda position: view.nodes[ids[position]]["path"], class_of=class_of)
     results: list[PathChain] = []
     for path in chosen.paths:
         edges = tuple(edge_at(number) for number in path.edges)
@@ -4855,7 +4939,7 @@ def choose_path_chains(view: Any, chains: list[PathChain], *, entrypoint_only: b
         "path_limit": (chosen.partly_stored, "reach further sinks without a stored path to them, because at most "
                                              f"{max_paths} paths are stored"),
         "work_limit": (chosen.stopped, "may reach further sinks, but the search for those stopped at its work limit"),
-        "hop_limit": (chosen.too_far, f"reach a sink only through more than {min(max_hops, MAX_CALLS)} calls"),
+        "hop_limit": (chosen.too_far, f"reach a sink only through more than {limit} calls"),
     }
     cuts = {kind: count for kind, (count, _text) in texts.items() if count}
     gaps = [f"alternate_cpg_{kind}: {count} start function(s) {texts[kind][1]}" for kind, count in sorted(cuts.items())]
@@ -4863,7 +4947,7 @@ def choose_path_chains(view: Any, chains: list[PathChain], *, entrypoint_only: b
              for language, count in silent]
     stats.update(visited_states=stats["visited_states"] + chosen.visited,
                  inspected_edges=stats["inspected_edges"] + chosen.inspected,
-                 cuts=cuts, truncated=bool(gaps), gaps=gaps)
+                 cuts=cuts, truncated=bool(gaps), gaps=[*gaps, *gap_texts(gaps_of(results))])
     return results
 
 

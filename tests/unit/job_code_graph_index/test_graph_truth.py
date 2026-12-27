@@ -585,7 +585,10 @@ def test_a_language_without_any_followed_call_says_so():
     paths, diagnostics = _wide(nodes, [])
     assert paths == [] and diagnostics["truncated"]
     assert diagnostics["gaps"] == ["alternate_cpg_paths_not_followed: cpp: no call or flow edge leaves any of "
-                                   f"{alt.MAX_PATH_STATES + 1} start functions"]
+                                   f"{alt.MAX_PATH_STATES + 1} start functions",
+                                   "alternate_cpg_sink_class_without_path: 1 class(es) of sinks have no stored path, "
+                                   "because no entry point leads to them in this graph. Not assessed: cpp unclassified "
+                                   f"({alt.MAX_PATH_STATES + 1} sinks)"]
 
 
 def test_persisted_slice_depth_and_deadline_are_honored(tmp_path):

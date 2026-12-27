@@ -239,6 +239,18 @@ primary graph's admissibility rules (T-5098/T-5099).
   log or an allocation, does not fill the list. The gaps `path_limit`, `start_path_limit`,
   `work_limit`, `hop_limit` and `alternate_cpg_paths_not_followed` count what was left out. Interactive
   `query_call_paths` lookups keep location order and their own limits.
+- Every class of sinks, which is a language with a `sink_class`, gets a stored path before the classes that have
+  one get more, if any start reaches it within the hop limit. The job finds the nearest start of each sink in one
+  search from all starts, without a work limit, so common sinks can't hide a rare class. Paths of known steps come
+  first, and tools and tests only stand for a class that no other start reaches. A class then gets up to its share, a
+  quarter of the room divided by the number of classes, from different starts and to different functions where
+  possible. If the room is short, a class can take the place of a start's only path, for at most half of the room.
+- `alternate_cpg_sink_class_without_path` names the classes that have sinks but no stored path, with the number of
+  sinks and one of three reasons: no entry point leads to them in this graph, all ways need more calls than the
+  limit, or there was no room. `alternate_cpg_sink_class_weak_paths_only` names those whose stored paths all have a
+  step that is not known, such as a call linked by name only. Both give the fewest calls of any way to the class,
+  also beyond the limit, and the fewest without such a step, so that a person can decide if a higher limit is
+  worth it. They name as many classes as fit and count the others. None of these classes was assessed as safe.
 - Tree-sitter calls follow [the rules below](#how-a-call-gets-its-target). A closure gets a `REFERENCES`
   edge with the subtype `lambda_defined_in` from the function that contains it. It says where the closure
   is written, not that it runs: it may run later, or never. Its tier is `syntactic_fallback`.
