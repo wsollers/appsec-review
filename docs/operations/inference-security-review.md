@@ -18,7 +18,9 @@ This page covers operator settings for `job_inference_security_review` (Dagster 
 `attack_chains.refute_edges`, `attack_chains.verify_weakest_links` run after scoring and before
 completeness/ledger/publication sealing. Typed `chain_proposed`, `chain_challenged`, `chain_decided`
 events remain in the single `ledger-event/1` stream; a protected `attack-chain-manifest/1` binds
-proposals, challenges and terminal artifacts. Publication now emits `inference-review-handoff/3`.
+proposals, challenges and terminal artifacts. The ledger names the proposal and chain artifacts by hash and keeps, per
+edge, its two claims, the outcome of each dimension and the hash of the whole edge; the evidence itself is in those
+artifacts. A ledger that holds the whole edges still loads. Publication now emits `inference-review-handoff/3`.
 Checkpoint `18eae9f` aligns the shared `/3` reader and ledger-bound chain membership/publication
 verification. `dd1f8018` adds exact chain actor/terminal-cell/original-receipt checks and
 `stages.base_review_projection`: enhancement cells/gaps remain in the full ledger but are excluded
@@ -39,7 +41,15 @@ A request ends where a pair's hash says so, not after a fixed number: when one f
 still sends most requests unchanged and reuses their recorded answers. When a full reply leaves pairs out, they are
 asked again. An integer is a deliberate ceiling; the pairs beyond it are counted as
 waiting in the manifest's `work_accounting`, with a gap. Unsuccessful challenges retain gaps.
-`scripts/attack-chain-load.py` measures time and memory of this stage for a given number of findings, without a model.
+`scripts/attack-chain-load.py` measures time and memory of this stage and of what reads its chains, for a given number
+of findings and without a model.
+
+`completeness.audit` checks every chain in full: schemas, proposal, both challenges, the actors' receipts and the
+decision. It then lists each file it read with its hash in `out/claim_ledger/attack-chain-files.jsonl` and records the
+hashes of that list, the manifest, the claim projection, the schemas and the checking source files as
+`attack_chain_check` in `ledger-head-receipt.json`. Later units and jobs hash all listed files; a changed or missing one
+is an integrity failure and is never checked again. They repeat the full check only when the record is missing or the
+schemas or the checking source files differ. The final publication gate always repeats it.
 Explicit `max_links = 4` remains four; it is never silently widened. Adjudication and chain
 composition remain stages of this job, with shared helpers under `review/finding_severity/`
 and `review/chain_composition/`, not additional standalone jobs. Missing component severity

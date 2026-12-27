@@ -347,8 +347,8 @@ See the [handler](../../src/appsec_review/jobs/job_final_publication_gate/job.py
 1. In `load.verify_review`, resolve `job_inference_security_review` outputs via `Job.consumes`
    (`ctx.inputs(...)` / `ctx.read_json_inputs(...)`) from
    `jobs/job_inference_security_review/*/current/out/` and reverify the review from bound bytes,
-   including ledger, projection, packages, scores, evidence and coverage; enforce the package
-   bound. Retain each verified package-manifest unit context as a run-relative path/hash binding,
+   including ledger, projection, packages, scores, evidence and coverage; check every attack chain in
+   full, whatever check the review recorded (`full_chain_check`); enforce the package bound. Retain each verified package-manifest unit context as a run-relative path/hash binding,
    including contexts shared across packages; do not inline its contents. Explicitly verify the
    decision audit and its declared original scanner/control sources, retaining all certified pins.
    Historical declaration absence is `legacy_unrecorded` through `when_output_declared`; a present

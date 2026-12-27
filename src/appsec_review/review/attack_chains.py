@@ -186,12 +186,50 @@ class Edge:
 
 
 @dataclass(frozen=True, slots=True)
+class DimensionOutcome:
+    dimension: Dimension
+    outcome: Outcome
+
+
+@dataclass(frozen=True, slots=True)
+class EdgeSummary:
+    """An edge as the ledger keeps it: what :func:`decide` needs, and the hash of the whole edge.
+
+    The evidence behind the outcomes is in the artifact the same ledger event or the chain's decision is bound
+    to. A ledger that repeated it in every event would hold each edge three times.
+    """
+    from_claim_id: str
+    to_claim_id: str
+    output_entity: str
+    input_entity: str
+    outcomes: tuple[Outcome, ...]        # one for each dimension, in their canonical order
+    sha256: str
+
+    def __post_init__(self) -> None:
+        LogicalIdentity.parse(self.output_entity)
+        LogicalIdentity.parse(self.input_entity)
+        if (not isinstance(self.outcomes, tuple) or len(self.outcomes) != len(Dimension)
+                or any(not isinstance(item, Outcome) for item in self.outcomes)):
+            raise ValueError("each chain edge must have the outcome of all five continuity obligations")
+        if not _SHA.fullmatch(self.sha256):
+            raise ValueError("a summarized chain edge names the hash of the whole edge")
+
+    @property
+    def obligations(self) -> tuple[DimensionOutcome, ...]:
+        return tuple(map(DimensionOutcome, Dimension, self.outcomes))
+
+    def semantic(self) -> dict[str, Any]:
+        return {"from_claim_id": self.from_claim_id, "to_claim_id": self.to_claim_id,
+                "output_entity": self.output_entity, "input_entity": self.input_entity}
+
+
+@dataclass(frozen=True, slots=True)
 class Proposal:
     chain_id: str
     objective: str
     environment: str
     components: tuple[Component, ...]
-    edges: tuple[Edge, ...]
+    edges: tuple[Edge | EdgeSummary, ...]
     prerequisites: tuple[str, ...]
     composer: ActorRecord
 
@@ -218,7 +256,8 @@ class Proposal:
         return any(item.requires_extra_verifier for item in self.components)
 
 
-def chain_identity(components: Sequence[Component], edges: Sequence[Edge], objective: str, environment: str) -> str:
+def chain_identity(components: Sequence[Component], edges: Sequence[Edge | EdgeSummary], objective: str,
+                   environment: str) -> str:
     """The same chain keeps its identity in every attempt, so a model is asked about it in the same words.
 
     An adjudication identity covers cell receipts and is new in each attempt; the proposal record binds it.
@@ -233,7 +272,7 @@ def request_component(component: Component) -> dict[str, Any]:
     return {key: value for key, value in document(component).items() if key != "adjudication_id"}
 
 
-def _adjudicated_identity(components: Sequence[Component], edges: Sequence[Edge], objective: str,
+def _adjudicated_identity(components: Sequence[Component], edges: Sequence[Edge | EdgeSummary], objective: str,
                           environment: str) -> str:
     """The identity in the records of earlier releases, which stay readable."""
     return _id("chain", {
@@ -251,7 +290,7 @@ class Challenge:
     request_sha256: str
     receipt: Artifact | None
     # One re-resolved evidence set per edge; no composer/refuter rationale is stored here.
-    edges: tuple[Edge, ...]
+    edges: tuple[Edge | EdgeSummary, ...]
     independent: bool
     gaps: tuple[str, ...]
 
@@ -294,6 +333,23 @@ class Decision:
 
 def challenge_identity(chain_id: str, kind: str, actor: ActorRecord) -> str:
     return _id("chain_challenge", {"chain_id": chain_id, "kind": kind, "actor": document(actor)})
+
+
+def summarized(record: Any) -> Any:
+    """A proposal or a challenge with its edges as :class:`EdgeSummary`, the form the ledger keeps."""
+    return replace(record, edges=tuple(
+        edge if isinstance(edge, EdgeSummary) else EdgeSummary(
+            **edge.semantic(), outcomes=tuple(item.outcome for item in edge.obligations),
+            sha256=sha256_hex(document(edge))) for edge in record.edges))
+
+
+def is_summarized(record: Any) -> bool:
+    return any(isinstance(edge, EdgeSummary) for edge in record.edges)
+
+
+def same_record(kept: Any, whole: Any) -> bool:
+    """Whether the ledger's record is this whole proposal or challenge; older ledgers keep the whole one."""
+    return kept == (summarized(whole) if is_summarized(kept) else whole)
 
 
 Pair = tuple[str, str]
@@ -678,8 +734,8 @@ def resolve_edge(core: Any, edge: Edge, environment: str, *, producers: Sequence
         sorted(set(gaps)))
 
 
-def edge_from_json(value: Mapping[str, Any]) -> Edge:
-    result = Edge(value["from_claim_id"], value["to_claim_id"], value["output_entity"], value["input_entity"],
+def edge_from_json(value: Mapping[str, Any]) -> Edge | EdgeSummary:
+    result = EdgeSummary(**{**value, "outcomes": tuple(map(Outcome, value["outcomes"]))}) if "outcomes" in value else Edge(value["from_claim_id"], value["to_claim_id"], value["output_entity"], value["input_entity"],
                   tuple(Obligation(Dimension(item["dimension"]), tuple(ContinuityEvidence(
                       **{"derivation": None, **ref, "outcome": Outcome(ref["outcome"])}) for ref in item["evidence"]))
                         for item in value["obligations"]))

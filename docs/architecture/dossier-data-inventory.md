@@ -140,8 +140,9 @@ manifest content hash must equal required `lead_package_manifest_sha256`. Both i
 retained in the verified review spine; verifying only one lane does not certify the other.
 It checks run identity, duplicate finding/claim/score identities, canonical PoC-basis digest and
 finding chain membership against the ledger, retaining these nested refs in its bindings.
-It also verifies the chain manifest through `chains.verify_publication`
-and proves that `remediation_intake` (confirmed) and `verification_backlog` (supported) exactly
+It also verifies the chain manifest: it hashes every file named by the check that the inference review recorded
+(`chain_check.confirm`), and the final publication gate runs `chains.verify_publication` in full. It
+proves that `remediation_intake` (confirmed) and `verification_backlog` (supported) exactly
 partition accepted finding packages. Its current projection is intentionally narrower than a
 developer dossier. A dossier needing the claim, adjudication or evidence content must resolve the
 bound underlying artifacts rather than invent content omitted by `project_finding`.

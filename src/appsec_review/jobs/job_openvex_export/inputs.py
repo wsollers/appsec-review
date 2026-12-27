@@ -898,10 +898,13 @@ def _preflight_review(reader: BoundedInputReader, handoff: Mapping[str, Any]
     reader.verify(ArtifactRef((directory / "claim-ledger.jsonl").as_posix(), receipt["ledger_sha256"]))
     projection = reader.json(ArtifactRef((directory / "projection.json").as_posix(), receipt["projection_file_sha256"]))
     chain_manifest = reader.json(_ref(review["attack_chain_manifest"]))
-    for item in chain_manifest["items"]:
-        reader.json(_ref(item["artifact"]))
     chains = projection.get("attack_chains", {})
-    for reference in _references(chains):
+    cited: dict[ArtifactRef, None] = {}
+    for item in chain_manifest["items"]:
+        published = reader.json(_ref(item["artifact"]))
+        if "cells" in chains.get(item.get("chain_id"), ()):      # the ledger row names the edges, this file has them
+            cited.update(dict.fromkeys(_references([published["proposal"], published["challenges"]])))
+    for reference in (*_references(chains), *cited):
         # Run 2026-11-16-0005: derived continuity (attack-chain-continuity/2) cites the accepted build's link
         # database and compile database as bound files; the link database is a JSON array and neither is a
         # review-owned object. Every cited file is still hash-bound; only the review's own JSON is parsed.
@@ -913,9 +916,10 @@ def _preflight_review(reader: BoundedInputReader, handoff: Mapping[str, Any]
     attempt_prefix = handoff["resolving_paths"]["attempt"]
     require_run_path(attempt_prefix)
     for view in chains.values():
-        actors = [view["proposal"]["composer"], *(item["actor"] for item in view["challenges"])]
-        for actor in actors:
-            cell_id = actor["conversation_id"]
+        cell_ids = view["cells"] if "cells" in view else [
+            actor["conversation_id"]
+            for actor in (view["proposal"]["composer"], *(item["actor"] for item in view["challenges"]))]
+        for cell_id in cell_ids:
             _require(isinstance(cell_id, str) and re.fullmatch(r"[a-zA-Z0-9_-]+", cell_id) is not None,
                      "unsafe chain cell identity", Reason.IDENTITY_CONFLICT)
             for record in projection["cells"].get(cell_id, ()):

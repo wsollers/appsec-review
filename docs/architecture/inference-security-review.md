@@ -1846,6 +1846,11 @@ The following documents are concise shape examples; hashes are shortened only fo
 }
 ```
 
+`attack_chains` names every active chain of the claim, and `composed_severity` is the highest severity one of them
+gives it. Which boundaries a chain crosses is in the chain's own file and in its item of the attack-chain manifest
+(`chain_boundary_crossings`); a package doesn't repeat it, because one finding can be part of tens of thousands of
+chains.
+
 ## Fingerprints and invalidation
 
 | Artifact | Fingerprint inputs | Change invalidates | Does not invalidate |
@@ -2406,6 +2411,7 @@ resolve to the same model.
   Each event carries `sequence`, `prev_event_sha256`, and `event_id`.
   `publication.publish_claim_ledger` merges the shards in canonical order (claim id, then event
   kind, then relation id), verifies every chain, and writes the ledger head and projection. The
+  events stay on disk and are read one at a time, so the ledger's length doesn't decide the memory. The
   projection is a pure function of the events. Resume reuses unit receipts through the existing
   runtime checkpoint mechanism.
 - **Schemas to write first.** Write these under `docs/schemas/inference-security-review/`, before

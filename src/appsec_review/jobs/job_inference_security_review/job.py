@@ -121,9 +121,11 @@ from appsec_review.runtime.artifacts import unit_step_dir
 from appsec_review.runtime.capacity import Slots, model_slots
 from appsec_review.runtime.units import UnitContext
 from appsec_review.runtime.work_accounting import WorkAccountingError, account, unfinished_gap
-from appsec_review.storage import atomic_json, bounded_file_lock, canonical_json, file_sha256
+from appsec_review.storage import atomic_json, bounded_file_lock, file_sha256
+from appsec_review.storage.atomic import atomic_chunks
+from appsec_review.storage.rows import document_chunks, read_document
 
-from . import audit, bounded_publication, chains, stages
+from . import audit, bounded_publication, chain_check, chains, stages
 from .schemas import SchemaSet, SCHEMA_DIRECTORY
 from .teams import (
     WARRANTS_SCHEMA,
@@ -210,16 +212,20 @@ def _artifact(run_root: Path, path: Path) -> dict[str, Any]:
             "size_bytes": Path(path).stat().st_size}
 
 
-def _read(run_root: Path, reference: Mapping[str, Any]) -> Any:
+def _read(run_root: Path, reference: Mapping[str, Any], *, rows: Sequence[str] = ()) -> Any:
+    """A run-owned document. The arrays named in ``rows`` stay on disk and are read row by row."""
     path = (run_root / str(reference["path"])).resolve()
     if run_root.resolve() not in path.parents or not path.is_file() or file_sha256(path) != reference["sha256"]:
         raise IntegrityError(f"run-owned artifact changed after acceptance: {reference['path']}")
-    return json.loads(path.read_text(encoding="utf-8"))
+    return read_document(path, rows) if rows else json.loads(path.read_text(encoding="utf-8"))
 
 
 def _write(unit: UnitContext, name: str, document: Any, *, artifact: Artifact | None = None) -> dict[str, Any]:
     path = (unit.job.output_dir(artifact) if artifact is not None else unit.unit_root) / name
-    atomic_json(path, document)
+    if isinstance(document, Mapping):
+        atomic_chunks(path, document_chunks(document))
+    else:
+        atomic_json(path, document)
     return _artifact(unit.job.run_root, path)
 
 
@@ -1582,8 +1588,10 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
     def chain_challenge(kind: str) -> Callable[[UnitContext], Mapping[str, Any]]:
         def handler(unit: UnitContext) -> Mapping[str, Any]:
             started = time.monotonic()
-            composition = _read(unit.job.run_root, unit.output("attack_chains.compose_candidates")["artifact"])
-            previous = (_read(unit.job.run_root, unit.output("attack_chains.refute_edges")["artifact"])
+            composition = _read(unit.job.run_root, unit.output("attack_chains.compose_candidates")["artifact"],
+                                rows=("candidates",))
+            previous = (_read(unit.job.run_root, unit.output("attack_chains.refute_edges")["artifact"],
+                              rows=("challenges",))
                         if kind == "weakest_link_verifier" else None)
             ledger_path = unit.unit_root / "ledger.jsonl"
             ctx = chain_context(unit)
@@ -1596,21 +1604,24 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             result = {"artifact": _write(unit, f"{kind}-challenges.json", document, artifact=ATTACK_CHAINS),
                       "ledger_shard": _artifact(unit.job.run_root, ledger_path), "gaps": document.get("gaps", []),
                       "terminal_status": _status(document.get("gaps", []))}
-            status_counts = {status.value: sum(item["status"] == status.value for item in document["challenges"])
-                             for status in CellStatus}
+            status_counts, independent, gap_count = {status.value: 0 for status in CellStatus}, 0, 0
+            for item in document["challenges"]:
+                status_counts[item["status"]] += 1
+                independent += item["independent"]
+                gap_count += item["gap_count"]
             unit.job.events.write(
                 "INFERENCE_REVIEW_ATTACK_CHAIN_CHALLENGE_COMPLETED", kind=kind,
                 challenges=len(document["challenges"]), outcomes=status_counts,
-                independent=sum(item["independent"] for item in document["challenges"]),
-                gaps=sum(item["gap_count"] for item in document["challenges"]),
+                independent=independent, gaps=gap_count,
                 duration_ms=max(0, int((time.monotonic() - started) * 1000)))
             if "attack_chain_manifest" in document:
                 result["attack_chain_manifest"] = document["attack_chain_manifest"]
-                manifest = chains.read_artifact(unit.job.run_root, document["attack_chain_manifest"])
+                manifest = chains.read_artifact(unit.job.run_root, document["attack_chain_manifest"], rows=("items",))
+                outcomes = {status.value: 0 for status in ChainStatus}
+                for item in manifest["items"]:
+                    outcomes[item["status"]] += 1
                 unit.job.events.write(
-                    "INFERENCE_REVIEW_ATTACK_CHAINS_PUBLISHED", **manifest["accounting"],
-                    outcomes={status.value: sum(item["status"] == status.value for item in manifest["items"])
-                              for status in ChainStatus},
+                    "INFERENCE_REVIEW_ATTACK_CHAINS_PUBLISHED", **manifest["accounting"], outcomes=outcomes,
                     gaps=len(manifest["gaps"]), duration_ms=max(0, int((time.monotonic() - started) * 1000)))
             return result
         return handler
@@ -1618,7 +1629,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
     def chain_cells(unit: UnitContext) -> dict[str, str]:
         cells: dict[str, str] = {}
         for unit_id in LEDGER_UNITS[4:7]:
-            document = _read(unit.job.run_root, unit.output(unit_id)["artifact"])
+            document = _read(unit.job.run_root, unit.output(unit_id)["artifact"], rows=("candidates", "challenges"))
             for identity, lane in document["expected_cells"].items():
                 if identity in cells:
                     raise IntegrityError("chain work produced duplicate cell identities")
@@ -1638,13 +1649,16 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         paths = shard_paths(unit, LEDGER_UNITS[:-1]) + [ledger_path]
         accounting, projection, merged = stages.audit(lanes, paths, settings.lanes.incomplete_gap_ratio,
                                                      additional_cells=chain_cells(unit))
-        chains.verify_publication(
+        projection_sha256 = projection.sha256()
+        _manifest, chain_record = chain_check.perform(
             unit.job.run_root, projection, unit.output("attack_chains.verify_weakest_links")["attack_chain_manifest"],
-            SchemaSet(repo(unit) / SCHEMA_DIRECTORY), unit.job.run_id)
+            SchemaSet(repo(unit) / SCHEMA_DIRECTORY), unit.job.run_id, projection_sha256=projection_sha256,
+            out_dir=unit.job.output_dir(CLAIM_LEDGER))
         matrix = stages.coverage_matrix(lanes[1], packages["units"])
         matrix_ref = _write(unit, "coverage-matrix.json", matrix, artifact=CLAIM_LEDGER)
         document = {"schema": "appsec-review/inference-review-completeness/1", "ledger_head_sha256": merged.head,
-                    "projection_sha256": projection.sha256(), "accounting": accounting.to_json(),
+                    "projection_sha256": projection_sha256, "attack_chain_check": chain_record,
+                    "accounting": accounting.to_json(),
                     "status": stages.handoff_status(accounting), "coverage_matrix": matrix_ref,
                     "actor": "deterministic_completeness_auditor",
                     "admission": packages.get("admission", ()),
@@ -1674,13 +1688,16 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 "projection_sha256"]:
             raise IntegrityError("claim ledger changed between completeness audit and publication")
         checked = stages.verify_receipts(projection, job_data(unit) / "cells")
-        chains.verify_publication(
+        chain_record = completeness_doc.get("attack_chain_check")
+        chain_check.confirm(
             unit.job.run_root, projection, unit.output("attack_chains.verify_weakest_links")["attack_chain_manifest"],
-            SchemaSet(repo(unit) / SCHEMA_DIRECTORY), unit.job.run_id)
+            SchemaSet(repo(unit) / SCHEMA_DIRECTORY), unit.job.run_id, chain_record,
+            projection_sha256=completeness_doc["projection_sha256"])
         claim_ledger_dir = unit.job.output_dir(CLAIM_LEDGER)
         head = stages.write_ledger(merged, projection, claim_ledger_dir)
         ledger_out = {
-            "artifact": _write(unit, "ledger-head-receipt.json", {**head, "receipts_verified": checked},
+            "artifact": _write(unit, "ledger-head-receipt.json",
+                               {**head, "receipts_verified": checked, "attack_chain_check": chain_record},
                                artifact=CLAIM_LEDGER),
             "ledger": _artifact(unit.job.run_root, claim_ledger_dir / "claim-ledger.jsonl"),
             "projection": _artifact(unit.job.run_root, claim_ledger_dir / "projection.json"),
@@ -1742,10 +1759,11 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         if file_sha256(ledger_file) != ledger_out["ledger"]["sha256"]:
             raise IntegrityError("published claim ledger changed before the handoff")
         paths = shard_paths(unit, LEDGER_UNITS)
+        review_chain_cells = chain_cells(unit)
         accounting, projection, merged = stages.audit(lane_documents(unit), paths, settings.lanes.incomplete_gap_ratio,
-                                                     additional_cells=chain_cells(unit))
+                                                     additional_cells=review_chain_cells)
         with ledger_file.open("rb") as published:
-            same = all(published.readline() == canonical_json(event) for event in merged.events)
+            same = all(published.readline() == line for line in merged.events.raws())
             if not same or published.read(1):
                 raise IntegrityError("published claim ledger does not revalidate from its shards")
         completeness_doc = _read(unit.job.run_root, unit.output("completeness.audit")["artifact"])
@@ -1757,9 +1775,11 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         accepted = _read(unit.job.run_root, unit.output("scope.accept_manifest")["artifact"])
         documents = package_documents(unit)
         chain_manifest = unit.output("attack_chains.verify_weakest_links")["attack_chain_manifest"]
-        verified_chain_manifest = chains.verify_publication(
-            unit.job.run_root, projection, chain_manifest, schemas, unit.job.run_id
-        )
+        if projection.sha256() != completeness_doc["projection_sha256"]:
+            raise IntegrityError("claim projection changed between completeness audit and publication")
+        verified_chain_manifest = chain_check.confirm(
+            unit.job.run_root, projection, chain_manifest, schemas, unit.job.run_id,
+            completeness_doc.get("attack_chain_check"), projection_sha256=completeness_doc["projection_sha256"])
         require_distinct = settings.verification.require_distinct_model_for_ship_blocking
         findings = stages.finding_packages(projection, adjudications, merged_doc, scores,
                                            manifest_sha256=accepted["manifest_sha256"],
@@ -1822,7 +1842,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             collection=triaged_collection(unit, scope),
             lead_packages_doc=lead_packages,
             lane_doc=lanes_docs[0],
-            projection_doc=projection.to_json(),
+            projection_doc={**projection.to_json(("claims",)), "cell_packages": {
+                cell_id: [record.package_id for record in records] for cell_id, records in projection.cells.items()
+                if cell_id not in review_chain_cells}},
             excluded_leads_doc=excluded_doc,
         )
         sast_terminal_ref = _write(

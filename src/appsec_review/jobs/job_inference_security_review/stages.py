@@ -115,12 +115,8 @@ TRANSITION_PATHS: Mapping[ClaimState, tuple[ClaimState, ...]] = {
 
 
 def merge_verified(paths: Sequence[Path]) -> MergedLedger:
-    """Merge shards in two enumeration orders; differing heads are a non-deterministic merge."""
-    backward = merge_shards(list(reversed(paths))).identity()  # not both merges in memory at once
-    forward = merge_shards(paths)
-    if forward.identity() != backward:
-        raise IntegrityError("non-deterministic ledger merge")
-    return forward
+    """Merge shards; :func:`merge_shards` says why the order they are read in cannot matter."""
+    return merge_shards(paths)
 
 
 # ------------------------------------------------------------------------------------------------
@@ -1196,6 +1192,9 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
     Each package carries its ``ship-block-policy/1`` decision with the inputs and citations that
     decided it. ``references`` and ``lead_families`` are :func:`claim_references` and
     :func:`claim_lead_families`; without them no finding is a KEV-listed dependency finding.
+
+    A package names its chains and carries the severity they give it. The boundaries a chain crosses stay in the
+    chain's own files: one finding can be in half of 100,000 chains.
     """
     by_claim_scores: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for score in scores:
@@ -1212,10 +1211,13 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
         if chain.decision is not None and chain.decision.status.value in ("confirmed", "qualified_supported"):
             for component in chain.proposal.components:
                 chains_of_claim[component.claim_id].add(chain_id)
-    records_of_claim: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    # One record per status and severity decides a claim's severity; the others are read and dropped.
+    records_of_claim: dict[str, dict[tuple[Any, ...], Mapping[str, Any]]] = defaultdict(dict)
     for record in chain_records or ():
+        decides = {key: record.get(key) for key in ("status", "composed_severity")}
         for claim_id in dict.fromkeys(record.get("component_claim_ids") or record.get("step_claim_ids") or ()):
-            records_of_claim[claim_id].append(record)
+            records_of_claim[claim_id].setdefault(
+                tuple(decides.values()), {**decides, "component_claim_ids": (claim_id,)})
     written = []
     for record in adjudications:
         state = ClaimState(record["state"])
@@ -1262,7 +1264,7 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
         chain_sev = resolve_finding_chain_severity(
             claim.claim_id,
             standalone_severity=inputs.technical_severity,
-            chain_records=records_of_claim.get(claim.claim_id, ()),
+            chain_records=records_of_claim.get(claim.claim_id, {}).values(),
         ) if chain_records else None
         raw_title = f"{claim.security_predicate} ({claim.weakness_cwe or 'unmapped weakness'})".strip()
         bounded_title = (raw_title[:200].rstrip() if raw_title else "security_finding (unmapped weakness)") or "security_finding"
@@ -1307,7 +1309,6 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
         body["statement_disagreement"] = statement_disagreement
         if active_chains and chain_sev is not None and chain_sev.composed_severity is not None:
             body["composed_severity"] = chain_sev.composed_severity
-            body["chain_boundary_crossings"] = [dict(item) for item in chain_sev.chain_boundary_crossings]
         package = {**body, "finding_package_id": make_id("finding_package", 1, body)}
         schemas.validate("finding-package", package)
         path = Path(out_dir) / f"{package['finding_package_id']}.json"
@@ -1332,7 +1333,6 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
                       "lead_severities": list(body["lead_severities"])}
         if active_chains and chain_sev is not None and chain_sev.composed_severity is not None:
             entry_meta["composed_severity"] = chain_sev.composed_severity
-            entry_meta["chain_boundary_crossings"] = [dict(item) for item in chain_sev.chain_boundary_crossings]
         written.append(entry_meta)
     return sorted(written, key=lambda item: item["finding_package_id"])
 
@@ -2055,13 +2055,14 @@ def shard_records(run_root: Path, paths: Sequence[Path]) -> list[dict[str, Any]]
 
 def write_ledger(merged: MergedLedger, projection: Projection, out_dir: Path) -> dict[str, Any]:
     ledger = Path(out_dir) / "claim-ledger.jsonl"
-    atomic_chunks(ledger, map(canonical_json, merged.events))
+    atomic_chunks(ledger, merged.events.raws())
     projection_path = Path(out_dir) / "projection.json"
-    atomic_bytes(projection_path, canonical_json(projection.to_json()))
+    atomic_chunks(projection_path, projection.chunks())
+    projection_sha256 = file_sha256(projection_path)      # the projection's hash is the hash of these bytes
     head = {"schema": "appsec-review/claim-ledger-head/1", "ledger_head_sha256": merged.head,
-            "projection_sha256": projection.sha256(), "streams": list(merged.streams),
+            "projection_sha256": projection_sha256, "streams": list(merged.streams),
             "events": len(merged.events), "ledger_sha256": file_sha256(ledger),
-            "projection_file_sha256": file_sha256(projection_path)}
+            "projection_file_sha256": projection_sha256}
     atomic_json(Path(out_dir) / "ledger-head.json", head)
     return head
 

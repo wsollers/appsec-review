@@ -200,13 +200,21 @@ def test_m2_12_poc_candidate_schema_and_source_defaults_accept_unresolved(tmp_pa
     chains_of_claim = {f"chain-{number:064x}": SimpleNamespace(
         decision=status, proposal=SimpleNamespace(components=(SimpleNamespace(claim_id=claim.claim_id),)))
         for number in range(40)}
+    crossing = {"edge_index": 0, "crossing_kind": "cross_unit", "from_scope": "a", "to_scope": "b",
+                "from_claim_id": claim.claim_id, "to_claim_id": "claim-" + "7" * 64}
+    records = [{"chain_id": chain_id, "component_claim_ids": [claim.claim_id, crossing["to_claim_id"]],
+                "status": "confirmed", "composed_severity": "high", "chain_boundary_crossings": [crossing]}
+               for chain_id in chains_of_claim]
+    records[1]["composed_severity"], records[2]["composed_severity"] = "medium", "critical"
     chained_dir = tmp_path / "chained"
     chained_dir.mkdir()
     (chained,) = stages.finding_packages(
         replace(proj, attack_chains=chains_of_claim), [adj_rec], verification, [],
-        manifest_sha256="a" * 64, out_dir=chained_dir, schemas=SCHEMAS)
-    listed = json.loads((chained_dir / chained["file"]).read_text(encoding="utf-8"))["attack_chains"]
-    assert listed == sorted(chains_of_claim)
+        manifest_sha256="a" * 64, out_dir=chained_dir, schemas=SCHEMAS, chain_records=records)
+    package = json.loads((chained_dir / chained["file"]).read_text(encoding="utf-8"))
+    assert package["attack_chains"] == sorted(chains_of_claim)
+    assert package["composed_severity"] == chained["composed_severity"] == "critical"
+    assert "cross_unit" not in json.dumps([package, chained])  # each chain's own file says what it crosses
 
     cands = stages.poc_candidates(
         findings,

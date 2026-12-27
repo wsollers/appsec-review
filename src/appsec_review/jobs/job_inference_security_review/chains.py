@@ -11,7 +11,7 @@ from itertools import islice
 import json
 from pathlib import Path
 import threading
-from typing import Any, Callable, Container, Iterable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Collection, Container, Iterable, Iterator, Mapping, Sequence
 
 from appsec_review.config.inference_review import JOB_ID
 from appsec_review.config.limits import ALL, limit_count
@@ -44,7 +44,9 @@ from appsec_review.review.native_continuity import NativeLinkFacts
 from appsec_review.runtime.long_queue import LongQueue, PlaceAccounting
 from appsec_review.runtime.work_accounting import account, unfinished_gap
 from appsec_review.runtime.work_batches import Slots, default_slots, drain_queue
-from appsec_review.storage import atomic_json, canonical_json, file_sha256
+from appsec_review.storage import file_sha256
+from appsec_review.storage.atomic import atomic_chunks
+from appsec_review.storage.rows import RowSpool, document_chunks, document_sha256, read_document
 
 from . import finding_paths
 from .teams import (
@@ -90,17 +92,23 @@ def _telemetry_ids(kind: str, stream: str | None = None) -> tuple[str, str]:
 
 
 def _write(ctx: ReviewContext, path: Path, value: Mapping[str, Any]) -> policy.Artifact:
-    if path.exists() and path.read_bytes() != canonical_json(value):
+    if path.exists() and file_sha256(path) != document_sha256(value):
         raise IntegrityError("an immutable chain artifact already exists with different bytes")
-    atomic_json(path, value)
+    atomic_chunks(path, document_chunks(value))
     return policy.Artifact(path.resolve().relative_to(ctx.run_root.resolve()).as_posix(), file_sha256(path))
 
 
-def read_artifact(run_root: Path, reference: Mapping[str, Any]) -> dict[str, Any]:
+def read_artifact(run_root: Path, reference: Mapping[str, Any], *, rows: Collection[str] = (),
+                  read: Callable[[policy.Artifact], object] | None = None) -> dict[str, Any]:
+    """A bound JSON artifact. The arrays named in ``rows`` stay on disk; ``read`` hears of every file."""
     artifact = policy.Artifact(**reference)
     path = (run_root / artifact.path).resolve()
     if run_root.resolve() not in path.parents or not path.is_file() or file_sha256(path) != artifact.sha256:
         raise IntegrityError("chain artifact is unavailable, outside the run, or changed")
+    if read is not None:
+        read(artifact)
+    if rows:
+        return read_document(path, rows)
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -1040,22 +1048,30 @@ def challenge(
     if kind == "weakest_link_verifier" and previous is None:
         raise IntegrityError("weakest-link verification requires the prior refuter stage output")
 
-    results: list[dict[str, Any]] = []
+    # Rows of thousands of chains stay on disk; what is kept for each is its name and its place in the order.
+    results = RowSpool(ledger_path.parent)
     expected: dict[str, str] = {}
-    prior = {item["chain_id"]: item for item in previous["challenges"]} if previous else {}
+    candidates, refutations = composition["candidates"], previous["challenges"] if previous else ()
+    prior = {item["chain_id"]: place for place, item in enumerate(refutations)}
     meta = composition.get("component_meta") or {}
 
-    def chain_risk(entry: Mapping[str, Any]) -> tuple[int, float, str]:
+    def chain_risk(summary: Mapping[str, Any]) -> tuple[int, float, str]:
         parts = [_component_risk(part["state"], (meta.get(part["claim_id"]) or {}).get("severity"))
-                 for part in _summary(entry)["components"]]
-        return (sum(part[0] for part in parts), sum(part[1] for part in parts) / len(parts),
-                _summary(entry)["chain_id"])
+                 for part in summary["components"]]
+        return (sum(part[0] for part in parts), sum(part[1] for part in parts) / len(parts), summary["chain_id"])
 
-    queued = sorted((entry for entry in composition["candidates"]
-                     if kind != "weakest_link_verifier" or _summary(entry)["requires_extra_verifier"]), key=chain_risk)
+    order: list[tuple[tuple[int, float, str], int]] = []
+    uncapped = 0
+    for place, entry in enumerate(candidates):
+        summary = _summary(entry)
+        if kind != "weakest_link_verifier" or summary["requires_extra_verifier"]:
+            order.append((chain_risk(summary), place))
+            uncapped += entry["disposition"] != "capped"
+    order.sort()
 
-    def prepare(entry: Mapping[str, Any]) -> _ChallengePlan:
+    def prepare(place: int) -> _ChallengePlan:
         # One proposal at a time: thousands of them don't fit into memory together.
+        entry = candidates[place]
         proposal, capped = _proposal(ctx, entry), entry["disposition"] == "capped"
         if kind == "weakest_link_verifier":
             neutral = {
@@ -1083,7 +1099,7 @@ def challenge(
         )
         peers = [proposal.composer]
         if kind == "weakest_link_verifier" and proposal.chain_id in prior:
-            peers.append(_challenge(ctx, prior[proposal.chain_id]).actor)
+            peers.append(_challenge(ctx, refutations[prior[proposal.chain_id]]).actor)
         cell = _cell(ctx, kind, inputs, entities, proposal.chain_id, peers=peers)
         independent = policy.independent(_actor(cell), peers, distinct_model=(kind == "weakest_link_verifier"))
         reason: str | None = None
@@ -1119,7 +1135,7 @@ def challenge(
     failed: dict[str, str] = {}
     waiting: dict[str, str] = {}
 
-    def finish(_entry: Mapping[str, Any], plan: _ChallengePlan) -> None:
+    def finish(_place: int, plan: _ChallengePlan) -> None:
         proposal = plan.proposal
         inputs = plan.inputs
         cell = plan.cell
@@ -1193,8 +1209,9 @@ def challenge(
         writer.challenge_chain(item)
         document = policy.document(item)
         reference = _write(ctx, ledger_path.parent / "challenges" / f"{item.challenge_id}.json", document)
-        results.append({**{key: value for key, value in document.items() if key not in {"edges", "gaps"}},
-                        "gap_count": len(item.gaps), "artifact": policy.document(reference)})
+        results.add(item.challenge_id, {
+            **{key: value for key, value in document.items() if key not in {"edges", "gaps"}},
+            "gap_count": len(item.gaps), "artifact": policy.document(reference)})
         if cell.outcome and cell.outcome.result is not None:
             done.append(proposal.chain_id)
         elif reason == "max_attack_chains" or (reason is None and cell.record.status is CellStatus.NOT_LAUNCHED):
@@ -1208,17 +1225,16 @@ def challenge(
         if plan.reason is None:
             _run_cell(ctx, plan.cell, plan.validate, acquire_semaphore=False, step_id=step_id, task_id=task_id)
 
-    if sum(entry["disposition"] != "capped" for entry in queued) <= 1:
+    if uncapped <= 1:
         slots = None
     semaphore = getattr(ctx, "semaphore", None)
     with semaphore.acquire(Lane.HUNT) if semaphore is not None else nullcontext():
-        drain_queue(deque(queued), prepare, run, finish, slots=slots, name=f"chain-{kind}",
+        drain_queue(deque(place for _risk, place in order), prepare, run, finish, slots=slots, name=f"chain-{kind}",
                     failed=lambda: _mark_aborted(ctx))
 
-    work = account(f"attack_chain_{kind}s", (_summary(entry)["chain_id"] for entry in queued), done=done,
+    work = account(f"attack_chain_{kind}s", (risk[-1] for risk, _place in order), done=done,
                    failed=failed, waiting=waiting)
-    result = {"challenges": sorted(results, key=lambda item: item["challenge_id"]), "expected_cells": expected,
-              "work_accounting": _recorded(work)}
+    result = {"challenges": results.rows(), "expected_cells": expected, "work_accounting": _recorded(work)}
     if gap := unfinished_gap(work):
         result["gaps"] = [gap]
     if kind == "weakest_link_verifier":
@@ -1260,18 +1276,19 @@ def _publish(
     out_dir: Path,
     writer: LedgerWriter,
 ) -> dict[str, Any]:
-    by_chain: dict[str, list[Mapping[str, Any]]] = {}
+    by_chain: dict[str, list[tuple[Mapping[str, Any], int]]] = {}
     for stage in (refutations, verifications):
-        for item in stage["challenges"]:
-            by_chain.setdefault(item["chain_id"], []).append(item)
-    items: list[dict[str, Any]] = []
+        for place, item in enumerate(stage["challenges"]):
+            by_chain.setdefault(item["chain_id"], []).append((stage, place))
+    items = RowSpool(writer.path.parent)
     gaps: list[str] = [*composition.get("gaps", ()), *refutations.get("gaps", ()), *verifications.get("gaps", ())]
     chain_gaps: list[str] = []
     meta_map = composition.get("component_meta") or {}
     for entry in composition["candidates"]:
         proposal = _proposal(ctx, entry)
         challenges = tuple(
-            sorted((_challenge(ctx, item) for item in by_chain.get(proposal.chain_id, ())),
+            sorted((_challenge(ctx, stage["challenges"][place])
+                    for stage, place in by_chain.get(proposal.chain_id, ())),
                    key=lambda item: item.challenge_id)
         )
         status, limitations = policy.decide(proposal, challenges)
@@ -1349,7 +1366,8 @@ def _publish(
                 make_gap(GapClass.CHAIN_GAP, proposal.chain_id, f"{status.value}:{';'.join(limitations)}")
             )
             chain_gaps.append(f"{proposal.chain_id}:{status.value}")
-        items.append(
+        items.add(
+            "",
             {
                 "chain_id": proposal.chain_id,
                 "status": status.value,
@@ -1359,7 +1377,7 @@ def _publish(
                 "artifact": policy.document(reference),
                 "composed_severity": composed_sev,
                 "chain_boundary_crossings": crossing_docs,
-            }
+            },
         )
 
     counters = composition["accounting"]
@@ -1373,16 +1391,15 @@ def _publish(
         "schema": ATTACK_CHAIN_MANIFEST_SCHEMA,
         "run_id": ctx.run_id,
         "finding_paths": list(composition.get("finding_paths", ())),
-        "items": items,
+        "items": items.rows(),
         "gaps": _bounded_gaps(gaps, chain_gaps),
         "accounting": dict(counters),
         "exploration": dict(composition["exploration"]),
     }
-    ctx.schemas.validate("attack-chain-manifest", manifest)
+    deque(ctx.schemas.checked_rows("attack-chain-manifest", manifest, "items"), maxlen=0)
     for gap in manifest["gaps"]:
         writer.record_gap(make_gap(GapClass.CHAIN_GAP, "attack_chains", gap))
     return manifest
-
 
 
 def _finish(writer: LedgerWriter, result: Mapping[str, Any]) -> dict[str, Any]:
@@ -1390,10 +1407,36 @@ def _finish(writer: LedgerWriter, result: Mapping[str, Any]) -> dict[str, Any]:
     return {**result, "ledger_shard": {"events": receipt.event_count, "sha256": file_sha256(writer.path)}}
 
 
+Read = Callable[[policy.Artifact], object]
+
+
 def verify_publication(run_root: Path, projection: Projection, reference: Mapping[str, Any], schemas,
-                       run_id: str) -> dict[str, Any]:
-    """Revalidate the manifest and every bound pre-publication artifact against the single ledger."""
-    manifest = read_artifact(run_root, reference)
+                       run_id: str, *, read: Read | None = None) -> dict[str, Any]:
+    """Revalidate the manifest and every bound pre-publication artifact against the single ledger.
+
+    ``read`` hears of every file the check depends on, with the hash the file had.
+    """
+    manifest: dict[str, Any] = {}
+    for manifest in verified_chains(run_root, projection, reference, schemas, run_id, read=read):
+        pass
+    return manifest
+
+
+def verified_chains(run_root: Path, projection: Projection, reference: Mapping[str, Any], schemas,
+                    run_id: str, *, read: Read | None = None) -> Iterator[dict[str, Any]]:
+    """:func:`verify_publication` step by step: the manifest once checked, and again after each checked chain."""
+    manifest, receipts_root = verify_manifest(run_root, projection, reference, schemas, run_id, read=read)
+    yield manifest
+    composers: set[ActorRecord] = set()
+    for item in manifest["items"]:
+        _verify_chain(run_root, projection, item, schemas, run_id, receipts_root, composers, read)
+        yield manifest
+
+
+def verify_manifest(run_root: Path, projection: Projection, reference: Mapping[str, Any], schemas,
+                    run_id: str, *, read: Read | None = None) -> tuple[dict[str, Any], Path]:
+    """The manifest, whose rows stay on disk, checked against the ledger, and the folder of its cell receipts."""
+    manifest = read_artifact(run_root, reference, rows=("items",), read=read)
     parts = Path(reference["path"]).parts
     receipts_root = run_root / "data" / "jobs" / JOB_ID / "cells"
     if len(parts) > 4 and parts[:2] == ("jobs", JOB_ID):
@@ -1415,15 +1458,18 @@ def verify_publication(run_root: Path, projection: Projection, reference: Mappin
             raise IntegrityError("chain manifest belongs to another attempt")
         if claim.get("recovery_boundary") == "whole_job":
             receipts_root = run_root / attempt_path / "cells"
-    schemas.validate("attack-chain-manifest", manifest)
-    if manifest["run_id"] != run_id or {item["chain_id"] for item in manifest["items"]} != set(projection.attack_chains):
+    named, capped = set(), 0
+    for item in schemas.checked_rows("attack-chain-manifest", manifest, "items"):
+        named.add(item["chain_id"])
+        capped += item["disposition"] == "capped"
+    if manifest["run_id"] != run_id or named != set(projection.attack_chains):
         raise IntegrityError("attack-chain manifest does not exactly cover the current run's chain ledger")
     if len(manifest["items"]) != len(projection.attack_chains):
         raise IntegrityError("attack-chain manifest duplicates a chain")
     counts = manifest["accounting"]
     if (counts["admitted"] != len(manifest["items"]) or counts["admitted"] != counts["assessed"] + counts["capped"]
             or counts["proposed"] != counts["admitted"] + counts["rejected"] + counts["deduplicated"]
-            or counts["capped"] != sum(item["disposition"] == "capped" for item in manifest["items"])):
+            or counts["capped"] != capped):
         raise IntegrityError("attack-chain manifest candidate accounting is not exact")
     seen = set()
     for path in manifest.get("finding_paths", ()):
@@ -1444,37 +1490,43 @@ def verify_publication(run_root: Path, projection: Projection, reference: Mappin
                 or pin["relation_id"] in seen):
             raise IntegrityError("finding path does not match the adjudicated ledger citation")
         seen.add(pin["relation_id"])
-    composers: set[ActorRecord] = set()
-    for item in manifest["items"]:
-        view = projection.attack_chains[item["chain_id"]]
-        proposal = policy.proposal_from_json(read_artifact(run_root, policy.document(view.proposal_artifact)))
-        artifact = read_artifact(run_root, item["artifact"])
-        schemas.validate("attack-chain", artifact)
-        if (view.decision is None or proposal != view.proposal
-                or view.decision.artifact != policy.Artifact(**item["artifact"])
-                or artifact["run_id"] != run_id or artifact["proposal"] != policy.document(view.proposal)
-                or artifact["challenges"] != [policy.document(challenge) for challenge in view.challenges]
-                or item["status"] != artifact["status"] or item["status"] != view.decision.status.value
-                or item["limitations"] != artifact["limitations"]
-                or item["limitations"] != list(view.decision.limitations)
-                or item["component_claim_ids"] != [component.claim_id for component in proposal.components]
-                or item.get("composed_severity") != artifact["assessment"].get("composed_severity")
-                or item.get("chain_boundary_crossings", []) != artifact["assessment"].get("chain_boundary_crossings", [])):
-            raise IntegrityError("attack-chain manifest, artifact and ledger decision disagree")
-        if proposal.composer not in composers:  # one composer cell proposes many chains
-            _verify_actor_receipt(run_root, projection, proposal.composer, "composer", "succeeded", None, schemas,
-                                  receipts_root=receipts_root)
-            composers.add(proposal.composer)
-        for challenge in view.challenges:
-            receipt = _verify_actor_receipt(run_root, projection, challenge.actor, challenge.kind,
-                                            challenge.status, challenge.receipt, schemas, receipts_root=receipts_root)
-            if receipt and receipt["turns"][0]["request_sha256"] != challenge.request_sha256:
-                raise IntegrityError("chain challenge is not bound to its original independent request")
-    return manifest
+    return manifest, receipts_root
+
+
+def _verify_chain(run_root: Path, projection: Projection, item: Mapping[str, Any], schemas, run_id: str,
+                  receipts_root: Path, composers: set[ActorRecord], read: Read | None) -> None:
+    view = projection.attack_chains[item["chain_id"]]
+    proposal = policy.proposal_from_json(read_artifact(run_root, policy.document(view.proposal_artifact), read=read))
+    artifact = read_artifact(run_root, item["artifact"], read=read)
+    schemas.validate("attack-chain", artifact)
+    challenges = [policy.challenge_from_json(document) for document in artifact["challenges"]]
+    if (view.decision is None or not policy.same_record(view.proposal, proposal)
+            or view.decision.artifact != policy.Artifact(**item["artifact"])
+            or artifact["run_id"] != run_id or artifact["proposal"] != policy.document(proposal)
+            or artifact["challenges"] != [policy.document(challenge) for challenge in challenges]
+            or len(challenges) != len(view.challenges)
+            or not all(map(policy.same_record, view.challenges, challenges))
+            or item["status"] != artifact["status"] or item["status"] != view.decision.status.value
+            or item["limitations"] != artifact["limitations"]
+            or item["limitations"] != list(view.decision.limitations)
+            or item["component_claim_ids"] != [component.claim_id for component in proposal.components]
+            or item.get("composed_severity") != artifact["assessment"].get("composed_severity")
+            or item.get("chain_boundary_crossings", []) != artifact["assessment"].get("chain_boundary_crossings", [])):
+        raise IntegrityError("attack-chain manifest, artifact and ledger decision disagree")
+    if proposal.composer not in composers:  # one composer cell proposes many chains
+        _verify_actor_receipt(run_root, projection, proposal.composer, "composer", "succeeded", None, schemas,
+                              receipts_root=receipts_root, read=read)
+        composers.add(proposal.composer)
+    for challenge in view.challenges:
+        receipt = _verify_actor_receipt(run_root, projection, challenge.actor, challenge.kind, challenge.status,
+                                        challenge.receipt, schemas, receipts_root=receipts_root, read=read)
+        if receipt and receipt["turns"][0]["request_sha256"] != challenge.request_sha256:
+            raise IntegrityError("chain challenge is not bound to its original independent request")
 
 
 def _verify_actor_receipt(run_root: Path, projection: Projection, actor, kind: str, status: str,
-                          reference: policy.Artifact | None, schemas, *, receipts_root: Path | None = None):
+                          reference: policy.Artifact | None, schemas, *, receipts_root: Path | None = None,
+                          read: Read | None = None):
     task, role, schema = TASKS[kind]
     cell_id = actor.conversation_id
     records = projection.cells.get(cell_id, ())
@@ -1491,7 +1543,7 @@ def _verify_actor_receipt(run_root: Path, projection: Projection, actor, kind: s
     expected = policy.Artifact(path.relative_to(run_root).as_posix(), record.receipt_sha256)
     if reference is not None and reference != expected:
         raise IntegrityError("chain challenge receipt is not its terminal cell's receipt")
-    receipt = read_artifact(run_root, policy.document(expected))
+    receipt = read_artifact(run_root, policy.document(expected), read=read)
     if (receipt.get("schema") != RECEIPT_SCHEMA or receipt.get("cell_id") != cell_id
             or receipt.get("provider") != actor.provider
             or (receipt.get("effective_model") or receipt.get("model")) != actor.model

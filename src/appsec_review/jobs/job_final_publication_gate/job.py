@@ -149,7 +149,7 @@ def build_job(*, repository_root: Path | None = None) -> Job:
         schemas = SchemaSet(repo(unit) / SCHEMA_DIRECTORY)
         from appsec_review.jobs.accepted_review import merge_promoted_club_into_verified_review
         verified = load_accepted_review(unit.job.run_root, schemas, max_packages=settings.max_packages,
-                                        include_decision_audit=True)
+                                        include_decision_audit=True, full_chain_check=True)
         document = merge_promoted_club_into_verified_review(
             unit.job.run_root,
             verified.document,

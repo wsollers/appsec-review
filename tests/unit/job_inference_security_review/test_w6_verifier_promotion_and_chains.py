@@ -28,7 +28,10 @@ from appsec_review.config.run_selection import PROFILE_TAG, RunConfigurations
 from appsec_review.guidance.compose import load_registry
 from appsec_review.inference import ModelResult, recording
 import appsec_review.inference.execution as execution_mod
-from appsec_review.jobs.job_inference_security_review import chains, teams
+from appsec_review.jobs import accepted_review
+from appsec_review.jobs.bound_artifacts import artifact_ref
+from appsec_review.jobs.job_final_publication_gate import job as gate_job
+from appsec_review.jobs.job_inference_security_review import chain_check, chains, stages, teams
 from appsec_review.jobs.job_inference_security_review.job import _taxonomy, load_persona_covers
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
 from appsec_review.jobs.job_inference_security_review.teams import (
@@ -39,6 +42,7 @@ from appsec_review.jobs.job_inference_security_review.teams import (
 )
 from appsec_review.jobs.job_poc_generation.job import Services as PocServices
 from appsec_review.jobs.job_poc_generation.settings import PocGenerationSettings
+from appsec_review.jobs.job_remediation_planning.inputs import load_review
 from appsec_review.retrieval import (
     EntityKind,
     EntityRecord,
@@ -57,7 +61,7 @@ from appsec_review.review.budget import JobBudget
 from appsec_review.review.cells import TURN_SCHEMA
 from appsec_review.review.identity import make_id
 from appsec_review.review.independence import ActorRecord
-from appsec_review.review.ledger import LedgerWriter, merge_shards, project
+from appsec_review.review.ledger import EventKind, LedgerWriter, merge_shards, project
 from appsec_review.review.models import (
     GapClass,
     CellRecord,
@@ -66,13 +70,15 @@ from appsec_review.review.models import (
     ClaimState,
     ContinuityDimension,
     Lane,
+    IntegrityError,
     Role,
     SecurityPredicate,
 )
 from appsec_review.review.native_continuity import NativeLinkFacts, UnitLinkFacts
 from appsec_review.review.package_view import PackageView
 from appsec_review.review.teams import ReviewTeamSemaphore
-from appsec_review.storage import file_sha256
+from appsec_review.storage import atomic_json, canonical_json, file_sha256
+from tests.handoff_fixture import write_fixture_handoff
 
 ROOT = Path(__file__).resolve().parents[3]
 SCHEMAS = SchemaSet(ROOT / SCHEMA_DIRECTORY)
@@ -1137,3 +1143,157 @@ def test_a_used_up_budget_leaves_the_remaining_pairs_waiting_by_name(
     assert (work["done"], work["waiting"]) == (1, exploration["eligible"] - 1) and not work["complete"]
     assert exploration["frontier_truncated"] and exploration["remaining"] == work["waiting"]
     assert any(gap.startswith("attack_chain_pairs_unfinished: 0 failed and") for gap in composed["gaps"])
+
+
+def _reviewed_chain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """An accepted review of one attack chain; only its package manifests, which name no chain, are left out."""
+    entity_of: dict[str, str] = {}
+
+    def _infer(request: Any, *, timeout_seconds: int) -> ModelResult:
+        given = request.task_input["input"]
+        if request.task_input["task"] != "chain_composer":
+            chain = given["chain"]
+            return _turn_final({"chain_id": chain["chain_id"], "checks": _all_checks(chain["edges"]), "gaps": []})
+        pair = given["admitted_pairs"][0]
+        left, right = pair["from_claim_id"], pair["to_claim_id"]
+        return _turn_final({"candidates": [{
+            "objective": "one chain", "component_claim_ids": [left, right], "prerequisites": [], "rationale": "test",
+            "edges": [{"output_entity": entity_of[left], "input_entity": entity_of[right]}]}], "gaps": []})
+
+    ctx, _entities, claims, base_shard, projection, adjudications = _build_env(tmp_path, infer_fn=_infer)
+    entity_of.update({claim.claim_id: claim.affected_entities[0] for claim in claims})
+    root, attempt = ctx.run_root, ctx.receipts_root.parent
+    units, folder = attempt / "units", attempt / "out" / "claim_ledger"
+    folder.mkdir(parents=True)
+    try:
+        composed = chains.compose(ctx, projection, adjudications, out_dir=attempt / "out" / "proposals",
+                                  ledger_path=units / "compose.jsonl", stream="attack_chains.compose_candidates",
+                                  slots=None, batch_pairs=100)
+        cells, previous = dict(composed["expected_cells"]), None
+        for kind in ("refuter", "weakest_link_verifier"):
+            previous = chains.challenge(ctx, composed, previous, kind=kind, out_dir=attempt / "out" / "chains",
+                                        ledger_path=units / f"{kind}.jsonl", stream=f"attack_chains.{kind}")
+            cells.update(previous["expected_cells"])
+    finally:
+        ctx.core.close()
+    reference = previous["attack_chain_manifest"]
+    shards = [base_shard, *(units / f"{name}.jsonl" for name in ("compose", "refuter", "weakest_link_verifier"))]
+    lane = {"expected_cells": {}, "packages": {claim.package_id: claim.lane.value for claim in claims}}
+    accounting, projection, merged = stages.audit([lane], shards, 1.0, additional_cells=cells)
+    _manifest, record = chain_check.perform(root, projection, reference, SCHEMAS, RUN_ID,
+                                            projection_sha256=projection.sha256(), out_dir=folder)
+
+    def _write(name: str, value: Mapping[str, Any]) -> dict[str, str]:
+        atomic_json(folder / name, value)
+        return artifact_ref(root, folder / name)
+
+    receipt = _write("ledger-head-receipt.json",
+                     {**stages.write_ledger(merged, projection, folder), "attack_chain_check": record})
+    coverage = stages.coverage_matrix({}, [])
+    handoff = stages.build_handoff(
+        run_id=RUN_ID, manifest_sha256="1" * 64, configuration_sha256="2" * 64, projection=projection,
+        accounting=accounting, shards=stages.shard_records(root, shards), findings=(), scores=(),
+        package_manifest_sha256="3" * 64, lead_package_manifest_sha256="3" * 64,
+        coverage={**_write("coverage-matrix.json", coverage), "rows": len(coverage["rows"])}, possible=(),
+        schemas=SCHEMAS, ship_block_policy_sha256="4" * 64,
+        verification=ctx.settings.verifier_distinctness(), attack_chain_manifest=reference)
+    monkeypatch.setattr(accepted_review, "_verify_package_manifests", lambda *_args: [])
+    write_fixture_handoff(root, root / "data" / "fixture-handoffs" / "review.json", {
+        "job_id": INFERENCE_JOB_ID, "artifacts": [], "source_fingerprint": SNAPSHOT, "upstream_handoff_sha256": {},
+        "outputs": {
+            "scope.accept_manifest": {"artifact": _write("scope.json", {"manifest_sha256": "1" * 64})},
+            "publication.publish_claim_ledger": {"artifact": receipt},
+            "scoring.score_claims": {"artifact": _write("scores.json", {"scores": []})},
+            "publication.publish_handoff": {
+                "schema": accepted_review.REVIEW_SCHEMA, "artifact": _write("review.json", handoff)}}})
+    [item] = chains.read_artifact(root, reference)["items"]
+    chain = projection.to_json()["attack_chains"][item["chain_id"]]
+    checks: list[str] = []
+    verify = chains.verify_publication
+    monkeypatch.setattr(chains, "verify_publication", lambda *args, **named: checks.append("full") or verify(*args, **named))
+    config = load_config(ROOT / "appsec-review.toml", profile="copilot-dev", overlay="")
+    return SimpleNamespace(
+        root=root, full_checks=checks, shards=shards, reference=reference,
+        files={"chain": root / item["artifact"]["path"], "proposal": root / chain["proposal_artifact"]["path"],
+               "receipt": next(ctx.receipts_root.glob(f"{next(iter(previous['expected_cells']))}/attempt-*.json"))},
+        read=lambda: load_review(root, ROOT, config.job("job_remediation_planning").typed_settings.bounds),
+        gate=lambda: gate_job.build_job(repository_root=ROOT).units[0].handler(SimpleNamespace(
+            unit_root=tmp_path, job=SimpleNamespace(run_root=root, config=config.job(gate_job.JOB_ID)))))
+
+
+def test_a_later_job_reads_the_chains_by_the_recorded_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    review = _reviewed_chain(tmp_path, monkeypatch)
+    chain = review.files["chain"].relative_to(review.root).as_posix()
+    assert chain in {item["path"] for item in review.read()["bindings"]} and not review.full_checks
+
+
+def test_a_ledger_with_whole_chain_records_still_loads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    review = _reviewed_chain(tmp_path, monkeypatch)
+    compact = merge_shards(review.shards)
+    chain = json.loads(review.files["chain"].read_bytes())
+    whole = {chain["proposal"]["chain_id"]: {"proposal": chain["proposal"]},
+             **{item["challenge_id"]: {"challenge": item} for item in chain["challenges"]}}
+    old = LedgerWriter(tmp_path / "old.jsonl", "old")
+    for event in compact.events:
+        replaced = whole[event["subject_id"]] if event["kind"] in ("chain_proposed", "chain_challenged") else {}
+        old.append(EventKind(event["kind"]), event["subject_id"], {**event["body"], **replaced})
+    old.seal()
+    projection = project(merge_shards([old.path]).events)
+    [view] = projection.attack_chains.values()
+    assert canonical_json(projection.to_json()) == b"".join(projection.chunks())
+    assert projection.to_json()["attack_chains"][view.proposal.chain_id]["proposal"] == chain["proposal"]
+    assert chains.verify_publication(review.root, projection, review.reference, SCHEMAS, RUN_ID)["items"]
+    # What a new ledger leaves out is bound by its hash, so another edge does not pass for the recorded one.
+    kept = project(compact.events)
+    assert canonical_json(kept.to_json()) == b"".join(kept.chunks())
+    [edge], record = view.proposal.edges, kept.attack_chains[view.proposal.chain_id].proposal
+    [place] = [index for index, item in enumerate(edge.obligations) if item.dimension is ContinuityDimension.TEMPORAL]
+    obligation = edge.obligations[place]
+    changed = replace(obligation, evidence=tuple(
+        replace(item, reason=f"{item.reason}, but for another cause") for item in obligation.evidence))
+    other = replace(view.proposal, edges=(replace(
+        edge, obligations=(*edge.obligations[:place], changed, *edge.obligations[place + 1:])),))
+    assert obligation.evidence and changed.outcome is obligation.outcome
+    assert chains.policy.same_record(record, view.proposal) and not chains.policy.same_record(record, other)
+
+
+@pytest.mark.parametrize("name", ["chain", "proposal", "receipt"])
+def test_a_file_changed_after_the_chain_check_is_refused_and_not_checked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    review = _reviewed_chain(tmp_path, monkeypatch)
+    monkeypatch.setattr(chain_check, "checker_sha256", lambda: "0" * 64)     # not even when the full check is due
+    path = review.files[name]
+    path.write_bytes(path.read_bytes() + b" ")          # the same document, other bytes
+    with pytest.raises(IntegrityError, match=f"missing or changed after its check: .*{path.name}"):
+        review.read()
+    path.unlink()
+    with pytest.raises(IntegrityError, match=f"missing or changed after its check: .*{path.name}"):
+        review.read()
+    assert not review.full_checks
+
+
+@pytest.mark.parametrize("name", ["checker_sha256", "_schemas_sha256"])
+def test_another_checker_or_schema_repeats_the_full_chain_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    review = _reviewed_chain(tmp_path, monkeypatch)
+    monkeypatch.setattr(chain_check, name, lambda *_args: "0" * 64)
+    assert review.read()["run_id"] == RUN_ID and review.full_checks == ["full"]
+
+
+def test_the_publication_gate_checks_every_chain_in_full_despite_the_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Checked(Exception):
+        pass
+
+    review = _reviewed_chain(tmp_path, monkeypatch)
+
+    def _verify(*_args: Any, **_named: Any) -> None:
+        raise _Checked
+
+    monkeypatch.setattr(chains, "verify_publication", _verify)
+    with pytest.raises(_Checked):
+        review.gate()
+    assert review.read()["run_id"] == RUN_ID          # the record is valid for every other reader

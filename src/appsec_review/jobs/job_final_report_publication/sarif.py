@@ -78,7 +78,7 @@ def chain_manifest_items(run_root: Path, gate: Mapping[str, Any]) -> list[dict[s
     reference = gate["capabilities"]["attack_chains"]["summary"]
     if reference is None:
         return []
-    if reference not in gate["bindings"]:
+    if (reference["path"], reference["sha256"]) not in {(row["path"], row["sha256"]) for row in gate["bindings"]}:
         raise IntegrityError("attack chain manifest is not bound by the accepted gate")
     manifest = read_bound_json(run_root, reference)
     if manifest.get("schema") != "appsec-review/attack-chain-manifest/1" or manifest.get("run_id") != gate["run_id"]:

@@ -2,6 +2,53 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://appsec-review.local/schemas/inference-security-review/ledger-event.schema.json",
   "title": "Append-only, hash-chained claim-ledger event",
+  "$defs": {
+    "edge_summary": {
+      "description": "One edge without its evidence, which is in the proposal or chain artifact; sha256 is the hash of the whole edge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from_claim_id", "to_claim_id", "output_entity", "input_entity", "outcomes", "sha256"],
+      "properties": {
+        "from_claim_id": {"$ref": "chain-records.schema.json#/$defs/edge/properties/from_claim_id"},
+        "to_claim_id": {"$ref": "chain-records.schema.json#/$defs/edge/properties/to_claim_id"},
+        "output_entity": {"$ref": "chain-records.schema.json#/$defs/edge/properties/output_entity"},
+        "input_entity": {"$ref": "chain-records.schema.json#/$defs/edge/properties/input_entity"},
+        "outcomes": {"type": "array", "minItems": 5, "maxItems": 5, "items": {"$ref": "chain-records.schema.json#/$defs/outcome"}},
+        "sha256": {"$ref": "common.schema.json#/$defs/sha256"}
+      }
+    },
+    "kept_proposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["chain_id", "objective", "environment", "components", "edges", "prerequisites", "composer"],
+      "properties": {
+        "chain_id": {"$ref": "chain-records.schema.json#/$defs/proposal/properties/chain_id"},
+        "objective": {"$ref": "chain-records.schema.json#/$defs/proposal/properties/objective"},
+        "environment": {"$ref": "chain-records.schema.json#/$defs/proposal/properties/environment"},
+        "components": {"$ref": "chain-records.schema.json#/$defs/proposal/properties/components"},
+        "prerequisites": {"$ref": "chain-records.schema.json#/$defs/proposal/properties/prerequisites"},
+        "composer": {"$ref": "chain-records.schema.json#/$defs/proposal/properties/composer"},
+        "edges": {"type": "array", "minItems": 1, "maxItems": 7, "items": {"$ref": "#/$defs/edge_summary"}}
+      }
+    },
+    "kept_challenge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["challenge_id", "chain_id", "kind", "actor", "status", "request_sha256", "receipt", "edges", "independent", "gaps"],
+      "properties": {
+        "challenge_id": {"$ref": "chain-records.schema.json#/$defs/challenge/properties/challenge_id"},
+        "chain_id": {"$ref": "chain-records.schema.json#/$defs/challenge/properties/chain_id"},
+        "kind": {"$ref": "chain-records.schema.json#/$defs/challenge/properties/kind"},
+        "actor": {"$ref": "chain-records.schema.json#/$defs/challenge/properties/actor"},
+        "status": {"$ref": "chain-records.schema.json#/$defs/challenge/properties/status"},
+        "request_sha256": {"$ref": "chain-records.schema.json#/$defs/challenge/properties/request_sha256"},
+        "receipt": {"$ref": "chain-records.schema.json#/$defs/challenge/properties/receipt"},
+        "independent": {"$ref": "chain-records.schema.json#/$defs/challenge/properties/independent"},
+        "gaps": {"$ref": "chain-records.schema.json#/$defs/challenge/properties/gaps"},
+        "edges": {"type": "array", "minItems": 1, "maxItems": 7, "items": {"$ref": "#/$defs/edge_summary"}}
+      }
+    }
+  },
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -59,7 +106,9 @@
           "body": {
             "type": "object", "additionalProperties": false, "required": ["proposal", "artifact"],
             "properties": {
-              "proposal": {"$ref": "chain-records.schema.json#/$defs/proposal"},
+              "proposal": {
+                "oneOf": [{"$ref": "chain-records.schema.json#/$defs/proposal"}, {"$ref": "#/$defs/kept_proposal"}]
+              },
               "artifact": {"$ref": "chain-records.schema.json#/$defs/artifact"}
             }
           }
@@ -73,7 +122,11 @@
           "subject_id": {"$ref": "chain-records.schema.json#/$defs/challenge_id"},
           "body": {
             "type": "object", "additionalProperties": false, "required": ["challenge"],
-            "properties": {"challenge": {"$ref": "chain-records.schema.json#/$defs/challenge"}}
+            "properties": {
+              "challenge": {
+                "oneOf": [{"$ref": "chain-records.schema.json#/$defs/challenge"}, {"$ref": "#/$defs/kept_challenge"}]
+              }
+            }
           }
         }
       }
