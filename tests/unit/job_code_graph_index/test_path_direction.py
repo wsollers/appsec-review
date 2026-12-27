@@ -323,3 +323,80 @@ def test_listed_entry_points_without_a_path_are_named_as_not_assessed():
     assert gap.endswith(f", and {199 - named} more, all with declared_entry_points in the graph")
     assert named > 20 and len(gap) < 1200
     assert alt._declared_without_path(functions, set(functions)) == []
+
+
+def _named_graph(steps, sinks, weak=()):
+    """A graph of (source, target) names. An edge to a sink says what a function does; every other one is a call."""
+    names = sorted({name for step in steps for name in step})
+    at = {name: position for position, name in enumerate(names)}
+    sources, targets = array("I", [at[step[0]] for step in steps]), array("I", [at[step[1]] for step in steps])
+    marks = array("B", [chosen.edge_mark(0, free=step[1] in sinks, name_only=step in weak,
+                                          step=STEP_KEEP if step[1] in sinks else STEP_CALL) for step in steps])
+    return at, names, chosen.PathGraph(len(names), sources, targets, marks, chosen.GroupedEdges(sources, len(names)),
+                                       chosen.GroupedEdges(targets, len(names)))
+
+
+def _chosen_routes(steps, starts, sinks, *, weak=(), max_paths):
+    at, names, graph = _named_graph(steps, sinks, weak)
+    positions = sorted(at[sink] for sink in sinks)
+    selection = chosen.select_paths(
+        graph, [chosen.StartFunction((at[start],), 0, ("cpp",)) for start in starts], positions,
+        chosen.sink_distances(graph, positions), max_hops=8, max_paths=max_paths, states=10**6, states_each=1000,
+        edges=10**6)
+    return ["".join(names[position] for position in path.positions) for path in selection.paths], selection
+
+
+def test_a_route_of_known_calls_comes_before_a_shorter_one_by_name_only():
+    steps = [("a", "b"), ("b", "X"), ("a", "c"), ("c", "d"), ("d", "Y"), ("e", "b")]
+    routes, _ = _chosen_routes(steps, "ae", "XY", weak={("a", "b"), ("e", "b")}, max_paths=2)
+    assert routes == ["acdY", "ebX"]   # The start that has only the weak one keeps it.
+    routes, _ = _chosen_routes(steps, "ae", "XY", weak={("a", "b"), ("e", "b")}, max_paths=9)
+    assert sorted(routes) == ["abX", "acdY", "ebX"]
+
+
+def test_a_helper_that_every_start_reaches_does_not_hide_the_other_sinks():
+    starts = "abcdef"
+    steps = [(start, "h") for start in starts] + [("h", "H")]
+    steps += [step for start in starts for step in ((start, start + "1"), (start + "1", start + "2"),
+                                                    (start + "2", start.upper()))]
+    routes, selection = _chosen_routes(steps, starts, {"H", *starts.upper()}, max_paths=len(starts))
+    assert sum(route.endswith("hH") for route in routes) == 1
+    assert len({route[0] for route in routes}) == len(starts)
+    assert selection.partly_stored == len(starts)
+
+
+def test_a_path_is_worth_what_its_weakest_step_is():
+    cpg = _program(calls=[("handler", "warn"), ("warn", "copy_text")], entries=("handler",))
+    [call] = [edge for edge in cpg["edges"] if edge["edge_kind"] == "CALLS"
+              and edge["resolution_tier"] != "syntactic_fallback"][:1]
+    for edge in cpg["edges"]:
+        edge["resolution_tier"] = "codeql_semantic"
+    [path] = alt.find_interprocedural_paths(cpg, entrypoint_only=True)
+    assert path["resolution_tier"] == "codeql_semantic"
+    call["resolution_tier"] = "syntactic_fallback"
+    [path] = alt.find_interprocedural_paths(cpg, entrypoint_only=True)
+    assert (path["resolution_tier"], path["exact"]) == ("syntactic_fallback", False)
+
+
+def test_a_path_goes_on_into_a_closure_and_does_not_call_it_a_call(tmp_path):
+    cpg = _program(calls=[("handler", "warn"), ("warn", "copy_text")], flow=("handler", "warn"), entries=("handler",))
+    into = {node["node_id"] for node in cpg["nodes"] if node["name"] == "copy_text"}
+    [edge] = [edge for edge in cpg["edges"] if edge["edge_kind"] == "CALLS" and edge["target_id"] in into]
+    edge.update(edge_kind="REFERENCES")
+    core_root = tmp_path / "plain"
+    core_root.mkdir()
+    assert alt.find_interprocedural_paths(cpg, entrypoint_only=True) == []
+    assert _stored_paths(core_root, cpg, entrypoint_only=True, wide=True) == []
+    assert _query_core(core_root, cpg).query_call_paths(entrypoint_only=True)["results"] == []
+
+    edge["edge_subtype"] = "lambda_defined_in"
+    core = _query_core(tmp_path, cpg)
+    for arguments in ({"entrypoint_only": True}, {"source": "handler"}, {"sink": "strcpy"}):
+        paths = alt.find_interprocedural_paths(cpg, **arguments)
+        assert (("handler", "warn", "copy_text"), "unproven_flow") in _routes(cpg, paths)
+        assert core.query_call_paths(**arguments)["results"] == paths
+    [path] = alt.find_interprocedural_paths(cpg, entrypoint_only=True, wide=True)
+    assert [(hop["edge_kind"], hop.get("edge_subtype")) for hop in path["hops"][1:]] == [
+        ("REFERENCES", "lambda_defined_in"), ("FN_TO_SINK", None)]
+    assert _stored_paths(tmp_path, cpg, entrypoint_only=True, wide=True) == [path]
+    assert not path["exact"] and not list(_validator().iter_errors(path))

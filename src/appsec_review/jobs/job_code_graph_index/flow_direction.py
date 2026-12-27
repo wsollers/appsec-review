@@ -15,24 +15,46 @@ from typing import Any
 FLOW_KIND = "TAINT_STEP"
 CALL, RETURN, BOTH, UNKNOWN = "call", "return", "both", "unknown"
 FLOW_DIRECTIONS = (CALL, RETURN, BOTH, UNKNOWN)
-# What a path is worth as a claim: only calls lead to the sink; data first returns to callers; or the direction of
-# a step is not known, so nothing says that the path can happen.
+# What a path is worth as a claim: only calls lead to the sink; data first returns to callers; or nothing says that
+# the path can happen, because the direction of a step is not known or a step goes into a closure.
 PATH_KINDS = ("calls", "returns_first", "unproven_flow")
 
 # How a step changes what may follow. Steps to a sink or from an entry point record are no calls and keep the state.
 STEP_CALL, STEP_RETURN, STEP_KEEP, STEP_UNKNOWN = range(4)
 _STEPS = {CALL: STEP_CALL, RETURN: STEP_RETURN, BOTH: STEP_KEEP, UNKNOWN: STEP_UNKNOWN}
+# The reference from a function to a closure that it defines. It may run the closure, keep it for later or drop it.
+CLOSURE_KIND, CLOSURE_SUBTYPE = "REFERENCES", "lambda_defined_in"
 _KEEPING_KINDS = frozenset({"ENTRYPOINT_TO_FN", "FN_TO_SINK"})
 _IDENTIFIER = re.compile(r"[^\W\d]\w*")
 _RESULT = re.compile(r"\bcall to \S|\boutput argument\b|\[post[ -]?update\]", re.IGNORECASE)
 
 
 def step_class(edge: Mapping[str, Any]) -> int:
-    """An edge's part in a path. A data-flow step without a direction is unknown, never a call."""
+    """An edge's part in a path. A data-flow step without a direction and one into a closure are never calls."""
     kind = str(edge.get("edge_kind") or "CALLS")
+    if kind == CLOSURE_KIND:
+        return STEP_UNKNOWN
     if kind == FLOW_KIND:
         return _STEPS.get(str(edge.get("flow_direction")), STEP_UNKNOWN)
     return STEP_KEEP if kind in _KEEPING_KINDS else STEP_CALL
+
+
+def closure_step(edge: Mapping[str, Any]) -> bool:
+    return edge.get("edge_kind") == CLOSURE_KIND and edge.get("edge_subtype") == CLOSURE_SUBTYPE
+
+
+def name_only_call(edge: Mapping[str, Any]) -> bool:
+    """If only the name says that this call goes to its target.
+
+    The call linking says so for each call it made. A graph from before it did so has the same doubt about every
+    syntactic call that no other producer confirms.
+    """
+    if edge.get("edge_kind") != "CALLS":
+        return False
+    evidence = [item for item in edge.get("evidence") or () if isinstance(item, Mapping)]
+    if any("call_resolution" in item or item.get("name_only") for item in evidence):
+        return any(item.get("name_only") for item in evidence)
+    return edge.get("edge_subtype") == "syntactic_call" and edge.get("resolution_tier") == "syntactic_fallback"
 
 
 def path_kind(edges: Iterable[Mapping[str, Any]]) -> str:
@@ -114,5 +136,6 @@ class FlowCalls:
         return CALL if there else RETURN if back else UNKNOWN
 
 
-__all__ = ["BOTH", "CALL", "FLOW_DIRECTIONS", "FLOW_KIND", "PATH_KINDS", "RETURN", "STEP_CALL", "STEP_KEEP",
-           "STEP_RETURN", "STEP_UNKNOWN", "UNKNOWN", "FlowCalls", "path_kind", "reported_direction", "step_class"]
+__all__ = ["BOTH", "CALL", "CLOSURE_KIND", "CLOSURE_SUBTYPE", "FLOW_DIRECTIONS", "FLOW_KIND", "PATH_KINDS", "RETURN",
+           "STEP_CALL", "STEP_KEEP", "STEP_RETURN", "STEP_UNKNOWN", "UNKNOWN", "FlowCalls", "closure_step",
+           "name_only_call", "path_kind", "reported_direction", "step_class"]

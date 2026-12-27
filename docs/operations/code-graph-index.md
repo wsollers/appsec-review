@@ -196,10 +196,16 @@ primary graph's admissibility rules (T-5098/T-5099).
   function that made it, so a path over another caller describes no run and is not stored. `path_kind` says what a
   path is worth: `calls` (each function calls the next one), `returns_first` (the start hands data back to a
   caller, which goes on to the sink; the start itself doesn't call it), or `unproven_flow` (a step of unknown
-  direction, so nothing says that the path can happen). An unknown step counts as a call and is used only where
+  direction or into a closure, so nothing says that the path can happen). An unknown step counts as a call and is used only where
   no better one exists. The gap `alternate_cpg_flow_direction_unknown` counts these steps. Paths stored
   before these fields existed have no `path_kind` and can contain reversed steps. `query_call_paths` applies the
   same rules, also to such older graphs, where it works out the directions from the calls.
+- Paths follow the `REFERENCES` edge with the subtype `lambda_defined_in`, from a function to a closure that it
+  defines. The hop keeps this kind and subtype and is no call: the closure may run later, elsewhere or never. Paths
+  follow no other reference.
+- The tier of a path is that of its weakest step, and only a path of exact steps is `exact`. The first path of each
+  start is one of known steps if it has one within the hop limit, also if a shorter one exists: known means no call
+  linked by name alone (`name_only` in the edge's evidence), no return and no `unproven_flow` step.
 - Two producers can store one function as two nodes, for example one with the calls and one with the sinks. A
   path search, stored or live, treats all nodes of one definition as one function: same file, language and name,
   overlapping lines, and qualified names that agree. Overloads, methods of other classes and a declaration in
@@ -219,7 +225,9 @@ primary graph's admissibility rules (T-5098/T-5099).
   Starts in folders named `tools`, `scripts`, `tests`, `examples`, `samples`, `demos` or `benchmarks` (also in
   the singular) come after all others, and get at most a quarter of the room while the rest of the program has
   more sinks to show. A listed, certain function keeps its place wherever it is. If the room ends within one
-  group, it is split evenly by sender, language and folder. The gaps `path_limit`, `start_path_limit`,
+  group, it is split evenly by sender, language and folder. Each start chooses from the 64 sinks it finds first and
+  takes the one whose function, then file, has the fewest paths so far, so a helper that everything uses, such as a
+  log or an allocation, does not fill the list. The gaps `path_limit`, `start_path_limit`,
   `work_limit`, `hop_limit` and `alternate_cpg_paths_not_followed` count what was left out. Interactive
   `query_call_paths` lookups keep location order and their own limits.
 - clangd variable symbols stay non-call symbols. `REFERENCES` stays a reference; only `CALLS`

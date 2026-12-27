@@ -82,6 +82,7 @@ from appsec_review.jobs.job_code_graph_index.declared_entries import (
     declared_strength,
 )
 from appsec_review.jobs.job_code_graph_index.flow_direction import (
+    CLOSURE_KIND,
     FLOW_KIND,
     STEP_CALL,
     STEP_KEEP,
@@ -89,6 +90,8 @@ from appsec_review.jobs.job_code_graph_index.flow_direction import (
     STEP_UNKNOWN,
     UNKNOWN,
     FlowCalls,
+    closure_step,
+    name_only_call,
     path_kind,
     reported_direction,
     step_class,
@@ -1160,12 +1163,8 @@ def _qualify_nested_ts_functions(functions: list[dict[str, Any]]) -> None:
 
 
 def _combine_path_tiers(tiers: Iterable[str]) -> str:
-    tset = {t for t in tiers if t in _TIER_RANK}
-    if not tset:
-        return "syntactic_fallback"
-    if len(tset) == 1:
-        return next(iter(tset))
-    return "hybrid_fused"
+    """A path is worth no more than its weakest step."""
+    return max((tier for tier in tiers if tier in _TIER_RANK), key=_TIER_RANK.__getitem__, default="syntactic_fallback")
 
 
 def _clean_guard_dom(dom: Mapping[str, Any], default_path: str = "", fn_name: str = "") -> dict[str, Any]:
@@ -4104,7 +4103,15 @@ def _match_node_query(node: Mapping[str, Any], query: str) -> bool:
 
 
 INTERPROCEDURAL_EDGE_KINDS = frozenset({"CALLS", "TAINT_STEP", "FN_TO_SINK", "ENTRYPOINT_TO_FN"})
+_PATH_EDGE_KINDS = INTERPROCEDURAL_EDGE_KINDS | {CLOSURE_KIND}
 _UNCOUNTED_HOP_KINDS = frozenset({"ENTRYPOINT_TO_FN", "FN_TO_SINK"})
+
+
+def is_path_edge(edge: Mapping[str, Any]) -> bool:
+    """If paths follow this edge: calls, data flows, and the reference to a closure, which is marked as no call."""
+    return edge["edge_kind"] in INTERPROCEDURAL_EDGE_KINDS or closure_step(edge)
+
+
 # In a path, the nodes an edge connects, where other nodes stand for their functions.
 MOVED_ENDS = ("edge_source_id", "edge_target_id")
 
@@ -4253,13 +4260,15 @@ class _MappingCpgView:
     def _directed_edges(self) -> Iterator[tuple[str, str, Mapping[str, Any]]]:
         unmarked = [(source, target) for source, target, edge in self._edges({FLOW_KIND}) if "flow_direction" not in edge]
         if not unmarked:
-            yield from self._edges(INTERPROCEDURAL_EDGE_KINDS)
+            yield from (step for step in self._edges(_PATH_EDGE_KINDS) if is_path_edge(step[2]))
             return
         whole = self.definition_of
         calls = FlowCalls(((whole(source), whole(target)) for source, target in unmarked), lambda _node_id: ())
         for source, target, edge in self._edges({"CALLS"}):
             calls.add({**edge, "source_id": whole(source), "target_id": whole(target)})
-        for source, target, edge in self._edges(INTERPROCEDURAL_EDGE_KINDS):
+        for source, target, edge in self._edges(_PATH_EDGE_KINDS):
+            if not is_path_edge(edge):
+                continue
             if edge["edge_kind"] == FLOW_KIND and "flow_direction" not in edge:
                 edge = {**edge, "flow_direction": calls.direction(whole(source), whole(target),
                                                                   line=int(edge.get("line") or 0))}
@@ -4418,7 +4427,8 @@ class _PathNode:
 
 def _edge_mark(edge: Mapping[str, Any], target: Any) -> int:
     return edge_mark(_TIER_RANK.get(str(edge.get("resolution_tier")), 9),
-                     free=edge["edge_kind"] == "FN_TO_SINK" and target["node_kind"] == "sink", step=step_class(edge))
+                     free=edge["edge_kind"] == "FN_TO_SINK" and target["node_kind"] == "sink", step=step_class(edge),
+                     name_only=name_only_call(edge))
 
 
 class _SpilledAdjacency:
@@ -4474,7 +4484,7 @@ class _SpilledCpgView(_MappingCpgView):
         for _edge_id, handle, raw in edges.raw_items():
             edge = decode_record(raw)
             tiers[edge["resolution_tier"]] = tiers.get(edge["resolution_tier"], 0) + 1
-            if edge["edge_kind"] not in INTERPROCEDURAL_EDGE_KINDS:
+            if not is_path_edge(edge):
                 continue
             source, target = self.nodes.get(edge["source_id"]), self.nodes.get(edge["target_id"])
             if source is not None and target is not None:
@@ -4789,7 +4799,8 @@ def choose_path_chains(view: Any, chains: list[PathChain], *, entrypoint_only: b
     distance = sink_distances(graph, sinks)
     chosen = select_paths(graph, _start_functions(view, starts, distance, positions), sinks, distance,
                           max_hops=max_hops, max_paths=max_paths, states=MAX_WIDE_PATH_STATES,
-                          states_each=MAX_PATH_STATES, edges=MAX_WIDE_TRAVERSAL_EDGES)
+                          states_each=MAX_PATH_STATES, edges=MAX_WIDE_TRAVERSAL_EDGES,
+                          file_of=lambda position: view.nodes[ids[position]]["path"])
     results: list[PathChain] = []
     for path in chosen.paths:
         edges = tuple(edge_at(number) for number in path.edges)
@@ -4847,6 +4858,7 @@ def interprocedural_path_record(nodes: Mapping[str, Mapping[str, Any]], node_cha
                 "target_name": str(t_n.get("name") or ""),
                 **{key: str(edge[key]) for key in MOVED_ENDS if key in edge},
                 "edge_kind": str(edge.get("edge_kind") or "CALLS"),
+                **({"edge_subtype": edge["edge_subtype"]} if closure_step(edge) else {}),
                 **({"flow_direction": str(edge.get("flow_direction") or UNKNOWN)}
                    if edge.get("edge_kind") == FLOW_KIND else {}),
                 "resolution_tier": etier,

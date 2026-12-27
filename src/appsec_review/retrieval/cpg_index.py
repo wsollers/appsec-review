@@ -86,6 +86,8 @@ _NODE_FIELDS = ("rank", "node_id", "node_kind", "block_kind", "language", "path"
                 "function_id", "name", "is_entrypoint", "sink_class", "resolution_tier", "has_out", "has_in")
 _NODE_COLUMNS = ", ".join(f"n.{name}" for name in _NODE_FIELDS)
 _EDGE_COLUMNS = "e.edge_id, e.edge_kind, e.resolution_tier, e.line, e.guard_set, e.relation, e.position"
+# How the index stores a reference to a closure: paths follow it, but no other reference. Lookups show the real kind.
+_CLOSURE = "REFERENCES:closure"
 _LISTED = "IN (SELECT value FROM json_each(?))"
 _LANGUAGE = "COALESCE(NULLIF(n.language, ''), 'unknown')"
 
@@ -305,8 +307,9 @@ def _fill(core: "RetrievalCore", shards: Sequence[Mapping[str, Any]], database: 
           deadline: float) -> dict[str, Any]:
     """Fill the index. The graph is staged and sorted on disk: a target may have millions of edges."""
     from appsec_review.jobs.job_code_graph_index.alternate_cpg import (
-        CPG_EDGE_KINDS, INTERPROCEDURAL_EDGE_KINDS, iter_cpg_edges, iter_cpg_records, read_cpg_settings,
+        CPG_EDGE_KINDS, is_path_edge, iter_cpg_edges, iter_cpg_records, read_cpg_settings,
     )
+    from appsec_review.jobs.job_code_graph_index.flow_direction import closure_step
 
     def check_deadline() -> None:
         core._check_deadline(deadline)
@@ -389,7 +392,7 @@ def _fill(core: "RetrievalCore", shards: Sequence[Mapping[str, Any]], database: 
                 if start is None or end is None:
                     continue
                 guards = None
-                if edge["edge_kind"] in INTERPROCEDURAL_EDGE_KINDS:
+                if is_path_edge(edge):
                     has_out[start[0]] = has_in[end[0]] = 1
                     cross_language = cross_language or start[1] != end[1]
                     dominators = [{"node_id": item.get("node_id"), "branch": item.get("branch")}
@@ -398,7 +401,8 @@ def _fill(core: "RetrievalCore", shards: Sequence[Mapping[str, Any]], database: 
                         text = json.dumps(dominators)
                         guards = _key("g", text)
                         guard_texts[guards] = text
-                rows.append([ordinal, str(edge["edge_id"]), edge["edge_kind"], start[0], end[0],
+                rows.append([ordinal, str(edge["edge_id"]), _CLOSURE if closure_step(edge) else edge["edge_kind"],
+                             start[0], end[0],
                              edge.get("resolution_tier"), edge.get("line"), guards, relation, position])
             numbers = number_guard_sets(guard_texts)
             for row in rows:
@@ -692,7 +696,10 @@ class DiskCpgView:
 
     def _edges(self, node_ids: Sequence[str], direction: str, kinds: Sequence[str]) -> dict[str, list[dict[str, Any]]]:
         """Each node's edges in ``edge_id`` order. The nodes they lead to are kept for the walk."""
+        from appsec_review.jobs.job_code_graph_index.flow_direction import CLOSURE_KIND, CLOSURE_SUBTYPE
+
         near, far = ("source", "target") if direction == "forward" else ("target", "source")
+        kinds = [*kinds, _CLOSURE] if CLOSURE_KIND in kinds else kinds
         self.nodes.load(node_ids)
         rows = read_packed(
             self._database, f"e.seq, e.source, e.target, {_EDGE_COLUMNS}",
@@ -705,6 +712,8 @@ class DiskCpgView:
             edge = {"edge_id": edge_id, "edge_kind": kind, "source_id": self.nodes.at(source)["node_id"],
                     "target_id": self.nodes.at(target)["node_id"], "resolution_tier": tier, "line": line,
                     "guard_set": guard_set, "relation": relation, "position": position}
+            if kind == _CLOSURE:
+                edge.update(edge_kind=CLOSURE_KIND, edge_subtype=CLOSURE_SUBTYPE)
             found[edge[f"{near}_id"]].append(edge)
         return found
 
@@ -757,7 +766,7 @@ class DiskCpgView:
             nodes = {function: self._nodes_of(function, edges_out=forward)
                      for function in dict.fromkeys(map(self.function_of, batch))}
             found = self._edges(list(dict.fromkeys(chain.from_iterable(nodes.values()))), direction,
-                                sorted(INTERPROCEDURAL_EDGE_KINDS))
+                                sorted({*INTERPROCEDURAL_EDGE_KINDS, _CLOSURE}))
             edges = [edge for part in found.values() for edge in part]
             self._load_guard_sets(edge["guard_set"] for edge in edges)
             for edge in edges:

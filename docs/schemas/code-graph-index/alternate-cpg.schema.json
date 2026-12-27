@@ -638,6 +638,10 @@
               "edge_kind": {
                 "type": "string"
               },
+              "edge_subtype": {
+                "description": "Only of a reference: the function defines this closure and may never run it.",
+                "const": "lambda_defined_in"
+              },
               "flow_direction": {
                 "$ref": "#/$defs/flow_direction"
               },
