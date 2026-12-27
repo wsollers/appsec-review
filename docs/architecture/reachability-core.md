@@ -396,6 +396,10 @@ per item, in the order of the input. No item is ever left out.
   and that this doesn't make the place safe. The metrics count these items as `in_no_build`.
 - **A line outside every function**, such as a macro or a table: the file is in the build, so `in_no_build` isn't set. The
   answer is `unknown` with `line_not_in_a_function`, and `meaning` says that this doesn't make the place safe either.
+- **The line of a type**: the compiler writes constructors, destructors and assignments that carry the line of their class.
+  An unused copy constructor says nothing about a finding on the class. So a line that holds nothing but one-line members of
+  this kind also gets `line_not_in_a_function`. This includes the ones written by hand, because the store doesn't tell them
+  apart. An item that names such a function by its key gets that function's answer.
 - **Path and line**: the innermost function that holds the line. Template instances of one function count as that
   function, and the best answer is given. If different functions are there, for example from a macro, and their answers differ,
   the answer is `unknown` with `several_functions_match`. `matched` counts them.

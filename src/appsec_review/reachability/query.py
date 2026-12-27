@@ -186,6 +186,19 @@ class View:
         return sorted(found - {"source_file_not_compiled"}) or (self.open_calls if self.pair else []) or ["unresolved_calls"]
 
 
+def _of_a_type(program: Program, number: int) -> bool:
+    """Whether this is a constructor, destructor or assignment on a single line.
+
+    The compiler writes such members for a type, and they carry the line of the type. The store doesn't tell them from
+    those written by hand, and what calls them says nothing about the type.
+    """
+    function = program.function(number)
+    owner, separator, _ = function["name"].rpartition("::")
+    short = short_name(function["name"])
+    return function["start_line"] == function["end_line"] and bool(separator) and (
+        short.startswith("~") or function["name"].endswith("::operator=") or short == short_name(owner))
+
+
 def locate(program: Program, place: Item) -> Located:
     """The functions an item names, with their short names, or the reasons why there is none."""
     key, path, line = place.get("function"), place.get("path"), place.get("line")
@@ -202,7 +215,7 @@ def locate(program: Program, place: Item) -> Located:
     if not files:
         return [], [*incomplete, "file_not_in_program"]
     found = program.at_line(files[0], line)
-    if found:
+    if not all(_of_a_type(program, number) for number, _ in found):
         return found, []
     store = program.store
     reasons = sorted({kind for kind, in store.execute(

@@ -54937,7 +54937,7 @@
     "src/appsec_review/reachability/declared.py": "85d23ff3747e765dac741603046a7c7b3c730e15010de98f5ce656a15dd1c459",
     "src/appsec_review/reachability/export.py": "4f2425152e40ec334f015f27ad7f8e89ff54d96a376c0c514c7f9895a8cd64bd",
     "src/appsec_review/reachability/outside.py": "fc8de5d777a8947b58bcd67f37e05c0db46f6d64a93842b5a2ec84e65e9374de",
-    "src/appsec_review/reachability/query.py": "2d68d8702dc0d537f501d3aa536f170b3080e73855e5ca9fb9ff2460c90b9d66",
+    "src/appsec_review/reachability/query.py": "28411a416a2364d308eadcc616c7deda1a1ef6225a8787e72065c3da91a380a9",
     "src/appsec_review/reachability/store.py": "0514bb9092fd633aab02bd546013a6b022282bc378deab8d37e6abfff7c35535",
     "src/appsec_review/reachability/sweep.py": "a4a0d07ded164a5da1a99c0f313984b78722bb01730e3c4f9c54f1eb5ce3aa35",
     "src/appsec_review/reachability/tables.py": "f6f0d0c084cdcd02e43c6f997c9c14f93bff02a00768aa2ed562f226a1b6db2f",

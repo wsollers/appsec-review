@@ -233,6 +233,18 @@ def test_line_outside_a_function_is_told_apart_from_code_that_no_build_has(tmp_p
     assert gone["in_no_build"] and "No analysed build" in gone["meaning"]
 
 
+@pytest.mark.parametrize("name", ["a::Box::Box", "a::Box<int>::Box", "a::Box::~Box", "a::Box::operator="])
+@pytest.mark.parametrize("body", [True, False])
+def test_unused_member_that_the_compiler_wrote_says_nothing_about_its_type(tmp_path, name, body):
+    store = build(tmp_path / "s", [("dead", "dead2")], functions=[
+        Function("member", name, "box.h", 5, 5, body, False), Function("long", "a::Box::Box", "box.h", 7, 9, True, False),
+        Function("plain", "a::Box::size", "box.h", 11, 11, True, False)])
+    kind, long, plain, member = ask(store, *({"item": line, "path": "box.h", "line": line} for line in (5, 8, 11)), "member")
+    assert result(kind) == ("unknown", None, ["line_not_in_a_function"]) and not kind["in_no_build"]
+    assert long["result"] == plain["result"] == "not_reachable"
+    assert member["result"] == ("not_reachable" if body else "unknown")
+
+
 @pytest.mark.parametrize(("gap", "hidden"), [
     (Gap("callers_not_recorded", "dead", path="calls.cpp", line=4), ["dead"]),
     (Gap("callers_not_recorded", name="dead", path="calls.cpp", line=4), ["dead"]),
