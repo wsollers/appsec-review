@@ -297,6 +297,22 @@ def test_two_nodes_of_one_function_are_one_candidate_and_get_one_link() -> None:
     assert sorted(paths[edge["target_id"]] for edge in calls) == ["actor.cpp", "motor.cpp", "queue.cpp"]
 
 
+def test_instances_of_a_template_are_one_candidate() -> None:
+    text = "template <class T> struct Holder {\n  static T& Main() {\n  }\n};\n"
+    at = text.index("Main")
+    instances = []
+    for number in range(6):   # More than the limit
+        one = _second_node("holder.h", 2, f"Holder<Kind{number}>::Main")
+        instances.append({**one, "identity": f"holder.h#{number}", "location": _location("holder.h", text, at, at + 4)})
+    files = {"holder.h": text, "main.cpp": "void caller() {\n  Holder::Main();\n}\n"}
+    graph = synthesize_alternate_cpg(
+        tree_sitter_files=[_parsed("main.cpp", files["main.cpp"])], symbol_declarations=instances,
+        read_declared_source=lambda path: files[path].encode(), source_files=sorted(files))
+    nodes = {node["node_id"]: node for node in graph["nodes"]}
+    calls = [edge for edge in graph["edges"] if edge["edge_kind"] == "CALLS"]
+    assert [nodes[edge["target_id"]]["name"] for edge in calls] == ["Main"]
+
+
 def test_link_to_a_function_with_two_nodes_goes_where_the_compiler_based_tool_leads() -> None:
     files = {"a.cpp": "class Actor {\n  int get() {\n    return 1;\n  }\n};\n",
              "main.cpp": "void caller() {\n  first->get();\n}\n"}

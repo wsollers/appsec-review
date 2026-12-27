@@ -142,8 +142,27 @@ def _definitions(rows: Sequence[tuple[str, int, int, str]], nodes: Mapping[str, 
         found: dict[str, list[tuple[str, int, int, str]]] = {}
         for row in in_file:
             found.setdefault(first.get(row[3], row[3]), []).append(row)
-        groups.extend(found.values())
+        # The instances of a template, or of a file compiled with other macros, are apart in the graph, but a call
+        # names the one text they come from.
+        by_text: dict[tuple[int, int], list[tuple[str, int, int, str]]] = {}
+        for group in found.values():
+            spans = [span for row in group if (span := _text_span(nodes[row[3]])) is not None]
+            home = next((by_text[span] for span in spans if span in by_text), group)
+            if home is group:
+                groups.append(group)
+            else:
+                home.extend(group)
+            for span in spans:
+                by_text.setdefault(span, home)
     return groups
+
+
+def _text_span(node: Mapping[str, Any]) -> tuple[int, int] | None:
+    location = node.get("location")
+    if not isinstance(location, Mapping):
+        return None
+    start, end = location.get("start_byte"), location.get("end_byte")
+    return (start, end) if isinstance(start, int) and isinstance(end, int) and start < end else None
 
 
 class _Header(NamedTuple):
