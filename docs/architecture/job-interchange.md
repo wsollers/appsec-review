@@ -34,6 +34,7 @@ runs/<run_id>/
       <task>/<step>/                # Internal step execution scratch/logs/forensics
       out/<artifact_name>/          # Published files, shards, SQLite DBs, or directory clumps
       status.json                   # <16 KB summary (appsec-review/instance-status/1): terminal_status, timings, counts, gaps_file
+      .finish-started               # Empty; present once a finish began, so a repeat can rewrite sealed leftovers
       gaps.jsonl                    # Streaming appsec-review/producer-gap/1 records (O(1) memory, unbounded count)
     current -> attempt_<NNNN>       # Atomic symlink flipped ONLY when the instance completes cleanly
 ```
