@@ -102,6 +102,39 @@ def test_normalization_preserves_spans_fields_malformed_flags_and_truncation(tmp
     assert any("node limit" in gap for gap in identity.gaps)
 
 
+def _recorded_function(case_id: str) -> tuple[bytes, list[dict[str, object]]]:
+    recorded = json.loads(Path("tests/fixtures/tree_sitter_functions/parameters.json").read_text(encoding="utf-8"))
+    case = next(item for item in recorded["cases"] if item["id"] == case_id)
+    nodes = []
+    for record in case["nodes"]:
+        ordinal, field, kind, start, end = record.split(" ")
+        nodes.append(_node(ordinal=() if ordinal == "-" else tuple(map(int, ordinal.split("."))), kind=kind,
+                           field=None if field == "-" else field, start=int(start), end=int(end)))
+    return case["source"].encode(), nodes
+
+
+@pytest.mark.parametrize(("case_id", "expect_gap"), [("cpp_void_and_unnamed", True), ("cpp_method", False)])
+def test_cpp_scope_without_any_parameter_is_a_named_gap(tmp_path: Path, case_id: str, expect_gap: bool) -> None:
+    data, nodes = _recorded_function(case_id)
+    path, digest = "src/worker.cpp", hashlib.sha256(data).hexdigest()
+    scope = Scope("scope-cpp", "component:0001", "src", "source:component:0001", "src", "C++",
+                  ({"path": path, "sha256": digest, "size_bytes": len(data), "language": "C++"},))
+    _, identity, counts = normalize_scope(
+        run_root=tmp_path, target_snapshot="snapshot", scope=scope, grammar=_lock("C++", "cpp"),
+        fingerprint="f" * 64, producer={"job": "fixture"}, source_bytes={path: data},
+        artifact_path=tmp_path / "ast.jsonl", index_path=tmp_path / "ast.sqlite",
+        container_output={
+            "schema": "appsec-review/tree-sitter-container-output/1", "scope_id": scope.scope_id,
+            "language": "C++", "records": [{
+                "kind": "file", "path": path, "status": "OK", "sha256": digest, "bytes": len(data),
+                "root_has_error": False, "truncated": False, "nodes": nodes,
+            }],
+        },
+    )
+    assert counts["cfg_functions_built"] == 1
+    assert any(gap.startswith("cfg_no_parameters: ") for gap in identity.gaps) is expect_gap
+
+
 def test_resume_requires_matching_fingerprint_and_both_immutable_hashes(tmp_path: Path) -> None:
     artifact, index, metadata = tmp_path / "a.jsonl", tmp_path / "a.sqlite", tmp_path / "a.json"
     assert reusable_shard(metadata, artifact, index, "f" * 64) is None
@@ -368,6 +401,16 @@ def test_normalize_scope_rejects_malformed_container_contracts(tmp_path: Path) -
             },
             sb={"python/app.py": src},
         )
+
+
+@pytest.mark.parametrize(("case_id", "name"), [
+    ("cpp_returns_reference", "get"), ("cpp_returns_function_pointer", "pick"),
+])
+def test_projection_names_functions_inside_unlabelled_declarators(case_id: str, name: str) -> None:
+    data, nodes = _recorded_function(case_id)
+    identities = {tuple(node["ordinal_path"]): f"id:{index}" for index, node in enumerate(nodes)}  # type: ignore[arg-type]
+    projections = project(nodes, data, grammar="cpp", source_identity="src:cpp", identities=identities)
+    assert [item["written_name"] for item in projections.values() if item["category"] == "definition"] == [name]
 
 
 def test_projection_covers_declarators_kotlin_ts_exports_indirect_imports_and_name_bounds() -> None:

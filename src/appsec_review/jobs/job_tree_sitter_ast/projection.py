@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from appsec_review.jobs.job_tree_sitter_ast.cfg import C_DECLARATOR_TYPES
 from appsec_review.retrieval.syntax_contract import MAX_NAME_BYTES, SCHEMA
+
 DEFINITIONS = {
     "c": {"function_definition", "struct_specifier", "enum_specifier"},
     "cpp": {"function_definition", "class_specifier", "struct_specifier", "namespace_definition"},
@@ -83,7 +85,13 @@ def project(nodes: Sequence[Mapping[str, Any]], data: bytes, *, grammar: str,
             values = children.get(tuple(node["ordinal_path"]), ())
             match = next(((field, child) for field in fields for child in values if child.get("field") == field), None)
             if match is None:
-                return next((child for child in values if child["type"] in IDENTIFIERS), None)
+                # Reference and parenthesized declarators carry no field on the declarator inside them.
+                inner = None if node["type"] not in C_DECLARATOR_TYPES else next(
+                    (child for child in reversed(values) if child["type"] in C_DECLARATOR_TYPES), None)
+                if inner is None:
+                    return next((child for child in values if child["type"] in IDENTIFIERS), None)
+                node, fields = inner, ("declarator", "name")
+                continue
             field, found = match
             if field != "declarator" or found["type"] in IDENTIFIERS:
                 return found

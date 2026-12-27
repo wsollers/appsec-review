@@ -539,6 +539,7 @@ def normalize_scope(*, run_root: Path, target_snapshot: str, scope: Scope, gramm
     gaps = [f"{item.get('path')}: {item.get('reason')}" for item in scope.exclusions]
     diagnostics = files_parsed = bytes_parsed = nodes_parsed = 0
     cfg_functions_built = cfg_nodes_emitted = cfg_edges_emitted = cfg_guards_classified = 0
+    cfg_functions_with_parameters = 0
     cfg_partial_functions = cfg_truncated_functions = cfg_unmodeled_constructs = 0
     cfg_languages_set: set[str] = set()
     cfg_file_results: list[FileCfgResult] = []
@@ -655,6 +656,7 @@ def normalize_scope(*, run_root: Path, target_snapshot: str, scope: Scope, gramm
             if file_cfg.functions:
                 cfg_languages_set.add(file_cfg.language)
             cfg_functions_built += len(file_cfg.functions)
+            cfg_functions_with_parameters += sum(bool(fn.parameters) for fn in file_cfg.functions)
             cfg_nodes_emitted += file_cfg.total_nodes
             cfg_edges_emitted += file_cfg.total_edges
             cfg_guards_classified += file_cfg.total_guards
@@ -921,6 +923,9 @@ def normalize_scope(*, run_root: Path, target_snapshot: str, scope: Scope, gramm
         gaps.extend(f"{path}: container omitted accepted file" for path in missing)
         for path in missing:
             builder.add_coverage(path, "unavailable", f"{path}: container omitted accepted file")
+        if grammar.grammar in {"c", "cpp"} and cfg_functions_built and not cfg_functions_with_parameters:
+            gaps.append(f"cfg_no_parameters: none of the {cfg_functions_built} {scope.language} functions in this "
+                        "scope has a named parameter; it has no argument-to-parameter links")
         jsonl_writer.write_sorted(artifact_path)
 
     sha256 = builder.build()
