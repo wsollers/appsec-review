@@ -13,9 +13,9 @@ usage() {
 usage: scripts/configure-wsl-cache-limit.sh [--unit-dir DIR] [--env-file FILE] [--check]
 
 Install, update or remove the service that trims the WSL disk cache to APPSEC_REVIEW_WSL_CACHE_LIMIT (whole
-gibibytes, for example 12G) in deploy/dagster/.env. It trims only while Windows containers run or less than an
-eighth of the Windows memory is free, and always when it cannot find that out. An unset value removes the
-service. Trimming clean cache loses no data; later reads come from disk again.
+gibibytes, for example 12G) in deploy/dagster/.env. It trims only while less than an eighth of the Windows
+memory is free, or less than a quarter while Windows containers run, and always when it cannot find that out. An
+unset value removes the service. Trimming clean cache loses no data; later reads come from disk again.
 
   --check   Exit 0 when the installed service matches the setting, 1 when it does not
 USAGE
@@ -66,7 +66,9 @@ powershell=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
 query='$ErrorActionPreference = "Stop"
 $os = Get-CimInstance Win32_OperatingSystem -Property FreePhysicalMemory, TotalVisibleMemorySize
 $containers = @(Get-Process | Where-Object ProcessName -eq CExecSvc).Count
-if ($containers -or $os.FreePhysicalMemory * 8 -lt $os.TotalVisibleMemorySize) { "needed" } else { "spare" }'
+$share = if ($containers) { 4 } else { 8 }
+if ($os.FreePhysicalMemory * $share -lt $os.TotalVisibleMemorySize) { "needed" }
+elseif ($containers) { "watch" } else { "spare" }'
 
 excess_kib() {
   cached=0 shared=0
@@ -76,10 +78,9 @@ excess_kib() {
   echo $(( cached - shared - limit_kib ))
 }
 
-windows_has_spare_memory() {
-  answer=$(cd /mnt/c/Windows && timeout -k 5 20 "$powershell" -NoProfile -NonInteractive -Command "$query" \
-    </dev/null 2>/dev/null | tr -d '[:space:]')
-  [ "$answer" = spare ]
+windows_memory() {
+  (cd /mnt/c/Windows && timeout -k 5 20 "$powershell" -NoProfile -NonInteractive -Command "$query" \
+    </dev/null 2>/dev/null) | tr -d '[:space:]'
 }
 
 # The top cgroup covers all page cache, whichever cgroup it is charged to. The kernel refuses the write when it
@@ -96,7 +97,11 @@ while :; do
   excess=$(excess_kib)
   pause=10
   if [ "$excess" -gt 0 ]; then
-    if windows_has_spare_memory; then pause=30; else trim "$excess"; fi
+    case "$(windows_memory)" in
+      spare) pause=30 ;;
+      watch) ;; # A container can grow quickly, so ask again soon.
+      *) trim "$excess" ;;
+    esac
   fi
   sleep "$pause"
 done

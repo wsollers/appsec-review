@@ -291,7 +291,7 @@ def run_git_indexed(
         return [fn(git_runner, index, item) for index, item in enumerate(items)]
     workers = _parallel_worker_budget(git_runner, len(items), max_workers)
     if workers <= 1:
-        with git_runner.batch_scope():
+        with host_sizing.held(workers), git_runner.batch_scope():
             return [fn(git_runner, index, item) for index, item in enumerate(items)]
     work_queue: queue.Queue[tuple[int, _T]] = queue.Queue()
     for index, item in enumerate(items):
@@ -314,7 +314,8 @@ def run_git_indexed(
                     stop.set()
                     raise
 
-    with PublicationThreadPoolExecutor(max_workers=workers, thread_name_prefix="git-batch") as pool:
+    with (host_sizing.held(workers),
+          PublicationThreadPoolExecutor(max_workers=workers, thread_name_prefix="git-batch") as pool):
         futures = [pool.submit(_worker) for _ in range(workers)]
         for future in futures:
             future.result()

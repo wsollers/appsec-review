@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import runpy
+import threading
 import time
 
 import pytest
@@ -28,10 +29,56 @@ class Machine:
     def read(self) -> Room:
         return self.room
 
+    def forget(self) -> None:
+        pass
 
-def _dispatcher(machine, folder=None):
-    return Dispatcher(CapacitySettings(), machine=machine, clock=lambda: 1000.0, log=lambda event: None,
-                      shared=folder)
+    def sample(self) -> None:
+        pass
+
+
+class RecentReading(Machine):
+    """Keeps its last reading until it is told to forget it."""
+
+    seen: Room | None = None
+
+    def read(self) -> Room:
+        self.seen = self.seen or self.room
+        return self.seen
+
+    def forget(self) -> None:
+        self.seen = None
+
+
+class Clock:
+    now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _dispatcher(machine, folder=None, clock=lambda: 1000.0):
+    return Dispatcher(CapacitySettings(), machine=machine, clock=clock, log=lambda event: None, shared=folder)
+
+
+def _use(monkeypatch, current):
+    monkeypatch.setattr(host_sizing, "usable_processors", lambda: 16)
+    monkeypatch.setattr(host_sizing, "usable_memory", lambda: 47 * GIB)
+    monkeypatch.setattr(capacity, "dispatcher", lambda: current)
+    return current
+
+
+def _readers():
+    return host_sizing.workers("shard-readers", READER_PROCESSES, 100, fixed=4)
+
+
+def _threads_of_a_pool():
+    """How many of eight tasks a pool runs at once; every task lasts until all have been handed in."""
+    go = threading.Event()
+    with capacity.CapacityExecutor(host_sizing.slots("checks", READER_PROCESSES, fixed=4)) as pool:
+        for _ in range(8):
+            pool.submit(go.wait, 5)
+        go.set()
+    return pool.peak_live
 
 
 @pytest.fixture(autouse=True)
@@ -86,6 +133,86 @@ def test_two_processes_do_not_both_plan_for_the_same_free_room(monkeypatch, tmp_
         monkeypatch.setattr(capacity, "dispatcher", lambda current=current: current)
         counts.append(host_sizing.workers("shard-readers", READER_PROCESSES, 100, fixed=4))
     assert counts == [8, 1]
+
+
+def test_many_quick_pools_in_a_row_all_get_their_full_size(monkeypatch):
+    _use(monkeypatch, _dispatcher(Machine(4 * GIB, 16.0)))
+    counts = []
+    for _ in range(58):
+        with host_sizing.held(count := _readers()):
+            counts.append(count)
+    assert counts == [8] * 58
+    assert [_threads_of_a_pool() for _ in range(58)] == [8] * 58
+
+
+@pytest.mark.parametrize("processes", [1, 2])
+def test_a_pool_counts_until_it_is_closed_also_for_other_processes(monkeypatch, tmp_path, processes):
+    clock, machine = Clock(), Machine(4 * GIB, 16.0)
+    first = _dispatcher(machine, tmp_path, clock)
+    second = _dispatcher(machine, tmp_path, clock) if processes == 2 else first
+    _use(monkeypatch, first)
+    with host_sizing.held(_readers()):
+        _use(monkeypatch, second)
+        clock.now += 4
+        assert second.free_room() == Room(0, 8.0)
+        with host_sizing.held(_readers()):
+            assert _threads_of_a_pool() == 1
+    clock.now += 0.5
+    assert second.free_room() == Room(4 * GIB, 16.0)
+    # Without a close, as after the death of the process, a pool counts for five seconds.
+    _use(monkeypatch, first)
+    _readers()
+    clock.now += 4.9
+    assert second.free_room() == Room(0, 8.0)
+    clock.now += 0.2
+    assert second.free_room() == Room(4 * GIB, 16.0)
+
+
+@pytest.mark.parametrize("processes", [1, 2])
+def test_what_a_closed_pool_still_holds_is_measured_at_once(monkeypatch, tmp_path, processes):
+    clock, machine = Clock(), RecentReading(4 * GIB, 16.0)
+    first = _dispatcher(machine, tmp_path, clock)
+    second = _dispatcher(machine, tmp_path, clock) if processes == 2 else first
+    _use(monkeypatch, first)
+    with host_sizing.held(_readers()):
+        assert second.free_room().memory_bytes == 0
+        machine.room = Room(1 * GIB, 16.0)
+    clock.now += 0.5
+    assert second.free_room().memory_bytes == 1 * GIB
+
+
+def test_a_pool_that_fails_gives_its_room_back(monkeypatch):
+    current = _use(monkeypatch, _dispatcher(Machine(4 * GIB, 16.0)))
+    with pytest.raises(KeyboardInterrupt), host_sizing.held(_readers()):
+        raise KeyboardInterrupt
+    assert current.free_room() == Room(4 * GIB, 16.0)
+    with pytest.raises(ZeroDivisionError), capacity.CapacityExecutor(
+            host_sizing.slots("checks", READER_PROCESSES, fixed=4)) as pool:
+        pool.submit(lambda: 1 / 0).result(5)
+    assert current.free_room() == Room(4 * GIB, 16.0)
+
+
+@pytest.mark.parametrize("results", [1, 3])
+def test_a_batch_pool_gives_its_room_back_when_it_is_done_or_abandoned(monkeypatch, results):
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg
+
+    current = _use(monkeypatch, _dispatcher(Machine(0, 16.0)))
+    count = _readers()
+    values = alternate_cpg._in_batches("edge-groups", iter, [[1], [2], [3]], None, count)
+    assert [next(values) for _ in range(results)] == [1, 2, 3][:results]
+    assert current.free_room().memory_bytes == -READER_PROCESSES.worker_bytes
+    values.close()
+    assert current.free_room() == Room(0, 16.0)
+
+
+def test_a_promise_ends_in_time_after_the_clock_was_set_back(monkeypatch):
+    clock = Clock()
+    current = _use(monkeypatch, _dispatcher(Machine(4 * GIB, 16.0), clock=clock))
+    _readers()
+    clock.now = 10.0
+    assert current.free_room().memory_bytes == 0
+    clock.now = 15.5
+    assert current.free_room().memory_bytes == 4 * GIB
 
 
 def test_the_checked_shards_are_the_same_for_every_worker_count(monkeypatch, tmp_path):

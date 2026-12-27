@@ -15,7 +15,8 @@ read figures but no memory per step, so every memory figure below is an assumpti
 """
 from __future__ import annotations
 
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -132,7 +133,7 @@ def usable_memory(cgroup_root: Path = Path("/sys/fs/cgroup"),
 
 
 def _idle_processors(room: Room, cpus: int) -> float | None:
-    """The dispatcher needs two readings for this; until then the load average stands in."""
+    """Where the dispatcher can't measure this, the load average stands in."""
     if room.processors is not None:
         return room.processors
     try:
@@ -145,7 +146,9 @@ def _decide(current: Dispatcher, kind: Kind, live: int, waiting: int, worker_byt
             ceiling: int | None) -> tuple[Sizing, dict[str, Any]]:
     from appsec_review.runtime.oom_guard import is_reduced_concurrency_enabled
 
-    room, cpus, total = current.free_room(), usable_processors(), usable_memory()
+    # A single item gets one worker whatever the reading says, so it does not wait for a new one.
+    room = current.free_room(sample_processors=live + waiting > 1)
+    cpus, total = usable_processors(), usable_memory()
     idle = _idle_processors(room, cpus)
     reduced = is_reduced_concurrency_enabled()
     if reduced:
@@ -171,11 +174,34 @@ def _log(pool: str, details: dict[str, Any]) -> None:
         _write_event({"pool": pool, **details}, event=EVENT)
 
 
+class _Workers(int):
+    """A worker count that is also the owner of its pool's promise."""
+
+    _dispatcher: Dispatcher
+
+    def close(self) -> None:
+        self._dispatcher.release(self)
+
+
+@contextmanager
+def held(count: int) -> Iterator[None]:
+    """Around the work of a pool sized by ``workers``: gives its memory and processors back at the end.
+
+    Leave it only after the pool's workers have ended. Without it they stay counted for a few seconds more.
+    """
+    try:
+        yield
+    finally:
+        if isinstance(count, _Workers):
+            count.close()
+
+
 def workers(pool: str, kind: Kind, waiting: int, *, fixed: int, worker_bytes: int | None = None,
             ceiling: int | None = None) -> int:
     """A count for a pool that keeps its size: many short items, or workers that hold something.
 
-    ``fixed`` is the count without a dispatcher, as in unit tests and one-off tools.
+    ``fixed`` is the count without a dispatcher, as in unit tests and one-off tools. Do the work inside
+    ``held(count)``.
     """
     from appsec_review.runtime.capacity import dispatcher
 
@@ -189,9 +215,11 @@ def workers(pool: str, kind: Kind, waiting: int, *, fixed: int, worker_bytes: in
     if waiting <= 1:
         return 1
     sizing, details = _decide(current, kind, 0, waiting, worker_bytes, ceiling)
-    current.promise(sizing.memory_bytes, sizing.workers * kind.cores)
+    chosen = _Workers(sizing.workers)
+    chosen._dispatcher = current
+    current.promise(sizing.memory_bytes, sizing.workers * kind.cores, chosen)
     _log(pool, details)
-    return sizing.workers
+    return chosen
 
 
 def one_worker(pool: str, kind: Kind, waiting: int, reason: str) -> int:
@@ -201,44 +229,56 @@ def one_worker(pool: str, kind: Kind, waiting: int, reason: str) -> int:
     return 1
 
 
+class _PoolSlots:
+    """What ``slots`` returns; the executor calls ``close`` once its threads have ended."""
+
+    def __init__(self, current: Dispatcher, pool: str, kind: Kind, worker_bytes: int | None,
+                 ceiling: int | None) -> None:
+        self._dispatcher, self._pool, self._kind = current, pool, kind
+        self._worker_bytes, self._ceiling = worker_bytes, ceiling
+        self._lock = threading.Lock()
+        self._promised, self._promised_until = 0, 0.0
+        self._logged, self._logged_at = 0, 0.0
+
+    def __call__(self, live: int, waiting: int) -> int:
+        from appsec_review.runtime.capacity import _PROMISE_SECONDS
+
+        sizing, details = _decide(self._dispatcher, self._kind, live, waiting, self._worker_bytes, self._ceiling)
+        now = time.monotonic()
+        with self._lock:
+            if now >= self._promised_until:
+                self._promised = live
+            # Only a worker more than before needs room; one that follows a finished task has it already.
+            starts = live < sizing.workers and live + 1 > self._promised
+            if starts:
+                self._promised, self._promised_until = live + 1, now + _PROMISE_SECONDS
+            # While tasks are still being handed in, the count is only the number of tasks so far.
+            report = sizing.limited_by != "work" and (
+                not self._logged or (sizing.workers != self._logged and now - self._logged_at >= _LOG_SECONDS))
+            if report:
+                self._logged, self._logged_at = sizing.workers, now
+        if starts:
+            self._dispatcher.promise(sizing.memory_bytes // sizing.workers, self._kind.cores, self)
+        if report:
+            _log(self._pool, details)
+        return sizing.workers
+
+    def close(self) -> None:
+        self._dispatcher.release(self)
+
+
 def slots(pool: str, kind: Kind, *, fixed: int, worker_bytes: int | None = None,
           ceiling: int | None = None) -> Slots:
     """The size of a ``CapacityExecutor``: asked for again before each task and every second.
 
     A pool that runs for minutes so follows what other steps on the machine start and finish.
     """
-    from appsec_review.runtime.capacity import _PROMISE_SECONDS, dispatcher
+    from appsec_review.runtime.capacity import dispatcher
 
     current = dispatcher()
     if current is None:
         return lambda live, waiting: fixed
-    lock = threading.Lock()
-    promised, promised_until = 0, 0.0
-    logged, logged_at = 0, 0.0
-
-    def allowed(live: int, waiting: int) -> int:
-        nonlocal promised, promised_until, logged, logged_at
-        sizing, details = _decide(current, kind, live, waiting, worker_bytes, ceiling)
-        now = time.monotonic()
-        with lock:
-            if now >= promised_until:
-                promised = live
-            # Only a worker more than before needs room; one that follows a finished task has it already.
-            starts = live < sizing.workers and live + 1 > promised
-            if starts:
-                promised, promised_until = live + 1, now + _PROMISE_SECONDS
-            # While tasks are still being handed in, the count is only the number of tasks so far.
-            report = sizing.limited_by != "work" and (
-                not logged or (sizing.workers != logged and now - logged_at >= _LOG_SECONDS))
-            if report:
-                logged, logged_at = sizing.workers, now
-        if starts:
-            current.promise(sizing.memory_bytes // sizing.workers, kind.cores)
-        if report:
-            _log(pool, details)
-        return sizing.workers
-
-    return allowed
+    return _PoolSlots(current, pool, kind, worker_bytes, ceiling)
 
 
 @dataclass(frozen=True, slots=True)

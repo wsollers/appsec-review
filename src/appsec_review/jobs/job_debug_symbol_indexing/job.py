@@ -1906,15 +1906,16 @@ def _extract_scoped(unit: UnitContext, lane: str, reader_identity: str, extracto
             return
         workers = _effective_extraction_workers(len(tasks))
         if workers <= 1:
-            for art, cand in tasks:
-                key = (art["artifact_identity"], cand["artifact_identity"] if cand else None)
-                outcome = _invoke_reader(art, cand)
-                prefetched[key] = outcome
-                ckey = _content_key(art, cand)
-                if ckey is not None and _can_share_extraction(*outcome):
-                    shared_extractions[ckey] = (outcome[0], [dict(att) for att in outcome[1]])
+            with host_sizing.held(workers):
+                for art, cand in tasks:
+                    key = (art["artifact_identity"], cand["artifact_identity"] if cand else None)
+                    outcome = _invoke_reader(art, cand)
+                    prefetched[key] = outcome
+                    ckey = _content_key(art, cand)
+                    if ckey is not None and _can_share_extraction(*outcome):
+                        shared_extractions[ckey] = (outcome[0], [dict(att) for att in outcome[1]])
             return
-        with ThreadPoolExecutor(max_workers=workers) as pool:
+        with host_sizing.held(workers), ThreadPoolExecutor(max_workers=workers) as pool:
             futures = [
                 (
                     art,

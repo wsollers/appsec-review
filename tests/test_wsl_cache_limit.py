@@ -51,8 +51,9 @@ def test_only_the_excess_is_reclaimed_unless_windows_has_memory_to_spare(tmp_pat
     assert _one_pass(tmp_path, cached_gib=7, windows=windows) == (3 * GIB * 1024, False, 10)
 
 
-def test_the_cache_stays_while_windows_has_memory_to_spare(tmp_path):
-    assert _one_pass(tmp_path, cached_gib=7, windows="printf 'spare\\r\\n'") == (0, False, 30)
+@pytest.mark.parametrize("answer, pause", [("spare", 30), ("watch", 10)])
+def test_the_cache_stays_while_windows_has_memory_to_spare(tmp_path, answer, pause):
+    assert _one_pass(tmp_path, cached_gib=7, windows=f"printf '{answer}\\r\\n'") == (0, False, pause)
 
 
 @pytest.mark.parametrize("sizes", [{"cached_gib": 4}, {"cached_gib": 7, "shared_gib": 3}])
