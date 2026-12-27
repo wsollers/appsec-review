@@ -18,6 +18,7 @@ from .packed import CODES, ROOTS
 from .reverse import Node, Program, Reverse, Walk, grade, walk
 from .source_graph import SourceProgram
 
+_OTHER_NAMES = 5
 FOUND, INLINED, MAYBE_INLINED, ABSENT, UNKNOWN = "found", "inlined", "maybe_inlined", "absent", "unknown"
 
 
@@ -75,7 +76,25 @@ class _BinaryView:
         return self.short(node) in self.context.library_names
 
     def describe(self, node: Node) -> dict:
-        return {"binary": self.program.ids[node[0]], "function": qualified(self.program.name(node)), "rva": abs(node[1])}
+        graph = self.program.graphs[node[0]]
+        name = qualified(graph.name_of(node[1]))
+        others = [item for item in graph.shared_names(node[1]) if item != name]
+        return {"binary": self.program.ids[node[0]], "function": name, "rva": abs(node[1]),
+                **({"other_functions_at_address": others[:_OTHER_NAMES], "other_function_count": len(others)} if others else {})}
+
+    def closest(self, number: int, name: str, root: str) -> list[int]:
+        """Addresses of ``name``: those compiled from the library's folder, else those with exactly this name, else all."""
+        graph = self.program.graphs[number]
+        rows = graph.names_like(name)
+        exact = {rva for rva, full in rows if qualified(full) == name}
+        folder = f"/{root.casefold().removeprefix('outside/')}/" if root else ""
+        ranks: dict[int, int] = {}
+        for rva, _full in rows:
+            paths = graph.store.execute("SELECT s.path FROM function f JOIN module_source s ON s.module=f.module WHERE f.rva=?", (rva,))
+            own = bool(folder) and any(folder in "/" + path.replace("\\", "/").casefold() for (path,) in paths)
+            ranks[rva] = 0 if own else 1 if rva in exact else 2
+        best = min(ranks.values(), default=0)
+        return [rva for rva, rank in ranks.items() if rank == best]
 
     def nodes(self, name: str) -> Iterable[Node]:
         wanted = qualified(name)
@@ -186,9 +205,8 @@ class Analyzer:
         seeds: list[tuple[Node, str]] = []
         where: dict[str, str] = {}
         for name in task.functions:
-            addresses = graph.functions_named(name)
-            own = [item for item in addresses if self.binary_view.library((number, item))]
-            seeds += (((number, item), "direct") for item in own or addresses)
+            addresses = self.binary_view.closest(number, name, task.root)
+            seeds += (((number, item), "direct") for item in addresses)
             hosts = graph.inline_hosts(name)
             seeds += (((number, item), INLINE) for item in hosts)
             if addresses:
@@ -259,24 +277,18 @@ class Analyzer:
     def _trace(self, lists: Reverse, view: _BinaryView | _SourceView, seeds: Sequence[tuple[Node, str]],
                entries: Mapping[Node, set[str]], entry_callers: Mapping[Node, set[str]]) -> dict:
         found = walk(lists, seeds)
-        weak, via, data = found.weak, found.via, lists.data
-        apart = {CODES[kind] for kind in (INLINE, INFERRED, "import")}
-        inside = bytearray(lists.size)
-        first: list[int] = []
-        for number in found.order:
-            following = via[number]
-            if following >= 0 and not inside[following]:
-                continue
-            if data[number] or view.library(lists.node(number)) or following < 0 and found.kind[number] not in apart:
-                inside[number] = 1
-            else:
-                first.append(number)
+        answer = attacker_input(entries, entry_callers, found, lambda node: view.describe(node)["function"])
+        inside, first = self._borders(found, view)
+        shared = found.skipped and not first
+        if shared:
+            found = walk(lists, seeds, folded=True)
+            inside, first = self._borders(found, view)
+        weak, data = found.weak, lists.data
 
         def nearest(number: int) -> tuple[int, int]:
             return weak[number], number
 
         first.sort(key=nearest)
-        answer = attacker_input(entries, entry_callers, found, lambda node: view.describe(node)["function"])
         inputs = [lists.number(node) for node in answer.nodes]
         ends = [number for number in found.ends if not inside[number] and not data[number]]
         roots = sorted((number for number in lists.starts if found.kind[number] and not inside[number]), key=nearest)
@@ -293,13 +305,30 @@ class Analyzer:
         return {"functions_walked": len(found.order) - sum(map(data.__getitem__, found.order)), "edges": dict(sorted(found.edges.items())),
                 "first_callers": [{**view.describe(node), "uncertain_steps": weak[number]}
                                   for node, number in zip(nodes[:10], first, strict=False)],
-                "first_caller_count": len(first), "callers": sorted({view.short(node) for node in nodes}),
+                "first_caller_count": len(first), "shared_address_only": bool(shared and first), "callers": sorted({view.short(node) for node in nodes}),
                 "program_starts": len(roots), "ends_without_caller": len(ends),
                 "reached_in": self._reached_in(found, inside) if lists is self.binary_lists else {},
                 "input": {"verdict": answer.verdict, "reason": answer.reason, "entries": answer.entries[:10], "entry_count": len(answer.entries),
                           "returned_to": answer.returned_to[:10], "local_entries": answer.local[:10]},
                 "paths": [self._path(view, found, number, kind) for number, kind in islice(targets.items(), limit)],
                 "paths_found": total, "paths_not_written": max(0, total - limit)}
+
+    @staticmethod
+    def _borders(found: Walk, view: _BinaryView | _SourceView) -> tuple[bytearray, list[int]]:
+        """Which nodes belong to the library, and the first functions outside of it."""
+        lists = found.lists
+        apart = {CODES[kind] for kind in (INLINE, INFERRED, "import")}
+        inside = bytearray(lists.size)
+        first: list[int] = []
+        for number in found.order:
+            following = found.via[number]
+            if following >= 0 and not inside[following]:
+                continue
+            if lists.data[number] or view.library(lists.node(number)) or following < 0 and found.kind[number] not in apart:
+                inside[number] = 1
+            else:
+                first.append(number)
+        return inside, first
 
     def _reached_in(self, found: Walk, inside: bytearray) -> dict[str, int]:
         """Functions outside the library per binary."""

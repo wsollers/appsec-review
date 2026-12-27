@@ -20,7 +20,7 @@ _UNSURE = frozenset(("inferred", "ambiguous"))
 
 
 def _has_path(trace: Mapping | None, *, source: bool = False) -> bool:
-    if not trace or not trace["first_caller_count"]:
+    if not trace or not trace["first_caller_count"] or trace["shared_address_only"]:
         return False
     return not source or any(path["weakest_edge"] not in _UNSURE for path in trace["paths"])
 
@@ -97,7 +97,7 @@ def _patch_limits(patch: Mapping) -> Iterable[tuple[int, str]]:
 
 
 def _best_edge(trace: Mapping) -> str:
-    order = ("direct", "import", "code_graph", "name", "table", "ambiguous", "inferred")
+    order = ("direct", "import", "code_graph", "name", "table", "ambiguous", "inferred", "folded")
     return min((path["weakest_edge"] for path in trace["paths"]), key=order.index, default="inferred")
 
 

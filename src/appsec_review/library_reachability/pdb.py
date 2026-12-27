@@ -5,6 +5,7 @@ Paths that the PDB records are evidence; they are never opened.
 """
 from __future__ import annotations
 
+from array import array
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 import mmap
@@ -16,6 +17,9 @@ _PROCEDURES = frozenset((0x1110, 0x110F, 0x1147, 0x1146))
 _DATA = frozenset((0x110D, 0x110C))
 _PUBLIC, _INLINE = 0x110E, 0x114D
 _FASTLINK = 0x494E494D
+_ARRAY, _STRUCTURES, _MODIFIER, _POINTER = 0x1503, (0x1504, 0x1505), 0x1001, 0x1002
+_FORWARD = 0x80
+_NUMBERS = {0x8000: "<b", 0x8001: "<h", 0x8002: "<H", 0x8003: "<i", 0x8004: "<I", 0x8009: "<q", 0x800A: "<Q"}
 
 
 class PdbError(ValueError):
@@ -42,7 +46,7 @@ class Procedure:
 @dataclass(slots=True)
 class ModuleSymbols:
     procedures: list[Procedure] = field(default_factory=list)
-    data: list[tuple[int, int, str]] = field(default_factory=list)
+    data: list[tuple[int, int, int, str]] = field(default_factory=list)  # segment, offset, type, name
     inlined: set[tuple[int, int, int]] = field(default_factory=set)  # caller segment, caller offset, function id
 
 
@@ -155,8 +159,8 @@ class Pdb:
                 result.procedures.append(Procedure(segment, offset, size, _name(raw, at + 35, end)))
                 current = segment, offset
             elif kind in _DATA:
-                offset, segment = struct.unpack_from("<IH", raw, at + 4)
-                result.data.append((segment, offset, _name(raw, at + 10, end)))
+                item, offset, segment = struct.unpack_from("<IIH", raw, at)
+                result.data.append((segment, offset, item, _name(raw, at + 10, end)))
             elif kind == _INLINE and current is not None:
                 result.inlined.add((*current, struct.unpack_from("<I", raw, at + 8)[0]))
         return result
@@ -180,6 +184,50 @@ class Pdb:
             if number in wanted and kind in (0x1601, 0x1602):
                 names[number] = _name(raw, at + 8, end)
         return names
+
+
+    def type_sizes(self, wanted: set[int]) -> dict[int, int]:
+        """Bytes that an object of each type takes. A type whose size isn't recorded is left out."""
+        raw = self.stream(2)
+        if len(raw) < 56 or not wanted:
+            return {}
+        header_size, first = struct.unpack_from("<II", raw, 4)
+        offsets = array("I")
+        at, size, length_at = header_size, len(raw), struct.Struct("<H").unpack_from
+        while at + 4 <= size:
+            offsets.append(at)
+            at += 2 + max(2, length_at(raw, at)[0])
+
+        def size_of(item: int) -> int:
+            for _ in range(8):
+                if item < first:
+                    return 8 if item else 0  # a simple type: never holds more than one address
+                if item - first >= len(offsets):
+                    return 0
+                at = offsets[item - first]
+                kind, = length_at(raw, at + 2)
+                if kind == _POINTER:
+                    return 8
+                if kind != _MODIFIER:
+                    if kind == _ARRAY:
+                        return _number(raw, at + 12)
+                    if kind in _STRUCTURES and not length_at(raw, at + 6)[0] & _FORWARD:
+                        return _number(raw, at + 20)
+                    return 0
+                item, = struct.unpack_from("<I", raw, at + 4)
+            return 0
+
+        found = {item: size_of(item) for item in wanted}
+        return {item: size for item, size in found.items() if size > 0}
+
+
+def _number(raw: bytes, at: int) -> int:
+    """A numeric leaf: small values as they are, others behind their format."""
+    value, = struct.unpack_from("<H", raw, at)
+    if value < 0x8000:
+        return value
+    form = _NUMBERS.get(value)
+    return struct.unpack_from(form, raw, at + 2)[0] if form else 0
 
 
 def _records(raw: bytes, at: int) -> Iterator[tuple[int, int, int]]:

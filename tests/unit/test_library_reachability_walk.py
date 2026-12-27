@@ -53,7 +53,7 @@ def _program(random_: random.Random, folder: Path, size: int) -> Context:
             nodes = [*functions, *(-at for at in tables)]
             random_.shuffle(nodes)
             store.executemany("INSERT OR IGNORE INTO edge VALUES(?,?,?)",
-                              _edges(random_, nodes, ("direct", "direct", "inline", "table", "inferred"), size * random_.choice((1, 2, 5))))
+                              _edges(random_, nodes, ("direct", "direct", "inline", "table", "inferred", "folded"), size * random_.choice((1, 2, 5))))
             store.executemany("INSERT OR IGNORE INTO export VALUES(?,?)",
                               ((f"api{random_.randrange(size)}", random_.choice(functions)) for _ in range(size // 3)))
             store.executemany("INSERT INTO import VALUES(?,?,0,?,?)", (
@@ -88,7 +88,8 @@ def _differences(context: Context, random_: random.Random, walks: int) -> tuple[
             for lists, program in ((fast.binary_lists, reference.binary), (fast.source_lists, reference.source)):
                 numbers = random_.choices(range(lists.size), k=random_.randint(1, 4))
                 seeds = [(lists.node(number), random_.choice(("direct", "inline", "inferred", "import"))) for number in numbers]
-                new, old = walk(lists, seeds), slow.walk(program, seeds)
+                folded = random_.random() < 0.5
+                new, old = walk(lists, seeds, folded=folded), slow.walk(program, seeds, folded)
                 found = {lists.node(number): (lists.node(new.via[number]) if new.via[number] >= 0 else None, packed.KINDS[new.kind[number]])
                          for number in new.order}
                 assert found == old.step

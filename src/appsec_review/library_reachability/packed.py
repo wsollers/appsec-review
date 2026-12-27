@@ -22,7 +22,7 @@ from .names import short
 ROOTS = frozenset("""main wmain WinMain wWinMain DllMain _start mainCRTStartup wmainCRTStartup WinMainCRTStartup wWinMainCRTStartup
 _DllMainCRTStartup GuardedMain""".split())
 _MAY_BE_ROOT = re.compile("|".join(sorted(ROOTS)))
-KINDS = ("", "direct", "import", "inline", "name", "code_graph", "table", "inferred", "ambiguous")  # 0 is "not reached"
+KINDS = ("", "direct", "import", "inline", "name", "code_graph", "table", "inferred", "ambiguous", "folded")  # 0 is "not reached"
 CODES = {kind: code for code, kind in enumerate(KINDS) if kind}
 LAST_STRONG = CODES["code_graph"]
 _VERSION = hashlib.sha256("\0".join(("callers/1", sys.byteorder, *KINDS, *sorted(ROOTS))).encode()).hexdigest()[:12]

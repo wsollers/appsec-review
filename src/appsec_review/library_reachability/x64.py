@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+import struct
 
 NONE, IB, IW, IZ, IV, MOFFS, IW_IB, REL8, REL32 = range(9)
 _MODRM = 16
@@ -86,6 +87,7 @@ class FunctionCode:
     indirect_jumps: int = 0
     undecoded_bytes: int = 0
     swept_bytes: int = 0
+    reached: int = 0  # bytes from the start to the end of the last instruction that was followed
 
 
 def decode(code: bytes, position: int, rva: int) -> tuple[int, str, int]:
@@ -237,19 +239,56 @@ def decode(code: bytes, position: int, rva: int) -> tuple[int, str, int]:
     return length, "", 0
 
 
-def analyse(code: bytes, rva: int, is_start: Callable[[int], bool], *, absolute: bool = False) -> FunctionCode:
+def analyse(code: bytes, rva: int, is_start: Callable[[int], bool], *, absolute: bool = False,
+            whole: bool = True, tables: bool = False) -> FunctionCode:
     """Follow the code of one function from its first byte, then sweep whatever wasn't reached.
 
     Compilers put jump tables between instructions. A sweep over such data produces nonsense, so a
     swept branch counts only if it hits the start of a known function. ``absolute`` keeps immediates
-    that equal a function's address, for images linked to a fixed base.
+    that equal a function's address, for images linked to a fixed base. ``whole`` says that ``code`` is
+    exactly one function; if its end is only an upper bound, what the code doesn't reach may belong to
+    something else and isn't read. ``tables`` finds the MSVC kind of jump table: 4-byte addresses
+    relative to the image base.
     """
     result = FunctionCode()
     size = len(code)
     end = rva + size
-    refs = result.refs
     seen = bytearray(size)
-    todo = [0]
+    _follow(code, rva, end, seen, [0], is_start, absolute, result)
+    if whole:
+        if tables and result.indirect_jumps:
+            while cases := _table_cases(code, rva, seen):
+                _follow(code, rva, end, seen, cases, is_start, absolute, result)
+        result.reached = size
+        _sweep(code, rva, end, seen, is_start, result)
+    else:
+        result.reached = seen.rfind(1) + 1
+    return result
+
+
+def _table_cases(code: bytes, rva: int, seen: bytearray) -> list[int]:
+    """Case labels of the jump tables in bytes that weren't reached. The tables are marked as seen."""
+    found: set[int] = set()
+    size = len(code)
+    at = seen.find(0)
+    while 0 <= at < size:
+        stop = seen.find(1, at)
+        stop = size if stop < 0 else stop
+        word = at + -(rva + at) % 4
+        while word + 4 <= stop:
+            target, = struct.unpack_from("<I", code, word)
+            if rva < target < rva + size:
+                found.add(target - rva)
+                seen[word:word + 4] = b"\x01" * 4
+            word += 4
+        at = seen.find(0, stop)
+    return sorted(item for item in found if not seen[item])
+
+
+def _follow(code: bytes, rva: int, end: int, seen: bytearray, todo: list[int], is_start: Callable[[int], bool], absolute: bool,
+            result: FunctionCode) -> None:
+    size = len(code)
+    refs = result.refs
     while todo:
         at = todo.pop()
         while at < size and not seen[at]:
@@ -283,8 +322,6 @@ def analyse(code: bytes, rva: int, is_start: Callable[[int], bool], *, absolute:
                 refs.add((kind, target))
                 if kind == SLOT_JUMP:
                     break
-    _sweep(code, rva, end, seen, is_start, result)
-    return result
 
 
 def _sweep(code: bytes, rva: int, end: int, seen: bytearray, is_start: Callable[[int], bool],

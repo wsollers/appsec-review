@@ -25,7 +25,7 @@ class Walk:
         return found
 
 
-def walk(program, seeds) -> Walk:
+def walk(program, seeds, folded=False) -> Walk:
     result = Walk()
     level = 0
     frontier = []
@@ -42,7 +42,7 @@ def walk(program, seeds) -> Walk:
             for callee, caller, kind in program.callers(frontier):
                 called.add(callee)
                 result.edges[kind] += 1
-                if caller in result.step:
+                if caller in result.step or kind == "folded" and not folded:
                     continue
                 if kind in STRONG:
                     result.step[caller] = callee, kind
@@ -66,21 +66,14 @@ class SlowAnalyzer(Analyzer):
     def _trace(self, lists, view, seeds, entries, entry_callers):
         program = self.binary if lists is self.binary_lists else self.source
         found = walk(program, seeds)
-        inside = {}
-        first = []
-        for node, (following, kind) in found.step.items():
-            before = inside[following] if following is not None else True
-            if not before:
-                inside[node] = False
-            elif view.data(node):
-                inside[node] = True
-            else:
-                inside[node] = view.library(node) or following is None and kind not in (INLINE, INFERRED, "import")
-                if not inside[node]:
-                    first.append(node)
+        answer = attacker_input(entries, entry_callers, found.step, lambda node: view.describe(node)["function"])
+        inside, first = self._slow_borders(found, view)
+        shared = bool(found.edges["folded"]) and not first
+        if shared:
+            found = walk(program, seeds, folded=True)
+            inside, first = self._slow_borders(found, view)
         first.sort(key=lambda item: (found.weak[item], item))
         outside = {node for node, value in inside.items() if not value}
-        answer = attacker_input(entries, entry_callers, found.step, lambda node: view.describe(node)["function"])
         ends = [node for node in found.ends if node in outside and not view.data(node)]
         roots = [node for node in outside if not view.data(node) and view.short(node) in ROOTS]
         targets = []
@@ -95,12 +88,28 @@ class SlowAnalyzer(Analyzer):
         reaches = Counter(program.ids[node[0]] for node in outside if node[1] > 0) if isinstance(program, Program) else {}
         return {"functions_walked": sum(not view.data(node) for node in found.step), "edges": dict(sorted(found.edges.items())),
                 "first_callers": [{**view.describe(node), "uncertain_steps": found.weak[node]} for node in first[:10]],
-                "first_caller_count": len(first), "callers": sorted({view.short(node) for node in first}),
+                "first_caller_count": len(first), "shared_address_only": bool(shared and first), "callers": sorted({view.short(node) for node in first}),
                 "program_starts": len(roots), "ends_without_caller": len(ends), "reached_in": dict(sorted(reaches.items())),
                 "input": {"verdict": answer.verdict, "reason": answer.reason, "entries": answer.entries[:10], "entry_count": len(answer.entries),
                           "returned_to": answer.returned_to[:10], "local_entries": answer.local[:10]},
                 "paths": [self._slow_path(view, found, node, kind) for node, kind in targets[:limit]],
                 "paths_found": total, "paths_not_written": max(0, total - limit)}
+
+    @staticmethod
+    def _slow_borders(found, view):
+        inside = {}
+        first = []
+        for node, (following, kind) in found.step.items():
+            before = inside[following] if following is not None else True
+            if not before:
+                inside[node] = False
+            elif view.data(node):
+                inside[node] = True
+            else:
+                inside[node] = view.library(node) or following is None and kind not in (INLINE, INFERRED, "import")
+                if not inside[node]:
+                    first.append(node)
+        return inside, first
 
     @staticmethod
     def _slow_path(view, found, start, kind):

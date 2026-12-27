@@ -14,10 +14,10 @@ from dataclasses import dataclass, field
 from itertools import accumulate, pairwise
 from pathlib import Path
 
-from .callgraph import IMPORT, Graph
+from .callgraph import FOLDED, IMPORT, Graph
 from .packed import CODES, KINDS, LAST_STRONG, Callers
 
-_WEAKEST_FIRST = ("inferred", "ambiguous", "table", "name", "code_graph", IMPORT)
+_WEAKEST_FIRST = (FOLDED, "inferred", "ambiguous", "table", "name", "code_graph", IMPORT)
 _CHUNK = 500  # callees are taken in address order within groups of this size; decides which of equally good paths is shown
 Node = tuple[int, int]  # index of the binary, function address (negative: data object)
 Imported = tuple[str, int, array, bytes]  # symbol, function that exports it, its importers and their kinds
@@ -134,6 +134,7 @@ class Walk:
     order: array = field(default_factory=lambda: array("i"))  # a callee comes before the callers reached from it
     ends: list[int] = field(default_factory=list)
     edges: Counter = field(default_factory=Counter)
+    skipped: bool = False  # edges to an address that several functions share were met and not followed
 
     def __contains__(self, node: Node) -> bool:
         number = self.lists.number(node)
@@ -148,14 +149,19 @@ class Walk:
         return found
 
 
-def walk(lists: Reverse, seeds: Iterable[tuple[Node, str]]) -> Walk:
-    """Everything that can reach ``seeds``. A seed's kind is ``inline`` if the function was inlined into it."""
+def walk(lists: Reverse, seeds: Iterable[tuple[Node, str]], *, folded: bool = False) -> Walk:
+    """Everything that can reach ``seeds``. A seed's kind is ``inline`` if the function was inlined into it.
+
+    The linker can put functions with equal code at one address. Whoever calls that address may mean any of them,
+    so such calls are only followed with ``folded``.
+    """
     result = Walk(lists, bytearray(lists.size), array("i", bytes(4 * lists.size)), array("i", bytes(4 * lists.size)))
     reached, via, weak, order, bases = result.kind, result.via, result.weak, result.order, lists.bases
     seen = [memoryview(reached)[start:end] for start, end in pairwise(bases)]
     counts = [0] * len(KINDS)
     frontier: list[list[int]] = [[] for _ in lists.graphs]
     level = 0
+    refused = 0 if folded else CODES[FOLDED]
 
     def reach(number: int, code: int, callee: int) -> None:
         reached[number], via[number], weak[number] = code, callee, level
@@ -196,6 +202,8 @@ def walk(lists: Reverse, seeds: Iterable[tuple[Node, str]]) -> Walk:
         for graph, chunk, imports in waiting:
             base, packed = bases[graph], lists.graphs[graph]
             for callee, caller, code in _new_callers(packed.weak, chunk, seen[graph], counts):
+                if code == refused:
+                    continue
                 reach(base + caller, code, base + callee)
                 frontier[graph].append(caller)
             for _symbol, callee, importers, codes in imports:
@@ -208,6 +216,7 @@ def walk(lists: Reverse, seeds: Iterable[tuple[Node, str]]) -> Walk:
             result.ends += [base + callee for callee in chunk if certain[callee] == certain[callee + 1]
                             and uncertain[callee] == uncertain[callee + 1] and callee not in lists.imported[graph]]
     result.ends.sort(key=lambda number: (weak[number], number))
+    result.skipped = bool(refused and counts[refused])
     result.edges.update({KINDS[code]: count for code, count in enumerate(counts) if count})
     return result
 

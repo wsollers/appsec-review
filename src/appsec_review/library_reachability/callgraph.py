@@ -3,12 +3,16 @@
 Nodes are functions and data objects. A data object that holds function addresses (a vtable, a table of
 callbacks) sits between the code that uses it and the functions it can call. Nothing is dropped silently:
 what couldn't be decoded or resolved is counted in ``meta``.
+
+A name belongs to an address only if the address is exactly where that symbol starts. Entries of the jump table that
+incremental linking makes, and other lone jumps, are followed to the function they stand for. A call to an address
+without a symbol leads to a function of its own, ``sub_<address>``, never to the symbol before it.
 """
 from __future__ import annotations
 
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import closing
 import hashlib
 import json
@@ -25,11 +29,11 @@ except ImportError:  # Windows
 
 from . import x64
 from .images import Function, Image, ImageError, Starts, debug_text, open_image
-from .names import short
+from .names import qualified, short
 from .pdb import Pdb, PdbError
 
-READER_VERSION = "library-callgraph/2"
-DIRECT, IMPORT, TABLE, INFERRED, INLINE = "direct", "import", "table", "inferred", "inline"
+READER_VERSION = "library-callgraph/3"
+DIRECT, IMPORT, TABLE, INFERRED, INLINE, FOLDED = "direct", "import", "table", "inferred", "inline", "folded"
 LOADERS = frozenset(("LoadLibraryA", "LoadLibraryW", "LoadLibraryExA", "LoadLibraryExW", "dlopen", "SDL_LoadObject"))
 SOURCE_FOLDER, LIBRARY_FILE = "source_folder", "library_file"
 _SOURCE = (".c", ".cc", ".cpp", ".cxx", ".asm", ".m", ".mm")
@@ -40,6 +44,7 @@ CREATE TABLE module(id INTEGER PRIMARY KEY, name TEXT NOT NULL, object TEXT NOT 
 CREATE TABLE module_source(module INTEGER NOT NULL, path TEXT NOT NULL);
 CREATE TABLE function(rva INTEGER PRIMARY KEY, end INTEGER NOT NULL, name TEXT NOT NULL, module INTEGER, folded INTEGER NOT NULL);
 CREATE TABLE name(short TEXT NOT NULL, name TEXT NOT NULL, rva INTEGER NOT NULL, PRIMARY KEY(short, name, rva)) WITHOUT ROWID;
+CREATE TABLE shared(rva INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY(rva, name)) WITHOUT ROWID;
 CREATE TABLE inline_name(short TEXT NOT NULL, name TEXT NOT NULL, host INTEGER NOT NULL, PRIMARY KEY(short, name, host)) WITHOUT ROWID;
 CREATE TABLE edge(dst INTEGER NOT NULL, src INTEGER NOT NULL, kind TEXT NOT NULL, PRIMARY KEY(dst, src, kind)) WITHOUT ROWID;
 CREATE TABLE import(library TEXT NOT NULL, symbol TEXT NOT NULL, delayed INTEGER NOT NULL, src INTEGER, kind TEXT);
@@ -107,11 +112,14 @@ def build(binary: Path, pdb_path: Path | None, destination: Path, markers: list[
 
 
 def _named(image: Image, rva: int, name: str, size: int = 0) -> Function:
+    """Add a symbol. The unwind table knows the end of a function better than the symbol does."""
     function = image.functions.get(rva)
     if function is None:
-        function = image.functions[rva] = Function(rva, rva + size)
-    if size and rva not in image.fragments:
-        function.end = max(function.end, rva + size)
+        function = image.functions[rva] = Function(rva, rva + size, certain=bool(size))
+    elif size:
+        function.certain = True
+        if function.end <= rva:
+            function.end = rva + size
     if name and name not in function.names:
         function.names.append(name)
     return function
@@ -132,6 +140,7 @@ def _read_pdb(image: Image, path: Path, store: sqlite3.Connection, modules: dict
             gaps.append("pdb_fastlink_partial_symbols")
         bases = [section.rva for section in image.sections]
         inlined: set[tuple[int, int]] = set()
+        data: dict[int, tuple[int, str]] = {}
         for number, module in enumerate(pdb.modules):
             metrics["pdb_modules"] += 1
             store.execute("INSERT INTO module VALUES(?,?,?)", (number, module.name, module.object_name))
@@ -144,11 +153,14 @@ def _read_pdb(image: Image, path: Path, store: sqlite3.Connection, modules: dict
                     _named(image, rva, item.name, item.size)
                     modules.setdefault(rva, number)
                     metrics["pdb_functions"] += 1
-            for segment, offset, name in symbols.data:
+            for segment, offset, item, name in symbols.data:
                 if 0 < segment <= len(bases):
-                    image.data_symbols.setdefault(bases[segment - 1] + offset, (0, name))
+                    data.setdefault(bases[segment - 1] + offset, (item, name))
             inlined.update((bases[segment - 1] + offset, item) for segment, offset, item in symbols.inlined
                            if 0 < segment <= len(bases))
+        sizes = pdb.type_sizes({item for item, _name in data.values()})
+        metrics["data_symbols_without_size"] = sum(item not in sizes for item, _name in data.values())
+        image.data_symbols.update((rva, (sizes.get(item, 0), name)) for rva, (item, name) in data.items())
         for segment, offset, name, code in pdb.publics():
             if 0 < segment <= len(bases):
                 rva = bases[segment - 1] + offset
@@ -166,14 +178,29 @@ def _read_pdb(image: Image, path: Path, store: sqlite3.Connection, modules: dict
 
 
 class _Resolver:
-    """Turns a code address into the function that owns it, through thunks."""
+    """Turns a code address into the function that starts there, through thunks."""
 
     def __init__(self, image: Image):
         self.image = image
         self.imports = {item.slot: item for item in image.imports}
         self.found: list[int] = []
+        self.known: dict[int, tuple[str, object] | None] = {}
+        self.thunks = 0
+        self._move_names()
         self.starts = Starts(image.functions)
-        self.known: dict[int, tuple[str, object]] = {}
+
+    def _move_names(self) -> None:
+        """Names of lone jumps belong to the functions behind them."""
+        functions = self.image.functions
+        behind = {rva: self.behind(rva) for rva in sorted(functions) if not functions[rva].certain}
+        for rva, found in behind.items():
+            if found is None:
+                continue
+            self.thunks += 1
+            names = functions.pop(rva).names
+            if found[0] == "function":
+                target = functions.setdefault(found[1], Function(found[1], found[1], certain=False))
+                target.names += [name for name in names if name not in target.names]
 
     def slot(self, rva: int) -> tuple[str, object] | None:
         item = self.imports.get(rva)
@@ -186,43 +213,63 @@ class _Resolver:
     def owner(self, rva: int) -> int:
         return self.image.fragments.get(rva, rva)
 
-    def code(self, rva: int) -> tuple[str, object] | None:
-        found = self.known.get(rva)
-        if found is None:
-            found = self._code(rva)
-            if found is not None:
-                self.known[rva] = found
-        return found
-
-    def _code(self, rva: int) -> tuple[str, object] | None:
+    def behind(self, rva: int) -> tuple[str, object] | None:
+        """What a lone jump at ``rva`` leads to; nothing if there is other code."""
         at = rva
-        for _ in range(4):
-            if at in self.image.functions:
-                return "function", self.owner(at)
+        for _ in range(8):
             raw = self.image.read(at, 16)
-            length, kind, target = x64.decode(raw, 0, at) if raw else (0, "", 0)
-            if raw[:4] == b"\xf3\x0f\x1e\xfa":
-                length, kind, target = x64.decode(raw, 4, at)
+            skipped = 4 if raw[:4] == b"\xf3\x0f\x1e\xfa" else 0
+            length, kind, target = x64.decode(raw, skipped, at) if raw else (0, "", 0)
             if kind == x64.SLOT_JUMP:
                 return self.slot(target)
-            if kind != x64.JUMP or not length:
+            if kind != x64.JUMP or length < 5:
+                break
+            section = self.image.section_at(target)
+            if section is None or not section.executable:
                 break
             at = target
-        covering = self.starts.containing(rva)
-        if covering is not None:
-            return "function", self.owner(covering)
+            function = self.image.functions.get(at)
+            if function is not None and function.certain:
+                break
+        return ("function", at) if at != rva else None
+
+    def starts_at(self, rva: int) -> bool:
+        """Whether a function that is known without a doubt starts here, or a jump to one."""
+        if rva in self.image.functions:
+            return True
+        section = self.image.section_at(rva)
+        if section is None or not section.executable:
+            return False
+        found = self.behind(rva)
+        return found is not None and (found[0] == "import" or found[1] in self.image.functions)
+
+    def code(self, rva: int) -> tuple[str, object] | None:
+        if rva not in self.known:
+            self.known[rva] = self._code(rva)
+        return self.known[rva]
+
+    def _code(self, rva: int) -> tuple[str, object] | None:
+        functions = self.image.functions
+        if rva in functions:
+            return "function", self.owner(rva)
         section = self.image.section_at(rva)
         if section is None or not section.executable:
             return None
-        following = self.starts.following(rva)
-        end = min(following or rva + 65536, section.rva + section.file_size, rva + 65536)
-        self.image.functions[rva] = Function(rva, end)
-        self.found.append(rva)
-        return "function", rva
+        found = self.behind(rva) or ("function", rva)
+        if found[0] == "function":
+            start = found[1]
+            if start not in functions:
+                functions[start] = Function(start, start, certain=False)
+                self.found.append(start)
+            return "function", self.owner(start)
+        return found
 
 
 class _Objects:
-    """Data objects by address, from symbols if there are any, else from what code and data point at."""
+    """Data objects by address, from symbols if there are any, else from what code and data point at.
+
+    The size of an object isn't always known, so up to the next symbol there can be things that aren't part of it.
+    """
 
     def __init__(self, image: Image, references: set[int]):
         bounds: set[int] = set()
@@ -243,6 +290,9 @@ class _Objects:
         index = bisect_right(self.bounds, rva) - 1
         start = self.bounds[index] if index >= 0 else section.rva
         return max(start, section.rva)
+
+    def sized(self, start: int) -> bool:
+        return self.image.data_symbols.get(start, (0, ""))[0] > 0
 
 
 def _analyse(image: Image, store: sqlite3.Connection, modules: dict[int, int], metrics: Counter[str], gaps: list[str]) -> None:
@@ -270,7 +320,7 @@ def _analyse(image: Image, store: sqlite3.Connection, modules: dict[int, int], m
             if section is None:
                 return
             if section.executable:
-                if target not in functions:
+                if not resolver.starts_at(target):
                     return
                 found, edge = resolver.code(target), INFERRED
             else:
@@ -279,6 +329,11 @@ def _analyse(image: Image, store: sqlite3.Connection, modules: dict[int, int], m
                     data_refs.add((source, target))
                     return
         else:
+            if target not in functions:
+                inside = resolver.starts.containing(target)
+                if inside is not None and _one_function(image, source, resolver.owner(inside)):
+                    return
+                metrics["targets_without_symbol"] += resolver.behind(target) is None
             found, edge = resolver.code(target), INFERRED if kind == x64.ABSOLUTE else DIRECT
             if found is None:
                 metrics["calls_to_unknown_address"] += 1
@@ -293,6 +348,12 @@ def _analyse(image: Image, store: sqlite3.Connection, modules: dict[int, int], m
                 flush()
 
     if image.machine == "x64" and image.linked and not image.managed:
+        metrics["names_moved_from_jumps"] = resolver.thunks
+        for _slot, target in image.pointers:
+            section = image.section_at(target)
+            if section is not None and section.executable and (resolver.starts_at(target) or resolver.starts.containing(target) is None):
+                resolver.code(target)
+        resolver.found = []
         todo = sorted(functions)
         while todo:
             for start in todo:
@@ -300,7 +361,8 @@ def _analyse(image: Image, store: sqlite3.Connection, modules: dict[int, int], m
                 section = image.section_at(start)
                 if section is None or not section.executable:
                     continue
-                if function.end <= start:
+                whole = function.end > start
+                if not whole:
                     following = resolver.starts.following(start)
                     function.end = min(following or start + 65536, start + 65536, section.rva + section.size)
                     metrics["functions_with_estimated_end"] += 1
@@ -308,9 +370,11 @@ def _analyse(image: Image, store: sqlite3.Connection, modules: dict[int, int], m
                 if not code:
                     metrics["functions_without_code"] += 1
                     continue
-                facts = x64.analyse(code, start, functions.__contains__, absolute=image.fixed_base)
+                facts = x64.analyse(code, start, resolver.starts_at, absolute=image.fixed_base, whole=whole, tables=image.kind == "pe")
+                if not whole:
+                    function.end = start + max(facts.reached, 1)
                 metrics["functions_disassembled"] += 1
-                metrics["code_bytes"] += len(code)
+                metrics["code_bytes"] += facts.reached
                 for name in ("instructions", "indirect_calls", "indirect_jumps", "undecoded_bytes", "swept_bytes"):
                     metrics[name] += getattr(facts, name)
                 source = resolver.owner(start)
@@ -321,23 +385,38 @@ def _analyse(image: Image, store: sqlite3.Connection, modules: dict[int, int], m
     elif image.linked and not image.managed:
         gaps.append(f"machine_not_disassembled:{image.machine}")
     metrics["indirect_calls_unresolved"] = metrics["indirect_calls"] + metrics["indirect_calls_through_memory"]
-    edges.extend(_data_edges(image, resolver, data_refs, store, metrics))
+    edges.extend(_data_edges(image, resolver, data_refs, imported, store, metrics))
     flush()
     _write_functions(image, store, modules, metrics)
+    store.execute("UPDATE OR REPLACE edge SET kind=? WHERE dst IN (SELECT rva FROM function WHERE folded)", (FOLDED,))
     used = {(library, symbol) for library, symbol, *_ in imported}
     store.executemany("INSERT INTO import VALUES(?,?,?,?,?)", sorted(imported))
     store.executemany("INSERT INTO import VALUES(?,?,?,NULL,NULL)",
                       sorted({(item.library.lower(), item.symbol, item.delayed) for item in image.imports
                               if (item.library.lower(), item.symbol) not in used and item.symbol}))
-    store.executemany("INSERT OR IGNORE INTO export VALUES(?,?)",
-                      ((name, resolver.owner(rva)) for name, rva in image.exports.items()))
+    for name, rva in image.exports.items():
+        what, value = resolver.code(rva) or ("function", rva)
+        if what == "function":
+            store.execute("INSERT OR IGNORE INTO export VALUES(?,?)", (name, value))
+        else:
+            image.forwards.setdefault(name, f"{value.library.rsplit('.', 1)[0]}.{value.symbol}")
     store.executemany("INSERT OR IGNORE INTO forward VALUES(?,?)", image.forwards.items())
 
 
-def _data_edges(image: Image, resolver: _Resolver, data_refs: set[tuple[int, int]], store: sqlite3.Connection,
-                metrics: Counter[str]) -> Iterator[tuple[int, int, str]]:
+def _one_function(image: Image, one: int, other: int) -> bool:
+    """Whether two pieces of code are parts of the same function, such as ``f`` and ``f.cold``."""
+    if one == other:
+        return True
+    names = [{qualified(name) for name in image.functions[start].names} if start in image.functions else set() for start in (one, other)]
+    return bool(names[0] & names[1])
+
+
+def _data_edges(image: Image, resolver: _Resolver, data_refs: set[tuple[int, int]], imported: set[tuple[str, str, bool, int, str]],
+                store: sqlite3.Connection, metrics: Counter[str]) -> Iterator[tuple[int, int, str]]:
     objects = _Objects(image, {target for _source, target in data_refs})
     pointing: dict[int, set[int]] = {}
+    last: dict[int, int] = {}  # address of the last pointer in each object
+    importing: dict[int, set[tuple[str, str, bool]]] = {}
     for slot, target in image.pointers:
         holder = objects.at(slot)
         if holder is None:
@@ -346,15 +425,29 @@ def _data_edges(image: Image, resolver: _Resolver, data_refs: set[tuple[int, int
         if section is None:
             continue
         if section.executable:
-            found = resolver.code(target) if target in image.functions or image.machine == "x64" else None
-            if found is not None and found[0] == "function":
+            found = resolver.known.get(target) or (resolver.code(target) if target in image.functions else None)
+            if found is None:
+                metrics["pointers_into_functions"] += 1
+                continue
+            metrics["function_pointers_in_data"] += 1
+            if found[0] == "function":
                 pointing.setdefault(holder, set()).add(found[1])
-                metrics["function_pointers_in_data"] += 1
+            else:
+                importing.setdefault(holder, set()).add((found[1].library.lower(), found[1].symbol, found[1].delayed))
+            last[holder] = max(slot, last.get(holder, 0))
         else:
             held = objects.at(target)
             if held is not None and held != holder:
                 pointing.setdefault(holder, set()).add(-held)
-    useful = {holder for holder, targets in pointing.items() if any(item > 0 for item in targets)}
+                last[holder] = max(slot, last.get(holder, 0))
+    if image.kind == "elf":
+        for item in image.imports:
+            section = image.section_at(item.slot)
+            if section is not None and not section.name.startswith(".got") and (holder := objects.at(item.slot)) is not None:
+                importing.setdefault(holder, set()).add((item.library.lower(), item.symbol, item.delayed))
+                last[holder] = max(item.slot, last.get(holder, 0))
+    useful = {holder for holder, targets in pointing.items() if any(item > 0 for item in targets)} | set(importing)
+    imported.update((*item, -holder, TABLE) for holder, items in importing.items() for item in items)
     holders: dict[int, list[int]] = {}
     for holder, targets in pointing.items():
         for target in targets:
@@ -375,28 +468,54 @@ def _data_edges(image: Image, resolver: _Resolver, data_refs: set[tuple[int, int
                 yield target, -holder, TABLE
     for source, target in data_refs:
         held = objects.at(target)
-        if held in useful:
+        if held in useful and (objects.sized(held) or target <= last.get(held, 0)):
             yield -held, source, TABLE
 
 
+_VERSIONED = re.compile(r"(?<![^:])[EG](?=[^:]*::operator#_$)")  # the two deleting destructors of a class are one function
+
+
+def _shared(names: Sequence[str], aliases: bool) -> bool:
+    """Whether an address carries different functions (identical code folding), not one function in several spellings.
+
+    A decorated name is only compared with decorated ones and a plain name with plain ones. With ``aliases`` a
+    name that contains another one is the same function, as ``read`` and ``__libc_read`` are.
+    """
+    names = [name for name in names if not name.startswith("#")]
+    decorated = {_VERSIONED.sub("", qualified(name)).strip("_") for name in names if name.startswith(("?", "_Z"))}
+    plain = {qualified(name).strip("_") for name in names if not name.startswith(("?", "_Z"))}
+    for found in (decorated, plain):
+        if len(found) > 1 and not (aliases and (core := min(found, key=len)) and all(core in name for name in found)):
+            return True
+    last = {name.rsplit("::", 1)[-1] for name in decorated}
+    return bool(decorated) and any(re.fullmatch(r"\w+", name) and name not in last for name in plain)
+
+
 def _write_functions(image: Image, store: sqlite3.Connection, modules: dict[int, int], metrics: Counter[str]) -> None:
-    rows, names = [], []
+    rows, names, shared = [], [], []
+
+    def flush() -> None:
+        store.executemany("INSERT INTO function VALUES(?,?,?,?,?)", rows)
+        store.executemany("INSERT OR IGNORE INTO name VALUES(?,?,?)", names)
+        store.executemany("INSERT OR IGNORE INTO shared VALUES(?,?)", shared)
+        for part in (rows, names, shared):
+            part.clear()
+
     for start, function in image.functions.items():
         owner = image.fragments.get(start)
         if owner is not None and not function.names:
             continue
-        distinct = {short(item) for item in function.names}
-        metrics["functions_folded"] += len(distinct) > 1
+        folded = len(function.names) > 1 and _shared(function.names, image.kind == "elf")
+        metrics["functions_folded"] += folded
         metrics["functions"] += 1
         metrics["functions_named"] += bool(function.names)
-        rows.append((start, function.end, function.names[0] if function.names else "", modules.get(start), int(len(distinct) > 1)))
+        rows.append((start, function.end, function.names[0] if function.names else "", modules.get(start), int(folded)))
         names.extend((short(item), item, owner if owner is not None else start) for item in function.names)
+        if folded:
+            shared.extend((start, name) for name in sorted({qualified(item) for item in function.names if not item.startswith("#")}))
         if len(rows) >= _BATCH:
-            store.executemany("INSERT INTO function VALUES(?,?,?,?,?)", rows)
-            store.executemany("INSERT OR IGNORE INTO name VALUES(?,?,?)", names)
-            rows, names = [], []
-    store.executemany("INSERT INTO function VALUES(?,?,?,?,?)", rows)
-    store.executemany("INSERT OR IGNORE INTO name VALUES(?,?,?)", names)
+            flush()
+    flush()
 
 
 def _scan(image: Image, store: sqlite3.Connection, markers: list[tuple[str, str, str]]) -> None:
@@ -455,6 +574,10 @@ class Graph:
     def functions_named(self, name: str) -> list[int]:
         return [row[0] for row in self.store.execute("SELECT DISTINCT rva FROM name WHERE short=? ORDER BY rva", (name,))]
 
+    def names_like(self, name: str) -> list[tuple[int, str]]:
+        """Address and full name of every function whose last name component is ``name``."""
+        return self.store.execute("SELECT rva,name FROM name WHERE short=? ORDER BY rva,name", (name,)).fetchall()
+
     def inline_hosts(self, name: str) -> list[int]:
         return [row[0] for row in self.store.execute("SELECT DISTINCT host FROM inline_name WHERE short=? ORDER BY host", (name,))]
 
@@ -462,6 +585,10 @@ class Graph:
         table, key = ("data", -node) if node < 0 else ("function", node)
         row = self.store.execute(f"SELECT name FROM {table} WHERE rva=?", (key,)).fetchone()
         return row[0] if row and row[0] else f"{'data' if node < 0 else 'sub'}_{abs(node):x}"
+
+    def shared_names(self, address: int) -> list[str]:
+        """All functions at an address that several of them share."""
+        return [row[0] for row in self.store.execute("SELECT name FROM shared WHERE rva=? ORDER BY name", (address,))]
 
     def callers(self, nodes: list[int]) -> Iterator[tuple[int, int, str]]:
         for at in range(0, len(nodes), 500):
@@ -486,5 +613,5 @@ class Graph:
         return found
 
 
-__all__ = ["DIRECT", "Graph", "IMPORT", "INFERRED", "INLINE", "ImageError", "LIBRARY_FILE", "READER_VERSION", "SOURCE_FOLDER", "TABLE", "build",
+__all__ = ["DIRECT", "FOLDED", "Graph", "IMPORT", "INFERRED", "INLINE", "ImageError", "LIBRARY_FILE", "READER_VERSION", "SOURCE_FOLDER", "TABLE", "build",
            "graph_key", "sha256_file"]

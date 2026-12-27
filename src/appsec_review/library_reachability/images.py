@@ -44,8 +44,9 @@ class Import:
 @dataclass(slots=True)
 class Function:
     start: int
-    end: int
+    end: int  # not after ``start`` if it isn't known
     names: list[str] = field(default_factory=list)
+    certain: bool = True  # false if only a public symbol, an export or a call says that a function starts here
 
 
 class Pointers:
