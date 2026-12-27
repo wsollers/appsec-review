@@ -671,6 +671,9 @@ def normalize_scope(*, run_root: Path, target_snapshot: str, scope: Scope, gramm
             file_cfg_gaps = [
                 f"{path}: {fn.function_id}: {gap}" for fn in file_cfg.functions for gap in fn.gaps
             ]
+            if file_cfg.omitted_functions:
+                file_cfg_gaps.append(f"{path}: cfg_function_limit: {file_cfg.omitted_functions} further functions "
+                                     "have no control-flow graph (max_cfg_functions_per_file)")
             gaps.extend(file_cfg_gaps)
             if file_cfg.functions:
                 builder.add_coverage("cfg:" + source_id.value, "partial" if file_cfg_gaps else "complete",

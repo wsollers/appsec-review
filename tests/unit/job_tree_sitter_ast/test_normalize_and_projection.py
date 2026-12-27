@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import sqlite3
 
 import pytest
 
 from appsec_review.jobs.job_tree_sitter_ast import GrammarLock, Scope
+from appsec_review.jobs.job_tree_sitter_ast.cfg import cfg_limits_context
 from appsec_review.jobs.job_tree_sitter_ast.normalize import (
     attest_reused_shard,
     normalize_scope,
@@ -133,6 +135,45 @@ def test_cpp_scope_without_any_parameter_is_a_named_gap(tmp_path: Path, case_id:
     )
     assert counts["cfg_functions_built"] == 1
     assert any(gap.startswith("cfg_no_parameters: ") for gap in identity.gaps) is expect_gap
+
+
+@pytest.mark.parametrize(("limit", "gaps"), [
+    (3, []),
+    (1, ["python/app.py: cfg_function_limit: 2 further functions have no control-flow graph "
+         "(max_cfg_functions_per_file)"]),
+])
+def test_functions_beyond_the_limit_are_a_counted_gap(tmp_path: Path, limit: int, gaps: list[str]) -> None:
+    source = b"def f(): pass\n"
+    data = source * 3
+    nodes = [_node(end=len(data))]
+    for index in range(3):
+        start = index * len(source)
+        nodes += [
+            _node(ordinal=(index,), kind="function_definition", start=start, end=start + 13),
+            _node(ordinal=(index, 0), kind="identifier", field="name", start=start + 4, end=start + 5),
+            _node(ordinal=(index, 1), kind="block", field="body", start=start + 9, end=start + 13),
+            _node(ordinal=(index, 1, 0), kind="pass_statement", start=start + 9, end=start + 13),
+        ]
+    digest = hashlib.sha256(data).hexdigest()
+    scope = _scope(digest=digest, size=len(data))
+    with cfg_limits_context(max_functions_per_file=limit):
+        _, identity, counts = normalize_scope(
+            run_root=tmp_path, target_snapshot="snapshot", scope=scope, grammar=_lock(),
+            fingerprint="f" * 64, producer={"job": "fixture"}, source_bytes={"python/app.py": data},
+            artifact_path=tmp_path / "ast.jsonl", index_path=tmp_path / "ast.sqlite",
+            container_output={
+                "schema": "appsec-review/tree-sitter-container-output/1", "scope_id": scope.scope_id,
+                "language": scope.language, "records": [{
+                    "kind": "file", "path": "python/app.py", "status": "OK", "sha256": digest, "bytes": len(data),
+                    "root_has_error": False, "truncated": False, "nodes": nodes,
+                }],
+            },
+        )
+    assert counts["cfg_functions_built"] == limit
+    assert list(identity.gaps) == gaps
+    with sqlite3.connect(tmp_path / "ast.sqlite") as index:
+        (status,), = index.execute("SELECT status FROM coverage WHERE area LIKE 'cfg:%'").fetchall()
+    assert status == ("partial" if gaps else "complete")
 
 
 def test_resume_requires_matching_fingerprint_and_both_immutable_hashes(tmp_path: Path) -> None:

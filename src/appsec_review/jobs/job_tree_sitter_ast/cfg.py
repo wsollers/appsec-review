@@ -719,6 +719,7 @@ class FileCfgResult:
     source_identity: str
     file_sha256: str
     functions: list[FunctionCfg]
+    omitted_functions: int = 0
 
     @property
     def total_nodes(self) -> int:
@@ -938,8 +939,8 @@ def synthesize_file_cfg(
         if str(item["type"]) in fn_types
     )
     fn_ordinal_set = set(fn_ordinals)
-    if len(fn_ordinals) > effective_max_functions:
-        fn_ordinals = fn_ordinals[:effective_max_functions]
+    omitted_functions = max(0, len(fn_ordinals) - effective_max_functions)
+    fn_ordinals = fn_ordinals[:effective_max_functions]
 
     def ordinal_of(node: Mapping[str, Any]) -> tuple[int, ...]:
         return tuple(int(v) for v in node["ordinal_path"])
@@ -2448,6 +2449,7 @@ def synthesize_file_cfg(
         source_identity=source_identity,
         file_sha256=file_sha256,
         functions=functions_out,
+        omitted_functions=omitted_functions,
     )
 
 

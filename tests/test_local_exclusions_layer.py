@@ -470,7 +470,16 @@ timeout_seconds = 21600
     assert builds[0].clean_command == ("cmd.exe", "/d", "/c", "D:/scripts/clean_server.bat")
 
 
-LATE_JOB_LIMITS = """
+HOST_JOB_LIMITS = """
+[jobs.job_tree_sitter_ast.settings]
+max_file_bytes = 8388608
+max_nodes_per_file = 1500000
+max_nodes_per_scope = 20000000
+max_source_bytes_per_scope = 67108864
+max_cfg_functions_per_file = 20000
+max_cfg_blocks_per_function = 16384
+max_cfg_edges_per_function = 65536
+
 [jobs.job_threat_model_generation.settings]
 max_processes = 2000
 max_data_stores = 2000
@@ -534,17 +543,19 @@ def test_a_host_accepts_a_named_empty_table_of_a_named_database(tmp_path: Path) 
         load('clean_full_builds = ["server"]')
 
 
-def test_local_exclusions_raise_late_job_limits_as_a_same_run_change(tmp_path: Path) -> None:
-    layer = tmp_path / "late.toml"
-    layer.write_text(LATE_JOB_LIMITS, encoding="utf-8")
+def test_local_exclusions_raise_job_limits_as_a_same_run_change(tmp_path: Path) -> None:
+    layer = tmp_path / "limits.toml"
+    layer.write_text(HOST_JOB_LIMITS, encoding="utf-8")
     base = load_config(ROOT / "appsec-review.toml")
     raised = load_config(ROOT / "appsec-review.toml", exclusions=layer)
-    for job_id, table in tomllib.loads(LATE_JOB_LIMITS)["jobs"].items():
+    for job_id, table in tomllib.loads(HOST_JOB_LIMITS)["jobs"].items():
         assert raised.job(job_id).settings == {**base.job(job_id).settings, **table["settings"]}
     # Raises MaterialConfigurationChange when a key is not admitted for a run that already started.
     assert operational_changes(json.loads(base.resolved_json), json.loads(raised.resolved_json))
 
     for job_id, body in (("job_threat_model_generation", "enabled = false"),
+                         ("job_tree_sitter_ast", "max_files_per_scope = 512"),
+                         ("job_tree_sitter_ast", "max_nodes_per_file = 0"),
                          ("job_review_package_assembly", "max_sinks_per_package = 0"),
                          ("job_owasp_control_assessment", "max_turns = 2"),
                          ("job_review_data_indexing", "fts_max_records = true")):
