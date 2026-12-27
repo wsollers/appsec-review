@@ -417,9 +417,9 @@ def build_applicability(catalogs: Mapping[str, StandardCatalog],
                 reason = "component roles and selected control routing rules intersect"
                 gaps = []
             if assessment_mode == "assessment" and not gated:
-                from .obligations import procedure_for
+                from .obligations import procedures_for
                 languages = _procedure_languages(component)
-                rule = procedure_for(control, languages=languages)
+                rule = next(iter(procedures_for(control, languages=languages)), None)
                 # Routing uncertainty is not positive N/A evidence. A concrete accepted source
                 # subject can still be assessed conditionally without inventing a component role.
                 if outcome == "not_applicable" and not family_match and family == "MASVS" and roles & APPLICATION_ROLES:
@@ -596,7 +596,8 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
         if assessment_mode == "assessment":
             from .evidence import prerequisite_binding
             from .obligations import instantiate
-            package["proof_obligations"] = instantiate(control, row, observations, max_subjects=max_subjects)
+            package["proof_obligations"] = instantiate(control, row, observations, max_subjects=max_subjects,
+                                                       languages=_procedure_languages(component))
             cited = {identity for item in package["proof_obligations"] for identity in item["evidence_ids"]}
             primary_records = sorted((record for record in observations if record.get("evidence_id") in cited),
                                      key=lambda record: str(record["evidence_id"]))

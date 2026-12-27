@@ -211,6 +211,10 @@ primary graph's admissibility rules (T-5098/T-5099).
   process or an HTTP client, or a language in which the plain name means that function. The receiver's type counts
   where CodeQL or the C++ facts know it. The gap `alternate_cpg_sink_name_without_evidence` counts the other calls
   and lists their most common names. They are not stored as sinks and were not assessed.
+- For C and C++, `sql_execution.py` holds the one rule for calls that execute or prepare SQL. The call names, the
+  modelled `sql_query` facts (and with them the `func:data:sql-query` tag) and the OWASP procedure for `V1.2.4` use
+  it. The argument index of such a fact is null if the call doesn't show which argument is the query, as with the
+  execution of a prepared statement.
 - Two producers can store one function as two nodes, for example one with the calls and one with the sinks. A
   path search, stored or live, treats all nodes of one definition as one function: same file, language and name,
   overlapping lines, and qualified names that agree. Overloads, methods of other classes and a declaration in

@@ -257,11 +257,11 @@ if len({(rule.family, rule.version, rule.control, rule.language) for rule in PRO
     raise AssertionError("one reviewed procedure per control and language")
 
 
-def procedure_for(control: Mapping[str, Any], *, languages: Sequence[str] | None = None) -> Procedure | None:
-    """The reviewed procedure for a control; ``languages`` restricts static procedures to those recognisers.
+def procedures_for(control: Mapping[str, Any], *, languages: Sequence[str] | None = None) -> tuple[Procedure, ...]:
+    """The reviewed procedures for a control; ``languages`` restricts static procedures to those recognisers.
 
     A control has at most one static procedure per language. With ``languages`` None every language is
-    admitted and the match must still be unique. Runtime procedures are never filtered by language.
+    admitted. Runtime procedures are never filtered by language.
     """
     family = control.get("family", control.get("standard"))
     native = control.get("id", control.get("control_id"))
@@ -269,8 +269,15 @@ def procedure_for(control: Mapping[str, Any], *, languages: Sequence[str] | None
                == (family, control.get("version"), native)
                and ("text" not in control or control["text"] == rule.control_text)
                and (languages is None or rule.evidence_mode != "static_source" or rule.language in languages)]
+    return tuple(matches)
+
+
+def procedure_for(control: Mapping[str, Any], *, languages: Sequence[str] | None = None) -> Procedure | None:
+    """The one reviewed procedure for a control. With ``languages`` None the match must still be unique."""
+    matches = procedures_for(control, languages=languages)
     if len(matches) > 1:
-        raise ValueError(f"control {native} has procedures for several languages; name the component languages")
+        raise ValueError(f"control {matches[0].control} has procedures for several languages; "
+                         "name the component languages")
     return matches[0] if matches else None
 
 
@@ -370,8 +377,7 @@ def _sites(rule: Procedure, evidence: Mapping[str, Any]) -> tuple[list[dict[str,
             or not 1 <= span[0] <= span[1]
             or any(not ref.get(key) for key in ("run_id", "target_snapshot", "component_id", "source_identity"))):
         return [], ["source evidence has incomplete immutable file/span/scope identity"]
-    suffix = PurePosixPath(path.replace("\\", "/")).suffix.lower()
-    language = "python" if suffix == ".py" else c_subjects.LANGUAGE if suffix in c_subjects.SUFFIXES else None
+    language = source_language(path)
     if language is None:
         return [], [f"{path}: reviewed site recognition supports only Python and C/C++ source"]
     if rule.language != language:
@@ -462,6 +468,11 @@ def _sites(rule: Procedure, evidence: Mapping[str, Any]) -> tuple[list[dict[str,
     return result, limitations
 
 
+def source_language(path: str) -> str | None:
+    suffix = PurePosixPath(path.replace("\\", "/")).suffix.lower()
+    return "python" if suffix == ".py" else c_subjects.LANGUAGE if suffix in c_subjects.SUFFIXES else None
+
+
 def _c_sites(rule: Procedure, evidence: Mapping[str, Any], ref: Mapping[str, Any], locator: Mapping[str, Any],
              path: str, span: list[int], sha: str, excerpt: str, limitations: list[str]
              ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -496,6 +507,8 @@ def _c_sites(rule: Procedure, evidence: Mapping[str, Any], ref: Mapping[str, Any
                        "language": c_subjects.LANGUAGE,
                        "sites": {"recognised_lines": [span[0] + line - 1 for line in marked],
                                  "entry_lines": [span[0] + line - 1 for line in item.entries],
+                                 **({"query_lines": [span[0] + line - 1 for line in item.query_lines]}
+                                    if rule.recognizer == c_subjects.SQL_SINK else {}),
                                  "recogniser": rule.recognizer},
                        **({"source_subject": evidence["source_subject"]}
                           if evidence.get("source_subject") else {})})
@@ -508,11 +521,27 @@ def subjects(rule: Procedure, evidence: Mapping[str, Any]) -> list[str]:
 
 
 def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
-                evidence: Sequence[Mapping[str, Any]], *, max_subjects: int) -> list[dict[str, Any]]:
+                evidence: Sequence[Mapping[str, Any]], *, max_subjects: int,
+                languages: Sequence[str] | None = None) -> list[dict[str, Any]]:
+    """One question per recognised subject, plus one gap for what the evidence leaves open.
+
+    Each source is read by the procedure of its own language. ``languages`` are those of the component: the gap
+    names each of them that has a procedure but no subject.
+    """
     if type(max_subjects) is not int or max_subjects < 1:
         raise ValueError("max_subjects must be a positive integer")
-    rule = procedure_for(control)
-    common = {
+    rules = procedures_for(control)
+    by_language = {item.language: item for item in rules}
+
+    def rule_of(item: Mapping[str, Any]) -> Procedure | None:
+        ref = item.get("reference")
+        locator = ref.get("locator") if isinstance(ref, Mapping) else None
+        path = locator.get("path") if isinstance(locator, Mapping) else None
+        return by_language.get(source_language(path)) if isinstance(path, str) else None
+
+    read = {found.language for item in evidence if (found := rule_of(item))} or set(languages or ())
+    rule = next((item for item in rules if item.language in read), rules[0] if rules else None)
+    base = {
         "rule_version": VERSION, "control_identity": row["control_identity"],
         "component_id": row["component_id"], "scope": {
             "run_id": row.get("run_id"), "target_snapshot": row.get("target_id"),
@@ -520,16 +549,18 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
         },
         "static_limits": list(_STATIC_LIMITS),
     }
-    if rule is not None:
-        common.update({"procedure": asdict(rule), "invariant": rule.invariant,
-                       "prerequisites": list(rule.prerequisites), "subject_scope": rule.subject_scope,
-                       "criteria": {key: list(getattr(rule, key)) for key in (
-                           "satisfied", "not_satisfied", "cannot_verify")},
-                       "evidence_mode": rule.evidence_mode,
-                       "required_categories": list(rule.required_categories),
-                       "static_limits": [*_STATIC_LIMITS, *rule.static_limits]})
-    else:
-        common.update({"evidence_mode": row["evidence_mode"], "required_categories": []})
+
+    def described(rule: Procedure) -> dict[str, Any]:
+        return {**base, "procedure": asdict(rule), "invariant": rule.invariant,
+                "prerequisites": list(rule.prerequisites), "subject_scope": rule.subject_scope,
+                "criteria": {key: list(getattr(rule, key)) for key in (
+                    "satisfied", "not_satisfied", "cannot_verify")},
+                "evidence_mode": rule.evidence_mode,
+                "required_categories": list(rule.required_categories),
+                "static_limits": [*_STATIC_LIMITS, *rule.static_limits]}
+
+    common = (described(rule) if rule is not None
+              else {**base, "evidence_mode": row["evidence_mode"], "required_categories": []})
 
     def unresolved(suffix: str, reason: str, **extra: Any) -> dict[str, Any]:
         return {**common, "obligation_id": f"{row['row_id']}:{suffix}", "subject_id": None,
@@ -543,6 +574,7 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
     if rule.evidence_mode != "static_source":
         return [unresolved("unsupported", "no accepted environment-bound runtime evidence adapter is available")]
     candidates: dict[str, tuple[dict[str, Any], list[str]]] = {}
+    site_rules: dict[str, Procedure] = {}
     gaps = []
     for item in evidence:
         ref = item.get("reference", {})
@@ -555,9 +587,11 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
                                          ("component_id", "component_id"))):
             gaps.append("source evidence is outside the row's run/target/component scope")
             continue
-        sites, limitations = _sites(rule, item)
+        item_rule = rule_of(item) or rule
+        sites, limitations = _sites(item_rule, item)
         gaps.extend(limitations)
         for site in sites:
+            site_rules[site["subject_id"]] = item_rule
             if not isinstance(item.get("evidence_id"), str) or not item["evidence_id"]:
                 gaps.append("source site lacks an accepted evidence identity")
                 continue
@@ -580,7 +614,7 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
     obligations = []
     for site, evidence_ids in (value for value in ordered if value[0]["subject_id"] in kept):
         obligations.append({
-            **common, "obligation_id": f"{row['row_id']}:{site['subject_id']}",
+            **described(site_rules[site["subject_id"]]), "obligation_id": f"{row['row_id']}:{site['subject_id']}",
             "subject_id": site["subject_id"], "subject": site, "supported": True, "material": True,
             "scope": {**common["scope"], **site["scope"], "source": site["locator"]},
             "evidence_ids": sorted(evidence_ids),
@@ -592,6 +626,10 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
         gaps.append(f"{len(omitted)} subjects omitted by max_subjects_per_control")
     if not ordered:
         gaps.append("no resolving subject/evidence for this bounded procedure")
+    elif len(rules) > 1:
+        found = {item.language for item in site_rules.values()}
+        gaps.extend(f"no resolving {language} subject/evidence for this bounded procedure"
+                    for language in sorted((read | set(languages or ())) & set(by_language) - found))
     if gaps:
         obligations.append(unresolved("coverage", "; ".join(sorted(set(gaps))),
                                       omitted_subject_count=len(omitted),

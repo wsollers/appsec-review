@@ -514,6 +514,48 @@ C_PROCEDURE_FIELDS: tuple[Mapping[str, Any], ...] = (
                        "error path.",
                        "The error exit and the continuation are both cited."),
     ),
+    _procedure(
+        "V1.2.4",
+        "Verify that data selection or database queries (e.g., SQL, HQL, NoSQL, Cypher) use parameterized "
+        "queries, ORMs, entity frameworks, or are otherwise protected from SQL Injection and other database "
+        "injection attacks. This is also relevant when writing stored procedures.",
+        c.SQL_SINK,
+        invariant="Each SQL text that the named function executes or prepares has a structure that no externally "
+                  "influenced value can change.",
+        subject_scope="One complete function with calls that execute or prepare an SQL text which is not visibly "
+                      "constant. Calls with a constant text and the execution of an already prepared statement are "
+                      "not listed.",
+        prerequisites=_INPUT_PREREQUISITES + (
+            "Resolve how the query argument of each named call is built in this function: constant text, "
+            "concatenation, a format call, a stream, or a value that the caller or another function supplies. "
+            "query_lines, where given, are lines that declare, assign or extend a variable of that argument; they "
+            "are a reading aid and can be incomplete.",
+            "Resolve what a helper does with its arguments: whether it binds them or inserts them into the text.",
+        ),
+        questions=_INPUT_QUESTIONS + (
+            "Does any value reach the text by concatenation, a format call or a stream, or do all values go "
+            "through placeholders and bound parameters?",
+            "If a table, column or sort name is variable, does it come from a fixed allowlist?",
+            "If a value is escaped instead of bound, does the escaping fit the connection's character set and is "
+            "the value inside quotes?",
+        ),
+        support="The text is made only of constants, allowlisted names and values whose type cannot carry SQL, and "
+                "every other value is bound or correctly escaped, on every path to the call.",
+        contradiction="A resolved path puts externally influenced text into the SQL text without binding, an "
+                      "allowlist or fitting escaping.",
+        satisfied=("Cited construction shows the complete text of each named call and that no external value is "
+                   "part of its structure.",
+                   "Material callers and helpers that supply or change the text are resolved."),
+        not_satisfied=("Cited source traces a concrete externally influenced value into the SQL text of a named "
+                       "call.",
+                       "The resolved path has no effective binding, allowlist or escaping; concatenation alone is "
+                       "insufficient."),
+        cannot_verify=("A text that comes from an unresolved caller, helper, member or macro cannot establish "
+                       "separation or injection.",),
+        static_limits=("SQL calls are recognised by client function name, by database method name, or by an object "
+                       "or namespace whose name says database. Other wrappers, and statement objects that take "
+                       "the text in a constructor, are not recognised.",),
+    ),
 )
 
 C_CONTROL_FAMILIES: Mapping[str, str] = {item["control"]: item["recognizer"] for item in C_PROCEDURE_FIELDS}

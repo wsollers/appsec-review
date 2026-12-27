@@ -33,7 +33,8 @@ def test_a_common_name_on_an_unknown_receiver_is_no_sink_but_counted(language, c
     ("javascript", "fetch", "ssrf"), ("cpp", "rand", "crypto_misuse"), ("java", "in.readObject", "deserialization"),
     ("cpp", "statement.executeQuery", "sql_injection"), ("cpp", "m_statement->execute", "sql_injection"),
     ("cpp", "transaction.GetConnection().prepareStatement", "sql_injection"),
-    ("cpp", "sqlstore::ExecuteUpdate", "sql_injection"), ("csharp", "s_httpClient.PostAsJsonAsync", "ssrf"),
+    ("cpp", "sqlstore::ExecuteUpdate", "sql_injection"), ("cpp", "db->Execute<Row>", "sql_injection"),
+    ("csharp", "s_httpClient.PostAsJsonAsync", "ssrf"),
 ])
 def test_the_same_name_with_evidence_is_a_sink(language, callee, sink):
     assert sink_by_name(callee, language) == (sink, False)
@@ -64,13 +65,35 @@ def test_a_client_of_the_target_itself_is_no_http_client(declaration, sinks):
 @pytest.mark.parametrize("call, position", [
     ("mysql_query(db, text)", 1), ("mysql_real_query(db, text, size)", 1), ("SQLExecDirectW(handle, text, SQL_NTS)", 1),
     ("statement.executeQuery(text)", 0), ("connection->prepareStatement(text, 1)", 0),
+    ("statement->execute(text)", 0), ("connection->statement(1)->execute(text)", 0),
+    ("statement->executeUpdate()", None), ("sqlstore::ExecuteUpdate(transaction, text)", None),
+    ('sqlstore::ExecuteUpdate(transaction, "DELETE FROM t WHERE k = " + text, size)', 1),
 ])
 def test_a_c_database_call_is_a_modelled_query(call, position):
     assert [(sink["sink_class"], sink["argument_index"]) for sink in _modelled(call)] == [("sql_query", position)]
 
 
-@pytest.mark.parametrize("call", ["statement->executeQuery()", "executeQuery(text)", "ability->Execute(text)"])
-def test_a_call_without_query_text_or_database_evidence_is_not_modelled(call):
+@pytest.mark.parametrize("call, tainted", [
+    ("statement->execute(text)", True), ("sqlstore::ExecuteUpdate(transaction, text)", True),
+    ('sqlstore::ExecuteUpdate(transaction, "DELETE FROM t WHERE k = " + text)', True),
+    ('sqlstore::ExecuteUpdate(transaction, "DELETE FROM t WHERE k = ?", text)', False),
+    ("statement->executeUpdate()", False),
+])
+def test_only_input_in_the_query_text_makes_a_path_to_the_query(call, tainted):
+    source = ("void serve(httplib::Server& server) {\n"
+              "  server.Post(\"/items\", [](const httplib::Request& request, httplib::Response& response) {\n"
+              f"    std::string text = request.body;\n    {call};\n  }});\n}}\n")
+    facts = extract_file_model_facts(path="src/a.cpp", source=source).facts
+    paths = [fact for fact in facts if fact.payload.get("family") == "dataflow_path"]
+    assert bool(paths) == tainted
+    assert all(fact.payload["result"]["sink"]["sink_class"] == "sql_query" for fact in paths)
+
+
+@pytest.mark.parametrize("call", [
+    "executeQuery(text)", "ability->Execute(text)", "threadPool.execute(text)", "messageHandler->Execute(text)",
+    "Execute(text)", "randomEngine.execute(text)", "scriptEngine->execute(text)", "script::Execute(text)",
+])
+def test_a_call_without_database_evidence_is_not_modelled(call):
     assert _modelled(call) == []
 
 

@@ -11,7 +11,7 @@ from appsec_review.config import load_config
 from appsec_review.owasp_workbench.assessment import accept_obligations
 from appsec_review.owasp_workbench.evidence import EvidenceResolver
 from appsec_review.owasp_workbench.obligations import (
-    PROCEDURES, VERSION, instantiate, procedure_for, subjects,
+    PROCEDURES, VERSION, instantiate, procedure_for, procedures_for, subjects,
 )
 from appsec_review.owasp_workbench.standards import control_records, digest, load_catalogs
 from appsec_review.retrieval import (
@@ -114,13 +114,16 @@ def test_procedures_match_actual_pinned_controls_not_fixture_paraphrases(catalog
     # T-5013: the C/C++ procedures cover admitted network-service chapters only, one recogniser family each.
     c_rules = [rule for rule in PROCEDURES if rule.language == "c-cpp"]
     assert {rule.control for rule in c_rules} == {
-        "V1.2.5", "V1.3.3", "V1.3.10", "V1.4.1", "V1.4.2", "V1.4.3", "V2.2.1", "V5.3.2", "V7.2.2", "V7.2.3",
-        "V7.3.1", "V7.3.2", "V7.4.1", "V16.2.1", "V16.2.5", "V16.3.4", "V16.4.1", "V16.5.1", "V16.5.3"}
+        "V1.2.4", "V1.2.5", "V1.3.3", "V1.3.10", "V1.4.1", "V1.4.2", "V1.4.3", "V2.2.1", "V5.3.2", "V7.2.2",
+        "V7.2.3", "V7.3.1", "V7.3.2", "V7.4.1", "V16.2.1", "V16.2.5", "V16.3.4", "V16.4.1", "V16.5.1", "V16.5.3"}
     assert all(rule.control.split(".")[0] in {"V1", "V2", "V5", "V7", "V16"} for rule in c_rules)
     assert all(rule.recognizer.startswith("c_") and rule.evidence_mode == "static_source" for rule in c_rules)
     assert len({(rule.control, rule.language) for rule in PROCEDURES}) == len(PROCEDURES)
     assert procedure_for(controls["V1.2.5"], languages=["python"]) is None
-    assert procedure_for(controls["V1.2.4"], languages=["c-cpp"]) is None
+    assert procedure_for(controls["V8.3.1"], languages=["c-cpp"]) is None
+    assert [rule.language for rule in procedures_for(controls["V1.2.4"])] == ["python", "c-cpp"]
+    with pytest.raises(ValueError):
+        procedure_for(controls["V1.2.4"])
     assert procedure_for(controls["V1.2.5"], languages=["c-cpp"]).language == "c-cpp"
     assert procedure_for(controls["MASVS-NETWORK-1"], languages=["c-cpp"]).evidence_mode == "dynamic_runtime"
     for rule in PROCEDURES:
@@ -129,7 +132,7 @@ def test_procedures_match_actual_pinned_controls_not_fixture_paraphrases(catalog
         assert not catalog.fixture
         assert rule.version == catalog.version and rule.upstream_commit == catalog.source["commit"]
         assert rule.control_text == control["text"]
-        assert procedure_for(control) is rule
+        assert procedure_for(control, languages=[rule.language]) is rule
         assert rule.procedure_version == VERSION
         assert all((rule.invariant, rule.subject_scope, rule.prerequisites, rule.required_categories,
                     rule.support, rule.contradiction, rule.effective_control_questions,
@@ -176,7 +179,7 @@ def test_positive_and_adverse_source_paths_are_questions_not_verdicts(
     assert obligation["rule_version"] == VERSION
     assert obligation["control_identity"] == controls[native]["control_identity"]
     assert obligation["evidence_ids"] == [evidence["evidence_id"]]
-    assert obligation["subject_id"] in subjects(procedure_for(controls[native]), evidence)
+    assert obligation["subject_id"] in subjects(procedure_for(controls[native], languages=["python"]), evidence)
     assert set(obligation["criteria"]) == {"satisfied", "not_satisfied", "cannot_verify"}
     assert "outcome" not in obligation
     assert obligation["scope"]["source"]["file_sha256"] == evidence["reference"]["locator"]["file_sha256"]
@@ -201,7 +204,7 @@ def test_positive_and_adverse_source_paths_are_questions_not_verdicts(
 def test_lexical_hints_opaque_sites_and_missing_subjects_stay_unresolved(
         tmp_path: Path, controls, native: str, source: str) -> None:
     _, evidence, _ = _accepted(tmp_path, source)
-    assert subjects(procedure_for(controls[native]), evidence) == []
+    assert subjects(procedure_for(controls[native], languages=["python"]), evidence) == []
     [gap] = _obligations(controls[native], evidence)
     assert not gap["supported"] and gap["subject_id"] is None
     assert gap["required_outcome"] == "cannot_verify"
@@ -236,7 +239,7 @@ def test_same_site_survives_narrower_excerpt_and_distinct_resolving_entities(tmp
     narrowed = resolver.materialize(evidence["reference"]["source_identity"], component_id=COMPONENT,
                                     locator=locator)
     span = resolver.materialize(span_identity, component_id=COMPONENT)
-    rule = procedure_for(controls["V1.2.4"])
+    rule = procedure_for(controls["V1.2.4"], languages=["python"])
     assert narrowed["truncated"] and not evidence["truncated"] and not span["truncated"]
     assert resolver.resolve(narrowed["reference"], component_id=COMPONENT) == narrowed
     assert subjects(rule, evidence) == subjects(rule, narrowed) == subjects(rule, span)
@@ -276,7 +279,7 @@ def test_multiline_utf8_offsets_and_dedented_context_are_real_file_coordinates(t
 def test_subject_identity_binds_content_site_and_execution_scope(
         tmp_path: Path, controls, change: str) -> None:
     _, evidence, _ = _accepted(tmp_path, SQL)
-    rule = procedure_for(controls["V1.2.4"])
+    rule = procedure_for(controls["V1.2.4"], languages=["python"])
     altered = deepcopy(evidence)
     ref = altered["reference"]
     if change == "path":
@@ -301,7 +304,7 @@ def test_subject_cap_deduplicates_before_counting_and_accounts_for_omissions(tmp
     row = _row(control, evidence)
     obligations = instantiate(control, row, [evidence, evidence], max_subjects=1)
     supported, gap = obligations
-    all_ids = subjects(procedure_for(control), evidence)
+    all_ids = subjects(procedure_for(control, languages=["python"]), evidence)
     assert supported["subject_id"] == all_ids[0]
     assert gap["required_outcome"] == "cannot_verify" and not gap["supported"]
     assert gap["omitted_subject_count"] == 2 and gap["omitted_ids_truncated"]
@@ -355,7 +358,7 @@ def test_material_source_coverage_limit_remains_unknown_even_with_one_named_site
         _, clipped, _ = _accepted(tmp_path / name, clipped_source)
         assert clipped["truncated"] and len(clipped["excerpt"]) == 16000
         assert len(clipped["excerpt"].splitlines()) == clipped["reference"]["locator"]["lines"][1]
-        assert subjects(procedure_for(controls["V1.2.4"]), clipped) == []
+        assert subjects(procedure_for(controls["V1.2.4"], languages=["python"]), clipped) == []
         [clipped_gap] = _obligations(controls["V1.2.4"], clipped)
         assert not clipped_gap["supported"] and clipped_gap["required_outcome"] == "cannot_verify"
         assert "excerpt character cap reached" in clipped_gap["reason"]

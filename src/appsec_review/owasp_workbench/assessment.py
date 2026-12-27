@@ -1966,7 +1966,8 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
             raise ValueError("supported obligation requires an accepted evidence resolver")
         value.update({key: item[key] for key in ("rationale", "assumptions", "evidence_requests", "limitations")})
         value["limitations"] = list(value["limitations"])
-        rule = procedure_for(package["control"])
+        language = (obligation.get("procedure") or {}).get("language")
+        rule = procedure_for(package["control"], languages=[language] if language else None)
         admitted = {
             *(record["reference"]["source_identity"] for record in package.get("evidence_references", ())),
             *package.get("expansion_identities", ()),

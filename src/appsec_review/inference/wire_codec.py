@@ -742,7 +742,7 @@ def _encode_owasp_packages(
                 sites_map = ob_subj_map["sites"]
                 ob_entry["sites"] = {
                     sk: sites_map[sk]
-                    for sk in ("recognised_lines", "entry_lines")
+                    for sk in ("recognised_lines", "entry_lines", "query_lines")
                     if sk in sites_map
                 }
 
@@ -759,6 +759,11 @@ def _encode_owasp_packages(
                     ob_entry["procedure"] = proc_sub
             elif recognizer:
                 ob_entry["procedure"] = recognizer
+
+            # The row's procedure carries these unless its obligations have procedures of several languages.
+            for pk in ("prerequisites", "criteria"):
+                if pk in ob:
+                    ob_entry[pk] = ob[pk]
 
             for qk in ("question", "requirement", "description"):
                 if isinstance(ob.get(qk), str) and ob[qk].strip():
