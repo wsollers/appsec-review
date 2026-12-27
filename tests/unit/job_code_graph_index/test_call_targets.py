@@ -9,10 +9,11 @@ import pytest
 
 from appsec_review.jobs.job_code_graph_index.alternate_cpg import synthesize_alternate_cpg
 from appsec_review.jobs.job_code_graph_index.build_membership import builds_of_files
+from appsec_review.jobs.job_code_graph_index.call_targets import name_behind_call
 
 _FUNCTION = re.compile(r"^[ \t]*(?:[\w:<>*&]+[ \t]+[*&]*)*((?:\w+::)*~?\w+)\([^;{}]*\)[^;{}()]*\{", re.MULTILINE)
 _SCOPE = re.compile(r"\b(?:class|struct|namespace)\s+(\w+)[^;{}()]*\{")
-_CALL = re.compile(r"(?:new\s+)?((?:\w+(?:::|->|\.))*(\w+))\(")
+_CALL = re.compile(r"(?<![\w.>])(?:new\s+)?((?:\w+(?:::|->|\.))*(\w+))\(")
 
 
 def _closing(text: str, opening: int) -> int:
@@ -32,6 +33,27 @@ def _location(path: str, text: str, start: int, end: int) -> dict[str, Any]:
             "start_column": start - text.rfind("\n", 0, start), "end_column": end - text.rfind("\n", 0, end)}
 
 
+def _callee_start(text: str, name_at: int) -> int:
+    """Where the callee that ends with the name at ``name_at`` starts, brackets included."""
+    at = name_at
+    while at and (text[at - 1].isalnum() or text[at - 1] in "_:.)]" or text[at - 2:at] == "->"
+                  or (text[at - 1].isspace() and re.match(r"\s*(?:->|\.)", text[at - 1:]))):
+        if text[at - 1] in ")]":
+            depth = 0
+            while True:
+                at -= 1
+                depth += (text[at] in ")]") - (text[at] in "([")
+                if not depth:
+                    break
+            if text[at - 1] == ">":
+                at = text.rfind("<", 0, at)
+        elif text[at - 2:at] == "->":
+            at -= 2
+        else:
+            at -= 1
+    return at
+
+
 def _parsed(path: str, text: str) -> dict[str, Any]:
     """What the tree-sitter job records for a small C++ file: functions without parameters, and calls."""
     scopes = [(match.start(), _closing(text, match.end() - 1), match.group(1)) for match in _SCOPE.finditer(text)]
@@ -47,6 +69,12 @@ def _parsed(path: str, text: str) -> dict[str, Any]:
             where = _location(path, text, call.start(), _closing(text, call.end() - 1))
             calls.append({"name": call.group(1), "start_line": where["start_line"], "location": where,
                           "identity": f"{path}:{call.start()}"})
+        for call in re.finditer(r"[)\]]\s*(?:->|\.)\s*(?:\w+\.)*(\w+)\(", text[:end]):
+            if call.start() > match.end():
+                first = _callee_start(text, call.start(1))
+                where = _location(path, text, first, _closing(text, call.end() - 1))
+                calls.append({"name": text[first:call.end(1)], "start_line": where["start_line"], "location": where,
+                              "identity": f"{path}:{first}:{call.start(1)}"})
     return {"path": path, "language": "cpp", "functions": functions, "calls": calls}
 
 
@@ -303,3 +331,93 @@ def test_builds_of_files_leaves_out_what_a_build_may_have_read() -> None:
     assert builds_of_files([scope(["a.cpp", "b.cpp"], ["a.cpp"]), scope(["a.cpp", "c.cpp"], ["a.cpp", "c.cpp"]),
                             scope(["d.cpp"], None), scope(["e.py"], ["e.py"], "python")]) == {
         "a.cpp": 3, "b.cpp": 0, "c.cpp": 2}
+
+
+@pytest.mark.parametrize(("callee", "name"), [
+    ("Desk::Main().Open", "Open"),
+    ("a->b(1).c", "c"),
+    ("rows[find(x)].load", "load"),
+    ("a.b()\n    ->c()\n    .d", "d"),
+    ("pick<Desk>(a, \")\").get<int>", "get"),
+    ("a(1).b.c", "c"),
+    ("(*desk).open", "open"),
+    ("((Desk*)raw)->open", "open"),
+    ("static_cast<Desk*>(raw)->template open<int>", "open"),
+    ("\u00e9(1).open", "open"),
+    ("open", None),
+    ("a->b.c", None),
+    ("make()", None),
+    ("a(1).b(", None),
+    ("a)(.b().c", None),
+    ("a().operator()", None),
+])
+def test_name_behind_a_call_is_found_or_left_alone(callee: str, name: str | None) -> None:
+    found = name_behind_call(callee)
+    assert (found and found[0]) == name
+    if found:
+        assert callee.encode()[found[1]:].startswith(found[0].encode())
+
+
+DESK = "struct Lamp {\n  void Light(int a) {\n  }\n};\nstruct Desk {\n  Lamp lamp;\n  Lamp* Top() {\n  }\n" \
+       "  static Desk& Main() {\n  }\n  void Open(int a) {\n  }\n};\n"
+OTHER = "struct Door {\n  void Open(int a) {\n  }\n  void Light(int a) {\n  }\n};\n"
+OPEN, LIGHT = ("desk.h", "Desk::Open", "receiver_type"), ("desk.h", "Lamp::Light", "receiver_type")
+
+
+@pytest.mark.parametrize(("body", "expected"), [
+    ("Desk::Main().Open(1);", OPEN),
+    ("Desk::Main().Top()->Light(1);", LIGHT),
+    ("Desk::Main()\n      .Top()\n      ->Light(1);", LIGHT),
+    ("Desk::Main().lamp.Light(1);", LIGHT),
+    ("(*desk).Open(1);", OPEN),
+    ("((Desk*)raw)->Open(1);", OPEN),
+    ("(static_cast<Desk*>(raw))->Open(1);", OPEN),
+    ("static_cast<Desk*>(raw)->Open(1);", OPEN),
+    ("Shelf::Main().Lift(1);", ("shelf.h", "Shelf::Lift", "receiver_type")),
+])
+def test_call_behind_a_call_leads_to_the_class_of_the_value(body: str, expected: tuple[str, str, str]) -> None:
+    graph = _graph({
+        "main.cpp": f"void caller(Desk* desk, void* raw) {{\n  {body}\n}}\n", "desk.h": DESK, "other.h": OTHER,
+        "single.h": "template <class T> struct Single {\n  static T& Main() {\n  }\n  void Lift(int a) {\n  }\n};\n",
+        "shelf.h": "struct Shelf : Single<Shelf> {\n  void Lift(int a) {\n  }\n};\n"})
+    links = _links(graph)
+    assert expected in links
+    assert not [link for link in links if link[0] == "other.h"]
+
+
+def test_unknown_value_with_a_function_of_that_name_is_name_only() -> None:
+    graph = _graph({"main.cpp": "void caller() {\n  Outside(1).Open(1);\n}\n", "desk.h": DESK})
+    assert _links(graph) == {("desk.h", "Desk::Open", "name_only")}
+
+
+def _with_blocks(text: str, calls: list[str]) -> dict[str, Any]:
+    """The same file with one block, which names its calls only up to the first bracket."""
+    parsed = _parsed("main.cpp", text)
+    function = parsed["functions"][0]
+    block = {"node_id": "block", "function_id": function["function_id"], "function_name": function["name"],
+             "block_kind": "statement", "start_line": 2, "end_line": 2, "calls": calls, "path": "main.cpp"}
+    for call in parsed["calls"]:
+        call["block"] = "block"
+    return {**parsed, "cfg_nodes": [block], "cfg_edges": []}
+
+
+@pytest.mark.parametrize(("body", "calls", "expected"), [
+    ("Desk::Main().Open(1);", ["Desk::Main"], {"Desk::Main", "Desk::Open"}),
+    ("(*desk).Open(1);", [], {"Desk::Open"}),
+])
+def test_block_that_cuts_names_at_the_first_bracket_keeps_every_call(
+        body: str, calls: list[str], expected: set[str]) -> None:
+    text = f"void caller(Desk* desk) {{\n  {body}\n}}\n"
+    files = {"main.cpp": text, "desk.h": DESK}
+    graph = synthesize_alternate_cpg(
+        tree_sitter_files=[_with_blocks(text, calls), _parsed("desk.h", DESK)],
+        read_declared_source=lambda path: files[path].encode(), source_files=sorted(files))
+    assert {link[1] for link in _links(graph)} == expected
+
+
+def test_name_behind_a_call_is_no_sink_by_itself() -> None:
+    def sinks(body: str) -> list[str]:
+        graph = _graph({"main.cpp": f"void caller() {{\n  {body}\n}}\n"})
+        return [node["name"] for node in graph["nodes"] if node["node_kind"] == "sink"]
+    assert sinks("system(line);") == ["system"]
+    assert sinks("Outside(line).system(1);") == []

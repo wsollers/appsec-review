@@ -58,7 +58,7 @@ from appsec_review.config.declared_entry_points import DeclaredEntryPoint
 from appsec_review.jobs.artifacts import TREE_SITTER_ACCEPTANCE
 from appsec_review.jobs.job_code_graph_index.build_membership import NOT_COMPILED
 from appsec_review.jobs.job_code_graph_index.call_targets import (
-    COMPILER, FREE_FUNCTION, MAX_TARGETS, NAME_ONLY, QUALIFIED, CallTargets, Candidate, plain_name,
+    COMPILER, FREE_FUNCTION, MAX_TARGETS, NAME_ONLY, QUALIFIED, CallTargets, Candidate, name_behind_call, plain_name,
 )
 from appsec_review.jobs.job_code_graph_index.cpg_spill import (
     BucketSpill,
@@ -1097,6 +1097,15 @@ def _loc_coords(loc: Any) -> tuple[int | None, int | None, int | None, int | Non
     return (int(sb) if has_bytes else None, int(eb) if has_bytes else None, s_col, e_col)
 
 
+def _written_callee(call_rec: Mapping[str, Any], callee: str) -> dict[str, Any]:
+    """The function that a tree-sitter call names. The recorded ``callee`` ends at the first bracket."""
+    written = str(call_rec.get("name") or call_rec.get("callee") or "")
+    last = name_behind_call(written)
+    if last is None or last[0] == _simple_symbol(written):
+        return {"callee_name": callee}
+    return {"callee_name": f".{last[0]}", "name_at": last[1]}
+
+
 def _qualify_nested_ts_functions(functions: list[dict[str, Any]]) -> None:
     if len(functions) <= 1:
         return
@@ -1919,6 +1928,7 @@ def synthesize_alternate_cpg(
                 (csb, ceb, int(call_rec.get("start_line") or call_rec.get("line") or 0), call_rec)
             )
 
+        placed: set[int] = set()
         for raw_n in raw_nodes:
             orig_fn_id = str(raw_n.get("function_id") or "")
             cpg_fn_id = ts_fn_to_cpg.get(orig_fn_id) or _register_function(
@@ -2034,11 +2044,12 @@ def synthesize_alternate_cpg(
                         mloc = _node_location_or_none(
                             matched_rec.get("location"), path=fpath, snapshot=target_snapshot
                         ) or blk_loc
+                        placed.add(id(matched_rec))
                         pending_ts_calls.append(
                             {
                                 "caller_fn_id": cpg_fn_id,
                                 "block_id": cpg_nid,
-                                "callee_name": callee,
+                                **_written_callee(matched_rec, callee),
                                 "path": fpath,
                                 "line": int(matched_rec.get("start_line") or matched_rec.get("line") or sline_b),
                                 "language": flang,
@@ -2062,6 +2073,20 @@ def synthesize_alternate_cpg(
                             "location": blk_loc,
                         }
                     )
+
+        for same_name in ast_calls.values():
+            for _csb, _ceb, cline, call_rec in same_name:
+                # The block does not name a call such as ``(*a).f()``, but the call names its block.
+                blk = file_nodes.get(ts_cfg_node_map.get(str(call_rec.get("block") or ""), ""))
+                if blk is None or id(call_rec) in placed or "name_at" not in (named := _written_callee(call_rec, "")):
+                    continue
+                pending_ts_calls.append({
+                    "caller_fn_id": blk["function_id"], "block_id": blk["node_id"], **named, "path": fpath,
+                    "line": cline or blk["start_line"], "language": flang, "guard_dominators": blk["guard_dominators"],
+                    "uses": blk["uses"], "occurrence": call_rec.get("identity") or blk["node_id"],
+                    "location": _node_location_or_none(
+                        call_rec.get("location"), path=fpath, snapshot=target_snapshot) or blk["location"],
+                })
 
         for cpg_fn_id, symbols in symbols_by_fn.items():
             fn_obj = nodes_by_id[cpg_fn_id]
@@ -2144,7 +2169,7 @@ def synthesize_alternate_cpg(
                             {
                                 "caller_fn_id": fid,
                                 "block_id": None,
-                                "callee_name": cname,
+                                **_written_callee(call_rec, cname),
                                 "path": fpath,
                                 "line": cline,
                                 "language": flang,
@@ -3853,7 +3878,8 @@ def synthesize_alternate_cpg(
                         also=also,
                     )
 
-        sink_class = classify_syntactic_sink(raw_callee, clang)
+        # What a function behind a call does depends on the object, which the name does not tell.
+        sink_class = None if "name_at" in call_item else classify_syntactic_sink(raw_callee, clang)
         s_blk_start, s_blk_end = file_blocks[blk_id][:2] if blk_id else (cline, cline)
         has_sem_sink = any(
             ln == cline or (s_blk_start <= ln <= s_blk_end)
@@ -5454,6 +5480,8 @@ def _tree_sitter_ast_rows(
                 "name": written_name, "start_line": sline, "identity": ent["identity"],
                 "location": _node_location_or_none(_source_location(loc), path=fpath, snapshot=target_snapshot),
             }
+            if payload.get("cfg_block_id") and name_behind_call(written_name):
+                value["block"] = payload["cfg_block_id"]
         elif first_party and ntype == "route_candidate":
             kind = "route_candidates"
             value = {"name": str(ent.get("name") or ""), "start_line": sline}

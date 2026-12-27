@@ -45,6 +45,14 @@ _OPENING = re.compile(rf"\s*(?:{_TEMPLATE}\s*)?(?=[({{])")
 _QUALIFIER = re.compile(rf"((?:{_NAME}\s*{_TEMPLATE}?\s*::\s*)+|::\s*)$")
 _RECEIVER = re.compile(rf"((?:{_NAME}\s*(?:\[[^\[\]]*\]\s*)*(?:->|\.)\s*)+)$")
 _RECEIVER_STEP = re.compile(rf"({_NAME})\s*((?:\[[^\[\]]*\]\s*)*)(->|\.)")
+# The function named last, behind a call, an index, a cast or a value in brackets
+_BEHIND = re.compile(rf"[)\]]\s*[?!]*\s*(?:->|\.)\s*(?:{_NAME}\s*[?!]*(?:->|\.|::)\s*)*(?:template\s+)?(~?{_NAME})\s*"
+                     rf"{_TEMPLATE}?$")
+_CAST = re.compile(rf"\(\s*(?:const\s+)?({_TYPE})\s*(?:const\s*)?[*&]+\s*(?:const\s*)?\)\s*(?=[\w(*&:])")
+_NAMED_CAST = re.compile(r"(?:static|dynamic|reinterpret|const)_cast\s*<\s*(?:const\s+)?([^*&]+?)[\s*&]*>$")
+_LAST_NAME = re.compile(rf"({_NAME})\s*{_TEMPLATE}?$")
+_RETURNED = re.compile(rf"({_TYPE})\s*(?:const\s*)?([*&]*)\s*$")
+_STATIC_CALL = re.compile(rf"((?:{_NAME}\s*{_TEMPLATE}?\s*::\s*)+){_NAME}\s*\([^()]*\)\s*(?:->|\.)$")
 _CLASS = re.compile(
     r"\b(?:class|struct|union)\s+(?:(?:alignas\s*\([^)]*\)|\[\[[^\]]*\]\]|__\w+\s*\([^)]*\)|"
     r"[A-Z_][A-Z0-9_]*(?:\([^)]*\))?)\s+)*"
@@ -70,6 +78,9 @@ _NOT_TYPES = frozenset({
     "co_return", "co_await", "co_yield", "public", "private", "protected", "if", "while", "for", "switch", "typename",
     "class", "struct", "union", "enum", "friend", "operator", "not", "and", "or", "break", "continue", "do", "sizeof",
     "const", "static"})
+_NOT_CLASSES = _NOT_TYPES | {
+    "void", "bool", "char", "short", "int", "long", "float", "double", "unsigned", "signed", "auto", "inline", "virtual",
+    "explicit", "constexpr", "extern", "volatile"}
 _USING = re.compile(r"\s*using\b")
 _BODY = re.compile(r"[^;{}=]{0,1000}\{")
 _HEADER_SUFFIXES = (".h", ".hh", ".hpp", ".hxx", ".inl", ".inc", ".ipp", ".tpp", ".h++")
@@ -82,6 +93,7 @@ class Call(NamedTuple):
     qualifier: tuple[str, ...] = ()
     receiver: tuple[tuple[str, bool], ...] = ()   # ``a->b[i].f()``: a, b, and if each is followed or indexed
     arguments: int | None = None
+    chain: str = ""   # Any other receiver, as in ``f(x).g[i]->h()``, with the ``->`` or ``.`` after it
 
 
 class Candidate(NamedTuple):
@@ -138,6 +150,7 @@ class _Header(NamedTuple):
     most: int
     file_local: bool
     defined: bool
+    returns: str = ""   # The written type, if it can be a class
 
 
 class _Named:
@@ -214,6 +227,23 @@ def _closing(text: str, opening: int) -> int:
     return -1
 
 
+def _opened(text: str) -> int:
+    """The position of the bracket that the last character of ``text`` closes, or -1."""
+    depth = 0
+    for at in range(len(text) - 1, -1, -1):
+        depth += (text[at] in ")]}") - (text[at] in "([{")
+        if depth == 0:
+            return at
+    return -1
+
+
+def _outside(text: str) -> str:
+    """``text`` without what is in brackets."""
+    while (shorter := re.sub(r"\([^()]*\)|\[[^\[\]]*\]", "", text)) != text:
+        text = shorter
+    return _plain(text)
+
+
 def _plain(text: str) -> str:
     """``text`` without template arguments."""
     while "<" in text and (shorter := re.sub(r"<[^<>]*>", "", text)) != text:
@@ -234,9 +264,30 @@ def split_qualified(name: str) -> tuple[str, ...]:
     return tuple(sys.intern(part) for part in re.split(r"\s*(?:::|\.)\s*", cleaned.strip()) if part)
 
 
-def parse_call(text: str, name: str) -> Call:
-    """Read the call ``text`` (without comments and literals) of a function with the simple name ``name``."""
-    at = -1
+def name_behind_call(callee: str) -> tuple[str, int] | None:
+    """The function that ``callee`` names behind a call, an index or a cast, as in ``f(x)->g``, and the byte where that
+    name starts. ``None`` if there is none or the text cannot be split safely."""
+    if "(" not in callee and "[" not in callee:
+        return None
+    text = _hide(callee).rstrip()
+    if (found := _BEHIND.search(text)) is None:
+        return None
+    opened: list[str] = []
+    for mark in re.findall(r"[()\[\]{}]", text):
+        if mark in "([{":
+            opened.append(mark)
+        elif not opened or opened.pop() + mark not in ("()", "[]", "{}"):
+            return None
+    return None if opened else (found.group(1), len(callee[:found.start(1)].encode()))
+
+
+def parse_call(text: str, name: str, name_at: int = -1) -> Call:
+    """Read the call ``text`` (without comments and literals) of a function with the simple name ``name``.
+
+    ``name_at`` is the position of the name if other functions are called before it.
+    """
+    behind = name_at >= 0 and text.startswith(name, name_at)
+    at = name_at - 1 if behind else -1
     while (at := text.find(name, at + 1)) >= 0:
         if not at or not (text[at - 1].isalnum() or text[at - 1] in "_~"):
             if opening := _OPENING.match(text, at + len(name)):
@@ -248,16 +299,15 @@ def parse_call(text: str, name: str) -> Call:
     before = text[:at].rstrip()[-1000:]
     qualifier = _QUALIFIER.search(before) if before.endswith("::") else None
     parts = split_qualified(qualifier.group()) if qualifier else ()
-    if re.match(r"new\b", text):
+    if not behind and re.match(r"new\b", text):
         return Call("new", parts, arguments=arguments)
     if qualifier:
         member = before[:qualifier.start()].rstrip().endswith(("->", "."))
         return Call("member" if member else "qualified", parts, arguments=arguments)
     if before.endswith(("->", ".")):
         chain = _RECEIVER.search(before)
-        # What a call returned, as in ``f().g.h()``, has no known type.
         if chain is None or before[:chain.start()].rstrip().endswith((")", "]", "::", ">", ".")):
-            return Call("member", arguments=arguments)
+            return Call("member", arguments=arguments, chain=before)
         receiver = tuple((step[1], step[3] == "->" or bool(step[2])) for step in _RECEIVER_STEP.finditer(chain.group()))
         return Call("member", receiver=receiver, arguments=arguments)
     return Call("bare" if not before else "unknown", arguments=arguments)
@@ -593,9 +643,13 @@ class CallTargets:
         written = split_qualified(qualifier.group()) if qualifier else ()
         around, unnamed = self._types.around(at)
         static = bool(re.search(r"\bstatic\b", before))
+        returned = None if unwritten else _RETURNED.search(
+            (before.rstrip()[-300:][:qualifier.start()] if qualifier else before).rstrip()[-160:])
+        returns = returned.group(1) + ("*" if "*" in returned.group(2) else "") if (
+            returned and returned.group(1) not in _NOT_CLASSES) else ""
         in_class = not written and bool(around) and around[-1] in self._types.bases
         return _Header((*around, *written), in_class, fewest, most, unnamed or (static and not in_class and not written),
-                       closing > 0 and not unwritten and bool(_BODY.match(text, closing + 1)))
+                       closing > 0 and not unwritten and bool(_BODY.match(text, closing + 1)), sys.intern(returns))
 
     def _owner(self, fid: str) -> tuple[str, ...] | None:
         parts = split_qualified(str(self._nodes[fid].get("qualified_name") or ""))[:-1]
@@ -691,7 +745,9 @@ class CallTargets:
         shape = Call("unknown")
         text = self._source(path) if span else None
         if text is not None and span:
-            shape = parse_call(text[span[0]:min(span[1], span[0] + _MAX_CALL_TEXT + 1)], name)
+            shape = parse_call(text[span[0]:min(span[1], span[0] + _MAX_CALL_TEXT + 1)], name, call.get("name_at", -1))
+        if shape.form == "unknown" and "name_at" in call:
+            shape = Call("member", arguments=shape.arguments)
         if shape.form == "unknown":
             shape = _written_call(str(call["callee_name"]), shape.arguments)
         if call["language"] == "cpp":
@@ -748,7 +804,7 @@ class CallTargets:
                            how, shape)
         return links._replace(targets=self._pick(found, how, shape).targets) if links.omitted else links
 
-    def _match_cpp(self, shape: Call, name: str, named: _Named, path: str, caller: str) -> Links:
+    def _match_cpp(self, shape: Call, name: str, named: _Named, path: str, caller: str, depth: int = 0) -> Links:
         types = self._types
         owner = self._caller_owner(caller)
         own_class = owner[-1] if owner and types.is_class(owner[-1]) else ""
@@ -772,13 +828,16 @@ class CallTargets:
             return self._pick(found, QUALIFIED, shape)
         if shape.form == "member":
             this = [step[0] for step in shape.receiver] == ["this"]
-            written, kind = ("", own_class) if this else self._receiver_class(shape.receiver, caller, own_class)
+            followed = shape.chain.endswith("->") if shape.chain else bool(shape.receiver and shape.receiver[-1][1])
+            written, kind = ("", own_class) if this else (
+                self._value_class(shape.chain, path, caller, own_class, depth) if shape.chain else
+                self._receiver_class(shape.receiver, caller, own_class))
             if kind == _OUTSIDE:
                 return Links((), RECEIVER_TYPE)
             links = self._pick_member(kind, named, shape, OWN_CLASS if this else RECEIVER_TYPE) if kind else Links()
             if links.targets or links.omitted:
                 return links
-            if this or not shape.receiver or not shape.receiver[-1][1] or written.endswith("*"):
+            if this or not followed or written.endswith("*"):
                 if kind:
                     return links
             else:
@@ -787,6 +846,11 @@ class CallTargets:
                     links = self._pick_member(behind, named, shape, RECEIVER_TYPE)
                     if links.targets or links.omitted:
                         return links
+            if static := _STATIC_CALL.match(shape.chain):
+                # ``X::get().f()`` where the type that ``get`` returns is not known: mostly an X.
+                for behind in types.behind(static.group(1)):
+                    if found := self._inherited(behind, named, shape):
+                        return self._pick(found, NAME_ONLY, shape)
             return self._pick(self._reachable(named, "members", shape.arguments), NAME_ONLY, shape)
         for depth in range(len(owner or ()), 0, -1):
             around = (owner or ())[depth - 1]
@@ -835,6 +899,57 @@ class CallTargets:
     def _receiver_class(self, receiver: tuple[tuple[str, bool], ...], caller: str, own_class: str) -> tuple[str, str]:
         """The type of the object that a function is called on: as written, and its class. ``""`` if not known."""
         return self._chain_class(receiver, self._locals(caller), own_class) if receiver else ("", "")
+
+    def _value_class(self, text: str, path: str, caller: str, own_class: str, depth: int) -> tuple[str, str]:
+        """The same for any receiver, as in ``f(x).g[i]->``."""
+        followed = text.endswith("->")
+        text = text.removesuffix("->").removesuffix(".").rstrip()
+        written = ""
+        while text.endswith("]") and (opening := _opened(text)) > 0:
+            text, followed = text[:opening].rstrip(), True
+        if depth > 6 or not text:
+            return "", ""
+        if text.endswith(")") and (opening := _opened(text)) >= 0:
+            head, inner = text[:opening].rstrip(), text[opening + 1:-1].strip()
+            if not head:
+                if cast := _CAST.match(inner):
+                    written = cast.group(1)
+                else:
+                    value = inner.lstrip("*& ")
+                    # Only a value in brackets, not the result of an operator
+                    if re.search(r"[-+*/%&|=?:,]", re.sub(r"->|::", "", _outside(value))):
+                        return "", ""
+                    return self._value_class(value + ("->" if followed or inner.startswith("*") else "."), path, caller,
+                                             own_class, depth + 1)
+            elif cast := _NAMED_CAST.search(head):
+                written = cast.group(1)
+            elif called := _LAST_NAME.search(head):
+                if head[:called.start()].rstrip().endswith((".", "->")) or called.group(1) not in self._types.bases:
+                    written = self._returned(text, called.group(1), called.start(1), path, caller, depth)
+                else:
+                    written = called.group(1)
+        elif last := re.search(rf"({_NAME})$", text):
+            before = text[:last.start()].rstrip()
+            if before.endswith((".", "->")):
+                known = self._value_class(before, path, caller, own_class, depth + 1)[1]
+                written = self._types.field(known, last.group(1)) if known and known != _OUTSIDE else ""
+            elif last.group(1) == "this" and not before:
+                return "", own_class
+            elif not before:
+                written = self._variable(last.group(1), self._locals(caller), own_class)
+        return written, self._types.class_of(written, followed=followed)
+
+    def _returned(self, text: str, name: str, name_at: int, path: str, caller: str, depth: int) -> str:
+        """The written type of what the call ``text`` returns, ``""`` if its function is not known for certain."""
+        shape = parse_call(text, name, name_at)
+        links = self._match_cpp(shape, name, self._named("cpp", name), path, caller, depth + 1)
+        kinds = {header.returns for one in links.targets for fid in one.ids if (header := self._headers.get(fid))}
+        kind = kinds.pop() if len(kinds) == 1 and links.how != NAME_ONLY else ""
+        if kind and shape.form == "qualified" and re.fullmatch(rf"{_NAME}\*?", kind) and not (
+                self._types.class_of(kind, followed=False) or kind.rstrip("*") in self._types.aliases):
+            # A parameter of a template, as in ``X::get()`` that comes from ``Singleton<X>``: the class it was called on
+            return next(iter(self._types.behind("::".join(shape.qualifier))), "") + "*" * kind.endswith("*")
+        return kind
 
     def _chain_class(self, chain: Sequence[tuple[str, bool]], variables: Mapping[str, str],
                      own_class: str) -> tuple[str, str]:
@@ -905,5 +1020,5 @@ class CallTargets:
 
 
 __all__ = ["COMPILER", "CONSTRUCTOR", "FREE_FUNCTION", "MAX_TARGETS", "NAME_ONLY", "OWN_CLASS", "QUALIFIED",
-           "RECEIVER_TYPE", "SAME_FILE", "Call", "CallTargets", "Candidate", "Links", "parse_call", "parse_parameters",
+           "RECEIVER_TYPE", "SAME_FILE", "Call", "CallTargets", "Candidate", "Links", "name_behind_call", "parse_call", "parse_parameters",
            "plain_name", "split_qualified"]
