@@ -104,8 +104,8 @@ Column conventions:
   CodeQL's `float.toString()`, for example `"63.0"`. Non-integral operands have applicability
   `not_applicable` and empty bounds.
 - `Paths.ql` exports every flow and every path-graph edge on a flow. The bounded selection of
-  `max_paths_per_sink` shortest paths with at most `max_path_steps` steps is applied downstream
-  over `path_edges`. The query configures no barrier, so a sanitized path stays visible and its
+  `max_paths_per_sink` paths (distinct sources and routes first, shortest first) with at most
+  `max_path_steps` steps is applied downstream over `path_edges`. The query configures no barrier, so a sanitized path stays visible and its
   sanitizer is listed in `path_sanitizers`.
 
 Each raw export file is one `appsec-review/codeql-graph-export/1` object (`EXPORT_SCHEMA`,

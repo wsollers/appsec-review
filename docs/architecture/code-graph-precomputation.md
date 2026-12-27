@@ -435,17 +435,23 @@ the scope's coverage row.
 
 - **Producer.** `Paths.ql`: a `TaintTracking::Global` configuration whose sources are the catalog
   `entry_point` set and sinks the catalog `sink_site` set, exported as path rows (`PathGraph`
-  edges flattened into ordered steps) with at most `max_paths_per_sink` shortest paths per sink
-  (ties by step-location hash) and `max_path_steps` steps per path. Guards and sanitizers on the
+  edges flattened into ordered steps) with at most `max_paths_per_sink` paths per sink
+  and `max_path_steps` steps per path. The places go first to the shortest path of each source,
+  then to the shortest path of each further route (the same source through other call or return
+  places), one route per source in turn, and only then to near-copies: paths that differ from a
+  published one only inside functions. Shorter paths win within each group (ties by step-location
+  hash), and `rank` numbers the published paths by length. Guards and sanitizers on the
   path are joined from the same database (`Guards.ql` rows for the path's sink and the
   configuration's `isBarrier`/`isSanitizer` hits).
 - **Result.** `{source: {entry_point, source_class}, sink: {sink_site, sink_class, cwe_family},
   steps: [{n, location, role: source | step | call | return | sink, symbol, display}],
   hop_count, call_depth, guards: [guard_fact ids], sanitizers: [{location, api}],
-  truncated_steps: bool, selection: "shortest-k"}`. Each step location is a full
+  truncated_steps: bool, selection: "distinct-routes-shortest-k"}`. Each step location is a full
   `SourceLocation`.
 - **Soundness gaps.** Paths beyond the per-sink bound are counted in `omitted_paths` on the sink's
-  coverage row ("other paths exist" is reported, their shape is not); the search for one flow's
+  coverage row ("other paths exist" is reported, their shape is not). Of those, `omitted_routes`
+  counts the distinct routes left out (the rest are near-copies), and `omitted_sources` counts,
+  per sink, the sources left without any published path. The search for one flow's
   paths goes shortest first and stops at a fixed number of paths or partial paths, named
   `path_enumeration_bound`; a flow that only loops back to its own source has no path and is named
   `flow_without_end`; a path with any ambiguous
@@ -1018,8 +1024,8 @@ Unit tests: the synthetic fixture yields the expected fact multiset (golden JSON
 shuffled input rows; a path with one line-only step is `exact=false` and `direct_eligible=false`
 with reason `ambiguous_step_location`; an `unresolved_indirect` call is published, counted and
 makes the scope coverage `partial`; `unclassified` sink is published and ineligible; the
-`max_paths_per_sink` bound keeps the shortest paths by `(hop_count, step hash)` and records
-`omitted_paths`; `max_neighbors_per_function` truncation is deterministic and keeps every
+`max_paths_per_sink` bound keeps distinct sources and routes before near-copies, shortest first by
+`(hop_count, step hash)`, and records `omitted_paths`, `omitted_routes` and `omitted_sources`; `max_neighbors_per_function` truncation is deterministic and keeps every
 call once, certain targets first, before any call's further possible targets; a file
 hash mismatch between export and accepted snapshot rejects the scope (`IntegrityError`); no
 CodeQL element id string survives into any payload (regex scan of serialized facts); range facts

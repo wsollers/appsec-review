@@ -406,7 +406,7 @@ Execution changes affect only new attempts. Coverage changes preserve accepted r
 | `workers` | Structural plan metadata, not a job-local pool control; use the listed pool/scheduler settings. |
 | `settings.graph.max_call_depth` | Changes graph traversal/path/guard semantics presented to consumers, not export capacity. |
 | `settings.graph.max_neighbors_per_function` | Changes graph traversal/path/guard semantics presented to consumers, not export capacity. |
-| `settings.graph.max_paths_per_sink` | Changes graph traversal/path/guard semantics presented to consumers, not export capacity. |
+| `settings.graph.max_paths_per_sink` | Changes graph traversal/path/guard semantics presented to consumers, not export capacity. Raise it only when the `dataflow_path` coverage row counts `omitted_sources` or `omitted_routes`; a published path is about 1 KB per step, and the same value bounds the paths in a review package. |
 | `settings.graph.max_path_steps` | Changes graph traversal/path/guard semantics presented to consumers, not export capacity. |
 | `settings.graph.max_guards_per_sink` | Changes graph traversal/path/guard semantics presented to consumers, not export capacity. |
 | `steps.load.workers` | Structural plan metadata, not a job-local pool control; use the listed pool/scheduler settings. |

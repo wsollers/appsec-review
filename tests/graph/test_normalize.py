@@ -202,8 +202,11 @@ def test_a_line_only_step_makes_the_path_inexact_and_ineligible() -> None:
     assert result.coverage_for("dataflow_path").status is c.Coverage.PARTIAL
 
 
-def _relink(exports: dict[str, dict[str, Any]], links: list[tuple[int, int]]) -> None:
-    """Replace the edges of the getenv flow. Node 0 is its source and node 1 its sink operand; the rest are lines."""
+def _relink(exports: dict[str, dict[str, Any]], links: list[tuple]) -> None:
+    """Replace the edges of the getenv flow. Node 0 is its source and node 1 its sink operand; the rest are lines.
+
+    A link is ``(start, end)`` or ``(start, end, edge kind)``.
+    """
     rows = _rows(exports["path_edges"])
     flow = [row for row in rows if (row["source_start_line"], row["source_start_column"]) == (55, 16)]
     froms = {tuple(row[f"from_{name}"] for name in SPAN) for row in flow}
@@ -216,7 +219,8 @@ def _relink(exports: dict[str, dict[str, Any]], links: list[tuple[int, int]]) ->
     template = flow[0]
     _set_rows(exports["path_edges"], [row for row in rows if row not in flow] + [
         {**template, **dict(zip((f"from_{name}" for name in SPAN), span(start))),
-         **dict(zip((f"to_{name}" for name in SPAN), span(end))), "edge_kind": "local"} for start, end in links])
+         **dict(zip((f"to_{name}" for name in SPAN), span(end))),
+         "edge_kind": kind[0] if kind else "local"} for start, end, *kind in links])
 
 
 def _environment_hops(result) -> list[int]:
@@ -406,6 +410,29 @@ def test_max_paths_per_sink_keeps_the_shortest_and_records_omitted_paths() -> No
     assert any(gap.startswith(f"omitted_paths: sink {sink.identity.value}: 1 ") for gap in row.gaps)
 
 
+@pytest.mark.parametrize(("bound", "hops", "counts"), [
+    (1, [2], {"omitted_paths": 11, "omitted_routes": 2, "omitted_sources": 1}),
+    (2, [2, 5], {"omitted_paths": 10, "omitted_routes": 1, "omitted_sources": 0}),
+    (3, [2, 3, 5], {"omitted_paths": 9, "omitted_routes": 0, "omitted_sources": 0}),
+    (4, [2, 2, 3, 5], {"omitted_paths": 8, "omitted_routes": 0, "omitted_sources": 0}),
+])
+def test_near_copies_of_a_route_do_not_take_the_place_of_other_sources_and_routes(bound, hops, counts) -> None:
+    """Ten 2-hop variants of one getenv route compete with a 3-hop route through a call and the 5-hop argv flow."""
+    exports = _exports()
+    _relink(exports, [link for line in range(10, 20) for link in ((0, line), (line, 1))]
+            + [(0, 20), (20, 21, "call"), (21, 1)])
+    settings = c.GraphSettings(max_paths_per_sink=bound)
+    result = _normalize(exports, settings=settings)
+    paths = sorted(_facts_of_sink(result, "dataflow_path", (45, 3)), key=lambda fact: fact.payload["result"]["rank"])
+    assert [fact.payload["result"]["hop_count"] for fact in paths] == hops
+    row = result.coverage_for("dataflow_path")
+    assert {name: row.counts.get(name, 0) for name in counts} == counts
+    assert all(any(gap.startswith(f"omitted_paths: {counts['omitted_paths']} ") for gap in fact.payload["gaps"])
+               for fact in paths)
+    random.Random(7).shuffle(exports["path_edges"]["rows"])
+    assert _normalize(exports, settings=settings).to_json() == result.to_json()
+
+
 def test_paths_carry_ordered_resolvable_steps_guards_and_their_source(synthetic) -> None:
     [path] = [fact for fact in _family(synthetic, "dataflow_path")
               if fact.payload["result"]["source"]["source_class"] == "environment"]
@@ -416,7 +443,7 @@ def test_paths_carry_ordered_resolvable_steps_guards_and_their_source(synthetic)
     assert [step["location"]["path"] for step in result["steps"]] == [TARGET_PATH] * 5
     assert result["steps"][-1]["symbol"] == _symbol(synthetic, "copy_unchecked")
     assert result["steps"][0]["symbol"] == _symbol(synthetic, "main")
-    assert result["call_depth"] == 1 and result["truncated_steps"] is False and result["selection"] == "shortest-k"
+    assert result["call_depth"] == 1 and result["truncated_steps"] is False and result["selection"] == "distinct-routes-shortest-k"
     guards = {fact.identity.value for fact in _family(synthetic, "guard_fact")
               if fact.payload["result"]["sink"]["sink_site"] == result["sink"]["sink_site"]}
     assert set(result["guards"]) == guards and len(guards) == 2

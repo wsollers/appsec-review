@@ -2767,7 +2767,7 @@
      "hop_count": 2,
      "rank": 1,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-78",
       "sink_class": "command_execution",
@@ -2945,7 +2945,7 @@
      "hop_count": 8,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-89",
       "sink_class": "sql_query",
@@ -3275,7 +3275,7 @@
        }
       }
      ],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-22",
       "sink_class": "path_access",
@@ -3453,7 +3453,7 @@
      "hop_count": 1,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-78",
       "sink_class": "command_execution",
@@ -3609,7 +3609,7 @@
      "hop_count": 2,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-789",
       "sink_class": "allocation_size",

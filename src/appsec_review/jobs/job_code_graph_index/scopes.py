@@ -31,7 +31,7 @@ from appsec_review.graph.correlate import (
     observation_paths,
 )
 from appsec_review.graph.crosscheck import SourceFile
-from appsec_review.graph.normalize import COLUMNS_PATH, CoverageRow
+from appsec_review.graph.normalize import COLUMNS_PATH, SELECTION, CoverageRow
 from appsec_review.indexing.store import ShardSet, accepted_handoff, open_shard, shard_key
 from appsec_review.jobs.artifacts import (
     CODE_GRAPH_CHECKPOINTS,
@@ -64,7 +64,8 @@ SUCCEEDED = "SUCCEEDED"
 from .syntactic_models import SYNTACTIC_MODELS_RULE
 
 RULES = {"normalize": NORMALIZE_RULE, "cross_check": CROSS_CHECK_RULE, "correlation": CORRELATION_RULE,
-         "admissibility": ADMISSIBILITY_RULE, "syntactic_models": SYNTACTIC_MODELS_RULE}
+         "admissibility": ADMISSIBILITY_RULE, "syntactic_models": SYNTACTIC_MODELS_RULE,
+         "path_selection": SELECTION}
 SECONDARY_PRODUCERS = (Producer.CLANGD, Producer.LLVM_IR, Producer.CLANG_AST, Producer.TREE_SITTER, Producer.SVF)
 # Producers read through ``crosscheck.read_secondary``; SVF rows are read by ``svf_crosscheck.read_svf``.
 CALL_EDGE_PRODUCERS = (Producer.CLANGD, Producer.LLVM_IR, Producer.CLANG_AST, Producer.TREE_SITTER)

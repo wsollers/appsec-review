@@ -3406,7 +3406,7 @@
      "hop_count": 6,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-22",
       "sink_class": "path_access",
@@ -3672,7 +3672,7 @@
      "hop_count": 7,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-78",
       "sink_class": "command_execution",

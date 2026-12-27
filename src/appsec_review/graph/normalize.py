@@ -125,7 +125,8 @@ RANGE_ANALYSIS_METHODS: Mapping[str, str] = {
     "ruby": "not-performed",
     "rust": "not-performed",
 }
-SELECTION = "shortest-k"
+# How a sink's published paths are chosen (:func:`select_paths`). Part of the scope identity: change it with the rule.
+SELECTION = "distinct-routes-shortest-k"
 MAX_ENUMERATED_PATHS_PER_FLOW = 4096
 # Partial paths one flow may open. Loops make their number exponential while few of them ever end.
 MAX_PATH_SEARCH_STATES_PER_FLOW = 262_144
@@ -199,6 +200,58 @@ class CoverageRow:
     def as_dict(self) -> dict[str, Any]:
         return {"area": self.area, "family": self.family.value, "status": self.status.value,
                 "gaps": list(self.gaps), "facts": self.facts, "counts": dict(sorted(self.counts.items()))}
+
+
+@dataclass(frozen=True, slots=True)
+class SelectedPaths:
+    """The published paths of one sink, shortest first, and what the bound left out."""
+
+    kept: tuple[Mapping[str, Any], ...]
+    omitted: int = 0
+    omitted_routes: int = 0
+    omitted_sources: int = 0
+
+
+def path_route(candidate: Mapping[str, Any]) -> tuple:
+    """The source and the call and return places of a path; paths that agree on it are near-copies.
+
+    A call place is the file and line of the argument and the function entered; a return place is the function
+    left and the file and line it returns to. Steps inside one function do not make another route.
+    """
+    places = []
+    for before, after in zip(candidate["steps"], candidate["steps"][1:]):
+        if after["edge"] == "call":
+            places.append(("call", *before["node"][:2], after["function"]))
+        elif after["edge"] == "return":
+            places.append(("return", *after["node"][:2], before["function"]))
+    return candidate["source_key"], tuple(places)
+
+
+def select_paths(candidates: Sequence[Mapping[str, Any]], bound: int) -> SelectedPaths:
+    """At most ``bound`` paths of one sink: every source once, then further routes, then near-copies.
+
+    The shortest path stands for its route. Routes are taken in turns, so every source gets its first route
+    before any source gets its second; within a turn, and among near-copies, the shorter path wins.
+    """
+    def length(candidate: Mapping[str, Any]) -> tuple:
+        return candidate["hop_count"], candidate["step_hash"], candidate["source_key"]
+    routes: set[tuple] = set()
+    turns: Counter[Any] = Counter()
+    distinct: list[tuple[int, Mapping[str, Any]]] = []
+    copies: list[Mapping[str, Any]] = []
+    for candidate in sorted(candidates, key=length):
+        route = path_route(candidate)
+        if route in routes:
+            copies.append(candidate)
+            continue
+        routes.add(route)
+        distinct.append((turns[route[0]], candidate))
+        turns[route[0]] += 1
+    distinct.sort(key=lambda item: (item[0], length(item[1])))
+    kept = [*(candidate for _, candidate in distinct), *copies][:bound]
+    return SelectedPaths(
+        tuple(sorted(kept, key=length)), len(candidates) - len(kept), max(0, len(distinct) - bound),
+        len(turns) - len({candidate["source_key"] for candidate in kept}))
 
 
 @dataclass(frozen=True, slots=True)
@@ -1049,7 +1102,7 @@ class _Normalizer:
         self.sink_operands = defaultdict(set)
         for row in self.rows.get("ranges", ()):
             self.sink_operands[self.key6(row)].add(self.key5(row, "operand"))
-        candidates: dict[str, list[tuple[tuple[int, str], dict[str, Any]]]] = defaultdict(list)
+        candidates: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for row in self.rows["path_flows"]:
             key = flow_key(row)
             sink = self.sinks.get(self.key6(row))
@@ -1058,19 +1111,22 @@ class _Normalizer:
                 self.family_gap(family, f"unattached_flow: flow to {key[5]}:{key[6]} has no published sink_site")
                 continue
             for candidate in self.enumerate(key, edges.get(key, ()), sink):
-                candidates[sink.identity.value].append(((candidate["hop_count"], candidate["step_hash"]), candidate))
+                candidates[sink.identity.value].append(candidate)
         bound = self.settings.max_paths_per_sink
         for sink_id in sorted(candidates):
-            ordered = [item[1] for item in sorted(candidates[sink_id], key=lambda item: (
-                item[0], item[1]["source_key"]))]
-            kept, omitted = ordered[:bound], ordered[bound:]
+            selected = select_paths(candidates[sink_id], bound)
+            kept, omitted = selected.kept, selected.omitted
             if omitted:
-                self.counts[family]["omitted_paths"] += len(omitted)
-                self.family_gap(family, f"omitted_paths: sink {sink_id}: {len(omitted)} paths beyond "
-                                        f"max_paths_per_sink={bound}")
+                self.counts[family]["omitted_paths"] += omitted
+                self.counts[family]["omitted_routes"] += selected.omitted_routes
+                self.counts[family]["omitted_sources"] += selected.omitted_sources
+                self.family_gap(family, f"omitted_paths: sink {sink_id}: {omitted} paths beyond "
+                                        f"max_paths_per_sink={bound}: {selected.omitted_routes} distinct routes and "
+                                        f"{omitted - selected.omitted_routes} near-copies of a route; "
+                                        f"{selected.omitted_sources} sources have no published path")
             flows_to: dict[str, list[str]] = defaultdict(list)
             for rank, candidate in enumerate(kept):
-                fact = self.path_fact(candidate, rank, len(omitted), sanitizer_rows)
+                fact = self.path_fact(candidate, rank, omitted, sanitizer_rows)
                 if self.add(fact):
                     source = fact.payload["result"]["source"]["entry_point"]
                     if source:
