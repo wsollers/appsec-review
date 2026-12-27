@@ -34,8 +34,16 @@ def _last(callee: str) -> str:
 
 def _is_database(callee: str, language: str) -> bool:
     words = {word.lower() for scope in _receiver(callee) for word in _WORD.findall(scope)}
+    if any(word.startswith("sql") for word in words):
+        return True
+    if language == "cpp" and _last(callee) == "execute" and not words.isdisjoint({"statement", "stmt"}):
+        return True  # The database libraries write it in lower case.
     return not words.isdisjoint(_DATABASE if language == "cpp" else _DATABASE_HANDLE | (
         {"session", "engine"} if language == "python" else set()))
+
+
+def _is_database_method(callee: str, language: str) -> bool:
+    return language == "java" or language == "cpp" and ("." in callee or "->" in callee)
 
 
 def _is_process(callee: str, language: str) -> bool:
@@ -102,13 +110,14 @@ _WITH_EVIDENCE: tuple[tuple[str, re.Pattern[str], Callable[[str, str], bool]], .
     ("command_injection", _names("|".join(sorted(WINDOWS_PROCESS_LAUNCHES))), _is_c_function),
     ("command_injection", _names("start", re.IGNORECASE), _is_process),
     ("command_injection", _names("Command::new", re.IGNORECASE), _in("rust")),
-    ("sql_injection", _names("executeQuery|executeUpdate"), _in("java")),
+    ("sql_injection", _names("executeQuery|executeUpdate|prepareStatement|prepareCall"), _is_database_method),
     ("sql_injection", _names("QueryRow"), _in("go")),
     ("sql_injection", _names("execute|executeQuery|executeUpdate|QueryRow|Raw", re.IGNORECASE), _is_database),
     ("deserialization", _names("readObject"), _in("java")),
     ("deserialization", _names("DeserializeObject"), _in("csharp")),
     ("deserialization", _names("eval"), _in(*_SCRIPTS)),
-    ("ssrf", re.compile(r"client(?:\([^()]*\))?(?:\.|->|::)(?:Get|Post|Put|Delete|Patch|Head|Options|Send)(?:Async)?$",
+    ("ssrf", re.compile(r"client(?:\([^()]*\))?(?:\.|->|::)(?:Get|Post|Put|Delete|Patch|Head|Options|Send)"
+                        r"(?:String|Stream|ByteArray|AsJson|FromJson)?(?:Async)?$",
                         re.IGNORECASE), _is_http_client),
     ("ssrf", re.compile(r"\b(?:requests|httpx)\.(?:get|post|put|delete|patch|head|options|request)$"), _in("python")),
     ("ssrf", re.compile(r"\bhttp\.(?:Get|Post|PostForm|Head|Do)$"), _in("go")),

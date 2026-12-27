@@ -176,6 +176,11 @@ _CPP_MEMORY_SINKS: Mapping[str, tuple[int, str, str, tuple[int, ...]]] = {
     "bcopy": (2, "CWE-805", "cpp.sink.api.bcopy", (0, 2)),
 }
 
+_CPP_SQL_FUNCTIONS = frozenset({
+    "sqlite3_exec", "sqlite3_prepare", "sqlite3_prepare_v2", "PQexec", "mysql_query", "mysql_real_query",
+    "mysql_stmt_prepare", "SQLExecDirect", "SQLExecDirectA", "SQLExecDirectW", "SQLPrepare", "SQLPrepareA", "SQLPrepareW",
+})
+_CPP_SQL_METHODS = frozenset({"executeQuery", "executeUpdate", "prepareStatement", "prepareCall"})
 _CPP_EXEC_SINKS: Mapping[str, tuple[int, str]] = {
     name: (position, f"cpp.sink.api.{launch_family(name)}") for name, position in PROCESS_LAUNCHES.items()
 }
@@ -1654,8 +1659,8 @@ def _extract_cpp_file(
             tvars = tuple(dict.fromkeys(v for s_i, e_i in call.args for v in _idents_in_range(tokens, s_i, e_i)))
             return (SinkClass.COMMAND_EXECUTION, "CWE-78", fn, rule_id, chosen_idx, op_s, op_e, tvars)
 
-        if not call.is_member and fn in {"sqlite3_exec", "sqlite3_prepare", "sqlite3_prepare_v2", "PQexec", "mysql_query"} and call.args:
-            sql_idx = 1 if len(call.args) >= 2 else 0
+        if call.args and fn in (_CPP_SQL_METHODS if call.is_member else _CPP_SQL_FUNCTIONS):
+            sql_idx = 1 if len(call.args) >= 2 and not call.is_member else 0
             a_s, a_e = call.args[sql_idx]
             op_s, op_e = (tokens[a_s].start_byte, tokens[a_e - 1].end_byte) if a_s < a_e else (call.start_byte, call.end_byte)
             tvars = tuple(dict.fromkeys(_idents_in_range(tokens, a_s, a_e)))
