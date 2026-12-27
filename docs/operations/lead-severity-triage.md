@@ -47,6 +47,10 @@ Most C++ CERT pages list no CWE. The map names those rules in `unmapped`, their 
 [`review/cert_weaknesses.py`](../../src/appsec_review/review/cert_weaknesses.py), not in the configuration, so a new
 version of it does not change a frozen run's configuration. Update both together.
 
+The lead also keeps the rule author's own rating of a CERT rule (`external/cert/severity/high`, `medium` or `low`) as
+`rule_author_severity_tag`. It rates the rule, not the finding: the reported and assessed severity, admission and
+ranking don't read it, and the package doesn't show it.
+
 ### Leads without a triage row
 
 A lead with a known reported severity and no table row or rule CWE gets no row: the scanner's value
