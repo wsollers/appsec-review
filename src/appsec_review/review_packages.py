@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
+from contextlib import closing
 from dataclasses import asdict, dataclass, fields
 import hashlib
 import json
@@ -41,6 +42,7 @@ MAX_DEPENDENCIES_PER_PACKAGE = 500
 
 _MAX_GAP_REASON = 512
 _MAX_VERBATIM_SHARD_GAPS = 3
+_MAX_METRICS_PER_PACKAGE = 10_000
 _MAX_ROUTE_SOURCE_BYTES = 2 * 1024 * 1024
 _UNMAPPED_DOC_REASON = "route or boundary has not been mapped to a unique implementation component"
 _AMBIGUOUS_ROUTE_REASON = (
@@ -938,7 +940,8 @@ def _package(core: RetrievalCore, *, kind: str, partition: str, leads: list[dict
              evidence: list[dict[str, Any]], gaps: list[dict[str, str]], next_partition: str | None,
              max_page_size: int, metrics: list[dict[str, Any]], build_context: dict[str, Any],
              source_ids: list[str], context_ids: list[str], tag_context: dict[str, Any],
-             compiled_context: list[dict[str, Any]], inputs: list[tuple[str, str, str]]) -> dict[str, Any]:
+             compiled_context: list[dict[str, Any]], inputs: list[tuple[str, str, str]],
+             omitted_context: int = 0) -> dict[str, Any]:
     component = leads[0]["component_id"]
     entity_ids = sorted({item["observation_id"] for item in leads} |
                         {item["entity_id"] for item in evidence} |
@@ -968,7 +971,8 @@ def _package(core: RetrievalCore, *, kind: str, partition: str, leads: list[dict
                              "max_page_size": max_page_size, "max_pages": 5, "max_depth": 2,
                              "max_response_bytes": 131072},
                "coverage_gaps": dedup_gaps,
-               "truncation": {"omitted_leads": 0, "omitted_context": 0, "next_partition": next_partition}}
+               "truncation": {"omitted_leads": 0, "omitted_context": omitted_context,
+                              "next_partition": next_partition}}
     package["package_id"] = _identity(package)
     return package
 
@@ -1217,12 +1221,17 @@ def _load_analysis_scopes_and_compiled(
     view: AcceptedShards,
     coverage_rows: Iterable[Mapping[str, Any]],
     priority_by_path: Mapping[str, list[Any]],
+    lead_paths: set[str],
 ) -> tuple[
     dict[str, list[tuple[int, int, Any]]],
     dict[str, list[tuple[int, int, Any]]],
     dict[str, list[tuple[int, int, Any]]],
     set[tuple[str, str]],
 ]:
+    """Read the functions of the files that hold a lead; every lookup is by a lead's own path.
+
+    The other files' functions would be tens of gigabytes on a large target and are never read back.
+    """
     incomplete_ast_paths = {
         str(cov["area"])
         for cov in coverage_rows
@@ -1245,21 +1254,24 @@ def _load_analysis_scopes_and_compiled(
     compiled_by_path: dict[str, list[tuple[int, int, Any]]] = {}
 
     loc_cols = ", ".join(f"l.{col}" for col in _SHARD_LOCATION_COLUMNS)
+    wanted_paths = json.dumps(sorted(lead_paths))
     ts_shards = view.select("analysis", job="job_tree_sitter_ast")
     if ts_shards:
         placeholders = ",".join("?" for _ in _TREE_SITTER_FUNCTION_KINDS)
         ts_sql = (
-            f"SELECT e.identity, e.kind, e.native_id, e.name, e.payload_json, {loc_cols} "
-            f"FROM entities e JOIN locations l ON l.entity_id = e.identity "
-            f"WHERE (e.kind = 'ast_node' AND e.name IN ({placeholders})) OR e.kind = 'source_file' "
+            f"SELECT e.identity, e.kind, e.native_id, e.name, {loc_cols} "
+            # CROSS JOIN keeps the few function rows first; a file's locations cover every syntax node.
+            f"FROM entities e CROSS JOIN locations l ON l.entity_id = e.identity "
+            f"WHERE ((e.kind = 'ast_node' AND e.name IN ({placeholders})) OR e.kind = 'source_file') "
+            f"AND l.path IN (SELECT value FROM json_each(?)) "
             f"ORDER BY e.identity"
         )
         for shard in sorted(ts_shards, key=shard_key):
             s_name = str(shard["name"])
             s_id = str(shard.get("shard_id", "default"))
             s_sha = view._sha[(s_name, s_id)]
-            with view.store._open_shard(shard) as conn:
-                for db_row in conn.execute(ts_sql, _TREE_SITTER_FUNCTION_KINDS):
+            with closing(view.store._open_shard(shard)) as conn:
+                for db_row in conn.execute(ts_sql, (*_TREE_SITTER_FUNCTION_KINDS, wanted_paths)):
                     rel_path = str(db_row["path"])
                     fsha = str(db_row["file_sha256"])
                     if db_row["kind"] == "source_file":
@@ -1279,10 +1291,9 @@ def _load_analysis_scopes_and_compiled(
                         continue
                     ts_seen.add(dedup_key)
                     loc = {col: db_row[col] for col in _SHARD_LOCATION_COLUMNS}
-                    payload = json.loads(db_row["payload_json"]) if db_row["payload_json"] != "{}" else {}
                     entity_row = Row(
                         s_name, s_id, s_sha, str(db_row["identity"]), "ast_node",
-                        str(db_row["native_id"]), str(db_row["name"]), payload, loc,
+                        str(db_row["native_id"]), str(db_row["name"]), {}, loc,
                     )
                     ts_functions_by_path.setdefault(rel_path, []).append(
                         (int(loc["start_line"]), int(loc["end_line"]), entity_row)
@@ -1292,16 +1303,17 @@ def _load_analysis_scopes_and_compiled(
     if cpg_shards:
         cpg_sql = (
             f"SELECT e.identity, e.kind, e.native_id, e.name, e.payload_json, {loc_cols} "
-            f"FROM entities e JOIN locations l ON l.entity_id = e.identity "
+            f"FROM entities e CROSS JOIN locations l ON l.entity_id = e.identity "
             f"WHERE e.kind = 'symbol' AND l.ambiguous = 0 "
+            f"AND l.path IN (SELECT value FROM json_each(?)) "
             f"ORDER BY e.identity"
         )
         for shard in sorted(cpg_shards, key=shard_key):
             s_name = str(shard["name"])
             s_id = str(shard.get("shard_id", "default"))
             s_sha = view._sha[(s_name, s_id)]
-            with view.store._open_shard(shard) as conn:
-                for db_row in conn.execute(cpg_sql):
+            with closing(view.store._open_shard(shard)) as conn:
+                for db_row in conn.execute(cpg_sql, (wanted_paths,)):
                     payload = json.loads(db_row["payload_json"])
                     if payload.get("node_kind") != "function" and payload.get("kind") != "function":
                         continue
@@ -1320,7 +1332,7 @@ def _load_analysis_scopes_and_compiled(
                     loc = {col: db_row[col] for col in _SHARD_LOCATION_COLUMNS}
                     entity_row = Row(
                         s_name, s_id, s_sha, str(db_row["identity"]), "symbol",
-                        str(db_row["native_id"]), str(db_row["name"]), payload, loc,
+                        str(db_row["native_id"]), str(db_row["name"]), {}, loc,
                     )
                     symbol_functions_by_path.setdefault(rel_path, []).append(
                         (int(loc["start_line"]), int(loc["end_line"]), entity_row)
@@ -1336,6 +1348,8 @@ def _load_analysis_scopes_and_compiled(
         if not row.location:
             continue
         rel_path = str(row.location["path"])
+        if rel_path not in lead_paths:
+            continue
         fsha = str(row.location["file_sha256"])
         if row.kind == "source_file":
             if rel_path not in incomplete_ast_paths:
@@ -1576,7 +1590,7 @@ def assemble_review_packages(
                     (int(row.location["start_line"]), int(row.location["end_line"]), row)
                 )
     ts_functions_by_path, symbol_functions_by_path, compiled_by_path, ast_complete_files = (
-        _load_analysis_scopes_and_compiled(view, coverage_rows, priority_by_path)
+        _load_analysis_scopes_and_compiled(view, coverage_rows, priority_by_path, lead_paths)
     )
     build_by_path: dict[str, list[tuple[Mapping[str, Any], Any]]] = {}
     for payload, row in _facts(view, "build_provenance"):
@@ -1589,7 +1603,7 @@ def assemble_review_packages(
 
     def context_for(selected: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any],
                                                                 list[str], list[str], list[dict[str, Any]], list[dict[str, str]],
-                                                                dict[str, Any], list[dict[str, Any]]]:
+                                                                dict[str, Any], list[dict[str, Any]], int]:
         if len(selected) > resolved_bounds.max_findings_per_package:
             raise ValueError("review package findings exceed their bound")
         paths = sorted({item["location"].get("source_path") for item in selected if item["location"].get("source_path")})
@@ -1597,6 +1611,18 @@ def assemble_review_packages(
         local_gaps: list[dict[str, str]] = [
             gap for path in paths for gap in path_coverage_gaps.get(path, ())
         ]
+        omitted_context = 0
+
+        def within(kind: str, rows: list[Any], limit: int) -> list[Any]:
+            """Keep the first rows; a package over its bound is reported, it never ends the review."""
+            nonlocal omitted_context
+            if len(rows) <= limit:
+                return rows
+            omitted_context += len(rows) - limit
+            local_gaps.append(_gap(kind, ",".join(paths) or "unresolved-source", "truncated",
+                                   f"{len(rows) - limit} of {len(rows)} context records exceeded the package bound"))
+            return rows[:limit]
+
         scopes: dict[str, Any] = {}
         scope_spans: dict[str, tuple[int, int]] = {}
         has_function_scope_gap = False
@@ -1658,16 +1684,15 @@ def assemble_review_packages(
         environments = {item["name"]: item for payload, _ in sorted(build_rows.values(), key=lambda pair: pair[1].identity)
                         for item in payload["result"].get("environment_facts", ())}
         dep_limit = resolved_bounds.max_dependencies_per_package
-        metric_limit = max(1, resolved_bounds.max_findings_per_package * 2)
-        if len(metrics) > metric_limit or len(commands) > dep_limit or len(environments) > dep_limit:
-            raise ValueError("review package context exceeds its bound; partition the source scope")
+        metrics = within("history_context", metrics, _MAX_METRICS_PER_PACKAGE)
+        commands = within("build_provenance", commands, dep_limit)
+        environment_facts = within("build_provenance", [environments[key] for key in sorted(environments)], dep_limit)
         actions = sorted({payload["result"]["build_action_id"] for payload, _ in build_rows.values()})
         artifacts = sorted({item for payload, _ in build_rows.values()
                             for item in payload["result"].get("produced_artifact_ids", ())})
-        if len(artifacts) > dep_limit:
-            raise ValueError("review package dependencies exceed their bound; partition the source scope")
+        artifacts = within("build_provenance", artifacts, dep_limit)
         context = {"action_ids": actions, "artifact_ids": artifacts,
-                   "command_facts": commands, "environment_facts": [environments[key] for key in sorted(environments)],
+                   "command_facts": commands, "environment_facts": environment_facts,
                    "bindings": []}
         for lead in selected:
             path = lead["location"].get("source_path")
@@ -1680,13 +1705,14 @@ def assemble_review_packages(
                 local_gaps.append(_gap("build_provenance", lead["observation_id"], "ambiguous",
                                        "multiple accepted build actions compile the lead's source file"))
         context["bindings"] = sorted(bindings, key=lambda item: item["observation_id"])
-        tag_rows = {row.identity: row for lead in selected for row in
-                    [*tag_by_subject.get(lead["observation_id"], ()),
-                     *(item for item in tag_by_path.get(lead["location"].get("source_path"), ())
-                       if item.location is None or
-                       item.location["file_sha256"] == lead["location"].get("file_sha256"))]}
-        if len(tag_rows) > resolved_bounds.max_guards_per_package:
-            raise ValueError("review package tags exceed their bound; partition the source scope")
+        # A lead's own tags come before the tags of its file, so a cut takes the file's tags first.
+        tag_rows = {row.identity: row for lead in selected
+                    for row in tag_by_subject.get(lead["observation_id"], ())}
+        tag_rows.update((item.identity, item) for lead in selected
+                        for item in tag_by_path.get(lead["location"].get("source_path"), ())
+                        if item.location is None or
+                        item.location["file_sha256"] == lead["location"].get("file_sha256"))
+        tag_rows = dict(within("security_tagging", list(tag_rows.items()), resolved_bounds.max_guards_per_package))
         assignments = [{"entity_id": row.identity, "tag": row.payload["tag"],
                         "basis": row.payload["basis"], "family": row.payload["family"],
                         "subject_id": row.payload["subject"]["logical_id"]}
@@ -1695,8 +1721,8 @@ def assemble_review_packages(
                  sorted(Counter(item["tag"] for item in assignments).items())]
         tag_context = {"assignments": assignments, "cloud": cloud}
         compiled_rows = _match_compiled_rows(selected, scopes, scope_spans, compiled_by_path)
-        if len(compiled_rows) > resolved_bounds.max_sinks_per_package:
-            raise ValueError("review package compiled references exceed their bound")
+        compiled_rows = dict(within("compiled_analysis", list(compiled_rows.items()),
+                                    resolved_bounds.max_sinks_per_package))
         compiled_context = [{"entity_id": row.identity, "kind": row.payload["kind"],
                              "name": row.name, "compile_unit_id": row.payload.get("compile_unit_id"),
                              "source_path": row.location["path"], "line": row.location["start_line"]}
@@ -1746,21 +1772,21 @@ def assemble_review_packages(
             if not module_only_compiled:
                 local_gaps.append(_gap("compiled_analysis", ",".join(paths) or "unresolved-source", "unavailable",
                                        "no accepted Clang function declaration matches a resolved function span"))
-        return metrics, context, sources, references, evidence, local_gaps, tag_context, compiled_context
+        return metrics, context, sources, references, evidence, local_gaps, tag_context, compiled_context, omitted_context
 
     packages: list[dict[str, Any]] = []
     for identity, (lead, row) in sorted(leads.items()):
         evidence = [{"entity_id": row.identity, "relation": "nominates", "shard_id": row.shard_id,
                      "shard_sha256": row.shard_sha256,
                      "resolution": "source_line" if lead["location_exact"] else "unresolved"}]
-        metrics, build, sources, refs, additional_evidence, local_gaps, tags, compiled = context_for([lead])
+        metrics, build, sources, refs, additional_evidence, local_gaps, tags, compiled, omitted = context_for([lead])
         packages.append(_package(core, kind="finding_lead", partition=identity, leads=[lead],
                                  evidence=sorted([*evidence, *additional_evidence], key=lambda item: item["entity_id"]),
                                  gaps=local_gaps,
                                  next_partition=None, max_page_size=max_page_size,
                                  metrics=metrics, build_context=build, source_ids=sources,
                                  context_ids=sorted({row.identity, *refs}), tag_context=tags,
-                                 compiled_context=compiled, inputs=inputs))
+                                 compiled_context=compiled, inputs=inputs, omitted_context=omitted))
     for menu in sorted(menus, key=lambda item: (item["menu"], item["component_id"], item["partition"])):
         chunk = sorted((leads[item["observation_id"]] for item in menu["members"]),
                        key=lambda pair: pair[0]["observation_id"])
@@ -1768,7 +1794,7 @@ def assemble_review_packages(
                             "shard_id": row.shard_id, "shard_sha256": row.shard_sha256,
                             "resolution": "source_line" if lead["location_exact"] else "unresolved"}
                            for lead, row in chunk), key=lambda item: item["entity_id"])
-        metrics, build, sources, refs, additional_evidence, local_gaps, tags, compiled = context_for([lead for lead, _ in chunk])
+        metrics, build, sources, refs, additional_evidence, local_gaps, tags, compiled, omitted = context_for([lead for lead, _ in chunk])
         packages.append(_package(core, kind="hunt", partition=f"{menu['menu']}:{menu['component_id']}:{menu['partition']:05d}",
                                  leads=[lead for lead, _ in chunk], evidence=sorted([*evidence, *additional_evidence],
                                  key=lambda item: item["entity_id"]),
@@ -1776,7 +1802,7 @@ def assemble_review_packages(
                                  next_partition=menu["next_partition"], max_page_size=max_page_size,
                                  metrics=metrics, build_context=build, source_ids=sources,
                                  context_ids=sorted({*(row.identity for _, row in chunk), *refs}),
-                                 tag_context=tags, compiled_context=compiled, inputs=inputs))
+                                 tag_context=tags, compiled_context=compiled, inputs=inputs, omitted_context=omitted))
     resolve_doc_subject = (
         _build_document_subject_resolver(core, view, priority_by_path)
         if document_facts

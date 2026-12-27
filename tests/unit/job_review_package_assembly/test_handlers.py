@@ -889,9 +889,15 @@ def test_publish_handler_accepts_hunt_menu_with_88_tags_and_44_artifacts_under_l
     )
     core, _, _ = _core(_make_unit_context(ctx))
 
-    # Tight explicit 64-tag cap reproduces the Epoch 3 failure.
-    with pytest.raises(ValueError, match="review package tags exceed their bound"):
-        assemble_review_packages(core, bounds=ReviewPackageBounds(max_guards_per_package=64))
+    # More tags than the bound: the package keeps the bound, counts the rest and names the gap.
+    capped, _manifest = assemble_review_packages(core, bounds=ReviewPackageBounds(max_guards_per_package=64))
+    full, _manifest = assemble_review_packages(core)
+    for small, whole in zip(capped, full, strict=True):
+        dropped = len(whole["tag_context"]["assignments"]) - 64
+        assert dropped > 0 and len(small["tag_context"]["assignments"]) == 64
+        assert small["truncation"]["omitted_context"] == dropped
+        assert whole["truncation"]["omitted_context"] == 0
+        assert any(gap["state"] == "truncated" and str(dropped) in gap["reason"] for gap in small["coverage_gaps"])
 
     # Legacy frozen settings ({"max_page_size": 20}) succeed with default ReviewPackageBounds.
     outcome = build_job().handler(ctx)
