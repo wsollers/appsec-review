@@ -41,7 +41,9 @@ from appsec_review.jobs.job_final_publication_gate.verify import (
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.source_only_view import certified_summary
 from appsec_review.lean.consumer import LeanVerificationView, load_lean_verification_context
-from appsec_review.observability.funnel import is_non_scanner_tool_id, run_model_costs, scanner_owner_job
+from appsec_review.observability.funnel import (
+    is_non_scanner_tool_id, run_model_costs, scanner_owner_job, severity_policy_skips,
+)
 from appsec_review.reporting.dimensions import radar_telemetry
 from appsec_review.reporting.executive_candidates import (
     CANDIDATE_IDS,
@@ -294,10 +296,7 @@ def _gate_bound_funnel_context(
                 )
             by_disp = sast_doc.get("by_disposition")
             if isinstance(by_disp, Mapping):
-                trunc["skipped_severity_policy_total"] = (
-                    (_nonneg_int(by_disp.get("incomplete:severity_policy")) or 0)
-                    + (_nonneg_int(by_disp.get("incomplete:exploration_cutoff")) or 0)
-                )
+                trunc["skipped_severity_policy_total"] = severity_policy_skips(by_disp)
                 b_def = _nonneg_int(by_disp.get("incomplete:budget_deferred"))
                 if b_def is not None or below_cutoff_units > 0:
                     trunc["truncated_packages_count"] = (b_def or 0) + below_cutoff_units

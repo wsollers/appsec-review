@@ -135,8 +135,8 @@ against its reference: the review handoff, the lane A lead package manifest, the
 (`lead_accounting`, `proposals`) and the claim ledger projection. It does not scan the target.
 
 - `leads` — `collected`, `admitted`, `not_admitted` (by `residual_coverage`) and
-  `non_lead_observations`. An unadmitted lead was never triaged; it is reported as unreviewed and
-  excluded from every ratio.
+  `non_lead_observations`. An unadmitted lead got no full review; the `first_check_*` values
+  say what the first check answered. It is reported as unreviewed and excluded from every ratio.
 - `admitted_dispositions` — each admitted lead lands in exactly one of `survived_confirmed`,
   `survived_supported`, `dismissed_by_adjudication` (every linked final claim is `contradicted`,
   `not_reachable`, `not_exploitable_in_observed_configuration` or `out_of_scope`),

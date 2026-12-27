@@ -10,7 +10,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
-from appsec_review.review.lead_families import LeadCollection
+from appsec_review.review.lead_families import FIRST_CHECK_RESIDUALS, LeadCollection
 from appsec_review.review.repeated_patterns import RESIDUAL as REPEATED_PATTERN_RESIDUAL
 from appsec_review.review.team_contracts import (
     SAST_ALERT_ACCOUNTING_SCHEMA,
@@ -166,6 +166,8 @@ def _claims_by_package(
 def _unadmitted_disposition(entry: Mapping[str, Any]) -> tuple[str, str]:
     residual = str(entry.get("residual_coverage") or "")
     reasons = {str(item) for item in (entry.get("reasons") or ())}
+    if residual in FIRST_CHECK_RESIDUALS.values():
+        return sast_incomplete_disposition(residual), residual
     if residual in {"exploration_reserve_cutoff", "exploration_cutoff"} or bool(
         reasons & {"exploration_cutoff", "exploration_reserve_cutoff"}
     ):
@@ -363,7 +365,9 @@ def build_sast_alert_accounting(
                 "status": "not_admitted",
                 "reasons": [],
                 "residual_coverage": (
-                    "unassessed_unknown"
+                    FIRST_CHECK_RESIDUALS[lead.first_check]
+                    if lead.first_check in FIRST_CHECK_RESIDUALS
+                    else "unassessed_unknown"
                     if lead.effective_severity == "unknown"
                     else "outside_admission_policy"
                 ),

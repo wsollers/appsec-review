@@ -374,6 +374,7 @@ def _norm_lane_entry(lane_key: str, raw: Mapping[str, Any] | None) -> dict[str, 
             _safe_int(d.get("club_llm_calls"), 0)
             + _safe_int(d.get("verifier_llm_calls"), 0)
             + _safe_int(d.get("triage_llm_calls"), 0)
+            + _safe_int(d.get("first_check_llm_calls"), 0)
             + _safe_int(d.get("isr_llm_calls"), 0)
             + _safe_int(d.get("llm_calls"), 0)
         )
@@ -393,6 +394,8 @@ def _norm_lane_entry(lane_key: str, raw: Mapping[str, Any] | None) -> dict[str, 
         calls_parts.append(f"{fmt_int(d.get('verifier_llm_calls'))} verifier")
     if d.get("triage_llm_calls"):
         calls_parts.append(f"{fmt_int(d.get('triage_llm_calls'))} triage")
+    if d.get("first_check_llm_calls"):
+        calls_parts.append(f"{fmt_int(d.get('first_check_llm_calls'))} first check")
     if d.get("isr_llm_calls"):
         calls_parts.append(f"{fmt_int(d.get('isr_llm_calls'))} ISR")
     if not calls_parts and d.get("llm_calls"):

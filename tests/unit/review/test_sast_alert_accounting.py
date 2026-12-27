@@ -245,7 +245,7 @@ def test_accounting_freezes_disjoint_out_of_scope_and_eligible_sets() -> None:
 
 
 def test_accounting_covers_every_terminal_and_incomplete_disposition() -> None:
-    # Build 13 distinct eligible alerts covering every terminal and incomplete disposition.
+    # Build 16 distinct eligible alerts covering every terminal and incomplete disposition.
     ids = {name: _obs_id(idx) for idx, name in enumerate((
         "claim_confirmed",
         "cluster_dup_of_claim",
@@ -260,6 +260,8 @@ def test_accounting_covers_every_terminal_and_incomplete_disposition() -> None:
         "cell_blocked",
         "claim_unresolved",
         "unaccounted",
+        "first_check_does_not_look_real",
+        "first_check_undecided",
     ), start=101)}
 
     p_claim = _pkg_id(1)
@@ -300,6 +302,8 @@ def test_accounting_covers_every_terminal_and_incomplete_disposition() -> None:
             adm(ids["cell_blocked"]),
             adm(ids["claim_unresolved"]),
             adm(ids["unaccounted"]),
+            *(adm(ids[name], status="not_admitted", residual=name, sev="medium") for name in (
+                "first_check_does_not_look_real", "first_check_undecided")),
         ]
     }
     lane_doc = {
@@ -334,9 +338,9 @@ def test_accounting_covers_every_terminal_and_incomplete_disposition() -> None:
     doc = build_sast_alert_accounting(manifest=manifest, lane_doc=lane_doc, projection_doc=projection_doc)
     by_obs = {row["observation_id"]: row for row in doc["alerts"]}
 
-    assert doc["eligible_total"] == 13
+    assert doc["eligible_total"] == 15
     assert doc["complete_total"] == 5
-    assert doc["incomplete_total"] == 8
+    assert doc["incomplete_total"] == 10
     assert doc["unaccounted_total"] == 1
     assert doc["all_eligible_complete"] is False
 
@@ -384,6 +388,9 @@ def test_accounting_covers_every_terminal_and_incomplete_disposition() -> None:
     assert by_obs[ids["unaccounted"]]["disposition"] == sast_incomplete_disposition(
         SastIncompleteReason.UNACCOUNTED
     )
+    assert [by_obs[ids[name]]["disposition"] for name in (
+        "first_check_does_not_look_real", "first_check_undecided")] == [
+        "incomplete:first_check_does_not_look_real", "incomplete:first_check_undecided"]
 
     # Verify all_eligible_complete becomes True when all eligible alerts have terminal dispositions.
     complete_manifest = {

@@ -56,7 +56,7 @@ from tests.config_support import toml_document
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCHEMAS = SchemaSet(REPO_ROOT / SCHEMA_DIRECTORY)
 EXPECTED_PRE_520A924_SEMANTIC_SHA256 = "c1c3b7b3d530bd8a625d99842f0ac665cab4287911f6f8d36749b943a12bbe6e"
-EXPECTED_CHECKED_IN_SEMANTIC_SHA256 = "4b231dc5e5a5ee79878cbfc27312d7c9ae8622eaed77f3a4ea131c3890639c3c"
+EXPECTED_CHECKED_IN_SEMANTIC_SHA256 = "dc1a98fe0a5dedd3b8034b3a07e0835b960b75281dcd20d83ae0cac6923a567c"
 
 
 def _raw_inference_settings() -> dict:
@@ -237,6 +237,9 @@ def test_default_policy_and_semantic_hashes_unchanged_and_conflict_stays_r3() ->
     assert "r3_tiebreak_enabled" not in view["settings"]["roles"]["adjudication_judge"]
     assert semantic_settings_sha256(default_settings) == EXPECTED_CHECKED_IN_SEMANTIC_SHA256
     pre_520_raw = copy.deepcopy(raw)
+    # The first check is newer than that hash, and the retired triage.max_leads was still set then.
+    del pre_520_raw["first_check"], pre_520_raw["models"]["first_check"]
+    pre_520_raw["triage"]["max_leads"] = 5000
     pre_520_raw["poc_candidates"] = {"accept_partly": False, "risk_ratings": ["medium", "high", "critical"]}
     assert semantic_settings_sha256(parse_inference_review_settings(pre_520_raw)) == EXPECTED_PRE_520A924_SEMANTIC_SHA256
 

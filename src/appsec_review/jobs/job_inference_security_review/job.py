@@ -91,6 +91,8 @@ from appsec_review.review.budget import JobBudget
 from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_families import collect_leads
+from appsec_review.review.lead_first_check import first_check_states, load_first_check_guidance, run_first_check
+from appsec_review.review.lead_first_check_sources import AcceptedLookSources, secret_paths
 from appsec_review.storage.shared import PublicationThreadPoolExecutor, SharedArtifacts
 from appsec_review.review.lead_triage import (
     assessments_from_document, disabled_document, handoff_summary, load_triage_guidance,
@@ -103,7 +105,9 @@ from appsec_review.review.packages import (
     assemble_packages, publish_packages, resolve_package_document,
     resolve_sca_review_lens, verify_package_manifest,
 )
-from appsec_review.review.packages import GraphContext, admitted_leads, rank_hunt_candidates, sorted_collection
+from appsec_review.review.packages import (
+    GraphContext, admission_reasons, admitted_leads, rank_hunt_candidates, reviewable_leads, sorted_collection,
+)
 from appsec_review.review.references import load_cwe_reference
 from appsec_review.review.result_cache import cache_from_settings
 from appsec_review.review.risk_exceptions import (
@@ -117,6 +121,7 @@ from appsec_review.review.scoring.evidence_source import AcceptedEvidenceSource
 from appsec_review.review.warrants import PredicateWarrant, WARRANT_RULE_VERSION, warrant_from_json
 from appsec_review.runtime import Artifact, DispatchClass, Job, TargetAccess, Unit, UnitExecutor
 from appsec_review.runtime.artifacts import unit_step_dir
+from appsec_review.runtime.capacity import Slots, model_slots
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_json, bounded_file_lock, canonical_json, file_sha256
 
@@ -565,7 +570,8 @@ def _required(handler: Callable[[UnitContext], Mapping[str, Any]]) -> Callable[[
     return handler
 
 
-def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path | None = None) -> Job:
+def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path | None = None,
+              lead_slots: Slots = model_slots) -> Job:
     """Build the job; ``infer`` and ``repository_root`` are injectable for acceptance tests."""
 
     def repo(unit: UnitContext) -> Path:
@@ -675,57 +681,91 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
 
     # triage -------------------------------------------------------------------------------------
     def triage_leads(unit: UnitContext) -> Mapping[str, Any]:
-        """Audited severity for leads the scanner left unknown (``review/lead_triage.py``).
+        """Audited severity for leads the scanner left unknown (``review/lead_triage.py``), then the first check of
+        every lead that admission would leave out (``review/lead_first_check.py``).
 
-        Never fails the run for a model problem: an undecided lead stays unknown with a named gap.
+        An undecided lead stays unknown, a lead without an answer is recorded as unchecked and still reviewed, each
+        with a named gap. Only a first-check model that cannot be reached fails the job (``LeadCheckOutageError``),
+        before the reviews are paid for. ``lead_slots`` says how many reads and model calls either part may have in
+        flight.
         """
         settings = _settings(unit)
-        if not settings.triage.enabled:
+        if not settings.triage.enabled and not settings.first_check.enabled:
             document = disabled_document(settings.triage)
             return {"artifact": _write(unit, "lead-triage.json", document, artifact=LEAD_TRIAGE), "enabled": False,
                     "counts": document["counts"], "gaps": [], "terminal_status": "SUCCEEDED"}
         scope = _scope(unit)
         collection = collect_leads(scope, filters=settings.lead_filters, exceptions=job_policy(unit))
-        reference = load_cwe_reference(unit.job.run_root)
-        guidance = load_triage_guidance(repo(unit))
-        pin_bundle(unit.job.run_root, guidance.bundle, files={"prompt.md": guidance.text})
+        turn = {
+            "infer": infer or _default_infer(), "reference": load_cwe_reference(unit.job.run_root),
+            "schemas": SchemaSet(repo(unit) / SCHEMA_DIRECTORY), "shared": SharedArtifacts.for_job(unit.job),
+            "slots": lead_slots, "max_attempts": settings.retry.max_attempts,
+            "backoff_seconds": settings.retry.backoff_seconds,
+            "retry_on_timeout": settings.retry.retry_on_timeout,
+            "retry_on_provider_error": settings.retry.retry_on_provider_error}
         core = open_worker_core(unit.job.run_root,
                                 manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
                                 manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
                                 limits=retrieval_limits(unit.job))
+        document: dict[str, Any] = disabled_document(settings.triage)
+        gaps: list[str] = []
         try:
             def read_excerpt(lead):
                 with retrieval_caller(job_id=JOB_ID, caller_kind="lead_triage", if_unset=True):
                     located, reason = core.read_source_lines(identity=lead.observation_id)
                 return (located["lines"] if located is not None else None), reason
 
-            outcome = run_triage(
-                collection.leads, settings=settings.triage,
-                profile=settings.models[settings.triage.model_profile],
-                infer=infer or _default_infer(), read_excerpt=read_excerpt, reference=reference, guidance=guidance,
-                schemas=SchemaSet(repo(unit) / SCHEMA_DIRECTORY), cache_dir=job_data(unit) / "triage-cache",
-                shared=SharedArtifacts.for_job(unit.job),
-                max_attempts=settings.retry.max_attempts,
-                retry_on_timeout=settings.retry.retry_on_timeout,
-                retry_on_provider_error=settings.retry.retry_on_provider_error)
+            if settings.triage.enabled:
+                guidance = load_triage_guidance(repo(unit))
+                pin_bundle(unit.job.run_root, guidance.bundle, files={"prompt.md": guidance.text})
+                document = dict(run_triage(
+                    collection.leads, settings=settings.triage,
+                    profile=settings.models[settings.triage.model_profile], read_excerpt=read_excerpt,
+                    guidance=guidance, cache_dir=job_data(unit) / "triage-cache", **turn).document)
+                counts = document["counts"]
+                unit.job.events.write("INFERENCE_REVIEW_LEADS_TRIAGED", **{
+                    key: value for key, value in counts.items() if isinstance(value, int)})
+                if counts["unresolved"]:
+                    gaps.append(f"lead_triage: {counts['unresolved']} of {counts['unknown_leads']} unknown-severity "
+                                "leads stay unknown")
+            if settings.first_check.enabled:
+                checked = first_check(unit, collection, document, core, turn)
+                document["first_check"] = checked.document
+                gaps.extend(checked.gaps)
+                unit.job.events.write("INFERENCE_REVIEW_LEADS_FIRST_CHECKED", **checked.document["counts"])
         finally:
             core.close()
-        document = {**outcome.document, "run_id": unit.job.run_id,
-                    "manifest_sha256": unit.output("scope.accept_manifest")["manifest_sha256"]}
-        counts = document["counts"]
-        gaps = ([f"lead_triage: {counts['unresolved']} of {counts['unknown_leads']} unknown-severity leads stay unknown"]
-                if counts["unresolved"] else [])
-        unit.job.events.write("INFERENCE_REVIEW_LEADS_TRIAGED", **{key: value for key, value in counts.items()
-                                                                  if isinstance(value, int)})
+        document.update(run_id=unit.job.run_id, manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"])
         return {"artifact": _write(unit, "lead-triage.json", document, artifact=LEAD_TRIAGE),
-                "enabled": True, "counts": counts,
+                "enabled": settings.triage.enabled, "counts": document["counts"],
+                **({"first_check": document["first_check"]["counts"]} if "first_check" in document else {}),
                 "gaps": gaps, "terminal_status": _status(gaps)}
 
+    def first_check(unit: UnitContext, collection, document: Mapping[str, Any], core: RetrievalCore,
+                    turn: Mapping[str, Any]):
+        """The first check over the leads that the package step's own admission would leave out."""
+        settings = _settings(unit)
+        if document["enabled"]:         # an assessed severity can move a lead into or out of a repeated pattern
+            collection = collect_leads(_scope(unit), assessments_from_document(document),
+                                       filters=settings.lead_filters, exceptions=job_policy(unit))
+        policy = PackageSettings.from_review_settings(settings)
+        admitted = {lead.observation_id: admission_reasons(lead, policy) for lead in admitted_leads(collection, policy)}
+        guidance = load_first_check_guidance(repo(unit))
+        pin_bundle(unit.job.run_root, guidance.bundle, files={"prompt.md": guidance.text})
+        sources = AcceptedLookSources(
+            core, settings=settings.first_check, job_id=JOB_ID,
+            secret_paths=secret_paths((*collection.leads, *(item.lead for item in collection.excluded))))
+        return run_first_check(reviewable_leads(collection), admitted, settings=settings.first_check,
+                               profile=settings.models[settings.first_check.model_profile], sources=sources,
+                               guidance=guidance, **turn)
+
     def triaged_collection(unit: UnitContext, scope: AcceptedScope):
-        """The lead collection with the triage step's assessed severities (the scanner's own when triage is off)."""
+        """The lead collection with the triage step's assessed severities (the scanner's own when triage is off) and
+        first-check outcomes; admission reads both."""
         document = _read(unit.job.run_root, unit.output("triage.lead_severity")["artifact"])
         return collect_leads(scope, assessments_from_document(document) if document.get("enabled") else None,
-                             filters=_settings(unit).lead_filters, exceptions=job_policy(unit))
+                             filters=_settings(unit).lead_filters, first_check=first_check_states(document),
+                             exceptions=job_policy(unit))
 
     # hunting campaign plan ----------------------------------------------------------------------
     def plan_hunt_campaign(unit: UnitContext) -> Mapping[str, Any]:

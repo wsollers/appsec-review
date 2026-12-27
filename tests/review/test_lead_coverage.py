@@ -28,7 +28,9 @@ from appsec_review.review.lead_families import (
 )
 from appsec_review.review.excluded_leads import excluded_leads_document
 from appsec_review.review.package_view import ViewLimits, build_view
-from appsec_review.review.packages import OBLIGATIONS, PackageSettings, assemble_packages, publish_packages
+from appsec_review.review.packages import (
+    OBLIGATIONS, PackageSettings, assemble_packages, publish_packages, reviewable_leads,
+)
 from appsec_review.review.repeated_patterns import MIN_GROUP_SIZE, group_repeated_patterns
 from appsec_review.review.risk_exceptions import ExceptionPolicy
 from appsec_review.review.sast_accounting import build_sast_alert_accounting
@@ -440,6 +442,20 @@ def test_an_accepted_risk_leaves_before_a_repeated_pattern_is_grouped(repeated_r
     assert all(rows[lead_id]["canonical_observation_id"] is None for lead_id in accepted & set(rows))
     schema = json.loads((ROOT / "docs/schemas/review-package-manifest.schema.json").read_text(encoding="utf-8"))
     assert not list(jsonschema.Draft202012Validator(schema).iter_errors(assembly.manifest))
+
+
+def test_the_first_check_covers_the_representatives_and_not_the_members(repeated_run) -> None:
+    scope, collection, _ = repeated_run
+    [pattern] = collection.repeated_patterns
+    checked = {lead.observation_id for lead in reviewable_leads(collection)}
+    assert set(pattern.representatives) <= checked and not set(pattern.members) & checked
+
+    chosen = pattern.representatives[0]
+    after = collect_leads(scope, first_check={chosen: "looks_real"})
+    assert after.repeated_patterns == collection.repeated_patterns
+    states = {lead.observation_id: lead.first_check for lead in after.leads}
+    assert states[chosen] == "looks_real" and states[pattern.representatives[1]] == "unchecked"
+    assert {states[member] for member in pattern.members} == {None}
 
 
 def test_further_sites_only_fill_the_room_left_on_a_hunt_menu(repeated_run) -> None:

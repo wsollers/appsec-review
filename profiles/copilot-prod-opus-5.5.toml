@@ -92,6 +92,12 @@ max_queries = 0
 max_turns = 1
 thinking_min_output_tokens = 4096
 
+# First check (settings.first_check): the cheap look at every lead admission leaves out stays on a cheap model
+# in every tier. For the other candidate set model = "gemini-4-hydrogen"; the limits fit both.
+[jobs.job_inference_security_review.settings.models.first_check]
+provider = "copilot-sdk"
+model = "claude-haiku-5.5"
+
 [jobs.job_inference_security_review.settings.models.planner]
 provider = "copilot-sdk"
 model = "claude-opus-5.5"

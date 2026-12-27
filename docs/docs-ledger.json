@@ -4324,6 +4324,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
+      "path": "docs/schemas/inference-security-review/lead-first-check-result.schema.json",
+      "reason": "Keep lead-first-check-result.schema.json as a machine-readable contract consumed by code and linked rather than restated in prose.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
       "path": "docs/schemas/inference-security-review/lead-triage-result.schema.json",
       "reason": "Keep lead-triage-result.schema.json as a machine-readable contract consumed by code and linked rather than restated in prose.",
       "subsystem": "review inference and guidance"

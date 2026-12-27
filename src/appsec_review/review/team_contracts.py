@@ -44,6 +44,9 @@ class SastIncompleteReason(StrEnum):
     UNASSESSED_UNKNOWN = "unassessed_unknown"
     EXPLORATION_CUTOFF = "exploration_cutoff"
     REPEATED_PATTERN = "repeated_pattern"
+    FIRST_CHECK_HARMLESS = "first_check_true_but_harmless"      # a cheap model's look, not a review
+    FIRST_CHECK_NOT_REAL = "first_check_does_not_look_real"
+    FIRST_CHECK_UNDECIDED = "first_check_undecided"
     BUDGET_DEFERRED = "budget_deferred"
     PACKAGE_UNLINKED = "package_unlinked"
     CELL_BLOCKED = "cell_blocked"
