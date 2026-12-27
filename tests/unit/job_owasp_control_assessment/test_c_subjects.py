@@ -5,6 +5,8 @@ C/C++ subject re-derivable from the excerpt bytes alone, so these tests pin its 
 """
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from appsec_review.owasp_workbench import c_subjects as c
@@ -274,3 +276,14 @@ def test_constant_text_and_prepared_execution_are_not_questions(body) -> None:
 ], ids=["reassigned", "out-of-scope", "joined", "not-const", "address-taken"])
 def test_a_variable_that_can_change_stays_a_question(body) -> None:
     assert sql_sites(*body)[0] == (4,)
+
+
+def test_session_types_are_found_across_a_long_comment_without_slowing_down() -> None:
+    comment = "/*" + "x" * 20_000 + "*/"
+    started = time.perf_counter()
+    functions = by_name(
+        f"int plain(Frame {comment} count) {{\n  long {comment} 7;\n  return 0;\n}}\n"
+        f"int held(Token {comment} * {comment} & {comment} token) {{\n  return 0;\n}}\n")
+    assert time.perf_counter() - started < 5
+    assert c.SESSION_STATE not in functions["plain"].families
+    assert c.SESSION_STATE in functions["held"].families

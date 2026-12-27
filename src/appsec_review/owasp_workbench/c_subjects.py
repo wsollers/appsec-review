@@ -601,7 +601,7 @@ def _function(text: str, blanked: str, name: str, first: int, last: int, start: 
         mark(SESSION_STATE, 0)
     else:
         # A parameter or local of a session/token/cookie type is a use of that state.
-        for match in re.finditer(r"\b(" + _IDENT + r")\s*\*?\s*&?\s*" + _IDENT + r"\s*[,;=)]", body):
+        for match in re.finditer(r"\b(" + _IDENT + r")(?:\s*\*)?(?:\s*&)?\s*" + _IDENT + r"\s*[,;=)]", body):
             if _SESSION_NAME.search(match.group(1)) and match.group(1) not in {"return", "sizeof"}:
                 mark(SESSION_STATE, match.start())
                 break

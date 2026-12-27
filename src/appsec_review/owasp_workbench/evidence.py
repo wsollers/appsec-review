@@ -158,6 +158,17 @@ def _clamp_treesitter_location(location: Mapping[str, Any] | None) -> Mapping[st
     return location
 
 
+# Separators that end a line for ``str.splitlines`` but not for compilers, parsers or scanners.
+_INLINE_SEPARATORS = {ord(char): " " for char in "\v\f\x1c\x1d\x1e\x85\u2028\u2029"}
+# Python ignores the indentation before a form feed, so a space in its place would change the code.
+_LEADING_FORM_FEED = re.compile(r"(?m)^[ \t\f]*\f")
+
+
+def workbench_text(data: bytes) -> str:
+    """Decoded source whose ``splitlines`` numbers match compiler and scanner line numbers."""
+    return _LEADING_FORM_FEED.sub("", decode_source_text(data).text).translate(_INLINE_SEPARATORS)
+
+
 def _split_eol(raw_line: str) -> tuple[str, str]:
     if raw_line.endswith("\r\n"):
         return raw_line[:-2], "\r\n"
@@ -318,7 +329,7 @@ class _OpenSource:
 
     @classmethod
     def of(cls, data: bytes, *, source_file: bool) -> _OpenSource:
-        lines = decode_source_text(data).text.splitlines() or ([""] if len(data) == 0 and source_file else [])
+        lines = workbench_text(data).splitlines() or ([""] if len(data) == 0 and source_file else [])
         markers = []
         for number, line in enumerate(lines, 1):
             if "PRIVATE KEY-----" in line:
@@ -672,14 +683,18 @@ class EvidenceResolver:
         if not is_empty_source_file and (
             any(type(location[key]) is not int for key in ("start_byte", "end_byte", "start_line", "end_line"))
             or not 0 <= location["start_byte"] < location["end_byte"] <= len(data)
-            or not 1 <= location["start_line"] <= location["end_line"] <= len(data.splitlines())
+            or not 1 <= location["start_line"] <= location["end_line"]
+            or location["end_line"] > len(data.splitlines()) and not (
+                # The target catalog counts the lines of a whole file on its decoded text.
+                entity.get("kind") == "source_file"
+                and location["end_line"] <= len(decode_source_text(data).text.splitlines()))
         ):
             raise ValueError("accepted source span is outside verified content")
         return data
 
     def _subjects(self, data: bytes, sha: str, language: str) -> tuple[SourceSubject, ...]:
         if sha not in self._subject_cache:
-            self._subject_cache[sha] = parse_subjects(decode_source_text(data).text, language=language)
+            self._subject_cache[sha] = parse_subjects(workbench_text(data), language=language)
         return self._subject_cache[sha]
 
     def _parse_gaps(self, text: str, sha: str, language: str) -> tuple[str, ...]:
@@ -998,7 +1013,7 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
         remaining -= len(data)
         language = subject_language(source.path, source.language)
         try:
-            text = decode_source_text(data).text
+            text = workbench_text(data)
             parsed = resolver._subjects(data, location["file_sha256"], language)
         except (UnicodeError, SyntaxError, ValueError, RecursionError):
             gaps.append(f"{source.path}: accepted {LANGUAGE_LABELS[language]} source parse failure; "

@@ -245,3 +245,43 @@ def test_subject_index_is_read_once_and_each_component_keeps_only_its_own_record
                  "source evidence is selected through the bounded source inventory"],
         "gamma": [f"gamma: {shared}", "gamma: accepted subject location is unresolved; 1 location omitted"],
     }
+
+
+SEPARATORS = pytest.mark.parametrize("separator", ["\f", "\v", "\x1c", "\x85", "\u2028"],
+                                     ids=["form-feed", "vertical-tab", "file-separator", "next-line", "u2028"])
+
+
+def catalogued(boundary, end_line):
+    """Record the line count the target catalog takes from decoded text."""
+    boundary.entities[boundary.files[0].identity]["location"]["end_line"] = end_line
+
+
+@SEPARATORS
+def test_unusual_separator_in_c_source_keeps_compiler_line_numbers(accepted, settings, separator):
+    text = "// page one\n// " + separator + " page two\nint copy(char *d, const char *s) {\n  strcpy(d, s);\n  return 0;\n}\n"
+    boundary = accepted({"x.h": text}, languages={"x.h": "C++"})
+    assert len(text.splitlines()) == 7
+    catalogued(boundary, 7)
+    [item], gaps = select(boundary, settings)
+    assert item["reference"]["locator"]["lines"] == [3, 6]
+    assert item["excerpt"].splitlines()[0].endswith("int copy(char *d, const char *s) {")
+    assert not any("parse failure" in gap for gap in gaps)
+
+
+@pytest.mark.parametrize("prefix", ["\f\n", "\f", "    \f"], ids=["own-line", "line-start", "indented"])
+def test_form_feed_in_python_source_keeps_interpreter_line_numbers(accepted, settings, prefix):
+    text = "x = 1\n" + prefix + SQL
+    boundary = accepted({"app.py": text})
+    catalogued(boundary, len(text.splitlines()))
+    [item], gaps = select(boundary, settings)
+    first = 3 if prefix.endswith("\n") else 2
+    assert item["reference"]["locator"]["lines"] == [first, first + 1]
+    assert not any("parse failure" in gap for gap in gaps)
+
+
+def test_line_count_beyond_both_ways_of_counting_fails_closed(accepted, settings):
+    text = "x = 1\n\f\n" + SQL
+    boundary = accepted({"app.py": text})
+    catalogued(boundary, len(text.splitlines()) + 1)
+    with pytest.raises(ValueError, match="outside verified"):
+        select(boundary, settings)
