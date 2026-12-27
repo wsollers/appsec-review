@@ -33,10 +33,10 @@ to one language-build handoff.
 
 An accepted manifest verifies and composes physical shard identities and upstream references.
 When a later attempt reuses a content-fingerprinted shard already present under `data/indices`,
-`IndexBuilder.attest_existing` / `build_or_reuse` verifies the shard's embedded schema, name,
-fingerprint, snapshot and shard id and re-attests custody (`index-shard`, `computed=True`) under
-the reusing attempt so repair-admitted implementations carry a compatible producer receipt at
-manifest publication. Every runtime-consumed shard attributes ownership through
+`IndexBuilder.attest_existing` / `build_or_reuse` checks that it is a regular file and measures its
+digest; a caller that knows the recorded digest also has the two compared. The embedded schema, name,
+fingerprint and shard id are checked when retrieval opens the shard.
+Every runtime-consumed shard attributes ownership through
 `IndexIdentity.producer["job"]` (`job_debug_symbol_indexing` now emits `producer["job"]`;
 construction-time enforcement across test fixtures remains [T-164](../TODO.md)).
 An accepted manifest does not prove that every declared producer ran, every language is covered or every artifact
@@ -44,17 +44,19 @@ is queryable. Raw/protected payloads and sanitized inventory metadata have disti
 boundaries. Producer-local coverage and canonical outcomes must be inspected together; an empty
 query is not a clean-coverage result.
 
-`runs/<run-id>/data/indices/accepted.json` binds one manifest to an accepted job handoff. Before
-opening a database, retrieval verifies the pointer, handoff status and hash, manifest membership in
-the handoff artifact list, manifest content hash, each shard hash, and each shard's embedded schema,
-name, and fingerprint. SQLite is opened read-only with immutable mode. Missing, corrupt, stale, or
+The accepted manifest is the published output of a finished job: `resolve_accepted_manifest` takes the
+`document_navigation` manifest of `job_document_issue_analysis` when there is one, otherwise the
+`index_manifest` output of `job_review_data_indexing`, both through the job's `current` link.
+`runs/<run-id>/data/indices/accepted.json` is read only for older runs that have neither. Before
+opening a database, retrieval verifies the manifest content hash, each shard hash, and each shard's embedded
+schema, name, and fingerprint. SQLite is opened read-only with immutable mode. Missing, corrupt, stale, or
 incomplete inputs are gaps or integrity failures, never an empty-result proof that the target is
 clean.
 
 An attempt can instead use its claim-bound input manifest through
 [`resolve_context_manifest`](../../src/appsec_review/retrieval/core.py). It verifies that
 manifest's retained path and digest rather than silently switching to a newer accepted pointer.
-The helper falls back to the accepted-pointer path only when the context has no manifest pin;
+The helper uses the accepted manifest only when the context has no manifest pin;
 the applicable [input contract](job-input-contracts.md) still governs runtime reads.
 
 ## Identity and location contract
@@ -104,8 +106,8 @@ immutable. Stages that look up many things at once do so in
 
 Every MCP transport call records exactly one `MCP_TOOL_STARTED`/`MCP_TOOL_COMPLETED` pair, binding
 caller attribution through `retrieval_caller(...)` and reporting both inclusive (top-level plus
-nested sub-operations) and self shard/cache/work measurements (`inclusive (self)` telemetry) alongside
-domain-tool `shards_considered` accounting. Nested `find`/`trace` work used by `read_excerpt` and
+nested sub-operations) and self shard/cache/work measurements (`inclusive (self)` telemetry), with
+`shards_candidate` and `shards_opened` for the shards a query could use and those it opened. Nested `find`/`trace` work used by `read_excerpt` and
 `resolve_evidence` is recorded as child `RETRIEVAL_SUBOP_COMPLETED` spans with the top-level
 invocation id, so tool-use metrics neither lose nested shard touches nor double-count invocations. For direct calls, `RETRIEVAL_QUERY` is the logical operation. `resolve_identities`
 counts once per batch, not once per identity; application `expand` counts once, not once per

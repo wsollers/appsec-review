@@ -187,7 +187,7 @@ the early examples, are authoritative for implemented fields and invariants. The
 [publication descriptor](../schemas/review-audit-publication.schema.json) binds availability
 and frozen policy. T-152 adds closed opt-in [warrant codecs and validators](../../src/appsec_review/review/warrants.py)
 and [schema](../schemas/predicate-warrant.schema.json) behind `warrant_policy.enabled = false`.
-Obligation resolution and stratified evaluation remain proposals owned by T-153 and T-154.
+Obligation resolution is implemented (T-153). Stratified evaluation remains a proposal owned by T-154.
 
 ```text
 T-150 closed schema families:

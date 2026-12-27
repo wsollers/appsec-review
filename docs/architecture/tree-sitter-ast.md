@@ -34,6 +34,11 @@ ceilings. A single file larger than the scope-byte ceiling is excluded with a
 a partition containing only oversized files publishes unavailable coverage without dispatching
 a parser. Source sizes used for chunking cannot be negative.
 
+When the parser container runs out of memory, the job cuts the scope into two parts of about equal
+source size and parses each, again and again if needed (`TREE_SITTER_SCOPE_SPLIT`). Only a file that
+does not fit on its own stays without a syntax tree; the gap names the file and the cause. A parsed
+output of 4 MiB or more is normalized in its own Python process, at most four at a time.
+
 The scope handler checks count and declared-byte bounds before payload access. Before dispatching
 a target parser, it also checks actual aggregate file sizes, including files over the parser's
 per-file cap: the container currently checks that cap after reading. Host source reads pass the
@@ -157,7 +162,7 @@ flowchart LR
 ```
 
 Function summaries expose `coverage_status`, `truncated`, `unmodeled_constructs` and `gaps`.
-The 2,048-node cap includes entry/exit, branch/handler nodes and duplicated cleanup contexts;
+The node cap per function (`max_cfg_blocks_per_function`, shipped 8,192) includes entry/exit, branch/handler nodes and duplicated cleanup contexts;
 exhaustion stops lowering without inventing a normal exit. Unknown modeled-region control
 (including `goto`/labels) and missing conditions make that function partial. Partial CFGs
 publish no guard-dominator claims. Scope/accepted counts include `cfg_partial_functions`,
@@ -188,7 +193,10 @@ fields. An explicitly requested CFG `node_id` retains that execution context's g
 queries retain the separate nodes and edges. An unresolved AST subject never falls back to
 unrelated functions.
 
-CFG retrieval selects a bounded metadata page in SQLite before decoding function payloads.
+CFG retrieval finds functions in a small lookup file per syntax shard, built once per run under
+`data/indexing/cfg-lookup/` before any query. A missing or different file is a named gap, not an
+empty result. The CFG itself is still read from the shard.
+It selects a bounded metadata page in SQLite before decoding function payloads.
 Function pages materialize at most the requested `limit`; guard pages examine at most the
 configured retrieval `max_results` candidate functions. An explicit block ID is filtered in
 SQLite before loading its function. Across shards, metadata pages are merged and duplicate

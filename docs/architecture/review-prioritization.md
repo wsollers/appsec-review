@@ -308,7 +308,7 @@ innermost unit by line. An unplanned, failed, or absent Semgrep run is the
 For each accepted CodeQL path-problem observation, each SARIF thread flow is a candidate path from its
 first to its last step. The job keeps the shortest flow per (rule, source location, sink location)
 and attributes source and sink to their innermost units. The CodeQL SARIF normalizer
-(`appsec-review/codeql-sarif-normalizer/3`) records each step's `code_flow` and `thread_flow`
+(`appsec-review/codeql-sarif-normalizer/4`) records each step's `code_flow` and `thread_flow`
 indices so alternative flows are not concatenated; observations normalized without them are reported as
 `semantic_path_flow_boundaries_unavailable`. A language whose CodeQL scopes did not succeed, a
 language CodeQL does not cover (PHP), and an absent CodeQL handoff make `semantic_path` missing for

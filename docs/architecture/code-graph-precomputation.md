@@ -1510,12 +1510,13 @@ falls back to call depth and carries a named gap. See
 
 - Measured seeded versus whole-program wall time on a 20k-100k LOC project (calibration database
   only so far).
-- One batched `run-queries` over all seven queries instead of serial runs.
+- Done: the export runs all its queries in one batch and falls back to single queries when the batch
+  fails (`src/appsec_review/jobs/job_codeql_analysis/batch_export.py`).
 - Running `query-packs --warm` automatically from image rebuild. The compile itself is already a
   separate cached `compile` action, and `containers/build.py query-packs --warm` precompiles it
   into the payload-keyed cache volume.
-- Java/Kotlin, JavaScript/TypeScript and Python packs would reuse the same two external
-  predicates.
+- Done: the Java/Kotlin, JavaScript/TypeScript and Python packs of section 8 use the same two
+  external predicates.
 - Seeded Clang producers: container-level measurements, source-level `clang::CFG`, a bounded CPG
   export and the remaining workflow consumers (`docs/TODO.md`, "Measure and extend seeded Clang
   neighborhoods").

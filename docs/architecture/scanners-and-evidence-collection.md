@@ -93,6 +93,13 @@ may be retained as incomplete diagnostics without becoming successful observatio
 provenance is not repaired by prose or by a matching count. Producer-specific paths outside that
 provenance implementation must not be described as universally covered by the common schema.
 
+Source scanners run in file batches. When a batch is killed for memory, the job splits it in two and
+runs the halves (at most 64 splits per tool). Cppcheck batches that time out in source mode are
+repeated with only the selected files mounted, so findings that need repository headers may be
+missing; that is a named gap. When the record or byte limit of a normalized result is reached, the
+gap states how many records were left out, by severity. A blint report for one binary above 128 MiB
+is skipped with a gap, and the other binaries keep their results.
+
 Raw native reports, protected commands and diagnostics remain run-owned evidence. Searchable
 payloads are bounded/redacted projections; artifact-only/protected dataset routes expose metadata,
 not an arbitrary-file download capability. Locationless binary/package observations remain tied
@@ -107,12 +114,16 @@ root-scoped metadata investigation, and resolves remaining native upstream candi
 model context. The [SPDX integration](../../src/appsec_review/jobs/job_dependency_intelligence/integration.py)
 converts accepted source Syft and enriches a separately validated SPDX document; it does not replace
 working scanner interchange or feed inferred releases back into those scanners. Repository
-deduplication and age/identity-validated Scorecard caching bound public HTTPS context acquisition.
+deduplication and a request limit bound public HTTPS context acquisition; no Scorecard cache is used.
 Scorecard and conservative maximal exposure are not findings or observed deployment.
 
 [Post-build assessment](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py)
 reads accepted native and other-family binaries as bytes, retaining protected argv separately from
-sanitized flags. Family-aware deterministic rules distinguish pass, fail, unknown and not-applicable.
+sanitized flags. Native binaries of a Windows build are judged on their own headers, because their
+compile commands cannot be replayed here. Each record names the build configuration (for example
+Release) that the build receipt records, or `unknown`; nothing is assumed. A failed viewer pass is a
+gap, so missing functions or call chains do not read as a clean result.
+Family-aware deterministic rules distinguish pass, fail, unknown and not-applicable.
 Optional inference can explain supplied checks/evidence; its validator compares a proposed
 observation with a known deterministic check. A confirmed model label is not independent proof of
 every statement in the claim. Exact worker rationale is in the job pages; shared
@@ -136,9 +147,9 @@ is not a canonical producer-gap code. Non-retryable metadata is not an advisory 
 
 Successful publication of an index does not prove complete scanning. Conversely, a narrower final
 summary is not necessarily lost canonical evidence: post-build's
-[final summary](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L895) joins
+[final summary](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py) joins
 indexed-case gaps, while a missing family handoff is already declared by
-[the load unit](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L270).
+[the load unit](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py).
 The root projects that originating unit. SVF and compiled relationship branches now explicitly
 propagate their scope/module reasons too; see [code intelligence](code-intelligence.md).
 
@@ -158,27 +169,14 @@ because report bytes match ([profile key](../../src/appsec_review/jobs/job_profi
 
 The local test-coverage shard key still omits explicit ingestion bounds and normalized row
 content ([coverage key](../../src/appsec_review/jobs/job_test_coverage/job.py)). Different bounds
-could change rows under unchanged report identities at this helper boundary. That observation
-alone is **not an admitted stale-reuse defect**:
+could change rows under unchanged report identities.
 
-1. [Run binding](../../src/appsec_review/runtime/runner.py#L61) rejects a different resolved
-   configuration for an existing run. A bounds-only same-run configuration change is not an
-   authorized path through the runner.
-2. [Repair planning](../../src/appsec_review/runtime/repair.py#L384) also requires the original
-   frozen configuration. [Successor admission](../../src/appsec_review/runtime/repair.py#L484)
-   creates a new run with no imported successes, not a copy of the old analysis shard directory.
-3. [Manifest publication](../../src/appsec_review/retrieval/index.py#L321) consumes named shard
-   custody. [Repair computation admission](../../src/appsec_review/runtime/repair.py#L30) compares
-   original implementation/configuration/deployment identities, and
-   [named consumption](../../src/appsec_review/storage/shared.py#L434) refuses to relabel an
-   incompatible registered computation as legacy.
-
-No actual admitted path returning stale test-coverage shards was established by this source-only
-inspection. The missing local inputs are therefore a **conditional identity risk** if a future
-supported reuse/import/repair path permits changed computation under that key, not a reproduced
-bug or authority to bypass the existing guards. This narrows the earlier Stage 4 handoff wording.
-T-026 tracks acquisition of dynamic evidence, not this hypothetical invalidation path; there is no
-exact dedicated TODO for the conditional concern at this source boundary.
+A job that runs again in the same run copies a shard of its previous completed attempt when the key
+is the same. A changed bound is a changed job configuration, so a resume runs the job again, but the
+key stays the same and the old rows can come back. A restart with `--restart-from-job` for this job
+(or an earlier one) removes the link to the previous attempt first, so nothing is copied. Use that,
+or a new run, after changing these bounds. This follows from reading the code; no run was made to
+show it.
 
 ## Decisions
 
@@ -277,7 +275,7 @@ flowchart LR
   artifacts --> deps
   feeds["verified offline feeds + OSV index"] --> source
   feeds --> artifactscan
-  public["bounded public Scorecard / repository cache"] --> deps
+  public["bounded public Scorecard"] --> deps
   source --> normalized["native taint traces + corroborated scanner judgments"]
   ci --> normalized
   artifactscan --> normalized

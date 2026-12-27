@@ -103,7 +103,7 @@ implementation component is resolved. Its `nominates` evidence is a computed rev
 not a finding. Package membership is audited against every accepted document-context fact and
 hash-verified on read. Document hunts can be assembled when scanner correlation is unavailable;
 that absence is recorded as a separate gap. The package format is
-`appsec-review/review-package/3`.
+`appsec-review/review-package/7`.
 
 `job_document_issue_analysis` consumes the accepted package handoff and re-verifies package
 membership and bytes against the accepted index set. It searches accepted source-file identities,

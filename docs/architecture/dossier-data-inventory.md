@@ -36,7 +36,7 @@ and reconciliation with main `799ea3c2` for debug symbols and native SBOM eviden
 standalone OpenVEX integration over completed main `c47e3fea`. Operative OpenVEX default-policy
 rows are reconciled at `74d93127`, containing landed main `83e67b23`; historical evidence below
 retains its original source attribution.
-The inventory at the current reconciled source contains **50 registered/configured
+The inventory at that source contained **50 registered/configured
 jobs, 201 dataset kinds, 31 public retrieval tools, 19 logical SQLite indexes and 16 allowed
 query sets (10 produced, 6 pending)**. This is a catalog of implemented input surfaces,
 **not** evidence that a particular run produced them. Chain, remediation and dossier producers,
@@ -423,7 +423,7 @@ the pin a finding used. See [dependency intelligence](dependency-intelligence.md
 
 ## 6. Per-dataset visibility and retention
 
-All 51 registered jobs now declare first-class Python `Artifact` constants in
+All registered jobs declare first-class Python `Artifact` constants in
 [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py) (`ARTIFACTS_BY_JOB`,
 defined via [`src/appsec_review/runtime/artifacts.py`](../../src/appsec_review/runtime/artifacts.py)
 and bound on each job's `PRODUCES` / `Job.produces` tuple), replacing the retired per-job

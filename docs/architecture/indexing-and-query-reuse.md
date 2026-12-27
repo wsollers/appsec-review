@@ -171,6 +171,7 @@ a silent allowlist. `query_precomputed` is abbreviated `QP`; existing generic `f
 | Baseline Lean 4 formalization build, kernel replay, and correspondence map; `job_lean_formalization` | Verify target `check-sources.sh` SHA-256 excerpts, `leanchecker` replay, `#print axioms` safety, and publish sealed `.olean` cache | Artifact-only summary and coverage map plus protected `.lake/build` directory clump; runs asynchronously off the critical indexing path (`ASYNC_NON_INDEXED_JOBS`) | none | `coverage`; no general retrieval grant |
 | Forked Lean 4 finding verification verdicts and counterexample witnesses; `job_lean_finding_verification` | Independent kernel-checked corroboration (`COUNTEREXAMPLE_CHECKED`) and refutation (`SOURCE_PROPERTY_PROVEN` vs `MODEL_PROVEN`) over modeled findings | Artifact-only summary and finding results plus protected counterexample witnesses and cells consumed by PoC generation, dossiers, and the publication gate | none | `coverage`; no general retrieval grant |
 | Verdicts on findings from their text and the source alone; `job_source_only_judgment` | A second opinion that is independent of every other result of the run | Artifact-only summary and one record per finding, read by the publication gate, the final report and the run metrics; never indexed, so that no agent can retrieve a verdict. The job reads the accepted `core` source index only to list and search files, and serves lines from the hash-checked target bytes | none | `coverage`; no retrieval grant |
+| Copy of selected sealed reports in a results repository; `job_results_repository_push` | Keep the reports of a run outside the run tree | Artifact-only push receipt; the job is off in the checked-in recipe and nothing later reads it | none | `coverage`; no skill |
 | Joern CPG; `job_cpg_analysis` | Retained CPG and bounded seeded context | Publication depends on selected scope; no general CPG/PDG completeness claim | none | Accepted scoped indexes and coverage as declared by the canonical job; no new skill |
 | Ghidra decompilation publications of configured third-party binaries; `job_review_intake` freezes them, `job_binary_evidence_indexing` indexes them | Review code that ships without source: functions, import callers, call neighbourhoods and strings | Current bounded `binary` shards (`binary_function`, `binary_call_site`, `binary_import`, `binary_string`; `CALLS`/`CONTAINS`/`REFERENCES`); pseudo-C detached into the run and cited by binary hash, function address and line ([`binary-decompilation.md`](binary-decompilation.md)) | none | `core`, `coverage`; registered `binary-evidence` runtime skill attached only when a binary shard exists |
 | CodeQL database and SARIF paths; `job_codeql_analysis`, `job_code_graph_index` | Analyzer leads, ordered flows, and the primary code-graph export (calls, sinks, entry points, summaries, paths, guards, ranges) | Current `observations`, priority flow steps; DB protected; export artifacts `artifact_only`; accepted per-scope/per-family `graph` shards via `job_code_graph_index` | `scanner_correlation`; `graph` index families | `query_codeql`, `query_code_graph`, `QP`; no skill |
@@ -210,7 +211,7 @@ a silent allowlist. `query_precomputed` is abbreviated `QP`; existing generic `f
 | Standalone OpenVEX export; `job_openvex_export` | Automatic affected-only local generation/validation for certified gate-publishable confirmed packages; tool author, accepted-snapshot repository namespace and full configuration, with strict optional overrides | Protected `openvex_verified_inputs`, `openvex_documents`, `openvex_export_accounting`: verified inputs, nine pinned schema/license/lock snapshots, document or null, companion and result; default-on policy at `74d93127`, explicit opt-out and immutable historical settings | None; downstream of certification, never a pre-review corpus or report input | Sanitized inventory metadata only; no payload retrieval, publication endpoint or runtime skill |
 | Final report publications; `job_final_report_publication` (decision 8) | Findings, backlog, limitations and sanitized certified enhancement refs | Artifact-only `final-report.json` (`final-report/4` with radar `/2`), deterministic Markdown/HTML, configured executive PDF, and compact visual `Candidate A`, `Candidate B`, and `Candidate C` executive reports from the certified gate snapshot and gate-bound dossiers; no later optional discovery. The handoff's `pdf` field and renderer receipt carry the actual rendered/failed/disabled outcome, not the initial JSON's pre-render declaration. Unknown metrics remain null with reasons (N/A), not measured zero; protected dossier PDFs are separate | None | `coverage`; no skill |
 | Detailed finding reports; `job_detailed_finding_report` | Per-defect `3a` (source taint flow), `3b` (call-fanout slice), and `3c` (intra-procedural CFG) visual slices paired with certified confirmed findings | Artifact-only `detailed-finding-report.json` (`detailed-finding-report/1`), deterministic `.svg`/`.mmd`/`.dot` slices, Markdown/HTML and PDF from the certified gate snapshot and optional accepted `alternate_cpg`; model-free and target-independent | None | `coverage`; no skill |
-| Threat model reports; `job_threat_model_report` | Human-readable system and per-piece DFD diagrams paired with 4-column STRIDE issue and boundary-control tables | Artifact-only `threat-model-report.json` (`threat-model-report/1`), deterministic SVG diagram copies, Markdown/HTML/XeLaTeX and PDF from accepted `job_threat_model_generation` outputs; routing context only, model-free and target-independent | None | `coverage`; no skill |
+| Threat model reports; `job_threat_model_report` | Human-readable system and per-piece DFD diagrams paired with 4-column STRIDE issue and boundary-control tables | Artifact-only `threat-model-report.json` (`threat-model-report/2`), deterministic SVG diagram copies, Markdown/HTML/XeLaTeX and PDF from accepted `job_threat_model_generation` outputs; routing context only, model-free and target-independent | None | `coverage`; no skill |
 
 Completion ordering and certified snapshot consumption were delivered through `b702eb7`,
 reader/metric checkpoint `18eae9f`, then `dd9c9ad` with review `/3` and PoC/gate/report `/2`.
@@ -485,7 +486,7 @@ evidence for a finding or for coverage.
 
 The machine-readable contract is
 [`review-packages.schema.json`](../schemas/review-packages.schema.json), version
-`appsec-review/review-package/3`. It describes the output of `assemble_review_packages` and
+`appsec-review/review-package/7`. It describes the output of `assemble_review_packages` and
 the bounded input planned for the `hypothesis_hunter` and `red_team_analyst` roles in
 [`inference-security-review.md`](inference-security-review.md). It is distinct from the
 post-adjudication `appsec-review/finding-package/2` used for final findings. The assembler reads
@@ -571,7 +572,7 @@ names or inspects raw run directories.
 `job_review_data_indexing` (operations: [`review-data-indexing.md`](../operations/review-data-indexing.md))
 publishes the accepted inventory before `job_review_package_assembly`. Implemented:
 
-- **Inventory and audit.** All 54 registered jobs declare first-class Python `Artifact` constants in
+- **Inventory and audit.** All 55 registered jobs declare first-class Python `Artifact` constants in
   [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py)
   (`ARTIFACTS_BY_JOB`, bound on `Job.produces` and imported directly into `Job.consumes`, replacing
   retired per-job `datasets.py` files, `handoff.json`, and `latest.json`). The registry/configuration
@@ -589,13 +590,21 @@ publishes the accepted inventory before `job_review_package_assembly`. Implement
   absent from the registry, is a published discrepancy. A test pins the table row count.
 - **Links.** `links-representation`, `links-finding-source`, `links-package-advisory`,
   `links-symbol-syntax` and `links-history-code` shards. Exact links require equal identity, hash or
-  byte span; other joins are separate ambiguous relations.
-- **Stage-1 products.** All 10 stage-1 sets publish independent shards keyed by rule version,
+  byte span; other joins are separate ambiguous relations. The symbol rule and the history rule
+  share one read of the Tree-sitter shards (`SyntaxPass` in
+  [`indexing/links.py`](../../src/appsec_review/indexing/links.py)). When the links of one rule are
+  reused, the other rule reads the shards itself.
+- **Stage-1 products.** All 11 stage-1 sets publish independent shards keyed by rule version,
   upstream shard identities, pinned feed/OWASP identities and dependent settings.
   `scanner_correlation` is the complete High/Critical and unknown-severity lead menu with a
   membership audit. `history_context` adds schema-conformant metric vectors (churn, revisions,
   author entropy, fix-on-fix, SII and tier, cyclomatic, cognitive, density, high-risk share,
   parser coverage), with an `unavailable` status and gap id, never zero, for a missing value.
+  `history_unavailable:<reason>` means that the source has no usable history;
+  `history_scope_unmatched` means that it has history, but none for that path or span
+  ([`indexing/history_coverage.py`](../../src/appsec_review/indexing/history_coverage.py)).
+  `threat_boundaries` still uses a generated threat model that ended degraded. Its status is then
+  `degraded`, and the gap that says so comes before the model's own gaps.
   `build_provenance` adds safe ordered command and environment facts per build action.
 - **Language and build-unit matrices** are published as coverage cells: source and Tree-sitter per
   catalogued language; compiled/clangd only for C/C++ with accepted shards (partial extraction);

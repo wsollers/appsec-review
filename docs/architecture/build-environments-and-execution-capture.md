@@ -46,7 +46,10 @@ be treated as one container lifecycle:
 For an admitted standalone `Release|x64` Visual C++ project, the
 [Windows executor](../plans/windows-msvc-build.md) uses a separate Windows daemon and pinned
 MSVC toolchain. The MSBuild binary log is protected build evidence, not Linux `strace` or
-complete coverage of subprocesses. No Windows host process executes target source.
+complete coverage of subprocesses. A second Windows path runs a build script that the operator
+names, and captures a CodeQL database from the same build. Both are described in
+[Windows build scripts and container hosts](#windows-build-scripts-and-container-hosts). No Windows
+host process executes target source.
 
 Independent Linux native units now execute once in `job_project_build`, using the existing captured
 native adapter. Their accepted receipts bind the binary artifacts, workspace, compiler database
@@ -158,10 +161,11 @@ configured image ID, or, when the opt-in `[signing] image_enforcement = "require
 ID has no signature envelope from a trusted key; it then verifies the
 signature again before each build or capture run, and a derived project image is verified through
 its recorded pinned base (see [`../operations/signing.md`](../operations/signing.md)). The ten
-build-environment entries in `containers/catalog.toml` (the shared
+Linux build-environment entries in `containers/catalog.toml` (the shared
 `buildenv-native-toolchain` plus `audit-buildenv-{cpp,go,python,php,rust-wasm,typescript,java,
 android,dotnet}`) are `enabled`, `kind = "buildenv"`, and every configured profile points at one
-of them (`rust` and `wasm` share `audit-buildenv-rust-wasm:local`); only the former
+of them (`rust` and `wasm` share `audit-buildenv-rust-wasm:local`). An eleventh enabled entry,
+`audit-buildenv-msvc`, is the Windows image of the MSVC executor. Only the former
 `audit-buildenv-cpp-resolute` variant stays `deferred`. The catalog builder is therefore the
 producer of every family image, and the image-ID pin remains the local-image contract (pins are
 host-local; see [`../../containers/buildenv/README.md`](../../containers/buildenv/README.md)).
@@ -417,8 +421,9 @@ is removed by name (killing the `docker` client alone would leave it running), a
 started but not finished are reported as `N tool call(s) did not finish before the command ended`,
 separately from `tool call retention limit reached`, which means calls beyond
 `tool_call_count_limit` were not recorded. Open- and write-heavy commands cost more under capture
-than compiles do: a cold 576-package workspace `npm ci` took about 640 s, which is why build
-commands default to a 1,800 s timeout.
+than compiles do: a cold 576-package workspace `npm ci` took about 640 s. The checked-in recipe
+gives a build command 7,200 s in `job_project_build` (`command_timeout_seconds`) and 3,600 s in
+`job_language_build`.
 
 `strace` closes a still-open row with ` <detached ...>` when it drops a tracee that vanished
 because its thread group exited or exec'd underneath it. Multi-threaded toolchains such as Go
@@ -952,8 +957,8 @@ All implemented capture configuration is typed and centralized in `appsec-review
 settings define the
 backend, syscall/argv/envp/path/tool-call/stream/finding limits, envp enablement, and exact redaction
 names. `job_project_build` and `job_language_build` may override any `[build_capture]` key in
-their `settings.build_capture` table (the shipped overrides set `event_count_limit = 250000`,
-`retain_raw_traces = true` and `raw_trace_bytes_limit = 67108864`); omitted values inherit the
+their `settings.build_capture` table (the shipped overrides set `event_count_limit = 2000000`,
+`retain_raw_traces = true` and `raw_trace_bytes_limit = 536870912`); omitted values inherit the
 global configuration, and no other job may override it. The resolved immutable configuration is
 copied into the run like every other job setting.
 The conditional tri-state controls are typed fields of the same schema: `[build_capture] mode`
@@ -972,19 +977,19 @@ Global `[build_capture]` limits (shipped value; allowed range):
 
 | Key | Default | Range | Meaning |
 | --- | --- | --- | --- |
-| `event_count_limit` | 100000 | 1-10,000,000 | retained syscall events per command |
-| `argv_count_limit` | 256 | 1-4096 | retained argv entries per exec event |
-| `argument_bytes_limit` | 16384 | 1-1 MiB | retained bytes per argument |
-| `envp_count_limit` | 1024 | 1-16,384 | retained envp entries per exec event |
-| `envp_bytes_limit` | 131072 | 1-4 MiB | retained envp bytes per exec event |
+| `event_count_limit` | 2000000 | 1-10,000,000 | retained syscall events per command |
+| `argv_count_limit` | 1024 | 1-4096 | retained argv entries per exec event |
+| `argument_bytes_limit` | 65536 | 1-1 MiB | retained bytes per argument |
+| `envp_count_limit` | 4096 | 1-16,384 | retained envp entries per exec event |
+| `envp_bytes_limit` | 524288 | 1-4 MiB | retained envp bytes per exec event |
 | `path_bytes_limit` | 4096 | 1-64 KiB | retained bytes per path field |
-| `tool_call_count_limit` | 10000 | 1-1,000,000 | retained PATH tool-call records per command |
-| `secret_finding_count_limit` | 1000 | 1-1,000,000 | retained normalized gitleaks findings |
-| `file_inventory_count_limit` | 1000000 | 1-10,000,000 | post-build file inventory rows |
-| `response_file_count_limit` | 10000 | 1-1,000,000 | snapshotted response files |
-| `response_file_bytes_limit` | 1048576 | 1-64 MiB | bytes per snapshotted response file |
+| `tool_call_count_limit` | 200000 | 1-1,000,000 | retained PATH tool-call records per command |
+| `secret_finding_count_limit` | 10000 | 1-1,000,000 | retained normalized gitleaks findings |
+| `file_inventory_count_limit` | 5000000 | 1-10,000,000 | post-build file inventory rows |
+| `response_file_count_limit` | 100000 | 1-1,000,000 | snapshotted response files |
+| `response_file_bytes_limit` | 16777216 | 1-64 MiB | bytes per snapshotted response file |
 | `retain_raw_traces` | true | Boolean | keep redacted, bounded per-process strace copies under `raw-traces/` (debug material) |
-| `raw_trace_bytes_limit` | 67108864 | 1-1 GiB | retained raw-trace bytes per command; crossing it is flagged, not a gap |
+| `raw_trace_bytes_limit` | 536870912 | 1-1 GiB | retained raw-trace bytes per command; crossing it is flagged, not a gap |
 
 The global table must name every key, so the "Default" column lists the shipped values rather
 than loader defaults. `backend` is `ptrace` or `ebpf`; `envp_redact_names` holds at most 256
@@ -995,6 +1000,11 @@ The main implementation surfaces are:
 - `containers/build.py` and `containers/catalog.toml` — shared image packaging;
 - `src/appsec_review/container_runtime/project_images.py` — dependency-image derivation and cache;
 - `src/appsec_review/container_runtime/build_executor.py` — sandbox launch and gitleaks pass;
+- `src/appsec_review/container_runtime/windows_msvc.py`, `windows_codeql_build.py` and
+  `src/appsec_review/jobs/windows_script_build.py` — the two Windows container executors and the
+  receipt of a script build;
+- `src/appsec_review/container_runtime/output_files.py` — container output files written without
+  following links;
 - `containers/build-capture/build-driver.sh` — process-tree syscall driver;
 - `containers/build-capture/tool-wrapper.py` — exact known-tool calls and streams;
 - `src/appsec_review/container_runtime/build_capture.py` — normalization, execution record, and
@@ -1024,6 +1034,51 @@ The main implementation surfaces are:
   unit, integration and acceptance locations. `tests/test_build_capture.py` and
   `tests/test_build_container_executor.py` cover the shared collector/executor.
   `tests/capture_fakes.py` replaces the external Docker boundary; it is not real compiler evidence.
+
+## Windows build scripts and container hosts
+
+Linux plans, admits, publishes and indexes every build. Two executors send work to a separate
+Windows Docker daemon. Both are off in the checked-in recipe.
+
+| Executor | Setting | What it runs |
+| --- | --- | --- |
+| MSVC project build | `[jobs.job_project_build.settings.windows_msvc]` | One admitted Visual C++ project (`Release`, `x64`), in `job_language_build`; `job_project_build` skips the probe |
+| Build script | `windows_build_script` or `windows_build_scripts` in `[jobs.job_project_build.settings]` | A `.ps1`, `.bat` or `.cmd` script that the operator names, in `job_project_build` |
+
+A build script belongs to one host and one target, so it normally sits in
+`data/local-exclusions.toml`, not in the checked-in recipe. It has a language (`cpp` or `csharp`),
+a target root, and a shell (`powershell`, `pwsh` or `cmd`). The build units below that root that
+belong to the same family (`cpp` is native, `csharp` is .NET) are not built a second time: the
+script is their primary build.
+
+`container_runtime/windows_codeql_build.py` runs the script once inside the Windows CodeQL
+container, with CodeQL tracing the compilers. One execution gives two results:
+
+- a normal language-build receipt with the products from `artifact_directories`, each checked
+  against the SHA-256 the container reported. `job_language_build` takes this receipt over and binds
+  the products to a workspace;
+- a captured CodeQL database, recorded in the receipt as `captured_codeql_database`.
+  `job_codeql_analysis` reads it instead of compiling again.
+
+For C++, the executor also reads the extractor logs of the database. Source files that the
+extractor stopped reading become a gap of a build that still succeeded. The result has no Linux
+`strace` record, so it is not proof of every subprocess.
+
+Before it starts a container, the script executor checks:
+
+- a named `docker_context` uses a local socket or pipe, SSH, or TCP with server verification and a
+  CA, a client certificate and a client key (mutual TLS). A `docker_host` address without a context
+  is used as given and does not get this check;
+- the daemon runs Windows containers;
+- the network driver is `private`, `internal` or `null`. Names of the usual connected networks, such
+  as `nat`, `default` and `host`, are refused in the settings;
+- the image is a Windows amd64 image, has the ID in `docker_image_id` when one is set, and passes
+  the configured signature policy.
+
+The container is removed at the end. When its removal cannot be confirmed, the run's container
+capacity is quarantined. CodeQL can also analyze captured and buildless scopes in a Windows
+container; see [code intelligence](code-intelligence.md). Setup of the MSVC executor is in
+[Windows MSVC builds](../operations/windows-msvc-build.md).
 
 ## Acceptance sequence
 

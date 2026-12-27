@@ -201,13 +201,23 @@ Unsupported languages, unrecognized constructs and other controls stay named
 T-146 selects complete original Python subjects rather than the first 120 lines of each file.
 Supported sources precede unsupported files; accepted syntax/graph locations prioritize bounded
 discovery. `max_discovery_files = 100000` and `max_discovery_bytes = 8388608` bound discovery per
-component, while `copilot-prod-neon` and `copilot-prod-hybrid` raise `max_source_lines = 800`,
-`max_queries = 24`, `max_evidence_per_component = 400`, and `max_subjects_per_control = 32` over
+component, while the `copilot-prod-neon*`, `copilot-prod-hybrid` and `copilot-prod-opus-5.6` profiles raise
+`max_source_lines = 800`, `max_queries = 24`, `max_evidence_per_component = 400`, and `max_subjects_per_control = 32` over
 slimmed package context and right-sized Gemini slices, execute split request parts in parallel,
 rescue timed-out Gemini batches onto `gpt-6.3-astra`, dispatch `validation` cells over a dynamic
-work-stealing `deque`, run `verification.independent_review` across `6` parallel blinded reviewer
-workers, and record assessor/reviewer dissent only when the two roles hold opposing polarities.
+work-stealing `deque`, run the blinded reviewer on up to `10` parallel workers, and record
+assessor/reviewer dissent only when the two roles hold opposing polarities. A Copilot request that the
+model refuses goes to the [refusal fallback models](review-inference-and-guidance.md), not to the rescue model.
 The existing source-line, evidence and subject limits still bound dispatched work.
+
+`max_evidence_per_component` is shared between the files that were read, in review-priority order: one
+subject per file, then a second per file, until the cap is used. `max_subjects_per_control` is filled the
+same way, so one large file cannot take the whole quota of a component. A source file belongs to every
+Visual Studio project that lists it (`owasp_workbench/project_files.py`); other files belong to the
+components with the closest folder. A file that several components share is assessed under each of them, and
+a file with neither is counted in a limitation. The
+[job page](../operations/job_owasp_control_assessment.md) has the exact rules and says which of these limits a
+host can raise in its local exclusions file.
 Omitted files, subjects and outside lines remain explicit coverage limits, separate from a
 clipped or redacted subject that cannot establish an obligation.
 

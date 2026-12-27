@@ -56,14 +56,16 @@ runs/<run_id>/
 | `status.json` (`appsec-review/instance-status/1`) field | Meaning |
 | --- | --- |
 | `schema` | Always `appsec-review/instance-status/1` |
-| `run_id`, `job_id`, `instance`, `attempt` | Exact attempt identity (`attempt_<NNNN>`) |
+| `run_id`, `job_id`, `instance`, `attempt_id` | Exact attempt identity (`attempt_<NNNN>`) |
 | `terminal_status` | Closed `interchange.ProducerStatus` value (`SUCCEEDED`, `COMPLETED_WITH_GAPS`, `NOT_APPLICABLE`, `FAILED`, etc.) |
 | `started_at`, `completed_at`, `duration_ms` | Attempt wall-clock window and measured milliseconds |
-| `counts` | Bounded scalar summary counts (`dict[str, int]`, <= 64 keys) |
-| `artifact_counts` | Published item count per declared `Artifact.name` under `out/<artifact_name>/` (`1` for a non-empty `kind="dir"` clump) |
+| `counts` | Scalar summary counts (`dict[str, int]`), shortened only when the document would pass 16 KB |
+| `published_artifacts` | Kind and item count per published `Artifact.name` under `out/<artifact_name>/` |
 | `gap_count`, `retryable_gap_count`, `retry_required` | Exact counts accumulated while streaming `gaps.jsonl`; `retry_required` drives retry/resume policy |
-| `gaps_file` | `"gaps.jsonl"` when `gap_count > 0`, else `null` |
-| `source_fingerprint`, `development_tainted` | Target source fingerprint and `-dev` override taint marker |
+| `gaps_file` | Always `"gaps.jsonl"` |
+| `source_fingerprint` | Target source fingerprint, or `none` for a job that does not read the checkout |
+| `job_config_sha256`, `resolved_config_sha256` | Hash of the job's own settings and of the whole resolved configuration |
+| `error` | Present only when the attempt recorded one |
 
 ## The control layer beneath the envelope
 
@@ -74,9 +76,9 @@ producer gap accounting ([`interchange.py`](../../src/appsec_review/interchange.
 
 | Record | Schema id | Where | Contract |
 | --- | --- | --- | --- |
-| Run metadata | `appsec-review/run-metadata/1` | `runs/<run_id>/run.json` | Target snapshot/git SHA, `resolved_config_sha256`, `config_manifest_sha256`, pinned image digests |
+| Run metadata | `appsec-review/run-metadata/1` | `runs/<run_id>/run.json` | Target root, source fingerprint and git SHA (`null` without a commit), `resolved_config_sha256`, profile, pinned image digests |
 | Attempt claim | `appsec-review/attempt-claim/2` | `attempt_<NNNN>/claim.json` | Binds `resolved_config_sha256`, `job_config_sha256`, `source_fingerprint`, `input_identity`, and `upstream_attempts` (`{job_id: {instance: attempt_<NNNN>}}`) |
-| Task receipt | `appsec-review/task-receipt/1` | `attempt_<NNNN>/steps/<step>/tasks/<task>/status.json` | Closed keys; `status` in `RUNNING`/`SUCCEEDED`/`FAILED`/`SKIPPED`; binds `result_sha256` and `duration_ms` |
+| Task receipt | `appsec-review/task-receipt/1` | `attempt_<NNNN>/<task>/<step>/status.json` | Closed keys; `status` in `RUNNING`/`SUCCEEDED`/`FAILED`/`SKIPPED`; binds `result_sha256` and `duration_ms` |
 | Attempt result | `appsec-review/job-result/1` | `attempt_<NNNN>/result.json` | Aggregated unit execution receipts (`units`) and bounded control outputs |
 | Instance status | `appsec-review/instance-status/1` | `attempt_<NNNN>/status.json` | Hard-bounded `<16 KB` summary written and `fsync`ed before flipping `current` |
 | Producer status | `interchange.ProducerStatus` | `status.json` `terminal_status` and unit control outputs | **Closed** vocabulary (`SUCCEEDED`, `COMPLETED_WITH_GAPS`, `NOT_APPLICABLE`, `SKIPPED_NA`, `SKIPPED_POLICY`, `FAILED`, `GAP`, `BLOCKED_BY_COMPILE`, `INVALID_COMPILE_DATABASE`, etc.) |
@@ -124,8 +126,9 @@ The immutable directory runtime retires `runtime/{handoff,equivalence,datasets,c
   `upstream_attempts`) records the exact `attempt_<NNNN>` target of every consumed producer's
   `current` symlink at dispatch. Any upstream rerun that flips `current` to `attempt_0002`
   deterministically invalidates downstream reuse without re-hashing gigabytes of directory clumps.
-- **Contract serialization** uses `Job.contract_dict()` (`appsec-review/job-contract/2`), derived
-  directly from Python `Artifact` objects in [`jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py).
+- **Contract serialization** (`appsec-review/job-contract/2`) is written by
+  [`scripts/documentation.py`](../../scripts/documentation.py) directly from the registered `Job`
+  objects and the Python `Artifact` objects in [`jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py).
   See [job input contracts](job-input-contracts.md).
 
 ## Native result and common observation

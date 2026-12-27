@@ -8,8 +8,8 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Effective worker prompt contracts
 
-This inventory describes model-worker contracts, distinguishing current dispatch paths from the
-explicitly marked dormant build-repair contract; registration alone does not establish dispatch.
+This inventory describes model-worker contracts and marks the ones that are not dispatched now;
+registration alone does not establish dispatch.
 The dispatch boundary is `ModelRequest` or `ReviewModelRequest`. Both retain a generated
 Capability & Artifact Card in their serialized request; providers use the shared request renderers.
 The card is a projection, not a grant, and does not replace output validation.
@@ -28,13 +28,17 @@ guidance. The same selected content is verified before rendering and pinned unde
 | Review challenge: `blue_team_refuter` | Skeptical persona view; control or reachability task; effective-control verification | `blue-compact`, expanded into bounded relations; labels/admitted identities | No other cell's hidden reasoning. A hypothetical guard is not a refutation; name the unresolved predicate. |
 | Review verification: `independent_verifier` | Skeptical persona; blind predicate task; predicate verification | `verifier-compact`; per-predicate labels/admitted identities | Neutral condition, not red argument; unresolved evidence remains insufficient. |
 | Review judge: `adjudication_judge` | Generalist skeptical view with hand-offs withheld; conflict-resolution task/procedure | `judge-result-compact`, labelled sides A/B and resolvable citations | Application mediates the same bounded evidence tools; no role names or private deliberation are injected into the side comparison. |
-| Chain composition / challenge — dormant in active runs (`attack_chains` runs model-free deterministic `finding_paths` verification) | `attack_chain_analyst`, `blue_team_refuter`, `independent_verifier`; `chain_composer`, `chain_refuter`, `chain_weakest_link_verifier` | Historical chain schemas in `jobs/job_inference_security_review/chains.py`; active runs publish deterministic `finding_paths` over cited `dataflow_path` facts without model calls | Historical ledger verification only; active `attack_chains` runs on `application` pool without cell retrieval or turn budgets. |
+| Chain composition / challenge | `attack_chain_analyst`, `blue_team_refuter`, `independent_verifier`; `chain_composer`, `chain_refuter`, `chain_weakest_link_verifier` | Chain schemas in `jobs/job_inference_security_review/chains.py`, for example `chain-composer-result`; the step also publishes `finding_paths` over cited `dataflow_path` facts without model calls | Bounded cell machinery. The composer is called only when at least two scored claims exist and a pair can be linked: with the shipped settings, when both source files build into the same native executable. Otherwise the step makes no model call. |
 | Lead prioritization: `lead_triager` | Lean governing/role/`lead_severity` contract, not a full persona panel | `lead-triage-result`; exact supplied lead ID and that lead's tool-fact ID | No retrieval. Missing basis leaves unresolved priority; this worker does not verify a vulnerability. |
 | First check of leads left out: `lead_triager` with the `lead_first_checker` guidance | Lean governing/role/`lead_first_check` contract, not a persona panel | `lead-first-check-result`; every supplied lead ID once, with the labels of the evidence used | No retrieval; the application adds source for one second look. A missing or unusable item leaves the lead unchecked, never rejected. |
 | Hunt planning: `hunt_planner` | Lean governing/role/`hunt_campaign_plan` contract over one bounded attack-surface brief (files, functions, entry points, lead density and complexity under short ids), not a persona panel | `hunting-campaign-plan`; areas reference the brief's F/N/E ids only; every function and entry point in exactly one area or unassigned with a reason | No retrieval. Unknown ids are refused then dropped with a record; an empty or twice-invalid plan falls back to the rank with `hunt_plan_unavailable:<code>`. The plan orders hunting; coverage is derived from cells and receipts, never from it. |
 | OWASP: `control_assessor`, `independent_reviewer` | Domain persona, verification procedure and named proof obligations; [staged or direct assessment](../operations/owasp-control-assessment.md#assessment-flow) | Staged: `owasp-review-stage/1` public work products. Both flows conclude with `owasp-assessment-turn/1` and **complete typed references**, including original source identity, publication and locator | Application-mediated accepted-component expansion through `EvidenceResolver`; `cannot_verify` for unsupported obligations. No assessor work products, transcript or conclusion enter the independent reviewer context. |
 | Build planning: `build_engineer_{family}` | DevOps persona plus native, Rust, Go, Java, Node, .NET, Python, PHP or Wasm role; `target-analysis-planning` | `target-analysis-proposal/3`; one recipe or abstention per unit. Evidence requests copy exact inventory `path`, `sha256`, `reason` | No direct tools. The existing bounded planning feedback loop reads admitted inventory documents. Omitted inventory and ambiguity require abstention, not guessed layouts. |
-| Build repair: `build_engineer_{family}` — dormant helper, not current job dispatch | Same family expertise; `build-image-repair` | `build-image-repair/3`; `reason` grounded in diagnostics and allowed repair options, **no extra citation field** | No direct retrieval. Source-layout, failed prerequisite/capture and ambiguous failures are not proof an image repair is appropriate; `NOT_IMAGE_REPAIRABLE` is supported. |
+| Build image repair in project build: `build_engineer_{family}`, for isolated native units | Same family expertise; `build-image-repair` | `build-image-repair/3`; `reason` grounded in diagnostics and allowed repair options, **no extra citation field** | No direct retrieval. Source-layout, failed prerequisite/capture and ambiguous failures are not proof an image repair is appropriate; `NOT_IMAGE_REPAIRABLE` is supported. |
+| Unit purpose: `unit_purpose_collator` in security tagging, off as shipped (`collation.model_pass.enabled`) | Role, `unit_purpose_collation` task and skill; one call per first-party component | `unit-purpose-proposal/1`; claims cite lines of the supplied excerpts | No retrieval. Excerpt and component limits are recorded as gaps. |
+| Source-only judgment: `source_only_judge` | Role, `judge_finding_from_source` task and `source-only-judgment` skill; one conversation per finding | `source-only-answer/1` with verdict `real`, `not_real` or `cannot_tell` and the source places used | `list_paths`, `read_lines` and `search_text` over the source tree only; no scanner or review evidence. A missing answer is a gap. It never changes the review's own verdict. |
+| Lean obligation: `lean_obligation_writer` | Role, `formulate_lean_obligation` task and `lean-finding-verification` skill | `lean-obligation-proposal/1`; names modelled symbols, or says that the scope is not modelled | No retrieval; the application supplies source excerpts, laws and models. A failed kernel check goes back with the compiler message for repair. |
+| Bounded comparison: `bounded_comparator`, only when the run has a register of approved questions | `compare_approved_question` task over the approved source spans | `bounded-comparison-answer/1` | No retrieval and no claim publication. |
 | Post-build: `build_security_assessor` | Rich build/supply-chain persona, bounded registered responsibility, `post-build-security-assessment` | `build-security-inference-proposal/1`; `evidence_ids` names supplied action, compile-unit, artifact or artifact-hash identities | No retrieval. Explain the requested-setting -> observed compile/link -> actual-artifact chain. Deterministic checks retain authority; failed/missing producers are gaps. |
 | Dependency repository: `native_dependency_resolver` | The substantive `dependency_repository_investigator.md`, role, `native_repository_resolution`, `native-dependency-resolution` | `native-dependency-resolution-proposal/1`; exact `allowed_evidence_refs`, allowed repository hosts | No browsing/tools. Plausible repository context is provisional; unsupported identity returns null with zero confidence. |
 | Native curation: `native_sbom_investigator` | Substantive `native_dependency_analyst.md`, curation task, `native-sbom-investigation` | `native-component-curation/1`; supplied input candidate IDs and exact supporting paths | No direct tools. Keep physical copies separate and account for selected, rejected and uncertain candidates. |
@@ -58,18 +62,16 @@ or inject deployment/threat-model artifacts whose producers have not yet supplie
 `club_manager` (`ClubManager` coordinating `club_board.sqlite3`, sealing, turn-boundary inboxes,
 and autonomous depth-1 follow-ups; see [`independent-review-club.md`](independent-review-club.md)),
 and workbench `component_classifier`, `applicability_router`, `evidence_verifier`,
-`result_adjudicator` describe deterministic responsibilities, not additional model dispatches. `poc_designer`, `poc_verifier`, and `attack_chain_analyst` (with chain refuter/verifier tasks)
-are registered in guidance but not dispatched by the current PoC writer or model-free `attack_chains` paths. No scorer rubric, tools, new
+`result_adjudicator` describe deterministic responsibilities, not additional model dispatches. `poc_designer` and `poc_verifier`
+are registered in guidance but not dispatched by the current PoC writer. No scorer rubric, tools, new
 worker pool, or development skill was added.
 
-At source `80e04db89504a4b9f276aa1e336ad703235dd10c`,
-[`job_project_build.build_job`](../../src/appsec_review/jobs/job_project_build/job.py#L1179)
-accepts an `infer` argument but its registered units do not call `_probe_with_repairs`.
-The [active probe handler](../../src/appsec_review/jobs/job_project_build/job.py#L1400)
-uses native `_execute_one` or the Unity executor, not `_infer_repair`.
-The latter is reached only from the dormant repair helper; the image handler can still reuse an
-already accepted repair. Thus the registered `build_repair` worker and its tested request
-contract do not demonstrate fresh project-build model dispatch.
+The project build job calls the build-repair worker after the first build of an isolated native unit
+fails or its image could not be prepared
+([`_execute_native_probe_with_repairs`](../../src/appsec_review/jobs/job_project_build/job.py)).
+It repeats up to `repair_attempts` times while the job's model is enabled. Units with product
+dependencies, Unity projects and Windows container builds do not call it. The older helper
+`_probe_with_repairs` has no caller. The image step can also reuse an already accepted repair.
 
 ## Publication and compatibility
 

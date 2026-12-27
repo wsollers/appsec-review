@@ -120,7 +120,7 @@ The recipe catalog supplies approval and runtime policy, not host-observed
 image IDs. Run-aware identity probing uses the same execution plan as decision
 and export validation, including for a job not yet attempted during repair.
 Neither current host pins nor Docker tag resolution can replace frozen inputs.
-The reader identity contract is `appsec-review/offline-debug-symbol-readers/6`, including bounded
+The reader identity contract is `appsec-review/offline-debug-symbol-readers/7`, including bounded
 interval lookup, repaired native record associations, direct PDB reading without LLVM, streamed DWARF
 dumps and source paths resolved through the accepted compile database's prefix maps. Supplied reader sources, launcher and manifest are
 not hashed as customer evidence. Operators bump `job_debug_symbol_indexing`
@@ -260,12 +260,12 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.max_artifacts` | `128` | coverage | 1..4096 |
+| `settings.max_artifacts` | `50000` | coverage | 1..1000000 |
 | `settings.reader.max_depth` | `128` | coverage | 1..256; cross-field checks apply |
-| `settings.reader.max_input_bytes` | `536870912` | coverage | 1..4294967296; cross-field checks apply |
+| `settings.reader.max_input_bytes` | `4294967296` | coverage | 1..4294967296; cross-field checks apply |
 | `settings.reader.max_dump_bytes` | `2147483648` | coverage | 1..4294967296; cross-field checks apply |
 | `settings.reader.max_output_bytes` | `268435456` | coverage | 1..268435456; cross-field checks apply |
-| `settings.reader.max_records` | `750000` | coverage | 1..1000000; cross-field checks apply |
+| `settings.reader.max_records` | `1000000` | coverage | 1..1000000; cross-field checks apply |
 | `settings.reader.max_records_total` | `4000000` | coverage | 1..10000000; cross-field checks apply |
 | `settings.reader.timeout_seconds` | `900` | execution | >0..1800 seconds (fractional permitted) |
 

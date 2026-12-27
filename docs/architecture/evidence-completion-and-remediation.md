@@ -353,8 +353,8 @@ tampered accepted manifests fail integrity validation.
 
 The gate freezes a single upstream snapshot, re-hashes all referenced artifacts and verifies exact
 candidate/package partitions. Validate that the accepted upstream identities did not change
-before acceptance. The report reads only this accepted gate snapshot, never a later `latest.json`
-for a PoC or remediation job.
+before acceptance. The report reads only this accepted gate snapshot, never a later `current` output
+of a PoC or remediation job.
 
 Report sections are confirmed findings, verification backlog, qualified/confirmed chains,
 compile-only PoC outcomes, remediation proposals and validation levels, withheld items, and

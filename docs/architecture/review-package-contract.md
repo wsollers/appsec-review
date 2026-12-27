@@ -60,7 +60,8 @@ projections; assembly does not read protected capture bytes.
 Catalog scanner packages grant the produced artifact IDs already in their own
 `scope.artifact_ids`/`build_context.artifact_ids`, not every artifact in the run. A scoped lookup
 still requires the actual typed, admitted producer inputs and exact shard hashes; neither an
-artifact name in a fact, a manifest ancestor nor an available `latest.json` grants a new input.
+artifact name in a fact, a manifest ancestor nor an available `current` output of another job grants a new
+input.
 Missing optional build context adds a named gap and no artifact grant.
 
 ## Source of each field
@@ -207,7 +208,7 @@ embedded identity is evidence only when a cell cites it and it re-resolves.
 
 The proposed `buffer_bound` role in
 [`graph-alias-slice-layout-modes.md`](graph-alias-slice-layout-modes.md) (chunk G7) planned to
-claim version 5. It now needs version 6.
+claim version 5. Versions 5, 6 and 7 are taken, so it needs a later one.
 
 `input_fingerprint` hashes canonical JSON of the accepted manifest hash, package scope, all
 sorted referenced shard hashes (including every applying graph shard), lead IDs, rule versions
@@ -399,9 +400,12 @@ The three view bounds live next to the package bounds:
 3. **Lane A.** Admit every lead whose reported or assessed severity is in `admit_severities` (default
    `critical`, `high`, `unknown`) under `admission_basis` (`lanes.lead_admission_basis`: `either` by
    default, `reported` for the earlier effective-severity policy, `assessed`) from every family, plus every lead whose advisory is KEV-listed
-   when `admit_kev` (`lanes.lead_admission_kev`, default `true`) is set, and create exactly one
-   `finding_lead` package per admitted lead, including suppressed, duplicate, unresolved-location and
-   unknown-severity records. Preserve the original identity, native and reported severity, and the
+   when `admit_kev` (`lanes.lead_admission_kev`, default `true`) is set. Every admitted lead goes in exactly
+   one `finding_lead` package, including suppressed, duplicate, unresolved-location and unknown-severity
+   records. Leads of one defect site share a package: the same file, within `packages.lead_cluster_lines`
+   lines (default `8`), the same function, and the same sink or weakness class. One package holds at most
+   `max_leads_per_package` leads (default `16`), and a group that is too large is split.
+   Preserve the original identity, native and reported severity, and the
    assessment reason or unresolved triage gap separately.
    Duplicate and suppression state is context, not a reason to remove the package.
 4. **Lane B.** Build accepted graph-operation units with exact source sites and bounded generated

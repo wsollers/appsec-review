@@ -848,7 +848,7 @@ minor_author_share = 0.05
 young_line_days = 30
 co_change_top_k = 10
 co_change_min_support = 3
-blame_max_files = 50
+blame_max_files = 250000
 blame_max_file_bytes = 1048576
 ranking_top_n = 200
 fix_labels = ["bug", "fix", "regression"]
@@ -858,12 +858,12 @@ security_labels = ["security", "vulnerability"]
 interval_days = 30               # 14-30
 
 [jobs.job_source_history_analysis.settings.line_history]
-max_files = 50
+max_files = 250000
 max_file_bytes = 1048576
 
 [jobs.job_source_history_analysis.settings.symbols]
 enabled = true
-max_files = 200
+max_files = 250000
 max_file_bytes = 1048576
 max_nodes_per_file = 200000
 
@@ -892,8 +892,8 @@ enabled = true
 
 [jobs.job_source_history_analysis.settings.changelog]
 enabled = true
-max_files = 16               # 1-256 change logs per source
-max_file_bytes = 16777216    # 1024-67108864; the rest of a larger file is a gap
+max_files = 2048             # 1-10000 change logs per source
+max_file_bytes = 16777216    # 1024-68719476736; the rest of a larger file is a gap
 max_entries = 100000         # 1-1000000 per file
 max_line_bytes = 4096        # 64-65536; a longer line is never interpreted
 max_paths_per_entry = 2000   # 1-100000

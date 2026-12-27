@@ -46,9 +46,9 @@ into proof of whole-program execution.
 
 After repository inference, a distinct deterministic unit canonicalizes repository identities and
 groups every referring `dependency_id`. Scorecard retrieval consumes only that repository inventory,
-so each unique repository causes at most one cache lookup and one remote retrieval per execution
-of `scorecards.fetch` (up to
-`retries + 1` HTTP attempts; shipped `retries = 1`). The result
+so each unique repository causes at most one remote retrieval per execution of `scorecards.fetch`.
+In a review, a retrieval is one HTTP request; `retries` (shipped 2) applies only when the client
+runs outside the runner's execution safety. The result
 is then associated back to every dependency in the group; repository deduplication never discards
 the package, SBOM, native provenance, exposure, CVE, or advisory identities.
 
@@ -140,23 +140,20 @@ corroborates it.
 ## Network and gaps
 
 The Scorecard client uses a configured HTTPS base URL and host allowlist, rejects redirects, and
-enforces request, response-byte, timeout, and retry bounds. Before HTTP, the retrieval unit checks a
-repository-owned content-addressed cache. Each cache entry has an atomic repository pointer, UTC
-fetch time, exact response SHA-256 and byte length. A hit is accepted only when the pointer and blob
-verify and its age is no greater than the centrally configured TTL. Stale entries are refreshed;
-missing entries are fetched; corrupt entries produce `scorecard_cache_invalid` and are refreshed.
-Successful refresh bytes are written under their content hash and the pointer is atomically updated.
-Cache writes are bounded by a per-repository filesystem lock.
+enforces request, response-byte, timeout, and retry bounds. The job does not use a cache between
+runs at present: every attempt fetches each repository again, records mark the cache `disabled` and
+the cache-hit count is always 0. The class `ScorecardCache` and the settings `cache_root`,
+`cache_max_age_seconds` and `cache_lock_timeout_seconds` exist, but no step reads or writes the
+cache.
 
-Whether cached or fetched, exact successful response bytes are copied into the run and hash
-referenced. Bounded non-success and malformed HTTP responses are also retained run-owned. The cache
-is optimization and reference history, not run evidence by itself, and the client never follows a
-repository-provided endpoint.
+Exact successful response bytes are stored in the run and hash referenced. Bounded non-success and
+malformed HTTP responses are also retained run-owned. The client never follows a repository-provided
+endpoint.
 
 Every dependency without usable Scorecard context remains present and receives a scoped gap. The
 repository/Scorecard operational kinds are `unresolved_repository`, `unsupported_host`, `scorecard_not_found`,
 `scorecard_rate_limit`, `scorecard_request_failure`, `scorecard_malformed_response`,
-`scorecard_cache_invalid`, `scorecard_cache_write_failure`, `repository_bound`, `model_unavailable`,
+`repository_bound`, `model_unavailable`,
 `model_failure`, and `bounds`. Native discovery, curation, investigation and SPDX publication add
 their own scoped input, bounds, mapping, conflict, conversion and validation reasons. These legacy
 domain `kind` values are not source-emitted canonical producer-gap codes. The

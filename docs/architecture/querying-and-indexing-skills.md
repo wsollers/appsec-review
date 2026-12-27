@@ -150,6 +150,5 @@ the querying guidance describes this investigation pattern, subject to each work
    reports a degraded build or missing shard, record the exact scope limitation rather than
    concluding that an unverified sink is unreachable.
 
-`query_cpg_slice` currently accepts only `backward` and `forward` in the core, although the
-transport schema also lists `both`; do not describe that advertised value as usable. Transport
-bounds can also be lower than core bounds. [T-5271](../TODO.md) tracks this contract mismatch.
+`query_cpg_slice` accepts only the directions `backward` and `forward`, in the core and in the
+transport schema ([T-5271](../TODO.md), done). Transport bounds can be lower than core bounds.

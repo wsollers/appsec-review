@@ -45,6 +45,9 @@ in the manifest; per-pass actions/timestamps go to a verification sidecar, so re
 alone does not invalidate intake. Git transport/hook/filter restrictions and credential handling
 belong to [acquisition operations](../operations/target-acquisition.md#safety). Acquisition uses
 configured host tools and network transports; it is not a scanner-container operation.
+Perforce is read through a [closed list of commands](../../src/appsec_review/source_control/p4_readonly.py):
+info, describe, changes, fstat, print and `trust -i` into a scratch trust file. Any other command
+line is refused before a process starts.
 
 Wave1a [acquisition `Artifact` declarations](../../src/appsec_review/jobs/artifacts.py)
 (bound on [`job_target_acquisition`](../../src/appsec_review/jobs/job_target_acquisition/job.py)
@@ -63,7 +66,14 @@ their own schemas and channel.
 Intake freezes the configuration/target binding and optional external binary-publication
 identities. Its raw snapshot includes regular non-VCS target bytes and symlink identities even
 when the catalog later excludes their contents. An inventory count is therefore not the target
-fingerprint's coverage denominator. Model availability and image-pin gates precede this work;
+fingerprint's coverage denominator. The frozen configuration also records the host-local exclusions
+file when one is set. Perforce client files such as `.p4config` are left out of the catalog's source
+inventory and only counted (`scm_client_files_excluded`).
+
+Intake stops the run early when a later job could not start: it checks the Docker daemon, network,
+image and signature of each configured Windows build script, and that the push token variable is set
+when `job_results_repository_push` is enabled. A missing refusal fallback model is a gap, not a stop.
+Model availability and image-pin gates precede this work;
 their freshness and [host image bindings](../operations/image-pin-verification.md) are separate
 from target evidence. [Input contracts](job-input-contracts.md) distinguish admitted selections,
 actual reads and evidence authority.
@@ -100,11 +110,11 @@ Keep these identities distinct:
 | Iteration/product generation | Verified execution inputs, retained product bytes and committed workspace state | Runtime shipment, application behavior or security |
 | Container image dependencies | Toolchain packaging and preparation | Target build order |
 
-The current [graph compiler](../../src/appsec_review/jobs/build_topology.py#L919) builds
+The current [graph compiler](../../src/appsec_review/jobs/build_topology.py) builds
 `appsec-review/build-topology/2` from the whole accepted descriptor bundle. Facts retain raw
 hashes and declaring lines; conditional/candidate relationships are not silently promoted to
 unconditional scheduling edges. Choosing a recipe creates a separate immutable refinement.
-The [shared guard](../../src/appsec_review/jobs/build_topology_artifacts.py#L177) checks that
+The [shared guard](../../src/appsec_review/jobs/build_topology_artifacts.py) checks that
 refinement at image, execution and cache boundaries. Graphless or older graph-only evidence
 does not bypass current admission.
 
@@ -113,10 +123,14 @@ does not bypass current admission.
 Project-build chooses available deterministic CMake/JVM/phpize recipes or accepted recipes,
 binds explicit promotions, resolves images and publishes static/build dispatch descriptions.
 Static dispatch is not a scanner execution. Image preparation is not compiler success.
-The current production handlers do not call the retained model-repair helper.
 
-Isolated native units execute once in project-build; product-connected units remain with the
-language-build iteration controller. Unity also executes once through its configured engine
+Isolated native units execute in project-build; product-connected units remain with the
+language-build iteration controller. When the first build of an isolated native unit fails, or its
+image could not be prepared, a model may propose a change to the build image. The job applies the
+change, prepares the image and builds again, up to `repair_attempts` times (6 as shipped) while the
+job's model is enabled. Each proposal is kept in `repair-proposals.json`. Units with product
+dependencies and Windows container builds get no such repair, and a run that stops on its first error
+does not start one. Unity executes once through its configured engine
 path, and the .NET lane carries that receipt rather than rebuilding generated project files.
 The language job's family execution steps collect the global iteration receipts, not a second
 round of compilation.
@@ -124,7 +138,7 @@ round of compilation.
 For native work, safe recipe/operation/capture admission precedes execution, but missing static
 compiler metadata alone is not a refusal. The running image's compiler profiles are measured
 through [the bounded collector](../../src/appsec_review/container_runtime/compiler_profiles.py).
-[Captured native enforcement](../../src/appsec_review/jobs/job_project_build/enforcement.py#L111)
+[Captured native enforcement](../../src/appsec_review/jobs/job_project_build/enforcement.py)
 joins successful kernel-observed executable identities, compiler profiles, target flags,
 translation units and output bytes. It requires one compatible observed target for a proven
 verdict. Empty capture, unknown compiler closure, mixed targets or disallowed axes leave gaps;
@@ -133,21 +147,21 @@ must not be mistaken for this current capture-proven path.
 
 ### Build isolation does not mean every build is offline
 
-[BuildContainerExecutor](../../src/appsec_review/container_runtime/build_executor.py#L232)
+[BuildContainerExecutor](../../src/appsec_review/container_runtime/build_executor.py)
 defaults to `bridge`, and accepts only `bridge` or `none`. The selected path determines which
-one is used; a recipe's network annotation is not itself a firewall.
+one is used. For native builds the recipe decides: `network_required` gives `bridge`.
 
 | Current path | Network behavior in source | Boundary |
 | --- | --- | --- |
 | New target acquisition | Configured Git/Perforce/review transports can use network | Host acquisition tools, pin/path/credential checks; not build isolation |
-| Customized project-image preparation | Build network `default` | [Resolver](../../src/appsec_review/container_runtime/project_images.py#L480) binds base image, dependency bytes and retained preparation identity |
-| Generic native execution, including native production iterations | Explicit `none` | [Language executor](../../src/appsec_review/jobs/job_language_build/job.py#L999) chooses this by dispatch family |
+| Customized project-image preparation | Build network `default` | [Resolver](../../src/appsec_review/container_runtime/project_images.py) binds base image, dependency bytes and retained preparation identity |
+| Generic native execution, including native production iterations and native sanitizer replay | `none`, or `bridge` when the recipe sets `network_required` | [Language executor](../../src/appsec_review/jobs/job_language_build/job.py) chooses this by dispatch family |
 | Other production iteration families | Explicit `bridge` | Dependency-bearing builds can fetch; shared workspace and command admission still apply |
-| Standalone JVM/Wasm adapter defaults, Unity and sanitizer replay | Executor default `bridge` | These constructors do not override the default; native sanitizer replay is not the ordinary native lane |
+| Standalone JVM/Wasm adapter defaults and Unity | Executor default `bridge` | These constructors do not override the default |
 | Compiler-profile measurement | Explicit `none` | Image-only probe, not a target build |
 | Explicit offline recipe replay | `none`, with the stricter no-fetch/no-pull path | [Replay contract](build-topology-and-iterations.md#implemented-detached-docker-recipe-recovery); not the default for all builds |
 
-The [Docker command builder](../../src/appsec_review/container_runtime/build_executor.py#L372)
+The [Docker command builder](../../src/appsec_review/container_runtime/build_executor.py)
 uses a non-root runtime identity, read-only container root, dropped capabilities, no-new-privileges,
 a PID bound and a contained run-owned working directory. The copied workspace and optional
 separate install tree are writable; the original checkout is not the build output directory.
@@ -171,7 +185,7 @@ execute the instrumented binary. [Signing](../operations/signing.md) and
 
 ### Mutable workspaces have immutable recovery evidence
 
-The [workspace owner](../../src/appsec_review/jobs/build_workspace.py#L483) copies the complete
+The [workspace owner](../../src/appsec_review/jobs/build_workspace.py) copies the complete
 accepted tree into a run-owned target/install generation; a bounded model summary is not the
 source materialization list. The [iteration controller](../../src/appsec_review/jobs/build_iterations.py)
 serializes dependency-ready production transactions and sends each immutable request through
@@ -270,11 +284,10 @@ The downstream rows are interfaces, not an expansion of this subsystem's build a
 Source/index resolving mechanisms remain in [Python and retrieval](python-and-retrieval.md).
 
 Wave1a also aligns the [debug decision `Artifact` declaration](../../src/appsec_review/jobs/artifacts.py)
-(`TARGET_DECISION` on [`job_debug_symbol_indexing`](../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py))
-and six existing consumers' `TARGET_DECISION` imports to
-`appsec-review/debug-symbol-decision/2`, matching the unchanged writer. Those consumers are
-`job_codeql_analysis`, `job_document_issue_analysis`, `job_inference_security_review`,
-`job_review_data_indexing`, `job_review_package_assembly` and `job_security_tagging`.
+(`DEBUG_TARGET_DECISION` on [`job_debug_symbol_indexing`](../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py))
+and its consumers' imports to
+`appsec-review/debug-symbol-decision/2`, matching the unchanged writer. The consumers that declare
+it are `job_review_data_indexing` and `job_security_tagging`.
 This is schema alignment, not a new consumer or read permission. The
 [canonical debug-symbol page](../operations/job_debug_symbol_indexing.md) remains the process reference.
 

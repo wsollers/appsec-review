@@ -276,11 +276,14 @@ heuristic_min_confidence = "medium"   # "high" | "medium" | "low" | "off"
 
 [build_outputs.discovery]
 cmake_file_api = true
-max_layout_sources = 64               # metadata files read per unit
-max_layout_source_bytes = 16777216    # per file, matches the compile-database bound
-max_layout_roots = 512
-max_ninja_edges = 200000
-max_kept_per_root = 256
+max_layout_sources = 512              # metadata files read per unit
+max_layout_source_bytes = 67108864    # per file
+max_layout_roots = 2048
+max_ninja_edges = 2000000
+max_kept_per_root = 4096
+
+# The shipped limits are larger now: 512 sources, 67108864 bytes, 2048 roots, 2000000 edges and
+# 4096 kept rows per root.
 
 [[build_outputs.exclusions]]
 name = "cmake-fetchcontent-subbuild"
@@ -467,7 +470,8 @@ Recorded by the implementation where the code refined or deviated from the desig
 - **Receipt schema.** Receipt validation is open-key: `job_artifact_indexing/job.py`
   `_RECEIPT_SCHEMAS` only allowlists schema names. `RECEIPT_SCHEMA` therefore stays
   `appsec-review/language-build-receipt/1`, and `build_output_dispositions` is an added field.
-  The current `EXECUTOR_IDENTITY` is `appsec-review/generic-language-build-executor/5`.
+  The current `EXECUTOR_IDENTITY` is `appsec-review/generic-language-build-executor/5` followed by
+  the identity of the delivery-scope policy.
 - **`classify_tree` gains `keep_linked=False`.** This additive keyword yields a `supply_chain`
   root's linked kinds (`executable`, `shared-library`, `static-library`) as kept rows. Native
   dependency roots pass it, and Conan generator output does not. `keep` remains the explicit
@@ -477,10 +481,10 @@ Recorded by the implementation where the code refined or deviated from the desig
   limit the number of npm packages. Every root registered with the same `bound_group`, which is a
   workspace directory containing the root, counts once against the bound. The npm classifier
   (`node._installed_tree`) passes each package's outermost `node_modules` directory, for example
-  `node_modules` or `backend/node_modules`, so one install tree uses one of the 512, however many
+  `node_modules` or `backend/node_modules`, so one install tree counts once, however many
   verified packages it holds, and no `build-output-root-bound-exceeded` gap results. The record's
   own `node_modules` cannot be the group, because a root record describes workspace members such
-  as `backend/node_modules/x`, which would fall outside it. Ungrouped roots keep the 512 bound. A root
+  as `backend/node_modules/x`, which would fall outside it. Ungrouped roots each count against `max_layout_roots`. A root
   outside its group is a `ValueError`. Root documents carry `bound_group` only when it is set, and
   the sanitizer replay passes it through.
 - **A configured exclusion wins over everything beneath it,** including deeper registered roots

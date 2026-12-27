@@ -72,7 +72,8 @@ that package without trusting target scripts or executing target code:
 - **Offline kernel replay, axiom audit, and negative controls:** Inside `tool-lean`, the job runs
   `lake build` with `-DwarningAsError=true`, replays compiled `.olean` environments through fresh
   `leanchecker` (`require_leanchecker = true`), audits exported theorems via `#print axioms`
-  (`parse_print_axioms`), and verifies up to `max_negative_controls = 32` negative-control modules.
+  (`parse_print_axioms`), and compiles up to `max_negative_controls = 32` negative-control modules. A
+  negative control passes only if Lean accepts it and it uses no forbidden axiom or tactic.
   Any theorem depending on `FORBIDDEN_AXIOMS` (`sorryAx`, `Lean.ofReduceBool`,
   `Lean.trustCompiler`) fails the axiom audit; only `ALLOWED_STANDARD_AXIOMS` (`propext`,
   `Classical.choice`, `Quot.sound`) are permitted.
@@ -135,7 +136,7 @@ against `Lean.ofReduceBool` and `Lean.trustCompiler`.
 ## 4. Mathematical specification framing and 3-attempt response remediation
 
 When a candidate's affected file and line range intersect a `Partial` modeled entry in
-`lean_formalization_coverage` (`max_candidates = "all"`, `max_excerpt_lines = 120`,
+`lean_formalization_coverage` (`max_candidates = "all"`, `max_excerpt_lines = 240`,
 `max_lean_module_bytes = 65536`), `job_lean_finding_verification` dispatches specialized worker
 `lean_obligation_writer` (`pipeline/prompt-fragments/roles/lean_obligation_writer.md` + runtime
 skill `lean-finding-verification`, `metadata.audience: runtime-worker`):

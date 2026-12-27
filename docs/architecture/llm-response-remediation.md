@@ -137,14 +137,14 @@ redacted, bounded events to `runs/<run-id>/data/logs/pipeline.jsonl`:
 
 ## 3. Global call-site and boundary coverage matrix
 
-All **13 model-calling jobs** (out of 54 registered jobs; `job_model_connectivity` performs
-catalog/availability checks without structured task generation, and the remaining 40 jobs are
+All **13 model-calling jobs** (out of 55 registered jobs; `job_model_connectivity` performs
+catalog/availability checks without structured task generation, and the remaining 41 jobs are
 deterministic) plus schema-validated publication boundaries are wired to the shared contract,
 input verifier, and 3-attempt remediation engine:
 
 | Job / Subsystem | Module(s) | Response Schema(s) | Up-Front Contract & Enum Meanings | 3-Attempt Remediation Scope |
 | --- | --- | --- | --- | --- |
-| `job_target_analysis_plan` | `jobs/job_target_analysis_plan/job.py`, `planning.py` | `target-analysis-proposal/2` (`need_evidence` & `propose`), `build-recipe/1` | Yes (`plan_prompt`) | JSON parse, `need_evidence` inventory scope/hash, proposal & recipe validation |
+| `job_target_analysis_plan` | `jobs/job_target_analysis_plan/job.py`, `planning.py` | `target-analysis-proposal/3` (`need_evidence` & `propose`), `build-recipe/1` | Yes (`plan_prompt`) | JSON parse, `need_evidence` inventory scope/hash, proposal & recipe validation |
 | `job_project_build` | `jobs/job_project_build/job.py` (`_infer_repair`) | `build-image-repair/3` | Yes (`plan_prompt`) | JSON parse, `outcome` enum, allowed `repair_options` & bounds |
 | `job_lean_finding_verification` | `jobs/job_lean_finding_verification/obligations.py` | `lean-obligation-proposal/1` | Yes (`plan_prompt`) | JSON parse, `disposition`/`obligation_kind` enums, Lean module/tactic invariants |
 | `job_post_build_security_assessment` | `jobs/job_post_build_security_assessment/job.py`, `assessment.py` | `build-security-inference-proposal/1` | Yes (`plan_prompt` + `WireCodec`) | JSON parse, closed keys, `check_id` & `evidence_ids` / scope resolution |

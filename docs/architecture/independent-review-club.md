@@ -92,7 +92,8 @@ next available board area. When `coordination.max_reanalysis_bounces > 0` (`2` i
 non-empty `unresolved` critiques) push priority-0 SAST-blind `ReanalysisTicket`s back for 1-hop
 caller expansion and targeted Lead refinement, short-circuiting on unchanged proposition digests or
 withdrawn claims while recording all bounce actors and critiques in `origin_actor_records` and
-`forbidden_markers`. Any evidence or clarification surfaced through post-seal `team_inbox` or
+`forbidden_markers`. A file that is too large for one turn is cut, between functions where possible, and each part is a
+board item of its own ([`area_slices.py`](../../src/appsec_review/jobs/job_independent_review_club/area_slices.py)). Any evidence or clarification surfaced through post-seal `team_inbox` or
 `cross_team_inbox` turns carries `fact_origin = "collaborative"` (`FactOrigin.COLLABORATIVE`) and
 never overwrites a `SealedObservation`.
 
@@ -177,7 +178,7 @@ state that persisted audit receipts always normalize timestamps to UTC:
 
 | Output / artifact | Schema | Producer step | Consumers | Authority & disposition |
 | --- | --- | --- | --- | --- |
-| Job handoff summary (`handoff.json` payload) | `appsec-review/independent-review-club-handoff/1` | `publication` | `job_inference_security_review`, `job_final_publication_gate`, `smoke_score`, `observability.findings` | Control summary binding all artifact `{path, sha256, size_bytes}` refs and `semantic_settings_sha256` |
+| Job summary (`independent-review-club-handoff.json` in the `club_accounting_and_metrics` output) | `appsec-review/independent-review-club-handoff/1` | `publication` | `job_inference_security_review`, `job_final_publication_gate`, `smoke_score`, `observability.findings` | Control summary binding all artifact `{path, sha256, size_bytes}` refs and `semantic_settings_sha256` |
 | `club_board_and_coverage` | `appsec-review/independent-club-board/1` | `publication` | `job_inference_security_review`, `smoke_score`, `observability.findings` | `PRODUCER_EVIDENCE`, `artifact_only` |
 | `sealed_observations` | `appsec-review/independent-club-observation/1` | `publication` | `observability.findings` operator audit | `PROVISIONAL`, `protected` (`seal_sha256` verified) |
 | Reconciliation records | `appsec-review/independent-club-reconciliation/1` | `publication` | `observability.findings` operator audit | `PROVISIONAL`, `protected` |

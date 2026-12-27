@@ -395,7 +395,7 @@ protected storage;
 do not invent a second optional-producer discovery policy.
 Do not mutate finding-package/2, adjudication, claim ledger, or gate buckets.
 
-Mutable job `latest.json` and the exact `data/indices/accepted.json` admission pointers
+In older runs, a mutable job `latest.json` and the exact `data/indices/accepted.json` admission pointers
 are measured, bounded and reproved internally, not durable export evidence bindings.
 Immutable accepted handoffs and their certified artifacts stay bound. This distinction
 allows a legitimate newer pointer to make the current operator view stale without
@@ -526,8 +526,8 @@ author = "AppSec Review"
 role = "Automated local application-security review"
 action_statement = "Review and remediate the confirmed findings using the accompanying evidence; validate any fix before relying on it."
 repository_iri = ""
-max_packages = 10000
-max_bindings = 30000
+max_packages = 100000
+max_bindings = 300000
 max_document_bytes = 33554432
 max_manifest_bytes = 134217728
 max_action_bytes = 8192
@@ -557,9 +557,8 @@ when automatic export is enabled; fail configuration explicitly if prerequisites
 Package/reference counts and output sizes retain their typed bounds. Input files are hash-verified by streaming `reader.verify()` without `max_artifact_bytes` or
 `max_total_input_bytes` settings in `[jobs.job_openvex_export.settings]` (legacy frozen snapshots
 carrying those keys remain readable for historical replay), parsed JSON inputs stay bounded through
-`BoundedInputReader.json()`, `configuration_snapshot` resolves revision-compatibly across admitted
-operational configuration revisions, and any `development_tainted` upstream handoff is refused at
-admission.
+`BoundedInputReader.json()`, and `configuration_snapshot` resolves revision-compatibly across admitted
+operational configuration revisions.
 No silent truncation. Enforce fixed local JSON depth <= 32 and reject duplicate keys/non-finite
 values in new documents.
 Existing upstream readers remain the authority for their established schemas.
@@ -880,11 +879,11 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
 | `settings.max_action_bytes` | `8192` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_bindings` | `30000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_bindings` | `300000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_document_bytes` | `33554432` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_identifier_bytes` | `2048` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_manifest_bytes` | `134217728` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_packages` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_packages` | `100000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.timeout_seconds` | `"long_tool"` (1800) | execution | a [shared timeout](../operations/job-tuning.md#shared-timeouts) or a positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_openvex_export/contracts.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
