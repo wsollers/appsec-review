@@ -123,8 +123,11 @@ def test_threat_limit_reached_is_a_truncated_gap() -> None:
     full, _ = enumerate_threats(assembly, reference(), LIMITS)
     threats, gaps = enumerate_threats(assembly, reference(), Limits(max_threats=2))
 
-    assert threats == full[:2]
+    order = list(type(full[0].priority))
+    kept = sorted(full, key=lambda item: (order.index(item.priority), item.id))[:2]
+    assert list(threats) == sorted(kept, key=lambda item: item.id)
     (gap,) = gaps
+    assert f"{len(full) - 2} were left out: " in str(gap)
     assert (gap["code"], gap["scope_id"], gap["unit_id"]) == (GapCode.TRUNCATED.value, "threats.max_threats",
                                                              "threats.enumerate")
     assert enumerate_threats(assembly, reference(), Limits(max_threats=len(full)))[1] == ()

@@ -7,7 +7,7 @@ impact summaries.
 """
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import asdict, replace
 from typing import Any, Mapping, Sequence
 
@@ -455,7 +455,7 @@ def enumerate_threats(
         )
         asset_summaries = [
             (a.name, tuple(p.value for p in a.cia_concerns))
-            for a in matched_assets
+            for a in sorted(matched_assets, key=lambda a: tuple(AssetSensitivity).index(a.sensitivity))
         ]
         impact_summary = _build_impact_summary(
             stride=stride,
@@ -605,4 +605,8 @@ def enumerate_threats(
     ordered = tuple(threats[identity] for identity in sorted(threats))
     if len(ordered) <= limits.max_threats:
         return ordered, ()
-    return ordered[:limits.max_threats], (truncated_gap(THREAT_BOUND, limits.max_threats, unit_id=unit_id),)
+    ranked = sorted(ordered, key=lambda threat: tuple(ThreatPriority).index(threat.priority))
+    kinds = Counter(threat.priority.value for threat in ranked[limits.max_threats:])
+    return tuple(sorted(ranked[:limits.max_threats], key=lambda threat: threat.id)), (
+        truncated_gap(THREAT_BOUND, limits.max_threats, unit_id=unit_id,
+                      dropped=len(ordered) - limits.max_threats, kinds=kinds),)

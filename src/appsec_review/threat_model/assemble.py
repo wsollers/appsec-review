@@ -32,12 +32,19 @@ Rules, in the order they are applied:
 - Entry points are the owned inbound interaction sites, one per site and owning process.
 - An actor is offered per external entity with the attacker positions the crosswalk lists for the
   templates of its flows. They are candidates for a reader; nothing here asserts a position.
+- An asset is held by what the evidence ties it to (``_resolve_holder_elements``), or by nothing. An
+  assumption that is about nothing known has no subject. Both are counted in a gap; neither is
+  given to an element picked by its id.
+- At a limit the most important records stay (assets: what a program holds and secrets before
+  application data; flows and entry points: those outsiders reach first), and the gap counts the
+  kinds left out.
 """
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass, field, replace
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.threat_model.contract import (
@@ -56,6 +63,8 @@ FLOW_BOUND = "assembly.max_flows"
 BOUNDARY_BOUND = "assembly.max_boundaries"
 ENTRY_POINT_BOUND = "assembly.max_entry_points"
 ASSET_BOUND = "assembly.max_assets"
+UNPLACED_ASSETS_SCOPE = "assembly.assets_without_holder"
+UNTIED_ASSUMPTIONS_SCOPE = "assembly.assumptions_without_subject"
 ROLE_BOUND = "assembly.max_roles"
 ASSUMPTION_BOUND = "assembly.max_assumptions"
 UNOWNED_SCOPE = "assembly.unowned_interactions"
@@ -564,6 +573,14 @@ _SYNTHETIC_RUNTIME_LABELS: Mapping[str, str] = {
 _SHARED_NATIVE_HEADER_DIRS = frozenset({"include", "inc", "headers"})
 
 
+_OUTSIDE_BOUNDARIES = frozenset({BoundaryKind.NETWORK, BoundaryKind.SUPPLY_CHAIN})
+_SENSITIVE = frozenset({AssetSensitivity.RESTRICTED_SECRET, AssetSensitivity.CONFIDENTIAL})
+
+
+def _evidence_path(ev: EvidenceRef) -> str | None:
+    return ev.locator.split(":", 1)[0] if ev.kind == "index_entity" and ev.locator else None
+
+
 def _runtime_family(path: str | None) -> str | None:
     if not isinstance(path, str) or not path.strip():
         return None
@@ -572,6 +589,11 @@ def _runtime_family(path: str | None) -> str | None:
         return None
     ext = filename.rsplit(".", 1)[-1].lower()
     return _RUNTIME_FAMILY_BY_EXT.get(ext)
+
+
+def _module_stem(path: str) -> str:
+    head, dot, _ = path.rpartition(".")
+    return head if dot and "/" not in path[len(head):] else path
 
 
 class _Owners:
@@ -610,6 +632,27 @@ class _Owners:
                     for value in values:
                         index.setdefault(value, set()).add(candidate)
         self._roots = sorted(self._by_root, key=lambda root: (-len(root), root))
+        self._by_module: dict[str, set[tuple[str, bytes]]] = {}
+        for path, candidates in self._by_path.items():
+            self._by_module.setdefault(_module_stem(path), set()).update(candidates)
+
+    def holding(self, paths: Iterable[str], components: Iterable[str]) -> frozenset[bytes]:
+        """The processes shown to contain these source files, else the only one they can belong to.
+
+        A program that lists the file, or the other half of its module (``a/b.h`` of ``a/b.cpp``),
+        contains it. Build, source root and component are weaker: they count only when they leave
+        one program. Files that are not program source (documents, settings) prove no program.
+        """
+        code = sorted({path for path in paths if _runtime_family(path) is not None})
+        for index, values in ((self._by_path, code), (self._by_module, sorted({_module_stem(p) for p in code}))):
+            listed = self._processes(candidate for value in values for candidate in index.get(value, ()))
+            if listed:
+                return listed
+        possible = frozenset().union(*(self._of_path(path)[0] for path in code))
+        if not possible:
+            possible = self._processes(self._narrow_primary({
+                candidate for component in components for candidate in self._by_comp.get(component, ())}))
+        return possible if len(possible) == 1 else frozenset()
 
     def is_listed_path(self, path: str | None) -> bool:
         return path is not None and path in self._by_path
@@ -648,6 +691,21 @@ class _Owners:
     def _processes(self, candidates: Iterable[tuple[str, bytes]]) -> frozenset[bytes]:
         return frozenset().union(*(self._reach[candidate] for candidate in candidates))
 
+    def _of_path(self, path: str) -> tuple[frozenset[bytes], str]:
+        listing = self._by_path.get(path, set())
+        built = self._by_unit_path.get(path, set()) - listing
+        if built:  # known per build, not per program: every program of the build is named, and so is the weaker rule
+            return self._processes(listing | self._narrow_primary(built)), BUILD_UNIT
+        if listing:
+            return self._processes(listing), SOURCE_PATH
+        for root in self._roots:  # longest first; "" matches only compatible roots
+            if path.startswith(root):
+                compat_root = self._compatible(self._by_root[root], path, root=root)
+                procs = self._processes(self._narrow_primary(compat_root))
+                if procs:
+                    return procs, SOURCE_ROOT
+        return frozenset(), SOURCE_ROOT
+
     def of(self, site: _Site) -> tuple[frozenset[bytes], str]:
         """The owning process keys and the rule that found them (an ``OWNERSHIP`` value)."""
         listing = self._by_path.get(site.path, set()) if site.path is not None else set()
@@ -659,17 +717,10 @@ class _Owners:
             compat_unit = self._compatible(matched, site.path)
             if compat_unit:
                 return self._processes(self._narrow_primary(compat_unit)), BUILD_UNIT
-        built = self._by_unit_path.get(site.path, set()) - listing if site.path is not None else set()
-        if built:  # known per build, not per program: every program of the build is named, and so is the weaker rule
-            return self._processes(listing | self._narrow_primary(built)), BUILD_UNIT
-        if listing:
-            return self._processes(listing), SOURCE_PATH
-        for root in self._roots if site.path is not None else ():  # longest first; "" matches only compatible roots
-            if site.path.startswith(root):
-                compat_root = self._compatible(self._by_root[root], site.path, root=root)
-                procs = self._processes(self._narrow_primary(compat_root))
-                if procs:
-                    return procs, SOURCE_ROOT
+        if site.path is not None:
+            owned, ownership = self._of_path(site.path)
+            if owned or ownership != SOURCE_ROOT:
+                return owned, ownership
         if site.component_id is not None and site.component_id in self._by_comp:
             compat_comp = self._compatible(self._by_comp[site.component_id], site.path)
             procs = self._processes(self._narrow_primary(compat_comp))
@@ -1045,13 +1096,23 @@ def _flow(crossing: _Crossing, limits: Limits) -> Flow:
                  "ownership": max(crossing.ownership, key=OWNERSHIP.index)})
 
 
-def _bounded(records: list[Any], limit: int, bound: str, unit_id: str, gaps: list[Mapping[str, Any]]) -> list[Any]:
-    """Strongest basis first, then id; a reached bound is a ``truncated`` gap."""
+def _bounded(records: list[Any], limit: int, bound: str, unit_id: str, gaps: list[Mapping[str, Any]], *,
+             importance: Callable[[Any], tuple[int, ...]] = lambda _: (),
+             label: Callable[[Any], str] | None = None) -> list[Any]:
+    """Most important first, then strongest basis, then id; a reached bound is a ``truncated`` gap."""
     if len(records) <= limit:
         return records
+    ordered = sorted(records, key=lambda item: (importance(item), _rank(item.basis, item.id)))
     if not any(gap.get("scope_id") == bound for gap in gaps):
-        gaps.append(truncated_gap(bound, limit, unit_id=unit_id, dropped=len(records) - limit))
-    return sorted(records, key=lambda item: _rank(item.basis, item.id))[:limit]
+        kinds = Counter(map(label, ordered[limit:])) if label is not None else None
+        gaps.append(truncated_gap(bound, limit, unit_id=unit_id, dropped=len(records) - limit, kinds=kinds))
+    return ordered[:limit]
+
+
+def _boundary_order(reference: Reference, interaction: Interaction) -> int:
+    """0 for what outsiders can reach, 1 for another trust boundary, 2 for none."""
+    rule = reference.boundary_for(interaction)
+    return 2 if rule is None else int(rule.boundary_kind not in _OUTSIDE_BOUNDARIES)
 
 
 def _by_id(records: Iterable[Any]) -> tuple[Any, ...]:
@@ -1067,14 +1128,12 @@ def _collect_supplied_documents(facts: Sequence[Fact]) -> tuple[str, ...]:
 
 
 def _resolve_holder_elements(
-    group: Sequence[Fact], elements_by_id: Mapping[str, Element],
+    group: Sequence[Fact], elements_by_id: Mapping[str, Element], owners: _Owners,
+    process_ids: Mapping[bytes, str],
 ) -> tuple[str, ...]:
-    by_comp: dict[str, list[str]] = {}
-    for elem in elements_by_id.values():
-        if elem.kind in {ElementKind.PROCESS, ElementKind.DATA_STORE}:
-            for comp in elem.component_ids:
-                by_comp.setdefault(comp, []).append(elem.id)
-    holders: set[str] = set()
+    """The programs and stores the evidence shows to hold this asset; none when it shows none."""
+    possible = {eid: elem for eid, elem in elements_by_id.items()
+                if elem.kind in {ElementKind.PROCESS, ElementKind.DATA_STORE}}
     hints = {
         h.strip().lower() for fact in group
         for h in (
@@ -1082,35 +1141,27 @@ def _resolve_holder_elements(
             *_nonempty_texts(fact.attributes.get("held_by")),
         )
     }
-    comps = _fact_components(group)
-    for hint in hints:
-        if hint in elements_by_id and elements_by_id[hint].kind in {ElementKind.PROCESS, ElementKind.DATA_STORE}:
-            holders.add(hint)
-        else:
-            for elem in elements_by_id.values():
-                if elem.kind in {ElementKind.PROCESS, ElementKind.DATA_STORE} and elem.name.lower() == hint:
-                    holders.add(elem.id)
-    for comp in comps:
-        holders.update(by_comp.get(comp, ()))
-    fact_paths = {
-        p for fact in group
-        if isinstance(p := fact.attributes.get("path"), str) and p.strip()
+    named = {eid for eid, elem in possible.items() if eid in hints or elem.name.lower() in hints}
+    if named:
+        return tuple(sorted(named))
+    comps = frozenset(_fact_components(group))
+    paths = {
+        path for fact in group
+        for path in (fact.attributes.get("path"), *(_evidence_path(ev) for ev in fact.evidence))
+        if isinstance(path, str) and path.strip()
     }
-    if fact_paths and len(holders) > 1:
-        narrowed = {
-            eid for eid in holders
-            if fact_paths & set(_texts(elements_by_id[eid].attributes.get("source_modules")))
-        }
-        if narrowed:
-            holders = narrowed
-    if not holders:
-        candidates = sorted(
-            e.id for e in elements_by_id.values() if e.kind in {ElementKind.DATA_STORE, ElementKind.PROCESS}
-        )
-        if candidates:
-            stores = [eid for eid in candidates if elements_by_id[eid].kind is ElementKind.DATA_STORE]
-            holders.add(stores[0] if stores else candidates[0])
-    return tuple(sorted(holders))
+    keys = owners.holding(paths, comps)
+    if keys:
+        return tuple(sorted(process_ids[key] for key in keys if key in process_ids))
+    in_component = [elem for elem in possible.values() if comps & frozenset(elem.component_ids)]
+    # A store of a component that has a program only inherited that component from the program.
+    if len(in_component) == 1 and in_component[0].kind is ElementKind.DATA_STORE:
+        return (in_component[0].id,)
+    return ()
+
+
+def _asset_label(asset: Asset) -> str:
+    return f"{asset.asset_kind.value} ({asset.sensitivity.value})"
 
 
 def _build_assets(
@@ -1118,6 +1169,8 @@ def _build_assets(
     elements_by_id: Mapping[str, Element],
     flows: Sequence[Flow],
     named_store_ids: frozenset[str],
+    owners: _Owners,
+    process_ids: Mapping[bytes, str],
     limits: Limits,
     unit_id: str,
     gaps: list[Mapping[str, Any]],
@@ -1128,9 +1181,7 @@ def _build_assets(
     candidates: dict[str, Asset] = {}
 
     for group in _grouped(facts, FactKind.ASSET_HINT).values():
-        holders = _resolve_holder_elements(group, elements_by_id)
-        if not holders:
-            continue
+        holders = _resolve_holder_elements(group, elements_by_id, owners, process_ids)
         names = [str(raw).strip() for fact in group
                  for raw in (fact.attributes.get("name"), fact.name)
                  if isinstance(raw, str) and raw.strip()]
@@ -1154,6 +1205,15 @@ def _build_assets(
             bounded_evidence((ev for fact in group for ev in fact.evidence), limit),
             asset_kind, sensitivity, cia,
         )
+    hinted = frozenset(candidates)
+    unplaced = [asset for asset in candidates.values() if not asset.held_by]
+    if unplaced:
+        sensitive = sum(asset.sensitivity in _SENSITIVE for asset in unplaced)
+        gaps.append(producer_gap(
+            GapCode.LOCATION_UNRESOLVED,
+            f"{len(unplaced)} of {len(hinted)} assets ({sensitive} sensitive) could not be tied to one program or data "
+            "store. They are listed without a holder and raise no threat's priority.",
+            unit_id=unit_id, scope_id=UNPLACED_ASSETS_SCOPE))
 
     flows_by_elem: dict[str, list[Flow]] = {}
     for flow in flows:
@@ -1226,7 +1286,19 @@ def _build_assets(
                 ),
             )
 
-    bounded = _bounded(list(candidates.values()), limits.max_assets, ASSET_BOUND, unit_id, gaps)
+    def importance(asset: Asset) -> tuple[int, ...]:
+        # What a program or store of the model holds, then secrets, then confidential and special kinds;
+        # application data named after a class or module comes last.
+        if asset.id not in hinted:
+            tier = 0 if asset.sensitivity in _SENSITIVE else 2
+        elif asset.sensitivity in _SENSITIVE:
+            tier = 1
+        else:
+            tier = 4 if asset.asset_kind is AssetKind.APPLICATION_DATA else 3
+        return (tier, tuple(AssetSensitivity).index(asset.sensitivity), not asset.held_by)
+
+    bounded = _bounded(list(candidates.values()), limits.max_assets, ASSET_BOUND, unit_id, gaps,
+                       importance=importance, label=_asset_label)
     return _by_id(bounded)
 
 
@@ -1507,6 +1579,7 @@ def _build_assumptions(
         | {r.id for r in roles}
     )
     candidates: dict[str, Assumption] = {}
+    untied = 0
 
     for group in _grouped(facts, FactKind.ASSUMPTION_HINT).values():
         lead = group[0]
@@ -1545,14 +1618,20 @@ def _build_assumptions(
         comps = frozenset(_fact_components(group))
         if not subj and comps:
             subj.update(eid for eid, elem in elements_by_id.items() if comps & frozenset(elem.component_ids))
-        if not subj:
-            subj.add(min(elements_by_id))
+        untied += not subj
         asid = element_id("assump", {"hint": lead.native_identity})
         candidates[asid] = Assumption(
             asid, category, state, stmt, rationale, impact, guidance,
             tuple(sorted(subj & known_subjects)), (), basis,
             bounded_evidence((ev for fact in group for ev in fact.evidence), limit),
         )
+
+    if untied:
+        gaps.append(producer_gap(
+            GapCode.LOCATION_UNRESOLVED,
+            f"{untied} security assumptions named by the evidence are not shown to be about any part of the model; "
+            "they are listed without a subject",
+            unit_id=unit_id, scope_id=UNTIED_ASSUMPTIONS_SCOPE))
 
     for b in boundaries:
         if b.kind in {BoundaryKind.NETWORK, BoundaryKind.PROCESS}:
@@ -1640,7 +1719,9 @@ def _build_assumptions(
                 ),
             )
 
-    bounded = _bounded(list(candidates.values()), limits.max_assumptions, ASSUMPTION_BOUND, unit_id, gaps)
+    bounded = _bounded(list(candidates.values()), limits.max_assumptions, ASSUMPTION_BOUND, unit_id, gaps,
+                       importance=lambda item: (not item.subject_ids,),
+                       label=lambda item: item.category.value)
     kept = _by_id(bounded)
 
     critical_subjects = (
@@ -1904,8 +1985,12 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
             unit_id=unit_id, scope_id=SHARED_BUILD_SCOPE))
 
     by_flow = {(flow := _flow(crossing, limits)).id: (flow, crossing) for crossing in crossings.values()}
-    flows = _bounded([flow for flow, _ in by_flow.values()], limits.max_flows, FLOW_BOUND, unit_id, gaps)
-    entry_points = _bounded(list(_by_id(entry_points)), limits.max_entry_points, ENTRY_POINT_BOUND, unit_id, gaps)
+    flows = _bounded([flow for flow, _ in by_flow.values()], limits.max_flows, FLOW_BOUND, unit_id, gaps,
+                     importance=lambda flow: (not flow.crosses,), label=lambda flow: flow.interaction.value)
+    entry_points = _bounded(
+        list(_by_id(entry_points)), limits.max_entry_points, ENTRY_POINT_BOUND, unit_id, gaps,
+        importance=lambda item: (_boundary_order(reference, item.interaction),),
+        label=lambda item: item.interaction.value)
 
     peers_raw: dict[str, list[Flow]] = {}
     for flow in flows:
@@ -2093,7 +2178,9 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
             for f in flows
         ]
 
-    kept_boundaries = _bounded(list(raw_boundaries.values()), limits.max_boundaries, BOUNDARY_BOUND, unit_id, gaps)
+    kept_boundaries = _bounded(list(raw_boundaries.values()), limits.max_boundaries, BOUNDARY_BOUND, unit_id, gaps,
+                               importance=lambda item: (item.kind not in _OUTSIDE_BOUNDARIES,),
+                               label=lambda item: item.kind.value)
     kept_boundary_ids = {b.id for b in kept_boundaries}
     flows = [
         f if set(f.crosses) <= kept_boundary_ids
@@ -2144,7 +2231,8 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
     sorted_actors = _by_id(actors)
 
     assets = _build_assets(
-        facts, elements_by_id, sorted_flows, kept_named_store_ids, limits, unit_id, gaps,
+        facts, elements_by_id, sorted_flows, kept_named_store_ids, owners,
+        {key: elem.id for key, elem in elements.items()}, limits, unit_id, gaps,
     )
     roles = _build_roles(
         facts, elements_by_id, sorted_flows, sorted_boundaries, sorted_eps, sorted_actors,

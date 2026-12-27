@@ -113,8 +113,11 @@ def open_input(view: EvidenceView, producer: str, output_kind: str, *, unit_id: 
     return OpenedInput(True, row, ())
 
 
-def truncated_gap(query: str, limit: int, *, unit_id: str, dropped: int | None = None) -> Mapping[str, Any]:
+def truncated_gap(query: str, limit: int, *, unit_id: str, dropped: int | None = None,
+                  kinds: Mapping[str, int] | None = None) -> Mapping[str, Any]:
     counted = "" if dropped is None else f"; {dropped} were left out"
+    if kinds:
+        counted += ": " + ", ".join(f"{count} {kind}" for kind, count in sorted(kinds.items()))
     return producer_gap(GapCode.TRUNCATED,
                         f"{query} reached its bound of {limit}; the result is not complete{counted}",
                         unit_id=unit_id, scope_id=query)

@@ -406,6 +406,10 @@ How elements are established:
   evidence names: credentials and key material where a secrets observation or a `data:*` tag
   exists, the store behind a data-store element. Sensitivity is never assigned; it is an
   `unknown` of kind `asset_sensitivity_unknown`.
+  `held_by` names only the programs and stores that evidence ties to the asset: a name the evidence
+  gives, a program that lists the asset's file or the other half of its module, or the only program
+  its build, source root or component can mean. Otherwise it is empty, the asset raises no threat's
+  priority, and a `location_unresolved` gap (`assembly.assets_without_holder`) counts such assets.
 - `actors[]`: one per external entity, with the attacker-position candidates the crosswalk gives
   for its crossings.
 - `entry_points[]`: `{id, process, interaction, source_class, enclosing_symbol, basis,

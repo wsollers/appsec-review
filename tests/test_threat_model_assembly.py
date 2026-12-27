@@ -575,6 +575,83 @@ def test_assets_preserve_declared_basis_and_synthesize_baseline_assets() -> None
     assert all(set(a.held_by) <= element_ids and a.held_by for a in assembly.assets)
 
 
+def _asset_holders(assembly: Assembly) -> dict[str, tuple[str, ...]]:
+    return {asset.name: asset.held_by for asset in assembly.assets}
+
+
+def test_an_asset_nothing_places_has_no_holder_and_raises_no_priority() -> None:
+    from appsec_review.threat_model.threats import enumerate_threats
+
+    model = (
+        process("api", paths=("api/main.cpp",), roots=("api/",)),
+        process("tool", unit="u-tool", paths=("tool/main.cpp",), roots=("tool/",)),
+        hint_fact(FactKind.DATA_STORE, "crash-secrets", store_type="secret_store"),
+        site(Interaction.NETWORK_RECEIVE, "api/main.cpp", 10),
+        site(Interaction.SECRET_READ, "tool/main.cpp", 4, unit="u-tool"),
+    )
+    lost = hint_fact(FactKind.ASSET_HINT, "Session Key", path="elsewhere/session.h",
+                     asset_kind="cryptographic_material", sensitivity="restricted_secret")
+    plain = hint_fact(FactKind.ASSET_HINT, "Widget", path="elsewhere/widget.h", asset_kind="application_data",
+                      sensitivity="internal")
+    before, after = built(*model), built(*model, lost, plain)
+
+    assert _asset_holders(after)["Session Key"] == () and _asset_holders(after)["Widget"] == ()
+    (gap,) = [gap for gap in after.gaps if gap["scope_id"] == "assembly.assets_without_holder"]
+    assert gap["code"] == GapCode.LOCATION_UNRESOLVED.value
+    assert "2 of 2 assets (1 sensitive)" in str(gap)
+
+    def priorities(assembly: Assembly) -> dict[str, Any]:
+        return {threat.id: threat.priority for threat in enumerate_threats(assembly, reference(), LIMITS)[0]}
+    assert priorities(before) == priorities(after)
+
+
+def test_an_asset_is_held_by_the_program_its_file_or_component_shows() -> None:
+    api = process("api", paths=("api/login.cpp",), roots=("api/",))
+    tool = process("tool", unit="u-tool", paths=("tool/main.cpp",), roots=("tool/",))
+    core = library("core", unit="u-core", paths=("core/keys.cpp",), roots=("core/",))
+    core = Fact(core.kind, core.native_identity, core.name, core.basis, core.evidence,
+                {**dict(core.attributes), "component_ids": ("component:core",)})
+    assembly = built(
+        api, tool, core, link(core, tool),
+        hint_fact(FactKind.ASSET_HINT, "listed", path="api/login.cpp"),
+        hint_fact(FactKind.ASSET_HINT, "header", path="api/login.h"),
+        hint_fact(FactKind.ASSET_HINT, "linked", component_id="component:core"),
+        hint_fact(FactKind.ASSET_HINT, "document", path="api/README.md"),
+    )
+
+    holders = _asset_holders(assembly)
+    assert holders["listed"] == holders["header"] == (pid(api),)
+    assert holders["linked"] == (pid(tool),)
+    assert holders["document"] == ()
+
+
+def test_the_asset_limit_leaves_out_generic_application_data_first_and_says_so() -> None:
+    api = process("api", paths=("api/main.cpp",))
+    generic = [hint_fact(FactKind.ASSET_HINT, f"class-{number}", asset_kind="application_data",
+                         sensitivity="internal") for number in range(12)]
+    secrets = [hint_fact(FactKind.ASSET_HINT, f"key-{number}", asset_kind="cryptographic_material",
+                         sensitivity="restricted_secret") for number in range(3)]
+    assembly = built(
+        api, *generic, *secrets, site(Interaction.AUTH_VERIFY, "api/main.cpp", 10),
+        site(Interaction.PROCESS_SPAWN, "api/main.cpp", 20), limits=Limits(max_assets=6))
+
+    names = [asset.name for asset in assembly.assets]
+    assert {"key-0", "key-1", "key-2"} <= set(names) and len(names) == 6
+    assert {AssetKind.CREDENTIAL_SECRET, AssetKind.CODE_EXECUTION_INTEGRITY} <= {
+        asset.asset_kind for asset in assembly.assets if asset.basis is Basis.DERIVED}
+    (gap,) = [gap for gap in assembly.gaps if gap["scope_id"] == "assembly.max_assets"]
+    dropped = 12 - sum(name.startswith("class-") for name in names)
+    assert f"{dropped} application_data (internal)" in str(gap) and "secret" not in str(gap)
+
+
+def test_an_assumption_about_nothing_known_names_no_subject() -> None:
+    assembly = built(process("api"), hint_fact(
+        FactKind.ASSUMPTION_HINT, "clock", statement="Clocks agree.", component_id="component:absent"))
+    (found,) = [item for item in assembly.assumptions if item.statement == "Clocks agree."]
+    assert found.subject_ids == ()
+    assert "assembly.assumptions_without_subject" in {gap["scope_id"] for gap in assembly.gaps}
+
+
 def test_roles_and_role_privilege_ambiguous_unknowns() -> None:
     api = process("api")
     declared_role = hint_fact(

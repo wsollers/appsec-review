@@ -381,8 +381,11 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
    known only by a build is attributed to every program of that build, with
    `ownership = "build_unit"`. Count the sites with no owner and the sites shared by several programs
    of one build in two gaps.
-3. Apply deterministic identity/merge and bound rules, retaining stronger evidence first and
-   recording truncated populations instead of claiming a complete DFD.
+3. Apply deterministic identity/merge and bound rules, retaining the most important records and then
+   the stronger evidence first, and recording truncated populations by kind instead of claiming a
+   complete DFD. At `max_assets = 1000`, secrets and what the programs and stores of the model hold
+   stay before application data named after a class or module. An asset or assumption that no
+   evidence ties to an element names none; a gap counts these.
 4. In `assembly.pieces`, partition the assembled model into bounded functional subsystem pieces
    (such as authentication, API ingress, persistence, or build/CI) using `functional-pieces.json`,
    component/tag signals, and `max_pieces = 64` / `min_piece_elements = 1` when
@@ -489,7 +492,7 @@ repair upstream coverage. **Nonretryable does not mean advisory.** See
 | `truncated` | With the number left out where it is known: named query, element/role/assumption/piece/threat/bundle bound, SVG/render node-edge limit, or `.tm7` export cap. |
 | `empty_result` | Fact lane read inputs but established no facts, or a published input gave zero records. |
 | `provenance_unavailable` | Structure names/paths were redacted or truncated by the index; affected processes are identified by record instead of name. Also: the files a captured build compiled could not be established. |
-| `location_unresolved` | Fact lacks a usable location; interaction sites belong to no known process (`assembly.unowned_interactions`) or only to a build of several programs (`assembly.build_wide_interactions`); or final cited record is demoted during citation validation. |
+| `location_unresolved` | Fact lacks a usable location; interaction sites belong to no known process (`assembly.unowned_interactions`) or only to a build of several programs (`assembly.build_wide_interactions`); assets have no known holder (`assembly.assets_without_holder`); assumptions name no known element (`assembly.assumptions_without_subject`); or final cited record is demoted during citation validation. |
 
 A step that faults is retried once. A second fault fails the job and stops the review
 (`Job.stop_on_fault`), so a failed publication is never sealed as `COMPLETED_WITH_GAPS` with nothing
