@@ -18,6 +18,7 @@ with a named gap, and recognition is lexical (a call is a name followed by a par
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 import re
 from typing import Mapping, Sequence
 
@@ -196,6 +197,12 @@ def blank(text: str) -> str:
     return "".join(out)
 
 
+@lru_cache(maxsize=1)
+def _blanked(text: str) -> str:
+    """The latest file's blanked text: every definition in one file is normalised from the same copy."""
+    return blank(text)
+
+
 def _digit_separator(text: str, i: int) -> bool:
     return i > 0 and text[i - 1].isdigit() and i + 1 < len(text) and text[i + 1].isalnum()
 
@@ -290,7 +297,7 @@ def _match_backwards(text: str, close: int) -> int:
 
 def scan(text: str) -> CScan:
     """Every complete function and named type definition of a C/C++ translation unit, in line order."""
-    blanked = blank(text)
+    blanked = _blanked(text)
     functions: list[CFunction] = []
     gaps: list[str] = []
     _scan_region(text, blanked, 0, len(blanked), functions, gaps, nested=False)
@@ -466,7 +473,7 @@ def _type(text: str, blanked: str, name: str, first: int, last: int, start: int,
 
 def normalized(text: str, item: CFunction) -> str:
     """Whitespace- and comment-insensitive text of one definition, for a position-independent identity."""
-    return re.sub(r"\s+", " ", blank(text)[item.start:item.end]).strip()
+    return re.sub(r"\s+", " ", _blanked(text)[item.start:item.end]).strip()
 
 
 def families_of(functions: Sequence[CFunction]) -> dict[str, int]:

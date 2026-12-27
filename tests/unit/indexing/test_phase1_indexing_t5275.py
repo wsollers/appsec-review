@@ -840,10 +840,11 @@ def test_owasp_evidence_clamps_treesitter_trailing_newline_end_line(
     assert len(src_items) == 1
     assert src_items[0]["reference"]["locator"]["lines"] == [1, 2]
 
-    # Non-column-1 out-of-range end_line must still fail strictly.
+    # A non-column-1 out-of-range end_line is still refused, as a counted gap rather than a failed job.
     bad_resolver, bad_files = build_case(run_root.parent.parent / "bad", end_column=2)
-    with pytest.raises(ValueError, match="accepted subject index location disagrees with original source"):
-        component_evidence(bad_resolver, "api", bad_files, settings)
+    items, gaps = component_evidence(bad_resolver, "api", bad_files, settings)
+    assert all(it["reference"]["locator"]["lines"][1] <= 2 for it in items)
+    assert any("ends after its verified source; 1 location omitted" in gap for gap in gaps)
 
 
 def test_seeding_ledger_deduplicates_identical_shards_preferring_concrete_attempt_path(tmp_path: Path) -> None:

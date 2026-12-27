@@ -20,6 +20,7 @@ from appsec_review.review.scope import AcceptedScope, accept_manifest
 from appsec_review.review.secret_redaction import REDACTION_RULE, placeholder
 from .standards import digest
 from . import c_subjects
+from .project_files import ProjectListing, project_listing
 from .subject_selection import (
     LANGUAGE_LABELS, SELECTION_RULE, SourceSubject, max_excerpt_chars, parse_gaps, parse_subjects, select_subjects,
     subject_language,
@@ -115,6 +116,8 @@ _AUTHORITATIVE_INDEX = {
     "build_action": "build", "tool_observation": "observations", "tag_assignment": "tags",
     "priority_item": "priority",
 }
+_REBOUND_OWNERSHIP = frozenset({"ambiguous", "shared", "unowned"})
+_MAX_MANIFEST_BYTES = 16_777_216
 EVIDENCE_RULE = "appsec-review/owasp-evidence-binding/5"
 
 
@@ -286,6 +289,13 @@ class _SubjectIndex:
     cap_reached: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class _PathOwners:
+    """Components that own a path, and the closest-folder components that declarations may name."""
+    owners: tuple[str, ...] = ()
+    folder: tuple[str, ...] = ()
+
+
 class EvidenceResolver:
     def __init__(self, core: RetrievalCore, scope: AcceptedScope, max_source_lines: int = 120):
         if type(max_source_lines) is not int or not 1 <= max_source_lines <= 2000:
@@ -299,8 +309,14 @@ class EvidenceResolver:
         self.core, self.scope = core, scope
         self.max_source_lines = max_source_lines
         self._subject_cache: dict[str, tuple[SourceSubject, ...]] = {}
+        self._parse_gap_cache: dict[tuple[str, str], tuple[str, ...]] = {}
         self._entity_cache: dict[str, tuple[Mapping[str, Any], tuple[Mapping[str, Any], ...]]] = {}
         self._subject_indexes: dict[tuple[int, tuple[Any, ...]], _SubjectIndex] = {}
+        self._roots: dict[int, tuple[Any, dict[str, tuple[Any, ...]]]] = {}
+        self._listing: tuple[Any, ProjectListing] | None = None
+        self._path_owners: dict[str, _PathOwners] = {}
+        self._first_party: tuple[Any, frozenset[str]] | None = None
+        self._priorities: tuple[dict[str, int], bool] | None = None
         self.metrics = {"attempts": 0, "denials": 0, "truncations": 0, "missing": 0}
         self.shards = {(item["name"], item["shard_id"]): item for item in scope.shards
                        if item["name"] in UPSTREAM_INDEXES
@@ -393,20 +409,91 @@ class EvidenceResolver:
                 and producer not in ("bounded_inference", "model", "worker", "inference")
                 and not any(key in payload for key in ("model_output", "model_text", "worker_conclusion")))
 
-    @staticmethod
-    def _owner(path: str | None, items: Any, label: str) -> Any:
+    def _owners(self, path: str | None, items: Any) -> tuple[Any, ...]:
+        """Return every item with the closest root; several projects may share one folder."""
         if path is None:
-            return None
+            return ()
         path = normalize_relative_path(path)
-        matches = [item for item in items if item.root == "." or path == item.root
-                   or path.startswith(item.root + "/")]
-        if not matches:
-            return None
-        length = max(0 if item.root == "." else len(item.root) for item in matches)
-        closest = [item for item in matches if (0 if item.root == "." else len(item.root)) == length]
-        if len(closest) != 1:
-            raise ValueError(f"accepted evidence has ambiguous {label} ownership")
-        return closest[0]
+        known = self._roots.get(id(items))
+        if known is None or known[0] is not items:
+            grouped: dict[str, list[Any]] = {}
+            for item in items:
+                grouped.setdefault(item.root, []).append(item)
+            known = self._roots[id(items)] = (items, {root: tuple(value) for root, value in grouped.items()})
+        roots = known[1]
+        while path not in roots:
+            path = path.rpartition("/")[0]
+            if not path:
+                return roots.get(".", ())
+        return roots[path]
+
+    def project_files(self) -> ProjectListing:
+        """Read the accepted project manifests once; a manifest that changed since acceptance is an error."""
+        components = self.scope.components
+        if self._listing is None or self._listing[0] is not components:
+            known = {item.component_id for item in components}
+            shards = tuple(shard for (name, _), shard in self.shards.items()
+                           if name == "components" and shard["producer"]["job"] == "job_target_catalog")
+            manifests = []
+            for row in self.scope.store.entities(shards, kinds=("component",), limit=None):
+                payload = row["payload"]
+                component_id, manifest, sha256 = (payload.get(key) for key in (
+                    "component_id", "manifest", "manifest_sha256"))
+                if component_id in known and isinstance(manifest, str) and isinstance(sha256, str):
+                    manifests.append((component_id, normalize_relative_path(manifest), sha256))
+            identities = {source.path: source.identity for source in self.scope.source_files}
+
+            def read(path: str, sha256: str | None) -> bytes:
+                if sha256 is None:
+                    sha256 = self._entity(identities[path])["location"]["file_sha256"]
+                return read_source_bytes(self.core.run_root, self.core.target_root,
+                                         target_snapshot=self.scope.target_snapshot, path=path, sha256=sha256,
+                                         native=None, limit=_MAX_MANIFEST_BYTES)
+
+            self._listing = (components, project_listing(manifests, identities, read))
+            self._path_owners = {}
+        return self._listing[1]
+
+    def path_owners(self, path: str | None) -> _PathOwners:
+        """Return the components whose project lists ``path``, else those with the closest root.
+
+        A listing outranks the folder of a project that also states its own sources. A closest folder
+        whose manifest states none (CMake, SDK-style, package managers) keeps its claim beside it.
+        """
+        if path is None:
+            return _PathOwners()
+        listing = self.project_files()
+        found = self._path_owners.get(path)
+        if found is None:
+            folder = tuple(item.component_id for item in self._owners(path, self.scope.components))
+            listed = listing.owners.get(normalize_relative_path(path), ())
+            owned = {*listed, *(item for item in folder if item not in listing.explicit)} if listed else folder
+            found = self._path_owners[path] = _PathOwners(tuple(sorted(owned)) if listed else folder, folder)
+        return found
+
+    def _is_first_party(self, path: str | None) -> bool:
+        files = self.scope.source_files
+        if self._first_party is None or self._first_party[0] is not files:
+            self._first_party = (files, frozenset(source.path for source in files
+                                                 if getattr(source, "disposition", FIRST_PARTY) == FIRST_PARTY))
+        return path in self._first_party[1]
+
+    def file_priorities(self, bound: int) -> tuple[dict[str, int], bool]:
+        """Return the accepted review rank of each ranked file, and whether the read bound was reached."""
+        if self._priorities is None:
+            ranks: dict[str, int] = {}
+            capped = False
+            shards = tuple(shard for (name, _), shard in self.shards.items() if name == "priority")
+            for number, row in enumerate(self.scope.store.entities(shards, kinds=("priority_item",), limit=bound + 1)):
+                if number == bound:
+                    capped = True
+                    break
+                payload = row["payload"]
+                path, rank = payload.get("path"), payload.get("rank")
+                if payload.get("scope") == "file" and isinstance(path, str) and type(rank) is int:
+                    ranks[path] = min(rank, ranks.get(path, rank))
+            self._priorities = (ranks, capped)
+        return self._priorities
 
     def _build(self, entity: Mapping[str, Any]) -> str | None:
         location, payload = entity.get("location") or {}, entity.get("payload") or {}
@@ -419,47 +506,65 @@ class EvidenceResolver:
                     shard.get("producer", {}).get("build_unit_id")) if value is not None]
         if any(not isinstance(value, str) or not value for value in declared):
             raise ValueError("accepted evidence has an invalid build-unit identity")
-        inferred = self._owner(location.get("path"), self.scope.build_units, "build-unit")
-        if inferred is not None:
-            declared.append(inferred.build_unit_id)
-        if len(set(declared)) > 1:
+        owners = {item.build_unit_id for item in self._owners(location.get("path"), self.scope.build_units)}
+        if not declared and len(owners) == 1:
+            declared.extend(owners)
+        if len(set(declared)) > 1 or (declared and owners and declared[0] not in owners):
             raise ValueError("accepted evidence build unit disagrees with source scope")
         if declared and declared[0] not in {item.build_unit_id for item in self.scope.build_units}:
             raise ValueError("accepted evidence names an unknown build unit")
         return declared[0] if declared else None
 
-    def _component(self, entity: Mapping[str, Any]) -> str | None:
+    def _component(self, entity: Mapping[str, Any], component_id: str) -> str | None:
+        """Return ``component_id`` when it owns the record, otherwise the record's actual owner."""
+        owners = self._component_ids(entity)
+        if component_id in owners:
+            return component_id
+        return owners[0] if owners else None
+
+    def _component_ids(self, entity: Mapping[str, Any]) -> tuple[str, ...]:
+        """Return every component that owns the record: one, or all that list or share its source file."""
         location, payload = entity.get("location") or {}, entity.get("payload") or {}
         subject = payload.get("subject")
         graph_scope = payload.get("scope") or {}
         if location.get("ambiguous"):
             raise ValueError("accepted evidence source mapping is ambiguous")
-        for owner in (payload, subject):
-            if isinstance(owner, Mapping) and owner.get("component_ownership") not in (None, "owned"):
-                raise ValueError("accepted evidence has shared, ambiguous or unresolved component ownership")
         path = location.get("path") or (subject.get("path") if isinstance(subject, Mapping) else None)
         path = path or payload.get("path")
-        component = self._owner(path, self.scope.components, "component")
+        for owner in (payload, subject):
+            if not isinstance(owner, Mapping) or owner.get("component_ownership") in (None, "owned"):
+                continue
+            # The producer could not name one component from folders alone; the first-party file it is
+            # about still has owners here. A source the disposition excluded never gets one.
+            if (str(owner["component_ownership"]) not in _REBOUND_OWNERSHIP or not self._is_first_party(path)
+                    or str(owner.get("component_ownership_basis") or "").startswith("source-disposition:")):
+                raise ValueError("accepted evidence has shared, ambiguous or unresolved component ownership")
+        resolved = self.path_owners(path)
+        owners = resolved.owners
         declared = [value for value in (payload.get("component_id"), payload.get("component"),
                     subject.get("component_id") if isinstance(subject, Mapping) else None,
                     graph_scope.get("component_id") if isinstance(graph_scope, Mapping) else None)
                     if value is not None]
         if any(not isinstance(value, str) or not value for value in declared):
             raise ValueError("accepted evidence has an invalid component identity")
-        if component:
-            declared.append(component.component_id)
-        elif path is not None and not path.startswith("@generated/"):
+        if not owners and path is not None and not path.startswith("@generated/"):
             raise ValueError("accepted evidence source has no component ownership")
         unit = self._build(entity)
         build = next((item for item in self.scope.build_units if item.build_unit_id == unit), None)
-        owner = self._owner(build.root, self.scope.components, "component") if build else None
-        if owner and component is None:
-            declared.append(owner.component_id)
+        if not owners and build is not None:
+            owners = tuple(item.component_id for item in self._owners(build.root, self.scope.components))
+            if len(owners) > 1 and not declared:
+                raise ValueError("accepted evidence has ambiguous component ownership")
         if len(set(declared)) > 1:
             raise ValueError("accepted evidence component disagrees with source scope")
+        if declared and owners and declared[0] not in owners:
+            if declared[0] not in resolved.folder:
+                raise ValueError("accepted evidence component disagrees with source scope")
+            # The producer derived this component from the folder; the project listing is stronger.
+            return owners
         if declared and declared[0] not in {item.component_id for item in self.scope.components}:
             raise ValueError("accepted evidence names an unknown component")
-        return declared[0] if declared else None
+        return (declared[0],) if declared else owners
 
     def subject_index(self, bound: int) -> _SubjectIndex:
         """Read the first ``bound`` accepted index records once and group them by owning component.
@@ -478,29 +583,32 @@ class EvidenceResolver:
             if not self._original(row) or row["kind"] in {"source_file", "component", "project"}:
                 continue
             try:
-                owner = self._component(row)
+                owners = self._component_ids(row)
             except ValueError:
                 index.ambiguous_records += 1
                 continue
-            if owner is None:
+            if not owners:
                 continue
-            records = index.by_component.setdefault(owner, _ComponentRecords())
+            owned = [index.by_component.setdefault(owner, _ComponentRecords()) for owner in owners]
             location = _clamp_treesitter_location(row.get("location"))
             if location and (row["kind"] in _SOURCE_KINDS or row["index"] == "graph"):
                 if (not location.get("ambiguous")
                         and all(type(location.get(name)) is int for name in ("start_line", "end_line"))
                         and 1 <= location["start_line"] <= location["end_line"]):
-                    records.hints.setdefault(location["path"], []).append((
-                        sys.intern(location["file_sha256"]), location["start_line"], location["end_line"],
-                        location.get("end_column")))
+                    hint = (sys.intern(location["file_sha256"]), location["start_line"], location["end_line"],
+                            location.get("end_column"))
+                    for records in owned:
+                        records.hints.setdefault(location["path"], []).append(hint)
                 else:
-                    records.unresolved_locations += 1
+                    for records in owned:
+                        records.unresolved_locations += 1
             elif row["index"] not in _ROUTING_INDEXES and row["kind"] not in _SOURCE_KINDS:
-                if location is not None:
-                    path = location["path"]
-                    records.non_subject_by_path[path] = records.non_subject_by_path.get(path, 0) + 1
-                else:
-                    records.extras.append(row["identity"])
+                for records in owned:
+                    if location is not None:
+                        path = location["path"]
+                        records.non_subject_by_path[path] = records.non_subject_by_path.get(path, 0) + 1
+                    else:
+                        records.extras.append(row["identity"])
         self._subject_indexes[key] = index
         return index
 
@@ -533,13 +641,18 @@ class EvidenceResolver:
             self._subject_cache[sha] = parse_subjects(decode_source_text(data).text, language=language)
         return self._subject_cache[sha]
 
+    def _parse_gaps(self, text: str, sha: str, language: str) -> tuple[str, ...]:
+        if (sha, language) not in self._parse_gap_cache:
+            self._parse_gap_cache[sha, language] = parse_gaps(text, language=language)
+        return self._parse_gap_cache[sha, language]
+
     def materialize(self, identity: str, *, component_id: str,
                     locator: Mapping[str, Any] | None = None, max_lines: int | None = None) -> dict[str, Any]:
         max_lines = self.max_source_lines if max_lines is None else max_lines
         if type(max_lines) is not int or not 1 <= max_lines <= self.max_source_lines:
             raise ValueError("citation source line bound exceeds configured cap")
         entity = self._entity(identity)
-        if self._component(entity) != component_id:
+        if self._component(entity, component_id) != component_id:
             raise ValueError("citation concerns a different or unresolved component")
         shard = self.shards[(entity["index"], entity["shard_id"])]
         location = entity.get("location")
@@ -757,20 +870,24 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
         detail = ", ".join(f"{name} {count}" for name, count in sorted(excluded.items()))
         gaps.append(f"{sum(excluded.values())} accepted source files {FIRST_PARTY_EXCLUSION} excluded "
                     f"from subject selection ({detail}); their subjects are unassessed")
+    ranks, ranks_capped = resolver.file_priorities(settings.max_discovery_files * 8)
+    if ranks_capped:
+        gaps.append("accepted review priority scan cap reached; files beyond it are read in path order")
     ordered = sorted((source for source in distinct if getattr(source, "disposition", FIRST_PARTY) == FIRST_PARTY),
-                     key=lambda source: (not supported(source), source.path not in hints, source.path, source.identity))
+                     key=lambda source: (not supported(source), source.path not in hints,
+                                         ranks.get(source.path, sys.maxsize), source.path, source.identity))
     omitted_files = max(0, len(ordered) - settings.max_discovery_files)
     if omitted_files:
         gaps.append(f"max_discovery_files reached; {omitted_files} accepted files omitted (subject count unknown)")
     remaining = settings.max_discovery_bytes
-    evidence, omitted_subjects = [], 0
+    evidence, omitted_subjects, unread_files, displaced_hints = [], 0, 0, 0
     for source in ordered[:settings.max_discovery_files]:
         entity = resolver._entity(source.identity)
         location = entity.get("location")
         if location is None or location["path"] != source.path:
             raise ValueError("accepted source inventory disagrees with original source location")
         try:
-            owner = resolver._component(entity)
+            owner = resolver._component(entity, component_id)
         except ValueError:
             gaps.append(f"{source.path}: ambiguous source ownership; 1 file omitted (subject count unknown)")
             continue
@@ -787,6 +904,7 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
             if str(exc) != "source exceeds excerpt verification bound":
                 raise
             gaps.append(f"{source.path}: max_discovery_bytes reached; 1 file omitted (subject count unknown)")
+            unread_files += 1
             continue
         remaining -= len(data)
         language = subject_language(source.path, source.language)
@@ -797,14 +915,16 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
             gaps.append(f"{source.path}: accepted {LANGUAGE_LABELS[language]} source parse failure; "
                         "1 file omitted (subject count unknown)")
             continue
-        gaps.extend(f"{source.path}: {gap}" for gap in parse_gaps(text, language=language))
+        gaps.extend(f"{source.path}: {gap}"
+                    for gap in resolver._parse_gaps(text, location["file_sha256"], language))
         line_count = len(text.splitlines())
         verified_hints = []
         for sha256, start_line, end_line, end_column in hints.get(source.path, ()):
             hint = {"file_sha256": sha256, "start_line": start_line, "end_line": end_line,
                     "end_column": end_column}
             if hint["file_sha256"] != location["file_sha256"]:
-                continue
+                # The index and the inventory describe different bytes: mixed or altered publications.
+                raise ValueError("accepted subject index location disagrees with original source")
             if (
                 line_count > 0
                 and hint["end_line"] == line_count + 1
@@ -814,8 +934,8 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
                 hint = {**hint, "end_line": line_count}
             if hint["end_line"] <= max(1, line_count):
                 verified_hints.append(hint)
-        if len(verified_hints) != len(hints.get(source.path, ())):
-            raise ValueError("accepted subject index location disagrees with original source")
+            else:
+                displaced_hints += 1
         selected, omitted = select_subjects(parsed, text, max_lines=settings.max_source_lines,
                                            hints=verified_hints, language=language)
         gaps.extend(f"{source.path}: {gap}" for gap in omitted)
@@ -829,6 +949,14 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
                        "source_custody": location.get("producer_location")}
             value = resolver.materialize(source.identity, component_id=component_id, locator=locator)
             evidence.append({"component_id": component_id, **value})
+    if unread_files:
+        noun = "file" if unread_files == 1 else "files"
+        order = "review-priority order" if ranks else "path order because no accepted review priority ranks them"
+        gaps.append(f"discovery byte budget of {settings.max_discovery_bytes} exhausted; {unread_files} supported "
+                    f"source {noun} not read (subject count unknown); files are read in {order}")
+    if displaced_hints:
+        noun = "location" if displaced_hints == 1 else "locations"
+        gaps.append(f"accepted subject location ends after its verified source; {displaced_hints} {noun} omitted")
     if omitted_subjects:
         gaps.append(f"evidence cap reached; {omitted_subjects} complete recognized subjects omitted")
     extra_ids = sorted(set(records.extras))
@@ -942,6 +1070,8 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
     components, evidence, limitations = [], [], []
     for (index, shard_id), shard in sorted(resolver.shards.items()):
         limitations.extend(f"{index}/{shard_id}: {redact(str(gap))[0]}" for gap in shard.get("gaps", ()))
+    # Read the manifests before any record: a changed manifest fails here, not once per record.
+    limitations.extend(resolver.project_files().limitations())
     gaps: list[str] = []
     routes: dict[str, list[dict[str, Any]]] = {item.component_id: [] for item in scope.components}
     context: dict[str, list[dict[str, Any]]] = {item.component_id: [] for item in scope.components}
@@ -951,6 +1081,9 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
     tag_limit = settings.max_tag_records
     tag_scan_complete = True
     ambiguous_routing = 0
+    # A shared file's record reaches every owner, so it is built once, and only while an owner has room.
+    omitted_tags: dict[str, int] = {}
+    file_tags: dict[str, int] = {}
     for number, row in enumerate(scope.store.entities(tag_shards, kinds=("tag_assignment",), limit=tag_limit + 1)):
         if number == tag_limit:
             tag_scan_complete = False
@@ -959,12 +1092,23 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
         if not resolver._original(row):
             continue
         try:
-            owner = resolver._component(row)
+            owners = resolver._component_ids(row)
         except ValueError:
             ambiguous_routing += 1
             continue
-        if owner in routes:
-            routes[owner].append({**_routing_record(row), "classifies_component": _classifying(row)})
+        classifying_row = _classifying(row)
+        keep = owners
+        if not classifying_row:
+            keep = tuple(owner for owner in owners
+                         if file_tags.get(owner, 0) < settings.max_evidence_per_component)
+            for owner in keep:
+                file_tags[owner] = file_tags.get(owner, 0) + 1
+            for owner in set(owners) - set(keep):
+                omitted_tags[owner] = omitted_tags.get(owner, 0) + 1
+        if keep:
+            record = {**_routing_record(row), "classifies_component": classifying_row}
+            for owner in keep:
+                routes[owner].append(dict(record))
     # Priority and graph rows are context for packages; their cap is a limitation, not a gap.
     context_shards = tuple(item for key, item in resolver.shards.items() if key[0] in _CONTEXT_INDEXES)
     scan_limit = settings.max_evidence_per_component * max(1, len(scope.components)) * 4
@@ -976,13 +1120,15 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
         if not resolver._original(row):
             continue
         try:
-            owner = resolver._component(row)
+            owners = resolver._component_ids(row)
         except ValueError:
             ambiguous_routing += 1
             continue
-        if owner not in context or len(context[owner]) > settings.max_evidence_per_component:
-            continue
-        context[owner].append(_routing_record(row))
+        keep = tuple(owner for owner in owners if len(context[owner]) <= settings.max_evidence_per_component)
+        if keep:
+            record = _routing_record(row)
+            for owner in keep:
+                context[owner].append(dict(record))
     if ambiguous_routing:
         limitations.append(
             "accepted routing record has ambiguous or conflicting ownership"
@@ -1011,15 +1157,21 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
         return str(comp.identity)
 
     files_by_component: dict[str, list[Any]] = {}
-    ambiguous_sources = 0
+    shared_by_component: dict[str, int] = {}
+    unowned: dict[str, int] = {}
     for source in scope.source_files:
-        try:
-            owner = resolver._owner(source.path, scope.components, "component")
-        except ValueError:
-            ambiguous_sources += 1
-            continue
-        if owner is not None:
-            files_by_component.setdefault(owner.component_id, []).append(source)
+        owners = resolver.path_owners(source.path).owners
+        if not owners:
+            disposition = getattr(source, "disposition", FIRST_PARTY)
+            unowned[disposition] = unowned.get(disposition, 0) + 1
+        for owner in owners:
+            files_by_component.setdefault(owner, []).append(source)
+            if len(owners) > 1:
+                shared_by_component[owner] = shared_by_component.get(owner, 0) + 1
+    if unowned:
+        detail = ", ".join(f"{name} {count}" for name, count in sorted(unowned.items()))
+        limitations.append(f"{sum(unowned.values())} accepted source files belong to no component ({detail}): no "
+                           "accepted project lists them and no component folder contains them; they are unassessed")
 
     # Inventory walks are over accepted indices, never the target tree, and stop at named bounds.
     for component in sorted(scope.components, key=lambda item: item.component_id):
@@ -1031,12 +1183,10 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
         except ValueError as exc:
             limitations.append(f"{component.component_id}: {exc}")
         files = files_by_component.get(component.component_id, [])
-        if ambiguous_sources:
-            limitations.append(
-                f"{component.component_id}: ambiguous source ownership excluded"
-                if ambiguous_sources == 1 else
-                f"{component.component_id}: ambiguous source ownership excluded ({ambiguous_sources} files)"
-            )
+        shared = shared_by_component.get(component.component_id, 0)
+        if shared:
+            limitations.append(f"{component.component_id}: {shared} source {'file' if shared == 1 else 'files'} "
+                               "shared with other components by folder or project listing; assessed under each of them")
         cid = component.component_id
         cap = settings.max_evidence_per_component
         raw_classifying = [item for item in routes[cid] if item["classifies_component"]]
@@ -1044,10 +1194,8 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
         classifying_cap = min(settings.max_tag_records, _MAX_CLASSIFYING_TAGS_PER_COMPONENT)
         kept_classifying = classifying[:classifying_cap]
         dropped_classifying = max(0, len(classifying) - len(kept_classifying))
-        non_classifying = [item for item in routes[cid] if not item["classifies_component"]]
-        kept_non_classifying = non_classifying[:cap]
-        routing = kept_classifying + kept_non_classifying
-        omitted_non_classifying = len(non_classifying) - len(kept_non_classifying)
+        routing = kept_classifying + [item for item in routes[cid] if not item["classifies_component"]]
+        omitted_non_classifying = omitted_tags.get(cid, 0)
         if dropped_classifying:
             gaps.append(f"{cid}: tag record cap omitted {dropped_classifying} target class or facet records; "
                         "the component classification is unread")
