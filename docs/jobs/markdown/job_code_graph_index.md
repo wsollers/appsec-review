@@ -19,9 +19,9 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Stage / Subsystem** | Stage 3 (Analyze) / `code intelligence` |
 | **Execution Mode** | Index |
 | **Steps / Tasks** | 5 steps / 5 tasks (max workers: `2`) |
-| **Accepted Inputs** | 48 artifacts (23 required, 25 optional) from 9 upstream producer(s) |
+| **Accepted Inputs** | 49 artifacts (24 required, 25 optional) from 10 upstream producer(s) |
 | **Published Datasets** | 7 datasets (2 indexed, 5 artifact-only) |
-| **Downstream Consumers** | 13 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 14 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `analysis`, `graph` / `coverage`, `list_codeql_databases`, `query_call_paths`, `query_code_graph`, `query_codeql_neighborhood`, `query_cpg_slice`, `query_dataset_inventory`, `query_observations` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -63,6 +63,7 @@ flowchart LR
     UP6["job_cpp_symbol_index<br/>4 artifacts (2 req / 2 opt)<br/>clangd_symbols, clangd_coverage +2"]:::up
     UP7["job_svf_alias_analysis<br/>4 artifacts (2 req / 2 opt)<br/>svf_alias_sets, svf_alias_scope_coverage +2"]:::up
     UP8["job_review_prioritization<br/>3 artifacts (2 req / 1 opt)<br/>priority_items, prioritization_documents +1"]:::up
+    UP9["job_language_build<br/>1 artifacts (1 req / 0 opt)<br/>language_build_receipts"]:::up
   end
 
   subgraph JOB["job_code_graph_index (5 steps · 5 tasks)"]
@@ -84,7 +85,7 @@ flowchart LR
     DN9["job_review_data_indexing<br/>7 artifact(s)"]:::down
     DN10["job_review_package_assembly<br/>2 artifact(s)"]:::down
     DN11["job_security_tagging<br/>5 artifact(s)"]:::down
-    DN_MORE["+1 more downstream jobs"]:::down
+    DN_MORE["+2 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -95,6 +96,7 @@ flowchart LR
   UP6 --> ENGINE
   UP7 --> ENGINE
   UP8 --> ENGINE
+  UP9 --> ENGINE
   SEAL --> DN0
   SEAL --> DN1
   SEAL --> DN2
@@ -221,7 +223,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.accepted_inputs` | **INDEX** | `1` / `index` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L291`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L291) |
+| W0 | `load.accepted_inputs` | **INDEX** | `1` / `index` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L299`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L299) |
 
 ### Step 2: `normalize` (1 task)
 
@@ -241,7 +243,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `normalize.scopes` | **INDEX** | `1` / `index` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L361`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L361) |
+| W1 | `normalize.scopes` | **INDEX** | `1` / `index` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L373`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L373) |
 
 ### Step 3: `crosscheck` (1 task)
 
@@ -257,7 +259,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `crosscheck.scopes` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `normalize.scopes` | In-process / undeclared (`T-147`) · [`job.py#L388`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L388) |
+| W2 | `crosscheck.scopes` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `normalize.scopes` | In-process / undeclared (`T-147`) · [`job.py#L400`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L400) |
 
 ### Step 4: `correlate` (1 task)
 
@@ -274,7 +276,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `correlate.scopes` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `crosscheck.scopes` | In-process / undeclared (`T-147`) · [`job.py#L497`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L497) |
+| W3 | `correlate.scopes` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `crosscheck.scopes` | In-process / undeclared (`T-147`) · [`job.py#L522`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L522) |
 
 ### Step 5: `acceptance` (1 task)
 
@@ -303,6 +305,8 @@ flowchart LR
    under the unit directory and the temporary directory, so memory follows the compact symbol and call
    indexes rather than the total CFG size. Scratch space is released when the step ends, including
    after a kill. Plan disk for it: scratch, the JSONL and the shard exist at the same time.
+   Accepted index files that `load` read in full in the same attempt are not read again to check their
+   digest, unless their device, inode, size, mtime or ctime has changed. The new shards always are.
 
 `query_cpg_slice` and `query_call_paths` read the published Alternate CPG shard through the
 authenticated database boundary. They retain producer gaps, deadlines, bounded depth/hops and
@@ -319,9 +323,16 @@ The index is staged and sorted on disk, so neither its build nor a lookup needs 
 the graph, and no graph size is refused. SQLite sorts in the temporary directory: plan space there and
 beside the index.
 
+The same step builds one file per syntax shard of `job_tree_sitter_ast`, at
+`data/indexing/cfg-lookup/<shard sha256>.v1.sqlite`, for `query_cfg_function` and
+`query_guard_dominators`. It holds the path, lines, names and node IDs that these lookups select
+functions by; the CFG still comes from the shard. A shard without a CFG has an empty file, so "no
+function" and "not indexed" stay apart. The rules above apply: here the gap means "not known", never
+"no guard".
+
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W4 | `acceptance.publish_handoff` | **SEAL** | `1` / `index` | `load.accepted_inputs`, `correlate.scopes` | In-process / undeclared (`T-147`) · [`job.py#L586`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L586) |
+| W4 | `acceptance.publish_handoff` | **SEAL** | `1` / `index` | `load.accepted_inputs`, `correlate.scopes` | In-process / undeclared (`T-147`) · [`job.py#L611`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L611) |
 
 ---
 
@@ -379,6 +390,7 @@ beside the index.
 | `job_tree_sitter_ast` | `tree_sitter_acceptance` | `appsec-review/tree-sitter-ast/1` | `required` | `reject` |
 | `job_tree_sitter_ast` | `generated_source_backing` | `appsec-review/generated-source-backing/1` | `optional` | `gap` |
 | `job_tree_sitter_ast` | `tree_sitter_tool_io` | `appsec-review/container-execution/1` | `optional` | `gap` |
+| `job_language_build` | `language_build_receipts` | `appsec-review/language-build-handoff/2` | `required` | `reject` |
 
 ### Published Datasets & Retrieval Routes
 

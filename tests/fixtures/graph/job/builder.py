@@ -24,7 +24,9 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+from types import MappingProxyType
 from typing import Any, Mapping, Sequence
+import zipfile
 
 from appsec_review.config import load_config
 from appsec_review.graph.crosscheck import SourceFile
@@ -159,15 +161,16 @@ def _publish_instance(
     resolved_config_sha256: str,
     terminal_status: str = "SUCCEEDED",
     attempt_id: str = "attempt_0001",
+    instance: str = "default",
 ) -> Path:
-    instance_dir = run_root / "jobs" / job_id / "default"
+    instance_dir = run_root / "jobs" / job_id / instance
     attempt_dir = instance_dir / attempt_id
     (attempt_dir / "out").mkdir(parents=True, exist_ok=True)
     atomic_json(attempt_dir / "claim.json", {
         "schema": "appsec-review/attempt-claim/2",
         "run_id": run_root.name,
         "job_id": job_id,
-        "instance": "default",
+        "instance": instance,
         "attempt_id": attempt_id,
         "attempt_path": attempt_dir.relative_to(run_root).as_posix(),
         "source_fingerprint": SNAPSHOT,
@@ -186,7 +189,7 @@ def _publish_instance(
         attempt_dir,
         run_id=run_root.name,
         job_id=job_id,
-        instance="default",
+        instance=instance,
         attempt_id=attempt_id,
         terminal_status=terminal_status,
         source_fingerprint=SNAPSHOT,
@@ -208,8 +211,19 @@ _SHARD_DESTINATIONS: dict[str, tuple[str, str]] = {
 }
 
 
+def publish_archive(run_root: Path, scope_id: str, names: Sequence[str]) -> None:
+    attempt = _publish_instance(run_root, CODEQL, instance=scope_id, outputs={}, resolved_config_sha256="0" * 64)
+    database = attempt / "out" / "codeql_database" / "database"
+    database.mkdir(parents=True)
+    with zipfile.ZipFile(database / "src.zip", "w") as archive:
+        for name in names:
+            archive.writestr(name, "")
+
+
 def stage_run(tmp_path: Path, *, with_priority: bool = True, legacy_codeql: bool = False,
-              twin: bool = False) -> Staged:
+              twin: bool = False, extra_sources: Mapping[str, str] = MappingProxyType({}),
+              archives: Mapping[str, Sequence[str]] = MappingProxyType({})) -> Staged:
+    """``archives`` gives a scope a built database whose source archive has these entry names."""
     config = configured(tmp_path)
     runner = JobRunner(config)
     run_id, run_root = runner.runs.create(datetime(2026, 10, 12, tzinfo=timezone.utc))
@@ -217,6 +231,8 @@ def stage_run(tmp_path: Path, *, with_priority: bool = True, legacy_codeql: bool
     target = tmp_path / "target"
     (target / "src").mkdir(parents=True)
     shutil.copyfile(EXPORTS / "synthetic" / "source" / "synthetic.cpp", target / SYNTHETIC_PATH)
+    for path, text in extra_sources.items():
+        (target / path).write_text(text, encoding="utf-8")
     (target / "native").mkdir()
     for name in ("main.cpp", "helper.c"):
         shutil.copyfile(NATIVE_SOURCES / name, target / "native" / name)
@@ -241,7 +257,7 @@ def stage_run(tmp_path: Path, *, with_priority: bool = True, legacy_codeql: bool
 
     plan_scopes = [
         {"scope_id": SYNTHETIC, "language": "cpp", "root": "src", "build_unit_id": "build-unit-synthetic",
-         "files": files(SYNTHETIC_PATH)},
+         "files": files(SYNTHETIC_PATH, *extra_sources)},
         {"scope_id": NATIVE, "language": "cpp", "root": "native", "build_unit_id": "build-unit-native",
          "files": files("native/helper.c", "native/main.cpp")},
         {"scope_id": FAILED, "language": "cpp", "root": "broken", "build_unit_id": "build-unit-broken",
@@ -253,6 +269,15 @@ def stage_run(tmp_path: Path, *, with_priority: bool = True, legacy_codeql: bool
         plan_scopes.append({**plan_scopes[0], "scope_id": TWIN, "build_unit_id": "build-unit-twin"})
     attempt = run_root / "jobs" / CODEQL / "default" / "attempt_0001"
     summary_dir = attempt / "out" / "codeql_plan_and_summary"
+    for scope in plan_scopes:
+        if scope["scope_id"] in archives:
+            scope["mode"] = "manual"
+            publish_archive(run_root, scope["scope_id"], archives[scope["scope_id"]])
+    if archives:
+        atomic_json(summary_dir / "summary.json", {"scopes": [
+            {"scope_id": scope_id, "source_coverage": {"scope_files_in_database": len(names),
+                                                       "outside_target_files_in_database": 0}}
+            for scope_id, names in archives.items()]})
     plan_path = summary_dir / "plan.json"
     atomic_json(plan_path, {"schema": "appsec-review/codeql-plan/1", "source_fingerprint": SNAPSHOT,
                             "scopes": plan_scopes})

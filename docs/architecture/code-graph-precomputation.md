@@ -113,7 +113,9 @@ Secondary (cross-checking) producers, C/C++ only in this batch:
 
 A clangd, IR or AST shard describes one build and checks one CodeQL scope. A tree-sitter shard describes
 source text and checks every C/C++ scope that plans one of its files, also when one source tree is compiled
-into two databases. See [`../operations/code-graph-index.md`](../operations/code-graph-index.md).
+into two databases. The syntactic entry points and sinks that the job adds to a native scope are directly
+eligible only in files that the scope's build compiled or included. See
+[`../operations/code-graph-index.md`](../operations/code-graph-index.md#build-membership).
 
 Disagreement representation (never silently merged, never dropped):
 

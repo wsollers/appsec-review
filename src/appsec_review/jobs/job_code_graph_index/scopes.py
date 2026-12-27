@@ -41,6 +41,7 @@ from appsec_review.jobs.artifacts import (
     CODEQL_PLAN_AND_SUMMARY,
 )
 from appsec_review.jobs.job_code_graph_index import producers
+from appsec_review.jobs.job_code_graph_index.build_membership import build_memberships
 from appsec_review.jobs.job_codeql_analysis.job import GRAPH_EXPORTS_SCHEMA
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind, RelationRecord,
@@ -232,6 +233,13 @@ def load_codeql_inputs(run_root: Path, source_fingerprint: str) -> dict[str, Any
                 break
     plan = read_bound(plan_identity, "plan")
     plan_scopes = {str(item["scope_id"]): item for item in plan.get("scopes", ())}
+    exported = {str(item.get("scope_id")) for item in index.get("exports", ())
+                if item.get("export_status") == SUCCEEDED}
+    built = [item for scope_id, item in plan_scopes.items() if scope_id in exported and _native_scope(item)]
+    summary_paths = [path for path in bound if path.endswith(f"/{CODEQL_PLAN_AND_SUMMARY.name}/summary.json")]
+    summary = (read_bound({"path": summary_paths[0], "sha256": bound[summary_paths[0]]}, "summary")
+               if built and len(summary_paths) == 1 else None)
+    memberships = build_memberships(run_root, source_fingerprint, built, summary) if built else {}
     records: list[dict[str, Any]] = []
     for item in index.get("exports", ()):
         scope_id = str(item.get("scope_id") or "")
@@ -262,6 +270,8 @@ def load_codeql_inputs(run_root: Path, source_fingerprint: str) -> dict[str, Any
                 raise IntegrityError(f"CodeQL export pack identity of {scope_id} is missing")
             record["export_manifest"] = {"path": str(manifest["path"]), "sha256": str(manifest["sha256"])}
             record["export_pack"] = dict(pack)
+            if scope_id in memberships:
+                record["build_membership"] = memberships[scope_id]
         records.append(record)
     if len({item["scope_id"] for item in records}) != len(records):
         raise IntegrityError("accepted CodeQL export index repeats a scope")
@@ -898,6 +908,8 @@ def scope_identity(scope: Mapping[str, Any], *, snapshot: str, catalog_release: 
         "priority": None if inputs["priority"] is None else [shard_ref(item) for item in inputs["priority"]],
         # Only when a gap may follow from it: every other scope keeps the identity of its earlier checkpoints.
         **({"secondary_absent": scope["secondary_absent"]} if scope.get("secondary_absent") else {}),
+        # Native scopes only, for the same reason.
+        **({"build_membership": scope["build_membership"]} if scope.get("build_membership") else {}),
     })
 
 
