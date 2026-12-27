@@ -33,7 +33,7 @@ from uuid import uuid4
 from appsec_review.config.independent_club import (
     IndependentClubBudgetSettings, IndependentClubModelSettings, IndependentClubSettings,
 )
-from appsec_review.config.limits import ALL
+from appsec_review.config.limits import ALL, AUTO
 from appsec_review.debug_symbols.inlining import (
     MAX_COMPILED_DEBUG_BYTES,
     MAX_COMPILED_DEBUG_RECORDS,
@@ -159,6 +159,7 @@ from appsec_review.review.streaming_pipeline import (
     compute_proposition_digest,
     sanitize_reanalysis_questions,
 )
+from appsec_review.runtime.capacity import CapacityExecutor, model_slots, snapshot
 from appsec_review.runtime.execution_safety import ReviewStopped
 from appsec_review.runtime.oom_guard import sample_memory_telemetry
 from appsec_review.runtime.work_accounting import account, unfinished_gap
@@ -4326,6 +4327,7 @@ class ClubBudgetAndMetrics:
         target_snapshot: str,
         manifest_sha256: str,
         settings: IndependentClubSettings,
+        teams: int,
         propositions_deduplicated: int = 0,
     ) -> dict[str, Any]:
         with self._lock:
@@ -4395,7 +4397,7 @@ class ClubBudgetAndMetrics:
             "target_snapshot": target_snapshot,
             "manifest_sha256": manifest_sha256,
             "cohort": COHORT_ID,
-            "teams_configured": settings.teams,
+            "teams_configured": teams,
             "max_concurrent_inflight_calls": settings.max_concurrent_inflight_calls,
             "max_concurrent_inflight_observed": peak_inflight,
             "club_manager_model_calls": 0,
@@ -5498,12 +5500,16 @@ class ClubManager:
             for role in CLUB_ROLES
         }
 
-        self._inflight_semaphore = threading.BoundedSemaphore(settings.max_concurrent_inflight_calls)
-        derived_model_caps = derive_club_model_inflight_caps(
-            max_concurrent_inflight_calls=settings.max_concurrent_inflight_calls,
-            models=settings.models,
-            explicit_caps=model_inflight_caps,
-        )
+        # With "auto" the shared dispatcher decides before each model call whether there is room.
+        self._inflight_semaphore: threading.BoundedSemaphore | None = None
+        derived_model_caps = dict(model_inflight_caps or {})
+        if settings.max_concurrent_inflight_calls != AUTO:
+            self._inflight_semaphore = threading.BoundedSemaphore(settings.max_concurrent_inflight_calls)
+            derived_model_caps = derive_club_model_inflight_caps(
+                max_concurrent_inflight_calls=settings.max_concurrent_inflight_calls,
+                models=settings.models,
+                explicit_caps=model_inflight_caps,
+            )
         self._model_inflight_caps: Mapping[str, int] = MappingProxyType(derived_model_caps)
         self._model_sem_lock = threading.Lock()
         self._model_inflight_semaphores: dict[str, threading.BoundedSemaphore] = {
@@ -5565,14 +5571,13 @@ class ClubManager:
 
         self._manager_token = self._store.register_manager()
         self._store.seed_board(scope.board_items)
-        self._teams: tuple[TeamRegistration, ...] = tuple(
-            self._store.register_team(idx) for idx in range(settings.teams)
-        )
-        self._participant_tokens: dict[str, ExecutionToken] = {
-            tok.participant_id: tok
-            for t in self._teams
-            for tok in t.tokens()
-        }
+        self._teams: tuple[TeamRegistration, ...] = ()
+        self._participant_tokens: dict[str, ExecutionToken] = {}
+        self._unstarted_teams: set[str] = set()
+        areas = len(scope.board_items)
+        first_teams = max(1, min(areas, model_slots(0, areas))) if settings.teams == AUTO else settings.teams
+        for _ in range(first_teams):
+            self._add_team()
 
     @property
     def settings(self) -> IndependentClubSettings:
@@ -5582,9 +5587,34 @@ class ClubManager:
     def model_inflight_caps(self) -> Mapping[str, int]:
         return self._model_inflight_caps
 
-    def _semaphore_for_model(self, model_name: str) -> threading.BoundedSemaphore:
+    def _add_team(self) -> TeamRegistration:
+        with self._lock:
+            team = self._store.register_team(len(self._teams))
+            self._participant_tokens.update((tok.participant_id, tok) for tok in team.tokens())
+            self._teams = (*self._teams, team)
+            return team
+
+    def _next_team_turn(self) -> _TeamDiscoveryTurn | None:
+        """First turn of an additional team while the board has areas nobody is about to take."""
+        if self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
+            return None
+        board = self._store.list_board()
+        available = {str(entry["area_id"]) for entry in board if entry.get("state") == AreaState.AVAILABLE.value}
+        with self._lock:
+            free = available - self._selecting_areas
+            if (
+                self._area_limit_reached()
+                or len(free) <= len(self._unstarted_teams)
+                or len(self._teams) >= len(board)
+            ):
+                return None
+            team = self._add_team()
+            self._unstarted_teams.add(team.team_id)
+        return _TeamDiscoveryTurn(team=team, iteration=0)
+
+    def _semaphore_for_model(self, model_name: str) -> threading.BoundedSemaphore | None:
         sem = self._model_inflight_semaphores.get(model_name)
-        if sem is not None:
+        if sem is not None or self._settings.max_concurrent_inflight_calls == AUTO:
             return sem
         with self._model_sem_lock:
             sem = self._model_inflight_semaphores.get(model_name)
@@ -5597,7 +5627,7 @@ class ClubManager:
     def acquire_model_inflight_slot(self, model_name: str) -> Iterator[None]:
         """Acquire per-model semaphore before global club semaphore so slow models never starve fast lanes."""
         model_sem = self._semaphore_for_model(model_name)
-        with model_sem, self._inflight_semaphore:
+        with model_sem or contextlib.nullcontext(), self._inflight_semaphore or contextlib.nullcontext():
             yield
 
     def _key_lock(self, key: tuple[Any, ...]) -> threading.Lock:
@@ -7092,7 +7122,8 @@ class ClubManager:
         team: TeamRegistration,
         iteration: int,
     ) -> tuple[ComponentBoardItem | None, Mapping[str, Any] | None, _AssignmentOutcome | None]:
-        max_claim_attempts = max(2, self._settings.teams + 1)
+        # Every attempt is a paid selection; the caller takes the next free area when all of them collide.
+        max_claim_attempts = 3 if self._settings.teams == AUTO else max(2, self._settings.teams + 1)
         for attempt_idx in range(max_claim_attempts):
             if self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
                 return None, None, None
@@ -7109,7 +7140,7 @@ class ClubManager:
                 unreserved = [entry for entry in available if str(entry["area_id"]) not in self._selecting_areas]
                 if not unreserved:
                     unreserved = available
-                slice_len = max(1, len(unreserved) // max(1, self._settings.teams))
+                slice_len = max(1, len(unreserved) // max(1, len(self._teams)))
                 candidate_entries = list(unreserved[:min(8, slice_len)])
                 reserved_ids = {str(entry["area_id"]) for entry in candidate_entries}
                 self._selecting_areas.update(reserved_ids)
@@ -9220,6 +9251,8 @@ class ClubManager:
     def _on_discovery_turn(self, turn: _TeamDiscoveryTurn, handle: PipelineHandle) -> None:
         team = turn.team
         iteration = turn.iteration
+        with self._lock:
+            self._unstarted_teams.discard(team.team_id)
         if self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
             return
         can_claim_more = True
@@ -10426,7 +10459,7 @@ class ClubManager:
                     fut.result()
             else:
                 with PublicationThreadPoolExecutor(
-                    max_workers=min(len(ordered_groups), max(1, self._settings.teams)),
+                    max_workers=min(len(ordered_groups), max(1, len(self._teams))),
                     thread_name_prefix="irc-inbox",
                 ) as inbox_pool:
                     futs = [inbox_pool.submit(_settle_one_group, grp) for grp in ordered_groups]
@@ -10475,11 +10508,18 @@ class ClubManager:
                     stages=("analysis", "judging", "settled"),
                     fsync=False,
                 )
-                worker_count = max(1, self._settings.teams)
-                helper_workers = max(4, worker_count * 2)
+                worker_count = len(self._teams)
+                workers: dict[str, Any] = {"analysis_workers": worker_count, "judging_workers": worker_count}
+                helpers: PublicationThreadPoolExecutor
+                if self._settings.teams == AUTO:
+                    workers = {"slots": model_slots, "more_discovery": self._next_team_turn}
+                    helpers = CapacityExecutor(thread_name_prefix="irc-helper")
+                else:
+                    helpers = PublicationThreadPoolExecutor(
+                        max_workers=max(4, worker_count * 2), thread_name_prefix="irc-helper",
+                    )
                 pipeline = CooperatingStagePipeline(
-                    analysis_workers=worker_count,
-                    judging_workers=worker_count,
+                    **workers,
                     on_discovery=self._on_discovery_turn,
                     on_verify_refute=self._on_verify_refute_turn,
                     on_reanalysis=self._on_reanalysis_turn,
@@ -10490,10 +10530,7 @@ class ClubManager:
                     _TeamDiscoveryTurn(team=team, iteration=0)
                     for team in self._teams
                 ]
-                with PublicationThreadPoolExecutor(
-                    max_workers=helper_workers,
-                    thread_name_prefix="irc-helper",
-                ) as helper_pool:
+                with helpers as helper_pool:
                     self._helper_pool = helper_pool
                     try:
                         self._stage_transitions = pipeline.run(
@@ -10574,7 +10611,11 @@ class ClubManager:
                 int(summary["max_concurrent_inflight_observed"]),
                 self._budget.peak_inflight_calls,
             )
-            peak_observed = min(peak_observed, self._settings.max_concurrent_inflight_calls)
+            if self._settings.max_concurrent_inflight_calls != AUTO:
+                peak_observed = min(peak_observed, self._settings.max_concurrent_inflight_calls)
+            elif (dispatched := snapshot()) and dispatched["peak_calls"]:
+                # The club's own count includes calls that were still waiting for the dispatcher.
+                peak_observed = min(peak_observed, dispatched["peak_calls"])
 
             accounting = ClubCohortAccounting(
                 run_id=self._run_id,
@@ -10585,8 +10626,8 @@ class ClubManager:
                 cohort=COHORT_ID,
                 sast_blind=True,
                 leaked_sast_fields=self._scope.leaked_sast_fields,
-                teams_configured=self._settings.teams,
-                logical_participants_total=self._settings.logical_participants,
+                teams_configured=len(self._teams),
+                logical_participants_total=self._settings.participants_for(len(self._teams)),
                 max_concurrent_inflight_observed=peak_observed,
                 club_deadline_seconds=self._settings.club_deadline_seconds,
                 stage_stall_seconds=self._settings.stage_stall_seconds,
@@ -10642,6 +10683,7 @@ class ClubManager:
                 target_snapshot=self._scope.target_snapshot,
                 manifest_sha256=self._scope.manifest_sha256,
                 settings=self._settings,
+                teams=len(self._teams),
                 propositions_deduplicated=propositions_deduplicated,
             )
             timeline_doc = self._timeline.to_document(

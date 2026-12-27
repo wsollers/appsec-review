@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 from concurrent.futures import FIRST_EXCEPTION, wait
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 import threading
 import time
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 from appsec_review.config.remediation import RemediationValidationSettings, exact
 from appsec_review.container_runtime import BuildContainerExecutor, BuildProfile
@@ -56,6 +57,7 @@ from appsec_review.jobs.job_remediation_planning.patches import (
 )
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.capacity import CapacityExecutor, model_slots
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from .compiler import compare_build
@@ -90,7 +92,6 @@ CONSUMES = dedup_artifacts(
 TOPOLOGY = {"load": ("verify_inputs",), "assess": ("validate",), "acceptance": ("publish_handoff",)}
 STATIC_SCHEMA_ROOT = Path("docs") / "schemas" / "remediation-validation"
 POC_SCHEMA_ROOT = Path("docs") / "schemas" / "poc-generation"
-DEFAULT_MAX_WORKERS = 10
 ExecutorFactory = Callable[[UnitContext, BuildProfile], Any]
 
 
@@ -99,6 +100,16 @@ def _validate(context: Any, _result: Any) -> None:
             tuple(context.config.step(step).tasks) != tasks for step, tasks in TOPOLOGY.items()):
         raise ValueError("remediation validation topology does not match central configuration")
     RemediationValidationSettings.from_mapping(context.config.settings)
+
+
+@contextmanager
+def _lent(slot: threading.Semaphore) -> Iterator[None]:
+    """Give a held local tool slot to another finding until the block ends."""
+    slot.release()
+    try:
+        yield
+    finally:
+        slot.acquire()
 
 
 def _check(status: str, reason: str, artifact: Mapping[str, str] | None = None) -> dict[str, Any]:
@@ -220,10 +231,13 @@ def semantic_answer(value: Any, settings: RemediationValidationSettings, evidenc
 
 def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory | None = None,
               builds_factory: Callable[[Path], AcceptedBuilds] | None = None,
-              repository_root: Path | None = None, max_workers: int = DEFAULT_MAX_WORKERS) -> Job:
-    if isinstance(max_workers, bool) or not isinstance(max_workers, int):
+              repository_root: Path | None = None, max_workers: int | None = None) -> Job:
+    """``max_workers`` fixes the number of findings checked at once; None follows the shared dispatcher.
+
+    Either way ``steps.assess.workers`` bounds the findings that copy, patch, compile or run something.
+    """
+    if max_workers is not None and (isinstance(max_workers, bool) or not isinstance(max_workers, int)):
         raise ValueError("max_workers must be an integer")
-    configured_max_workers = max(1, max_workers)
 
     def repo(unit: UnitContext) -> Path:
         return Path(repository_root or unit.job.repository_root)
@@ -259,8 +273,9 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                 retryable=False,
             )
         unit.job.events.write("REMEDIATION_VALIDATION_INPUTS_VERIFIED", confirmed_count=len(planning["items"]),
-                              admitted_count=min(len(planning["items"]), configured.bounds.max_candidates),
-                              omitted_count=max(0, len(planning["items"]) - configured.bounds.max_candidates),
+                              admitted_count=configured.bounds.admitted(len(planning["items"])),
+                              omitted_count=len(planning["items"])
+                              - configured.bounds.admitted(len(planning["items"])),
                               proposal_count=sum(row["status"] == "proposal_generated" for row in planning["items"]))
         return {"artifact": write_json(unit, "inputs.json", {"review": review, "planning": planning,
                                                            "planning_handoff": reference}),
@@ -274,11 +289,12 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                      resolve_static_schemas: Callable[[], SchemaSet],
                      resolve_reviewer_guidance: Callable[[], tuple[str, str]],
                      poc_harnesses: Mapping[tuple[str, str, str], Mapping[str, Any]],
-                     deferred_events: list[tuple[str, Any]]) -> dict[str, Any]:
+                     deferred_events: list[tuple[str, Any]],
+                     tool_slot: threading.Semaphore) -> dict[str, Any]:
         root, review = unit.job.run_root, document["review"]
         row = {"finding": item["finding"], "status": Status.MANUAL_VALIDATION_REQUIRED.value,
                "validation": None, "reason": "validation_candidate_bound_reached", "gap_ids": []}
-        if index >= configured.bounds.max_candidates:
+        if index >= configured.bounds.admitted(len(document["planning"]["items"])):
             row["gap_ids"] = [f"remediation_validation:{item['finding']['claim_id']}:candidate_bound_reached"]
             return row
         if item["plan"] is None:
@@ -307,7 +323,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                                 receipts_dir, resolve_static_schemas=resolve_static_schemas,
                                 resolve_reviewer_guidance=resolve_reviewer_guidance,
                                 poc_harnesses=poc_harnesses,
-                                deferred_events=deferred_events)
+                                deferred_events=deferred_events, tool_slot=tool_slot)
         except PatchError as exc:
             result.update(status=Status.REJECTED.value, reason=f"patch_rejected:{str(exc)[:180]}")
             checks["patch_applicability"] = _check("failed", result["reason"])
@@ -339,7 +355,8 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                         receipts_dir: Path, *, resolve_static_schemas: Callable[[], SchemaSet],
                         resolve_reviewer_guidance: Callable[[], tuple[str, str]],
                         poc_harnesses: Mapping[tuple[str, str, str], Mapping[str, Any]],
-                        deferred_events: list[tuple[str, Any]]) -> None:
+                        deferred_events: list[tuple[str, Any]],
+                        tool_slot: threading.Semaphore) -> None:
         root = unit.job.run_root
         patch = parse_patch(read_bound_json(root, plan["patch"]), configured.bounds)
         context = read_bound_json(root, plan["provenance"]["source_context"])
@@ -458,14 +475,15 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
             if isinstance(unit.job.config.settings, Mapping)
             else None
         )
-        answer, receipt = run_model(
-            infer=infer or default_infer, profile=configured.reviewer, role="remediation_reviewer",
-            cell_id=f"remediation-reviewer:{finding['claim_id']}", guidance_text=role_text,
-            guidance_sha256=guidance_sha, task=task,
-            retrieve=_retrieve_source if configured.reviewer.max_queries > 0 else None,
-            bounds=validation_bounds, unit=unit,
-            response_remediation_attempts=rem_attempts,
-            validate=lambda value, ids=evidence_ids: semantic_answer(value, configured, ids))
+        with _lent(tool_slot):
+            answer, receipt = run_model(
+                infer=infer or default_infer, profile=configured.reviewer, role="remediation_reviewer",
+                cell_id=f"remediation-reviewer:{finding['claim_id']}", guidance_text=role_text,
+                guidance_sha256=guidance_sha, task=task,
+                retrieve=_retrieve_source if configured.reviewer.max_queries > 0 else None,
+                bounds=validation_bounds, unit=unit,
+                response_remediation_attempts=rem_attempts,
+                validate=lambda value, ids=evidence_ids: semantic_answer(value, configured, ids))
         deadline_gap = deadline_gap_id("remediation_validation", finding["claim_id"], receipt)
         semantic_ref = write_json(unit, f"{index}/semantic-review.json",
                                   {"receipt": receipt, "assessment": answer,
@@ -655,7 +673,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
 
         actionable_indices = [
             index for index, item in enumerate(items)
-            if index < configured.bounds.max_candidates and item["plan"] is not None
+            if index < configured.bounds.admitted(len(items)) and item["plan"] is not None
         ]
         proposal_indices = [
             index for index in actionable_indices
@@ -668,6 +686,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
         reviewer_guidance: tuple[str, str] | None = None
         poc_harnesses: Mapping[tuple[str, str, str], Mapping[str, Any]] = {}
         shared_lock = threading.Lock()
+        tool_slot = threading.BoundedSemaphore(max(1, int(unit.job.config.step("assess").workers)))
 
         if actionable_indices:
             remediation_schemas = SchemaSet(repo(unit) / SCHEMA_ROOT)
@@ -701,44 +720,34 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
             item: Mapping[str, Any],
         ) -> tuple[dict[str, Any], list[tuple[str, Any]], int, int]:
             assert remediation_schemas is not None
-            started = time.monotonic()
             deferred_events: list[tuple[str, Any]] = []
-            row = validate_one(
-                unit, index, item, document, builds, configured, receipts_dir,
-                remediation_schemas=remediation_schemas,
-                confirmed_list=confirmed_list,
-                resolve_static_schemas=_resolve_static_schemas,
-                resolve_reviewer_guidance=_resolve_reviewer_guidance,
-                poc_harnesses=poc_harnesses,
-                deferred_events=deferred_events,
-            )
+            with tool_slot:
+                started = time.monotonic()
+                row = validate_one(
+                    unit, index, item, document, builds, configured, receipts_dir,
+                    remediation_schemas=remediation_schemas,
+                    confirmed_list=confirmed_list,
+                    resolve_static_schemas=_resolve_static_schemas,
+                    resolve_reviewer_guidance=_resolve_reviewer_guidance,
+                    poc_harnesses=poc_harnesses,
+                    deferred_events=deferred_events,
+                    tool_slot=tool_slot,
+                )
             cand_dir = receipts_dir / str(index)
             output_bytes = (sum(path.stat().st_size for path in cand_dir.rglob("*") if path.is_file())
                             if cand_dir.is_dir() else 0)
             duration_ms = max(0, int((time.monotonic() - started) * 1000))
             return row, deferred_events, duration_ms, output_bytes
 
-        step_workers = 1
-        try:
-            step_workers = max(1, int(unit.job.config.step("assess").workers))
-        except (AttributeError, KeyError, TypeError, ValueError):
-            step_workers = 1
-        effective_max_workers = (
-            step_workers
-            if max_workers == DEFAULT_MAX_WORKERS and step_workers > 1
-            else configured_max_workers
-        )
         proposal_count = len(proposal_indices)
-        worker_count = max(1, min(proposal_count, effective_max_workers))
         actionable_outcomes: dict[int, tuple[dict[str, Any], list[tuple[str, Any]], int, int]] = {}
-        if proposal_count <= 1 or worker_count == 1:
+        if proposal_count <= 1 or (max_workers is not None and max_workers <= 1):
             for index in actionable_indices:
                 actionable_outcomes[index] = _run_actionable(index, items[index])
         else:
-            with PublicationThreadPoolExecutor(
-                max_workers=worker_count,
-                thread_name_prefix="remediation-validate",
-            ) as pool:
+            with (CapacityExecutor(model_slots, thread_name_prefix="remediation-validate") if max_workers is None
+                  else PublicationThreadPoolExecutor(max_workers=min(proposal_count, max_workers),
+                                                     thread_name_prefix="remediation-validate")) as pool:
                 futures = {
                     index: pool.submit(_run_actionable, index, items[index])
                     for index in actionable_indices
@@ -770,7 +779,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                 started = time.monotonic()
                 row = {"finding": item["finding"], "status": Status.MANUAL_VALIDATION_REQUIRED.value,
                        "validation": None, "reason": "validation_candidate_bound_reached", "gap_ids": []}
-                if index >= configured.bounds.max_candidates:
+                if index >= configured.bounds.admitted(len(items)):
                     row["gap_ids"] = [
                         f"remediation_validation:{item['finding']['claim_id']}:candidate_bound_reached"
                     ]

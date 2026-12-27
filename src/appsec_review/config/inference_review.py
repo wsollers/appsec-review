@@ -31,6 +31,7 @@ from appsec_review.review.scoring.risk_model import DEFAULT_MODEL_DOCUMENT, Dime
 from appsec_review.review.ship_block import ShipBlockSettings
 from appsec_review.review.slicing.registry import validate_names as validate_slice_strategies
 from appsec_review.config.attack_chains import AttackChainSettings
+from appsec_review.config.limits import CountOrAuto, parse_count_or_auto
 
 
 JOB_ID = "job_inference_security_review"
@@ -133,7 +134,7 @@ class RoundSettings:
 
 @dataclass(frozen=True, slots=True)
 class TeamSettings:
-    review_teams: int          # capacity only; never fingerprinted
+    review_teams: CountOrAuto  # capacity only; never fingerprinted
     red_per_team: int
     blue_per_team: int
     verifier_per_team: int
@@ -906,7 +907,7 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
     teams_value = _table(settings["teams"], field, {"review_teams", "red_per_team", "blue_per_team",
                                                     "verifier_per_team"})
     teams = TeamSettings(
-        review_teams=_int(teams_value["review_teams"], f"{field}.review_teams", 1, 64),
+        review_teams=parse_count_or_auto(teams_value["review_teams"], f"{field}.review_teams", 1, 64),
         red_per_team=_int(teams_value["red_per_team"], f"{field}.red_per_team", 1, 16),
         blue_per_team=_int(teams_value["blue_per_team"], f"{field}.blue_per_team", 0, 16),   # 0: refuter opt-in (v3 D8)
         verifier_per_team=_int(teams_value["verifier_per_team"], f"{field}.verifier_per_team", 1, 16),

@@ -1,9 +1,10 @@
 """Focused Wave 3 unit tests for PoC generation and remediation planning/validation (W3-6)."""
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import copy
 import hashlib
-import inspect
 import json
 from pathlib import Path
 import threading
@@ -210,14 +211,13 @@ def _projected_finding(
 
 
 # ---------------------------------------------------------------------------
-# 1. DU-15: Severity-first poc_candidates ordering & max_candidates = 96
+# 1. DU-15: Severity-first poc_candidates ordering before any max_candidates cap
 # ---------------------------------------------------------------------------
 
 
 def test_poc_candidates_sort_severity_first_before_max_candidates_cap(tmp_path: Path) -> None:
     cfg = load_config(REPO_ROOT / "appsec-review.toml", profile="dev", overlay="")
-    assert cfg.job("job_poc_generation").settings["max_candidates"] == 96
-    assert poc_job.DEFAULT_MAX_CANDIDATES == 96
+    assert cfg.job("job_poc_generation").settings["max_candidates"] == "all"
 
     raw_entries = [
         _poc_candidate_entry("0", state="confirmed"),  # low -> after critical/high/medium
@@ -744,16 +744,13 @@ def test_remediation_planning_admits_high_and_critical_supported_findings_cleanl
 
 
 # ---------------------------------------------------------------------------
-# 4. BN-W3-04 & DU-18: Worker scaling (10) + static_checked gaps + all profiles
+# 4. BN-W3-04 & DU-18: Reviewer calls follow the dispatcher, tools stay bounded + static_checked gaps
 # ---------------------------------------------------------------------------
 
 
-def test_remediation_validation_scales_to_10_workers_and_preserves_real_gaps(
+def test_remediation_validation_reviewers_follow_the_dispatcher_and_real_gaps_stay(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert validation_job.DEFAULT_MAX_WORKERS == 10
-    assert inspect.signature(build_validation_job).parameters["max_workers"].default == 10
-
     from tests.unit.job_remediation_validation.test_coverage_edges import _seed_env, _val_ctx
 
     scale_root = tmp_path / "run-scale12"
@@ -825,25 +822,33 @@ def test_remediation_validation_scales_to_10_workers_and_preserves_real_gaps(
     acc12 = AcceptedHandoff(REMEDIATION_PLANNING_JOB, p12_hdoc, p12_href["sha256"], p12_href["path"])
     monkeypatch.setattr(validation_inputs, "accepted_handoff", lambda _r, _j: acc12)
     env = SimpleNamespace(root=scale_root, builds=builds12)
-    observed_max_workers: list[int] = []
-    active = 0
-    peak = 0
+    active = {"reviewer": 0, "tool": 0}
+    peak = {"reviewer": 0, "tool": 0}
     lock = threading.Lock()
-    real_pool = validation_job.PublicationThreadPoolExecutor
 
-    class SpyPool(real_pool):
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            observed_max_workers.append(int(kwargs["max_workers"]))
-            super().__init__(*args, **kwargs)
+    @contextmanager
+    def counted(kind: str) -> Iterator[None]:
+        with lock:
+            active[kind] += 1
+            peak[kind] = max(peak[kind], active[kind])
+        try:
+            yield
+        finally:
+            with lock:
+                active[kind] -= 1
+
+    all_reviewers_waiting = threading.Barrier(12)
+
+    class CountingExecutor(support.Executor):
+        def execute(self, argv: Any, **kwargs: Any) -> Any:
+            with counted("tool"):
+                time.sleep(0.01)
+                return super().execute(argv, **kwargs)
 
     def concurrent_reviewer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
-        nonlocal active, peak
         del timeout_seconds
-        with lock:
-            active += 1
-            peak = max(peak, active)
-        try:
-            time.sleep(0.02)
+        with counted("reviewer"):
+            all_reviewers_waiting.wait(timeout=8)
             rel = req.task_input["task"]["accepted_evidence"][0]["relation_id"]
             return ModelResult(
                 {
@@ -858,21 +863,28 @@ def test_remediation_validation_scales_to_10_workers_and_preserves_real_gaps(
                 input_tokens=20,
                 output_tokens=20,
             )
-        finally:
-            with lock:
-                active -= 1
 
-    monkeypatch.setattr(validation_job, "PublicationThreadPoolExecutor", SpyPool)
+    monkeypatch.setattr(validation_job, "model_slots", lambda _live, _waiting: 12)
     job = build_validation_job(
         infer=concurrent_reviewer,
-        executor_factory=lambda _u, _p: support.Executor(codes=(0, 0)),
+        executor_factory=lambda _u, _p: CountingExecutor(codes=(0, 0)),
         builds_factory=lambda _r: env.builds,
         repository_root=REPO_ROOT,
     )
-    res = job.execute(_val_ctx(env.root, support.validation_settings(), "att-scale10"))
+    res = job.execute(
+        _job_ctx(
+            env.root,
+            REMEDIATION_VALIDATION_JOB,
+            "remediation_validation",
+            validation_job.TOPOLOGY,
+            support.validation_settings(max_candidates="all"),
+            "att-scale12",
+            assess_workers=2,
+        )
+    )
     assert not res["failed_units"], res
-    assert observed_max_workers == [10]
-    assert peak > 1
+    assert peak["reviewer"] == 12
+    assert 1 <= peak["tool"] <= 2
 
     env_gap = _seed_env(tmp_path / "unavail", monkeypatch, candidate_count=1)
     job_unavail = build_validation_job(
@@ -894,7 +906,7 @@ def test_load_config_validates_poc_and_remediation_settings_across_all_profiles(
 
     cfg = load_config(REPO_ROOT / "appsec-review.toml", profile=profile_name, overlay="")
     poc_cfg = PocGenerationSettings.from_mapping(cfg.job("job_poc_generation").settings)
-    assert poc_cfg.max_candidates == 96
+    assert poc_cfg.max_candidates == "all"
 
     rem_plan_cfg = RemediationPlanningSettings.from_mapping(cfg.job("job_remediation_planning").settings)
     assert rem_plan_cfg.enabled is True

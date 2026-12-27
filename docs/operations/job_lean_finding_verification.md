@@ -758,7 +758,7 @@ flowchart LR
    (`ctx.read_json_inputs(...)`, `ctx.iter_jsonl_inputs(...)`, `ctx.dir_inputs(...)`).
 2. When upstream formalization is `not_applicable`, short-circuit candidate dispatch so `acceptance`
    publishes a schema-valid `not_applicable` summary (`ProducerStatus.NOT_APPLICABLE`) with zero
-   model or container calls. Otherwise, select up to `max_candidates = 64` findings deterministically
+   model or container calls. Otherwise, select the findings (`max_candidates`, `"all"` by default) deterministically
    and intersect their resolved source paths and line spans against `lean_formalization_coverage`,
    partitioning out-of-scope items (`Excluded`, `Unsupported`, or unmodeled spans) immediately as
    `unmodeled_scope` (`proof_strength = "NONE"`, `correspondence_status = "UNMODELED"`).

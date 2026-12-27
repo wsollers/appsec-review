@@ -666,6 +666,9 @@ def test_dossier_renderer_retains_timeout_gap_when_a_later_attempt_gets_more_tim
     (("jobs", "job_review_prioritization", "settings", "syntax_metrics_reservation", "io_slots"), 0, 1, "execution"),
     (("runtime", "operation_sample_interval_seconds"), 0, 0.25, "execution"),
     (("orchestration", "dagster", "pools", "cpp_analysis"), 1, 4, "execution"),
+    (("jobs", "job_independent_review_club", "settings", "concurrency", "max_concurrent_inflight_calls"),
+     8, "auto", "execution"),
+    (("jobs", "job_inference_security_review", "settings", "teams", "review_teams"), 7, "auto", "execution"),
 ])
 def test_extended_tuning_types_and_categories(path, old, new, category):
     before = {}
@@ -827,6 +830,8 @@ def test_shipped_resolved_config_supports_operational_settings_including_seeded_
             node[leaf] = current[1:]
         elif setting.value_type == "positive_integer_or_all":
             node[leaf] = 256 if current == "all" else "all"
+        elif setting.value_type == "positive_integer_or_auto":
+            node[leaf] = 7 if current == "auto" else "auto"
         elif setting.value_type.endswith("integer"):
             node[leaf] = int(current) + 1
         else:

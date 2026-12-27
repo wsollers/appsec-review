@@ -381,12 +381,13 @@ def test_package_budget_profile_selection_preserves_other_safeguards(profile, ex
     assert review.budgets.budget_team_packages == expected
     assert json.loads(config.resolved_json)["jobs"][JOB]["settings"]["budgets"]["budget_team_packages"] == expected
     production = expected == "all"
-    assert review.teams == replace(_review(dev).teams, review_teams=7 if production else 3)
+    teams = "auto" if profile == "copilot-dev" else 7 if production else 3
+    assert review.teams == replace(_review(dev).teams, review_teams=teams)
     assert review.rounds == replace(_review(dev).rounds, max_active_claims=1000 if production else 10000)
     assert review.lanes == replace(_review(dev).lanes, exploration_enabled=production,
                                    exploration_reserve=20 if production else 1)
     resolved = json.loads(config.resolved_json)["jobs"][JOB]["settings"]
-    assert resolved["teams"]["review_teams"] == (7 if production else 3)
+    assert resolved["teams"]["review_teams"] == teams
     assert resolved["rounds"]["max_active_claims"] == (1000 if production else 10000)
     assert review.retry == _review(dev).retry
     assert config.dagster.pool_limits == dev.dagster.pool_limits

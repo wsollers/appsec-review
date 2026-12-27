@@ -24,7 +24,7 @@ from .inference_settings import InferenceSettings, parse_inference_settings
 from .timeouts import TimeoutSettings, apply_shared_timeouts, names_timeout_class, parse_timeouts
 from .turn_limits import TurnLimitSettings, parse_turn_limits
 from .capacity import CapacitySettings, parse_capacity
-from .limits import parse_count_limit
+from .limits import parse_count_limit, parse_count_or_auto
 from .exclusions import (
     INVENTORY_FILE_BYTES_DEFAULT, PathExclusions, asset_class_rules, global_exclusions,
     inventory_max_file_bytes, job_exclusions,
@@ -1009,11 +1009,15 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                              ", ".join(sorted(f"{field}.{key}" if field else str(key) for key in unknown)))
         return value
 
-    def typed(values: Mapping[str, Any], field: str, kinds: Mapping[str, type], counts: tuple[str, ...] = ()) -> list[str]:
-        table(values, field, {*kinds, *counts})
+    def typed(values: Mapping[str, Any], field: str, kinds: Mapping[str, type], counts: tuple[str, ...] = (),
+              auto: tuple[str, ...] = ()) -> list[str]:
+        table(values, field, {*kinds, *counts, *auto})
         for key, value in values.items():
             if key in counts:
                 parse_count_limit(value, f"configuration profile {field}.{key}")
+                continue
+            if key in auto:
+                parse_count_or_auto(value, f"configuration profile {field}.{key}")
                 continue
             kind = kinds[key]
             if kind is int and names_timeout_class(field.split(".")[1] if "." in field else "", key, value):
@@ -1072,7 +1076,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             settings = table(job["settings"], f"{field}.settings", {"models", *PROFILE_SOURCE_ONLY_KEYS})
             scalars = {key: value for key, value in settings.items() if key != "models"}
             if scalars:
-                keys += typed(scalars, f"{field}.settings", PROFILE_SOURCE_ONLY_KEYS)
+                keys += typed(scalars, f"{field}.settings", PROFILE_SOURCE_ONLY_KEYS, auto=("parallel_findings",))
             if "models" in settings:
                 for name, model in table(settings["models"], f"{field}.settings.models", {"default"}).items():
                     keys += typed(model, f"{field}.settings.models.{name}", PROFILE_REVIEW_MODEL_KEYS)
@@ -1123,7 +1127,9 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                 keys += typed({"enabled": settings["enabled"]}, f"{field}.settings", {"enabled": bool})
             for int_key in ("max_candidates", "max_excerpt_lines", "formulation_workers", "workers", "total_seconds"):
                 if int_key in settings:
-                    keys += typed({int_key: settings[int_key]}, f"{field}.settings", {int_key: int})
+                    keys += typed({int_key: settings[int_key]}, f"{field}.settings", {int_key: int},
+                                  counts=("max_candidates",) if int_key == "max_candidates" else (),
+                                  auto=("formulation_workers",) if int_key == "formulation_workers" else ())
                     if settings[int_key] == 0:
                         raise ValueError(f"configuration profile {field}.settings.{int_key} must be >= 1")
             if "models" in settings:
@@ -1161,9 +1167,9 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                 f"{field}.settings",
                 {"enabled", "teams", "deadlines", "concurrency", "coordination", "models", "roles", "budgets"},
             )
-            for scalar_key, scalar_type in (("enabled", bool), ("teams", int)):
-                if scalar_key in settings:
-                    keys += typed({scalar_key: settings[scalar_key]}, f"{field}.settings", {scalar_key: scalar_type})
+            scalars = {key: settings[key] for key in ("enabled", "teams") if key in settings}
+            if scalars:
+                keys += typed(scalars, f"{field}.settings", {"enabled": bool}, auto=("teams",))
             if "deadlines" in settings:
                 keys += typed(
                     settings["deadlines"],
@@ -1175,7 +1181,8 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                 keys += typed(
                     settings["concurrency"],
                     f"{field}.settings.concurrency",
-                    {"max_concurrent_inflight_calls": int},
+                    {},
+                    auto=("max_concurrent_inflight_calls",),
                 )
             if "coordination" in settings:
                 keys += typed(
@@ -1244,7 +1251,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             from appsec_review.review.red_discovery import _CEILINGS as _RED_CEILINGS
             keys += typed(settings["red_output"], f"{field}.settings.red_output", {k: int for k in _RED_CEILINGS})
         if "teams" in settings:
-            keys += typed(settings["teams"], f"{field}.settings.teams", {"review_teams": int})
+            keys += typed(settings["teams"], f"{field}.settings.teams", {}, auto=("review_teams",))
         if "rounds" in settings:
             keys += typed(
                 settings["rounds"],
@@ -1508,8 +1515,7 @@ def overlay_capacity_keys(document: object) -> tuple[str, ...]:
             settings = table(job["settings"], f"jobs.{JOB_ID}.settings", {"teams", "result_cache"})
             if "teams" in settings:
                 teams = table(settings["teams"], f"jobs.{JOB_ID}.settings.teams", {"review_teams"})
-                if type(teams["review_teams"]) is not int:
-                    raise ValueError("configuration overlay review_teams must be an integer")
+                parse_count_or_auto(teams["review_teams"], "configuration overlay review_teams", 1, 64)
                 keys.append(f"jobs.{JOB_ID}.settings.teams.review_teams")
             if "result_cache" in settings:
                 cache = table(settings["result_cache"], f"jobs.{JOB_ID}.settings.result_cache",
@@ -1520,8 +1526,8 @@ def overlay_capacity_keys(document: object) -> tuple[str, ...]:
             csettings = table(cjob["settings"], "jobs.job_independent_review_club.settings", {"concurrency"})
             conc = table(csettings["concurrency"], "jobs.job_independent_review_club.settings.concurrency",
                          {"max_concurrent_inflight_calls"})
-            if type(conc["max_concurrent_inflight_calls"]) is not int:
-                raise ValueError("configuration overlay max_concurrent_inflight_calls must be an integer")
+            parse_count_or_auto(conc["max_concurrent_inflight_calls"],
+                                "configuration overlay max_concurrent_inflight_calls", 1, 32)
             keys.append("jobs.job_independent_review_club.settings.concurrency.max_concurrent_inflight_calls")
     if "orchestration" in root:
         orchestration = table(root["orchestration"], "orchestration", {"dagster"})

@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import threading
 
 import jsonschema
 import pytest
@@ -250,6 +251,21 @@ def test_an_outage_stops_the_questions_and_not_the_run(tmp_path: Path) -> None:
     assert len(model.requests) == 2 and summary["gap_codes"] == {"not_asked": 7, "provider_error": 2}
 
 
+def test_auto_asks_as_many_at_once_as_the_dispatcher_allows(tmp_path: Path) -> None:
+    events = [proposed(claim(f"claim-{n}", f"Statement number {n}.")) for n in range(10)]
+    runs = Runs(tmp_path, parallel_findings="auto").source().review(events)
+    all_asked = threading.Barrier(10)
+
+    class AllAtOnce(Script):
+        def __call__(self, request, *, timeout_seconds):
+            all_asked.wait(timeout=8)
+            return super().__call__(request, timeout_seconds=timeout_seconds)
+
+    _outcome, summary = runs.judge(AllAtOnce(lambda _request: final("cannot_tell")))
+
+    assert summary["counts"]["judged"] == 10 and summary["counts"]["gaps"] == 0
+
+
 def test_switched_off_it_asks_nothing(tmp_path: Path) -> None:
     runs = Runs(tmp_path, enabled=False).source().review()
     model = Script({})
@@ -271,6 +287,13 @@ def test_a_profile_can_switch_it_off_and_size_it(tmp_path: Path) -> None:
     settings = load_config(tmp_path / "appsec-review.toml", profile="prod").job(JOB).typed_settings
     assert (settings.enabled, settings.parallel_findings, settings.finding_timeout_seconds, settings.model.model) == (
         False, 3, 900, "other-model")
+
+    layer.write_text(table + "parallel_findings = \"auto\"\n", encoding="utf-8")
+    assert load_config(tmp_path / "appsec-review.toml", profile="prod").job(JOB).typed_settings.parallel_findings == "auto"
+
+    layer.write_text(table + "parallel_findings = \"many\"\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="parallel_findings"):
+        load_config(tmp_path / "appsec-review.toml", profile="prod")
 
     layer.write_text(table + "max_window_lines = 10\n", encoding="utf-8")
     with pytest.raises(ValueError, match="max_window_lines"):

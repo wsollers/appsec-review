@@ -108,7 +108,7 @@ def test_copilot_prod_opus_5_6_profile_sizing_preflight_and_operator_parity() ->
     assert semantic_settings_sha256(dev_isr) == EXPECTED_DEFAULT_SEMANTIC_SHA256
     dev_lean = dev_cfg.job("job_lean_finding_verification").typed_settings
     assert isinstance(dev_lean, LeanFindingVerificationSettings)
-    assert dev_lean.max_candidates == 64
+    assert dev_lean.max_candidates == "all"
 
     nh_cfg = load_config(REPO_ROOT / "appsec-review.toml", profile="copilot-prod-neon-hydrogen", overlay="")
     nh_lean = nh_cfg.job("job_lean_finding_verification").typed_settings

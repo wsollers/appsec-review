@@ -26,7 +26,7 @@ explicit configuration fields, never inferred from model names.
 | --- | --- | --- | --- | --- | --- |
 | `enabled` | `bool` | `true` / `false` | `true` (`false` in `fast-triage`) | `true` (`false` in `copilot-fast-triage`) | Controls scheduling in `wave1_review` and direct `start` / `resume` |
 | `sast_blind` | `bool` | must be `true` | `true` | `true` | Fails closed (`ValueError`) if set to `false` |
-| `teams` | `int` (teams) | `1..16` | `2` (`9` logical participants) | `6` (`25` participants) in `copilot-prod-neon` & `copilot-prod-hybrid`; `4` (`17` participants) in the eight single-family/legacy `copilot-*` profiles | `logical_participants = managers_per_club + teams * (leads_per_team + reviewers_per_team + blue_per_team)` |
+| `teams` | `"auto"` or `int` (teams) | `"auto"`, `1..16` | `2` (`9` logical participants) | `6` (`25` participants) in `copilot-prod-neon` & `copilot-prod-hybrid`; `4` (`17` participants) in the eight single-family/legacy `copilot-*` profiles | `logical_participants = managers_per_club + teams * (leads_per_team + reviewers_per_team + blue_per_team)` |
 | `team_composition.leads_per_team` | `int` | `1..1` | `1` | `1` | Fixed 1 `club_team_lead` per team (Turn-0 `select_and_frame_area` routes to `models.astra` when configured) |
 | `team_composition.reviewers_per_team` | `int` | `2..2` | `2` | `2` | Fixed 1 `club_outside_in_reviewer` + 1 `club_inside_out_reviewer` |
 | `team_composition.blue_per_team` | `int` | `1..1` | `1` | `1` | Fixed 1 `club_blue_challenger` per team (no veto) |
@@ -34,7 +34,7 @@ explicit configuration fields, never inferred from model names.
 | `deadlines.stage_stall_seconds` | [shared timeout](job-tuning.md#shared-timeouts) or `int` (seconds) | `60..604800`, or `0` = off | `"stage_stall"` (`7200`) | same | The club ends when no model call has been answered for this long. Every answer starts the time again, so a club that keeps working is never stopped |
 | `deadlines.club_deadline_seconds` | `int` (seconds) | `60..86400`, or `0` = off | `0` | `0` | An optional cap on the total time of the attempt. One of the two must be above 0 |
 | `deadlines.worker_assignment_timeout_seconds` | `int` (seconds) | `10..3600`, below `stage_stall_seconds` | `1200` | `1200` | Limit of one assignment, which is several model calls. Shortened to the time the club has left |
-| `concurrency.max_concurrent_inflight_calls` | `int` (calls) | `1..32` | `4` | `4` (`14` in `copilot-prod-neon` / `copilot-prod-hybrid`, split across per-model Neon `8` / Astra `6` semaphores acquired before the global semaphore) | Capacity-only bound; stripped from `semantic_club_settings_sha256` |
+| `concurrency.max_concurrent_inflight_calls` | `"auto"` or `int` (calls) | `"auto"`, `1..32` | `4` | `4` (`"auto"` in `copilot-dev`; `14` in `copilot-prod-neon` / `copilot-prod-hybrid`, split across per-model Neon `8` / Astra `6` semaphores acquired before the global semaphore) | Capacity-only bound; stripped from `semantic_club_settings_sha256` |
 | `coordination.max_areas_per_run` | `"all"` or `int` (areas) | `"all"`, `>= 1` | `"all"` | `"all"` | `"all"` puts every eligible area on the board and teams claim areas until none is left; a number caps the board and records the areas left out. A coverage setting: it can be changed on a continued run as long as the club has no accepted result |
 | `coordination.max_peer_exchanges_per_area` | `int` (rounds) | `0..4` | post-seal peer cap | post-seal peer cap | Bounded `team_inbox` exchanges per area after both readings seal |
 | `coordination.max_cross_team_questions_per_team` | `int` (questions) | `0..8` | cross-team cap | cross-team cap | Bounded SAST-blind `cross_team_inbox` boundary questions and settled replies per team and area |
@@ -62,6 +62,10 @@ capacity overlay freeze into `runs/<run-id>/data/configuration/resolved.json` (p
 `deadlines`, `coordination`, `models`, `roles`, or `budgets` alters `semantic_club_settings_sha256`
 and invalidates whole-job reuse on fresh runs; changing `max_concurrent_inflight_calls` adjusts
 in-flight execution concurrency without changing the semantic contract.
+
+With `"auto"` the [shared dispatcher](job-tuning.md#how-many-calls-and-workers-run-at-once) decides both.
+The club then has no call semaphore of its own, and adds a team whenever capacity is free and an area is
+waiting. The number of teams that really worked is in `teams_configured` of the metrics document.
 
 ## Profile overrides and benchmark parity guidance
 
@@ -158,8 +162,8 @@ Serialized by `ClubCohortAccounting` (`src/appsec_review/review/independent_club
 | `run_id`, `attempt_id`, `target_snapshot`, `manifest_sha256`, `read_view_sha256` | strings / 64-hex digests | Must match `current/status.json` (`appsec-review/instance-status/1`), `INDEX_MANIFEST` (`appsec-review/retrieval-manifest/2`), and the non-SAST `IndexSelection` view identity |
 | `cohort` | `"independent_review_club"` | Attribution cohort key across downstream verification and scorecards |
 | `sast_blind`, `leaked_sast_fields` | `bool`, `list[str]` | Must be `true` and `[]`; any non-empty `leaked_sast_fields` invalidates blind-discovery credit |
-| `teams_configured`, `logical_participants_total` | `int`, `int` | Configured `teams` (`2`, `4`, or `6`) and `1 + 4 * teams` logical actors |
-| `max_concurrent_inflight_observed` | `int` | Peak simultaneous in-flight model calls observed (`<= max_concurrent_inflight_calls`) |
+| `teams_configured`, `logical_participants_total` | `int`, `int` | Configured `teams`, or with `"auto"` the number of teams that were started, and `1 + 4 * teams` logical actors |
+| `max_concurrent_inflight_observed` | `int` | Peak simultaneous in-flight model calls observed (`<= max_concurrent_inflight_calls` when that is a number) |
 | `club_deadline_seconds`, `stage_stall_seconds`, `club_elapsed_ms`, `deadline_expired` | `int`, `int`, `int`, `bool` | `deadline_expired = true` means that nothing finished for `stage_stall_seconds`, or that a total cap above 0 was reached. It explains `expired_post_deadline_skips` and `areas_uncovered` |
 | `eligible_components_total`, `untagged_first_party_components_total`, `withheld_non_blind_components` | `int`, `int`, `int` | Board intake partition: `untagged_first_party_components_total <= eligible_components_total`; withheld components never enter `areas_available` |
 | `areas_available`, `areas_claimed`, `areas_closed`, `areas_uncovered`, `area_claim_collisions` | `int` | `areas_claimed + areas_uncovered == areas_available`; `areas_closed / areas_claimed` is completion of claimed work, whereas `areas_uncovered` is unreviewed coverage debt, never clean code |

@@ -3,7 +3,7 @@
 All tunables are explicit, range-checked, and frozen in the run manifest without inferring team
 counts from model names. ``max_concurrent_inflight_calls`` is a capacity bound (stripped from
 :func:`semantic_club_settings_sha256`), whereas ``teams``, composition, deadlines, model
-assignments, and SAST-blindness are semantic.
+assignments, and SAST-blindness are semantic. ``auto`` for either count follows free capacity.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import re
 from types import MappingProxyType
 from typing import Any
 
-from appsec_review.config.limits import CountLimit, parse_count_limit
+from appsec_review.config.limits import CountLimit, CountOrAuto, parse_count_limit, parse_count_or_auto
 from appsec_review.review.independent_club import JOB_ID
 from appsec_review.review.models import Role
 
@@ -108,14 +108,14 @@ class IndependentClubBudgetSettings:
 class IndependentClubSettings:
     enabled: bool
     sast_blind: bool
-    teams: int
+    teams: CountOrAuto
     leads_per_team: int
     reviewers_per_team: int
     blue_per_team: int
     managers_per_club: int
     club_deadline_seconds: int
     worker_assignment_timeout_seconds: int
-    max_concurrent_inflight_calls: int
+    max_concurrent_inflight_calls: CountOrAuto
     max_areas_per_run: CountLimit
     max_peer_exchanges_per_area: int
     max_cross_team_questions_per_team: int
@@ -132,9 +132,9 @@ class IndependentClubSettings:
         if type(self.max_reanalysis_bounces) is not int or not 0 <= self.max_reanalysis_bounces <= 4:
             raise ValueError(f"{_PREFIX}.coordination.max_reanalysis_bounces must be an integer between 0 and 4")
 
-    @property
-    def logical_participants(self) -> int:
-        return self.managers_per_club + self.teams * (
+    def participants_for(self, teams: int) -> int:
+        """Managers plus the members of ``teams`` teams; with ``auto`` only the club knows the number."""
+        return self.managers_per_club + teams * (
             self.leads_per_team + self.reviewers_per_team + self.blue_per_team
         )
 
@@ -228,7 +228,7 @@ def parse_independent_club_settings(raw: Mapping[str, Any]) -> IndependentClubSe
     sast_blind = _bool(table.get("sast_blind", True), f"{_PREFIX}.sast_blind")
     if not sast_blind:
         raise ValueError(f"{_PREFIX}.sast_blind must remain true for Independent Review Club")
-    teams = _int(table["teams"], f"{_PREFIX}.teams", 1, 16)
+    teams = parse_count_or_auto(table["teams"], f"{_PREFIX}.teams", 1, 16)
 
     comp = _table(
         table["team_composition"],
@@ -265,8 +265,8 @@ def parse_independent_club_settings(raw: Mapping[str, Any]) -> IndependentClubSe
         raise ValueError("worker_assignment_timeout_seconds must be shorter than stage_stall_seconds")
 
     conc = _table(table["concurrency"], f"{_PREFIX}.concurrency", {"max_concurrent_inflight_calls"})
-    max_inflight = _int(conc["max_concurrent_inflight_calls"],
-                        f"{_PREFIX}.concurrency.max_concurrent_inflight_calls", 1, 32)
+    max_inflight = parse_count_or_auto(conc["max_concurrent_inflight_calls"],
+                                       f"{_PREFIX}.concurrency.max_concurrent_inflight_calls", 1, 32)
 
     coord = _table(
         table["coordination"],
