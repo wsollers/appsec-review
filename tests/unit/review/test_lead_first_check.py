@@ -239,9 +239,11 @@ def test_answers_are_kept_when_the_step_is_interrupted(tmp_path: Path) -> None:
     shared = _shared(tmp_path)
     leads = [_lead(f"lead-{number}") for number in range(6)]
     good = _Model(lambda *_args: "does_not_look_real")
+    lost: list[Any] = []
 
     def interrupted(request: Any, *, timeout_seconds: int) -> ModelResult:
         if len(good.asked) == 2:
+            lost.append(request)
             raise KeyboardInterrupt
         return good(request, timeout_seconds=timeout_seconds)
 
@@ -252,6 +254,7 @@ def test_answers_are_kept_when_the_step_is_interrupted(tmp_path: Path) -> None:
         outcome = _run(leads, rerun, batch_size=2, shared=shared)
 
     assert [lead_ids for _stage, lead_ids in rerun.asked] == [("lead-4", "lead-5")]
+    assert rerun.requests == lost       # the same request again, so an answer that was already paid for is found
     assert outcome.document["counts"]["reused_from_cache"] == 4
     assert Counter(_states(outcome).values()) == {"does_not_look_real": 4, "looks_real": 2}
 

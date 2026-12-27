@@ -59,6 +59,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [Profile-data ingestion](profile-data.md) | scanners and evidence collection | current |
 | [Python and retrieval architecture](python-and-retrieval.md) | runtime interchange | current |
 | [Hosted querying and indexing skills architecture](querying-and-indexing-skills.md) | code intelligence | current |
+| [Reachability core](reachability-core.md) | scanners and evidence collection | current |
 | [Red discovery output contract](red-discovery-output.md) | review inference and guidance | current |
 | [Reporting and metrics](reporting-and-metrics.md) | reporting and metrics | current |
 | [Retrieval surfaces: tools, MCP, review cells, and skills](retrieval-surfaces.md) | code intelligence | current |

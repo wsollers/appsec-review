@@ -3863,6 +3863,18 @@ max_context_lines = 400
 model_profile = "first_check"
 batch_size = 20
 
+# Questions to the small model about reachability answers that stayed "unknown" (review/reach_judgments.py), for items in
+# scope only: does this function hand untrusted input on, can this call happen. A yes keeps an item in with the basis
+# "model_judged". A no counts only when a second, independent answer agrees and both cite source lines; everything else
+# leaves the item unknown and in scope. max_function_lines: a longer function is shown in part, and a no about it doesn't
+# count. outage_fallback_model as above; "" = none, and unanswered questions leave their items in scope.
+[jobs.job_inference_security_review.settings.reach_judgments]
+enabled = true
+batch_size = 10
+model_profile = "first_check"
+max_function_lines = 400
+outage_fallback_model = ""
+
 [jobs.job_inference_security_review.settings.triage]
 enabled = true
 batch_size = 20

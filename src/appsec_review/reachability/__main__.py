@@ -1,0 +1,84 @@
+"""Command line. ``export`` turns CodeQL result tables into an export and ``load`` turns an export into a store.
+``summary``, ``query`` and ``pairs`` only read stores."""
+from __future__ import annotations
+
+import argparse
+from collections.abc import Iterator
+import json
+from pathlib import Path
+import sys
+from typing import Any
+
+from .export import load_export
+from .query import query, query_pairs
+from .store import Program
+from .sweep import sweep
+from .tables import build_export
+
+
+def _lines(path: Path) -> Iterator[dict[str, Any]]:
+    with path.open(encoding="utf-8") as stream:
+        for line in stream:
+            if line.strip():
+                yield json.loads(line)
+
+
+def main(arguments: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m appsec_review.reachability", description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, text in (("summary", "counts of the stores and of the pass"), ("query", "answer a file of items"),
+                       ("pairs", "answer a file of function pairs")):
+        command = commands.add_parser(name, help=text)
+        command.add_argument("--store", type=Path, action="append", required=True, help="one per build")
+        if name != "pairs":
+            command.add_argument("--cache", type=Path, help="folder that keeps finished passes")
+        if name != "summary":
+            command.add_argument("--items", type=Path, required=True, help="JSON lines")
+            command.add_argument("--output", type=Path, required=True, help="JSON lines")
+    command = commands.add_parser("export", help="write the export of a CodeQL database's result tables")
+    command.add_argument("--results", type=Path, required=True, help="folder with QUERY.RESULTSET.csv and QUERY.json")
+    command.add_argument("--source-root", type=Path, required=True, help="the reviewed source")
+    command.add_argument("--source-files", type=Path, help="text file with one reviewed file per line; default: all files")
+    command.add_argument("--compile-list", type=Path, action="append", default=[],
+                         help="what the build compiles: compile_commands.json or a text file with one path per line; may be repeated")
+    command.add_argument("--database-sha256", required=True, help="identity of the database")
+    command.add_argument("--windows-paths", action="store_true", help="upper and lower case mean the same file")
+    command.add_argument("--output", type=Path, required=True, help="new folder")
+    command = commands.add_parser("load", help="write the store of an export")
+    command.add_argument("--export", type=Path, required=True)
+    command.add_argument("--build", required=True, help="name of the build")
+    command.add_argument("--windows-paths", action="store_true", help="upper and lower case mean the same file")
+    command.add_argument("--output", type=Path, required=True, help="new file")
+    options = parser.parse_args(arguments)
+
+    def progress(phase: str, done: int) -> None:
+        print(f"{phase} {done}", file=sys.stderr)
+
+    metrics: Any
+    try:
+        if options.command == "summary":
+            metrics = []
+            for path in options.store:
+                with Program(path) as program:
+                    metrics.append({**program.meta, **sweep(program, options.cache, progress).metrics})
+        elif options.command == "export":
+            files = options.source_files and options.source_files.read_text(encoding="utf-8").splitlines()
+            metrics = build_export(options.results, options.output, database_sha256=options.database_sha256,
+                                   source_root=options.source_root, source_files=files or None, compile_lists=options.compile_list,
+                                   windows_paths=options.windows_paths, progress=progress)
+        elif options.command == "load":
+            metrics = load_export(options.export, options.output, build=options.build,
+                                  windows_paths=options.windows_paths, progress=progress)
+        elif options.command == "query":
+            metrics = query(options.store, _lines(options.items), options.output, cache=options.cache, progress=progress)
+        else:
+            metrics = query_pairs(options.store, _lines(options.items), options.output, progress=progress)
+    except (ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(metrics, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
