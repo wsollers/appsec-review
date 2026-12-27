@@ -202,6 +202,71 @@ def test_a_line_only_step_makes_the_path_inexact_and_ineligible() -> None:
     assert result.coverage_for("dataflow_path").status is c.Coverage.PARTIAL
 
 
+def _relink(exports: dict[str, dict[str, Any]], links: list[tuple[int, int]]) -> None:
+    """Replace the edges of the getenv flow. Node 0 is its source and node 1 its sink operand; the rest are lines."""
+    rows = _rows(exports["path_edges"])
+    flow = [row for row in rows if (row["source_start_line"], row["source_start_column"]) == (55, 16)]
+    froms = {tuple(row[f"from_{name}"] for name in SPAN) for row in flow}
+    tos = {tuple(row[f"to_{name}"] for name in SPAN) for row in flow}
+    [first], [last] = froms - tos, tos - froms
+
+    def span(node: int) -> tuple:
+        return first if node == 0 else last if node == 1 else (first[0], node, 1, node, 2)
+
+    template = flow[0]
+    _set_rows(exports["path_edges"], [row for row in rows if row not in flow] + [
+        {**template, **dict(zip((f"from_{name}" for name in SPAN), span(start))),
+         **dict(zip((f"to_{name}" for name in SPAN), span(end))), "edge_kind": "local"} for start, end in links])
+
+
+def _environment_hops(result) -> list[int]:
+    return sorted(fact.payload["result"]["hop_count"] for fact in _family(result, "dataflow_path")
+                  if fact.payload["result"]["source"]["source_class"] == "environment")
+
+
+SPAN = ("path", "start_line", "start_column", "end_line", "end_column")
+
+
+def test_a_sink_with_an_edge_to_its_own_location_still_ends_the_path() -> None:
+    exports = _exports()
+    _relink(exports, [(0, 10), (10, 10), (10, 1), (1, 1)])
+    assert _environment_hops(_normalize(exports)) == [2]
+
+
+def test_a_densely_looping_flow_ends_and_keeps_its_shortest_paths(monkeypatch) -> None:
+    monkeypatch.setattr("appsec_review.graph.normalize.MAX_PATH_SEARCH_STATES_PER_FLOW", 2000)
+    loop = range(10, 40)
+    exports = _exports()
+    _relink(exports, [(0, 10), *((a, b) for a in loop for b in loop if a != b), (39, 1)])
+    result = _normalize(exports)
+    assert _environment_hops(result)[:2] == [3, 4]
+    assert any(gap.startswith("path_enumeration_bound: ") and "partial paths" in gap
+               for gap in result.coverage_for("dataflow_path").gaps)
+
+
+def test_a_flow_with_no_way_out_of_its_loops_is_a_named_gap() -> None:
+    exports = _exports()
+    loop = range(10, 40)
+    _relink(exports, [(0, 10), *((a, b) for a in loop for b in loop if a != b), (39, 0)])
+    result = _normalize(exports)
+    assert _environment_hops(result) == []
+    assert any(gap.startswith("flow_without_end: ") for gap in result.coverage_for("dataflow_path").gaps)
+
+
+def test_a_looping_sink_ends_at_its_operand() -> None:
+    exports = _exports()
+    _relink(exports, [(0, 10), (10, 1), (1, 11), (11, 10)])
+    flow = next(row for row in _rows(exports["path_edges"]) if row["source_start_column"] == 16)
+    sink = {name: flow[name] for name in (*(f"sink_{part}" for part in SPAN), "argument_index")}
+    ranges = _rows(exports["ranges"])
+    operand = {f"operand_{name}": next(row for row in _rows(exports["path_edges"])
+                                       if row["from_start_line"] == 10 and row["to_start_line"] != 10)[f"to_{name}"]
+               for name in SPAN}
+    kept = [row for row in ranges if any(row[name] != value for name, value in sink.items())]
+    _set_rows(exports["ranges"], [*kept, {**ranges[0], **sink, **operand}])
+    assert _environment_hops(_normalize(exports)) == [2]
+
+
 def test_macro_condition_maps_to_the_expansion_site_and_is_not_exact(synthetic) -> None:
     macro = [fact for fact in _family(synthetic, "guard_fact")
              if fact.payload["result"]["condition"] and fact.payload["result"]["condition"]["in_macro"]]

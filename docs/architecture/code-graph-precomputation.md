@@ -439,7 +439,10 @@ the scope's coverage row.
   truncated_steps: bool, selection: "shortest-k"}`. Each step location is a full
   `SourceLocation`.
 - **Soundness gaps.** Paths beyond the per-sink bound are counted in `omitted_paths` on the sink's
-  coverage row ("other paths exist" is reported, their shape is not); a path with any ambiguous
+  coverage row ("other paths exist" is reported, their shape is not); the search for one flow's
+  paths goes shortest first and stops at a fixed number of paths or partial paths, named
+  `path_enumeration_bound`; a flow that only loops back to its own source has no path and is named
+  `flow_without_end`; a path with any ambiguous
   step location is `exact=false`; CodeQL's own `--max-paths`-style limits are superseded by the
   export's explicit bounds; unmodeled external calls on the path are listed as
   `opaque_steps`.
