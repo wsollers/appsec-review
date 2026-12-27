@@ -188,7 +188,7 @@ max_document_bytes = 33554432
 max_manifest_bytes = 134217728
 max_action_bytes = 8192
 max_identifier_bytes = 2048
-timeout_seconds = 1800
+timeout_seconds = "long_tool"   # a shared timeout, 1800 s
 ```
 
 Set `enabled = false` before run creation to opt out. Automatic dispatch omits explicitly disabled

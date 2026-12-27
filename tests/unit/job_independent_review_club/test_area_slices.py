@@ -6,7 +6,6 @@ from dataclasses import dataclass, replace
 import hashlib
 import json
 from pathlib import Path
-import tomllib
 from typing import Any
 
 import pytest
@@ -39,6 +38,7 @@ from appsec_review.retrieval import (
 )
 from appsec_review.review.independent_club import ComponentBoardItem, SourceRange
 from appsec_review.storage import canonical_json, file_sha256
+from tests.config_support import toml_document
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SNAPSHOT = "5" * 64
@@ -321,7 +321,7 @@ def test_a_file_that_a_turn_could_not_read_counts_as_unshown(
 
 
 def _settings() -> IndependentClubSettings:
-    raw = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw = toml_document(REPO_ROOT / "appsec-review.toml")
     parsed = parse_independent_club_settings(raw["jobs"]["job_independent_review_club"]["settings"])
     return replace(parsed, teams=1, max_concurrent_inflight_calls=2, max_areas_per_run=1, max_reanalysis_bounces=0)
 

@@ -949,7 +949,7 @@ Termination occurs at the first applicable condition:
    `stable_rounds_required` consecutive rounds;
 2. every remaining evidence request is deterministically unsatisfiable within the accepted
    manifest/capabilities and is recorded as a gap;
-3. the job, model, token, query, cost, or wall-clock budget is exhausted;
+3. the job, model, token, query or cost budget is exhausted, or nothing has finished for `stage_stall_seconds`;
 4. `max_rounds` is reached; or
 5. there are no active claims and no uncovered scope obligations.
 
@@ -1356,7 +1356,8 @@ max_model_turns = 12000
 max_input_tokens = 60000000
 max_output_tokens = 6000000
 max_retrieval_queries = 40000
-timeout_seconds = 28800
+stage_stall_seconds = "stage_stall"   # ends when nothing has finished for this long (7200 s)
+timeout_seconds = 0              # a cap on the total time; 0 = none
 
 [jobs.job_inference_security_review.settings.retry]
 max_attempts = 2
@@ -1373,7 +1374,7 @@ max_input_tokens = 32000
 max_output_tokens = 8000
 max_queries = 40
 max_turns = 12
-timeout_seconds = 600
+timeout_seconds = "detailed_model"   # one model call, 1800 s
 
 [jobs.job_inference_security_review.settings.roles.independent_verifier]
 workers = 4
@@ -2492,8 +2493,9 @@ These record how slice 1 meets the decisions above where the decisions leave a c
   share flows to the other lane deterministically; each lane also publishes its queue state as a
   small file under the attempt (`lanes/<lane>.json`), and a declared queue that disagrees with the
   accepted package manifest is an integrity failure. The team-package ceiling stops new teams; the
-  turn, token, query and wall-clock ceilings stop new cells. Each cell also has a wall-clock deadline
-  (its model profile's `timeout_seconds`) and a per-turn token cap (its profile's token caps); either
+  turn, token and query ceilings stop new cells, and so does `stage_stall_seconds` once nothing has
+  finished for that long (a [shared timeout](../operations/job-tuning.md#shared-timeouts)). Each cell also has a deadline (its model
+  profile's `timeout_seconds` for each call) and a per-turn token cap (its profile's token caps); either
   ends the cell `timed_out` with a `budget_gap` and is never retried.
 - **Selective invalidation.** A cell fingerprint binds a *reuse basis* in place of the whole
   manifest and package ids: the hash of the package content without run/manifest identities plus
@@ -2797,7 +2799,8 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.budgets.max_retrieval_queries` | `40000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.budgets.max_window_lines` | `240` | coverage | 10..2000; cross-field checks apply |
 | `settings.budgets.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
-| `settings.budgets.timeout_seconds` | `28800` | coverage | 1..86400; cross-field checks apply |
+| `settings.budgets.stage_stall_seconds` | `"stage_stall"` (7200) | coverage | a [shared timeout](../operations/job-tuning.md#shared-timeouts) or a number of seconds; 0 = off |
+| `settings.budgets.timeout_seconds` | `0` | coverage | 0..86400 seconds; 0 = no cap on the total time |
 | `settings.decision_audit.max_input_bytes` | `67108864` | coverage | 4096..67108864; cross-field checks apply |
 | `settings.decision_audit.max_page_size` | `200` | coverage | 1..100; cross-field checks apply |
 | `settings.decision_audit.max_records` | `100000` | coverage | 1..1000000; cross-field checks apply |
@@ -2818,22 +2821,22 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.models.default.max_output_tokens` | `32000` | coverage | 1..1000000; cross-field checks apply |
 | `settings.models.default.max_queries` | `40` | coverage | 0..1000 |
 | `settings.models.default.max_turns` | `4` | coverage | 1..1000; cross-field checks apply |
-| `settings.models.default.timeout_seconds` | `600` | coverage | 1..86400 seconds |
+| `settings.models.default.timeout_seconds` | `"detailed_model"` (1800) | coverage | a [shared timeout](../operations/job-tuning.md#shared-timeouts) or 1..86400 seconds |
 | `settings.models.planner.max_input_tokens` | `128000` | coverage | 1..2000000; cross-field checks apply |
 | `settings.models.planner.max_output_tokens` | `32000` | coverage | 1..1000000; cross-field checks apply |
 | `settings.models.planner.max_queries` | `0` | coverage | 0..1000 |
 | `settings.models.planner.max_turns` | `2` | coverage | 1..1000; cross-field checks apply |
-| `settings.models.planner.timeout_seconds` | `900` | coverage | 1..86400 seconds |
+| `settings.models.planner.timeout_seconds` | `"detailed_model"` (1800) | coverage | a [shared timeout](../operations/job-tuning.md#shared-timeouts) or 1..86400 seconds |
 | `settings.models.triage.max_input_tokens` | `64000` | coverage | 1..2000000; cross-field checks apply |
 | `settings.models.triage.max_output_tokens` | `16000` | coverage | 1..1000000; cross-field checks apply |
 | `settings.models.triage.max_queries` | `0` | coverage | 0..1000 |
 | `settings.models.triage.max_turns` | `1` | coverage | 1..1000; cross-field checks apply |
-| `settings.models.triage.timeout_seconds` | `600` | coverage | 1..86400 seconds |
+| `settings.models.triage.timeout_seconds` | `"quick_model"` (900) | coverage | a [shared timeout](../operations/job-tuning.md#shared-timeouts) or 1..86400 seconds |
 | `settings.models.verifier.max_input_tokens` | `128000` | coverage | 1..2000000; cross-field checks apply |
 | `settings.models.verifier.max_output_tokens` | `32000` | coverage | 1..1000000; cross-field checks apply |
 | `settings.models.verifier.max_queries` | `40` | coverage | 0..1000 |
 | `settings.models.verifier.max_turns` | `4` | coverage | 1..1000; cross-field checks apply |
-| `settings.models.verifier.timeout_seconds` | `600` | coverage | 1..86400 seconds |
+| `settings.models.verifier.timeout_seconds` | `"detailed_model"` (1800) | coverage | a [shared timeout](../operations/job-tuning.md#shared-timeouts) or 1..86400 seconds |
 | `settings.packages.caller_depth` | `2` | coverage | 1..4; cross-field checks apply |
 | `settings.packages.max_behavior_artifact_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.packages.max_callers` | `16` | coverage | 1..1000; cross-field checks apply |

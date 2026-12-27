@@ -122,7 +122,7 @@ class Conversation:
         self.infer, self.context, self.cell_id, self.repairs = infer, context, cell_id, repairs
         model = settings.model
         self.engine = Execution(
-            timeout_seconds=settings.finding_timeout_seconds, max_calls=model.max_turns * settings.max_attempts,
+            timeout_seconds=settings.finding_seconds, max_calls=model.max_turns * settings.max_attempts,
             context=context, guidance_sha256=guidance.sha256)
         self.retry = RetryPolicy(max_attempts=settings.max_attempts, on_timeout=True, on_provider_error=True,
                                  backoff_seconds=settings.backoff_seconds)

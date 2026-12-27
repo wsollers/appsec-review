@@ -8,6 +8,7 @@ import time
 from typing import Any, Callable, Mapping
 
 from appsec_review.config.remediation import RemediationPlanningSettings
+from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.inference import Infer
 from appsec_review.jobs.accepted_review import SOURCE_CONTEXT_ARTIFACTS, dedup_artifacts
 from appsec_review.jobs.artifacts import (
@@ -172,7 +173,8 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
             if isinstance(builds, AcceptedBuilds):
                 with suppress(MissingBuild):
                     _ = builds.accepted
-            core = (core_factory or retrieval_core)(root, review)
+            core = (core_factory(root, review) if core_factory is not None
+                    else retrieval_core(root, review, limits=retrieval_limits(unit.job)))
             owns_core = core_factory is None
             try:
                 text, guidance_sha = guidance(repo(unit), root, "remediation_writer",

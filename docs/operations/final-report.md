@@ -550,7 +550,7 @@ markdown_evidence_ids = 8   # evidence relation ids listed per finding in final-
 markdown_gap_ids = 16       # gap ids listed per finding and in total in final-report.md
 render_pdf = true           # render the executive final-report.pdf; false keeps the LaTeX and names the gap
 image_tag = "appsec-review/tool-report-latex:1.0.0"   # the dossier renderer image; image_id is bound from the host pins
-render_timeout_seconds = 600
+render_timeout_seconds = "long_tool"   # a shared timeout, 1800 s
 max_pdf_bytes = 67108864    # 64 MiB bound for the LaTeX, the PDF and each retained renderer log
 ```
 
@@ -630,7 +630,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.markdown_evidence_ids` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.markdown_gap_ids` | `16` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_pdf_bytes` | `16777216` | coverage | 1..67108864; cross-field checks apply |
-| `settings.render_timeout_seconds` | `600` | execution | 1..600; cross-field checks apply |
+| `settings.render_timeout_seconds` | `"long_tool"` (1800) | execution | a [shared timeout](job-tuning.md#shared-timeouts) or 1..28800; cross-field checks apply |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_final_report_publication/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

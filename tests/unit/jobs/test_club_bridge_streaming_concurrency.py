@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import threading
-import tomllib
 from types import SimpleNamespace
 from typing import Any, Mapping
 
@@ -60,6 +59,7 @@ from appsec_review.runtime.job import JobContext
 from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.storage.shared import publication_scope
 from appsec_review.storage.validation import validation_scope
+from tests.config_support import toml_document
 from tests.fixtures.inference_review.fake_infer import ScriptedInfer, red_result
 from tests.review.test_team_handler import build_accepted_index_set, job_tables, write_config
 
@@ -533,7 +533,7 @@ def _build_two_hop_club_fixture(
         freshness={},
         gaps=(),
     )
-    raw_toml = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw_toml = toml_document(REPO_ROOT / "appsec-review.toml")
     base_settings = parse_inference_review_settings(raw_toml["jobs"][JOB_ID]["settings"])
     settings = replace(
         base_settings,

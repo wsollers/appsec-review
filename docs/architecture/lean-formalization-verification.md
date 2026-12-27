@@ -344,7 +344,7 @@ digest-pinned Ubuntu 24.04 base (`USER 10001:10001`).
 | CPU & threads | `--cpus 2`, `LEAN_NUM_THREADS=2`, job `workers = 2` | Prevents elaboration storms from starving parallel CodeQL, build, or inference workers |
 | Memory & swap | `--memory 4g`, `--memory-swap 4g`, Lean `-M 3072` | Caps Lean internal heap at 3 GiB inside a swap-disabled 4 GiB cgroup ceiling |
 | Heartbeats & warnings | `-T 200000`, `-DwarningAsError=true`, `--pids-limit 256` | Bounds tactic search deterministically and rejects warning-bearing declarations |
-| Wall-clock timeout | `300s` (`job_lean_formalization`), `180s` (`job_lean_finding_verification`) | Terminates runaway container invocations cleanly (`timeout` / exit `124`) |
+| Wall-clock timeout | `300s` (`job_lean_formalization`), `300s` (`job_lean_finding_verification`, the shared timeout `quick_tool`) | Terminates runaway container invocations cleanly (`timeout` / exit `124`) |
 
 ## 6. Three-layer non-halting fault barrier
 

@@ -21,6 +21,7 @@ from uuid import uuid4
 
 from appsec_review.fault_context import fault_context_fields, model_activity
 from appsec_review.runtime import execution_safety as safety
+from appsec_review.stall import work_finished
 from appsec_review.storage import canonical_json
 from appsec_review.storage.shared import current, immutable_bytes
 
@@ -509,6 +510,7 @@ class Execution:
                         reservation = self.accounting.reserve(request)
                 finally:
                     queue_delay_ms = max(0, int((self.deadline.clock() - queued) * 1000))
+                    self.deadline.extend(queue_delay_ms / 1000)  # waiting for capacity is not the model's time
             dispatch = ActiveDispatch(
                 context=self.context, execution_id=self.execution_id, invocation_id=invocation,
                 sequence=len(self.receipts) + 1, request_sha256=request_hash, guidance_sha256=guidance_hash,
@@ -541,6 +543,8 @@ class Execution:
                                 if queue_delay_ms is None
                                 else queue_delay_ms + worker_queue_ms
                             )
+                            self.deadline.extend(min(worker_queue_ms, call_latency_ms) / 1000)
+            work_finished()
             usage = Usage.from_result(result)
             result = usage.normalize(result)
             payload = _json(result.proposal, response=True)

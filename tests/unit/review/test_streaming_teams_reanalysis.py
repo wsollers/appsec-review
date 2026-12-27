@@ -8,7 +8,6 @@ from pathlib import Path
 import random
 import threading
 import time
-import tomllib
 from types import MappingProxyType
 from typing import Any
 
@@ -64,6 +63,7 @@ from appsec_review.review.models import CellStatus, ClaimState, Lane, Role
 from appsec_review.review.streaming_pipeline import AtomicMaildirSpool
 from appsec_review.review.teams import ReviewTeamSemaphore
 from appsec_review.storage import file_sha256
+from tests.config_support import toml_document
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SNAPSHOT = "target-sha256:" + "9" * 64
@@ -79,7 +79,7 @@ def _fast_unit_fsync(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(scope="module")
 def shared_review_assets() -> dict[str, Any]:
-    raw_toml = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw_toml = toml_document(REPO_ROOT / "appsec-review.toml")
     base_settings = parse_inference_review_settings(
         raw_toml["jobs"]["job_inference_security_review"]["settings"]
     )

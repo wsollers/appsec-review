@@ -329,7 +329,7 @@ def independent_club_box(club_summary: Mapping[str, Any] | None) -> Box:
         if isinstance(elapsed_ms, (int, float)) and not isinstance(elapsed_ms, bool)
         else "unavailable"
     )
-    deadline_txt = (
+    deadline_txt = "no total limit" if deadline_s == 0 else (
         f"{int(deadline_s)}s"
         if isinstance(deadline_s, int) and not isinstance(deadline_s, bool)
         else "unavailable"

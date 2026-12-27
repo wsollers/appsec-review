@@ -9,6 +9,7 @@ import re
 import tomllib
 from typing import Any
 
+from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.guidance.workers import publish_worker_guidance
 from appsec_review.inference import (
     Infer,
@@ -459,7 +460,8 @@ def _read_source_lines_by_path(
     lines_by_path: dict[str, list[str]] = {}
     core = None
     try:
-        core = open_source_context_core(job_ctx.run_root, manifest_arg)
+        core = open_source_context_core(job_ctx.run_root, manifest_arg,
+                                        limits=retrieval_limits(job_ctx))
         fallback_target_roots: list[Path] = []
         raw_troot = getattr(core, "target_root", None)
         if isinstance(raw_troot, Path) and not raw_troot.is_dir():

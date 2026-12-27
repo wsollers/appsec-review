@@ -185,7 +185,7 @@ def test_missing_or_unknown_leaf_still_refuses(shipped, damage):
     (CONNECTIVITY, ("timeout_seconds",), 601),
     ("job_review_intake", ("model_preflight", "timeout_seconds"), 601),
     (ENVIRONMENT, ("deadline_seconds",), 7201),
-    ("job_dossier_publication", ("render_timeout_seconds",), 601),
+    ("job_dossier_publication", ("render_timeout_seconds",), 28801),
     ("job_review_prioritization", ("syntax_metrics_reservation", "cpu"), 257),
     ("job_threat_model_generation", ("reservation", "memory_mb"), 1048577),
 ], ids=["connectivity", "intake", "environment", "dossier", "syntax-cpu", "threat-memory"])

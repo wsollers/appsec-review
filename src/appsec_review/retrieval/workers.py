@@ -36,6 +36,7 @@ from appsec_review.retrieval.core import (
 )
 from appsec_review.retrieval.worker_process import CLOSE_GRACE_S, packed, unpacked_error
 from appsec_review.runtime import capacity
+from appsec_review.stall import work_finished
 
 RECHECK_S = 0.25  # A waiting lookup asks again after this time whether a worker may be added.
 OVERRUN_GRACE_S = 60.0  # A worker this far over its lookup's own time limit hangs and is killed.
@@ -544,7 +545,10 @@ class WorkerRetrievalCore(RetrievalCore):
             span.merge(reply["counters"], reply["phases"])
         if "error" in reply:
             raise unpacked_error(reply["error"])
-        return reply["value"]
+        value = reply["value"]
+        if not (isinstance(value, Mapping) and value.get("status") == "timeout"):
+            work_finished()
+        return value
 
     def _unanswered(self, name: str, args: tuple[Any, ...], kwargs: Mapping[str, Any],
                     gap: LookupUnanswered) -> dict[str, Any]:

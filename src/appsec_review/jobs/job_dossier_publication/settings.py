@@ -36,7 +36,7 @@ class DossierPublicationSettings:
         for key, maximum in {
             "max_packages": 1_000_000, "max_dossiers": 1_000_000, "max_artifact_bytes": 268435456,
             "max_source_excerpts": 32, "max_evidence_rows": 256, "max_text_chars": 16000,
-            "max_code_lines": 200, "max_code_chars": 32000, "render_timeout_seconds": 600,
+            "max_code_lines": 200, "max_code_chars": 32000, "render_timeout_seconds": 28_800,
         }.items():
             if type(value[key]) is not int or not 1 <= value[key] <= maximum:
                 raise ValueError(f"dossier {key} must be an integer in [1, {maximum}]")

@@ -116,10 +116,12 @@ jobs, both reports are reused as before.
 - **Attempt-scoped `club_board.sqlite3`:** the SQLite coordination database and its
   `team_inbox` / `cross_team_inbox` mailbox rows are attempt-local operational state, never
   published under `out/` and never reused across attempts or read by downstream jobs.
-- **Monotonic attempt deadline:** `deadlines.club_deadline_seconds` (`1800`s default) is fixed
-  when an attempt begins and **never reset** within that attempt by retries, inbox exchanges, or
-  autonomous depth-1 follow-ups; `worker_assignment_timeout_seconds` (`900`s default) clips
-  dynamically to remaining club seconds. `concurrency.max_concurrent_inflight_calls` is a
+- **Attempt deadline:** the club ends when no model call has been answered for
+  `deadlines.stage_stall_seconds` (a [shared timeout](job-tuning.md#shared-timeouts), `7200`s). Every
+  answer moves the deadline in `club_board.sqlite3`; failed calls and retries do not. Once it has
+  passed, the attempt stays ended. `deadlines.club_deadline_seconds` is an optional fixed cap (`0` = none).
+  `worker_assignment_timeout_seconds` (`1200`s) is shortened to the time that is left.
+  `concurrency.max_concurrent_inflight_calls` is a
   capacity-only bound (stripped from `semantic_club_settings_sha256`), whereas `teams`,
   `deadlines`, `coordination`, `models`, `roles`, and `budgets` are semantic and apply only to
   new attempts.

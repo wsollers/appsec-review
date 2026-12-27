@@ -135,7 +135,7 @@ max_input_tokens = 128000        # per turn; the request byte bound is 4x this (
 max_output_tokens = 32000        # per turn; thinking tokens count (a final turn over it is kept, see below)
 max_queries = 40                 # retrieval requests per cell
 max_turns = 4                    # model turns per cell in the shipped development profile
-timeout_seconds = 600            # per-cell deadline
+timeout_seconds = "detailed_model"   # one model call: a shared timeout, 1800 s
 thinking_min_output_tokens = 4096
 
 [jobs.job_inference_security_review.settings.roles.independent_verifier]
@@ -231,7 +231,7 @@ max_input_tokens = 32000
 max_output_tokens = 8000
 max_queries = 40
 max_turns = 12
-timeout_seconds = 600
+timeout_seconds = "detailed_model"
 
 [jobs.job_inference_security_review.settings.roles.independent_verifier]
 workers = 4

@@ -24,7 +24,7 @@ _KEYS = frozenset({"enabled", "markdown_evidence_ids", "markdown_gap_ids", "rend
                    "render_timeout_seconds", "max_pdf_bytes"})
 _OPTIONAL_KEYS = frozenset({"move_refuted_findings"})
 _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
-_BOUNDS = {"render_timeout_seconds": (1, 600), "max_pdf_bytes": (1, 67108864)}
+_BOUNDS = {"render_timeout_seconds": (1, 28_800), "max_pdf_bytes": (1, 67108864)}
 
 
 @dataclass(frozen=True, slots=True)

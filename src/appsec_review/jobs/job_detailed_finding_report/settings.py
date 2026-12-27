@@ -7,6 +7,7 @@ import hashlib
 import re
 from typing import Any
 
+from appsec_review.config.timeouts import TimeoutSettings
 from appsec_review.storage import canonical_json
 
 DEFAULT_IMAGE_TAG = "appsec-review/tool-report-latex:1.0.0"
@@ -27,7 +28,7 @@ _IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 _BOUNDS = {
     "max_fanout_nodes": (3, 64),
     "max_cfg_nodes": (3, 64),
-    "render_timeout_seconds": (1, 600),
+    "render_timeout_seconds": (1, 28_800),
     "max_pdf_bytes": (1, 67108864),
 }
 
@@ -57,7 +58,7 @@ class DetailedFindingReportSettings:
             render_pdf=False,
             image_tag=DEFAULT_IMAGE_TAG,
             image_id=DEFAULT_IMAGE_ID,
-            render_timeout_seconds=600,
+            render_timeout_seconds=TimeoutSettings().long_tool_seconds,
             max_pdf_bytes=33554432,
         )
 

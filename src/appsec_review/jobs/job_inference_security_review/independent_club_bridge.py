@@ -23,6 +23,7 @@ import threading
 from typing import TYPE_CHECKING, Any
 
 from appsec_review.config.inference_review import InferenceSecurityReviewSettings
+from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.guidance.compose import compose_bundle, load_registry, pin_bundle, render_prompt
 from appsec_review.inference import ModelResult, ReviewModelRequest
 from appsec_review.inference.execution import CallContext
@@ -52,7 +53,7 @@ from appsec_review.jobs.job_independent_review_club.manager import (
 )
 from appsec_review.jobs.job_security_tagging.crosswalk import load_crosswalk
 from appsec_review.jobs.job_security_tagging.taxonomy import load_vocabulary
-from appsec_review.retrieval.core import RetrievalCore, RetrievalLimits, retrieval_caller
+from appsec_review.retrieval.core import RetrievalCore, retrieval_caller
 from appsec_review.retrieval.index import IndexSelection
 from appsec_review.review.adjudication import DecidingRow, adjudicate
 from appsec_review.review.capability import (
@@ -935,7 +936,7 @@ VERIFIER_TASK = "blind_verifier"
 VERIFIER_OUTPUT_SCHEMA = "appsec-review/verifier-compact/1"
 BRIDGE_VALIDATOR_VERSION = "independent-club-verifier-bridge/1"
 _TAXONOMY = Path("data") / "reference" / "taxonomy"
-_RETRIEVAL_LIMITS = RetrievalLimits(timeout_ms=60_000)
+_RETRIEVAL_LIMITS = retrieval_limits(None)
 MAX_RESULT_BYTES: int = (
     _TEAMS_MAX_RESULT_BYTES
     if isinstance(_TEAMS_MAX_RESULT_BYTES, int)
@@ -2403,7 +2404,7 @@ def preverify_independent_club_propositions(
         selection=selection,
         read_view_sha256=expected_read_view,
         run_id=unit.job.run_id,
-        limits=_RETRIEVAL_LIMITS,
+        limits=retrieval_limits(unit.job),
         **(lookup_workers or {}),
     )
     try:

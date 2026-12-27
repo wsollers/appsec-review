@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 import re
 import threading
-import tomllib
 from typing import Any
 
 import pytest
@@ -65,6 +64,7 @@ from appsec_review.review.models import (
     SecurityPredicate,
 )
 from appsec_review.storage import file_sha256
+from tests.config_support import toml_document
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SNAPSHOT = "a" * 64
@@ -687,7 +687,7 @@ def test_club_manager_end_to_end_refines_cwes_deduplicates_teams_and_validates_s
         read_view_sha256=read_view_sha,
     )
 
-    base_raw = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))["jobs"][
+    base_raw = toml_document(REPO_ROOT / "appsec-review.toml")["jobs"][
         "job_independent_review_club"
     ]["settings"]
     settings = replace(parse_independent_club_settings(base_raw), teams=2, max_concurrent_inflight_calls=2)

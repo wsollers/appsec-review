@@ -9,7 +9,6 @@ import json
 from pathlib import Path
 import re
 import sqlite3
-import tomllib
 from typing import Any
 
 import pytest
@@ -54,28 +53,14 @@ from appsec_review.review.independent_club import (
 from appsec_review.review.labels import LabelTable
 from appsec_review.review.models import Role
 from appsec_review.storage import canonical_json, file_sha256
+from tests.config_support import profile_settings
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SNAPSHOT = "9" * 64
 
 
 def _load_hybrid_settings(*, teams: int = 1, max_areas: int = 1) -> IndependentClubSettings:
-    base_raw = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))[
-        "jobs"
-    ]["job_independent_review_club"]["settings"]
-    hybrid_raw = tomllib.loads(
-        (REPO_ROOT / "profiles" / "copilot-prod-hybrid.toml").read_text(encoding="utf-8")
-    )["jobs"]["job_independent_review_club"]["settings"]
-    merged_raw = {
-        **base_raw,
-        **hybrid_raw,
-        "coordination": {**base_raw.get("coordination", {}), **hybrid_raw.get("coordination", {})},
-        "concurrency": {**base_raw.get("concurrency", {}), **hybrid_raw.get("concurrency", {})},
-        "models": {**base_raw.get("models", {}), **hybrid_raw.get("models", {})},
-        "roles": {**base_raw.get("roles", {}), **hybrid_raw.get("roles", {})},
-        "budgets": {**base_raw.get("budgets", {}), **hybrid_raw.get("budgets", {})},
-        "deadlines": {**base_raw.get("deadlines", {}), **hybrid_raw.get("deadlines", {})},
-    }
+    merged_raw = profile_settings(REPO_ROOT, "copilot-prod-hybrid", "job_independent_review_club")
     return replace(
         parse_independent_club_settings(merged_raw),
         teams=teams,

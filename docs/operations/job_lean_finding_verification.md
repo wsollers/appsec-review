@@ -781,7 +781,7 @@ flowchart LR
    `sorry`, `admit`, `axiom `).
 2. Execute `lake env lean -DwarningAsError=true -M 3072 -T 200000` inside offline `tool-lean`
    (`--network none`, `--read-only`, `--cpus 2`, `LEAN_NUM_THREADS=2`, `--memory 4g`,
-   `--memory-swap 4g`, `command_timeout_seconds = 180`) mounting the sealed `lean_build_cache`
+   `--memory-swap 4g`, `command_timeout_seconds = "quick_tool"`, 300 s) mounting the sealed `lean_build_cache`
    read-only, then replay compiled `.olean` outputs with `leanchecker` (`require_leanchecker = true`)
    and parse `#print axioms <declaration_name>` to reject `sorryAx`, `Lean.ofReduceBool`, and
    `Lean.trustCompiler`.

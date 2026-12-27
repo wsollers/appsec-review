@@ -869,8 +869,8 @@ def test_hunting_settings_are_typed_semantic_and_bound_to_a_tool_free_planner_pr
     with pytest.raises(ValueError, match="hunting.planner_profile names an unconfigured model profile"):
         _variant(tmp_path / "missing", ('planner_profile = "planner"', 'planner_profile = "nowhere"'))
     with pytest.raises(ValueError, match="models.planner.max_queries must be 0"):
-        _variant(tmp_path / "queries", ("max_queries = 0\nmax_turns = 2\ntimeout_seconds = 900",
-                                        "max_queries = 4\nmax_turns = 2\ntimeout_seconds = 900"))
+        _variant(tmp_path / "queries", ('max_queries = 0\nmax_turns = 2\ntimeout_seconds = "detailed_model"',
+                                        'max_queries = 4\nmax_turns = 2\ntimeout_seconds = "detailed_model"'))
     with pytest.raises(ValueError, match="hunting has unknown settings: deadline_minutes"):
         _variant(tmp_path / "unknown", ("agents = 4\nmax_areas = 128", "agents = 4\nmax_areas = 128\ndeadline_minutes = 30"))
     prod = load_config(ROOT / "appsec-review.toml", profile="prod")

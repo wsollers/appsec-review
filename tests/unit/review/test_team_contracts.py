@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import copy
 from pathlib import Path
-import tomllib
 
 import pytest
 
@@ -25,13 +24,14 @@ from appsec_review.review.team_contracts import (
     is_valid_sast_disposition,
     sast_incomplete_disposition,
 )
+from tests.config_support import toml_document
 
-EXPECTED_DEFAULT_SEMANTIC_SHA256 = "ba903b13b4a112672b0ff5f284c3c20df4722e45281093941adbd7a145ee93e8"
+EXPECTED_DEFAULT_SEMANTIC_SHA256 = "3b7e15fd194493d69579a36038c954da0b47a33fdc8ace3a83af733310f69ae3"
 
 
 def _raw_inference_settings() -> dict:
     repo_root = Path(__file__).resolve().parents[3]
-    doc = tomllib.loads((repo_root / "appsec-review.toml").read_text(encoding="utf-8"))
+    doc = toml_document(repo_root / "appsec-review.toml")
     return copy.deepcopy(doc["jobs"]["job_inference_security_review"]["settings"])
 
 

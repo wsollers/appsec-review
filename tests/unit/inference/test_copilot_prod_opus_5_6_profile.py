@@ -10,7 +10,6 @@ import json
 from pathlib import Path
 import re
 import runpy
-import tomllib
 from types import SimpleNamespace
 from typing import Any
 
@@ -66,6 +65,7 @@ from appsec_review.review.independence import ActorRecord
 from appsec_review.review.independent_club import derive_club_model_inflight_caps
 from appsec_review.review.models import CellStatus, ClaimState, Lane, Role
 from appsec_review.runtime.artifacts import resolve_artifact_inputs, seal_tree, unseal_tree
+from tests.config_support import toml_document
 from tests.unit.job_lean_finding_verification.test_lean_finding_verification import (
     FakeLeanRunner,
     formalization_summary_fixture,
@@ -115,7 +115,7 @@ def test_copilot_prod_opus_5_6_profile_sizing_preflight_and_operator_parity() ->
     assert isinstance(nh_lean, LeanFindingVerificationSettings)
     assert nh_lean.max_candidates == 300
 
-    raw_doc = tomllib.loads((REPO_ROOT / "profiles" / "copilot-prod-opus-5.6.toml").read_text(encoding="utf-8"))
+    raw_doc = toml_document(REPO_ROOT / "profiles" / "copilot-prod-opus-5.6.toml")
     override_keys = set(profile_override_keys(raw_doc))
     assert "jobs.job_inference_security_review.settings.retry.max_attempts" in override_keys
     assert (
@@ -191,8 +191,8 @@ def test_copilot_prod_opus_5_6_profile_sizing_preflight_and_operator_parity() ->
 
     for prof_name, expected_reasoning, expected_timeout in (
         ("default", "high", 480),
-        ("triage", "medium", 360),
-        ("planner", "medium", 360),
+        ("triage", "medium", 480),
+        ("planner", "medium", 480),
         ("blue", "high", 480),
         ("verifier", "high", 480),
         ("strong", "high", 480),
@@ -266,7 +266,7 @@ def test_copilot_prod_opus_5_6_profile_sizing_preflight_and_operator_parity() ->
     assert (club.models["fast"].model, club.models["fast"].reasoning, club.models["fast"].timeout_seconds) == (
         "claude-opus-5.6",
         "medium",
-        360,
+        480,
     )
     assert derive_club_model_inflight_caps(
         max_concurrent_inflight_calls=club.max_concurrent_inflight_calls,

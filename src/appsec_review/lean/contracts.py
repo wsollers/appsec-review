@@ -13,6 +13,8 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from appsec_review.config.timeouts import TimeoutSettings
+
 LEAN_FORMALIZATION_JOB = "job_lean_formalization"
 LEAN_FINDING_VERIFICATION_JOB = "job_lean_finding_verification"
 
@@ -237,7 +239,7 @@ class LeanModelProfile:
             max_output_tokens=_pos_int(data.get("max_output_tokens", 16384), f"{field}.max_output_tokens", maximum=512_000),
             max_queries=_pos_int(data.get("max_queries", 0), f"{field}.max_queries", minimum=0, maximum=64),
             max_turns=_pos_int(data.get("max_turns", 2), f"{field}.max_turns", maximum=16),
-            timeout_seconds=_pos_int(data.get("timeout_seconds", 240), f"{field}.timeout_seconds", maximum=3600),
+            timeout_seconds=_pos_int(data.get("timeout_seconds", 240), f"{field}.timeout_seconds", maximum=14_400),
             thinking_min_output_tokens=_pos_int(
                 data.get("thinking_min_output_tokens", 2048),
                 f"{field}.thinking_min_output_tokens",
@@ -283,7 +285,7 @@ class LeanFindingVerificationSettings:
     lean_num_threads: int = DEFAULT_LEAN_NUM_THREADS
     lean_memory_mb: int = DEFAULT_LEAN_MEMORY_MB
     lean_max_heartbeats: int = DEFAULT_LEAN_HEARTBEATS
-    command_timeout_seconds: int = 180
+    command_timeout_seconds: int = TimeoutSettings().quick_tool_seconds
     require_leanchecker: bool = True
     enable_model_formulation: bool = True
     models: Mapping[str, LeanModelProfile] = MappingProxyType({"default": LeanModelProfile()})
@@ -345,7 +347,8 @@ class LeanFindingVerificationSettings:
             lean_num_threads=_pos_int(data.get("lean_num_threads", DEFAULT_LEAN_NUM_THREADS), "lean_num_threads", maximum=8),
             lean_memory_mb=_pos_int(data.get("lean_memory_mb", DEFAULT_LEAN_MEMORY_MB), "lean_memory_mb", minimum=256, maximum=16384),
             lean_max_heartbeats=_pos_int(data.get("lean_max_heartbeats", DEFAULT_LEAN_HEARTBEATS), "lean_max_heartbeats", minimum=1000, maximum=10_000_000),
-            command_timeout_seconds=_pos_int(data.get("command_timeout_seconds", 180), "command_timeout_seconds", maximum=3600),
+            command_timeout_seconds=_pos_int(data.get("command_timeout_seconds", TimeoutSettings().quick_tool_seconds),
+                                             "command_timeout_seconds", maximum=7200),
             require_leanchecker=_bool(data.get("require_leanchecker", True), "require_leanchecker"),
             enable_model_formulation=_bool(data.get("enable_model_formulation", True), "enable_model_formulation"),
             models=models,

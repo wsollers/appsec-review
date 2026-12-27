@@ -280,14 +280,14 @@ def run_evaluation(root: Path, cases: Sequence[Mapping[str, Any]], settings: Inf
                 max_input_tokens=model.max_input_tokens, max_output_tokens=model.max_output_tokens)
             row["guidance_sha256"] = bundle["sha256"]
             atomic_json(output / f"{case['id']}-{variant}-request.json", asdict(request))
-            remaining = settings.budgets.timeout_seconds - (budget.clock() - budget.snapshot().started_at)
+            remaining = min(model.timeout_seconds, budget.remaining_seconds())
             estimate = (len(guidance) + len(json.dumps(payload)) + 3) // 4
             if estimate > model.max_input_tokens or remaining < 1:
                 row.update(status="not_launched", errors=["request exceeds configured input or time budget"])
                 rows.append(row)
                 continue
             try:
-                answer: ModelResult = send(request, timeout_seconds=min(model.timeout_seconds, int(remaining)))
+                answer: ModelResult = send(request, timeout_seconds=int(remaining))
             except (ModelOutputError, OSError, TimeoutError, ValueError) as error:
                 budget.charge(model_turns=1, input_tokens=estimate, output_tokens=model.max_output_tokens)
                 row.update(status="error", errors=[f"{type(error).__name__}: {error}"])

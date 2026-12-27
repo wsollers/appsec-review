@@ -3,7 +3,6 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
-import tomllib
 from types import SimpleNamespace
 
 import pytest
@@ -52,15 +51,16 @@ from appsec_review.review.models import (
 from appsec_review.review.obligations import ALWAYS_REQUIRED
 from appsec_review.review.scoring.factors import factor_input
 from appsec_review.review.team_contracts import BlueClaimClassification
+from tests.config_support import toml_document
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCHEMAS = SchemaSet(REPO_ROOT / SCHEMA_DIRECTORY)
-EXPECTED_PRE_520A924_SEMANTIC_SHA256 = "f4aa65fe514db1c59b7b43dec1ae3052f70c6e6a60dfa2b96798530c465d421e"
-EXPECTED_CHECKED_IN_SEMANTIC_SHA256 = "ba903b13b4a112672b0ff5f284c3c20df4722e45281093941adbd7a145ee93e8"
+EXPECTED_PRE_520A924_SEMANTIC_SHA256 = "136e22cceb4133431ad84c24457072a7b168bf1434efad51e5fb4b84ede33e06"
+EXPECTED_CHECKED_IN_SEMANTIC_SHA256 = "3b7e15fd194493d69579a36038c954da0b47a33fdc8ace3a83af733310f69ae3"
 
 
 def _raw_inference_settings() -> dict:
-    doc = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    doc = toml_document(REPO_ROOT / "appsec-review.toml")
     return copy.deepcopy(doc["jobs"]["job_inference_security_review"]["settings"])
 
 
