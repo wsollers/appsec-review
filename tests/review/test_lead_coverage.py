@@ -24,7 +24,7 @@ from appsec_review.retrieval.observations import classify
 from appsec_review.review import lead_families
 from appsec_review.review.lead_families import (
     CLASS_FAMILY, FAMILIES, FAMILY_PRODUCERS, FAMILY_RULES, NOT_A_LEAD_CLASSES, OBSERVATION_PRODUCERS,
-    collect_leads, non_lead_key, observation_family, producer_decision,
+    collect_leads, non_lead_key, observation_family, producer_decision, lead_priority_key,
 )
 from appsec_review.review.excluded_leads import excluded_leads_document
 from appsec_review.review.package_view import ViewLimits, build_view
@@ -542,7 +542,8 @@ def tagged_run(tmp_path_factory):
             ("freed", 4, "cpp/cert/do-not-access-freed-memory",
              ["external/cert/id/mem50-cpp", "external/cert/severity/high", "external/cert/obligation/rule"]),
             ("both", 9, "cpp/both", ["external/cwe/cwe-457", "external/cert/id/mem50-cpp"]),
-            ("no-guideline", 10, "cpp/cert/range-check-string-element-access", ["external/cert/id/str53-cpp"])):
+            ("no-guideline", 10, "cpp/cert/range-check-string-element-access",
+             ["external/cert/id/str53-cpp", "external/cert/severity/low"])):
         identity = LogicalIdentity.derive(EntityKind.TOOL_OBSERVATION, SNAPSHOT, {"tagged": key})
         ids[key] = identity.value
         builder.add_entity(EntityRecord(identity, rule, rule, key, {
@@ -574,6 +575,21 @@ def test_a_codeql_lead_takes_its_cwe_from_the_rule_tags_or_from_its_cert_rule(ta
         "no-guideline": ((), ()),
     }
     assert collection.cert_rules_without_cwe == {"cert-cpp:str53-cpp": 1}
+
+
+def test_the_cert_severity_tag_is_its_own_field_and_changes_no_severity(tagged_run, monkeypatch) -> None:
+    scope, collection, ids = tagged_run
+    leads = {lead.observation_id: lead for lead in collection.leads}
+    assert {key: leads[identity].rule_author_severity_tag for key, identity in ids.items()} == {
+        "overflow": None, "freed": "high", "both": None, "no-guideline": "low"}
+    # The fixture reports no severity these leads can be ranked by, and the tag does not fill it in.
+    assert {leads[identity].reported_severity for identity in ids.values()} == {"unknown"}
+
+    monkeypatch.setattr(lead_families, "cert_severity_tag", lambda _payload: None)
+    untagged = collect_leads(scope).leads
+    assert [replace(lead, rule_author_severity_tag=None) for lead in collection.leads] == list(untagged)
+    assert [(lead.effective_severity, lead_priority_key(lead)) for lead in collection.leads] == [
+        (lead.effective_severity, lead_priority_key(lead)) for lead in untagged]
 
 
 def test_codeql_leads_with_different_weaknesses_on_one_line_are_not_grouped(tagged_run) -> None:

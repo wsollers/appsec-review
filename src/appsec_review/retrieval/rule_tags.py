@@ -94,3 +94,13 @@ def cert_rules(payload: Mapping[str, Any], rule_id: str) -> tuple[str, ...]:
             values.extend(raw if isinstance(raw, (list, tuple, set)) else (raw,))
     return tuple(sorted({rule for value in values if isinstance(value, str)
                          and (rule := normalize_cert(value)) is not None}))
+
+
+def cert_severity_tag(payload: Mapping[str, Any]) -> str | None:
+    """``high``, ``medium`` or ``low`` from ``external/cert/severity/*``; the highest when the tags name several.
+
+    The rule's author rates the CERT rule with it, not the finding: it is no severity the tool reported.
+    """
+    named = {tag.strip().lower() for properties in _properties(payload)
+             if isinstance(tags := properties.get("tags"), (list, tuple)) for tag in tags if isinstance(tag, str)}
+    return next((level for level in ("high", "medium", "low") if f"external/cert/severity/{level}" in named), None)
