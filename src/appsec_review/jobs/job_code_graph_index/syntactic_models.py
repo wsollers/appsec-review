@@ -64,15 +64,27 @@ _UDP_MEMBER_FUNCS = frozenset({"receive_from", "async_receive_from", "receive", 
 _CLIENT_TYPE_RE = re.compile(
     r"(?:^|::|\b)(?:httplib::)?(?:SSLClient|HttpsClient|HttpClient|Client)\b"
 )
-_SERVER_TYPE_RE = re.compile(
-    r"(?:^|::|\b)(?:httplib::)?(?:SSLServer|Server|SimpleApp|App|Router|HttpAppFramework)\b"
+# A target may define any of these names itself: an unqualified one counts only in a file that names its framework.
+_HTTP_FRAMEWORK_RE = re.compile(rb"\b(?:httplib|crow|uWS|drogon|restinio|[Pp]istache|beast)\b")
+_SERVER_TYPE = (
+    r"(?<![\w:])(?:::)?(?:(?P<qualified>(?:httplib|crow|uWS|drogon|restinio|Pistache)::(?:\w+::)*"
+    r"(?:SSLServer|Server|SimpleApp|SSLApp|App|Router|HttpAppFramework)|(?:\w+::)*Https?Server)"
+    r"|SSLServer|Server|SimpleApp|SSLApp|App|Router|HttpAppFramework)\b"
 )
+_SERVER_TYPE_RE = re.compile(_SERVER_TYPE)
+_SERVER_DECL_RE = re.compile(_SERVER_TYPE + r"[\s>*&]+(?P<name>[A-Za-z_]\w*)\s*[;=({,)]")
+_SERVER_CONSTRUCTION_RE = re.compile(
+    r"(?P<name>[A-Za-z_]\w*)\s*=\s*(?:new\s+|(?:std::)?make_(?:unique|shared)\s*<\s*)?" + _SERVER_TYPE + r"\s*[>({]")
+_ROUTE_REQUEST_PARAM_RE = re.compile(
+    r"(?<![\w:])(?:::)?(?P<qualified>httplib::Request|crow::request|uWS::HttpRequest)\b|(?<![\w:])Request\b")
 _CLIENT_VAR_RE = re.compile(
     r"^(?:http_?cli(?:ent)?|https_?cli(?:ent)?|ssl_?cli(?:ent)?|cli|client)_?$",
     re.IGNORECASE,
 )
 _STANDALONE_HTTP_PARAM_RE = re.compile(
-    r"(?:beast::)?http::request\b|(?:Pistache::)?(?:Rest|Http)::Request\b|(?:drogon::)?HttpRequestPtr\b"
+    r"(?<![\w:])(?:::)?(?:(?P<qualified>(?:boost::)?beast::http::request|Pistache::(?:Rest|Http)::Request"
+    r"|drogon::HttpRequestPtr)|(?P<beast>http::request)|(?P<pistache>(?:Rest|Http)::Request)"
+    r"|(?P<drogon>HttpRequestPtr))\b"
 )
 _RESPONSE_PARAM_RE = re.compile(
     r"\b(?:Response|ResponseWriter|response|res|resp|writer)\b"
@@ -1218,6 +1230,26 @@ def _primary_buffer_ident(tokens: Sequence[_Tok], start_idx: int, end_idx: int) 
     return idents[0] if idents else None
 
 
+def _receiver_name(call: _CppCall, tokens: Sequence[_Tok], match_close: Mapping[int, int], first: int) -> str | None:
+    """The object a member call is made on: ``svr`` for ``this->svr``, ``(*svr)``, ``svr[0]`` and ``svr.Get(...)``."""
+    k = call.idx - 2
+    while k >= first:
+        if tokens[k].kind == "IDENT":
+            return tokens[k].text
+        if tokens[k].text not in {")", "]"} or k not in match_close:
+            return None
+        opening = match_close[k]
+        if tokens[k].text == "]":
+            k = opening - 1
+        elif opening - 2 > first and tokens[opening - 1].text in _HTTP_ROUTE_METHODS and tokens[opening - 2].text in {".", "->"}:
+            k = opening - 3
+        elif opening > first and tokens[opening - 1].kind == "IDENT":
+            return None
+        else:
+            k -= 1
+    return None
+
+
 def _is_cpp_32bit_type(type_text: str | None) -> bool:
     if not type_text or "*" in type_text:
         return False
@@ -1239,6 +1271,15 @@ def _extract_cpp_file(
     if not units:
         return
 
+    frameworks = {name.decode().lower() for name in _HTTP_FRAMEWORK_RE.findall(source.data)}
+    # Servers the file declares or constructs, for receivers the calling function does not declare.
+    file_servers = {
+        match["name"]
+        for pattern in (_SERVER_DECL_RE, _SERVER_CONSTRUCTION_RE)
+        for match in pattern.finditer(source.data.decode("utf-8", errors="replace"))
+        if match["qualified"] or frameworks
+    }
+    units_by_id = {u.unit_id: u for u in units}
     lambdas_by_capture_idx = {u.capture_start_idx: u for u in units if u.is_lambda and u.capture_start_idx is not None}
     fns_by_simple: dict[str, list[_CppUnit]] = defaultdict(list)
     fns_by_qual: dict[str, list[_CppUnit]] = defaultdict(list)
@@ -1295,7 +1336,9 @@ def _extract_cpp_file(
         for k in range(arg_start, arg_end):
             if k in lambdas_by_capture_idx:
                 return lambdas_by_capture_idx[k]
-        arg_idents = [tokens[k].text for k in range(arg_start, arg_end) if tokens[k].kind == "IDENT"]
+        # ``make()`` passes a call's result, not the function ``make``.
+        arg_idents = [tokens[k].text for k in range(arg_start, arg_end)
+                      if tokens[k].kind == "IDENT" and tokens[k + 1].text != "("]
         lvars = lambda_vars_by_unit.get(caller_unit.unit_id, {})
         for ident in reversed(arg_idents):
             if ident in lvars:
@@ -1355,6 +1398,25 @@ def _extract_cpp_file(
                 _TaintFlow(ep, (_StepSpec(ep.location, "source", sym, api_label),), 0)
             )
 
+    def _names_server(match: re.Match[str] | None) -> bool:
+        return match is not None and bool(match["qualified"] or frameworks)
+
+    def _is_http_server(unit: _CppUnit, call: _CppCall) -> bool:
+        if _names_server(_SERVER_TYPE_RE.match(call.receiver_text)):  # ``uWS::App().get(...)``
+            return True
+        name = _receiver_name(call, tokens, match_close, unit.body_start_idx)
+        scope: _CppUnit | None = unit
+        while name is not None and scope is not None:
+            declared = var_types_by_unit[scope.unit_id].get(name)
+            if declared is not None and "auto" not in declared.split():
+                return _names_server(_SERVER_TYPE_RE.search(declared))
+            scope = units_by_id.get(scope.enclosing_unit_id or "")
+        return name in file_servers
+
+    def _takes_http_request(handler: _CppUnit) -> bool:
+        matches = (_ROUTE_REQUEST_PARAM_RE.search(param.type_text) for param in handler.params)
+        return any(match["qualified"] or "httplib" in frameworks for match in matches if match)
+
     for unit in units:
         vtypes = var_types_by_unit[unit.unit_id]
         for call in calls_by_unit[unit.unit_id]:
@@ -1372,15 +1434,15 @@ def _extract_cpp_file(
                         _bind_route_handler(handler, call, call.method_or_func, "cpp.source.http.crow_route")
                 continue
 
-            if not call.is_member and call.qualified_callee.endswith(
-                ("Routes::Get", "Routes::Post", "Routes::Put", "Routes::Delete", "Routes::Patch", "Routes::Head")
+            if not call.is_member and "pistache" in frameworks and call.qualified_callee.split("::")[-2:] in (
+                ["Routes", method] for method in ("Get", "Post", "Put", "Delete", "Patch", "Head")
             ) and len(call.args) >= 3:
                 handler = _resolve_handler_arg(unit, call.args[2][0], call.args[2][1])
                 if handler is not None:
                     _bind_route_handler(handler, call, call.qualified_callee, "cpp.source.http.pistache_route")
                 continue
 
-            if call.method_or_func == "registerHandler" and len(call.args) >= 2:
+            if call.method_or_func == "registerHandler" and "drogon" in frameworks and len(call.args) >= 2:
                 handler = _resolve_handler_arg(unit, call.args[1][0], call.args[1][1])
                 if handler is not None:
                     _bind_route_handler(handler, call, "drogon::registerHandler", "cpp.source.http.drogon_route")
@@ -1395,7 +1457,7 @@ def _extract_cpp_file(
                 )
                 if not is_client:
                     handler = _resolve_handler_arg(unit, call.args[-1][0], call.args[-1][1])
-                    if handler is not None and (_SERVER_TYPE_RE.search(recv_type) or len(call.args) == 2):
+                    if handler is not None and (_is_http_server(unit, call) or _takes_http_request(handler)):
                         _bind_route_handler(
                             handler,
                             call,
@@ -1408,7 +1470,8 @@ def _extract_cpp_file(
         if unit.unit_id in route_bound_units or unit.is_lambda:
             continue
         for p_idx, param in enumerate(unit.params):
-            if _STANDALONE_HTTP_PARAM_RE.search(param.type_text):
+            request = _STANDALONE_HTTP_PARAM_RE.search(param.type_text)
+            if request is not None and (request["qualified"] or request.lastgroup in frameworks):
                 sym = _unit_symbol(unit)
                 ep = collector.ensure_entry_point(
                     source=source,
@@ -1822,7 +1885,8 @@ def _extract_cpp_file(
             if call is not None:
                 is_udp_free = not call.is_member and call.method_or_func in _UDP_FREE_FUNCS
                 is_udp_mem = call.is_member and call.method_or_func in _UDP_MEMBER_FUNCS
-                is_beast_read = not call.is_member and call.qualified_callee.endswith(("http::read", "http::async_read"))
+                is_beast_read = (not call.is_member and "beast" in frameworks and
+                                 call.qualified_callee.split("::")[-2:] in (["http", "read"], ["http", "async_read"]))
                 if is_udp_free or is_udp_mem or is_beast_read:
                     sym = _unit_symbol(unit)
                     api_name = call.qualified_callee if is_beast_read else call.method_or_func
@@ -2195,7 +2259,7 @@ def _extract_python_file(
         if recv == "random" and simple in {"random", "randint", "randrange", "choice", "choices", "getrandbits", "seed", "randbytes"}:
             op = call_node.args[0] if call_node.args else call_node
             return (SinkClass.CRYPTO_MISUSE, "CWE-338", dotted, f"py.sink.prng.random_{simple}", 0 if call_node.args else None, op, _py_expr_idents(call_node))
-        if dotted.endswith(("ARC4.new", "DES.new", "DES3.new", "hashes.MD5", "hashes.SHA1", "algorithms.ARC4", "algorithms.TripleDES")):
+        if ".".join(dotted.split(".")[-2:]) in {"ARC4.new", "DES.new", "DES3.new", "hashes.MD5", "hashes.SHA1", "algorithms.ARC4", "algorithms.TripleDES"}:
             op = call_node.args[0] if call_node.args else call_node
             return (SinkClass.CRYPTO_MISUSE, "CWE-327", dotted, "py.sink.crypto.weak_cipher", 0 if call_node.args else None, op, _py_expr_idents(call_node))
 
