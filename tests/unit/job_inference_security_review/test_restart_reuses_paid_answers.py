@@ -25,6 +25,7 @@ builtin_registry()  # the index fixture needs every job module; importing them t
 OFF = ("hunting", "triage", "decision_audit", "result_cache")
 TRIAGE_UNIT = "triage.lead_severity"
 LAST_UNIT = "lead_review.teams"
+SCORER = "pre_vetting_scorer"
 KILLED_AFTER = 5
 
 
@@ -38,7 +39,7 @@ class Provider(ScriptedInfer):
     def __call__(self, request, *, timeout_seconds):
         with self.lock:
             with self.paid.open("a", encoding="utf-8") as handle:
-                handle.write(recording.request_key(request, ())[0] + "\n")
+                handle.write(f"{recording.request_key(request, ())[0]} {request.role}\n")
             if len(_lines(self.paid)) == self.last_call:
                 os.kill(os.getpid(), signal.SIGKILL)
         if not request.transcript and request.role == "independent_verifier":
@@ -46,8 +47,9 @@ class Provider(ScriptedInfer):
         return super().__call__(request, timeout_seconds=timeout_seconds)
 
 
-def _lines(path: Path) -> list[str]:
-    return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+def _lines(path: Path) -> list[list[str]]:
+    """The key and the role of each paid request."""
+    return [line.split() for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
 
 def _attempt(config: Path, fixture, paid: Path, last_call: int | None) -> None:
@@ -81,7 +83,7 @@ def test_a_killed_review_continues_without_paying_twice(review, tmp_path, monkey
     monkeypatch.setattr(review_job, "open_worker_core", open_retrieval_core)
     monkeypatch.setenv(recording.MODE_ENVIRONMENT, "reuse")
 
-    def attempt(name: str, last_call: int | None = None) -> tuple[int, list[str]]:
+    def attempt(name: str, last_call: int | None = None) -> tuple[int, list[list[str]]]:
         paid = tmp_path / f"{name}.paid"
         child = multiprocessing.get_context("fork").Process(target=_attempt, args=(config, fixture, paid, last_call))
         child.start()
@@ -94,8 +96,8 @@ def test_a_killed_review_continues_without_paying_twice(review, tmp_path, monkey
     finished, second = attempt("second")
 
     assert (killed, finished) == (-signal.SIGKILL, 0)
-    assert len(kept) >= KILLED_AFTER / 2 and kept < set(first)
-    assert second and not kept & set(second)
+    assert len(kept) >= KILLED_AFTER / 2 and kept < {key for key, _role in first}
+    assert second and not kept & {key for key, _role in second}
     events, _ = PipelineLog(fixture.run_root).read()
     calls = {(event["attempt_id"], event["details"]["unit_id"]): event["details"] for event in events
              if event["event_type"] == "MODEL_RECORDING_SUMMARY"}
@@ -103,4 +105,7 @@ def test_a_killed_review_continues_without_paying_twice(review, tmp_path, monkey
     # The leads' first check finished before the kill; the restart takes its answers from the run's own store.
     assert triage["recorded"] == triage["live"] > 0
     assert calls.get(("attempt_0002", TRIAGE_UNIT), {"live": 0})["live"] == 0
-    assert (review_calls["reused"], review_calls["live"]) == (len(kept) - triage["recorded"], len(second))
+    # So it does with the scorer's, unless the kill came between recording an answer and storing it.
+    scored = {key for key, role in first if role == SCORER} & kept
+    left = len(kept) - triage["recorded"]
+    assert left - len(scored) <= review_calls["reused"] <= left and review_calls["live"] == len(second)

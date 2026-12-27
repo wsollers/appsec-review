@@ -107,7 +107,8 @@ def test_failed_red_is_not_empty_success(tmp_path, status):
 
 @pytest.mark.parametrize("decision,reason,claim", [
     ("over_cap", "max_active_claims", False), ("rejected", "closed_vocabulary", False),
-    ("over_cap", "claims_per_package_cap", True), ("rejected", "unresolvable_citation", True)])
+    ("over_cap", "claims_per_package_cap", True), ("rejected", "unresolvable_citation", True),
+    ("set_aside", "not_reachable: claim-1", False)])
 def test_exact_preclaim_dispositions(tmp_path, decision, reason, claim):
     f = fixture(tmp_path)
     lane = deepcopy(f.inputs.lanes[0].value)

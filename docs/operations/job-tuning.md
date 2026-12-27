@@ -141,6 +141,10 @@ An issue gets there in two steps:
    All others stay in the report as "not reachable" (the code shows no way in) or "no input path found
    (model-judged)" (a model ruled out every way in).
 
+`[vetting] reachable_only = false` switches the second step off: then severity alone decides. A run whose frozen
+configuration doesn't have the setting is read as `false`. While either step filters anything,
+`jobs.job_inference_security_review.settings.rounds.max_rounds` must be 1.
+
 The issues left out are in the reports with their score, location and reason, and they count in the totals.
 Being left out says nothing about whether they are real.
 

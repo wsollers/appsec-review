@@ -461,7 +461,7 @@ def _authority_sources(store: _BoundReader, outputs: Mapping[str, Any], scope: M
                     and all(isinstance(entry[key], str) and 0 < len(entry[key]) <= 200
                             for key in ("package_id", "cell_id", "proposal_ref", "receipt_sha256"))
                     and (entry["claim_id"] is None or isinstance(entry["claim_id"], str))
-                    and entry["decision"] in ("admitted", "rejected", "over_cap"),
+                    and entry["decision"] in ("admitted", "rejected", "over_cap", "set_aside"),
                     "audit proposal capture has invalid fields")
                 key = (entry["cell_id"], entry["round"], entry["proposal_ref"])
                 _require(key not in store.proposals, "audit proposal capture repeats an original membership")

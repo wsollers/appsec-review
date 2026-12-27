@@ -96,7 +96,7 @@ from appsec_review.review.issue_gate import IssueGate, ReachStep
 from appsec_review.review.issue_stream import LANES as ISSUE_LANES, RECORDS_FILE, merge_records, read_records
 from appsec_review.review.lead_families import collect_leads, with_triage
 from appsec_review.review.lead_first_check import (
-    first_check_gaps, first_check_states, load_first_check_guidance, run_first_check,
+    LeadCheckOutageError, first_check_gaps, first_check_states, load_first_check_guidance, run_first_check,
 )
 from appsec_review.review.lead_first_check_sources import AcceptedLookSources, secret_paths
 from appsec_review.review.lead_gate import gate_leads
@@ -514,7 +514,8 @@ def review_context(*, run_root: Path, run_id: str, attempt_root: Path, repositor
                    semaphore: ReviewTeamSemaphore | None = None,
                    lane_events: Mapping[Lane, threading.Event] | None = None,
                    lookup_workers: Mapping[str, Any] | None = None,
-                   limits: RetrievalLimits | None = None) -> ReviewContext:
+                   limits: RetrievalLimits | None = None,
+                   issue_gate: IssueGate | None = None) -> ReviewContext:
     """Everything a lane needs: pinned retrieval core, guidance inputs, budget, semaphore, policy.
 
     ``lookup_workers``: ``workers_allowed``, ``on_lookup`` and ``stopping`` for ``open_worker_core``.
@@ -554,7 +555,8 @@ def review_context(*, run_root: Path, run_id: str, attempt_root: Path, repositor
         build_unit_languages={key: tuple(value) for key, value in scope_out["build_unit_languages"].items()},
         index_names=index_names,
         available_sources=run_sources(query_sets),
-        max_page_size=settings.packages.max_page_size, max_depth=settings.packages.max_depth)
+        max_page_size=settings.packages.max_page_size, max_depth=settings.packages.max_depth,
+        issue_gate=issue_gate)
     if index_names:
         try:
             ctx._population(index_names)
@@ -632,6 +634,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
 
     def _open_issue_gate(unit: UnitContext, vetting: Any) -> IssueGate:
         settings, scope = _settings(unit), _scope(unit)
+        if settings.rounds.max_rounds != 1:
+            raise IntegrityError("rounds.max_rounds must be 1 while [vetting] filters issues: only the streaming review "
+                                 "rates claims before it vets them")
         stores = published_stores(unit.job.run_root, unit.job.metadata_root)
 
         def open_sources():
@@ -1428,14 +1433,14 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                     manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
                     manifest_path=(run_root / unit.output("scope.accept_manifest")["manifest_path"]),
                     packages_doc=packages_doc, scope_out=scope_out,
-                    semaphore=shared_sem)
+                    semaphore=shared_sem, issue_gate=_attempt_issue_gate(unit))
                 # The lanes run in parallel (review protocol v3; run 0006 paid lead plus hunt serially), so lane A's
                 # sealed claims are not supplied to lane B here: same-defect proposals fold at merge through claim/3.
                 # ``teams.lead_seeds`` stays for a consumer that runs after both lanes.
                 document = run_lane(ctx, lane, works, other_lane_count=int(packages_doc["lane_counts"][other.value]),
                                     ledger_path=ledger_path, stream=unit.unit_id,
                                     signal_dir=unit.job.attempt_root / "lanes")
-            except (IntegrityError, WorkAccountingError):
+            except (IntegrityError, WorkAccountingError, LeadCheckOutageError):
                 if ctx is not None and hasattr(ctx.core, "close"):
                     ctx.core.close()
                 shared_sem.mark_lane_completed(lane, status="FAILED")

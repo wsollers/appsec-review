@@ -772,8 +772,9 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
   its menu entry, evidence row and lead accounting, and appears in exactly one package. Other families
   and unlocated leads get a package each. The membership audit of the
   [review package contract](review-package-contract.md) applies to every admitted family.
-- **No triage.** Lane A has no triage gate: every claim from an admitted lead receives the full
-  blue and verifier treatment, up to `lead_max_claims_per_package`.
+- **No triage.** Lane A has no triage gate: every claim from an admitted lead that passes the
+  [issue gate](#issue-gate-of-both-lanes) receives the full blue and verifier treatment, up to
+  `lead_max_claims_per_package`.
 
 ### Lane B: open discovery
 
@@ -881,6 +882,22 @@ back to `persona_sweep` with the next-ranked persona.
 - **Coverage.** Lane B reports coverage as a unit × strategy × persona matrix whose cells are
   `reviewed`, `gap`, or `not_launched`. Lane B can never conclude that a unit is free of defects,
   only which lenses reviewed it.
+
+### Issue gate of both lanes
+
+While `[vetting]` filters issues (`severities` leaves a level out, or `reachable_only` is on), a claim is neither
+refuted nor verified before it passed the gate (`review/claim_gate.py`). When all discovery cells of a package are
+in, its claims are rated together, those rated high enough are checked for reachability, and only the ones that go
+on are admitted. The others get no further cell. The package's triage row and the decision audit list them as
+`set_aside` with the outcome (`below_severity`, `not_reachable`, `set_aside_by_model`), and they are in the
+[filtered issue stream](filtered-issue-stream.md). The gate holds no team, slot or lock, so other packages keep running.
+
+- Claims about a library name no place in the project's code. Their reachability is unknown, so they go on.
+- If no model can rate or answer, the job stops. It never sends the unrated claims into vetting.
+- If the gate of one package fails for another reason, that package is recorded as failed and its claims as
+  `rejected` with the reason `team_failed`.
+- The gate needs the streaming review: `rounds.max_rounds` must be 1 while `[vetting]` filters. The job refuses to
+  start otherwise.
 
 ### Review teams
 

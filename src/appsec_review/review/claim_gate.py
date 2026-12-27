@@ -1,0 +1,34 @@
+"""The gate for claims of the hunt and lead lanes: rated, then checked for reachability, before anything judges them."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
+
+from .capability import TOOL_OBSERVATION_PREFIX
+from .issue_gate import IssueGate, ScoredIssue
+from .issue_stream import NOT_RATED, IssueRecord, Rating
+from .pre_vetting import issues_from_package, score_issues
+
+
+def gate_claims(gate: IssueGate, context: Any, work: Any, candidates: Sequence[tuple[Any, Sequence[tuple[Any, Any]]]],
+                *, leads: Mapping[str, Sequence[str]] | None = None, stop: Callable[[], bool] | None = None
+                ) -> dict[str, IssueRecord]:
+    """Whether each candidate claim of a package goes on, by claim id.
+
+    ``candidates`` pairs a claim with its proposals and their red results. Pass all claims of a package in one call:
+    the records of an earlier call for the same package are replaced.
+    """
+    issues = issues_from_package(context, work, candidates)
+    scores = score_issues(context, context.settings, scope_id=work.package_id, lane=work.lane, issues=issues,
+                          stop=stop, vetting=gate.vetting) if gate.vetting.rates else {}
+    claims = {claim.claim_id: claim for claim, _proposals in candidates}
+    return gate.settle(work.lane.value, work.package_id, [ScoredIssue(
+        issue_id=issue.issue_id, weaknesses=(issue.weakness,) if issue.weakness else (), statement=issue.statement,
+        locations=tuple({"path": place.path, "start_line": place.start_line, "end_line": place.end_line}
+                        for place in issue.locations),
+        rating=Rating.from_score(scores[issue.issue_id]) if issue.issue_id in scores else NOT_RATED,
+        leads=tuple((leads or {}).get(issue.issue_id) or sorted(
+            entity for entity in claims[issue.issue_id].affected_entities
+            if entity.startswith(TOOL_OBSERVATION_PREFIX))),
+    ) for issue in issues])

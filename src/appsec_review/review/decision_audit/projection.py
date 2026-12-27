@@ -102,6 +102,7 @@ _REASONS = {
     "not_launched": c.ReasonCode.NOT_LAUNCHED, "over_cap": c.ReasonCode.BUDGET_LIMIT,
     "rejected": c.ReasonCode.INVALID_OUTPUT, "failed": c.ReasonCode.INPUT_UNAVAILABLE,
     "blocked": c.ReasonCode.MISSING_EVIDENCE, "canceled": c.ReasonCode.INPUT_UNAVAILABLE,
+    "set_aside": c.ReasonCode.OUTSIDE_SCOPE,
 }
 _ROWS = {
     DecidingRow.DUPLICATE: c.ReasonCode.EXACT_DUPLICATE, DecidingRow.OUT_OF_SCOPE: c.ReasonCode.OUTSIDE_SCOPE,
@@ -514,7 +515,7 @@ class _Projector:
                     if claim is not None and claim not in self.i.projection.claims:
                         raise IntegrityError("proposal capture names an absent claim")
                     outcome, why = row["decision"], row["reason"]
-                    if outcome not in ("admitted", "rejected", "over_cap"):
+                    if outcome not in ("admitted", "rejected", "over_cap", "set_aside"):
                         raise IntegrityError("unsupported captured proposal disposition")
                     if claim is not None:
                         self.origins[claim].append(source)

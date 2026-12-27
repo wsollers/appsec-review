@@ -1,6 +1,7 @@
 """Direct per-unit handler tests for job_inference_security_review (job.py + audit.py)."""
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import replace
 import json
 import os
@@ -22,9 +23,9 @@ from appsec_review.retrieval.core import resolve_accepted_manifest
 from appsec_review.retrieval.worker_process import open_retrieval_core
 from appsec_review.review.decision_audit.publication import AuditUnavailable
 from appsec_review.review.lead_filters import LeadFilters, StylisticRuleClass
-from appsec_review.review.lead_first_check import RESULT_SCHEMA as FIRST_CHECK_RESULT, ROLE as FIRST_CHECKER
+from appsec_review.review.lead_first_check import RESULT_SCHEMA as FIRST_CHECK_RESULT, ROLE as FIRST_CHECKER, LeadCheckOutageError
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
-from appsec_review.review.models import IntegrityError
+from appsec_review.review.models import IntegrityError, Role
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_json, bounded_file_lock, file_sha256
@@ -545,6 +546,56 @@ def test_the_program_store_decides_which_rated_leads_get_a_package(_index_templa
 
     lead, packaged = admitted(("main", "server.cpp"), ("unused", "native/src/parse.c"), attempt="attempt-unused")
     assert (lead["status"], lead["residual_coverage"]) == ("not_admitted", "first_check_not_reachable") and not packaged
+
+
+@pytest.mark.usefixtures("lookups_in_process")
+def test_the_issue_gate_decides_which_claims_a_lane_vets(_packages_template, tmp_path, monkeypatch) -> None:
+    """The gate in the running lane: a claim in a function no input reaches stops there; without a model the job stops."""
+    module = "appsec_review.jobs.job_inference_security_review.job"
+    monkeypatch.setattr(f"{module}.open_worker_core", open_retrieval_core)
+    config_path, run_root = _clone_workspace(_packages_template.base, _packages_template.run_id, tmp_path)
+    base = load_config(config_path).job(JOB_ID).typed_settings
+    settings = replace(
+        _fast_settings(base, triage_enabled=False, budget_packages=1),
+        lanes=replace(base.lanes, lead_admission=("critical", "high", "unknown"), lead_admission_kev=False, hunt_max_units=0),
+        decision_audit=replace(base.decision_audit, enabled=False),
+        reach_judgments=replace(base.reach_judgments, enabled=False),
+    )
+    store = tmp_path / "store.sqlite"
+    with Builder(store, build="server", producer="test") as builder:
+        builder.add_functions([Function("main", "main", "server.cpp", 1, 100_000, True, False),
+                               Function("unused", "unused", "native/src/parse.c", 1, 100_000, True, False)])
+        builder.add_roots([Root("main", "main")])
+        builder.finish(complete=True)
+    monkeypatch.setattr(f"{module}.published_stores", lambda *_roots: PublishedStores((store,), ({"path": store.name},)))
+
+    def review(attempt: str, settings=settings):
+        roles: Counter[str] = Counter()
+        scripted = _fast_infer(ScriptedInfer({"ids": _packages_template.ids}), zero_claims=False)
+
+        def infer(request, *, timeout_seconds):
+            roles[request.role] += 1
+            return scripted(request, timeout_seconds=timeout_seconds)
+
+        job = build_job(infer=infer, repository_root=ROOT)
+        job_ctx = _make_job_ctx(run_root, config_path, _packages_template.run_id, job, typed_settings=settings, attempt_id=attempt)
+        return _run_unit(job, job_ctx, "lead_review.teams", dict(_packages_template.outputs)), roles
+
+    lane, roles = review("attempt-dead")
+    document = _read(run_root, lane["artifact"])
+    assert [(row["decision"], row["reason"]) for rows in document["triage"].values() for row in rows] == [
+        ("set_aside", "not_reachable")]
+    assert document["proposals"] == {} and Role.INDEPENDENT_VERIFIER.value not in roles
+
+    with pytest.raises(IntegrityError, match="max_rounds"):
+        review("attempt-rounds", replace(settings, rounds=replace(settings.rounds, max_rounds=2)))
+
+    def unreachable(*_arguments, **_options):
+        raise LeadCheckOutageError("no model answers")
+
+    monkeypatch.setattr("appsec_review.review.claim_gate.score_issues", unreachable)
+    with pytest.raises(LeadCheckOutageError, match="no model answers"):
+        review("attempt-outage")
 
 
 def test_late_synthesis_and_publication_units_execute_directly(_early_units_template, tmp_path, monkeypatch) -> None:

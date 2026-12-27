@@ -1,0 +1,211 @@
+"""Hunt claims are gated between discovery and vetting: what is set aside costs no further call and stays accounted."""
+from __future__ import annotations
+
+import json
+from collections import Counter
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from appsec_review.config import VettingSettings
+from appsec_review.inference import ModelResult
+from appsec_review.jobs.job_inference_security_review import teams
+from appsec_review.jobs.job_inference_security_review.teams import run_lane
+from appsec_review.review import claim_gate
+from appsec_review.review.issue_scores import SCORED, PreVettingScore
+from appsec_review.review.issue_stream import merge_records, read_records
+from appsec_review.review.lead_first_check import LeadCheckOutageError
+from appsec_review.review.ledger import merge_shards, project
+from appsec_review.review.models import Lane, Role
+from tests.unit.review.test_issue_gate import Judge, gate
+from tests.unit.review.test_streaming_teams_reanalysis import (  # noqa: F401 - pytest fixtures
+    TURN_SCHEMA, _build_ctx, _configure_settings, _fast_unit_fsync, _find_label_in_view, _make_hunt_work,
+    multi_hop_fixture, shared_review_assets,
+)
+
+EVERY_SEVERITY = VettingSettings(severities=("critical", "high", "medium", "low", "info"))
+VETTING_ROLES = {Role.BLUE_TEAM_REFUTER.value, Role.INDEPENDENT_VERIFIER.value, Role.ADJUDICATION_JUDGE.value}
+SQL, ISOLATED = "src/auth_router.cpp", "src/isolated_svc.cpp"  # Where the two claims are placed.
+FUNCTIONS = {"sql": "exec_raw_sql", "isolated": "isolated_parse"}
+
+
+class PathJudge(Judge):
+    """Decides by file: ``PathJudge({"src/a.cpp": "not_reachable"})``; other files stay unknown."""
+
+    def __init__(self, states: Mapping[str, str], *summaries: Any) -> None:
+        super().__init__(*summaries)
+        self.places = states
+        self.where: list[tuple[str, int]] = []
+
+    def __call__(self, stores, items, output: Path) -> dict:
+        self.where += [(item.get("path"), item.get("line")) for item in items]
+        return super().__call__(stores, [
+            {**item, "path": f"{self.places.get(item.get('path'), 'elsewhere')}.c"} for item in items], output)
+
+
+class Model:
+    """Each hunter claims its package's function once; the claim is refuted by nobody and verified."""
+
+    def __init__(self, ids: Mapping[str, str]) -> None:
+        self.ids, self.roles = ids, Counter()
+
+    def __call__(self, request, *, timeout_seconds: int) -> ModelResult:
+        self.roles[request.role] += 1
+        return ModelResult(proposal={"schema": TURN_SCHEMA, **self._answer(request)}, input_tokens=10, output_tokens=5)
+
+    def _answer(self, request) -> dict[str, Any]:
+        given = request.task_input["input"]
+        if request.role == Role.HYPOTHESIS_HUNTER.value:
+            name = FUNCTIONS["sql" if "exec_raw_sql" in json.dumps(given["package"]) else "isolated"]
+            label = _find_label_in_view(given["package"], name) or "F1"
+            return _final({"claims": [{
+                "id": "c1", "leads": [], "cwe": "CWE-89", "security_predicate": "sql_injection",
+                "statement": f"{name} passes untrusted text on.", "affected": [label],
+                "support": {part: [label] for part in PREDICATES}}]})
+        if request.role == Role.BLUE_TEAM_REFUTER.value:
+            return _final({"stance": "unresolved", "why": "No guard found."})
+        if request.role == Role.INDEPENDENT_VERIFIER.value:
+            if not request.transcript:
+                return {"action": "retrieve", "requests": [
+                    {"tool": "find", "parameters": {"identity": self.ids[name]}} for name in ("sym_sink", "entry_router")]}
+            label = given["claim"]["hypothesis"]["affected_labels"][0]
+            return _final({"disposition": "confirmed", "why": "Checked.", "per_predicate": {
+                part: {"stance": "supports", "cites": [label], "why": "Checked."} for part in PREDICATES}})
+        side = next(letter for letter, row in given["sides"].items() if row["stance"] == "supports")
+        return _final({"verdict": side, "per_predicate": {}, "reason": "Supported."})
+
+
+PREDICATES = ("affected_construct", "attacker_input_control", "source_to_sink_reachability", "missing_or_ineffective_guard")
+
+
+def _final(result: Mapping[str, Any]) -> dict[str, Any]:
+    return {"action": "final", "result": dict(result)}
+
+
+class Review:
+    """Two hunt packages with one claim each, placed at ``SQL`` and ``ISOLATED``."""
+
+    def __init__(self, root: Path, fixture: Mapping[str, Any], assets: Mapping[str, Any]) -> None:
+        ids = fixture["ids"]
+        self.root, self.model = root, Model(ids)
+        self.context = _build_ctx(root, fixture, assets, _configure_settings(assets["base_settings"]), self.model)
+        self.packages = [
+            _make_hunt_work(fixture, "hunt_pkg-sql", rel_path="src/sql_sink.cpp", fn_id=ids["sym_sink"], fn_name=FUNCTIONS["sql"],
+                            entry_id=ids["entry_router"], rank_idx=0),
+            _make_hunt_work(fixture, "hunt_pkg-isolated", rel_path=ISOLATED, fn_id=ids["sym_isolated"],
+                            fn_name=FUNCTIONS["isolated"], entry_id=ids["entry_isolated"], rank_idx=1)]
+        self.ledger = root / "ledger.jsonl"
+
+    def run(self, issue_gate=None) -> dict[str, Any]:
+        self.context.issue_gate = issue_gate
+        return run_lane(self.context, Lane.HUNT, self.packages, other_lane_count=0, ledger_path=self.ledger,
+                        stream="hunt_review.teams", signal_dir=self.root / "signals")
+
+    def vetted(self) -> set[str]:
+        packages = {event.package_id for event in self.context._last_stage_transitions
+                    if event.stage in ("claim_admitted", "verify_refute_completed", "judge_completed")}
+        assert self.model.roles[Role.ADJUDICATION_JUDGE] == len(packages)
+        return packages
+
+    @staticmethod
+    def decisions(document: Mapping[str, Any]) -> dict[str, list[tuple[str, str]]]:
+        return {package: [(row["decision"], row["reason"]) for row in rows]
+                for package, rows in document["triage"].items()}
+
+    def stages(self, package: str) -> list[str]:
+        return [event.stage for event in self.context._last_stage_transitions if event.package_id == package]
+
+
+@pytest.fixture
+def review(tmp_path, multi_hop_fixture, shared_review_assets) -> Review:  # noqa: F811
+    return Review(tmp_path, multi_hop_fixture, shared_review_assets)
+
+
+@pytest.mark.parametrize("state", ["not_reachable", "set_aside_by_model"])
+def test_a_claim_nothing_leads_to_is_never_vetted_and_stays_accounted(review, state) -> None:
+    judge = PathJudge({ISOLATED: state, SQL: "reachable"})
+    issue_gate = gate(review.root / "attempt", judge, vetting=EVERY_SEVERITY)
+    document = review.run(issue_gate)
+
+    assert sorted(path for path, _line in judge.where) == [SQL, ISOLATED]
+    assert document["counts"]["claims"] == 1
+    assert review.model.roles[Role.HYPOTHESIS_HUNTER] == 2
+    assert review.vetted() == {"hunt_pkg-sql"}
+    assert "claim_admitted" in review.stages("hunt_pkg-sql")
+    assert "claim_admitted" not in review.stages("hunt_pkg-isolated")
+    assert "red_cell_completed" in review.stages("hunt_pkg-isolated")
+
+    claims = project(merge_shards([review.ledger]).events).claims
+    assert len(claims) == 1
+    out = review.root / "out"
+    merge_records(review.root / "attempt", out, vetting=EVERY_SEVERITY)
+    records = read_records(out / "records.jsonl")
+    assert {record.package_id: record.outcome.value for record in records} == {
+        "hunt_pkg-sql": "passed", "hunt_pkg-isolated": state}
+    decisions = review.decisions(document)
+    assert decisions["hunt_pkg-isolated"] == [("set_aside", state)]
+    assert [decision for decision, _reason in decisions["hunt_pkg-sql"]] == ["admitted"]
+
+
+def test_without_a_gate_every_claim_is_vetted(review) -> None:
+    document = review.run()
+    assert document["counts"]["claims"] == 2
+    assert review.vetted() == {"hunt_pkg-sql", "hunt_pkg-isolated"}
+    assert {decision for rows in review.decisions(document).values() for decision, _reason in rows} == {"admitted"}
+
+
+def test_a_claim_rated_below_the_setting_is_not_asked_about(review, monkeypatch) -> None:
+    ratings = {"sql_injection": ("low", "medium")}
+    seen = []
+
+    def score(context, settings, *, issues, lane, scope_id, **_options):
+        seen.append((scope_id, lane, [issue.locations[0].path for issue in issues]))
+        floor, ceiling = ratings["sql_injection"] if scope_id == "hunt_pkg-sql" else ("high", "critical")
+        return {issue.issue_id: PreVettingScore(issue.issue_id, SCORED, floor, ceiling, "m", "because") for issue in issues}
+
+    monkeypatch.setattr(claim_gate, "score_issues", score)
+    judge = PathJudge({ISOLATED: "reachable", SQL: "reachable"})
+    document = review.run(gate(review.root / "attempt", judge))
+    assert sorted(seen) == [("hunt_pkg-isolated", Lane.HUNT, [ISOLATED]), ("hunt_pkg-sql", Lane.HUNT, [SQL])]
+    assert [path for path, _line in judge.where] == [ISOLATED]
+    assert document["counts"]["claims"] == 1
+    assert review.vetted() == {"hunt_pkg-isolated"}
+    assert review.decisions(document)["hunt_pkg-sql"] == [("set_aside", "below_severity")]
+
+
+def test_an_outage_stops_the_lane_instead_of_vetting_everything(review) -> None:
+    judge = PathJudge({}, *[LeadCheckOutageError("no model answers")] * 2)
+    with pytest.raises(LeadCheckOutageError, match="no model answers"):
+        review.run(gate(review.root / "attempt", judge, vetting=EVERY_SEVERITY))
+    assert not VETTING_ROLES & set(review.model.roles)
+
+
+def test_a_fault_in_the_gate_fails_its_package_and_accounts_for_the_claims(review) -> None:
+    class Broken:
+        vetting = EVERY_SEVERITY
+
+        def settle(self, _lane, package_id, issues, **_options):
+            if package_id == "hunt_pkg-sql":
+                raise ValueError("broken")
+            return gate(review.root / "attempt", PathJudge({ISOLATED: "reachable"}), vetting=EVERY_SEVERITY).settle(
+                "hunt", package_id, issues)
+
+    document = review.run(Broken())
+    assert document["counts"]["claims"] == 1
+    assert review.vetted() == {"hunt_pkg-isolated"}
+    assert "claim_admitted" not in review.stages("hunt_pkg-sql")
+    assert "claim_admitted" in review.stages("hunt_pkg-isolated")
+
+
+def test_nothing_is_dispatched_once_the_lane_was_aborted(review) -> None:
+    class Aborting:
+        vetting = EVERY_SEVERITY
+
+        def settle(self, _lane, package_id, issues, **_options):
+            teams._mark_aborted(review.context)
+            return gate(review.root / "attempt", PathJudge({}), vetting=EVERY_SEVERITY).settle("hunt", package_id, issues)
+
+    review.run(Aborting())
+    assert not VETTING_ROLES & set(review.model.roles)
