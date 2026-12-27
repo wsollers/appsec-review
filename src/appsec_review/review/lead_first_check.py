@@ -467,7 +467,7 @@ class _Check:
                 gap=f"{GAP_FAILED}:{gap.removeprefix('triage_failed:')}" if gap else None)
             del record["results"]                   # the lead rows hold the answers
             records.append({**record, "stage": stage, "answered": len(entries) - len(missing)})
-            too_large, cause = self._cause(gap, attempts)
+            too_large, cause = failure_cause(gap, attempts)
             self.limits.end(begun, None if cause == "refused" else gap)
             if (cause == "provider_error" and self.limits.silent(begun) and attempts[-1].get("retryable", True)
                     and self.stopped is None and not safety.active() and (delay := next(delays)) <= patience):
@@ -515,23 +515,6 @@ class _Check:
         parts = [entries[start:start + size] for start in range(0, len(entries), size)]
         return [(f"{batch_id}-{number}", part) for number, part in enumerate(parts, start=1)]
 
-    @staticmethod
-    def _cause(gap: str | None, attempts: Sequence[Mapping[str, Any]]) -> tuple[bool, str | None]:
-        """Whether the request was over a token limit, and the short cause of a failed conversation."""
-        if gap is None:
-            return False, None
-        last = attempts[-1] if attempts else {}
-        if "over_cap" in last or last.get("error") == "input_byte_bound":
-            return True, "model_token_limit"
-        if last.get("error") == "execution_deadline":
-            return False, "timeout"
-        cause = gap.removeprefix("triage_failed:").split(" ", 1)[0].split("(", 1)[0]
-        fallback = last.get("refusal_fallback")
-        if (last.get("error") == "cyber_policy_refusal" or last.get("code") in CYBER_FILTER_CODES
-                or (fallback and not fallback.get("answered_model") and cause not in BUSY)):
-            return False, "refused"
-        return False, None if cause == "invalid_output" else cause
-
     def _watch(self, cause: str | None, *, answered: bool) -> None:
         """Stop the dispatch when the call budget is gone or the provider stays down.
 
@@ -551,6 +534,23 @@ class _Check:
                 self._outage += 1
                 if self._outage >= MAX_OUTAGE:
                     self.stopped = self.stopped or UNAVAILABLE
+
+
+def failure_cause(gap: str | None, attempts: Sequence[Mapping[str, Any]]) -> tuple[bool, str | None]:
+    """Whether the request was over a token limit, and the short cause of a failed conversation."""
+    if gap is None:
+        return False, None
+    last = attempts[-1] if attempts else {}
+    if "over_cap" in last or last.get("error") == "input_byte_bound":
+        return True, "model_token_limit"
+    if last.get("error") == "execution_deadline":
+        return False, "timeout"
+    cause = gap.removeprefix("triage_failed:").split(" ", 1)[0].split("(", 1)[0]
+    fallback = last.get("refusal_fallback")
+    if (last.get("error") == "cyber_policy_refusal" or last.get("code") in CYBER_FILTER_CODES
+            or (fallback and not fallback.get("answered_model") and cause not in BUSY)):
+        return False, "refused"
+    return False, None if cause == "invalid_output" else cause
 
 
 def _gone(unreached: int, checked: int, stopped: str | None) -> bool:

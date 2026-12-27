@@ -229,5 +229,36 @@ class FirstCheckSettings:
             raise ValueError(f"{field}: {exc}") from exc
 
 
-__all__ = ["ASSESSABLE", "FirstCheckSettings", "MAX_REASON", "RULE_BASES", "RULE_TABLE_VERSION", "TriageRule",
+@dataclass(frozen=True, slots=True)
+class PreVettingSettings:
+    """``settings.pre_vetting``: the quick questions about a candidate before it is vetted (``review.pre_vetting``).
+
+    ``first_check.outage_fallback_model`` also stands in for this profile's model when it cannot be reached.
+    """
+
+    model_profile: str = "first_check"
+    batch_size: int = 20           # issues of one package in one request
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.model_profile, str) or not _PROFILE.fullmatch(self.model_profile):
+            raise ValueError("pre_vetting.model_profile is invalid")
+        if type(self.batch_size) is not int or not 1 <= self.batch_size <= 100:
+            raise ValueError("pre_vetting.batch_size must be an integer between 1 and 100")
+
+    @classmethod
+    def from_mapping(cls, value: object, field: str) -> "PreVettingSettings":
+        if value is None:
+            return cls()
+        if not isinstance(value, Mapping):
+            raise ValueError(f"{field} must be a table")
+        unknown = sorted(str(key) for key in set(value) - {item.name for item in fields(cls)})
+        if unknown:
+            raise ValueError(f"{field} has unknown settings: {', '.join(unknown)}")
+        try:
+            return cls(**value)
+        except ValueError as exc:
+            raise ValueError(f"{field}: {exc}") from exc
+
+
+__all__ = ["ASSESSABLE", "FirstCheckSettings", "MAX_REASON", "PreVettingSettings", "RULE_BASES", "RULE_TABLE_VERSION", "TriageRule",
            "TriageSettings", "scanner_key", "table_sha256"]

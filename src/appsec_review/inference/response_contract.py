@@ -754,6 +754,30 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
 
+    # 3c. Quick rating of candidate issues before they are vetted
+    if schema == "appsec-review/pre-vetting-score-result/1":
+        enums = _load_schema_enums("inference-security-review/pre-vetting-score-result.schema.json")
+        expected_format = {
+            "required": ["schema", "items"],
+            "additionalProperties": False,
+            "skeleton": {
+                "schema": schema,
+                "items": [{
+                    "issue_id": "I1",
+                    "reason": "<one plain sentence: what the attacker gets>",
+                    "severity": "medium",
+                    "ceiling": None,
+                    "depends_on": None,
+                }],
+            },
+        }
+        invariants = (
+            "Exact `issue_id` bijection: `items` MUST contain one entry per supplied `issue_id` in `issues`, with no duplicates and no missing issues.",
+            "`severity` says how bad the issue is if it is true; a doubt about its truth never lowers it.",
+            "`ceiling` and `depends_on` are both `null` for a single rating, or both set: `ceiling` above `severity`, and `depends_on` the unshown fact that decides.",
+        )
+        return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
+
     # 4. Hunt campaign plan
     if schema in {"appsec-review/hunt-plan/1", "appsec-review/hunting-campaign-plan/1"}:
         enums = _load_schema_enums("inference-security-review/hunting-campaign-plan.schema.json")

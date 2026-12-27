@@ -134,6 +134,11 @@ class ScriptedInfer:
                 {"lead_id": item["lead_id"], "answer": "does_not_look_real", "evidence": ["O1"],
                  "reason": "The scripted fixture keeps the leads that admission leaves out."}
                 for item in request.task_input["findings"]]}, input_tokens=100, output_tokens=20)
+        if request.schema == "appsec-review/pre-vetting-score-result/1":
+            return ModelResult({"schema": request.schema, "items": [
+                {"issue_id": item["issue_id"], "reason": "The scripted fixture sends every candidate to vetting.",
+                 "severity": "high", "ceiling": None, "depends_on": None}
+                for item in request.task_input["issues"]]}, input_tokens=100, output_tokens=20)
         if request.role == "lead_triager":
             return ModelResult({"schema": request.schema, "items": [
                 {"lead_id": item["lead_id"], "severity": None, "basis": "insufficient_context",

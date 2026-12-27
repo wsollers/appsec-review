@@ -175,6 +175,7 @@
         "completeness_reviewer",
         "lead_triager",
         "lead_first_checker",
+        "pre_vetting_scorer",
         "adjudication_judge",
         "hunt_planner",
         "bounded_comparator"

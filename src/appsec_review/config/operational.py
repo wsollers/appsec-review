@@ -339,6 +339,8 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_inference_security_review', ('settings', 'packages', 'max_view_source_lines'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'packages', 'max_view_type_declarations'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'packages', 'unit_max_files'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'pre_vetting', 'batch_size'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'pre_vetting', 'model_profile'), category='coverage', value_type='identifier'),
     OperationalSetting('job_inference_security_review', ('settings', 'red_output', 'max_chain_seeds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'red_output', 'max_chain_steps'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'red_output', 'max_evidence_refs'), category='coverage', value_type='positive_integer'),
@@ -1019,6 +1021,10 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             "max_function_lines": 160,
             "max_excerpt_lines": 80,
             "max_context_lines": 400,
+        },
+        ("jobs", "job_inference_security_review", "settings", "pre_vetting"): {
+            "model_profile": "first_check",
+            "batch_size": 20,
         },
         ("jobs", "job_inference_security_review", "settings", "models", "first_check"): {
             "provider": "claude-cli",

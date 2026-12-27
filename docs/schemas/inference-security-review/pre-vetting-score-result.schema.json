@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/inference-security-review/pre-vetting-score-result.schema.json",
+  "title": "Pre-vetting score result",
+  "description": "The closed reply of one pre_vetting_scorer turn (appsec-review/pre-vetting-score-result/1). One item per issue of the request. An item that is missing, repeated or invalid is no score: the issue is asked again and is then vetted without a score.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/pre-vetting-score-result/1"
+    },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "issue_id",
+          "reason",
+          "severity",
+          "ceiling",
+          "depends_on"
+        ],
+        "properties": {
+          "issue_id": {
+            "type": "string",
+            "pattern": "^I[1-9][0-9]{0,2}$"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "description": "One sentence that names what an attacker gets if the issue is true."
+          },
+          "severity": {
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "info"
+            ],
+            "description": "How bad the issue is if it is true. The lower end when ceiling is set."
+          },
+          "ceiling": {
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              null
+            ],
+            "description": "The higher level the issue could reach when one fact that is not shown decides. Null for a single rating."
+          },
+          "depends_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 1000,
+            "description": "The fact that decides between severity and ceiling. Null for a single rating."
+          }
+        }
+      }
+    }
+  }
+}
