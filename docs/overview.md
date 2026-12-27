@@ -16,7 +16,7 @@ decisions, citations, named coverage gaps, and execution receipts. These make th
 they do not prove every claim is correct or every relevant behavior was checked.
 
 For the complete operator and engineering manual—covering host setup, container provisioning,
-all 54 semantic jobs, analyzer and language support matrices, the 17 runtime model profiles
+all 55 semantic jobs, analyzer and language support matrices, the 18 runtime model profiles
 (including `copilot-prod-neon`, `copilot-prod-neon-hydrogen`, `copilot-prod-neon-no-build`,
 `copilot-prod-hybrid`, `fast-triage`, and `copilot-fast-triage`),
 Day-2 monitoring/recovery, and deliverable triage—read the
@@ -39,9 +39,9 @@ Day-2 monitoring/recovery, and deliverable triage—read the
 
 This is a conceptual evidence flow, not the complete scheduling graph or a grant to consume
 every predecessor. Typed `Artifact` `PRODUCES`/`CONSUMES` contracts (`src/appsec_review/jobs/artifacts.py`)
-govern consumption. The checked-in recipe registers **54 jobs**: **52 `review_graph` declarations**,
-of which **50 are enabled** by default (`job_cpg_analysis` and `job_svf_alias_analysis` remain
-disabled by default for manual opt-in, and `job_cbmc_analysis` opts in via `--cbmc`); standalone
+govern consumption. The checked-in recipe registers **55 jobs**: **53 `review_graph` declarations**,
+of which **49 are enabled** by default. Off by default are `job_cpg_analysis`, `job_svf_alias_analysis`,
+`job_results_repository_push` and `job_cbmc_analysis` (`--cbmc` turns the last one on); standalone
 maintenance sync (`job_third_party_data_sync`) and internal build iteration (`job_build_iteration`)
 have separate dispatch boundaries.
 
@@ -118,6 +118,9 @@ flowchart TB
     gate --> vex["job_openvex_export: confirmed affected-only export + optional dependency companion"]
     gate --> dfr["job_detailed_finding_report: appsec-review/detailed-finding-report/1 + 3a/3b/3c slices (alternate_cpg + exe_viewer)"]
     leanv --> dfr
+    rep --> push["job_results_repository_push: sends the reports to a configured repository (off by default)"]
+    dfr --> push
+    vex --> push
   end
 ```
 
