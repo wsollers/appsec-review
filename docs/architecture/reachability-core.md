@@ -179,11 +179,11 @@ export is really incomplete, and there is nothing to show about it:
 | Gap | Effect | Can a model settle it? |
 |---|---|---|
 | `callers_not_recorded` with a function or a name; `caller_files_missing`, `calls_cut_by_limit` and `producer_gap` with a name | a possible way into those functions | yes, by the question about the gap or about the item |
-| `callers_not_recorded` with only a path | a possible way into the functions of that file. The file itself is damaged, for example by a compile error, so an item in it is kept in. | what they call: yes. An item in the file: no |
+| `callers_not_recorded` with only a path | a possible way into the functions of that file. The file itself is damaged, for example by a compile error, so an item in it is kept in. A row that also has a function or a name doesn't say this about its file: that is the file of the call, and it may be whole. | what they call: yes. An item in the file: no |
 | `caller_files_missing`, `calls_cut_by_limit` and `producer_gap` without a name (with a function only if it may run), and a store without `complete` | anything may be called from code that nobody has seen | no: items that no certain path reaches pass unasked |
 | `source_file_not_compiled` | none, except for an item in that file | no: the item isn't in this build |
 | a function without a body | none for other functions. An item in it isn't in this build | no |
-| no program roots | `not_reachable` isn't given, because unused code can't be told apart | yes, by the question about the item |
+| no `main`, `entry_point` or `export` root | `not_reachable` isn't given, because unused code can't be told apart. Other roots don't show where the program starts: in a library with one listed handler, everything else would count as unused. | yes, by the question about the item |
 | `input_facts_missing`, or no `untrusted_input` root | nothing is ruled out by the steps alone | yes, by the question about the item |
 | `pointer_targets_missing` | none for items | - |
 
@@ -199,7 +199,8 @@ What it can call depends on its `kind`:
   part of the same pass, so it also holds if that code itself can only be reached through a pointer.
 - **`virtual` and `template`**: every function with the name at the call that is virtual, or for which that isn't known, or,
   for a template, any function with the name. Overrides of a destructor have other names; they are found through the
-  call to the destructor of the base class that each of them has. A virtual destructor without such a call always fits. The
+  call to the destructor of the base class that each of them has. A virtual destructor without such a call always fits, and
+  if no destructor has the name at the call, every virtual one fits. The
   store doesn't know classes, so methods of the same name in unrelated classes fit too. These calls are possible edges of the kind
   `call_by_name`. An unresolved call of this kind without a name may call anything: if its function may run, what nothing leads to is `unknown` with
   `unresolved_calls`.
@@ -390,9 +391,11 @@ per item, in the order of the input. No item is ever left out.
   to the function.
 - **Several builds**: `reachable` in one build is `reachable`, and `reachable_in` names the builds. Otherwise one `unknown`
   makes the answer `unknown`. A build that doesn't have the code (`source_file_not_compiled`, `function_without_body`,
-  `file_not_in_program`, `line_not_in_a_function`) doesn't count if another build has it.
+  `file_not_in_program`), or has no function at that line (`line_not_in_a_function`), doesn't count if another build has it.
 - **Code that no build has**: the answer is `unknown` with `in_no_build: true`, and `meaning` says that nothing was checked
   and that this doesn't make the place safe. The metrics count these items as `in_no_build`.
+- **A line outside every function**, such as a macro or a table: the file is in the build, so `in_no_build` isn't set. The
+  answer is `unknown` with `line_not_in_a_function`, and `meaning` says that this doesn't make the place safe either.
 - **Path and line**: the innermost function that holds the line. Template instances of one function count as that
   function, and the best answer is given. If different functions are there, for example from a macro, and their answers differ,
   the answer is `unknown` with `several_functions_match`. `matched` counts them.
@@ -421,7 +424,8 @@ rounds:
 1. For each unknown item, find the first step on its best path that nobody proved. Many items share such a step, so it is
    asked about once. The question is either "does this function hand untrusted input on, and through what?" or "can this
    call happen?". It shows the functions' source and where the input comes from. Steps that most items wait for go first.
-   An item that an incomplete export keeps in, or that no build has, stays in scope whatever the answer, so a step that only
+   An item that an incomplete export keeps in, that no build has, or that is outside every function stays in scope whatever
+   the answer, so a step that only
    such items wait for isn't asked about; `steps_only_for_items_with_gaps` counts these steps.
 2. Give the answers to the core as judgments and sweep again. A yes about a function makes its callers the next step.
 3. When no such step is left, ask about the gaps: "may a caller that isn't recorded give this function untrusted input?" It
@@ -430,7 +434,7 @@ rounds:
    otherwise the next question shows the same places with less effort. A place without a line, or whose source can't be
    read, can't be shown, so that gap isn't asked about.
 4. An item that is still unknown gets one question about its own function. It shows every caller, the places where a
-   caller may be missing, whether code outside the program may call it, and calls through unknown pointers that fit.
+   caller may be missing, whether code outside the program may call it, and every call through an unknown pointer that fits.
    A no must hold for all of them. So if they don't all fit into one request, or one can't be shown, the item isn't asked
    about and stays in scope with the status `evidence_shortened`. There is no limit on rounds or
    questions.
@@ -450,7 +454,7 @@ asked (`source_unreadable`) and its items stay in scope.
 | `reachable` | `goes_on` | shown by the code |
 | `model_judged` | `goes_on` | reached with at least one cited yes |
 | `unknown` | `goes_on` | not settled; `reasons` and `open` say why |
-| `set_aside_by_model` | `set_aside` | confirmed noes closed every way in, or the item's own question got one. Never for an item that an incomplete export keeps in, or that no build has. |
+| `set_aside_by_model` | `set_aside` | confirmed noes closed every way in, or the item's own question got one. Never for an item that an incomplete export keeps in, that no build has, or that is outside every function. |
 | `not_reachable` | `set_aside` | the core's own answer |
 
 Beside the output are `<name>.estimate.json` (written before the first call), `<name>.judgments.jsonl` (each question with

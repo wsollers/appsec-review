@@ -27,8 +27,8 @@ The finding's `question` says what is asked:
   or from a function it calls? `path` is the best path the analysis has. `callers` and `input_from` are
   shown in `sources`. `callers_may_be_missing_at` lists places as in a `gap` question.
   `library_may_call_it`: code that isn't part of the program can call it as well, so a `no` must hold for
-  any arguments a library passes. `pointer_calls`: functions with input that call through a pointer nobody
-  resolved; a `no` must hold if that pointer can be `function`. Network data, files, command lines and data from another process are untrusted
+  any arguments a library passes. `pointer_calls`: places in functions with input that call through a pointer
+  nobody resolved; a `no` must hold if that pointer can be `function`. Network data, files, command lines and data from another process are untrusted
   input; constants, and values the program computes from constants, are not.
 
 Answers:

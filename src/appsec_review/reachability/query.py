@@ -33,8 +33,11 @@ MEANING = {
         "not_reachable": "No call path leads from the first function to the second.",
     },
 }
-NOT_HERE = frozenset(("source_file_not_compiled", "function_without_body", "file_not_in_program", "line_not_in_a_function"))
+NOT_HERE = frozenset(("source_file_not_compiled", "function_without_body", "file_not_in_program"))
+OUTSIDE_FUNCTIONS = "line_not_in_a_function"
 NOT_IN_ANY_BUILD = "No analysed build has the code of this place, so nothing was checked. This doesn't say that it is safe."
+NOT_IN_A_FUNCTION = ("The file is in an analysed build, but the line isn't in a function there, so nothing was checked. "
+                     "This doesn't say that it is safe.")
 # The export is really incomplete: what may lead to a function isn't known, and there is nothing to show about it.
 _INCOMPLETE = frozenset(("calls_incomplete", "caller_files_missing", "calls_cut_by_limit", "producer_gap"))
 _ROOT = """SELECT r.kind,r.basis,r.source,r.detail,p.path,r.line FROM roots r JOIN files p ON p.id=r.file WHERE r.function=?
@@ -57,9 +60,10 @@ class View:
         self.judgments, self.marks = judgments, marks
         self.function = lru_cache(100_000)(program.function)
         self.step = lru_cache(100_000)(self._step)
-        # Files with a compile error, or missing: these names are used there.
+        # Files with a compile error. A gap that names a function is about its callers, and the file it gives may be whole.
         self.damaged = {row[0] for row in program.store.execute(
-            "SELECT DISTINCT p.path FROM gaps g JOIN files p ON p.id=g.file WHERE g.kind='callers_not_recorded' AND p.path<>''")}
+            "SELECT DISTINCT p.path FROM gaps g JOIN files p ON p.id=g.file WHERE g.kind='callers_not_recorded' AND p.path<>'' "
+            "AND g.function<0 AND g.name=''")}
 
     def edge(self, source: int, target: int, calls_only: bool = False) -> Answer | None:
         """The strongest edge between two functions, or the unresolved call that has the target's name."""
@@ -202,9 +206,9 @@ def locate(program: Program, place: Item) -> Located:
         return found, []
     store = program.store
     reasons = sorted({kind for kind, in store.execute(
-        "SELECT kind FROM gaps WHERE file=? AND (kind='callers_not_recorded' OR (function<0 AND name=''))", files)})
+        "SELECT kind FROM gaps WHERE file=? AND function<0 AND name=''", files)})
     if store.execute("SELECT 1 FROM functions WHERE file=? AND start_line>0", files).fetchone():
-        reasons.append("line_not_in_a_function")
+        reasons.append(OUTSIDE_FUNCTIONS)
     return [], sorted({*incomplete, *(reasons or ["file_not_in_program"])})
 
 
@@ -234,15 +238,17 @@ def _combine(schema: str, item: Item, builds: list[Answer]) -> Answer:
     if reachable:
         basis = min((build["basis"] for build in reachable), key=_RANK)
     reasons = sorted({reason for build in counted for reason in build["reasons"]}) if result == "unknown" else []
+    in_no_build = not here and not any(OUTSIDE_FUNCTIONS in build["reasons"] for build in builds)
+    meaning = MEANING[schema][basis or result] if here else NOT_IN_ANY_BUILD if in_no_build else NOT_IN_A_FUNCTION
     return {"schema": schema, "core_version": CORE_VERSION, "item": item.get("item"), "result": result, "basis": basis,
             "reasons": reasons, "reachable_in": [build["build"] for build in reachable],
-            "in_no_build": not here, "meaning": MEANING[schema][basis or result] if here else NOT_IN_ANY_BUILD, "builds": builds}
+            "in_no_build": in_no_build, "meaning": meaning, "builds": builds}
 
 
 def not_here(reasons: Iterable[str]) -> bool:
-    """Whether a build doesn't have the code at all, so that it says nothing against what other builds say."""
+    """Whether a build has no function with this code, so that it says nothing against what other builds say."""
     reasons = set(reasons)
-    return bool(reasons) and reasons <= NOT_HERE
+    return bool(reasons) and reasons <= NOT_HERE | {OUTSIDE_FUNCTIONS}
 
 
 def open_programs(stores: Sequence[Path | str], stack: ExitStack) -> list[Program]:
@@ -328,7 +334,7 @@ def query_pairs(stores: Sequence[Path | str], pairs: Iterable[Item], output: Pat
             with meter.phase(f"load {program.build}"):
                 program.verify()
                 places = [(locate(program, pair.get("from") or {}), locate(program, pair.get("to") or {})) for pair in pairs]
-                graph = Graph(program, meter, {number for (sources, _), _ in places for number, _ in sources})
+                graph = Graph(program, meter)
             with meter.phase(f"sweep {program.build}"):
                 sweeps[program.build] = _sweep_pairs(graph, places, builds, meter)
             del graph

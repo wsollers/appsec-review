@@ -1,6 +1,7 @@
 """The reachability core on small programs that are written out in each test."""
 from __future__ import annotations
 
+import importlib
 import json
 from pathlib import Path
 import random
@@ -14,7 +15,7 @@ import pytest
 from appsec_review.reachability import (REASONS, Builder, Edge, Function, Gap, Output, Program, Root, StoreError, Unresolved, query,
                                         query_pairs, sweep)
 from appsec_review.reachability.export import load_export
-from appsec_review.reachability.store import CODES, GAPS, KINDS, ROOTS
+from appsec_review.reachability.store import CODES, GAPS, KINDS, ROOTS, Meter
 
 DOC = Path(__file__).parents[2] / "docs/architecture/reachability-core.md"
 MAIN = Root("main", "main")
@@ -221,6 +222,62 @@ def test_file_that_is_not_in_the_build_hides_nothing(tmp_path):
     assert dead["result"] == dead2["result"] == "not_reachable" and not dead["in_no_build"]
     assert result(out) == ("unknown", None, ["source_file_not_compiled"]) and out["in_no_build"]
     assert "safe" in out["meaning"] and out["meaning"] != dead["meaning"]
+
+
+def test_line_outside_a_function_is_told_apart_from_code_that_no_build_has(tmp_path):
+    here, there = build(tmp_path / "s", [("dead", "dead2")]), build(tmp_path / "t", name="client")
+    place, gone = {"item": 1, "path": "dead.cpp", "line": 90}, {"item": 2, "path": "gone.cpp", "line": 1}
+    outside, gone = ask([here, there], place, gone)
+    assert result(outside) == ("unknown", None, ["file_not_in_program", "line_not_in_a_function"]) and not outside["in_no_build"]
+    assert "isn't in a function" in outside["meaning"] and "safe" in outside["meaning"]
+    assert gone["in_no_build"] and "No analysed build" in gone["meaning"]
+
+
+@pytest.mark.parametrize(("gap", "hidden"), [
+    (Gap("callers_not_recorded", "dead", path="calls.cpp", line=4), ["dead"]),
+    (Gap("callers_not_recorded", name="dead", path="calls.cpp", line=4), ["dead"]),
+    (Gap("callers_not_recorded", path="calls.cpp", line=4), ["calls", "other"])])
+def test_a_gap_about_one_function_says_nothing_against_the_file_it_was_found_in(tmp_path, gap, hidden):
+    functions = [Function("calls", "calls", "calls.cpp", 1, 9, True, False), Function("other", "other", "calls.cpp", 11, 19, True, False)]
+    dead, calls, other, outside = ask(build(tmp_path / "s", [("dead", "dead2")], functions=functions, gaps=[gap]),
+                                      "dead", "calls", "other", {"item": 4, "path": "calls.cpp", "line": 40})
+    assert {answer["item"] for answer in (dead, calls, other) if answer["reasons"] == ["callers_not_recorded"]} == set(hidden)
+    assert {answer["result"] for answer in (dead, calls, other) if answer["item"] not in hidden} == {"not_reachable"}
+    assert outside["reasons"] == (["line_not_in_a_function"] if hidden == ["dead"] else ["callers_not_recorded", "line_not_in_a_function"])
+
+
+@pytest.mark.parametrize(("root", "known"), [
+    *((Root("start", kind), True) for kind in ("main", "entry_point", "export")),
+    *((Root("start", kind), False) for kind in ("static_initialiser", "thread_start", "address_in_global_data")),
+    (Root("start", "local_input", source="command_line"), False), (Root("start", "untrusted_input", source="network"), False)])
+def test_only_a_place_where_the_program_starts_shows_that_other_code_never_runs(tmp_path, root, known):
+    store = build(tmp_path / "s", [("unused", "handler", "address_taken")], [READER, root], unresolved=[Unresolved("reader", "(*p)")])
+    [unused] = ask(store, "unused")
+    assert result(unused) == (("not_reachable", None, []) if known else ("unknown", None, ["no_program_roots"]))
+    [linked] = ask_pairs(store, ("reader", "handler"))
+    assert linked["result"] == ("not_reachable" if known else "unknown")
+
+
+@pytest.mark.parametrize(("is_virtual", "answer"), [(True, "unknown"), (None, "unknown"), (False, "not_reachable")])
+def test_a_function_that_may_be_virtual_is_treated_like_a_virtual_one(tmp_path, is_virtual, answer):
+    functions = [Function("method", "Widget::paint", "w.cpp", 1, 9, True, is_virtual)]
+    [method] = ask(build(tmp_path / "s", functions=functions), "method")
+    assert method["result"] == answer
+
+
+def test_a_name_that_many_functions_call_and_have_is_followed_once(tmp_path):
+    callers, getters = [f"user{number}" for number in range(300)], [f"get{number}" for number in range(300)]
+    functions = [virtual(key, f"{key}::get") for key in getters]
+    store = build(tmp_path / "s", [("reader", "user7"), *((key, f"below_{key}") for key in getters), ("main", "user8")], functions=functions,
+                  unresolved=[Unresolved(caller, "it->get", "u.cpp", 4, "virtual") for caller in callers if caller != "user8"])
+    first, last, used = ask(store, "below_get0", "below_get299", "user8")
+    assert steps(first) == [("reader", None), ("user7", "direct_call"), ("get0", "call_by_name"), ("below_get0", "direct_call")]
+    assert steps(last)[1:3] == [("user7", "direct_call"), ("get299", "call_by_name")] and result(used)[2] == ["input_path_not_shown"]
+    with Program(store) as program:
+        graph = importlib.import_module("appsec_review.reachability.sweep").Graph(program, Meter())
+        assert len(graph.targets) == 302 and [len(part) for part in (*graph.named_targets, *graph.named_callers)] == [300, 299]
+    [linked, apart] = ask_pairs(store, ("user3", "below_get5"), ("below_get1", "below_get5"))
+    assert linked["result"] == "unknown" and apart["result"] == "not_reachable"
 
 
 def test_calls_cut_in_code_that_never_runs_hide_nothing(tmp_path):
@@ -550,7 +607,7 @@ def test_data_flow_that_did_not_finish_is_used_and_named(tmp_path):
     assert result(over) == ("reachable", "data_flow", [])
     assert result(parse) == ("unknown", None, ["input_return_not_proved"])
     assert result(start) == ("unknown", None, ["input_facts_missing", "input_path_not_shown"])
-    assert result(handler) == ("unknown", None, ["function_without_body"])     # and code that never runs takes its address
+    assert result(handler) == ("unknown", None, ["caller_not_covered"])     # "dead" takes its address, and may be virtual
 
 
 def test_missing_parts_of_the_export_are_named(tmp_path):

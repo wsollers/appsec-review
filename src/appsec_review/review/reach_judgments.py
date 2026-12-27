@@ -22,7 +22,7 @@ dropped with the answer, which goes to a file. So the texts in memory depend on 
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from itertools import pairwise
@@ -36,7 +36,7 @@ import time
 from types import SimpleNamespace
 from typing import Any, NamedTuple, Protocol
 
-from appsec_review.reachability.query import (BASES, RESULTS, View, answer_items, locate, not_here, open_programs,
+from appsec_review.reachability.query import (BASES, NOT_HERE, RESULTS, View, answer_items, locate, not_here, open_programs,
                                               view_of)
 from appsec_review.reachability.store import GAPS, OWN, Meter, Program, Progress, publish, short_name
 from appsec_review.reachability.sweep import (CERTAIN, CLOSED, HANDED_BACK, HOLDS, NOTHING, OUTSIDE, POINTED, POSSIBLE,
@@ -70,6 +70,7 @@ ASKED_REASON_CHARS = 240
 READERS, SIGNATURE_LINES, PLACES, PLACES_LOOKED_AT = 8, 8, 6, 200
 PATH_SOURCES, PATH_SOURCE_LINES, PATH_STEPS = 6, 80, 40
 GAP_CONTEXT = 20                            # lines before and after a place where a caller may be missing
+CALL_CONTEXT = 2                            # the same for a call through a pointer or a place that takes an address
 
 RELATION = {
     "virtual_call": "a virtual call that may run this override",
@@ -370,6 +371,8 @@ def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str
                 for answer in answer_items(views, items):
                     step.results.append(answer["result"])
                     step.nowhere.append(answer["in_no_build"])
+                    step.missing.append(set(answer["reasons"]) - NOT_HERE
+                                        if all(not_here(build["reasons"]) for build in answer["builds"]) else set())
             if estimate_only or "unknown" in step.results:
                 views.clear()
                 step.judge(Meter(progress), estimate_only)
@@ -395,7 +398,7 @@ class _Step:
         self.builds: list[_Build] = []
         self.places: list[list[tuple[int, int]]] = []       # per item: its functions, as (build, number)
         self.nowhere: list[bool] = []                       # per item: no build has its code
-        self.missing: list[set[str]] = []                   # per item: why a build has no function there, if that hides something
+        self.missing: list[set[str]] = []   # per item: why no function was found there, if that hides something
         self.gap_room = 0                                   # how many more questions about gaps may be asked
         self.raised: list[set[Subject]] = [set() for _ in items]
         self.gap_steps: set[Subject] = set()                # not asked about: only items that a gap keeps in wait for them
@@ -412,11 +415,11 @@ class _Step:
             program.verify()
             graph, judgments = Graph(program, meter), Judgments()
             self.builds.append(_Build(program, graph, judgments, view_of(program, run(graph, meter, judgments), judgments)))
-        for item in self.items:
+        for item, missing in zip(self.items, self.missing, strict=True):
             found = [locate(build.program, item) for build in self.builds]
             self.places.append([(at, number) for at, (functions, _) in enumerate(found) for number, _ in functions])
-            self.missing.append({reason for functions, reasons in found if not functions and not not_here(reasons)
-                                 for reason in reasons})
+            missing.update(reason for functions, reasons in found if not functions and not not_here(reasons)
+                           for reason in reasons)
         fresh = self._questions(self._open_steps())
         self._estimate(fresh)
         if estimate_only:
@@ -543,10 +546,10 @@ class _Step:
         found: dict[tuple[int, int], Subject] = {}
         for at, functions in behind.items():
             graph, marks = self.builds[at].graph, self.builds[at].view.marks
-            start, callers = graph.reverse
             seen, open_ = set(functions), list(functions)
+            names: set[int] = set()
             while open_:
-                for caller in callers[start[(number := open_.pop())]:start[number + 1]]:
+                for caller in graph.callers_of(open_.pop(), names):
                     if caller not in seen and (asked or marks[caller] & BEHIND_GAP):
                         seen.add(caller)
                         open_.append(caller)
@@ -727,7 +730,8 @@ class _Step:
             lines.append(step["call_line"] if back else None)
         begin, middle, end = graph.begin[number], graph.middle[number], graph.begin[number + 1]
         called = dict.fromkeys([*graph.targets[begin + graph.returned.get(number, 0):middle],
-                                *graph.targets[middle + graph.returned_possible.get(number, 0):end]])
+                                *graph.targets[middle + graph.returned_possible.get(number, 0):end],
+                                *graph.called_by_name(number)])
         for target in called:
             if view.marks[target] & HOLDS and target not in (before, number):
                 others.append(target)
@@ -764,7 +768,7 @@ class _Step:
         places = [(path, line) for path, line in places
                   if path != own["path"] or not own["start_line"] <= line <= (own["end_line"] or 0)]
         content["address_taken_at"] = [{"path": path, "line": line} for path, line in places[:PLACES]]
-        shown.needed = [lambda path=path, line=line: self.sources.lines(path, line, 2)  # type: ignore[misc]
+        shown.needed = [lambda path=path, line=line: self.sources.lines(path, line, CALL_CONTEXT)  # type: ignore[misc]
                         for path, line in places[:PLACES]]
         if more or len(places) > PLACES:
             content["address_taken_at"].append("there are more places")
@@ -784,8 +788,7 @@ class _Step:
         return list(dict.fromkeys(found)), len(callers) > PLACES_LOOKED_AT
 
     def _callers(self, at: int, number: int) -> list[int]:
-        start, callers = self.builds[at].graph.reverse
-        return [caller for caller in dict.fromkeys(callers[start[number]:start[number + 1]]) if caller != number]
+        return sorted(set(self.builds[at].graph.callers_of(number)) - {number})
 
     def _gap(self, at: int, *keys: str) -> _Evidence:
         numbers = [self._id(at, key) for key in keys]
@@ -817,23 +820,20 @@ class _Step:
             content["library_may_call_it"] = True
         if number in graph.own and self.builds[at].judgments.gaps.get(key) is not False:
             content["callers_may_be_missing_at"], shown.needed, shown.whole = self._unrecorded(self._gap_places(at, number))
-        by_pointer = graph.pointer_callers(number, view.order)
-        if by_pointer:
-            content["pointer_calls"] = [self._pointer_call(at, caller) for caller in by_pointer[:PLACES]]
-            if len(by_pointer) > PLACES:
-                content["pointer_calls"].append(f"{len(by_pointer) - PLACES} more functions have such a call")
-        content["callers"] = []
+        ways = {"pointer_calls": self._pointer_calls(at, number), "callers": self._told_callers(at, number, callers)}
         room = self._room() - _tokens(content, ())
-        for caller in callers:                              # all of them, or a no couldn't count
-            edge = view.edge(caller, number, True) or {"edge": "", "call_line": None}
-            named = self._named(at, caller, call_line=edge["call_line"], step=RELATION.get(edge["edge"]))
-            room -= len(json.dumps(named, ensure_ascii=False)) // 4 + 1
-            if room < 0:
-                content["callers"].append("there are more callers")
-                shown.whole = False
-                return shown
-            content["callers"].append(named)
-            shown.needed.append(self._function(at, caller, edge["call_line"]) or _no_source)
+        for name, found in ways.items():                    # all of them, or a no couldn't count
+            listed: list[Any] = []
+            for told, read in found:
+                room -= len(json.dumps(told, ensure_ascii=False)) // 4 + 1
+                if room < 0:
+                    content[name] = [*listed, "there are more"]
+                    shown.whole = False
+                    return shown
+                listed.append(told)
+                shown.needed.append(read)
+            if listed or name == "callers":
+                content[name] = listed
         if view.order[number] == NOTHING:
             return shown
         chain = view.chain(number)
@@ -849,10 +849,19 @@ class _Step:
                        and (read := self._function(at, other, limit=PATH_SOURCE_LINES)) is not None][:PATH_SOURCES]
         return shown
 
-    def _pointer_call(self, at: int, number: int) -> dict[str, Any]:
-        line, = self.builds[at].program.store.execute(
-            "SELECT min(line) FROM unresolved WHERE function=? AND short='' AND line>0", (number,)).fetchone()
-        return self._named(at, number, call_line=line)
+    def _told_callers(self, at: int, number: int, callers: Iterable[int]) -> Iterator[tuple[dict[str, Any], Read]]:
+        for caller in callers:
+            edge = self.builds[at].view.edge(caller, number, True) or {"edge": "", "call_line": None}
+            yield (self._named(at, caller, call_line=edge["call_line"], step=RELATION.get(edge["edge"])),
+                   self._function(at, caller, edge["call_line"]) or _no_source)
+
+    def _pointer_calls(self, at: int, number: int) -> Iterator[tuple[dict[str, Any], Read]]:
+        build = self.builds[at]
+        for caller, path, line in build.graph.pointer_calls(number, build.view.order):
+            told = self._named(at, caller, call_line=line or None)
+            path = path or told["path"]
+            yield told, ((lambda path=path, line=line: self.sources.lines(path, line, CALL_CONTEXT))  # type: ignore[misc]
+                         if path and line else _no_source)
 
     # -- asking -----------------------------------------------------------------------------------------
     def _ask(self, questions: Sequence[_Question], stage: str) -> None:
@@ -929,8 +938,8 @@ class _Step:
                     "stored cost nothing."}
         _publish(self._beside("estimate.json"), [self.estimate], indent=2)
         self.log(f"reachability questions: {len(self.items)} items, {states['unknown']} unknown, {nowhere} of them in no "
-                 f"build and {gaps} kept in by an incomplete export, which wait for {len(self.gap_steps)} more steps that "
-                 f"aren't asked about; level 1 has {len(asked)} questions in about {calls} calls, at most {2 * calls} with "
+                 f"build and {gaps} kept in whatever a model says, which wait for {len(self.gap_steps)} more steps "
+                 f"that aren't asked about; level 1 has {len(asked)} questions in about {calls} calls, at most {2 * calls} with "
                  f"second looks; later levels depend on the answers; then at most {self.gap_room} questions about missing "
                  f"callers and {at_most} about single items")
 

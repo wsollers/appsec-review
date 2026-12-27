@@ -80,7 +80,7 @@ class Model:
         items = []
         for finding in request.task_input["findings"]:
             function = (finding.get("function") or finding.get("target") or finding["functions"][0])["name"]
-            question = finding["question"], function
+            question, self.finding = (finding["question"], function), finding
             answer = self.rule(question, self.asked.count(question) + 1)
             self.asked.append(question)
             items.append({"lead_id": finding["lead_id"], "answer": answer, "through": None, "reason": "The line shows it.",
@@ -182,7 +182,7 @@ def test_nothing_is_asked_about_an_item_that_a_gap_keeps_in(tmp_path, gaps, comp
 
 def test_a_step_is_asked_about_for_the_items_that_an_answer_can_settle(tmp_path):
     # A file with a compile error: what calls the functions in it isn't known, and there is nothing to show.
-    store = build(tmp_path / "a.sqlite", gaps=[Gap("callers_not_recorded", name="somewhere", path="parse2.cpp", line=3)])
+    store = build(tmp_path / "a.sqlite", gaps=[Gap("callers_not_recorded", path="parse2.cpp", line=3)])
     model = Model(lambda *_: "no")
     decisions, summary = judge(store, model, "parse0", "parse2")
     assert states(decisions) == {"parse0": ASIDE, "parse2": KEPT}
@@ -285,6 +285,58 @@ def test_calls_through_unknown_pointers_are_shown_with_the_item(tmp_path):
     finding = model.requests[-1].task_input["findings"][0]
     assert model.asked[-1] == ("item", "handler")
     assert [(call["name"], call["call_line"]) for call in finding["pointer_calls"]] == [("reader", 4)]
+
+
+@pytest.mark.parametrize(("count", "fits"), [(20, True), (4_000, False)])
+def test_every_call_through_an_unknown_pointer_is_shown_or_a_no_does_not_count(tmp_path, count, fits):
+    callers = [f"parse{number}" for number in range(count)]
+    edges = [("main", "reader", "direct_call"), ("main", "handler", "address_taken"), *(("reader", caller, "direct_call") for caller in callers)]
+    store = build(tmp_path / "a.sqlite", edges, unresolved=[Unresolved(caller, "(*p)", f"{caller}.cpp", 4, "pointer", 1) for caller in callers])
+    model = Model(lambda *_: "no")
+    decisions, _ = judge(store, model, "handler")
+    if fits:
+        assert states(decisions)["handler"] == ASIDE
+        finding = model.requests[-1].task_input["findings"][0]
+        assert {(call["name"], call["call_line"]) for call in finding["pointer_calls"]} == {(caller, 4) for caller in callers}
+        assert len(model.requests[-1].task_input["sources"]) >= count
+    else:
+        assert states(decisions)["handler"] == KEPT and ("item", "handler") not in model.asked
+        assert {row["status"] for row in decisions["handler"]["open"]} == {"evidence_shortened"}
+
+
+def test_a_no_about_one_call_by_name_does_not_close_it_for_another_caller(tmp_path):
+    edges = [("main", "reader", "direct_call"), ("reader", "first", "direct_call"), ("reader", "second", "direct_call"),
+             ("other", "draw", "direct_call")]
+    store = build(tmp_path / "a.sqlite", edges, virtual=("draw",), unresolved=[
+        Unresolved(caller, "shape->draw", f"{caller}.cpp", 4, "virtual") for caller in ("first", "second")])
+
+    def rule(question, _look):
+        assert question == ("call", "draw")
+        return "no" if model.finding["caller"]["name"] == "first" else "yes"
+
+    model = Model(rule)
+    decisions, _ = judge(store, model, "draw")
+    assert states(decisions)["draw"] == JUDGED
+    assert [step["name"] for step in decisions["draw"]["answer"]["builds"][0]["path"]] == ["reader", "second", "draw"]
+
+
+def test_a_line_outside_a_function_stays_in_and_is_not_asked_about(tmp_path):
+    model = Model(lambda *_: "no")
+    output = tmp_path / "out.jsonl"
+    summary = judge_reachability([build(tmp_path / "a.sqlite")], [{"item": "macro", "path": "serve.cpp", "line": 70}], output,
+                                 settings=ReachJudgmentSettings(enabled=True), profile=PROFILE, infer=model, guidance=GUIDANCE,
+                                 schemas=SCHEMAS, sources=Sources(), slots=lambda *_: 1)
+    decision = json.loads(output.read_text())
+    assert states({"macro": decision})["macro"] == KEPT and not decision["in_no_build"] and model.asked == []
+    assert summary["items_in_no_build"] == 0 and summary["estimate"]["kept_in_by_reason"] == {"line_not_in_a_function": 1}
+
+
+def test_the_calling_file_of_a_missing_caller_can_be_whole(tmp_path):
+    store = build(tmp_path / "a.sqlite", [*CALLS, ("dead", "dead2", "direct_call")],
+                  gaps=[Gap("callers_not_recorded", "dead2", path="parse0.cpp", line=3)])
+    model = Model(lambda *_: "no")
+    decisions, _ = judge(store, model, "parse0")
+    assert states(decisions)["parse0"] == ASIDE
 
 
 def test_an_unresolved_call_by_name_is_a_step_that_can_be_judged(tmp_path):
