@@ -22,6 +22,7 @@ from .efficacy_report import EfficacyReportSettings, parse_efficacy_report
 from .telemetry_report import TelemetryReportSettings, parse_telemetry_report
 from .inference_settings import InferenceSettings, parse_inference_settings
 from .timeouts import TimeoutSettings, apply_shared_timeouts, names_timeout_class, parse_timeouts
+from .vetting import VettingSettings, parse_vetting
 from .turn_limits import TurnLimitSettings, parse_turn_limits
 from .capacity import CapacitySettings, parse_capacity
 from .limits import parse_count_limit, parse_count_or_auto
@@ -795,6 +796,8 @@ class JobConfig:
     development: JobDevelopment | None = None
     # The run's shared limits, for calls that have no setting of their own (config/timeouts.py).
     timeouts: TimeoutSettings = TimeoutSettings()
+    # Which severities are vetted, the same for every stage (config/vetting.py).
+    vetting: VettingSettings = VettingSettings()
 
     def __post_init__(self) -> None:
         if not re.fullmatch(r"job_[a-z][a-z0-9_]*", self.job_id):
@@ -966,6 +969,7 @@ class AppConfig:
     turn_limits: TurnLimitSettings = TurnLimitSettings()
     capacity: CapacitySettings = CapacitySettings()
     timeouts: TimeoutSettings = TimeoutSettings()
+    vetting: VettingSettings = VettingSettings()
     inference: InferenceSettings = InferenceSettings()
     host_pins: HostPins | None = None
 
@@ -1027,7 +1031,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                                  f"{'non-empty string' if kind is str else 'Boolean' if kind is bool else 'non-negative integer'}")
         return [f"{field}.{key}" for key in values]
 
-    root = table(document, "", {"jobs", "build_capture", "turn_limits", "capacity", "timeouts", "inference"})
+    root = table(document, "", {"jobs", "build_capture", "turn_limits", "capacity", "timeouts", "vetting", "inference"})
     keys: list[str] = []
     if "build_capture" in root:
         bc_table = table(root["build_capture"], "build_capture", {"mode"})
@@ -1055,6 +1059,9 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
         keys += [f"capacity.{key}" for key in root["capacity"]]
     if "timeouts" in root:
         keys += typed(root["timeouts"], "timeouts", dict.fromkeys(TimeoutSettings().view(), int))
+    if "vetting" in root:
+        parse_vetting(root["vetting"])
+        keys += [f"vetting.{key}" for key in root["vetting"]]
     if "inference" in root:
         table(root["inference"], "inference", {"refusal_fallback_models"})
         parse_inference_settings(root["inference"])
@@ -1324,6 +1331,8 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
         base_table(("capacity",)).update(profile["capacity"])
     if "timeouts" in profile:
         base_table(("timeouts",)).update(profile["timeouts"])
+    if "vetting" in profile:
+        base_table(("vetting",)).update(profile["vetting"])
     if "inference" in profile:
         base_table(("inference",)).update(profile["inference"])
     for job_id, job in profile.get("jobs", {}).items():
@@ -1760,6 +1769,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         overlay_record = {"layer": OVERLAY_LAYER, "path": str(overlay_source), "sha256": overlay_sha256,
                           "keys": list(overlay_keys), "document": overlay_document}
     timeouts = parse_timeouts(document.get("timeouts"))
+    vetting = parse_vetting(document.get("vetting"))
     apply_shared_timeouts(document, timeouts)
     _validate_runtime_job_guards(document)
     if _snapshot is None:
@@ -1899,6 +1909,8 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         resolved_document["capacity"] = capacity.view()
     if "timeouts" in document:
         resolved_document["timeouts"] = timeouts.view()
+    if "vetting" in document:
+        resolved_document["vetting"] = vetting.view()
     inference = parse_inference_settings(document.get("inference"))
     if "inference" in document:
         resolved_document["inference"] = inference.view()
@@ -2380,6 +2392,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
             build_outputs=build_output_policy if job_id in BUILD_OUTPUT_JOBS else None,
             development=development,
             timeouts=timeouts,
+            vetting=vetting,
         )
     tagging_job = jobs.get("job_security_tagging")
     if tagging_job is not None:
@@ -2526,6 +2539,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         turn_limits=turn_limits,
         capacity=capacity,
         timeouts=timeouts,
+        vetting=vetting,
         inference=inference,
         host_pins=pins,
     )

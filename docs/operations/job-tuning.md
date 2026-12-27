@@ -124,6 +124,24 @@ A changed `[timeouts]` value is an operational change: a continued run accepts i
 jobs. A frozen run configuration without the table is read with the defaults above. Waiting for a free place
 at the provider isn't part of a model call's limit.
 
+## Which issues are vetted
+
+`[vetting] severities` in `appsec-review.toml` decides which potential issues are vetted. The default is
+`["critical", "high"]`. A profile changes it in its own `[vetting]` table.
+
+Hunters and lead analysts see all code whatever the value is, and every issue they find is scored and
+reported. Refutation, verification, judgment, attack chains, the judgment from source, proofs of concept,
+remediation and Lean only take the issues that reach the listed severities:
+
+- An issue whose range reaches a listed severity is vetted (`low` to `high` with the default).
+- An issue without a valid score is vetted. It is never treated as low.
+- All others stay in the report with their score and location as "not vetted". That says nothing about
+  whether they are real.
+
+The list goes from `critical` downwards without a gap: `critical`, `high`, `medium`, `low`, `info`. All five
+vet everything. Add `medium` for a small target or before a release; the cost grows with the number of
+vetted issues. A continued run accepts a changed value and keeps its finished jobs.
+
 ## Global controls
 
 Exact global declarations cover the [shared timeouts](#shared-timeouts) and runtime observation intervals; existing named Dagster

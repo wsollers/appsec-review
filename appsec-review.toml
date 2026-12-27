@@ -321,6 +321,12 @@ long_tool_seconds = 1800         # one report rendering or export
 network_seconds = 60             # one request to another host that is not a model call
 stage_stall_seconds = 7200       # a review stage ends when none of its work has finished for this long
 
+# Every potential issue is found, scored and reported. Only the severities listed here go on to refutation,
+# verification, judgment, attack chains, proofs of concept, remediation and Lean. An issue whose range reaches one
+# of them goes on, and so does one without a valid score. The others stay in the report as "not vetted".
+[vetting]
+severities = ["critical", "high"]
+
 # A request that a Copilot model refuses goes unchanged to these models, one call each, in this
 # order, until one answers. The model that refused is skipped. An empty list switches this off,
 # for example to compare models. Other providers and other errors are not affected.

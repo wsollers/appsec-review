@@ -1,0 +1,63 @@
+"""The one setting that decides which severities are vetted."""
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import replace
+import json
+from pathlib import Path
+
+import pytest
+
+from appsec_review.config import load_config, parse_vetting
+from appsec_review.config.operational import MaterialConfigurationChange, operational_changes
+from appsec_review.runtime.resume import job_config_sha256
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize(("floor", "ceiling", "vetted"), [
+    ("critical", None, True), ("high", "high", True), ("low", "high", True), ("medium", "critical", True),
+    ("low", "medium", False), ("info", "low", False), ("Medium", None, False),
+    (None, None, True), ("unknown", "", True), ("unknown", "medium", False), (None, "high", True),
+])
+def test_a_range_that_reaches_high_or_has_no_rating_is_vetted(floor, ceiling, vetted) -> None:
+    assert parse_vetting(None).admits(floor, ceiling) is vetted
+
+
+def test_a_wider_setting_vets_more() -> None:
+    vetting = parse_vetting({"severities": ["critical", "high", "medium"]})
+    assert vetting.admits("medium") and not vetting.admits("low")
+
+
+@pytest.mark.parametrize("value", [[], ["high"], ["critical", "medium"], ["high", "critical"], "critical", ["serious"]])
+def test_a_list_with_a_gap_or_an_unknown_level_is_refused(value) -> None:
+    with pytest.raises(ValueError, match="vetting.severities"):
+        parse_vetting({"severities": value})
+
+
+def test_a_continued_run_accepts_a_change() -> None:
+    config = load_config(ROOT / "appsec-review.toml")
+    assert config.job("job_inference_security_review").vetting is config.vetting
+    before = json.loads(config.resolved_json)
+    after = deepcopy(before)
+    after["vetting"]["severities"] = ["critical", "high", "medium"]
+    [change] = operational_changes(before, after)
+    assert (change["path"], change["category"]) == (["vetting", "severities"], "coverage")
+    after["vetting"]["severities"] = ["high"]
+    with pytest.raises(MaterialConfigurationChange):
+        operational_changes(before, after)
+
+
+def test_the_setting_is_no_part_of_a_finished_jobs_identity() -> None:
+    config = load_config(ROOT / "appsec-review.toml")
+    vetting = parse_vetting({"severities": ["critical", "high", "medium"]})
+    other = replace(config, vetting=vetting,
+                    jobs={name: replace(job, vetting=vetting) for name, job in config.jobs.items()})
+    assert [name for name in config.jobs if job_config_sha256(config, name) != job_config_sha256(other, name)] == []
+
+
+def test_a_run_frozen_before_the_table_existed_vetted_everything() -> None:
+    now = json.loads(load_config(ROOT / "appsec-review.toml").resolved_json)
+    frozen = {key: value for key, value in now.items() if key != "vetting"}
+    [change] = operational_changes(frozen, now)
+    assert change["before"] == ["critical", "high", "medium", "low", "info"]

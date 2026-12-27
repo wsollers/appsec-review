@@ -654,6 +654,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting(None, ('capacity', 'host_memory_floor_mb'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('capacity', 'memory_reserve_mb'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('inference', 'refusal_fallback_models'), category='execution', value_type='model_list'),
+    OperationalSetting(None, ('vetting', 'severities'), category='coverage', value_type='vetting_severities'),
     OperationalSetting(None, ('timeouts', 'quick_model_seconds'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('timeouts', 'detailed_model_seconds'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('timeouts', 'lookup_seconds'), category='execution', value_type='positive_integer'),
@@ -961,6 +962,7 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
     from .efficacy_report import EfficacyReportSettings
     from .inference_settings import InferenceSettings
     from .timeouts import TimeoutSettings
+    from .vetting import SEVERITY_LEVELS
     # Keep historical d26ca274 section defaults frozen so persisted configuration revisions
     # predating these tables verify base_resolved_sha256 without drift, while widened shipped
     # appsec-review.toml values classify cleanly as coverage operational deltas.
@@ -969,6 +971,8 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
         ("inference",): InferenceSettings().view(),
         ("capacity",): CapacitySettings().view(),
         ("timeouts",): TimeoutSettings().view(),
+        # A run frozen before the table existed vetted every issue.
+        ("vetting",): {"severities": list(SEVERITY_LEVELS)},
         ("turn_limits",): {
             "min_requests_per_turn": 1,
             "max_requests_per_turn": 12,
@@ -1042,6 +1046,9 @@ def _valid_operational_value(setting: OperationalSetting, value: Any) -> bool:
     if setting.value_type == "model_list":
         from .inference_settings import valid_model_list
         return valid_model_list(value)
+    if setting.value_type == "vetting_severities":
+        from .vetting import valid_severities
+        return valid_severities(value)
     if setting.value_type == "backoff":
         return (isinstance(value, (list, tuple)) and len(value) <= 16 and
                 all(type(item) is int and 0 <= item <= 3600 for item in value) and
