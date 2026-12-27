@@ -1,10 +1,13 @@
 """Hunt claims are gated between discovery and vetting: what is set aside costs no further call and stays accounted."""
 from __future__ import annotations
 
+import contextlib
 import json
+import threading
 from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -209,3 +212,26 @@ def test_nothing_is_dispatched_once_the_lane_was_aborted(review) -> None:
 
     review.run(Aborting())
     assert not VETTING_ROLES & set(review.model.roles)
+
+
+def test_packages_that_wait_at_the_gate_take_no_thread_from_discovery(monkeypatch) -> None:
+    packages = 12
+    found, seen, all_found = [], [], threading.Event()
+
+    def discover(_coord, package, _handle) -> bool:
+        found.append(package.name)
+        if len(found) == packages:
+            all_found.set()
+        return True
+
+    monkeypatch.setattr(teams, "model_slots", lambda _live, _waiting: 2)
+    monkeypatch.setattr(teams, "_lane_worker_pools", lambda *_args, **_options: contextlib.nullcontext())
+    monkeypatch.setattr(teams, "_discover_package", discover)
+    monkeypatch.setattr(teams, "_gate_package_claims", lambda _coord, package, _handle: seen.append(all_found.wait(2)))
+    monkeypatch.setattr(teams, "_note_package_settled", lambda _coord, _package: None)
+    context = SimpleNamespace(issue_gate=object())
+    states = [SimpleNamespace(name=n, ctx=context, lock=threading.Lock(), discovery_finished=False) for n in range(packages)]
+    teams._run_packages_open(context, Lane.HUNT, SimpleNamespace(spool=None), states, None)
+    assert sorted(found) == list(range(packages))
+    assert seen == [True] * packages
+    assert all(package.discovery_finished for package in states)

@@ -7516,10 +7516,21 @@ def _on_streaming_discovery(
     handle: PipelineHandle,
 ) -> None:
     if _discover_package(coord, pkg_state, handle):
-        _gate_package_claims(coord, pkg_state, handle)
-        with pkg_state.lock:
-            pkg_state.discovery_finished = True
-        _note_package_settled(coord, pkg_state)
+        if handle.has_gate and pkg_state.ctx.issue_gate is not None:
+            handle.submit_gate(pkg_state)
+        else:
+            _on_streaming_gate(coord, pkg_state, handle)
+
+
+def _on_streaming_gate(
+    coord: _StreamingCoordinator,
+    pkg_state: _StreamingPackageState,
+    handle: PipelineHandle,
+) -> None:
+    _gate_package_claims(coord, pkg_state, handle)
+    with pkg_state.lock:
+        pkg_state.discovery_finished = True
+    _note_package_settled(coord, pkg_state)
 
 
 def _discover_package(
@@ -9444,6 +9455,7 @@ def _run_packages_open(
             on_reanalysis=lambda item, handle: _on_streaming_reanalysis(coord, item, handle),
             on_verify_refute=lambda item, handle: _on_streaming_verify_refute(coord, item, handle),
             on_judge_settle=lambda item, handle: _on_streaming_judge_settle(coord, item, handle),
+            on_gate=lambda item, handle: _on_streaming_gate(coord, item, handle),
             spool=coord.spool,
             name_prefix=f"{lane.value}-coop",
         )
