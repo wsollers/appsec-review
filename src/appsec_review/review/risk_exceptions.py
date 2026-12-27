@@ -263,24 +263,19 @@ def keep_propositions(propositions: Sequence[Any], area_by_id: Mapping[str, Mapp
 
 # ----------------------------------------------------------------------------------- the findings
 
-def _alert_rows(run_root: Path, gate: Mapping[str, Any]) -> dict[str, list[Mapping[str, Any]]]:
-    """Accepted scanner alerts by the claim they led to."""
+def _alert_accounting(run_root: Path, gate: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The accepted review's scanner alert accounting, empty when the review published none."""
     from appsec_review.jobs.bound_artifacts import read_bound_json
 
-    by_claim: dict[str, list[Mapping[str, Any]]] = {}
     reference = (gate.get("inputs") or {}).get("review_handoff")
     if not reference:
-        return by_claim
+        return {}
     review = read_bound_json(run_root, reference)
     if not isinstance(review.get("sast_alert_accounting"), Mapping):
         output = ((review.get("outputs") or {}).get("publication.publish_handoff") or {}).get("artifact")
         review = read_bound_json(run_root, output) if isinstance(output, Mapping) else {}
     accounting = review.get("sast_alert_accounting")
-    if isinstance(accounting, Mapping):
-        for row in read_bound_json(run_root, accounting).get("alerts") or ():
-            for claim_id in row.get("claim_ids") or ():
-                by_claim.setdefault(claim_id, []).append(row)
-    return by_claim
+    return read_bound_json(run_root, accounting) if isinstance(accounting, Mapping) else {}
 
 
 class _Findings:
@@ -292,7 +287,11 @@ class _Findings:
         self.run_root = Path(run_root).resolve()
         self.claims, _ = bind_gate_render_context(
             self.run_root, gate, {"findings": gate["packages"], "verification_backlog": []})
-        self.alerts = _alert_rows(self.run_root, gate)
+        self.accounting = _alert_accounting(self.run_root, gate)
+        self.alerts: dict[str, list[Mapping[str, Any]]] = {}
+        for row in self.accounting.get("alerts") or ():
+            for claim_id in row.get("claim_ids") or ():
+                self.alerts.setdefault(claim_id, []).append(row)
         self._core: Any = None
 
     @property
@@ -501,6 +500,39 @@ def _ship_block(gate: Mapping[str, Any], packages: Sequence[Mapping[str, Any]]) 
     return result
 
 
+def _visible_patterns(accounting: Mapping[str, Any], record: Mapping[str, Any],
+                      hidden: frozenset[str]) -> list[dict[str, Any]]:
+    """The repeated-pattern groups without the sites and claims an exception covers."""
+    observations = {row["observation_id"] for row in rows_of(record, "leads")}
+    sites = Counter(row["canonical_observation_id"] for row in accounting.get("alerts") or ()
+                    if row["observation_id"] in observations and row.get("canonical_observation_id")
+                    and row["disposition"] == "incomplete:repeated_pattern")
+    groups = []
+    for group in accounting.get("repeated_patterns") or ():
+        further = group["further_sites"] - sites[group["admitted_representatives"][0]]
+        if further > 0:
+            groups.append({**group, "further_sites": further, "same_pattern_claim_ids": [
+                item for item in group["same_pattern_claim_ids"] if item not in hidden]})
+    return groups
+
+
+def _visible_limitations(gate: Mapping[str, Any], packages: Sequence[Mapping[str, Any]],
+                         patterns: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The gate's limitations, with those that count findings or repeated sites counting only the visible ones."""
+    from appsec_review.jobs.job_final_publication_gate.classify import (
+        package_limitations, repeated_pattern_limitations,
+    )
+
+    def counted(found: Sequence[Mapping[str, Any]], groups: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        warning = (gate.get("verification") or {}).get("warning")
+        return {item["limitation_id"]: item
+                for item in (*package_limitations(found, warning), *repeated_pattern_limitations(groups))}
+
+    replaced, shown = {*counted(gate["packages"], ()), "repeated_patterns"}, counted(packages, patterns)
+    return [shown.get(item["limitation_id"], item) for item in gate["limitations"]
+            if item["limitation_id"] not in replaced or item["limitation_id"] in shown]
+
+
 def _filtered_gate(gate: Mapping[str, Any], hidden: frozenset[str],
                    marked: Mapping[str, RiskException]) -> dict[str, Any]:
     from appsec_review.jobs.job_final_publication_gate.classify import package_counts
@@ -537,9 +569,10 @@ def gate_view(run_root: Path, gate: Mapping[str, Any], policy: ExceptionPolicy |
         return None
     if prior is None:
         prior = prior_rows(gate_review_record(run_root, gate), policy)
-    findings, returned, marked = [], [], {}
+    findings, returned, marked, accounting = [], [], {}, None
     if gate["packages"]:
         facts = _Findings(run_root, gate)
+        accounting = facts.accounting
         try:
             for package in gate["packages"]:
                 decision = policy.decide(facts.fact(package))
@@ -556,6 +589,10 @@ def gate_view(run_root: Path, gate: Mapping[str, Any], policy: ExceptionPolicy |
     record = build_record(gate["run_id"], policy, findings=findings, returned=returned, **prior)
     hidden = frozenset(row[key] for row in findings for key in ("finding_package_id", "claim_id"))
     view = _filtered_gate(gate, hidden, marked) if findings or returned else gate
+    if findings or prior.get("leads"):
+        accounting = _alert_accounting(run_root, gate) if accounting is None else accounting
+        view = {**view, "limitations": _visible_limitations(
+            gate, view["packages"], _visible_patterns(accounting, record, hidden))}
     notes = []
     statement = _statement(record["summary"])
     if statement is not None:
