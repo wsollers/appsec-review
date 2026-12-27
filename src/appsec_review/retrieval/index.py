@@ -1345,7 +1345,7 @@ def _load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | N
                 run_root, parent, verified, ancestor_shard_paths, seen_manifests | {upstream_path}
             )
     seen: set[tuple[str, str]] = set()
-    sel_identity: str | None = None
+    selected: list[Mapping[str, Any]] = []
     admitted_shard_paths: dict[tuple[str, str], Path] = dict(ancestor_shard_paths)
     external_relations: list[tuple[str, tuple[str, ...], str]] = []
     pending: list[Mapping[str, Any]] = []
@@ -1365,15 +1365,19 @@ def _load_verified_manifest(run_root: Path, path: Path, expected_sha256: str | N
                 raise ValueError("selected manifest descriptor has no producer identity")
             if not _payloads or not selection.includes(raw):
                 continue
-            if sel_identity is None:
-                sel_identity = _selection_identity(selection, document)
-            database = open_selected_shard(
-                run_root, raw, selection=selection, manifest=document,
-                capture=selected_capture, selection_identity=sel_identity,
-            )
-            database.close()
+            selected.append(raw)
             continue
         pending.append(raw)
+    if selection is not None and selected:
+        # The validation snapshot already holds the outcome of these checks.
+        if validation is not None and validation.snapshot is None:
+            for _ in _verified_shard_payloads(run_root, selected, document, swift_enabled=swift_enabled,
+                                              selected=True):
+                pass
+        selection_identity = _selection_identity(selection, document)
+        for raw in selected:
+            open_selected_shard(run_root, raw, selection=selection, manifest=document, capture=selected_capture,
+                                selection_identity=selection_identity).close()
     for shard_path_key, candidate, shard_relations in _verified_shard_payloads(
             run_root, pending, document, swift_enabled=swift_enabled):
         admitted_shard_paths[shard_path_key] = candidate
@@ -1423,7 +1427,6 @@ def open_selected_shard(run_root: Path, shard: Mapping[str, Any], *, selection: 
                         precomputed_facts_key: bytes | None = None,
                         ) -> sqlite3.Connection:
     """Open selected shard in read-only immutable SQLite mode after verifying publication and source custody."""
-    from appsec_review.observability.spans import count_work
     from appsec_review.storage.validation import current_validation
     identity = _check_selected_shard(run_root, shard, selection, manifest)
     path = _verify_payload_publication(run_root, identity)
@@ -1458,30 +1461,22 @@ def open_selected_shard(run_root: Path, shard: Mapping[str, Any], *, selection: 
                 _verify_selected_custody(run_root, manifest, pre.custody_rows, selection)
                 cached_facts = SelectedShardFacts(swift_enabled, pre.custody_rows)
                 validation.records[record_key] = cached_facts
+    facts = cached_facts
+    if facts is None:
+        (_, _, custody), _ = _verified_shard_payload(run_root, shard, manifest, swift_enabled=swift_enabled,
+                                                     selected=True)
+        facts = SelectedShardFacts(swift_enabled, custody)
     with activity("sqlite.open", path=path):
         database = connect_shard(f"{path.as_uri()}?mode=ro&immutable=1", timeout=0.1)
     try:
         database.row_factory = sqlite3.Row
         database.execute("PRAGMA query_only=ON")
-        if cached_facts is not None:
-            metadata = dict(database.execute("SELECT key, value FROM metadata"))
-            if (metadata.get("schema"), metadata.get("name"), metadata.get("fingerprint"),
-                    metadata.get("shard_id", "default")) != (
-                    identity.schema, identity.name, identity.fingerprint, identity.shard_id):
-                raise ValueError(f"index metadata mismatch: {identity.name}/{identity.shard_id}")
-            if metadata.get("target_snapshot") != manifest.get("target_snapshot"):
-                raise ValueError(f"index target snapshot mismatch: {identity.name}/{identity.shard_id}")
-            _verify_selected_custody(run_root, manifest, cached_facts.custody, selection)
-            facts = cached_facts
-        else:
-            count_work("shard_validations")
-            rows = tuple(dict.fromkeys(_selected_custody_rows(database)))
-            _validate_payload_database(
-                run_root, database, identity, manifest, swift_enabled=swift_enabled,
-                selection=selection, custody_rows=rows)
-            facts = SelectedShardFacts(swift_enabled, rows)
-            if validation is not None:
-                validation.records[record_key] = facts
+        _verify_shard_metadata(database, identity, manifest)
+        # What the shard check returned holds for every selection. Which custody a selection allows, and
+        # the source bytes behind it, are checked for each one.
+        _verify_selected_custody(run_root, manifest, facts.custody, selection)
+        if validation is not None:
+            validation.records[record_key] = facts
         if capture is not None:
             capture[facts_key] = facts
         return database
@@ -1519,7 +1514,9 @@ _SHARD_VALIDATION_WORKERS = 4
 _SHARD_MMAP_BYTES = 2 * 1024 ** 3
 
 _ExternalRelations = tuple[tuple[str, tuple[str, ...], str], ...]
-_ShardPayload = tuple[tuple[str, str], Path, _ExternalRelations]
+_CustodyRows = tuple[tuple[str, str, bytes], ...]
+# A whole shard yields its external relations; a shard of a selected view yields its custody rows.
+_ShardPayload = tuple[tuple[str, str], Path, Any]
 _ShardVerification = tuple[_ShardPayload, "ValidationContext | None"]
 
 
@@ -1527,9 +1524,10 @@ _ShardVerification = tuple[_ShardPayload, "ValidationContext | None"]
 def _payload_validator() -> str | None:
     """The version of the payload check: a change to the code that decides it asks for a new check."""
     from appsec_review import swift_policy
+    from appsec_review.retrieval import source_resolution
     try:
-        return "/".join(("payload", "1", *(platform_file_sha256(Path(str(source)))
-                                           for source in (__file__, swift_policy.__file__))))
+        return "/".join(("payload", "1", *(platform_file_sha256(Path(str(source))) for source in (
+            __file__, swift_policy.__file__, source_resolution.__file__))))
     except (OSError, ValueError):
         return None
 
@@ -1542,8 +1540,15 @@ def _restored_relations(_sha256: str, result: Any) -> _ExternalRelations:
     return relations
 
 
+def _restored_custody(_sha256: str, result: Any) -> _CustodyRows:
+    rows = tuple((path, sha256, native) for path, sha256, native in result)
+    if not all(isinstance(text, str) for row in rows for text in row):
+        raise ValueError("shard validation result is malformed")
+    return tuple((path, sha256, native.encode("utf-8")) for path, sha256, native in rows)
+
+
 def _verified_shard_payload(run_root: Path, raw: Mapping[str, Any], manifest: Mapping[str, Any], *,
-                            swift_enabled: bool) -> _ShardVerification:
+                            swift_enabled: bool, selected: bool = False) -> _ShardVerification:
     from appsec_review.observability.spans import count_work
     from appsec_review.storage.shard_receipts import PAYLOAD, ShardCheck, checked_once
     from appsec_review.storage.validation import current_validation
@@ -1556,28 +1561,35 @@ def _verified_shard_payload(run_root: Path, raw: Mapping[str, Any], manifest: Ma
         "schema": identity.schema, "name": identity.name, "fingerprint": identity.fingerprint,
         "shard_id": identity.shard_id, "producer_job": identity.producer.get("job"),
         "target_snapshot": manifest.get("target_snapshot"), "swift_enabled": swift_enabled,
+        **({"view": "selected"} if selected else {}),
     }).decode("utf-8"), identity.sha256)
     validation = current_validation(run_root)
     if validation is not None and summary_key in validation.records:
         return (path_key, candidate, validation.records[summary_key]), validation
 
-    def validate() -> _ExternalRelations:
+    def validate() -> Any:
         count_work("shard_validations")
         with closing(connect_shard(f"file:{candidate.as_posix()}?mode=ro&immutable=1")) as database:
-            return _validate_payload_database(run_root, database, identity, manifest, swift_enabled=swift_enabled)
+            found = _validate_payload_database(run_root, database, identity, manifest, swift_enabled=swift_enabled,
+                                               selected=selected)
+            return tuple(dict.fromkeys(_selected_custody_rows(database))) if selected else found
 
-    relations = checked_once(
+    def describe(found: Any) -> tuple[str, Any]:
+        return identity.sha256, ([(path, sha256, native.decode("utf-8")) for path, sha256, native in found]
+                                 if selected else found)
+
+    found = checked_once(
         ShardCheck(run_root, candidate, PAYLOAD, _payload_validator(), identity.sha256, {
             "sha256": identity.sha256, "check": summary_key[1]},
             None if validation is None else validation.verified_stamp(candidate, identity.sha256)),
-        validate, describe=lambda found: (identity.sha256, found), restore=_restored_relations)
+        validate, describe=describe, restore=_restored_custody if selected else _restored_relations)
     if validation is not None:
-        validation.records[summary_key] = relations
-    return (path_key, candidate, relations), validation
+        validation.records[summary_key] = found
+    return (path_key, candidate, found), validation
 
 
 def _verified_shard_payloads(run_root: Path, shards: Sequence[Mapping[str, Any]], manifest: Mapping[str, Any], *,
-                             swift_enabled: bool) -> Iterable[_ShardPayload]:
+                             swift_enabled: bool, selected: bool = False) -> Iterable[_ShardPayload]:
     """Verify whole shards, several at once, and yield the results in manifest order."""
     from appsec_review.observability.inventory import inventory_active
     from appsec_review.retrieval._query_work import query_active
@@ -1587,13 +1599,13 @@ def _verified_shard_payloads(run_root: Path, shards: Sequence[Mapping[str, Any]]
     # The per-query recorders belong to the calling thread.
     if len(shards) < 2 or inventory_active() or query_active():
         for raw in shards:
-            yield _verified_shard_payload(run_root, raw, manifest, swift_enabled=swift_enabled)[0]
+            yield _verified_shard_payload(run_root, raw, manifest, swift_enabled=swift_enabled, selected=selected)[0]
         return
     validation = current_validation(run_root)
     size = host_sizing.slots("shard-validation", host_sizing.SQLITE_THREADS, fixed=_SHARD_VALIDATION_WORKERS)
     with CapacityExecutor(size, thread_name_prefix="shard-validation") as pool:
-        futures = [pool.submit(_verified_shard_payload, run_root, raw, manifest, swift_enabled=swift_enabled)
-                   for raw in shards]
+        futures = [pool.submit(_verified_shard_payload, run_root, raw, manifest, swift_enabled=swift_enabled,
+                               selected=selected) for raw in shards]
         try:
             for future in futures:
                 payload, worker_validation = future.result()
@@ -1642,11 +1654,8 @@ def _open_relations(database: sqlite3.Connection) -> Iterator[tuple[Any, ...]]:
         f"FROM {rows} WHERE NOT (source_known AND target_known) ORDER BY relation_id")
 
 
-def _validate_payload_database(run_root: Path, database: sqlite3.Connection, identity: IndexIdentity,
-                               manifest: Mapping[str, Any], *, swift_enabled: bool,
-                               selection: IndexSelection | None = None, custody_rows=None):
-    # Mapped pages stay in the reclaimable file cache; the default page cache rereads large shards.
-    database.execute(f"PRAGMA mmap_size={_SHARD_MMAP_BYTES}")
+def _verify_shard_metadata(database: sqlite3.Connection, identity: IndexIdentity,
+                           manifest: Mapping[str, Any]) -> dict[str, Any]:
     metadata = dict(database.execute("SELECT key, value FROM metadata"))
     if (metadata.get("schema"), metadata.get("name"), metadata.get("fingerprint"),
             metadata.get("shard_id", "default")) != (
@@ -1654,9 +1663,15 @@ def _validate_payload_database(run_root: Path, database: sqlite3.Connection, ide
         raise ValueError(f"index metadata mismatch: {identity.name}/{identity.shard_id}")
     if metadata.get("target_snapshot") != manifest.get("target_snapshot"):
         raise ValueError(f"index target snapshot mismatch: {identity.name}/{identity.shard_id}")
-    if selection is not None:
-        _verify_selected_custody(run_root, manifest,
-                                 _selected_custody_rows(database) if custody_rows is None else custody_rows, selection)
+    return metadata
+
+
+def _validate_payload_database(run_root: Path, database: sqlite3.Connection, identity: IndexIdentity,
+                               manifest: Mapping[str, Any], *, swift_enabled: bool,
+                               selected: bool = False) -> _ExternalRelations:
+    # Mapped pages stay in the reclaimable file cache; the default page cache rereads large shards.
+    database.execute(f"PRAGMA mmap_size={_SHARD_MMAP_BYTES}")
+    metadata = _verify_shard_metadata(database, identity, manifest)
     if not swift_enabled and identity.producer.get("job") != "job_target_catalog":
         if any(is_swift_path(str(row[0])) for row in database.execute(
                 "SELECT path FROM locations WHERE typeof(path) != 'text' OR instr(lower(path), '.swift') > 0")):
@@ -1676,6 +1691,15 @@ def _validate_payload_database(run_root: Path, database: sqlite3.Connection, ide
                 "OR instr(lower(payload_json), 'swift') > 0 OR instr(payload_json, '\\u') > 0"):
             reject_swift_derived(json.loads(str(payload_json)), enabled=False,
                                  context=f"index {identity.name}/{identity.shard_id}")
+    if selected:
+        # A selected view doesn't close relations over other shards, so it needs no list of open ones.
+        if (
+                database.execute("SELECT COUNT(DISTINCT identity) FROM entities").fetchone()[0],
+                database.execute("SELECT COUNT(*) FROM relations").fetchone()[0]) != (
+                sum(json.loads(metadata.get("entity_kind_counts", "{}")).values()),
+                sum(json.loads(metadata.get("relation_kind_counts", "{}")).values())):
+            raise ValueError(f"selected index row counts contradict metadata: {identity.name}/{identity.shard_id}")
+        return ()
     # The database resolves the endpoints; a set of every identity grows with the shard.
     # One relation per set of missing endpoints is enough: every debug record points at its artifact.
     external_relations: dict[tuple[str, ...], str] = {}
@@ -1683,12 +1707,6 @@ def _validate_payload_database(run_root: Path, database: sqlite3.Connection, ide
         missing = tuple(dict.fromkeys(
             str(endpoint) for endpoint, known in ((source_id, source_known), (target_id, target_known)) if not known))
         external_relations.setdefault(missing, str(relation_id))
-    if selection is not None and (
-            database.execute("SELECT COUNT(DISTINCT identity) FROM entities").fetchone()[0],
-            database.execute("SELECT COUNT(*) FROM relations").fetchone()[0]) != (
-            sum(json.loads(metadata.get("entity_kind_counts", "{}")).values()),
-            sum(json.loads(metadata.get("relation_kind_counts", "{}")).values())):
-        raise ValueError(f"selected index row counts contradict metadata: {identity.name}/{identity.shard_id}")
     return tuple((relation_id, missing, identity.shard_id) for missing, relation_id in external_relations.items())
 
 
@@ -1737,6 +1755,8 @@ def _selected_custody_rows(database: sqlite3.Connection):
         native = source_native(json.loads(raw))
         if native:
             yield path, sha256, canonical_json(native)
+
+
 def _verify_selected_custody(run_root: Path, manifest: Mapping[str, Any],
                              rows: Iterable[tuple[str, str, bytes]], selection: IndexSelection) -> None:
     from appsec_review.retrieval.source_resolution import verify_source_custody_fast

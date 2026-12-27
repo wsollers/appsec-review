@@ -1,12 +1,15 @@
 """Selected accepted views narrow reads while preserving integrity and custody checks."""
+from contextlib import closing
 from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
 
+from appsec_review.retrieval import index as index_mod
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity,
     RelationKind, RelationRecord, RetrievalCore, SourceLocation, write_manifest,
@@ -14,7 +17,7 @@ from appsec_review.retrieval import (
 from appsec_review.retrieval.index import IndexSelection, load_verified_manifest
 from appsec_review.review.scope import accept_manifest
 from appsec_review.review.models import IntegrityError
-from appsec_review.storage import file_sha256
+from appsec_review.storage import file_sha256, shard_receipts
 from appsec_review.storage.validation import validation_scope
 
 
@@ -268,3 +271,74 @@ def test_source_backing_requires_explicit_custody_selection_and_pins(tmp_path, d
             read(value, selection)
     else:
         assert read(value, selection).find(identity=value.source)["results"]
+
+
+@pytest.fixture
+def shard_checks(monkeypatch):
+    monkeypatch.setattr(shard_receipts, "RECEIPT_MIN_BYTES", 0)
+    monkeypatch.setattr(shard_receipts, "_SETTLED_NS", 0)
+    done, validate = [], index_mod._validate_payload_database
+
+    def validating(run_root, database, identity, *args, **kwargs):
+        done.append(identity.name)
+        return validate(run_root, database, identity, *args, **kwargs)
+
+    monkeypatch.setattr(index_mod, "_validate_payload_database", validating)
+    return done
+
+
+def _selected_load(value, selection):
+    """Load in a fresh validation context, as a new step does."""
+    capture = {}
+    with validation_scope(value.root):
+        load_verified_manifest(value.root, value.manifest, value.sha, selection=selection, selected_capture=capture)
+    return sorted((facts.custody for facts in capture.values()), key=len)
+
+
+@pytest.mark.parametrize("kind", ["generated", "binary"])
+def test_a_selected_shard_is_checked_once_but_its_custody_every_time(tmp_path, shard_checks, kind):
+    value = fixture(tmp_path, generated=kind == "generated", binary=kind == "binary")
+    custody = ((value.custody_job, value.custody_output),)
+    first = _selected_load(value, IndexSelection(BOTH.producer_indexes, custody))
+    assert sorted(shard_checks) == ["history", "source"] and [len(rows) for rows in first] == [0, 1]
+    shard_checks.clear()
+    assert _selected_load(value, IndexSelection(BOTH.producer_indexes, custody)) == first
+    assert _selected_load(value, IndexSelection(SOURCE.producer_indexes, custody)) == first[1:]
+    with pytest.raises(ValueError, match="custody dependency is not selected"):
+        _selected_load(value, SOURCE)
+    backing = json.loads((value.root / value.backing["path"]).read_text())
+    _writable(value.root / backing["source"]["path"]).write_bytes(b"changed")
+    with pytest.raises(ValueError, match="source publication"):
+        _selected_load(value, IndexSelection(SOURCE.producer_indexes, custody))
+    assert not shard_checks
+
+
+def test_a_full_check_and_a_selected_check_do_not_stand_in_for_each_other(tmp_path, shard_checks):
+    value = fixture(tmp_path)
+    load_verified_manifest(value.root, value.manifest, value.sha)
+    _selected_load(value, SOURCE)
+    assert shard_checks.count("source") == 2
+
+
+def test_a_selected_receipt_does_not_cover_another_snapshot_or_wrong_row_counts(tmp_path, shard_checks):
+    value = fixture(tmp_path)
+    _selected_load(value, SOURCE)
+    document = json.loads(value.manifest.read_text())
+    write_manifest(value.manifest, run_id=value.root.name, target_snapshot="target-sha256:" + "2" * 64,
+                   target_root=value.target, indexes=value.indexes)
+    value.sha = file_sha256(value.manifest)
+    with pytest.raises(ValueError, match="target snapshot mismatch"):
+        _selected_load(value, SOURCE)
+
+    path = _writable(value.root / value.indexes[0].relative_path)
+    with closing(sqlite3.connect(path)) as database, database:
+        database.execute("UPDATE metadata SET value = '{}' WHERE key = 'entity_kind_counts'")
+    path.chmod(0o444)
+    value.indexes[0] = replace(value.indexes[0], sha256=file_sha256(path))
+    write_manifest(value.manifest, run_id=value.root.name, target_snapshot=document["target_snapshot"],
+                   target_root=value.target, indexes=value.indexes)
+    value.sha = file_sha256(value.manifest)
+    for _ in range(2):
+        with pytest.raises(ValueError, match="row counts contradict metadata"):
+            _selected_load(value, SOURCE)
+    assert shard_checks == ["source"] * 4
