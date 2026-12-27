@@ -246,7 +246,7 @@ def test_oversized_and_unreadable_files_are_gaps_and_the_file_cap_is_named() -> 
     assert any(gap.startswith("collation:source_unread:c/x.c: target source changed") for gap in gaps)
 
 
-def test_library_class_rests_on_build_points_or_recorded_absence() -> None:
+def test_library_class_rests_on_known_build_points() -> None:
     vocabulary, rules, _ = taxonomy()
     build = Row("build:1", "build_action", "cmake", "cmake", {"build_points": [
         {"kind": "static_library", "name": "libx", "sources": ["lib/x.c"]}]}, None)
@@ -262,6 +262,16 @@ def test_library_class_rests_on_build_points_or_recorded_absence() -> None:
     assert library["confidence"] == "high" and library["evidence"][0]["rests_on_absence"] is False
     assert document["components"][0]["target_classes"] == ["target:library"]
     assert "role:crypto" in component_tags(records)
+    # A shared library is a library too; one program among the outputs, or no known output, is not.
+    for kinds, expected in ((("shared_library", "static_library"), ["target:library"]),
+                            (("executable",), []), (("static_library", "executable"), []), ((), [])):
+        build = Row("build:1", "build_action", "cmake", "cmake", {"build_points": [
+            {"kind": kind, "name": kind, "sources": ["lib/x.c"]} for kind in kinds]}, None)
+        _, gaps, document = collect_facets(
+            canned(("lib/x.c", "#include <openssl/evp.h>\nint x(void) { return 1; }\n", "C"), build_rows=[build]),
+            scope(), vocabulary, rules, settings(), [], LIMIT)
+        assert document["components"][0]["target_classes"] == expected, kinds
+        assert any(gap.startswith("collation:target_class_unresolved") for gap in gaps) is not bool(expected)
 
 
 # (c) ---------------------------------------------------------------------------------- pinned rules and settings

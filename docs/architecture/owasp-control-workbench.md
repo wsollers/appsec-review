@@ -213,7 +213,7 @@ The existing source-line, evidence and subject limits still bound dispatched wor
 `max_evidence_per_component` is shared between the files that were read, in review-priority order: one
 subject per file, then a second per file, until the cap is used. `max_subjects_per_control` is filled the
 same way, so one large file cannot take the whole quota of a component. A source file belongs to every
-Visual Studio project that lists it (`owasp_workbench/project_files.py`); other files belong to the
+Visual Studio project that lists it (`jobs/project_sources.py`); other files belong to the
 components with the closest folder. A file that several components share is assessed under each of them, and
 a file with neither is counted in a limitation. The
 [job page](../operations/job_owasp_control_assessment.md) has the exact rules and says which of these limits a

@@ -131,7 +131,7 @@ Done-when, which names `state:session` for the HTTP fixture.
 | `target:mobile` | The component is an Android or iOS application. | `component:android-mobile`, `component:ios-mobile` or `func:mobile:*` on the component |
 | `target:cli` | The component is a program started from a command line. | `mechanism:cli` on a first-party file and no `web-api` class |
 | `target:network-service` | The component accepts network input that is not HTTP or RPC (a raw-socket listener). | `mechanism:networked-listener` on a first-party file and no `mechanism:http` or `mechanism:rpc` (rests on absence, confidence `medium`) |
-| `target:library` | The component is linked into other programs and has no entry mechanism of its own. | a build receipt that builds only libraries for the component, or no `mechanism:*` tag on any first-party file while the component has first-party code |
+| `target:library` | The component is linked into other programs and has no entry mechanism of its own. | the known build outputs of the component are all libraries, and no first-party file has a `mechanism:*` tag. Without a known build output the class is unresolved, with a gap: a guessed library would turn OWASP controls into "not applicable" |
 | `target:build-tooling` | Every first-party file of the component is build glue. | all first-party files carry `role:build-glue` |
 | `target:test-only` | The component has no first-party file that is not test code. | dispositions and `role:test` leave no first-party product file |
 
@@ -182,7 +182,7 @@ Undecodable UTF-8 is a named source-read gap, never replacement-character eviden
 | --- | --- | --- | --- |
 | Capability tags already collected by the job (`lang:*`, `func:*`, `surface:*`, `data:*`, `infra:*`, `component:*`; `declared` from paths and packages, `invoked` from graph entry/sink sites, `reported` from tools) | facets through the tag-to-facet rules (section 3.3) | `derived`, citing the input assignment | the facets that need them are not assigned; the job's existing `graph-capability:missing_graph` gap already names an absent graph index, and the collation artifact adds `collation:no_graph_facts` |
 | Lexical facts: include, import, identifier and path patterns matched line by line against the hash-verified bytes of each first-party file, from pinned `collation.lexical_rules` and `collation.path_rules` in `data/reference/taxonomy/capability-rules.json` | facets and the `func`/`surface` tags a rule names, with the matched line as the evidence span | `declared` (confidence `high` for includes, imports and paths; `medium` for identifier patterns) | a file over `max_source_bytes_per_file` or unreadable is skipped with gap `collation:source_unread:<path>`; a language with no lexical rules is skipped with `collation:no_lexical_rules:<lang>` |
-| Catalog build units and language-build artifacts (`build` index) | Catalog `build_action.build_points` whose sources are eligible, plus produced `library`/`executable` artifacts bound by `build_unit_id` to an unambiguous eligible catalog unit. Library-only facts support `target:library`; executable facts prevent the absence-based library fallback but do not invent a CLI entry mechanism | `derived`, retaining the build row and catalog binding as evidence | Command rows alone are not classification facts: `collation:no_build_facts`. An unbound artifact records `collation:build_scope_unresolved`. Without classification facts, a library inference remains absence-based (`medium`) |
+| Catalog build units and language-build artifacts (`build` index) | Catalog `build_action.build_points` whose sources are eligible, plus produced `library`/`executable` artifacts bound by `build_unit_id` to an unambiguous eligible catalog unit. Library-only facts support `target:library`; executable facts prevent the library class but do not invent a CLI entry mechanism | `derived`, retaining the build row and catalog binding as evidence | Command rows alone are not classification facts: `collation:no_build_facts`. An unbound artifact records `collation:build_scope_unresolved`. Without classification facts the component gets no library class: `collation:target_class_unresolved` |
 | Target documents (`documents` index, `document_record.document_kind`: `openapi`, `postman`, `graphql`, `protobuf`, `asyncapi`) | `mechanism:http` from an OpenAPI, Postman or GraphQL document, `mechanism:rpc` from a protobuf or AsyncAPI document, on an eligible owning component | `declared` | empty or absent: `collation:no_documents` (the smoke-cpp run indexed none). README text is not read: the catalog does not index it and free text would not give a closed value |
 | Model pass (section 6) | `role`, `asset`, purpose | `reported` | disabled: a payload fact (`model_pass: disabled`), not a gap; rejected output: `collation:model_pass_rejected:<component>` |
 
@@ -214,8 +214,8 @@ non-glue first-party file is `role:test`) and `target:library` (section 2); the 
 Artifact classification requires a produced (`artifact_origin=build-output`), exactly mapped
 artifact with accepted `target_source` or `deliverable` scope. Dependencies, retained inputs,
 unknown-delivery artifacts and ambiguous unit ownership do not establish a first-party build
-class. Unknown-delivery artifacts bound to a component also block its absence-based library
-fallback: an unknown output is not evidence that the component builds no executable.
+class. Unknown-delivery artifacts bound to a component also block its library class: an unknown
+output is not evidence that the component builds no executable.
 The collector reads native artifact kinds and JVM archive entities from their actual
 producer projections; it does not expect language-build command rows to carry catalog build
 points. This is classification evidence, not proof of complete build coverage or successful
@@ -267,6 +267,27 @@ condition in the assignment's `evidence` so the reader sees that it rests on abs
 collation; its confidence is `medium`. No other rule rests on absence.
 
 ### 3.5 Component roll-up and target class
+
+**Which files belong to a component.** The job uses two facts: the folder of each component, and the source
+list of each Visual Studio project (`.vcxproj`, `.vcproj`, `.csproj`, `.vbproj`, `.fsproj`). The lists are read by
+`jobs/project_sources.py`, the same code the OWASP job uses, so both jobs agree.
+
+- A file that no project lists belongs to the component with the closest folder, as before.
+- A file that one project lists belongs to that project, wherever the project file is stored.
+- A file that several projects list belongs to each of them. Shared code compiled into a client and a server
+  gives its facets to both. The file record is `shared` and names every owner in `component_candidates`.
+- The component with the closest folder also keeps a listed file when its own project does not state all its sources.
+- When several projects are in one folder, their lists decide. Only a file that no list settles stays `ambiguous`.
+- A solution (`.sln`) lists projects, not sources. It never owns a listed file and never makes a file ambiguous. A
+  file that only several solutions share, and no project lists, is `unowned`, with the basis
+  `solution-root-without-project`. One solution alone in the closest folder still owns the unlisted files there.
+
+Each project file is read once, in `scope.resolve_inputs`, and checked against its accepted hash. The result is saved
+in the scope document, so a restarted step uses the same lists. These cases are named gaps with the project path: a
+project that cannot be read, is not valid XML, lists no source file, or lists files outside the target.
+
+The job does not read source lists from CMake, Make, Meson or `compile_commands.json`. Components of those builds use the
+folder rule only.
 
 Every facet tag on a first-party file of component `C` is also assigned to `C` (`derived`, citing
 the file assignments, one record per tag). The target-class rules of section 2 then run over the

@@ -11,6 +11,7 @@ import sys
 from typing import Any, Mapping, Sequence
 
 from appsec_review.config.owasp import OwaspSettings
+from appsec_review.jobs.project_sources import ProjectListing, project_listing
 from appsec_review.retrieval.core import RetrievalCore, retrieval_caller
 from appsec_review.retrieval.model import LogicalIdentity, normalize_relative_path
 from appsec_review.retrieval.source_resolution import read_source_bytes
@@ -20,7 +21,6 @@ from appsec_review.review.scope import AcceptedScope, accept_manifest
 from appsec_review.review.secret_redaction import REDACTION_RULE, placeholder
 from .standards import digest
 from . import c_subjects
-from .project_files import ProjectListing, project_listing
 from .subject_selection import (
     LANGUAGE_LABELS, SELECTION_RULE, SourceSubject, max_excerpt_chars, parse_gaps, parse_subjects, select_subjects,
     subject_language,

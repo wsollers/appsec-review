@@ -15,6 +15,7 @@ from appsec_review.retrieval import (
 from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import INDEX_SCHEMA, load_verified_manifest
 from appsec_review.config.collation import CollationSettings, parse_collation_settings
+from appsec_review.jobs.project_sources import ProjectListing
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 
@@ -28,7 +29,7 @@ from appsec_review.identifiable_data import CATEGORY_PREFIXES, SCHEMA as PRIVACY
 from .crosswalk import Crosswalk, evaluate, load_crosswalk
 from .producers import (
     TAG_INDEX, AcceptedIndexes, Scope, collect_coverage_gaps, collect_graph_facts, collect_observation_facts,
-    collect_source_facts, component_topology_sha256, ownership_rules, resolve_scope,
+    collect_source_facts, component_topology_sha256, ownership_rules, read_project_sources, resolve_scope,
 )
 from .taxonomy import (
     COLLATION_NAMESPACES, CapabilityRules, TaxonomyError, Vocabulary, assignment, load_capability_rules,
@@ -266,7 +267,7 @@ SCHEDULE_AFTER = (
 
 
 SCHEMA = "appsec-review/security-tagging-handoff/1"
-SCOPE_SCHEMA = "appsec-review/tag-scope/2"
+SCOPE_SCHEMA = "appsec-review/tag-scope/3"
 TOPOLOGY = {
     "taxonomy": ("load_taxonomy",),
     "scope": ("resolve_inputs",),
@@ -383,12 +384,12 @@ def _scope(unit: UnitContext) -> Scope:
         raise ValueError("security tagging scope schema is unsupported")
     if value.get("ownership_rules") != ownership_rules():
         raise ValueError("component ownership rules changed during the security tagging attempt")
-    if value.get("component_topology_sha256") != component_topology_sha256(value["components"],
-                                                                          value["ownership_rules"]):
+    if value.get("component_topology_sha256") != component_topology_sha256(
+            value["components"], value["ownership_rules"], value.get("project_sources")):
         raise ValueError("security tagging component topology does not match its recorded identity")
     dispositions = _collation_settings(unit.job.config.settings).source_dispositions
     return Scope(value["target_snapshot"], value["project"], tuple(value["components"]),
-                 dispositions=dispositions)
+                 dispositions=dispositions, listing=ProjectListing.from_record(value["project_sources"]))
 
 
 def _assignment_set(unit: UnitContext, name: str, records: list[dict[str, Any]], gaps: list[str]) -> dict[str, Any]:
@@ -526,15 +527,20 @@ def build_job(*, infer=None) -> Job:
         if unit.job.source_fingerprint not in {"none", indexes.target_snapshot}:
             raise ValueError("security tagging target fingerprint does not match the accepted index manifest")
         scope, gaps = resolve_scope(indexes, limit)
+        listing, listing_gaps = read_project_sources(indexes, scope, limit)
+        gaps = [*gaps, *listing_gaps]
+        project_sources = listing.record()
         manifest = {"path": _rel(unit.job.run_root, indexes.manifest_path), "sha256": indexes.manifest_sha256}
         components = [dict(item) for item in scope.components]
         rules = ownership_rules()
-        topology = component_topology_sha256(components, rules)
+        topology = component_topology_sha256(components, rules, project_sources)
         document = {"schema": SCOPE_SCHEMA, "target_snapshot": scope.target_snapshot,
                     "project": dict(scope.project), "components": components, "ownership_rules": rules,
+                    "project_sources": project_sources,
                     "component_topology_sha256": topology, "accepted_manifest": manifest, "gaps": gaps}
         return {"artifact": _write(unit, "scope.json", document), "accepted_manifest": manifest,
-                "component_count": len(scope.components), "component_topology_sha256": topology,
+                "component_count": len(scope.components), "project_listed_files": len(listing.owners),
+                "component_topology_sha256": topology,
                 "ownership_rules": rules, "gaps": gaps,
                 "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"}
 

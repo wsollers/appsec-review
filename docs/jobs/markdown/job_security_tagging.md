@@ -278,7 +278,9 @@ flowchart LR
    `CODE_GRAPH_FACTS`, optional `ALTERNATE_CPG_INDEX`, `TREE_SITTER_AST`, `PRIORITY_ITEMS`,
    scanner/compiled/history/dependency shards, etc.) and verify target fingerprint agreement.
 2. Resolve project/component subjects under explicit ownership rules, recording component
-   coverage and a component-topology hash. Freeze upstream shard, topology, and ownership
+   coverage and a component-topology hash. Files belong to components by folder and by the source
+   lists of Visual Studio projects; a file listed by several projects counts for each of them
+   ([rules](../../architecture/collation-pass.md#35-component-roll-up-and-target-class)). Freeze upstream shard, topology, and ownership
    identities.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
@@ -563,6 +565,7 @@ tags; interpret canonical projection through [job interchange](../../architectur
 | `graph-capability:missing_graph`, `producer_coverage`, `producer_fact_gap`, `entity_bound`, `missing_site_facts` | Graph capability coverage is incomplete or absent. |
 | `graph-capability:conflicting_fact`, `malformed_fact`, `ineligible_fact`, `unsupported_language`, `unmapped_class` | Named fact cannot supply an invoked tag. |
 | `graph-capability:source_unresolved`, `source_span_mismatch`, `component_scope_disagreement`, `component_ownership` | Exact source/ownership association failed or is ambiguous/unowned. |
+| `project-sources:<project file>: <reason>` | The source list of this project is missing or partial, so files it builds may have no owner. |
 | Required index unavailable; upstream coverage gap tags | Missing evidence family or inherited producer coverage, not negative security evidence. |
 | Standing invoked-capability, deferred MITRE crosswalk, and unimplemented crosswalk-scope statements | Only eligible mapped graph classes are covered; `taint_path`, `iac_resource`, `k8s_object`, and `container_stage` scopes are not implemented. |
 | `gap:catalog-fixture` and `<namespace>: <rollup_gap>` | Inspect fixture assignments and namespace rollup limitations; these views are not complete external taxonomy coverage. |
