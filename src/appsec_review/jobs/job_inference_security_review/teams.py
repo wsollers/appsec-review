@@ -6457,6 +6457,11 @@ def _build_settled_claim_spool_payload(
         return base_payload
 
 
+def _package_stopped(pkg_state: _StreamingPackageState) -> bool:
+    with pkg_state.lock:
+        return pkg_state.failed_early or _is_aborted(pkg_state.ctx)
+
+
 def _settle_streaming_claim(
     coord: _StreamingCoordinator,
     pkg_state: _StreamingPackageState,
@@ -6466,6 +6471,7 @@ def _settle_streaming_claim(
     bounce_index: int,
     stop_reason: str,
 ) -> None:
+    """Takes the package lock itself: never call it while holding that lock."""
     should_dec = False
     with pkg_state.lock:
         cs = pkg_state.claims_by_id.get(claim_id)
@@ -7566,12 +7572,12 @@ def _on_streaming_verify_refute_inner(
     pkg_state, claim_id, bounce_index = payload
     ctx = pkg_state.ctx
     try:
+        if _package_stopped(pkg_state):
+            _settle_streaming_claim(
+                coord, pkg_state, claim_id, handle, bounce_index=bounce_index, stop_reason="aborted"
+            )
+            return
         with pkg_state.lock:
-            if pkg_state.failed_early or _is_aborted(ctx):
-                _settle_streaming_claim(
-                    coord, pkg_state, claim_id, handle, bounce_index=bounce_index, stop_reason="aborted"
-                )
-                return
             cs = pkg_state.claims_by_id[claim_id]
             claim = cs.claim
             persona = cs.persona
@@ -7881,12 +7887,12 @@ def _on_streaming_judge_settle_inner(
     pkg_state, claim_id, bounce_index = payload
     ctx = pkg_state.ctx
     try:
+        if _package_stopped(pkg_state):
+            _settle_streaming_claim(
+                coord, pkg_state, claim_id, handle, bounce_index=bounce_index, stop_reason="aborted"
+            )
+            return
         with pkg_state.lock:
-            if pkg_state.failed_early or _is_aborted(ctx):
-                _settle_streaming_claim(
-                    coord, pkg_state, claim_id, handle, bounce_index=bounce_index, stop_reason="aborted"
-                )
-                return
             cs = pkg_state.claims_by_id[claim_id]
             claim = cs.claim
             reds_snapshot = cs.canonical_red_cells_up_to(bounce_index)
@@ -8317,17 +8323,18 @@ def _on_streaming_judge_settle_inner(
                 )
                 return
             with pkg_state.lock:
-                if pkg_state.selective_bounced_once:
-                    _settle_streaming_claim(
-                        coord,
-                        pkg_state,
-                        claim_id,
-                        handle,
-                        bounce_index=bounce_index,
-                        stop_reason="selective_followup_already_used",
-                    )
-                    return
+                already_used = pkg_state.selective_bounced_once
                 pkg_state.selective_bounced_once = True
+            if already_used:
+                _settle_streaming_claim(
+                    coord,
+                    pkg_state,
+                    claim_id,
+                    handle,
+                    bounce_index=bounce_index,
+                    stop_reason="selective_followup_already_used",
+                )
+                return
 
         raw_questions: list[str] = [
             str(r["question"]) for r in requests_to_fulfill if r.get("question")
@@ -8419,12 +8426,12 @@ def _on_streaming_reanalysis_inner(
     next_b = ticket.bounce_index
     ctx = pkg_state.ctx
     try:
+        if _package_stopped(pkg_state):
+            _settle_streaming_claim(
+                coord, pkg_state, claim_id, handle, bounce_index=next_b, stop_reason="aborted"
+            )
+            return
         with pkg_state.lock:
-            if pkg_state.failed_early or _is_aborted(ctx):
-                _settle_streaming_claim(
-                    coord, pkg_state, claim_id, handle, bounce_index=next_b, stop_reason="aborted"
-                )
-                return
             cs = pkg_state.claims_by_id[claim_id]
             prev_claim_ents = set(cs.entities_by_bounce.get(next_b - 1, pkg_state.initial_work.entities))
             claim_widened_entities = tuple(sorted(prev_claim_ents | set(clean_extra)))
