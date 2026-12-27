@@ -49935,7 +49935,7 @@
     "src/appsec_review/observability/debug_symbols.py": "9a8e22b6d3cd59f91c489eaa0d3f5a8ad186175501dbd75d669280e3a1737473",
     "src/appsec_review/observability/diagnostics.py": "8ff0805fa021769869bcaf4c85de8daeae458ac3e126a32fb6114f6bfe093701",
     "src/appsec_review/observability/dispatch_evidence.py": "59a8512a898d8e3a83b4fcd7775bace7197056916da7ec376fd955048c5a2d37",
-    "src/appsec_review/observability/events.py": "a554a58a791f9ec66c2e6e819c06b1223b2d4b1f0f23389bf9c0df65892a0e57",
+    "src/appsec_review/observability/events.py": "f5895ca1a7be627ae578471f7131b75725747ab601c672b76551e4b8c87a3522",
     "src/appsec_review/observability/experiments/__init__.py": "03f7f8430000ff2dbc6bb601f23be9d6c6b98c5eb12049304a53efb6cf1eab4e",
     "src/appsec_review/observability/experiments/contracts.py": "1ad5606d403eaace702b0abe0a094440e01290618ea7e60d24dfa7fd695c2788",
     "src/appsec_review/observability/experiments/exports.py": "37a37e1d002c589629e2e1dc7624a610c8e4a33ec2dfdb76b6edcc939018c33b",

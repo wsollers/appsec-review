@@ -290,8 +290,12 @@ progress records for one span are distinguished by `progress_sequence`, not dedu
 
 Sampler exceptions are swallowed and counted in `sampler_errors`, never raised into the job; the
 registry is reset in forked children, and the thread exits when no span is registered.
-`EventLog.write` serializes appends with a process-local lock so sampler and job-thread records
-cannot interleave.
+Threads that write to the same `EventLog` or `PipelineLog` file at the same time share one append, so
+sampler and job-thread records cannot interleave. One of the waiting threads writes all queued records in
+one piece, under one acquisition of the central log's file lock; the others sleep until their own record is
+written or has failed. A record that cannot be written fails only the thread that wrote it. The reason is
+the interpreter lock: every system call gives it up, and in a process with busy threads winning it back
+takes milliseconds, so one lock and several file operations per record limit the whole process.
 
 ### Phases, counters and expected totals
 
@@ -568,7 +572,8 @@ and the [dossier input inventory](dossier-data-inventory.md).
 `RETRIEVAL_QUERY` and `RETRIEVAL_SUBOP_COMPLETED` records, in the name of the calling job. A worker
 holds these two kinds and appends them together, under one acquisition of the log's file lock: once
 the oldest is a second old and the worker is between lookups, before any other record it writes, and
-when it exits. Every other record, and every record of an ordinary process, is written at once.
+when it exits. Every other record, and every record of an ordinary process, is written at once: the thread
+that writes it returns when it is in the file.
 
 - `sequence` and `event_id` are given when the record is written. `timestamp` is when the lookup
   ended, so it can be earlier than that of the record before it, by about a second plus the length of the

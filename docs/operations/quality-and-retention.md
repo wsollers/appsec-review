@@ -97,10 +97,14 @@ resource was not acquired, not that cleanup is overdue.
 Central events at `ERROR`/`CRITICAL`, event names ending in `FAILED`, and `STOP` retain
 synchronous fsync. Other records are written through under the same lock immediately and
 fsynced at interpreter exit by `sync_all`; they are not buffered out of other readers' view.
+Threads of one process that write at the same time share one lock, one write and at most one fsync;
+each returns only when its own record has reached the state above.
 A machine crash may lose records since the last sync. Oversized critical records fail
 explicitly; oversized progress retains its span/sequence plus an explicit truncation marker.
 Existing operation spans measure `telemetry.lock_wait`, `telemetry.fsync` and
 `telemetry.aggregate`; outside an active span those measurements are unavailable, not zero.
+In a shared append the thread that writes counts `telemetry.lock_wait` until it has the file lock, and it
+alone counts the `telemetry.fsync`; the other threads count `telemetry.lock_wait` until their record is written.
 
 ## Execution and cost accounting
 
