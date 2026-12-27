@@ -99,7 +99,8 @@ hashes, and target snapshot. A later accepted input creates a new product identi
 boundary context fact. It grants the fact and at most 64 exact source-record identities through
 the scoped retrieval capability, with an explicit truncation gap for any omitted context. The
 package has no scanner lead, uses a synthetic document-corpus scope, and carries a gap until an
-implementation component is resolved. Its `nominates` evidence is a computed review question,
+implementation component is resolved. An implementation file that no component owns gives the
+scope `unassigned`, never another component's identifier. Its `nominates` evidence is a computed review question,
 not a finding. Package membership is audited against every accepted document-context fact and
 hash-verified on read. Document hunts can be assembled when scanner correlation is unavailable;
 that absence is recorded as a separate gap. The package format is

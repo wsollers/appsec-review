@@ -273,7 +273,8 @@ def rule_document():
 
 @pytest.mark.parametrize("case", ["unknown-key", "bad-regex", "lexical-weakness", "lexical-control", "tag-emit-capability",
                                   "tag-input-facet", "target-emit-facet", "facet-emit-target", "duplicate-id",
-                                  "missing-rationale", "bad-kind", "bad-language", "unknown-term"])
+                                  "missing-rationale", "bad-kind", "bad-language", "unknown-term",
+                                  "code-only-language", "requires-raw-text", "call-not-a-name"])
 def test_pinned_collation_rules_reject_invalid_or_widening_rules(case: str) -> None:
     vocabulary, _, _ = taxonomy()
     document = rule_document()
@@ -304,6 +305,12 @@ def test_pinned_collation_rules_reject_invalid_or_widening_rules(case: str) -> N
         lexical["kind"] = "regex"
     elif case == "bad-language":
         lexical["languages"] = ["python"]
+    elif case == "code-only-language":
+        lexical["languages"] = ["lang:python"]
+    elif case == "requires-raw-text":
+        lexical.pop("code_only")
+    elif case == "call-not-a-name":
+        lexical["calls"] = ["recv\\s*"]
     else:
         facet["any_of"] = ["mechanism:telepathy"]
     with pytest.raises(TaxonomyError):
@@ -477,6 +484,58 @@ def test_reading_a_file_does_not_show_that_only_an_operator_reaches_the_code() -
 def test_a_windows_socket_read_is_a_network_listener() -> None:
     tags = file_tags(facets(("src/net.c", WINDOWS_RECEIVE, "C"))[0], "src/net.c")
     assert {"mechanism:networked-listener", "exposure:client-facing", "trust:user-tainted"} <= tags
+
+
+@pytest.mark.parametrize("source", [
+    "void Panel::closeEvent(Event *event) {\n  event->accept();\n  box.accept(event, 1);\n}\n",
+    "void Dialog::accept() {\n  Base::accept();\n  Base::accept(1, 2);\n}\n",
+    "// recv( s, buf, n, 0 )\n/* ::accept( s, 0, 0 );\n   recv( s, buf, n, 0 ) */\nint x;\n",
+    'const char *help = "accept(s, a, b) recv(s, b, n, 0)";\nconst char *raw = R"(\nrecv(s, b, n, 0)\n)";\n',
+    "void Form::apply() {\n  accept(first, second);\n  listen(first, second);\n}\n",
+    "#include <sys/socket.h>\nint accept(int s, void *a, void *n);\nvoid done() { accept(); }\n",
+], ids=["member", "qualified", "comment", "string", "no-socket-evidence", "declaration"])
+def test_accept_and_recv_outside_a_socket_call_are_no_listener(source: str) -> None:
+    tags = file_tags(facets(("src/panel.cpp", source, "C++"))[0], "src/panel.cpp")
+    assert not tags & {"mechanism:networked-listener", "exposure:client-facing", "trust:user-tainted"}
+
+
+@pytest.mark.parametrize("call", [
+    "int c = ::accept( s, &addr, &len );", "while( ( n = recv( s, buf, n, 0 ) ) > 0 ) {}", "return ::recvfrom(s, b, n,",
+    "const int big = 1'000; recv(s, b, big, 0);", "if (WSAAccept(s, a, n, 0, 0) == bad) {}",
+    "AcceptEx(s, c, b, 0, 1, 1, n, o);", "WSARecv(s, b, 1, n, f, 0, 0);", "WSARecvFrom(\n  s, b, 1, n, f, a, l, 0, 0);",
+    "WSARecvMsg(s, m, n, 0, 0);", "SOCKET s; accept(s, 0, 0);", "sockaddr_in a; bind(s, a, n); listen(s, 4);",
+], ids=["accept-global", "recv", "recvfrom", "digit-separator", "WSAAccept", "AcceptEx", "WSARecv", "WSARecvFrom",
+        "WSARecvMsg", "accept", "listen"])
+def test_socket_accepts_and_reads_are_a_listener(call: str) -> None:
+    source = f"int serve() {{\n  {call}\n}}\n"
+    tags = file_tags(facets(("src/serve.cpp", source, "C++"))[0], "src/serve.cpp")
+    assert {"mechanism:networked-listener", "exposure:client-facing", "trust:user-tainted"} <= tags
+
+
+def test_the_evidence_line_of_a_code_only_rule_is_the_original_source_line() -> None:
+    source = "/* recv(s, b, n, 0)\n */\nint n = recv(s, b, 8, 0); // read\n"
+    listener = by_tag(facets(("src/read.c", source, "C"))[0])["mechanism:networked-listener"][0]
+    assert listener["evidence"][0]["span"] == {"start_line": 3, "end_line": 3}
+    assert listener["evidence"][0]["match_count"] == 1
+    assert listener["evidence"][0]["location"]["end_column"] == len("int n = recv(s, b, 8, 0); // read") + 1
+
+
+@pytest.mark.parametrize(("path", "language", "source", "tag", "expected"), [
+    ("a.cpp", "C++", "void f() { dialog->open(parent, 1); }", "mechanism:file", False),
+    ("a.cpp", "C++", "void f() { file.open(QIODevice::ReadOnly); }", "mechanism:file", True),
+    ("a.cpp", "C++", "int f() { return open(name, 0); }", "mechanism:file", True),
+    ("a.cpp", "C++", "// getenv(name)", "role:config", False),
+    ("a.py", "Python", "webbrowser.open(url)", "mechanism:file", False),
+    ("a.py", "Python", "handle = gzip.open(name)", "mechanism:file", True),
+    ("a.py", "Python", "tree.path('a')", "mechanism:networked-listener", False),
+    ("a.py", "Python", "routes = [path('a', view)]", "mechanism:networked-listener", True),
+    ("a.php", "PHP", "<?php $r = mysql_query($q);", "role:storage", True),
+    ("a.php", "PHP", "<?php $r = mysql_db_query($d, $q);", "role:storage", True),
+    ("a.php", "PHP", "<?php $c = mysql_connect($h);", "role:storage", True),
+], ids=["cpp-member-open", "cpp-file-open", "cpp-open", "cpp-comment", "py-member-open", "py-gzip-open", "py-member-path",
+        "py-path", "mysql-query", "mysql-db-query", "mysql-connect"])
+def test_generic_names_need_the_call_the_rule_means(path, language, source, tag, expected) -> None:
+    assert (tag in file_tags(facets((path, source + "\n", language))[0], path)) is expected
 
 
 def test_a_function_the_operator_listed_makes_its_file_reachable_from_the_network() -> None:

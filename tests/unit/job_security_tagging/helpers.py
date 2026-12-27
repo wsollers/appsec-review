@@ -47,7 +47,7 @@ def shard(name="graph", shard_id="scope", digest="a"):
 
 
 def fact(klass="sql_query", *, family="sink_site", language="python", path="src/app.py",
-         data=DATA, component="component:app", scope_id="scope", start=0, end=None):
+         data=DATA, component="component:app", scope_id="scope", start=0, end=None, argument=0):
     end = len(data.rstrip(b"\n")) if end is None else end
     location = SourceLocation(SNAPSHOT, path, hashlib.sha256(data).hexdigest(),
                               start, end, 1, 1, start + 1, end + 1, {}, "codeql-exact", 1.0)
@@ -56,8 +56,8 @@ def fact(klass="sql_query", *, family="sink_site", language="python", path="src/
     result = {field: klass, "catalog_rule": f"fixture.{klass}", "model": "fixture",
               "enclosing_function": {"symbol": None, "display": "handler"}}
     if family == "sink_site":
-        native["argument_index"] = 0
-        result["argument_index"] = 0
+        native["argument_index"] = -1 if argument is None else argument
+        result["argument_index"] = argument
     payload = {
         "schema": GRAPH_FACT_SCHEMA, "family": family, "authority": AUTHORITY,
         "producer": {"name": "codeql-export", "tool_version": "2.24.0", "export_pack_sha256": "c" * 64,

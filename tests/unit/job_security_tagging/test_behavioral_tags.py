@@ -163,6 +163,24 @@ def test_malformed_facts_have_named_gaps(case):
         assert "belongs to another snapshot" in gaps[0]
 
 
+def test_a_risky_call_without_arguments_keeps_its_tag():
+    row = fact("crypto_misuse", language="cpp", path="src/token.cpp", data=b"rand()\n", argument=None)
+    records, gaps = collect(indexes=CannedIndexes([row], data=b"rand()\n"))
+    assert not gaps
+    assert [record["tag"] for record in records] == ["func:crypto:primitive"]
+
+
+@pytest.mark.parametrize("argument", ["0", -2, True, "missing"], ids=["text", "below-minus-one", "bool", "missing"])
+def test_a_malformed_sink_argument_is_still_rejected(argument):
+    row = fact("crypto_misuse", language="cpp", argument=None)
+    result = {**row.payload["result"], "argument_index": argument}
+    if argument == "missing":
+        del result["argument_index"]
+    records, gaps = collect([payload_change(row, result=result)])
+    assert not records
+    assert len(gaps) == 1 and "malformed_fact" in gaps[0]
+
+
 def test_remote_input_never_implies_http_or_deployment():
     records, gaps = collect([fact("remote", family="entry_point", language="cpp")])
     assert not gaps

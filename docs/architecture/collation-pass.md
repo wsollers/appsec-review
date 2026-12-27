@@ -94,11 +94,11 @@ Every value is defined in one sentence with the evidence that may establish it. 
 
 | Value | Definition | Evidence |
 | --- | --- | --- |
-| `mechanism:networked-listener` | The code accepts or reads from a network socket. | graph entry point `remote`; lexical `listen`, `accept`, `recv`, `recvfrom`, `recvmsg` and the Windows calls `WSAAccept`, `AcceptEx`, `WSARecv`, `WSARecvFrom`, `WSARecvMsg`; a function the operator listed (section 3.7); `func:net:http-route`, `func:net:tls-server`, `func:net:websocket` |
+| `mechanism:networked-listener` | The code accepts or reads from a network socket. | graph entry point `remote`; lexical free-function calls of `::listen`, `::accept`, `recv`, `recvfrom`, `recvmsg` and the Windows calls `WSAAccept`, `AcceptEx`, `WSARecv`, `WSARecvFrom`, `WSARecvMsg`; an unqualified `listen` or `accept` call only in a file whose code also shows socket use (section 3.2); a function the operator listed (section 3.7); `func:net:http-route`, `func:net:tls-server`, `func:net:websocket` |
 | `mechanism:rpc` | The code exposes or serves a remote-procedure interface. | `func:net:grpc` tag; lexical gRPC, Thrift, XML-RPC, JSON-RPC server patterns |
 | `mechanism:http` | The code serves HTTP routes or handlers. | `func:net:http-route` tag; lexical route decorators, router registrations, `http.ListenAndServe`, `@GetMapping` |
 | `mechanism:ipc` | The code reads a local interprocess channel (pipe, Unix socket, shared memory, D-Bus). | graph entry point `ipc`; `surface:entry:local-ipc`, `func:exec:ipc` tags; lexical `AF_UNIX`, `mkfifo`, `shm_open`, `dbus` |
-| `mechanism:file` | The code reads files named at run time. | graph entry point `file`; `surface:entry:file-input`, `func:fs:read` tags; lexical `fopen`, `ifstream`, `open(`, `readFile`, `os.Open` |
+| `mechanism:file` | The code reads files named at run time. | graph entry point `file`; `surface:entry:file-input`, `func:fs:read` tags; lexical `fopen`, `ifstream`, a call of `open`, a member `open` with an explicit read mode, `readFile`, `os.Open` |
 | `mechanism:cli` | The code is started from a command line and reads its arguments. | graph entry point `argv`; `surface:entry:cli` tag; lexical `argv`, `getopt`, `argparse`, `sys.argv`, `os.Args`, `flag.Parse`, `clap` |
 
 ### `asset` (bases `declared`, `invoked`, `derived`, `reported`)
@@ -185,6 +185,23 @@ Undecodable UTF-8 is a named source-read gap, never replacement-character eviden
 | Catalog build units and language-build artifacts (`build` index) | Catalog `build_action.build_points` whose sources are eligible, plus produced `library`/`executable` artifacts bound by `build_unit_id` to an unambiguous eligible catalog unit. Library-only facts support `target:library`; executable facts prevent the absence-based library fallback but do not invent a CLI entry mechanism | `derived`, retaining the build row and catalog binding as evidence | Command rows alone are not classification facts: `collation:no_build_facts`. An unbound artifact records `collation:build_scope_unresolved`. Without classification facts, a library inference remains absence-based (`medium`) |
 | Target documents (`documents` index, `document_record.document_kind`: `openapi`, `postman`, `graphql`, `protobuf`, `asyncapi`) | `mechanism:http` from an OpenAPI, Postman or GraphQL document, `mechanism:rpc` from a protobuf or AsyncAPI document, on an eligible owning component | `declared` | empty or absent: `collation:no_documents` (the smoke-cpp run indexed none). README text is not read: the catalog does not index it and free text would not give a closed value |
 | Model pass (section 6) | `role`, `asset`, purpose | `reported` | disabled: a payload fact (`model_pass: disabled`), not a gap; rejected output: `collation:model_pass_rejected:<component>` |
+
+A lexical rule matches its `patterns` against each source line. Three optional keys, for rules that
+cover only C and C++ files, keep a common function name from matching unrelated code:
+
+- `code_only: true` searches the line with comments and the contents of string literals blanked.
+  Quoted include paths stay. Code disabled with `#if 0` is still searched.
+- `calls` lists function names. A name matches where it is called as a free function with at least
+  two arguments, or with an argument list that continues on the next line. `x.accept(...)`,
+  `x->accept(...)`, `X::accept(...)` and a declaration or definition written with its return type on
+  the same line don't match. A name written `::accept` matches only the globally qualified call.
+- `requires` lists patterns. The rule applies only if one of them also matches the file's code.
+
+`calls` and `requires` need `code_only`. `lex-c-socket-receive` lists the calls that are socket
+calls by name; `lex-c-socket-accept` covers unqualified `accept`, `accept4` and `listen` and requires
+a socket header, type or constant in the same file. Neither recognizes a networking library whose
+accept or read is a member function; the graph's `remote` entry points and operator-listed functions
+(section 3.7) cover those. In other languages the patterns still see comments and strings.
 
 The rules are data, pinned by hash with the capability-rules file (`collation.lexical_rules`,
 `collation.path_rules`, `collation.tag_rules`, `collation.facet_rules`, `collation.target_rules`), so a

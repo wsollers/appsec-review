@@ -50,7 +50,11 @@ def test_a_frozen_run_accepts_the_list_and_only_tagging_changes(tmp_path, monkey
         operational_changes(documents[0], broken)
 
 
-def test_a_frozen_run_accepts_repaired_tagging_rules(monkeypatch) -> None:
+@pytest.mark.parametrize("frozen", [
+    "a5c88666ba573e0779e8cf68172c6fe0ad6483bde1c51680b25b57cd7827b10a",
+    "3954f1a96b6a69f80634b1fb95bce15b7d8b38c9fcaf0148cc94764f28fb5a7a",
+], ids=["d96e2f1da", "369c7fcd7"])
+def test_a_frozen_run_accepts_repaired_tagging_rules(monkeypatch, frozen) -> None:
     monkeypatch.delenv(EXCLUSIONS_ENVIRONMENT, raising=False)
     current = json.loads(load_config(ROOT / "appsec-review.toml").resolved_json)
 
@@ -59,7 +63,7 @@ def test_a_frozen_run_accepts_repaired_tagging_rules(monkeypatch) -> None:
         document["jobs"]["job_security_tagging"]["settings"]["taxonomy"]["capability_rules_sha256"] = value
         return document
 
-    changes = operational_changes(pinned("0" * 64), current)
+    changes = operational_changes(pinned(frozen), current)
     assert [(change["job_id"], change["path"]) for change in changes] == [
         ("job_security_tagging", ["settings", "taxonomy", "capability_rules_sha256"])]
     with pytest.raises(MaterialConfigurationChange, match="sha256"):
