@@ -219,8 +219,8 @@ explicit separate operation in `owasp_workbench.acquisition`; ordinary jobs/test
 upstream data. No new live upstream revalidation is claimed by offline acceptance.
 
 Inventory completeness is not procedure coverage. The reviewed static procedures are the four
-**Python** ones (ASVS `V1.2.4`, `V6.2.1`, `V8.2.1`, `V8.3.1`) and nineteen **C/C++** ones for the
-chapters a network service admits (`V1.2.5`, `V1.3.3`, `V1.3.10`, `V1.4.1`, `V1.4.2`, `V1.4.3`,
+**Python** ones (ASVS `V1.2.4`, `V6.2.1`, `V8.2.1`, `V8.3.1`) and twenty **C/C++** ones for the
+chapters a network service admits (`V1.2.4`, `V1.2.5`, `V1.3.3`, `V1.3.10`, `V1.4.1`, `V1.4.2`, `V1.4.3`,
 `V2.2.1`, `V5.3.2`, `V7.2.2`, `V7.2.3`, `V7.3.1`, `V7.3.2`, `V7.4.1`, `V16.2.1`, `V16.2.5`,
 `V16.3.4`, `V16.4.1`, `V16.5.1`, `V16.5.3`), each bound to one recogniser family whose subject is a
 complete function with its entry and sink lines. Recognition is narrow and lexical; excerpts must be

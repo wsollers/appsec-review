@@ -124,7 +124,7 @@ class ScriptedAssessment:
         outcome = self.reviewer_outcome if request.role == "independent_reviewer" else self.outcome
         rows = []
         for package in packages:
-            rule = procedure_for(package["control"])
+            rule = procedure_for(package["control"], languages=["python"])
             obligations = []
             for obligation in package["proof_obligations"]:
                 if not obligation.get("supported"):

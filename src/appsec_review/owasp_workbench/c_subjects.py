@@ -23,6 +23,9 @@ import re
 from typing import Mapping, Sequence
 
 from appsec_review.process_launch import PROCESS_LAUNCHES
+from appsec_review.sql_execution import (
+    SQL_CALL_NAMES, is_sql_execution, query_position,
+)
 
 
 LANGUAGE = "c-cpp"
@@ -53,12 +56,14 @@ FILE_PATH = "c_file_path/1"
 SESSION_STATE = "c_session_state/1"
 LOG_SINK = "c_log_sink/1"
 ERROR_PATH = "c_error_path/1"
+SQL_SINK = "c_sql_execution/1"
 FAMILIES = (INPUT_ENTRY, COMMAND_SINK, FORMAT_SINK, COPY_SINK, ALLOCATION_SIZE, MEMORY_RELEASE, FILE_PATH,
-            SESSION_STATE, LOG_SINK, ERROR_PATH)
+            SESSION_STATE, LOG_SINK, ERROR_PATH, SQL_SINK)
 FAMILY_LABELS = {
     INPUT_ENTRY: "input entry", COMMAND_SINK: "command sink", FORMAT_SINK: "format sink",
     COPY_SINK: "copy sink", ALLOCATION_SIZE: "allocation size", MEMORY_RELEASE: "memory release",
     FILE_PATH: "file path", SESSION_STATE: "session state", LOG_SINK: "log sink", ERROR_PATH: "error path",
+    SQL_SINK: "SQL execution",
 }
 
 _ENTRY_CALLS = frozenset({
@@ -102,6 +107,15 @@ _NEW_ARRAY = re.compile(r"\bnew\s+(?:\([^)]*\)\s*)?[\w:<>]+\s*\[([^\]]*)\]")
 _DELETE = re.compile(r"\bdelete\b")
 _STREAM_OPEN = re.compile(r"\b(?:std\s*::\s*)?w?[io]?fstream\s+" + _IDENT + r"\s*\(")
 _STREAM_STDERR = re.compile(r"\b(?:std\s*::\s*)?(?:cerr|clog)\b")
+_SQL_CALL = re.compile(r"\b(" + "|".join(sorted(SQL_CALL_NAMES)) + r")\s*(?:<[^<>(){};]*>\s*)?\(",
+                       re.IGNORECASE)
+_WHOLE_LITERAL = re.compile(r"\s*(?:(?:L|u8|u|U)?R?\"[^\"]*\"\s*)+")
+_SQL_TEXT = re.compile(
+    r"\s*(?:L|u8|u|U)?(?:R\"[^(\"]*\(|\")\s*(?:SELECT\b|WITH\s|INSERT\s+(?:\w+\s+)*INTO\b|REPLACE\s+INTO\b|DELETE\s+FROM\b"
+    r"|UPDATE\s+\S+\s+SET\b|(?:CREATE|ALTER|DROP|TRUNCATE)\s+(?:\w+\s+)*(?:TABLE|INDEX|VIEW|TRIGGER)\b"
+    r"|BEGIN\b|COMMIT\b|ROLLBACK\b|PRAGMA\s)", re.IGNORECASE)
+_BUILD_CALLS = (r"(?:v?s[nw]*printf(?:_s)?|(?:str|wcs)n?(?:cat|cpy)(?:_s)?|strl(?:cat|cpy)|format_to(?:_n)?"
+                r"|mem(?:cpy|move))")
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,6 +129,8 @@ class CFunction:
     end: int
     families: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
     entries: tuple[int, ...] = ()
+    # SQL execution only: the lines that declare, assign or extend a variable the query argument names.
+    query_lines: tuple[int, ...] = ()
 
     @property
     def recognized(self) -> bool:
@@ -282,12 +298,12 @@ def _initializer_colon(text: str) -> int:
     return -1
 
 
-def _match_backwards(text: str, close: int) -> int:
+def _match_backwards(text: str, close: int, opener: str = "(", closer: str = ")") -> int:
     depth = 0
     for i in range(close, -1, -1):
-        if text[i] == ")":
+        if text[i] == closer:
             depth += 1
-        elif text[i] == "(":
+        elif text[i] == opener:
             depth -= 1
             if depth == 0:
                 return i
@@ -387,6 +403,132 @@ def _constant_size(argument: str) -> bool:
                 or value in {"PATH_MAX", "BUFSIZ", "FILENAME_MAX", "NAME_MAX"})
 
 
+def _callee(body: str, start: int) -> str:
+    """The callee that ends in the name at ``start``: its objects and scopes, without their arguments."""
+    parts: list[str] = [_word_at(body, start)]
+    i = start
+    while True:
+        i = _skip_space_back(body, i)
+        operator = next((item for item in ("->", "::", ".") if body.endswith(item, 0, i)), None)
+        if operator is None:
+            return "".join(reversed(parts))
+        parts.append(operator)
+        i = _skip_space_back(body, i - len(operator))
+        while i and body[i - 1] in ")]":
+            opener = _match_backwards(body, i - 1, *("()" if body[i - 1] == ")" else "[]"))
+            if opener < 0:
+                return "".join(reversed(parts))
+            i = _skip_space_back(body, opener)
+        word = re.search(_IDENT + r"$", body[max(0, i - 200):i])
+        if word is None:
+            return "".join(reversed(parts))
+        parts.append(word.group())
+        i -= len(word.group())
+
+
+def _word_at(body: str, start: int) -> str:
+    match = re.compile(_IDENT).match(body, start)
+    return match.group() if match else ""
+
+
+def _skip_space_back(body: str, end: int) -> int:
+    while end and body[end - 1].isspace():
+        end -= 1
+    return end
+
+
+def _constant_variable(body: str, name: str, call: int) -> bool:
+    """A ``const`` in scope at the call with one literal as its value, whose name is otherwise only read."""
+    declarations = list(re.finditer(
+        r"\b(?:const|constexpr)\s+(?:const\s+)?(?:char|wchar_t|auto|(?:std\s*::\s*)?w?string(?:_view)?)\b"
+        r"(?:\s|\*|\bconst\b)*\b(" + re.escape(name) + r")\s*(?:\[\s*\]\s*)?=(?P<value>[^;]*);", body))
+    if len(declarations) != 1 or not _WHOLE_LITERAL.fullmatch(declarations[0].group("value")):
+        return False
+    depth = 0
+    for char in body[declarations[0].end():call]:
+        depth += (char == "{") - (char == "}")
+        if depth < 0:
+            return False
+    for use in re.finditer(r"\b" + re.escape(name) + r"\b", body):
+        if use.start() == declarations[0].start(1):
+            continue
+        before, after = body[:use.start()].rstrip()[-1:], body[use.end():].lstrip()[:1]
+        if use.start() < declarations[0].start() or before not in {"(", ","} or after not in {",", ")", "."}:
+            return False
+    return True
+
+
+def _constant_query(raw: str, body: str, callee: str, arguments: Sequence[tuple[int, int]],
+                    call: int) -> bool:
+    """The query is a fixed text. For a helper that needs an SQL text in its last argument."""
+    position = query_position(callee)
+    if position == 0 and len(arguments) > 1:
+        position = None
+    if position is None:
+        start, end = arguments[-1]
+        return bool(_WHOLE_LITERAL.fullmatch(body[start:end]) and _SQL_TEXT.match(raw[start:end].lstrip()))
+    if len(arguments) <= position:
+        return False
+    start, end = arguments[position]
+    value = body[start:end].strip()
+    variable = re.fullmatch("(" + _IDENT + r")(?:\s*\.\s*(?:c_str|data)\s*\(\s*\))?", value)
+    return bool(_WHOLE_LITERAL.fullmatch(value)
+                or variable and _constant_variable(body, variable.group(1), call))
+
+
+def _build_offsets(body: str, expression: str) -> list[int]:
+    """Where the variables of a query argument are declared, assigned, extended or written by a format call."""
+    offsets = []
+    for name in sorted(set(re.findall(r"(?<![\w.>:])" + _IDENT + r"\b(?!\s*(?:\(|::))", expression)) - _KEYWORDS):
+        word = re.escape(name)
+        for pattern in (
+                r"(?<![\w.>])" + word + r"\s*(?:\[[^\]]*\]\s*)?(?:=(?!=)|\+=|<<)",
+                r"(?<![\w.>])" + word + r"\s*(?:\.|->)\s*(?:append|assign|insert|replace|push_back|format|printf|str)\w*\s*\(",
+                r"\b" + _BUILD_CALLS + r"\s*\(\s*&?\s*" + word + r"\b",
+                r"(?:string|stream|char|wchar_t|auto)\b[\s*&]*\b" + word + r"\s*[({;\[]"):
+            offsets.extend(match.start() + len(match.group()) - len(match.group().lstrip())
+                           for match in re.finditer(pattern, body, re.IGNORECASE))
+    return offsets
+
+
+def _sql_calls(raw: str, body: str) -> tuple[list[int], list[int]]:
+    """The SQL calls that need a review of how their text is built, and the places that build it.
+
+    A call with a fixed text needs none, nor does the execution of a prepared statement: its text was given to the call
+    that prepared it. A helper without arguments shows neither, so it stays a question.
+    """
+    calls: list[int] = []
+    builds: list[int] = []
+    for match in _SQL_CALL.finditer(body, body.find("{") + 1):
+        callee = _callee(body, match.start(1))
+        if not is_sql_execution(callee):
+            continue
+        arguments = _argument_spans(body, match.end() - 1)
+        if arguments is None or not arguments and query_position(callee) is not None:
+            continue
+        if arguments and _constant_query(raw, body, callee, arguments, match.start(1)):
+            continue
+        calls.append(match.start(1))
+        position = query_position(callee)
+        chosen = arguments if position is None else arguments[position:position + 1]
+        for start, end in chosen:
+            builds.extend(_build_offsets(body, body[start:end]))
+    return calls, builds
+
+
+def _argument_spans(body: str, open_index: int) -> list[tuple[int, int]] | None:
+    values = _arguments(body, open_index)
+    if values is None:
+        return None
+    if not "".join(values).strip():
+        return []
+    spans, start = [], open_index + 1
+    for value in values:
+        spans.append((start, start + len(value)))
+        start += len(value) + 1
+    return spans
+
+
 def _function(text: str, blanked: str, name: str, first: int, last: int, start: int, end: int) -> CFunction:
     body = blanked[start:end]
     lines_offset = _line_of(text, start)
@@ -458,6 +600,9 @@ def _function(text: str, blanked: str, name: str, first: int, last: int, start: 
         mark(ERROR_PATH, match.start())
     for match in re.finditer(r"\bthrow\b|\berrno\b", body):
         mark(ERROR_PATH, match.start())
+    sql_calls, query_builds = _sql_calls(text[start:end], body)
+    for offset in sql_calls:
+        mark(SQL_SINK, offset)
     if session_function:
         mark(SESSION_STATE, 0)
     else:
@@ -468,7 +613,8 @@ def _function(text: str, blanked: str, name: str, first: int, last: int, start: 
                 break
     return CFunction("function", name, first, last, start, end,
                      {family: tuple(sorted(lines)) for family, lines in sorted(families.items())},
-                     tuple(sorted(set(entries))))
+                     tuple(sorted(set(entries))),
+                     tuple(sorted({lines_offset + body.count("\n", 0, offset) for offset in query_builds})))
 
 
 def _type(text: str, blanked: str, name: str, first: int, last: int, start: int, end: int) -> CFunction:

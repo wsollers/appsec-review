@@ -154,7 +154,9 @@ the lookup needs only the shipped release and ASVS catalog, never the MITRE feed
 Each procedure names one control, one recogniser and the language it reads (`Procedure.language`);
 `procedure_for(control, languages=...)` admits only the procedures whose language is among the
 component's accepted source languages (`source_support.languages`), so a Python component is never
-dispatched a C/C++ control and vice versa. Runtime procedures are language-independent.
+dispatched a C/C++ control and vice versa. Runtime procedures are language-independent. `V1.2.4` has one
+procedure per language: in a component with both, each source file is read by the procedure of its own
+language.
 
 Python (`subject_selection.py`, AST sites):
 
@@ -178,6 +180,7 @@ parenthesis); macro bodies, K&R definitions and unbalanced braces are named scan
 |---|---|---|
 | `c_input_entry/1` | `recv`/`read`/`fgets`/`fread`/`getenv`/`argv[...]` and the other input calls | `V1.3.3`, `V2.2.1` |
 | `c_command_sink/1` | `popen`/`system`/`exec*`/`posix_spawn` and the Windows launches (`CreateProcess`, `ShellExecute`, `WinExec`, ...) | `V1.2.5` |
+| `c_sql_execution/1` | SQL client calls (`sqlite3_exec`, `PQexec`, `mysql_query`, `SQLExecDirect`, ...), `executeQuery`/`executeUpdate`/`prepareStatement` on an object, `execute` on a statement object, and execution calls whose object or namespace names a database, unless the SQL text is constant | `V1.2.4` |
 | `c_format_sink/1` | printf-family call whose format argument is not a literal | `V1.3.10` |
 | `c_copy_sink/1` | `strcpy`/`strcat`/`sprintf`/`memcpy`/`memmove`-family copies | `V1.4.1` |
 | `c_allocation_size/1` | `malloc`/`calloc`/`realloc`/`alloca`/`new[]` with a computed size | `V1.4.2` |
@@ -186,6 +189,11 @@ parenthesis); macro bodies, K&R definitions and unbalanced braces are named scan
 | `c_session_state/1` | functions and types named `*session*`/`*token*`/`*cookie*`, their callers and users | `V7.2.2`, `V7.2.3`, `V7.3.1`, `V7.3.2`, `V7.4.1` |
 | `c_log_sink/1` | `syslog`, `fprintf(stderr, ...)`, `std::cerr`, output calls in `log*`/`audit*` functions and calls to them | `V16.2.1`, `V16.2.5`, `V16.4.1` |
 | `c_error_path/1` | error returns (`-1`, `NULL`, `false`, `EXIT_FAILURE`), `exit`/`abort`, `throw`, `errno`/`perror` | `V16.3.4`, `V16.5.1`, `V16.5.3` |
+
+The shared rule in `sql_execution.py` decides which C/C++ calls are SQL executions. A `V1.2.4` subject
+also carries `subject.sites.query_lines`: the lines of the same function that declare, assign, extend or
+format a variable of the query argument. A call with a visibly constant text and the argument-less
+execution of a prepared statement are not listed as sites; that is a recognition limit, not an assessment.
 
 An admitted control with no procedure for the component's languages is
 `unsupported_missing_evidence` with the reason "no reviewed versioned proof procedure for this

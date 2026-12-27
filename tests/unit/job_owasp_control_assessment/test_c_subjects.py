@@ -96,6 +96,8 @@ def test_families_and_lines_match_the_recognised_calls() -> None:
     (c.INPUT_ENTRY, "int g(void) {\n  char *v = getenv(\"X\");\n  return v != 0;\n}\n",
      "int g(void) {\n  // getenv(\"X\") in a comment\n  const char *s = \"getenv(X)\";\n  return s[0];\n}\n"),
     (c.COMMAND_SINK, "void t(const char *a) {\n  system(a);\n}\n", "void t(const char *a) {\n  puts(a);\n}\n"),
+    (c.SQL_SINK, "void q(sqlite3 *d, const char *t) {\n  sqlite3_exec(d, t, 0, 0, 0);\n}\n",
+     "void q(sqlite3 *d) {\n  sqlite3_exec(d, \"VACUUM\", 0, 0, 0);\n}\n"),
     (c.FORMAT_SINK, "void l(const char *m) {\n  fprintf(stderr, m);\n}\n",
      "void l(const char *m) {\n  fprintf(stderr, \"%s\", m);\n}\n"),
     (c.FORMAT_SINK, "void l(char *b, const char *m) {\n  snprintf(b, 8, m);\n}\n",
@@ -188,3 +190,87 @@ def test_normalized_identity_ignores_layout_and_comments_but_not_tokens() -> Non
 ])
 def test_is_c_source_reads_suffix_and_declared_language(path: str, language: str | None, expected: bool) -> None:
     assert c.is_c_source(path, language) is expected
+
+
+def sql_sites(*body: str) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Recognised and query lines of a function whose body starts on line 2."""
+    text = "\n".join(("void f(Db *handle, const std::string &name) {", *body, "}", ""))
+    [item] = c.scan(text).functions
+    return item.families.get(c.SQL_SINK, ()), item.query_lines
+
+
+@pytest.mark.parametrize("call", [
+    "sqlite3_exec(handle, name.c_str(), 0, 0, 0);",
+    "auto *result = ::PQexec(handle, name.c_str());",
+    "SQLExecDirectW(handle, name.data(), SQL_NTS);",
+    "auto rows = link->executeQuery(name);",
+    "auto prepared = pool.link().prepareStatement(name);",
+    "rows[i]->executeUpdate(name);",
+    "statement->execute(name);",
+    "sqlhelpers::ExecuteUpdate(transaction, name);",
+    "sqlhelpers::ExecuteUpdate(transaction);",
+    "sqlhelpers::ExecuteUpdate(transaction, \"UPDATE t SET a = '%s'\", name);",
+    "link->executeQuery(\"SELECT a FROM t WHERE b = '\" + name + \"'\");",
+    "sqlite3_exec(handle, \"DELETE FROM \" TABLE_NAME, 0, 0, 0);",
+])
+def test_sql_execution_with_a_text_that_is_not_visibly_constant_is_a_site(call: str) -> None:
+    assert sql_sites(call)[0] == (2,)
+
+
+@pytest.mark.parametrize("call", [
+    "threadPool.execute(task);",
+    "pool->execute([&] { run(name); });",
+    "handler->Execute(message);",
+    "messageHandler.Execute(name);",
+    "randomEngine.execute(name);",
+    "engine->execute(seed);",
+    "scriptEngine->Execute(name);",
+    "script.execute(name);",
+    "Execute(name);",
+    "executeQuery(name);",
+    "SearchIndex::ExecuteQuery(name);",
+    "// sqlite3_exec(handle, name)",
+    "log(\"sqlite3_exec(handle, name)\");",
+])
+def test_execution_without_database_evidence_is_not_a_sql_site(call: str) -> None:
+    assert sql_sites(call) == ((), ())
+
+
+def test_a_function_that_defines_a_sql_helper_is_not_a_call_to_it() -> None:
+    [item] = c.scan("int sqlhelpers::ExecuteUpdate(Tx &tx, const std::string &q) {\n  return 0;\n}\n").functions
+    assert c.SQL_SINK not in item.families
+
+
+@pytest.mark.parametrize(("body", "sites"), [
+    (("std::string query = \"SELECT a FROM t WHERE b = '\" + name;", "query += \"'\";", "link->executeQuery(query);"),
+     ((4,), (2, 3))),
+    (("char query[200];", "snprintf(query, sizeof(query), \"SELECT %s\", name.c_str());", "mysql_query(handle, query);"),
+     ((4,), (2, 3))),
+    (("std::ostringstream query;", "query << \"SELECT \" << name;", "", "link->executeQuery(query.str());"),
+     ((5,), (2, 3, 5))),
+    (("std::string query;", "query.append(name);", "sqlhelpers::ExecuteUpdate(transaction, query);"), ((4,), (2, 3))),
+], ids=["joined", "formatted", "streamed", "appended"])
+def test_query_lines_show_where_the_text_is_built(body, sites) -> None:
+    assert sql_sites(*body) == sites
+
+
+@pytest.mark.parametrize("body", [
+    ("sqlite3_prepare_v2(handle, \"SELECT a FROM t \"", "  \"WHERE b = ?\", -1, &row, 0);"),
+    ("link->prepareStatement(R\"(SELECT a FROM t WHERE b = ?)\");",),
+    ("const char *query = \"SELECT a FROM t WHERE b = ?\";", "sqlite3_prepare_v2(handle, query, -1, &row, 0);"),
+    ("sqlhelpers::ExecuteUpdate(transaction, \"DELETE FROM t\");",),
+    ("statement->setString(1, name);", "statement->executeUpdate();", "statement->execute();"),
+], ids=["literals", "raw-literal", "constant-variable", "helper-literal", "bound-parameters"])
+def test_constant_text_and_prepared_execution_are_not_questions(body) -> None:
+    assert sql_sites(*body) == ((), ())
+
+
+@pytest.mark.parametrize("body", [
+    ("const char *query = \"SELECT 1\";", "if (all) query = name.c_str();", "sqlite3_exec(handle, query, 0, 0, 0);"),
+    ("{ const char *query = \"SELECT 1\"; }", "", "sqlite3_exec(handle, query, 0, 0, 0);"),
+    ("const std::string query = \"SELECT \" + name;", "", "link->executeQuery(query);"),
+    ("char query[] = \"SELECT 1\";", "patch(query, name);", "sqlite3_exec(handle, query, 0, 0, 0);"),
+    ("const char *query = \"SELECT 1\";", "choose(&query, name);", "sqlite3_exec(handle, query, 0, 0, 0);"),
+], ids=["reassigned", "out-of-scope", "joined", "not-const", "address-taken"])
+def test_a_variable_that_can_change_stays_a_question(body) -> None:
+    assert sql_sites(*body)[0] == (4,)
