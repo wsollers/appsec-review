@@ -164,6 +164,7 @@ The command runs the same analysis on an existing run. It only reads the run and
 ```bash
 scripts/library-reachability.sh --run <run-id>
 scripts/library-reachability.sh --run <run-id> --shipped <folder with the shipped binaries> --environment CR:H
+scripts/library-reachability.sh --run <run-id> --declared-entry-points data/local-exclusions.toml
 ```
 
 ```powershell
@@ -194,6 +195,8 @@ Exit code 0 means the analysis finished, also with gaps. 2 means a wrong argumen
 | `max_paths` | `5` | | Example paths written per vulnerable function and binary. All paths count for the answer |
 | `cache_root` | `data/caches/library-reachability` | `--cache-dir` | Call graphs and other intermediate files, keyed by content |
 | `releases_root` | `data/library-releases` | `--releases` | Official library sources as `<library>/<version>/` |
+| `[declared_entry_points]` of the review | none | `--declared-entry-points` | [Functions that receive data from outside](job-tuning.md), added to the tagged ones. The command takes a file with that section |
+| | | `--program-store` | Whole-program store of the reachability core, if there is one for this product. It can only add input |
 | `environment` | `[]` | `--environment` | CVSS 3 environmental metrics of the product, such as `CR:H` |
 | | | `--shipped` | Folder with the binaries that ship, and their PDB files if there are any |
 | | | `--signatures` | File with more libraries, in the format of `signatures.json` |
@@ -216,10 +219,11 @@ shared 209 MiB of caller lists.
 
 | Status | Meaning | What to do |
 | --- | --- | --- |
-| `reachable_attacker_input` | A path to the vulnerable function passes a function that receives untrusted data | Fix first. Check that the bytes really arrive |
+| `reachable_attacker_input` | A path to the vulnerable function passes a function that receives untrusted data. `input_functions` says which kind | Fix first. Check that the bytes really arrive |
 | `reachable_input_unproven` | Product code reaches the function; where the data comes from wasn't shown | Follow the example path |
-| `reachable_trusted_input` | Only trusted input arrives. Not given today | |
+| `reachable_trusted_input` | The only input functions on the paths are declared with the sender `local_user` | Fix it after the rows above. Check that the list is complete |
 | `present_reachability_unknown` | The library is there. No path was shown, the CVE names no function, or data is missing | Read the reason; it says what is missing |
+| `condition_not_met` | The fault needs a processor, a system or a part of the library that this binary lacks. `condition` has the text and the evidence | Valid for this binary only. Check other builds of the product |
 | `version_match_code_absent` | The version matches, but the code that the advisory describes isn't in the compiled source | Confirm by hand. Not a "not affected" |
 | `not_present` | The binary has complete symbols and doesn't contain the function | Valid for this binary only |
 | `fixed` | The compiled source has the reviewed pattern of the fix | Valid for this copy only |
@@ -231,21 +235,25 @@ The report has one line per CVE and library version, highest status first, with 
 
 | Value | Meaning | What would answer it |
 | --- | --- | --- |
-| `no_function_known` | The CVE names no function, and no call into the library was found | A rule in `code_patterns.json`, or the fix commit |
-| `no_function_known_but_library_called` | The CVE names no function, but the product calls the library | Same |
+| `no_function_known` | Neither the CVE nor its fix gives a function, and no call into the library was found. `function_unknown_because` says why the fix doesn't help | A rule in `code_patterns.json` |
+| `no_function_known_but_library_called` | The same, but the product calls the library | Same |
 | `only_a_file_named` | The CVE names a source file only | Same |
 | `caller_condition_not_found` | Only programs that call a certain function are affected, and it wasn't found | A person or model that reads the callers |
 | `no_caller_found` | The function is there; no caller outside the library was found | A look at calls through pointers |
+| `only_possible_callers` | Product code only holds the function's address. `possible_callers` lists where | A look at what calls that pointer |
+| `candidate_functions_absent` | The binary has none of the functions that the fix changed. The faulty code may be elsewhere | The fix commit, read by a person |
 | `shared_address_only` | Calls only reach an address that several functions share | A build without identical code folding |
 | `only_a_string` | The binary has a text of the library, but none of its functions | Symbols of that binary |
 | `not_followed` | Calls couldn't be followed | Symbols or source of that binary |
 | `in_no_checked_binary` | Compiled, but in no checked binary | Check the binary that it was built for |
 
-Four things to check in every row:
+Check these in every row:
 
 - `version_state`: `proven` means that the binary itself shows the version. `from_source_copy` means that the build used
   this source copy; the binary doesn't confirm it.
 
+- `vulnerable.functions`: with the basis `fix_commit` they are candidates. `candidate_functions` has the answer for each of
+  them. Read the commit in `vulnerable.fix` before you rely on the row.
 - `confidence` and `confidence_limits`: a guessed version, a weak edge or a variant that may not ship lowers it.
 - `example_path.agreement`: `both` means that binary and source show the same path. `source_only` may be code that
   was compiled out.
@@ -271,12 +279,15 @@ A gap never means that the product is safe. The most important ones:
 | `no_captured_build_source` | The run has no CodeQL source archive | Binary analysis only |
 | `no_binaries`, `no_build_workspace` | The run built nothing | Source analysis only, or `--shipped` |
 | `binary_not_analysed`, `binary_too_large`, `pdb_unreadable`, `pdb_does_not_match_binary` | This binary has no usable call graph | Provide the matching PDB; only x86-64 is decoded |
+| `fix_commits_missing` | The pinned file of fix commits is absent or doesn't match its hash | Restore it, or run the refresh |
+| `declared_input_function_not_found`, `declared_input_function_uncertain` | A declared entry point was found nowhere, or can't be tied to one function. It counts not at all, or only as possible | Correct the entry's path or function |
+| `program_store_unusable` | The whole-program store can't be read. The result is the same as without it | Export it again |
 | `no_input_functions_recorded` | No function of the run is tagged as receiving untrusted data | Every path stays "input unproven" |
 | `analysis_failed` | The analysis stopped. The job still seals a `degraded` result, without metrics | See the log |
 
 ## Telemetry
 
-The pipeline log gets `LIBRARY_STEP_*` for each of the eight steps: `inventory`, `source_graph`, `binary_graphs`,
+The pipeline log gets `LIBRARY_STEP_*` for each of the nine steps: `inventory`, `source_graph`, `binary_graphs`, `input_functions`,
 `linkage`, `harvest`, `functions`, `call_trees` and `score`. Each event has elapsed time, peak memory, memory of the
 largest worker, bytes read, items in and out, and how many results came from the cache. `LIBRARY_REACHABILITY_PUBLISHED`
 closes the job. `LIBRARY_CACHE_NOT_WRITABLE` says that the cache folder couldn't be used.
@@ -291,6 +302,11 @@ The sealed summary and the [run metrics](metrics.md#known-vulnerabilities-of-bun
 | `cves` | Distinct CVEs, rows, with and without a known function, level of detail, undecided ranges, reported only by a scanner |
 | `vulnerable_functions` | Known, and found in a binary |
 | `binaries` | Found, analysed, with a PDB, functions, functions disassembled, calls resolved, indirect calls unresolved |
+| `fix_commits` | CVEs per state of the pinned fix data |
+| `rows_with_functions_from_fix_only` | Rows whose functions come from the fix alone |
+| `input_functions` | Functions known to receive data from outside, and how many declared ones were found in source and binaries |
+| `function_unknown_reasons` | Rows without a function, per reason |
+| `answered_by_program_store` | Rows that the whole-program store decided |
 | `source` | Functions and calls read from the captured source |
 | `paths` | Traces, traces with a caller in the product, found in binary, in source and in both, written, left out over the limit, ending without a known caller |
 | `statuses`, `confidence`, `unknown_reasons` | Rows per value |
@@ -309,11 +325,37 @@ many CVEs without a function, the advisory data is. `unknown_reasons` tells whic
 - **[OpenVEX](openvex-export.md):** a traced path with more than low confidence is `affected`. Everything else is
   `under_investigation`. Nothing here ever becomes `not_affected`.
 
+## Refreshing the fix commits
+
+The check reads `src/appsec_review/library_reachability/fix_commits.jsonl`. This command writes it:
+
+```bash
+scripts/refresh-library-fix-commits.sh
+```
+
+```powershell
+scripts\refresh-library-fix-commits.ps1 -Wsl
+```
+
+**It goes online, and nothing else in this feature does.** It asks osv.dev by CVE id and clones the public repositories of
+the libraries in `signatures.json`. It always asks for every CVE of every supported library and reads no run, so its
+requests say nothing about a product. Clones and answers stay in `data/caches/library-fix-commits` (about 1.2 GB), and
+`--offline` works from there.
+
+Run it after a feed sync that brought new CVEs, or after adding a library. The metric `fix_commits.not_in_file` counts CVEs
+that are newer than the file. Look at the difference to the old file before you commit the new one. A changed file changes
+the results, but not the identity of any other job. Don't replace it while a run with this job is active.
+
+Each CVE has a state: `candidates`, `many_functions`, `no_commit_known`, `commit_not_found`, `tests_or_docs_only`,
+`outside_functions`, `other_language`, `only_in_a_program`, `too_large` or `no_repository`.
+
 ## Adding a library
 
 `src/appsec_review/library_reachability/signatures.json` lists well-known libraries: folder names, version macros,
 strings that only this library writes, some of its functions, its file names, its plugins, and the CPE names. `code_patterns.json` holds reviewed rows per CVE that
-say which code the advisory describes. Both are data; no code change is needed. A library that isn't listed is still
+say which code the advisory describes. `preconditions.json` holds reviewed conditions per CVE: `machine`, `endian`, `os`,
+`pointer_bits`, or `functions`, of which at least one must be there for the fault to exist. List the function names of all
+releases, or a renamed function looks like a missing part. All are data; no code change is needed. A library that isn't listed is still
 found by its folder and macros.
 
 ## Recovery

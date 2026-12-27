@@ -72,8 +72,8 @@ def _os(wanted: Sequence[str], _instance: Instance, graph: Graph) -> str:
 
 
 def _functions(wanted: Sequence[str], instance: Instance, graph: Graph) -> str:
-    """At least one of these is needed. Only a PDB lists every function, inlined ones included."""
-    if instance.linkage not in CONTAINS or graph.meta["symbols"] != "pdb":
+    """At least one of these is needed. Only a PDB lists every function, inlined ones included, and only of code built with debug information."""
+    if instance.linkage not in CONTAINS or graph.meta["symbols"] != "pdb" or not graph.lists_static(instance.modules):
         return ""
     for name in wanted:
         for written in {name, instance.spelling.format(name) or name}:

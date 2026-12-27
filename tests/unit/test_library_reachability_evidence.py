@@ -10,6 +10,7 @@ from appsec_review.library_reachability import callgraph
 from appsec_review.library_reachability.inventory import load_signatures
 from appsec_review.library_reachability.linkage import Binary, Instance, Knowledge, link
 from appsec_review.library_reachability.names import qualified
+from appsec_review.library_reachability.preconditions import unmet
 from appsec_review.library_reachability.report import grouped
 from tests import library_reachability_support as support
 from tests.unit.test_library_reachability import CLIENT, GAME, LIBRARY, TABLES, analyse
@@ -49,6 +50,16 @@ def test_a_function_without_a_symbol_does_not_get_its_neighbours_name(tmp_path: 
     graph, _metrics = graph_of(tmp_path, {"Main": [("call", "hidden")], "png_read": [], "hidden": []}, named=["Main", "png_read"])
     with closing(graph):
         assert edges(graph) == {("Main", "sub_1080", "direct")}
+
+
+def test_a_missing_function_proves_nothing_where_the_library_has_no_debug_information(tmp_path: Path) -> None:
+    where = support.write_pe(tmp_path / "arena.exe", {"Main": [("call", "curl_open")], "curl_open": []})
+    support.write_pdb(tmp_path / "arena.pdb", where, [(GAME_MODULE, GAME_MODULE, [], ["Main"]), ("url.obj", "curl.lib", [], [])], publics=["curl_open"])
+    callgraph.build(tmp_path / "arena.exe", tmp_path / "arena.pdb", tmp_path / "graph.sqlite", [])
+    needs = [{"needs": {"functions": ["telnet_do"]}, "text": "the fault is in the telnet code", "source": "the advisory"}]
+    with closing(callgraph.Graph(tmp_path / "graph.sqlite")) as graph:
+        found = {modules: unmet(needs, Instance("curl", "arena.exe", "static_lib", modules=frozenset(modules)), graph) for modules in ((), (0,), (1,))}
+    assert {modules for modules, answer in found.items() if answer} == {(0,)}
 
 
 def test_a_constant_behind_a_function_table_is_not_part_of_it(tmp_path: Path) -> None:

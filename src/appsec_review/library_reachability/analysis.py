@@ -273,7 +273,7 @@ class Analyzer:
         if not definitions or symbols not in COMPLETE_SYMBOLS:
             return UNKNOWN, []
         if symbols == "pdb":
-            return ABSENT, []
+            return ABSENT if graph.lists_static(task.modules) else UNKNOWN, []
         certain = bool(graph.meta["debug_names"]) and self._in_debug_names(task.binary, short(name))
         hosts: list[int] = []
         seen = set(definitions)

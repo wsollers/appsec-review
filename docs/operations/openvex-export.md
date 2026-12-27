@@ -55,7 +55,7 @@ eligibility, counts or ship-block decisions.
 
 The CVEs of bundled native libraries from [`job_library_reachability`](job_library_reachability.md) go into the same
 companion. A traced path (`reachable_*`) with more than low confidence is `affected`. Every other status, also
-`not_present` and `fixed`, is `under_investigation`, because the job looks at the binaries it was given and not at all
+`not_present`, `condition_not_met` and `fixed`, is `under_investigation`, because the job looks at the binaries it was given and not at all
 that may ship. The companion exists only when a dependency-intelligence handoff was admitted, so without one these CVEs
 are only in the reports. The accounting result names the used file under `source.library_reachability`.
 

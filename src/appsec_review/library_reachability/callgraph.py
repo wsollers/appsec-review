@@ -618,6 +618,11 @@ class Graph:
                     found.setdefault(f"{before}{{}}{after}", {})[name] = full
         return found
 
+    def lists_static(self, modules: Iterable[int]) -> bool:
+        """Whether the PDB describes the functions of these modules. Of code built without debug information it only has the public names."""
+        wanted = set(modules)
+        return bool(wanted) and any(module in wanted for (module,) in self.store.execute("SELECT DISTINCT module FROM function"))
+
     def names_like(self, name: str) -> list[tuple[int, str]]:
         """Address and full name of every function whose last name component is ``name``."""
         return self.store.execute("SELECT rva,name FROM name WHERE short=? ORDER BY rva,name", (name,)).fetchall()
