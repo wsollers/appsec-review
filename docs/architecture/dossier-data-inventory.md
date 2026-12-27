@@ -351,7 +351,7 @@ No single file named after an index should be assumed when it has multiple shard
 | `links` | `job_review_data_indexing`: `links-<family>` | Typed cross-domain representation, source, advisory, syntax and history links; `trace`, `resolve_evidence`. |
 | `precomputed` | `job_review_data_indexing`: `qs-<query_set>` | Ten currently commissioned bounded products below, each pinned to the exact shards/rules/settings it read; `query_precomputed`. |
 | `inventory` | `job_review_data_indexing` inventory; `job_dependency_intelligence`: `dependency-intelligence*` | Dataset/audit/coverage matrices and dependency/repository/Scorecard context. Distinguish inventory producer and entity kind; `query_dataset_inventory`, artifact/precomputed joins. |
-| `graph` | `job_code_graph_index`: `graph-<scope_id>-<family>`, `graph-<scope_id>-database`, `graph-<scope_id>-producers` | CodeQL-first normalized facts, database cards, bounded producer-neighborhood copies; `query_code_graph`, database/neighborhood tools. |
+| `graph` | `job_code_graph_index`: `graph-<scope_id>-<family>`, `graph-<scope_id>-sink_site-graph`, `graph-<scope_id>-database`, `graph-<scope_id>-producers` | CodeQL-first normalized facts, database cards, bounded producer-neighborhood copies; `query_code_graph`, database/neighborhood tools. |
 | `binary` | `job_binary_evidence_indexing`: `binary-<binary_id>` (128-character shard-id cap) | `binary_function`, `binary_call_site`, `binary_import`, `binary_string`, `CONTAINS`/`CALLS`/`REFERENCES`; existing `search`, `find`, `trace`, `read_excerpt`, `coverage`, not a new binary query tool or CodeQL graph shard. |
 
 OWASP remains a separate accepted JSON-shard store, not a nineteenth SQLite index. Its six families

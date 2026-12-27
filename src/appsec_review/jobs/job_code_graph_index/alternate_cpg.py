@@ -102,6 +102,7 @@ from appsec_review.jobs.job_code_graph_index.flow_direction import (
 from appsec_review.jobs.job_code_graph_index.function_identity import (
     all_definitions, between_functions, definition_key, same_definitions,
 )
+from appsec_review.jobs.job_code_graph_index.graph_sinks import NamedSink
 from appsec_review.jobs.job_code_graph_index.path_selection import (
     FIRST_SUPPORT_RANK,
     MAX_CALLS,
@@ -901,16 +902,19 @@ def _simple_symbol(name: Any) -> str:
     return raw.lstrip("*&!")
 
 
-def classify_syntactic_sink(callee_name: str, language: str = "") -> str | None:
+# What the graph hands to the job for the facts of its sinks, not a part of the published graph.
+_NOT_PUBLISHED = frozenset({"sinks_without_fact", "fact_sink_spans"})
+
+
+def classify_syntactic_sink(callee_name: str, language: str = "",
+                            source: Callable[[], str | None] | None = None) -> str | None:
     text = str(callee_name or "").strip()
     if not text:
         return None
-    sink_class, _named = sink_by_name(text, language)
+    sink_class, _named = sink_by_name(text, language, source)
     if sink_class:
         return sink_class
     simple = _simple_symbol(text)
-    if language == "python" and simple in {"open", "eval", "exec"}:
-        return "path_traversal" if simple == "open" else "command_injection"
     if language == "php" and simple in {"eval", "include", "require", "include_once", "require_once"}:
         return "command_injection" if simple == "eval" else "path_traversal"
     return None
@@ -2682,6 +2686,7 @@ def synthesize_alternate_cpg(
                     _set_lines(owner_fn, owner_first, end_ln)
 
     semantic_sink_locs: dict[tuple[str, str], set[int]] = defaultdict(set)
+    fact_sink_spans: dict[str, set[tuple[str, int, int]]] = defaultdict(set)
     handled_calls: set[str] = set()
     not_compiled_entries: set[str] = set()
     for fact in codeql_facts:
@@ -2820,6 +2825,8 @@ def synthesize_alternate_cpg(
                 sk_owner = result_blk.get("enclosing_function") if isinstance(result_blk.get("enclosing_function"), Mapping) else {}
                 enc_fn = external_id_to_fn.get(str(sk_owner.get("symbol") or ""))
             sclass = str(result_blk.get("sink_class") or payload.get("sink_class") or "generic_sink")
+            if loc_sb is not None and loc_eb is not None:
+                fact_sink_spans[fpath].add((sclass, loc_sb, loc_eb))
             sname = str(fact.get("name") or result_blk.get("callee") or sclass)
             sink_key: dict[str, Any] = {"path": fpath, "line": sline, "class": sclass, "name": sname}
             if loc_sb is not None and loc_eb is not None and loc_eb > loc_sb:
@@ -3727,6 +3734,21 @@ def synthesize_alternate_cpg(
     file_nodes, file_edges = nodes_by_id, edges_by_id
 
     only_named_sinks: Counter[str] = Counter()
+    sinks_without_fact: list[tuple[Any, ...]] = []
+    text_of_file: tuple[str, str | None] = ("", None)
+
+    def _file_text(path: str) -> str | None:
+        """The text of the file whose calls are being read. They come file by file, so one is enough."""
+        nonlocal text_of_file
+        if text_of_file[0] != path:
+            text = None
+            if read_declared_source is not None:
+                try:
+                    text = read_declared_source(path).decode("utf-8", errors="replace")
+                except (KeyError, OSError, ValueError):
+                    pass
+            text_of_file = (path, text)
+        return text_of_file[1]
 
     def _pending_calls() -> Iterator[dict[str, Any]]:
         nonlocal file_blocks, file_nodes, file_edges
@@ -3885,13 +3907,15 @@ def synthesize_alternate_cpg(
                     )
 
         # What a function behind a call does depends on the object, which the name does not tell.
-        sink_class = None if "name_at" in call_item else classify_syntactic_sink(raw_callee, clang)
+        sink_class = None if "name_at" in call_item else classify_syntactic_sink(
+            raw_callee, clang, partial(_file_text, cpath))
         s_blk_start, s_blk_end = file_blocks[blk_id][:2] if blk_id else (cline, cline)
         has_sem_sink = any(
             ln == cline or (s_blk_start <= ln <= s_blk_end)
             for ln in semantic_sink_locs.get((cpath, simple_callee), ())
         )
-        if not sink_class and not has_sem_sink and sink_by_name(raw_callee, clang)[1]:
+        if not sink_class and not has_sem_sink and sink_by_name(
+                raw_callee, clang, partial(_file_text, cpath))[1]:
             only_named_sinks[simple_callee[:80]] += 1
         if sink_class and not has_sem_sink:
             sink_id = _cpg_digest(
@@ -3900,6 +3924,8 @@ def synthesize_alternate_cpg(
             )
             common_guards = source_guards(doms, file_blocks)
             if sink_id not in file_nodes:
+                sinks_without_fact.append((cpath, cline, call_item.get("location"), clang, sink_class, raw_callee,
+                                           caller_fn, _facts_of(caller_fn)[1]))
                 file_nodes[sink_id] = {
                     "schema": ALTERNATE_CPG_SCHEMA,
                     "record_type": "cpg_node",
@@ -3969,6 +3995,15 @@ def synthesize_alternate_cpg(
                     "stored as sinks and were not assessed: " + ", ".join(
                         f"{name} ({count})" for name, count in sorted(
                             only_named_sinks.items(), key=lambda item: (-item[1], item[0]))[:12]))
+    text_of_file = ("", None)
+    sink_callers = {record[6] for record in sinks_without_fact}
+    symbols_of: dict[str, set[str]] = defaultdict(set)
+    for external_id, function_id in external_id_to_fn.items():
+        if function_id in sink_callers and external_id.startswith("asr:symbol:"):
+            symbols_of[function_id].add(external_id)
+    named_sinks = [NamedSink(*record[:6], record[7], next(iter(symbols_of[record[6]]))
+                             if len(symbols_of.get(record[6], ())) == 1 else None) for record in sinks_without_fact]
+    del sinks_without_fact, sink_callers, symbols_of
 
     if flow_steps and spill is None:
         # Without a spill the calls of the syntax trees are only now all there, next to every other edge.
@@ -4045,6 +4080,9 @@ def synthesize_alternate_cpg(
         "settings": asdict(cfg),
         "nodes": sorted_nodes,
         "edges": sorted_edges,
+        # Only for the job (_NOT_PUBLISHED).
+        "sinks_without_fact": named_sinks,
+        "fact_sink_spans": fact_sink_spans,
     }
     phases.start("graph.path_search")
     path_view: _SpilledCpgView | None = None
@@ -6576,7 +6614,8 @@ def publish_alternate_cpg(
     with operation_phase("graph.fingerprint"):
         fingerprint = _canonical_json_sha256({
             "schema": INDEX_SCHEMA, "index": "analysis", "shard_id": ALTERNATE_CPG_SHARD_ID,
-            "graph": cpg, "file_shas": shas if type(shas) is dict else dict(shas),
+            "graph": {key: value for key, value in cpg.items() if key not in _NOT_PUBLISHED},
+            "file_shas": shas if type(shas) is dict else dict(shas),
         })
 
     run_id_val = str(cpg.get("run_id") or "offline")

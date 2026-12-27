@@ -329,6 +329,7 @@ phase inside it, so phase times are not additive. The initial vocabulary is:
 | `graph.fingerprint` | the Alternate CPG index fingerprint |
 | `graph.node_records`, `graph.edge_records`, `graph.path_records` | the published JSONL files and their index records |
 | `graph.edge_groups` | the packed relation groups of the Alternate CPG shard |
+| `graph.sink_facts` | writing a `sink_site` fact for each sink of the Alternate CPG that has none |
 | `graph.manifest`, `graph.verify_shards`, `graph.scorecard` | the published manifest, the check of its shards, and the quality scorecard |
 
 The closed `work` counter vocabulary adds `receipts_processed`, `artifacts_processed`,

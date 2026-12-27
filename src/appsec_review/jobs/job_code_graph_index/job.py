@@ -27,8 +27,9 @@ docs/architecture/code-graph-precomputation.md (D4, sections 7.1 to 7.4) is norm
     the scope checkpoint. A scope without a usable export publishes seven coverage-only shards with
     ``unavailable`` rows and no entities, plus its card.
 ``acceptance.publish_handoff``
-    Composes the graph shards onto the current accepted manifest, replacing only this job's earlier
-    shards.
+    Synthesizes and publishes the alternate graph, writes a ``sink_site`` fact for each of its sinks that has
+    none (``graph_sinks``), and composes the graph shards onto the current accepted manifest, replacing only
+    this job's earlier shards.
 """
 from __future__ import annotations
 
@@ -71,6 +72,7 @@ from appsec_review.swift_policy import swift_enabled_from_run
 from . import scopes as s
 from .build_membership import builds_of_files, uncompiled_files
 from .cpg_spill import SpillArea
+from .graph_sinks import GRAPH_SINK_RULE, derive_sink_facts, publish_sink_facts
 from .syntactic_models import supplement_scope_graph_facts
 from .alternate_cpg import (
     ALTERNATE_CPG_SCHEMA,
@@ -637,6 +639,9 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
             loaded_codeql_handoff = loaded["codeql_handoff"]
             uncompiled = uncompiled_files(loaded["scopes"])
             builds = builds_of_files(loaded["scopes"])
+            planned = [{**{key: scope.get(key) for key in (
+                "scope_id", "language", "build_unit_id", "files", "build_membership")},
+                "attempt_id": unit.job.attempt_id} for scope in loaded["scopes"]]
             del loaded, upstream, restored, present, consumed
             base = [IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
                     for item in upstream_indexes if (item.get("producer") or {}).get("job") != JOB_ID]
@@ -660,6 +665,10 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                     target_root=unit.job.target_root,
                     builds_of_file=builds,
                 )
+                named_sinks = alt_cpg.pop("sinks_without_fact", [])
+                fact_sink_spans = alt_cpg.pop("fact_sink_spans", {})
+                # Publishing empties the graph and its file hashes.
+                sink_shas = {sink.path: alt_file_shas[sink.path] for sink in named_sinks if sink.path in alt_file_shas}
                 alt_summary, alt_shard = publish_alternate_cpg(
                     run_root,
                     unit.unit_root,
@@ -675,6 +684,23 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                 )
                 del alt_cpg, alt_file_shas
             phases = PhaseSequence()
+            phases.start("graph.sink_facts")
+            sink_facts, sink_gaps = derive_sink_facts(
+                named_sinks, fact_spans=fact_sink_spans, scopes=planned, file_shas=sink_shas,
+                target_root=unit.job.target_root, snapshot=unit.job.source_fingerprint,
+                catalog_version=str(loaded_catalog["release_id"]), attempt_id=unit.job.attempt_id,
+                limit=graph_settings(unit).max_facts_per_family_per_scope, dispositions=dispositions,
+                enable_swift=swift_enabled_from_run(run_root))
+            sink_shards = publish_sink_facts(
+                sink_facts, partial(s._publish_one, run_root), snapshot=unit.job.source_fingerprint,
+                identity=s.digest({"rule": GRAPH_SINK_RULE, "graph": alt_shard.sha256}),
+                catalog_release=str(loaded_catalog["release_id"]), unit_id=unit.unit_id,
+                facts_dir=unit.job.output_dir(CODE_GRAPH_FACTS))
+            sink_fact_count = sum(len(item.facts) for item in sink_facts)
+            sink_gaps = [*sink_gaps, *(f"{item.scope['scope_id']}: {gap}" for item in sink_facts for gap in item.gaps)]
+            raw_graph_shards.extend(sink_shards)
+            indexes.extend(IndexIdentity(**{**shard, "gaps": tuple(shard.get("gaps", ()))}) for shard in sink_shards)
+            del planned, named_sinks, fact_sink_spans, sink_shas, sink_facts
             phases.start("graph.manifest")
             manifest_path = unit.job.output_file(CODE_GRAPH_SUMMARY, f"code-graph-{unit.job.attempt_id}.json")
             write_manifest(manifest_path, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
@@ -713,10 +739,11 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
             rendering_path.write_text(render_scorecard(scorecard), encoding="utf-8", newline="\n")
             phases.stop()
             alt_counts = alt_summary["counts"]
-            gaps = [*published["gaps"], *alt_shard.gaps]
+            gaps = [*published["gaps"], *alt_shard.gaps, *sink_gaps]
             counts = {"scopes": len(published["scopes"]), "databases": len(published["scopes"]), "shards": len(indexes),
                       "reused_scopes": published["reused_count"],
-                      "facts": sum(int(scope["counts"]["facts"]) for scope in published["scopes"]),
+                      "facts": sum(int(scope["counts"]["facts"]) for scope in published["scopes"]) + sink_fact_count,
+                      "sink_facts_from_graph": sink_fact_count,
                       "first_party_functions": int(scorecard["totals"]["first_party_functions"]),
                       "call_sites_agreed": int(scorecard["totals"]["call_sites_agreed"]),
                       "paths_eligible": int(scorecard["totals"]["paths_eligible"]),

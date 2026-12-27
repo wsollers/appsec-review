@@ -211,6 +211,10 @@ primary graph's admissibility rules (T-5098/T-5099).
   process or an HTTP client, or a language in which the plain name means that function. The receiver's type counts
   where CodeQL or the C++ facts know it. The gap `alternate_cpg_sink_name_without_evidence` counts the other calls
   and lists their most common names. They are not stored as sinks and were not assessed.
+- For the C# database methods (`Query`, `Execute`, `ExecuteScalar` and their variants) the file itself can also give
+  this evidence: the type it declares the receiver with, such as `SQLiteConnection`, or, where it declares none, a
+  `using` of a database library. Such a `using` is not enough for `Execute`, because commands of a user interface
+  have a method with that name too.
 - For C and C++, `sql_execution.py` holds the one rule for calls that execute or prepare SQL. The call names, the
   modelled `sql_query` facts (and with them the `func:data:sql-query` tag) and the OWASP procedure for `V1.2.4` use
   it. The argument index of such a fact is null if the call doesn't show which argument is the query, as with the
@@ -389,6 +393,33 @@ cross-check producer to that fact. Any other mapped diagnostic becomes an analyz
 and unlocated diagnostics are counted in `analyzer_checks_unmapped` and `analyzer_diagnostics_unlocated`
 gaps on the `sink_site` coverage row; the per-scope summary is under `cross_check.analyzer_sinks`. See
 `docs/architecture/seeded-neighborhoods.md` section 9.
+
+## Facts for the sinks of the alternate graph
+
+Security tagging, the OWASP procedures, the threat model and the claim check read sinks as `sink_site` facts, not
+as nodes of the alternate graph. CodeQL and the C++ and Python models write such facts before that graph is built.
+The graph also finds sinks by the name of the call, in every language. After the graph is published, the job
+(`graph_sinks.py`, rule `graph-sink-names/1`) writes a fact for each of its sinks that has none:
+
+- The facts are in one more shard per scope, `graph-<scope_id>-sink_site-graph`. A file that no CodeQL scope plans
+  gets the scope `syntactic-<language>`. They are written after the graph, so they add no node or path to it.
+- They say how they were found: `basis` is `written_name`, `resolution_tier` is `syntactic_fallback` and the
+  producer is `tree-sitter`. Security tagging gives tags from such facts the confidence `medium`, not `high`.
+- A call that already has a fact of the same class gets no second one, and the existing fact stays as it is.
+- In a C or C++ file that no build compiled the fact is marked `not_compiled_by_build` and can't be used as direct
+  evidence, like the other facts of such files. If one of several builds compiled the file, the fact belongs to
+  that build.
+- The gap `graph_sink_without_fact` names the language, number and reason of the sinks that still have no fact. The
+  reasons are a language that no later step supports, such as PHP, Swift if it is not enabled, a file that is not
+  first-party, a class that no fact class fits, a file that can't be read, a call without an exact place, and the
+  limit on facts per scope.
+- The count `sink_facts_from_graph` gives their number, and `facts` includes them. The scorecard and the coverage
+  rows of the scopes are made earlier and do not include them.
+
+The graph stores one sink for calls with the same name in one block when one of them already has a fact, so a
+second call there gets no fact of its own.
+
+A run made before this step existed needs `job_code_graph_index` again, and then the jobs after it.
 
 ## Sink classification
 
