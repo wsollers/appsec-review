@@ -159,6 +159,8 @@ it does not unpack archives or invoke a scanner. Generated tool bindings remain
    artifact's canonical workspace path, bytes, size and membership, including shared objects.
    A [Windows MSVC receipt](windows-msvc-build.md) instead binds the exact verified x64 PE/PDB
    pair, private binlog, request and image; this is product evidence, not compiler-command evidence.
+   A Windows build-script receipt may publish artifacts only when it is `SUCCEEDED`; a receipt that
+   matches that contract only in part is an integrity failure.
    A partial Linux native receipt additionally needs exactly one proven, dispatch-bound enforcement
    record: every admitted native product's path/hash/role must occur in its closure manifest
    without a rejection. Rejected products cannot be republished as admitted artifacts.

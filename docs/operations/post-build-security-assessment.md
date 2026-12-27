@@ -17,7 +17,7 @@ post-build handoff.
 ## What it retains
 
 For every accepted native build action, the job consumes the exact protected argv set retained by
-`job_language_build` under `data/build/native/units/<build-unit-id>/protected-commands/`. Legacy
+`job_language_build` in that build unit's `out/build_workspaces/<lane>-<attempt-id>/protected-commands/`. Legacy
 fixtures without that receipt use a local protected fallback. These files are run-owned and
 restricted to the creating account where the host supports file modes. Retrieval and telemetry receive only a
 bounded redacted form. The record binds run, target snapshot, project, build root, configuration,
@@ -181,9 +181,10 @@ Each dynamically discovered build unit publishes an immutable `build_security` s
 `query_build_security` with one or more exact scopes: `project`, `build_root`, `build_action`,
 `configuration`, `compile_unit`, `linked_artifact`, `producer`, or `shard`. The shard fingerprint
 binds its command/binary closure, verified content hashes of all four stage documents, family
-selection, model settings and target/upstream identities. Unchanged stage content can reuse an
-immutable shard even from another attempt. Changed model responses, deterministic results,
-provenance or inspection facts produce a new shard without changing the prior one. Indexing
+selection, model settings and target/upstream identities. The shard is written to the attempt's own
+`out/build_security/`, so an existing shard is reused only within that attempt. A new attempt builds
+its shards again. Changed model responses, deterministic results, provenance or inspection facts
+produce a new shard without changing the prior one. Indexing
 rejects an in-memory stage result that differs from its referenced document. Oversized binaries
 remain indexable unsupported records with a byte-bound gap.
 
@@ -211,22 +212,23 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.max_artifacts` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_binary_bytes` | `134217728` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_commands` | `5000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_compile_commands_bytes` | `33554432` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_findings` | `512` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_items_per_field` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_model_findings` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_prompt_commands` | `24` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_raw_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_readelf_bytes` | `1048576` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_symbol_names` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_text_chars` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.max_input_tokens` | `32000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.max_output_tokens` | `8000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.retries` | `1` | coverage | integer >=0; exact parser/cross-field bounds† |
 | `settings.model.timeout_seconds` | `120` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.model.enabled` | `false` | coverage | `true` or `false` |
+| `settings.bounds.max_observations` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_evidence_ids` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_controls` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_summary_chars` | `16384` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_rationale_chars` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_limitation_items` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_limitation_chars` | `1024` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_prompt_actions` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_prompt_artifacts` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_prompt_checks` | `1000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_prompt_gaps` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_prompt_notes` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 
@@ -237,7 +239,6 @@ Execution changes affect only new attempts. Coverage changes preserve accepted r
 | Exact setting | Technical reason it remains material |
 | --- | --- |
 | `workers` | Structural plan metadata, not a job-local pool control; use the listed pool/scheduler settings. |
-| `settings.model.enabled` | Changes dispatch, required evidence, retry policy not explicitly declared, or selected feature behavior; not an execution capacity. |
 | `settings.model.provider` | Model/provider/reasoning or minimum thinking contract changes the reasoning method, not its execution ceiling. |
 | `settings.model.model` | Model/provider/reasoning or minimum thinking contract changes the reasoning method, not its execution ceiling. |
 | `settings.model.reasoning` | Model/provider/reasoning or minimum thinking contract changes the reasoning method, not its execution ceiling. |

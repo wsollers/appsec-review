@@ -307,7 +307,9 @@ workload or sample population recorded.
 
 ## Resume and invalidation
 
-There is no converter, model, or cross-attempt unit checkpoint: each run executes in a fresh
+There is no converter, model, or cross-attempt unit checkpoint. A SQLite shard whose fingerprint
+matches one in the last accepted attempt is taken from it instead of being written again; the
+reports are still read and normalized. Each run executes in a fresh
 `jobs/job_profile_data/default/attempt_<NNNN>/` directory, binding snapshot, report paths/hashes,
 parser/normalizer/mapping identities, upstream `Artifact` digests, and normalized row/metadata/
 coverage digests into SQLite shards before sealing `attempt_<NNNN>` read-only (`chmod a-w`) and

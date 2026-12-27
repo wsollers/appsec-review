@@ -147,8 +147,8 @@ modes; [input contracts](../architecture/job-input-contracts.md) govern actual a
    It resolves declared `catalog_documents` `Artifact` paths from
    `jobs/job_target_catalog/*/current/out/catalog_documents/` (`ctx.inputs(...)` /
    `ctx.read_json_inputs(...)`) and validates catalog/child hashes, path containment, schemas and
-   source agreement. Catalog and partition ceilings remain 32 MiB; other child documents remain
-   16 MiB. This is bounded `Artifact` reader verification, not a grant to read target artifact payloads.
+   source agreement. The reader accepts up to 512 MiB for the catalog and for each of its child
+   documents. This is bounded `Artifact` reader verification, not a grant to read target artifact payloads.
 3. Traverse only bounded literal source references to accepted script paths: shell `source`/`.`
    are case-sensitive; batch `call`/`@call` are case-insensitive. Unsupported cross-dialect
    commands produce statement gaps, not source edges. Enforce

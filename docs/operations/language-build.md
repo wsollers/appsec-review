@@ -41,6 +41,11 @@ environment facts into compiler proof.
 The optional [native MSVC lane](windows-msvc-build.md) consumes a Windows-specific project
 dispatch. A Windows compile and protected MSBuild log do not imply Linux compiler capture,
 CodeQL readiness, or that a PDB matches a particular PE.
+A [Windows build script](project-build.md) that `job_project_build` ran in the Windows CodeQL
+container is not built again here. Its receipt joins the native or .NET family. For a successful
+script this job hashes the products again and binds them to a new manifest under
+`out/build_workspaces/<build-unit-id>/windows_script/`. The receipt carries no Linux enforcement
+record and no MSVC product attestation.
 The other execution implementations include Linux native, Rust/Cargo, JVM/Java/Kotlin, Go,
 Node/JavaScript/TypeScript, Python packaging, PHP/Composer, Linux-capable .NET SDK projects and
 solutions, and WebAssembly output producers. Accepted Windows-only and .NET Framework projects
@@ -216,7 +221,7 @@ provenance.
 each command's raw per-process `strace` files instead of discarding them after normalization. They
 are copied to `raw-traces/trace.<pid>` beside `record.json` in the run-owned
 `execution-capture/command-NNN/` directory, up to `build_capture.raw_trace_bytes_limit` bytes per
-command (shipped 64 MiB; 1 byte to 1 GiB). A file that crosses the bound keeps only whole lines below
+command (shipped 512 MiB for both build jobs; 1 byte to 4 GiB). A file that crosses the bound keeps only whole lines below
 it, and every later file is listed as not retained; each entry in `record.json`'s `raw_traces`
 records the source size, retained bytes and lines, a `truncated` flag and, when retained, its
 SHA-256 (taken after redaction). Values of `envp_redact_names` variables are redacted on copy, and
@@ -405,7 +410,7 @@ script never reported; and every Android dex task. D8 and R8 run in-process in G
 the receipt records their declared outputs and input count, never an invocation. Artifact-transform
 dexing of external libraries is not recorded at all. An Android build that dexes therefore completes
 with gaps. NO-SOURCE and up-to-date tasks (`did_work: false`) compiled nothing and are not gaps.
-`tests/test_gradle_provenance.py` covers this with fakes. It also runs a real offline build of a
+`tests/unit/job_language_build/test_gradle_provenance.py` covers this with fakes. It also runs a real offline build of a
 synthetic java-library and application project, with and without `--parallel`, when
 `APPSEC_GRADLE_HOME` names a Gradle distribution. That build includes two modules that configure a
 `JavaCompile` the AGP way, without AGP (which needs the network). One reads its toolchain during
@@ -690,11 +695,11 @@ verified package with `classify_tree` as a root with:
 - `bound_group` set to the package's outermost `node_modules` directory, for example
   `node_modules` or `backend/node_modules`.
 
-`max_layout_roots` (512 by default) counts one slot per bound group, so an install tree of any size
+`max_layout_roots` (2048 by default) counts one slot per bound group, so an install tree of any size
 uses one slot. An unverified package inside a verified one is registered as a `per_file` root named
 `npm-unverified-package`, with its mismatch reason. The walk counts files under a `supply_chain`
 root with `stat` and does not hash them. It yields only the root's kept files, at most
-`max_kept_per_root` (256) per root. The package row's `files` and `bytes`, and the summary gap's
+`max_kept_per_root` (4096) per root. The package row's `files` and `bytes`, and the summary gap's
 counts, come from the walk's root counts.
 
 If `classify_tree` refuses a package because the root bound is exhausted, the package's files stay
@@ -991,7 +996,8 @@ constructing its executor, and selection/promotion reverify the same metadata.
 `--prepared-image <reference-json>` consumes this evidence, never builds an image; missing
 approved preparation is `derived_image_preparation_unavailable`. Typed failure diagnosis and
 `NOT_IMAGE_REPAIRABLE` prevent a missing project header/library from becoming a speculative apt
-repair. Retained legacy model-repair helpers are not an automatic production loop.
+repair. The automatic image-repair loop runs only in `job_project_build`, before this graph; see
+[`project-build.md`](project-build.md).
 
 Detached recovery is not inherently network-disabled. Explicit replay `--offline` uses network
 `none`, no image pulling/hidden preparation and refuses declared fetching. Its dependencies must
@@ -1101,8 +1107,8 @@ Per-unit build workspaces publish into the immutable `BUILD_WORKSPACES` (`build_
 `kind="dir"`) directory clump under
 `jobs/job_language_build/<instance>/<attempt_id>/out/build_workspaces/` (promoted atomically via
 `current/out/build_workspaces/` once sealed read-only under `appsec-review/immutable-directory/1`),
-while generic, JVM, and WASM execution capture and specialized instrumentation retain their
-attempt-scoped paths (`data/build/<family>/units/<build-unit-id>/attempts/<attempt-id>/execution-capture/`).
+and generic, JVM, and WASM execution capture and specialized instrumentation are kept in the same
+clump, below `build_workspaces/<lane>-<attempt-id>/` (for example its `execution-capture/` folder).
 Downstream `job_sanitizer_build` consumes `BUILD_WORKSPACES` read-only and publishes its own
 isolated `SANITIZER_BUILD_WORKSPACES` (`kind="dir"`) and `SANITIZER_BUILD_INDEX`
 (`appsec-review/retrieval-index/2`) artifacts.
@@ -1147,15 +1153,15 @@ are added to `LANGUAGE_BUILD_COMPLETED`. `aggregate_run_metrics` does not sum th
 loading. Values below are the shipped `appsec-review.toml` defaults. Global capture limits live in
 `[build_capture]` (see the configuration section of
 [`../architecture/build-environments-and-execution-capture.md`](../architecture/build-environments-and-execution-capture.md));
-`settings.build_capture` overrides a subset for this job (shipped: `event_count_limit = 250000`,
-`retain_raw_traces = true`, `raw_trace_bytes_limit = 67108864`).
+`settings.build_capture` overrides a subset for this job (shipped: `event_count_limit = 2000000`,
+`retain_raw_traces = true`, `raw_trace_bytes_limit = 536870912`).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `command_timeout_seconds` | 1800 | per-command timeout; positive |
-| `output_bytes` | 8388608 | in-memory stream preview only; complete files are retained |
+| `command_timeout_seconds` | 3600 | per-command timeout; positive |
+| `output_bytes` | 33554432 | in-memory stream preview only; complete files are retained |
 | `compiler_artifact_collection_mode` | `required` | `required`, `auto`, or `disabled` |
-| `compiler_artifact_collection_overrides` | native/go/dotnet/rust `required` | per-family mode for `native`, `go`, `dotnet`, `node`, `python`, `rust`, `php`, `java`, `wasm` |
+| `compiler_artifact_collection_overrides` | native/go/dotnet/rust `required`, node `auto` | per-family mode for `native`, `go`, `dotnet`, `node`, `python`, `rust`, `php`, `java`, `wasm` |
 
 Per-family tables. `diagnostic_tail_bytes` (shipped 32768) bounds retained protected diagnostic
 tails in bytes for Go, Python, Rust, PHP, Node, and JVM. Complete captured stdout/stderr remain
@@ -1197,11 +1203,11 @@ sanitizer summary records it as `build_outputs_policy`.
 | --- | --- | --- |
 | `heuristic_min_confidence` | `medium` | `high`, `medium`, `low` or `off`; a heuristic root below it stays per-file, and `off` lets no heuristic reclassify |
 | `discovery.cmake_file_api` | `true` | write the CMake file API query for native CMake units |
-| `discovery.max_layout_sources` | 64 | layout files read per unit |
-| `discovery.max_layout_source_bytes` | 16777216 | bytes read per layout file |
-| `discovery.max_layout_roots` | 512 | classified roots per unit |
-| `discovery.max_ninja_edges` | 200000 | `build.ninja` edges read |
-| `discovery.max_kept_per_root` | 256 | linked outputs kept per `supply_chain` root |
+| `discovery.max_layout_sources` | 512 | layout files read per unit |
+| `discovery.max_layout_source_bytes` | 67108864 | bytes read per layout file |
+| `discovery.max_layout_roots` | 2048 | classified roots per unit |
+| `discovery.max_ninja_edges` | 2000000 | `build.ninja` edges read |
+| `discovery.max_kept_per_root` | 4096 | linked outputs kept per `supply_chain` root |
 
 Every `discovery` bound is a positive integer. Each `[[build_outputs.exclusions]]` rule has a
 unique `name` matching `[a-z0-9-]+`, a non-empty `reason`, at least one pattern in `patterns` with
@@ -1288,13 +1294,13 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.command_timeout_seconds` | `1800` | execution | positive integer; exact parser/cross-field bounds† |
+| `settings.command_timeout_seconds` | `3600` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.go.diagnostic_tail_bytes` | `32768` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.jvm.diagnostic_tail_bytes` | `32768` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.jvm.provenance_count_limit` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.jvm.trace_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.node.diagnostic_tail_bytes` | `32768` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.output_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.output_bytes` | `33554432` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.php.diagnostic_tail_bytes` | `32768` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.python.diagnostic_tail_bytes` | `32768` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.rust.diagnostic_tail_bytes` | `32768` | coverage | positive integer; exact parser/cross-field bounds† |

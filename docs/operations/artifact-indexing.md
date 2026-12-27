@@ -75,10 +75,11 @@ change invalidates no physical shard.
 
 ## Recovery and integrity
 
-Restart the same application run normally. A completed shard whose deterministic path, SQLite
-integrity, metadata, and hash still verify is reused; this includes every completed batch shard of
-a partially indexed build unit. A stale or corrupt shard is an integrity failure and stops
-publication; it is never silently overwritten. Changing one artifact changes its family catalog
+Restart the same application run normally. Shards are written below the current attempt's `out/`
+folder, so a new attempt of this job builds all of its shards again. Within one attempt, a completed
+shard whose deterministic path, SQLite integrity, metadata, and hash still verify is reused. A stale
+or corrupt shard is an integrity failure and stops publication; it is never silently overwritten.
+Changing one artifact changes its family catalog
 shard and the member and relationship batch shards of its build unit without invalidating
 unrelated build units or artifact families.
 
@@ -229,8 +230,8 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.max_artifact_bytes` | `536870912` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_artifacts` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_artifact_bytes` | `4294967296` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_artifacts` | `100000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_strings_per_artifact` | `8000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_symbols_per_artifact` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
 

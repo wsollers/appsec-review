@@ -130,7 +130,8 @@ they are not Unity Editor compilation or activation evidence.
 Unit command (Linux checkout with its own installed test environment):
 
 ```bash
-.venv/bin/python -m pytest -q tests/test_unity_inventory.py tests/test_unity_build.py \
+.venv/bin/python -m pytest -q \
+  tests/unit/job_dependency_intelligence/test_unity_inventory.py tests/test_unity_build.py \
   tests/test_unity_workflow.py --basetemp=test/tmp/unity-unit
 ```
 

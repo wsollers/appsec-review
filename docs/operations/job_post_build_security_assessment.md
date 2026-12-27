@@ -295,7 +295,10 @@ The job reads binaries as bytes; it does not execute them or launch a new native
    `kind="dir"` clumps, and family documents) exist under
    `jobs/job_language_build/*/current/out/`, add successful non-native family cases with native
    binary artifacts or wheel members, excluding native-component cases already covered by the
-   C/C++ lane. Exclude managed PE assemblies from native AOT expectations.
+   C/C++ lane. Exclude managed PE assemblies from native AOT expectations. A native unit that was
+   built successfully in a Windows container is also a case. It is judged on its produced binaries
+   only and replaces the unfinished C/C++-lane case of the same unit. If it has no binary, the gap is
+   `<unit>: the Windows build succeeded but no binary was available to inspect`.
 3. Missing `job_language_build` outputs are recorded as a named load gap; that means non-native
    family coverage was not inspected, not that no such binary exists.
 
@@ -332,7 +335,9 @@ The job reads binaries as bytes; it does not execute them or launch a new native
    (`tool-exe-viewer` `peelf_viewer` v1.1.0 in `--headless` mode under `--network none`) over
    first-party binaries to capture `--clr`, `--rtti`, `--trace-to` (`peelf_trace/1`), and
    `--dissect` (`peelf_dissection/1` stack frame bytes, stack canaries, local buffer frame offsets,
-   and CFG guard summaries). A retained file is not proof every binary property was decoded.
+   and CFG guard summaries). At most 8 binaries are dissected per case, those with symbol files
+   beside them first; dissection stops after 8 failures and names the gap. A retained file is not
+   proof every binary property was decoded.
 
 ### `deterministic`
 
@@ -437,7 +442,8 @@ Producer text reasons are streamed to `gaps.jsonl` as `appsec-review/producer-ga
 - Coverage missing: wheel member/count/byte limits, binary inspection bounds, unresolved ELF
   dynamic strings, unavailable/truncated PE directories, missing/invalid retained nm/readelf output,
   applicable unknown deterministic checks and bounded model input.
-- Tooling/model failure: archive read or malformed binary parsing, disabled/unavailable inference,
+- Tooling/model failure: archive read or malformed binary parsing, failed binary dissection,
+  disabled/unavailable inference,
   no build evidence to assess, exhausted model retries and rejected observations.
 
 The [provenance code](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py)
@@ -494,8 +500,8 @@ check's deterministic result or authorize new builds, scans or source reads. Dis
 inference leaves deterministic assessment intact but incomplete inferential coverage explicit.
 
 The real request and evidence validator are in the
-[inference handler](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L572)
-and [validation helper](../../src/appsec_review/jobs/job_post_build_security_assessment/assessment.py#L790).
+[inference handler](../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1793)
+and [validation helper](../../src/appsec_review/jobs/job_post_build_security_assessment/assessment.py#L1687).
 Hash-pinned assembly follows [worker contracts](../architecture/worker-prompt-contracts.md#publication-and-compatibility)
 and [guidance selection](../architecture/guidance-procedures.md#selection-and-provenance);
 budgets, models and retries stay in central configuration.

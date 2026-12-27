@@ -94,25 +94,25 @@ Unknown keys and out-of-range values fail validation before the job runs.
 | Setting | Default | Meaning |
 |---|---|---|
 | `history_window_months` (M) | `6` | Window length in calendar months (1–120), evaluated separately per source. It ends at the selected snapshot commit's committer time in UTC, not at wall-clock time. A start day that does not exist in its month clamps to the month's last day, so 31 August minus 6 months is 29 February in a leap year and 28 February otherwise. |
-| `hotspot_count` (N) | `10` | Each source's hotspot index holds the top N ranked files and the top N ranked symbols (1–100). |
+| `hotspot_count` (N) | `10` | Each source's hotspot index holds the top N ranked files and the top N ranked symbols (1–1000). |
 | `ranking_top_n` | `200` | Length of the SII file ranking copied into the accepted document for the analysis plan. |
 | `fix_on_fix.interval_days` | `30` | Maximum gap between two fixes matched as fix-on-fix (14–30). |
-| `line_history.max_files`, `line_history.max_file_bytes` | `50`, 1 MiB | Bounds on per-file line-region history, applied to the highest-churn files. |
-| `symbols.enabled`, `symbols.max_files`, `symbols.max_file_bytes`, `symbols.max_nodes_per_file` | `true`, `200`, 1 MiB, `200000` | Bounds on the Tree-sitter function spans and complexity. |
+| `line_history.max_files`, `line_history.max_file_bytes` | `250000`, 1 MiB | Bounds on per-file line-region history, applied to the highest-churn files. |
+| `symbols.enabled`, `symbols.max_files`, `symbols.max_file_bytes`, `symbols.max_nodes_per_file` | `true`, `250000`, 1 MiB, `200000` | Bounds on the Tree-sitter function spans and complexity. |
 | `sii.weights` | churn 0.35, frequency 0.25, entropy 0.15, complexity 0.25 | SII weights. They must name exactly the four metrics, must be non-negative, and must include at least one positive weight. |
 | `sii.complexity_metric` | `cyclomatic` | The complexity measure that enters the SII: `cyclomatic` or `cognitive`. Both are always published. |
 | `sii.tier_1_share`, `sii.tier_2_share` | `0.05`, `0.15` | Tier sizes, rounded up. |
 | `filters.*` | see TOML | Globs that exclude generated, lockfile, fixture, documentation, and vendored paths from ranking; `test` globs for production-to-test churn; `formatting_balance_tolerance`. Bounded POSIX glob validation and compilation (`src/appsec_review/path_globs.py`) is shared with `job_inference_security_review` `source_dispositions`. |
 | `max_changes`, `bulk_change_file_threshold` | `20000`, `500` | Walk bound, and the file count above which a change is bulk. Bulk changes are excluded from ranking. |
-| `blame_max_files`, `blame_max_file_bytes` | `50`, 1 MiB | Bounds on per-file blame. Files beyond the bound get the `blame_bound_reached` gap. |
+| `blame_max_files`, `blame_max_file_bytes` | `250000`, 1 MiB | Bounds on per-file blame. Files beyond the bound get the `blame_bound_reached` gap. |
 | `recency_half_life_days` | `90` | Half-life of the exponential decay behind `recency_weighted_churn` (1–3650). |
 | `minor_author_share` | `0.05` | Authors below this share of a file's in-window commits count as minor authors (exclusive 0–1). |
 | `young_line_days` | `30` | Blamed lines newer than this many days before the snapshot count toward `young_line_share` (1–3650). |
-| `co_change_top_k`, `co_change_min_support` | `10`, `3` | Co-change partners kept per file (1–100), and the shared changes needed to report a pair (1–10000). |
+| `co_change_top_k`, `co_change_min_support` | `10`, `3` | Co-change partners kept per file (1–1000), and the shared changes needed to report a pair (1–100000). |
 | `fix_labels`, `security_labels` | `bug`, `fix`, `regression`; `security`, `vulnerability` | GitHub pull-request labels, matched case-insensitively, that mark a change as a fix or security fix (basis `github_label`); without a label match, commit-message heuristics apply. Each entry is 1–64 characters. |
 | `[...settings.git] enabled` | `true` | Set to `false` to skip the lane by policy. |
 | `[...settings.changelog] enabled` | `true` | Set to `false` to skip change-log history by policy (`changelog_history_disabled`). |
-| `[...settings.changelog] max_files` | `16` | Change-log files parsed per source (1–256), shallowest first, then by path. More is `changelog_file_bound_reached`. |
+| `[...settings.changelog] max_files` | `2048` | Change-log files parsed per source (1–10000), shallowest first, then by path. More is `changelog_file_bound_reached`. |
 | `[...settings.changelog] max_file_bytes` | 16 MiB | Bytes parsed per file (1024–64 MiB). A larger file is parsed up to the last line end inside the bound; the remainder is `changelog_bytes_truncated`. |
 | `[...settings.changelog] max_entries`, `max_line_bytes`, `max_paths_per_entry` | `100000`, `4096`, `2000` | Entries per file (1–1000000), bytes per line (64–65536), and paths per entry (1–100000). Reaching one is `changelog_entry_bound_reached`, `changelog_line_too_long`, or `changelog_entry_paths_truncated`. |
 | `[...settings.github] enabled` | `"auto"` | Discover eligible GitHub identities automatically. `true` also permits discovery; explicit `false` denies enrichment. |
@@ -452,13 +452,13 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
 | `settings.blame_max_file_bytes` | `1048576` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.blame_max_files` | `50` | coverage | 0..10000; cross-field checks apply |
+| `settings.blame_max_files` | `250000` | coverage | 0..1000000; cross-field checks apply |
 | `settings.changelog.max_entries` | `100000` | coverage | 1..1000000; cross-field checks apply |
-| `settings.changelog.max_file_bytes` | `16777216` | coverage | 1..16777216; cross-field checks apply |
-| `settings.changelog.max_files` | `16` | coverage | 1..256; cross-field checks apply |
+| `settings.changelog.max_file_bytes` | `16777216` | coverage | 1024..67108864; cross-field checks apply |
+| `settings.changelog.max_files` | `2048` | coverage | 1..10000; cross-field checks apply |
 | `settings.changelog.max_line_bytes` | `4096` | coverage | 64..65536; cross-field checks apply |
 | `settings.changelog.max_paths_per_entry` | `2000` | coverage | 1..100000; cross-field checks apply |
-| `settings.co_change_top_k` | `10` | coverage | 1..100; cross-field checks apply |
+| `settings.co_change_top_k` | `10` | coverage | 1..1000; cross-field checks apply |
 | `settings.git.max_changed_paths` | `1000000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.git.max_message_bytes` | `65536` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.git.max_output_bytes` | `268435456` | coverage | positive integer; exact parser/cross-field bounds† |
@@ -468,13 +468,13 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.github.max_requests` | `2000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.github.per_page` | `100` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.github.timeout_seconds` | `30` | execution | positive integer; exact parser/cross-field bounds† |
-| `settings.hotspot_count` | `10` | coverage | 1..100; cross-field checks apply |
-| `settings.line_history.max_file_bytes` | `1048576` | coverage | 1..16777216; cross-field checks apply |
-| `settings.line_history.max_files` | `50` | coverage | 1..256; cross-field checks apply |
-| `settings.max_changes` | `20000` | coverage | 1..200000; cross-field checks apply |
-| `settings.ranking_top_n` | `200` | coverage | 1..10000; cross-field checks apply |
-| `settings.symbols.max_file_bytes` | `1048576` | coverage | 1..16777216; cross-field checks apply |
-| `settings.symbols.max_files` | `200` | coverage | 1..256; cross-field checks apply |
+| `settings.hotspot_count` | `10` | coverage | 1..1000; cross-field checks apply |
+| `settings.line_history.max_file_bytes` | `1048576` | coverage | 1..67108864; cross-field checks apply |
+| `settings.line_history.max_files` | `250000` | coverage | 0..500000; cross-field checks apply |
+| `settings.max_changes` | `20000` | coverage | 1..2000000; cross-field checks apply |
+| `settings.ranking_top_n` | `200` | coverage | 1..100000; cross-field checks apply |
+| `settings.symbols.max_file_bytes` | `1048576` | coverage | 1..67108864; cross-field checks apply |
+| `settings.symbols.max_files` | `250000` | coverage | 0..500000; cross-field checks apply |
 | `settings.symbols.max_nodes_per_file` | `200000` | coverage | 1..500000; cross-field checks apply |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_source_history_analysis/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.

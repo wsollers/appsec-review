@@ -253,8 +253,13 @@ See [project-build operations](project-build.md) for operator context and
    `jobs/<upstream>/*/current/out/<artifact>/`; reject graphless plans and read dependency edges
    across 100+ projects without inferring order from directory names.
 2. Select eligible deterministic CMake, JVM source-set or phpize recipes, otherwise retain the
-   accepted recipe. Keep package suggestions as `package_hints` rather than automatically
-   installing them. Honor explicitly selected recipe promotions.
+   accepted recipe. The system packages of an accepted planner recipe are installed into the derived
+   image; an invalid or too long package list is only kept as `package_hints`. Honor explicitly
+   selected recipe promotions. A CMake recipe that the refinement
+   refuses, or every planned CMake recipe with `cmake_recipe_preference = "full_build"`, is replaced by
+   the offline build of all default targets when that build is admitted (`recipe_replacements`).
+   A unit whose family and root are covered by an enabled Windows build script is not built a second
+   time.
 3. Bind the chosen actions to immutable topology refinement (`PROJECT_TOPOLOGY_REFINEMENT_INPUTS`)
    and build-selection policy. Evaluate build-capture applicability and account for source-only
    scopes separately.
@@ -272,9 +277,10 @@ See [project-build operations](project-build.md) for operator context and
    image cache or invoke bounded image preparation with retained definition and streams in
    `out/image_build_streams/`. A moved/missing image is not a cache hit.
 4. Revalidate any accepted repair-cache recipe and image against the current refinement
-   (`out/planning_feedback_cache/`). Retain image/preparation/command identities and bounded
-   diagnostics. Expected unavailability becomes `BLOCKED`; preparation failures become `FAILED`,
-   with scoped gap records.
+   (`runs/metadata/project-build-repairs/`). Retain image/preparation/command identities and bounded
+   diagnostics. When the planned packages cannot be installed, prepare the default image without them
+   and keep the failure as `initial_image_error`. Expected unavailability becomes `BLOCKED`; other
+   preparation failures become `FAILED`, with scoped gap records.
 
 ### `static_dispatch`
 
@@ -288,7 +294,7 @@ See [project-build operations](project-build.md) for operator context and
 1. For native actions, identify graph-connected units and leave them for the shared-workspace
    iteration owner (`job_language_build`). For isolated units, preserve failed preparation as an
    empty blocked receipt.
-2. Execute admitted isolated native units once through the captured container executor into
+2. Execute admitted isolated native units through the captured container executor into
    per-unit `PROBE_WORKSPACES` (`kind="dir"`) zero-copy clumps under
    `jobs/job_project_build/<unit_slug>/attempt_<NNNN>/out/probe_workspaces/`, preserving native
    Make optimization/hardening flags (such as `-O2` and `_FORTIFY_SOURCE`) and transitive CMake
@@ -296,9 +302,15 @@ See [project-build operations](project-build.md) for operator context and
    `artifact_count_limit` truncation. Retain real commands, outputs and native
    enforcement. An unexpected native execution error writes `failure.json` and raises
    `ProjectBuildFailed`.
-3. In the .NET family, execute Unity once through its configured engine capability into its
+3. When the first build of an isolated native unit fails, ask the model for an image repair, rebuild
+   the image and build again, up to `repair_attempts` (6) times. The last executed image and recipe
+   replace the ones from the `image` step. See
+   [image repair](project-build.md#typed-image-repair-and-detached-recipe-recovery).
+4. In the native and .NET families, run the enabled Windows build scripts (`cpp` in native, `csharp` in
+   .NET) one after another. A script that fails gives a `FAILED` receipt and a gap; the job goes on.
+5. In the .NET family, execute Unity once through its configured engine capability into its
    `PROBE_WORKSPACES` clump; do not infer or replay generated project files through a generic SDK.
-4. Other families have no production probe here. Return no receipts as `NOT_APPLICABLE`,
+6. Other families have no production probe here. Return no receipts as `NOT_APPLICABLE`,
    not a fabricated successful build.
 
 ### `build_dispatch`
@@ -332,6 +344,8 @@ flowchart LR
   select --> image["image"]
   select --> static["static_dispatch"]
   image --> probe["probe.native / probe.dotnet"]
+  probe -->|"failed isolated native build"| repair["model image repair (up to 6)"]
+  repair --> probe
   image --> dispatch["build_dispatch"]
   probe --> dispatch
   dispatch --> accept["acceptance.publish_handoff"]
@@ -352,9 +366,10 @@ not automatically advisory.
 
 | Where | Source-derived failure/coverage cases |
 | --- | --- |
-| `plan.load_recipes` | Build applicability gap, unavailable native capability, missing validated recipe; source-only policy/not-applicable decisions remain distinct. |
+| `plan.load_recipes` | Build applicability gap, unavailable native capability, missing validated recipe, a preferred full CMake build that was refused; source-only policy/not-applicable decisions remain distinct. |
 | `image` | Missing recipe/target closure, refinement or image admission refusal, base/derived identity mismatch, unavailable bounded builder, image build timeout/failure and invalid repair-cache identity. |
-| `probe.native` | Failed preparation, command/capture/output gaps, missing expected outputs and unresolved compiler/target enforcement. Thrown execution/integrity errors retain a `producer_failed` diagnostic and fail the attempt. |
+| `probe.native` | Failed preparation, command/capture/output gaps, missing expected outputs and unresolved compiler/target enforcement; `build remained unavailable after N image repair attempts`, `build image repair stopped after attempt N`, `initial project image customization failed`. Thrown execution/integrity errors retain a `producer_failed` diagnostic and fail the attempt. |
+| `probe.native`, `probe.dotnet` with a Windows build script | `Windows CodeQL container build '<id>' failed: ...`, and the CodeQL extraction gaps [below](#windows-build-script-declarations-and-imported-codeql-runs). |
 | `probe.dotnet` | Unity engine-specific capability, execution, output and capture gaps retained from its executor. |
 | `build_dispatch`, `acceptance` | Failed preparation propagated, processing capability/toolchain/evidence/artifact-validation reasons and nested receipt gaps. |
 
@@ -401,30 +416,48 @@ See [jobs and runtime](../architecture/jobs-and-runtime.md),
 [job-local operational tuning](job-tuning.md) and [project-build](project-build.md).
 ## Model usage
 
-The current `build_job` handlers do **not** call `infer`. `_infer_repair` is reached only from
-retained, uncalled probe-repair helpers; accepted repair-cache reuse is not a new inference call.
-The declared `build_repair` worker combines the
+`probe.native` calls the model only after the first build of an isolated native unit has failed, once
+for each repair attempt. A successful first build makes no call, and accepted repair-cache reuse is not
+a new inference call. The `build_repair` worker combines the
 [DevOps persona](../generated/guidance.md#personas-devops_engineer) with a family Build Engineer
-(for example [native](../generated/guidance.md#roles-build_engineer_native)) to propose a bounded
-image/recipe repair, not to authorize target execution. Its
-[registered procedure](../generated/guidance.md#runtime_skills-build-image-repair) and model
-configuration are declarations, not evidence that the present production path uses that worker.
+([native](../generated/guidance.md#roles-build_engineer_native) here) to propose a bounded
+image/recipe repair, not to authorize target execution. It follows a
+[registered procedure](../generated/guidance.md#runtime_skills-build-image-repair). Settings are in
+`[jobs.job_project_build.settings.model]`; `enabled = false` turns the repair off.
 See [worker prompt contracts](../architecture/worker-prompt-contracts.md).
 
 ## Windows build-script declarations and imported CodeQL runs
 
 `windows_build_script` and `windows_build_scripts` under `[jobs.job_project_build.settings]` validate
 operator-declared Windows build scripts (`source_root`, `working_directory`, `clean_command` /
-`script_handles_clean`, and `environment`) paired with `scripts/windows-codeql-capture.ps1`.
-With the Windows executor configured, `job_project_build` runs each script in a Windows container and
+`script_handles_clean`, and `environment`). Both are unset in the checked-in recipe.
+`job_project_build` runs each enabled script in a Windows container and
 publishes its products and CodeQL database under the unit's `probe_workspaces`. The receipt names the
 Windows container executor and carries no Linux enforcement record, because none was measured. Later
 jobs recognize that executor through `jobs/windows_script_receipts.py`, and `job_language_build`
-writes the typed product manifest they read. Linux native and MSVC receipts keep their own strict
+writes the typed product manifest they read. `job_codeql_analysis` imports the captured database on its
+own; it needs no `external_databases` entry. Linux native and MSVC receipts keep their own strict
 checks.
 
-Without the Windows executor, a Windows C++ codebase can still be reviewed on Linux/WSL with
-finalized CodeQL databases configured under
+A script is a `.ps1`, `.bat` or `.cmd` file for `powershell`, `pwsh` or `cmd`. The main defaults are:
+
+| Setting | Default |
+| --- | --- |
+| `docker_image`, `docker_image_id` | `audit-codeql-windows:custom-2.27.0`, not pinned until an ID is set |
+| `docker_context` or `docker_host`, `docker_network` | the local Windows Docker pipe, `appsec-build-offline` |
+| `isolation`, `cpu_count`, `memory_limit_gb` | `process`, 12, 48 |
+| `threads`, `ram_mb` for CodeQL | 8, 32768 |
+| `max_parallel_compile_jobs`, `min_compiled_files` | 8, 1 |
+| `timeout_seconds`, `stall_timeout_seconds` | 21600, 1800 |
+
+Build paths must be a directory below the root of a data drive, not on `C:`. Only the named directories
+are mounted. The host and image checks before a start are in
+[Windows build scripts and container hosts](../architecture/build-environments-and-execution-capture.md#windows-build-scripts-and-container-hosts).
+Logs and progress are copied out even when the build failed.
+
+Without a Windows Docker host for the review, a Windows C++ codebase can still be reviewed on Linux/WSL with
+finalized CodeQL databases, for example from
+[`scripts/windows-codeql-capture.ps1`](../../scripts/README.md), configured under
 `[[jobs.job_codeql_analysis.settings.external_databases]]`: launch the full graph normally with
 `--compiler-target msvc` (without `--no-build`): `native_build_capability_gap` immediately classifies
 Visual C++ `.sln`/`.vcxproj` MSBuild units as `unavailable_native_project_toolchain` (`BLOCKED` ->

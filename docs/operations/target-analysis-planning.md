@@ -13,7 +13,7 @@ producer in both `wave1_review` and `project_build_review`. Disabling the enviro
 transparently preserves the catalog dependency; an expected current producer is never optional.
 Its accepted artifact is:
 
-`runs/<run-id>/data/jobs/job_target_analysis_plan/attempts/<attempt-id>/artifacts/analysis-plan/accepted-analysis-plan.json`
+`runs/<run-id>/jobs/job_target_analysis_plan/default/current/out/analysis_plan_documents/accepted-analysis-plan.json`
 
 Inspect `scanner_selections`, `scanner_non_selections`, `build_topology.executable_graph`,
 `contradictions`, and
@@ -51,7 +51,9 @@ not rejected raw output. The static environment and evidence boundaries redact c
 new artifacts or model context; sensitive additive evidence is withheld, not silently rewritten.
 
 Recognized model-output errors, call timeouts, budget exhaustion and explicit abstentions produce
-named gaps. Unexpected provider/application errors propagate rather than being converted to success.
+named gaps. When the model call of one group fails outright, that group becomes a
+`planning_group_failed` gap and the other groups continue. A Copilot routing error, an active
+cancellation and other unexpected errors propagate rather than being converted to success.
 Nested proposal JSON types are checked against the published schema before recipe normalization;
 malformed identities, profiles or argv values spend the same bounded repair budget, not an
 uncaught type-error abort. Descriptor-backed recipe corrections still precede semantic validation.
@@ -63,7 +65,7 @@ teardown failures cannot become repair signals. Other response protocols retain 
 A framework integrity failure—changed catalog bytes, escaped paths,
 corrupt manifests, invalid baseline suppression, or an unverified index—fails the job and stops
 downstream publication. Resume the same run after correcting the integrity problem; immutable
-catalog and plan identities allow unaffected jobs and shards to be reused.
+catalog and plan identities allow unaffected accepted jobs to be reused.
 
 The accepted plan is directly retrievable from the `analysis` index through the bounded MCP tools.
 No new glob, regex, SQL, shell, or filesystem endpoint is needed.
@@ -86,9 +88,9 @@ as `catalog-summary.json` beside the accepted plan). Its bounds are integers in
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `summary_max_items` | 2000 | maximum summarized catalog items; at least 1 |
-| `summary_max_bytes` | 524288 | maximum summary bytes; at least 1024 |
-| `summary_sample_per_prefix` | 20 | sampled files per path prefix; 1 to `summary_max_items` |
+| `summary_max_items` | 10000 | maximum summarized catalog items; at least 1 |
+| `summary_max_bytes` | 4194304 | maximum summary bytes; at least 1024 |
+| `summary_sample_per_prefix` | 100 | sampled files per path prefix; 1 to `summary_max_items` |
 
 `items_emitted` counts all retained summary records (including build units), not only sampled
 files. Build-unit detail that the accepted catalog retains is shed before any illustrative record:
@@ -179,37 +181,39 @@ custody cannot silently become proof. A final response accounts for every scoped
 validated recipe or an explicit abstention. Hints name existing compiler fact IDs and never
 change graph bytes. Summary trimming cannot replace the accepted whole evidence bundle.
 
-`[jobs.job_target_analysis_plan.settings.feedback]` pins at most 512 deterministic scopes,
-16 units/scope, four calls/scope including repairs, three evidence rounds, eight documents/request,
-64 KiB/document, 256 KiB additive evidence/scope, 128 KiB/request, 64 KiB/response and a 300-second
+`[jobs.job_target_analysis_plan.settings.feedback]` ships with at most 20,000 deterministic scopes,
+2,048 units/scope, 16 calls/scope including repairs, 10 evidence rounds, 64 documents/request,
+16 MiB/document, 64 MiB additive evidence/scope, 8 MiB/request, 4 MiB/response and an 1,800-second
 internal scope deadline. The model worker pool is separately bounded. Calls, request/response/
 evidence bytes, rounds, cache hits and elapsed scope time are recorded in accepted feedback
 metadata; these are not compiler timings.
-The existing model `retries` setting can further tighten the whole conversation to `1 + retries`
-calls; it does not add transport or repair calls outside `feedback.max_calls`. Per-call timeout
+The model `retries` setting and the response-repair attempts can tighten the whole conversation
+further: the call limit is the smaller of `feedback.max_calls` and the larger of `1 + retries` and
+`1 +` the repair attempts. A granted response repair, or a retry after the provider rejects a prompt
+as too long, can extend that limit. Calls to refusal fallback models do not use it up; the accepted
+feedback metadata records them as `refusal_fallback`. Per-call timeout
 also respects the configured model timeout and the remaining internal scope deadline.
 
 Initial scopes are bounded by both unit count and the actual serialized, sanitized request
 bytes, including guidance, allowlists and additional inventory. An oversized multi-unit scope
 is deterministically bisected before inference; no units or evidence are dropped to make it fit.
-The scope-count limit applies to the resulting partitions. A singleton that still exceeds the
-request bound retains an explicit pre-call gap rather than bypassing the bound. Family,
+The scope-count limit applies to the resulting partitions. A singleton over the request bound first
+sheds detail from the model's copy, as described above. If it still does not fit, no call is made and
+the gap `feedback_request_byte_bound` is recorded. Family,
 build-system and image-profile isolation, whole-bundle compilation and configured worker/call
 limits are unchanged.
 
 Only complete, validated non-abstained finals are immutable cache entries beneath
-`data/planning-feedback/`. Keys include source, whole bundle, environment, profiles, rules,
+the attempt's `out/planning_feedback_cache/`. Keys include source, whole bundle, environment, profiles, rules,
 prompt/guidance/model identities and bounds. Invalid, exhausted or partial results cannot be
 complete-success cache hits. Availability follows the
 [environment lifecycle](build-environment-analysis.md), including stale optional prior evidence.
 
-Catalog handoffs, the full target catalog and repository partition have explicit 32 MiB readers;
-other catalog children remain bounded at 16 MiB. Whole plans/handoffs and accepted-refinement
-documents are capped at 32 MiB; topology evidence inputs and the canonical graph are capped at
-16 MiB. This
-corrects the feature predecessor's 16 MiB intake conflict without removing integrity checks
-or relaxing the global 32 MiB ceiling. The accepted-refinements index has the same 32 MiB
-pre-read/post-length bound in both consumers, and canonical replacement is size-checked under
+The target catalog and its child documents are each read up to 512 MiB. Plan documents are capped by
+`proposal_bounds.max_artifact_bytes` (256 MiB shipped); topology evidence inputs and the canonical
+graph are capped at 16 MiB. An accepted-refinement document over 32 MiB is stored in 16 MiB parts, up
+to 256 MiB in total. The accepted-refinements index has a 32 MiB
+pre-read/post-length bound, and canonical replacement is size-checked under
 its lock. A refused replacement preserves the previous accepted pointer.
 
 ### R8 authoring, not a measured result
@@ -313,30 +317,30 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.feedback.deadline_seconds` | `300` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.feedback.max_calls` | `4` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.feedback.max_command_tokens` | `64` | coverage | 1..512; exact parser/cross-field bounds† |
-| `settings.feedback.max_commands_per_scope` | `8` | coverage | 1..64; exact parser/cross-field bounds† |
-| `settings.feedback.max_document_bytes` | `65536` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.feedback.max_documents` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.feedback.max_evidence_bytes` | `262144` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.feedback.max_evidence_requests` | `4` | coverage | 1..32; exact parser/cross-field bounds† |
-| `settings.feedback.max_evidence_rounds` | `3` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.feedback.max_list_items` | `16` | coverage | 1..256; exact parser/cross-field bounds† |
-| `settings.feedback.max_rationale_chars` | `600` | coverage | 64..8192; exact parser/cross-field bounds† |
-| `settings.feedback.max_request_bytes` | `131072` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.feedback.max_response_bytes` | `65536` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.feedback.max_scopes` | `512` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.feedback.max_summary_chars` | `1200` | coverage | 64..16384; exact parser/cross-field bounds† |
-| `settings.feedback.units_per_scope` | `16` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.model.max_input_tokens` | `32000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.feedback.deadline_seconds` | `1800` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.feedback.max_calls` | `16` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.feedback.max_document_bytes` | `16777216` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.feedback.max_documents` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.feedback.max_evidence_bytes` | `67108864` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.feedback.max_evidence_rounds` | `10` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.feedback.max_request_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.feedback.max_response_bytes` | `4194304` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.feedback.max_scopes` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.feedback.units_per_scope` | `2048` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.model.max_input_tokens` | `200000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.max_output_tokens` | `32000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.retries` | `3` | coverage | integer >=0; exact parser/cross-field bounds† |
 | `settings.model.timeout_seconds` | `300` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.workers` | `6` | execution | positive integer; exact parser/cross-field bounds† |
-| `settings.summary_max_bytes` | `524288` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.summary_max_items` | `2000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.summary_sample_per_prefix` | `20` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.summary_max_bytes` | `4194304` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.summary_max_items` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.summary_sample_per_prefix` | `100` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.feedback.min_documents` | `1` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.proposal_bounds.max_proposals` | `4096` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.proposal_bounds.max_scope_files` | `500000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.proposal_bounds.max_dependencies` | `4096` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.proposal_bounds.max_reason_bytes` | `65536` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.proposal_bounds.max_artifact_bytes` | `268435456` | coverage | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_target_analysis_plan/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 
@@ -365,14 +369,14 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `[global] inventory.max_file_bytes` | `12582912` | coverage | positive integer; exact parser/cross-field bounds† |
+| `[global] inventory.max_file_bytes` | `67108864` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_document_chunk_bytes` | `4096` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_document_chunk_lines` | `80` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_document_file_bytes` | `256000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_document_files` | `128` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_document_file_bytes` | `4194304` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_document_files` | `250000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_document_parse_depth` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_document_parse_nodes` | `200000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_document_records` | `2000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_document_parse_nodes` | `1000000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_document_records` | `1000000` | coverage | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_target_catalog/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

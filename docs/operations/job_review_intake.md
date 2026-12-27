@@ -109,7 +109,9 @@ documented in [image-pin verification](image-pin-verification.md#frozen-configur
    jobs and model settings, then check every distinct pair once per provider.
 2. In the wired production path, write `out/model_preflight/model-preflight.json`; unavailable
    non-required pairs become `producer_blocked`, `retryable=True`. Raise `ModelPreflightBlocked`
-   for any unavailable required pair, after retaining the report.
+   for any unavailable required pair, after retaining the report. The configured refusal fallback
+   models are checked too when a required model uses their provider; an unavailable one is the same
+   retryable gap and never blocks the review.
 3. A directly constructed fixture without a callback returns `NOT_APPLICABLE` and a reason;
    this is not the hard gate's behavior and is not evidence that a provider was checked.
 
@@ -117,14 +119,18 @@ documented in [image-pin verification](image-pin-verification.md#frozen-configur
 
 1. Read the base source identity from the frozen configuration manifest.
 2. Require the host-pins layer last. Verify its bytes/hash/document; verify profile and optional
-   capacity-overlay identities, order and allowed override keys. Reject inconsistent layers.
+   capacity-overlay identities, order and allowed override keys, then the optional local-exclusions
+   layer, which must follow them. Reject inconsistent layers. If `job_results_repository_push` is
+   enabled, its token environment variable must be non-empty. In the wired production path, verify the
+   Docker daemon and image of every configured Windows build script, within 30 seconds each.
 3. Return the run-owned TOML path/hash and verified layers from `freeze_config`; do not replace
    the run's configuration with current host files.
 
 ### `prepare_target`
 
-1. Resolve the supplied target directory. Inventory files across AAA-scale repositories
-   (`max_inventory_files = 500000`) with configured exclusions and per-file bounds; record omitted
+1. Resolve the supplied target directory. Inventory its files with the configured exclusions. There
+   is no limit on the number of files or their total size; a file larger than
+   `[inventory].max_file_bytes` (`67108864`) is a named `file_too_large` gap. Record omitted
    paths, asset exclusions and discovery counts. Perforce client files are left out and only counted.
 2. If no bounded text files remain, raise `TargetIntakeError`. Convert non-policy inventory
    omissions to path-scoped records without discarding the raw coverage detail.
@@ -191,8 +197,8 @@ describe unreviewed content; false does not mean advisory.
 At publication, acquisition reason `component_acquisition_failed` becomes `producer_failed`.
 That reason, `component_not_acquired` and `target_changed_since_acquisition` have
 `retryable=True`; other acquisition reasons retain `producer_reported_gap` with false.
-Optional binary failures emit `input_unavailable` with true; disabled-only model failures emit
-`producer_blocked` with true. Required binary/model failures, changed target/configuration,
+Optional binary failures emit `input_unavailable` with true; disabled-only and refusal-fallback
+model failures emit `producer_blocked` with true. Required binary/model failures, changed target/configuration,
 invalid manifests and publication errors fail the attempt before `current` is updated instead of
 publishing a successful gap result. See [job interchange](../architecture/job-interchange.md) for
 canonical accounting. No known omission is automatically on a walk's expected-gaps list.

@@ -44,6 +44,10 @@ It does not resolve a mutable compiler tag, reuse the dirty build container,
 rerun build scripts, or execute the target. Missing or invalid image provenance
 in an accepted build receipt is an integrity failure.
 
+Up to four reader containers run at once, fewer when the host is short of memory. The largest linked
+programs are read first. At most four artifacts are read ahead of the one being indexed, because the
+parsed symbols of one program can take several hundred megabytes.
+
 The shared native compiler image provisions the exact pinned `llvm-18` package,
 including `/usr/bin/llvm-dwarfdump-18` and `/usr/bin/llvm-pdbutil-18`, and checks
 both versions at image-build time. Consumer compiler images inherit those tools.
@@ -134,16 +138,22 @@ Basenames are not pairing evidence. Missing or ambiguous companions are gaps.
 Mach-O/dSYM, portable .NET PDB, split/supplementary DWARF and unsupported debug
 records are not silently reinterpreted as supported native evidence.
 
-Default limits are 128 catalog candidates **including debug companions**, 512 MiB per input file, 16 MiB per
-export/normalized output, 100,000 records, nesting depth 128 and 120 seconds per
-reader. These live under the job's central `settings` / `settings.reader`;
+The base recipe allows 50,000 catalog candidates **including debug companions**, 4 GiB per input file,
+256 MiB per export/normalized output, 1,000,000 records per artifact, nesting depth 128 and 900 seconds
+per reader. `reader.max_records_total` (4,000,000) and `reader.max_dump_bytes` (2 GiB) keep their code
+defaults. These live under the job's central `settings` / `settings.reader`;
 invalid types and unknown settings are rejected. `settings.reader.memory` (default `4g`) is the
-container memory for one reader; two can run at once. The reader's launcher stops it three seconds
+container memory for one reader; up to four can run at once. The reader's launcher stops it three seconds
 before the container deadline, so a slow file is a `tool_timeout` gap, not a stopped review. Raw inputs, source names and
 reader records remain protected run-owned evidence. Public index rows retain
 verified artifact identities and approved normalized facts.
 
-Address indexing also caps each record at 500 ranges and 4,096 dyadic lookup
+An accepted build may have rewritten its source paths with `-ffile-prefix-map` or `-fdebug-prefix-map`.
+The job reads those rewrites from the accepted native compile database and undoes them, so a rewritten
+path still finds its accepted source file. More than 64 different rewrites, or a compile database over
+the input limit, is a `source_path_maps_unavailable` gap.
+
+Address indexing also caps each record at 4,096 ranges and 4,096 dyadic lookup
 prefixes, and the shard at 2,000,000 lookup rows (bounding both prefix and interval
 tables). The producer checks these before normalization: an over-limit artifact
 gets a named unavailable-coverage reason; other admissible artifacts remain

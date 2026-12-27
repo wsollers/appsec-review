@@ -333,11 +333,11 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `[global] target_acquisition.http_timeout_seconds` | `60` | execution | 1..3600; cross-field checks apply |
 | `[global] target_acquisition.max_diff_bytes` | `67108864` | coverage | positive integer; exact parser/cross-field bounds† |
 | `[global] target_acquisition.max_file_bytes` | `536870912` | coverage | positive integer; exact parser/cross-field bounds† |
-| `[global] target_acquisition.max_files` | `500000` | coverage | 1..50000000; cross-field checks apply |
+| `[global] target_acquisition.max_files` | `1000000` | coverage | 1..50000000; cross-field checks apply |
 | `[global] target_acquisition.max_http_response_bytes` | `33554432` | coverage | positive integer; exact parser/cross-field bounds† |
 | `[global] target_acquisition.max_parallel_components` | `4` | execution | 1..64; cross-field checks apply |
 | `[global] target_acquisition.max_review_commits` | `10000` | coverage | 1..1000000; cross-field checks apply |
-| `[global] target_acquisition.max_total_bytes` | `8589934592` | coverage | positive integer; exact parser/cross-field bounds† |
+| `[global] target_acquisition.max_total_bytes` | `274877906944` | coverage | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/config/target_acquisition.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

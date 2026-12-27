@@ -39,9 +39,9 @@ Imported Wasm resources participate in feature summaries without losing import p
 Universal Mach-O files are recognized by bounded architecture/slice validation rather than being
 treated as JVM bytecode because of their shared magic. Builtin native/package tasks now emit
 bounded, unrated header/text-pattern candidates, not vulnerability verdicts or invented severity.
-See [builtin artifact risks and immutable scan reuse](artifact-security-analysis.md#builtin-artifact-risk-candidates)
+See [builtin artifact risks and immutable scan results](artifact-security-analysis.md#builtin-artifact-risk-candidates)
 for inspection scope and explicit coverage limits. Results and diagnostic streams are immutable
-per execution; checkpoints and indexes bind actual result content and coverage, so same-count
+per execution; indexes bind actual result content and coverage, so same-count
 changed findings cannot reuse stale observations.
 This includes invocation-unique native executor scratch and execution receipts, not only retained
 diagnostic copies. Probe-limited JVM classes retain SpotBugs applicability with explicit partial
@@ -236,8 +236,8 @@ Generated task/tool bindings remain [T-147](../TODO.md); the following follows e
    installed-package anchors to it. Avoid repeated package scans where that record supplies
    coverage; preserve dev-package omissions, incomplete record scans and unreported Syft anchors.
 3. Fingerprint each selected artifact/capability using accepted artifact/build/index identities,
-   classification, delivery policy, scanner/tool releases and settings. Reuse only eligible
-   within-attempt checkpoints with verified raw and native references.
+   classification, delivery policy, scanner/tool releases and settings. Every selected pair runs in
+   every attempt; no scan checkpoint is kept.
 4. Run inventory/native/JVM/package/Wasm built-ins as bounded byte readers. Archive inspection
    enforces member, expanded-byte, member-byte, ratio and path policy without executing members.
    The helper checks an explicitly supplied depth, but current callers use depth zero and do

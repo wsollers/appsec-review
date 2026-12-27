@@ -14,9 +14,10 @@ planning-side narrative is in [`target-analysis-planning.md`](target-analysis-pl
 consumer is [`language-build.md`](language-build.md). Capture semantics are in
 [`../architecture/build-environments-and-execution-capture.md`](../architecture/build-environments-and-execution-capture.md).
 
-**Source-integrated:** isolated native units execute once in `probe.native`, through the
+**Source-integrated:** isolated native units execute in `probe.native`, through the
 language-build executor, and downstream language-build consumes that captured receipt rather
-than compiling again. Product-connected native units retain the shared-workspace iteration
+than compiling again. When such a build fails, `probe.native` can repair the build image and build
+again ([image repair](#typed-image-repair-and-detached-recipe-recovery)). Product-connected native units retain the shared-workspace iteration
 owner; other non-Unity families are prepared for downstream execution. The accepted executable
 graph replaces shortest-root component projection. The
 [topology and bounded-iteration architecture](../architecture/build-topology-and-iterations.md)
@@ -49,7 +50,9 @@ Any other admitted recipe keeps its build directory, required output paths, conf
 target selection, working directories, environment and dependency files together; planning does
 not silently move its outputs to `build/` or replace specific artifacts with a generic directory
 requirement. Selected recipe revisions are never replaced.
-The existing default-image/package-hint policy and recipe/refinement admission still apply.
+Recipe and refinement admission still apply. The system packages of an accepted planner recipe are
+installed into the derived image. `package_hints` keeps the planner's list for reference, also when the
+list is not valid or is too long and nothing is installed.
 
 Checkpoint and whole-job reuse distinguish `plan.load_recipes.actions` and the accepted
 dispatch document's `execution_actions` from image preparations and execution dispatches.
@@ -71,7 +74,7 @@ The configured topology must be exactly `plan`, `image`, `static_dispatch`, `pro
 | `plan` | `load_recipes` | verify the accepted executable graph and validated recipes |
 | `image` | one per family | resolve or build the derived project image |
 | `static_dispatch` | `global` plus one per family | publish `lang_jobflow_static` dispatches; depends only on `plan` |
-| `probe` | one per family | execute isolated native units once; retain Unity's one engine execution; other families are preparation-only |
+| `probe` | one per family | execute isolated native units, with bounded image repair after a failure; run configured Windows build scripts (`native`, `dotnet`); retain Unity's one engine execution; other families are preparation-only |
 | `build_dispatch` | one per family | publish `lang_jobflow_build` dispatches from successful image preparation, not successful probes |
 | `acceptance` | `publish_handoff` | write `accepted-project-build-dispatch.json` (`appsec-review/project-build-dispatch/3`) |
 
@@ -122,9 +125,7 @@ tests the planner and its publication, not this job's execution, and is no longe
 this job's integration map. Shared topology consumer/recovery and R8 replay suites remain
 with their cross-job owners, as do the whole-review `test_nothing_review.py` and downstream
 language-build, CodeQL, installer-scan, PoC and sanitizer suites. None was executed here.
-The current `build_job` handlers do not call a model: `_infer_repair` is reachable only from
-retained, uncalled probe-repair helpers. A paid model smoke test would not prove this job's
-current contract.
+None of these cases exercises the model-driven image repair in `probe.native`.
 
 The first WSL run stopped all 19 cases on stale host bindings. After the lookup correction,
 all 19 real integration cases passed, including the three capture cases. The installed
@@ -156,21 +157,24 @@ skipped result, the later successful verification and the remaining coverage bou
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `command_timeout_seconds` | 1800 | retained project probe-helper command limit; production commands use language-build settings |
-| `image_build_timeout_seconds` | 1800 | per project-image build |
-| `output_bytes` | 8388608 | in-memory stream preview; complete streams are retained |
-| `artifact_count_limit` | 10000 | retained project probe-helper artifact bound |
+| `command_timeout_seconds` | 7200 | limit for each command of the isolated native builds this job runs; builds in `job_language_build` use that job's own setting |
+| `image_build_timeout_seconds` | 3600 | per project-image build |
+| `output_bytes` | 33554432 | in-memory stream preview; complete streams are retained |
 | `force_buildability_probe` | false | deprecated; only `false` accepted, `true` rejected |
-| `repair_attempts` | 3 | retained legacy image-repair helper bound, integer 3-10; not an automatic production retry loop |
+| `repair_attempts` | 6 | most image repairs for one isolated native unit, integer 3-10 |
+| `repair_bounds.*` | see [tuning](#tuning-and-whole-job-recovery-job_project_build) | size limits of one repair proposal |
+| `windows_build_script`, `windows_build_scripts` | not set | Windows build scripts that the operator names; see [declarations](job_project_build.md#windows-build-script-declarations-and-imported-codeql-runs) |
 | `cmake_recipe_preference` | `"planner"` | `"planner"` keeps an admitted planner CMake recipe; `"full_build"` always prefers the offline build of every default target, so coverage does not depend on the planner's choice of targets |
-| `build_capture.event_count_limit` | 250000 | job override of the global `[build_capture]` limit |
+| `build_capture.event_count_limit` | 2000000 | job override of the global `[build_capture]` limit |
 | `build_capture.retain_raw_traces` | true | keep secret-scanned, hashed raw strace files under `raw-traces/` (debug period; see language-build.md) |
-| `build_capture.raw_trace_bytes_limit` | 67108864 | retained raw-trace bytes per command; truncation is flagged in `record.json` |
+| `build_capture.raw_trace_bytes_limit` | 536870912 | retained raw-trace bytes per command; truncation is flagged in `record.json` |
 
-`settings.model` must define exactly `enabled`, `provider`, `model`, `reasoning`,
+`settings.model` must define `enabled`, `provider`, `model`, `reasoning`,
 `max_input_tokens`, `max_output_tokens`, and `timeout_seconds` (positive integers for the limits).
-It configures retained image-repair helpers, not topology inference or an automatic iteration
-repair loop. Retired `force_probes` is rejected. Legacy probe/rebuild dispatches and graphless plans
+It may also define `retries` (0-10) and `response_remediation_attempts` (0-16); other keys are refused.
+It configures the image repair of isolated native units, not topology inference or a repair loop for
+shared-workspace iterations. The recipe has it enabled.
+Retired `force_probes` is rejected. Legacy probe/rebuild dispatches and graphless plans
 require replanning rather than selecting the old execution path.
 
 `settings.variants` may contain entries keyed by build-unit ID or family, with
@@ -206,13 +210,34 @@ a Windows build recipe. Generic .NET projects are not excluded by this rule.
 
 ## Typed image repair and detached recipe recovery
 
-The active path prepares images/dispatches and executes isolated native units once; it does not call the retained
-default-image probe/model-repair loop. Production failures are recorded by bounded iterations,
+For an isolated native unit, `probe.native` repairs the build image by itself. The loop starts when the
+first build ends as `FAILED`. When the planned packages cannot be installed into the derived image, the
+`image` step prepares the default image without them, and the first build uses that image.
+
+Each repair attempt does this:
+
+1. The model reads the recipe, the Dockerfile, the failure output and the earlier attempts, and proposes
+   an image change. An answer from a [fallback model](../architecture/review-inference-and-guidance.md#model-turns-cannot-grant-themselves-tools)
+   is marked `refusal_fallback`.
+2. Code checks the proposal and the changed recipe. It admits the recipe again, as in planning.
+3. The image is built and the unit is built again in a clean probe workspace.
+
+The loop ends when a build is `SUCCEEDED` or `COMPLETED_WITH_GAPS`, when the proposal says that the
+image cannot fix the failure, when image preparation is unavailable (`BLOCKED`), or after
+`repair_attempts` attempts. The last case leaves the gap
+`build remained unavailable after N image repair attempts`. All proposals are kept in the unit's
+`repair-proposals.json` (`appsec-review/build-image-repair-proposals/1`). A `SUCCEEDED` repair is stored
+in `runs/metadata/project-build-repairs/` and a later attempt with the same base recipe can reuse it.
+With `model.enabled = false` there is no repair, and a unit that failed keeps its first receipt.
+When the run is set to stop on the first failure, a failed first build stops the run and is not repaired.
+
+There is no such loop for product-connected native units or for other families. Their failures are
+recorded by bounded iterations,
 then the operator can select failure context, try a detached recipe and promote a verified
 revision for a new production execution. See
 [bounded iterations and recovery](language-build.md#bounded-iterations-and-recovery).
 
-The retained image-only helper contract is `appsec-review/build-image-repair/3`
+The image-repair contract is `appsec-review/build-image-repair/3`
 ([schema](../schemas/build-image-repair.schema.json)); only `/3` proposals are accepted.
 Unsupported versions are validation errors, not valid `NOT_IMAGE_REPAIRABLE` refusals.
 Its explicit `NOT_IMAGE_REPAIRABLE` outcome stops image repair. Typed failure diagnosis
@@ -221,14 +246,15 @@ evidence establishes image repairability. A missing relative project header or l
 apt-package diagnosis. `RepairStopped.reason_code` and normalized proposal identities stop
 non-image, repeated or no-op proposals without claiming another compiler ran.
 
-An image-repair proposal's four data parts remain the complete closed repair set:
+An image-repair proposal's four data parts remain the complete closed repair set. The counts are the
+recipe values of `settings.repair_bounds`:
 
 | Part | Bound | Applied as |
 | --- | --- | --- |
-| `system_packages` | 0-64 apt package specifiers | exec-form `apt-get install` in the derived image |
-| `environment` | 0-16 names from the family allowlist, each value matching that name's pattern | `ENV` before every restore, and merged into the accepted command environment |
+| `system_packages` | 0-256 apt package specifiers (`max_system_packages`) | exec-form `apt-get install` in the derived image |
+| `environment` | 0-64 names from the family allowlist (`max_environment_vars`), each value matching that name's pattern | `ENV` before every restore, and merged into the accepted command environment |
 | `package_manager` | `null`, or a manager the family image pins (Node: npm, pnpm 9.15.9, Yarn 1.22.22) | the lockless Node restore; refused when a lockfile fixes the manager or the recipe runs another manager |
-| `dependency_restores` | 0-8 accepted dependency files | a restore by the family's own manager, built by code, run in the manifest's directory while the image builds |
+| `dependency_restores` | 0-32 accepted dependency files (`max_dependency_restores`) | a restore by the family's own manager, built by code, run in the manifest's directory while the image builds |
 
 The environment allowlist (`REPAIR_ENVIRONMENT` in `src/appsec_review/jobs/job_project_build/repair.py`)
 comes from the failures real builds hit: `PIP_BREAK_SYSTEM_PACKAGES`, `PIP_NO_BUILD_ISOLATION`,
@@ -336,23 +362,26 @@ exactly one image build, without builder-specific CPU/RAM caps, while retaining 
 zero swap, private custody, provenance, independent cleanup and durable engine exclusivity.
 Client and service must both declare that policy; approval does not provision its host assets.
 See [builder commissioning and policy semantics](performance-assurance.md).
-This does
-not silently substitute the baseline image when the recipe requires dependency preparation.
+An unavailable builder never causes a
+silent change to the baseline image. A failed package installation can: the unit then uses the image
+without those packages, the preparation record keeps the failure as `initial_image_error`, and a build
+that still fails gets the gap `initial project image customization failed`.
 Eligible declared prepared images remain usable; platform image preparation is separate work.
 
 **TODO (deferred, not verified):** tune per-build CPU/RAM limits using measured build workloads.
 Concurrency one bounds build count, not memory consumption or host contention; inherited
 host ceilings remain effective and must be reported truthfully.
 
-Old `project-build-repairs/` and `project-probes/` metadata describe retained legacy helper
-checkpoints, not the new production success authority. Iteration reuse requires declared
+`runs/metadata/project-build-repairs/` holds accepted image repairs. A repair is reused only after its
+recipe and image pass admission again. Old `project-probes/` metadata describe retained legacy helper
+checkpoints, not a production success authority. Iteration reuse requires declared
 `platform`, `build_toolchain` and `validation` identities, exact source/configuration/graph,
 recipe/image/toolchain/upstream bindings, execution/output policy, and verified products and
 receipts. Missing identities are explicit misses, not fabricated successful probes.
 
 ## Outputs and recovery
 
-The accepted dispatch is published beneath the attempt's `artifacts/project-build/`. It records
+The accepted dispatch is published in the attempt's `out/project_build_dispatch/`. It records
 `execution_mode = "iterative"`, the runtime execution graph/actions, image preparations and
 `preparation_identity` on non-Unity dispatches; that field is not a compiler-probe identity.
 Failed preparation yields an explicit omitted-unit/upstream gap, not an absent family or a
@@ -382,20 +411,18 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.artifact_count_limit` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.command_timeout_seconds` | `1800` | execution | positive integer; exact parser/cross-field bounds† |
-| `settings.image_build_timeout_seconds` | `1800` | execution | positive integer; exact parser/cross-field bounds† |
-| `settings.max_repair_history` | `16` | coverage | 1..256; exact parser/cross-field bounds† |
+| `settings.command_timeout_seconds` | `7200` | execution | positive integer; exact parser/cross-field bounds† |
+| `settings.image_build_timeout_seconds` | `3600` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.model.max_input_tokens` | `16000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.max_output_tokens` | `2000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.timeout_seconds` | `180` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.output_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.repair_attempts` | `3` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.repair_bounds.max_command_tokens` | `32` | coverage | 1..512; exact parser/cross-field bounds† |
-| `settings.repair_bounds.max_commands` | `12` | coverage | 1..128; exact parser/cross-field bounds† |
-| `settings.repair_bounds.max_diagnostic_lines` | `8` | coverage | 1..64; exact parser/cross-field bounds† |
-| `settings.repair_bounds.max_output_tail_chars` | `4000` | coverage | 256..32768; exact parser/cross-field bounds† |
-| `settings.repair_bounds.max_summary_chars` | `64` | coverage | 16..512; exact parser/cross-field bounds† |
+| `settings.output_bytes` | `33554432` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.repair_attempts` | `6` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.repair_bounds.max_system_packages` | `256` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.repair_bounds.max_environment_vars` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.repair_bounds.max_dependency_restores` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.repair_bounds.max_reason_bytes` | `32768` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.repair_bounds.max_change_chars` | `256` | coverage | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_project_build/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

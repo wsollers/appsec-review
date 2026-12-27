@@ -205,7 +205,8 @@ owns shared workspace/recovery semantics.
 
 1. Require `iteration_request` in trusted orchestration metadata and resolve upstream `Artifact`
    inputs declared in `Job.consumes` (`ctx.inputs(...)` / `ctx.read_json_inputs(...)`) from
-   `jobs/<upstream>/*/current/out/<artifact>/` alongside the `build_controller` transaction record.
+   `jobs/<upstream>/*/current/out/<artifact>/`. The controller's claim is
+   `data/build/iterations/pending.json` in the run.
 2. Require `pending.json` to name this exact request. Reload the selected configuration layers
    and require their resolved hash to equal the frozen run; verify the target fingerprint in
    the launch path before starting the job.

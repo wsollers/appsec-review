@@ -37,9 +37,10 @@ tokens, metadata file count/bytes, inference candidate bytes, and the inference 
 one unit, the remaining unresolved candidates are recorded as `model_failure_bound` gaps instead of
 further calls). Configure a repository-host
 allowlist; model provider/name/reasoning/token/timeout/retry settings; and Scorecard HTTPS base URL,
-host allowlist, request count, response bytes, timeout, retry, repository-relative cache root,
-cache-lock timeout, and maximum cache age. The default maximum age is seven days, matching the
-upstream weekly scan cadence; operators may tune it centrally. Do not place these values in prompts.
+host allowlist, request count, response bytes, timeout and retry. The repository-relative cache
+root, cache-lock timeout and maximum cache age must also be present and valid, but the job does not
+use a Scorecard cache at present: every attempt fetches each repository again. Do not place these
+values in prompts.
 
 The accepted artifact is under the final task's run-owned directory. Verify it through
 `load_accepted_dependency_intelligence`; that reader checks the framework handoff, artifact hashes,
@@ -48,8 +49,7 @@ successful Scorecard JSON is stored below the Scorecard task and referenced by S
 HTTP error and malformed response bytes are also retained there when the client received them, so
 operators can distinguish service behavior from a missing request without trusting response text.
 The accepted document includes the deduplicated repository groups and `scorecard_metrics` with
-unique repository, cache-hit, and HTTP-request counts. A warm-cache rerun should normally report
-zero HTTP requests until entries exceed the configured maximum age.
+unique repository, cache-hit, and HTTP-request counts. The cache-hit count is always 0.
 
 Operational triage should group gaps by `dependency_id`:
 
@@ -58,8 +58,6 @@ Operational triage should group gaps by `dependency_id`:
 - no Scorecard/404: confirm the public repository identity and Scorecard availability;
 - rate limit/request failure: repair service capacity or connectivity and rerun;
 - malformed response: retain the exact response hash and investigate API compatibility;
-- cache invalid/write failure: inspect `data/feeds/openssf-scorecard`; the run may still contain a
-  fresh remote response, but the cache failure remains an explicit operational gap;
 - repository bound: review the deduplicated repository count before increasing the central bound;
 - model unavailable/failure: the deterministic candidate remains usable, but repository coverage
   is incomplete. A `model_failure` gap carries `failure_class` (`empty_reply`, `no_json_object`,
@@ -245,9 +243,9 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.max_bytes_per_file` | `524288` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_call_sites_per_advisory` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_osv_candidates_per_package` | `500` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_source_files` | `2000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_source_files` | `500000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.metadata_bytes_per_file` | `1048576` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.metadata_file_limit` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.metadata_file_limit` | `100000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.max_input_tokens` | `32000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.max_output_tokens` | `16000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model.retries` | `1` | coverage | integer >=0; exact parser/cross-field bounds† |
@@ -256,7 +254,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.native_advisory_lookup.match_limit` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.native_advisory_lookup.rows_per_component` | `512` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.native_candidate_limit` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.native_evidence_limit` | `50000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.native_evidence_limit` | `200000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.native_evidence_per_candidate` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.native_field_bytes` | `4096` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.native_inference.batch_candidates` | `10` | coverage | positive integer; exact parser/cross-field bounds† |
@@ -269,7 +267,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.native_inference.max_payload_bytes` | `98304` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.native_inference.source_bytes_limit` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.native_path_chars` | `512` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.native_root_limit` | `2048` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.native_root_limit` | `200000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.native_source_bytes_limit` | `67108864` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.repository_limit` | `100000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.sbom_conversion_timeout_seconds` | `120` | execution | positive integer; exact parser/cross-field bounds† |

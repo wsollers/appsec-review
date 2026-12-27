@@ -178,11 +178,12 @@ appsec-review plan-resume --run-id <run-id> --target targets/appsec-multi-vuln
 appsec-review resume --run-id <run-id> --target targets/appsec-multi-vuln
 ```
 
-Each applicable tool publishes an immutable task checkpoint keyed by target fingerprint, catalog
-handoff, relevant cataloged file hashes, job/task settings, image ID, rules/database inputs, parser,
-and validator. A failed retry reuses unrelated successful tool checkpoints and reruns the failed tool
-plus index/handoff publication. The run-wide claim lock and per-tool checkpoint locks prevent
-duplicate concurrent execution. Central and task events continue to use the Wave 1 logging API.
+Each applicable tool writes a task checkpoint inside its own attempt, keyed by target fingerprint,
+catalog handoff, relevant cataloged file hashes, job/task settings, image ID, rules/database inputs,
+parser, and validator. The checkpoint is not carried into another attempt: a new attempt runs every
+configured scanner again (see
+[resume and invalidation](job_evidence_collection.md#resume-and-invalidation)). Central and task
+events continue to use the Wave 1 logging API.
 
 CodeQL, native/IR/CPG analysis, language builds, produced-artifact analysis, and post-build
 assessment are separate jobs with their own accepted handoffs; they are not capabilities of

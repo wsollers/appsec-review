@@ -89,7 +89,9 @@ and response classification with [intake](../../src/appsec_review/jobs/job_revie
    availability callback is not wired.
 2. Read and hash-verify the frozen resolved configuration. Traverse registered jobs' nested
    settings for provider/model pairs; omit pending jobs. Mark a pair required when an enabled
-   job has an enabled setting. A pair shared with a disabled setting remains required.
+   job has an enabled setting. A pair shared with a disabled setting remains required. When a
+   required pair uses the provider that the refusal fallback serves, also check each model in
+   `[inference].refusal_fallback_models`; those not already required are non-required.
 3. Group all pairs by provider and call the availability callback once per provider with sorted,
    distinct model names and the configured timeout.
 4. Write `model-connectivity.json` and completion counts. Missing or non-true availability is

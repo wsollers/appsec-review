@@ -13,8 +13,8 @@ after `job_artifact_indexing`, `job_cpp_symbol_index`, and `job_tree_sitter_ast`
 `job_target_catalog`, `job_language_build`, `job_cpp_compiled_analysis`, and
 `job_evidence_collection` outputs, without waiting on unconsumed `job_clang_static_analysis`,
 `job_debug_symbol_indexing`, `job_artifact_security_analysis`, `job_post_build_security_assessment`,
-or `job_change_context_analysis`), with `concurrency = 4` (`4x` parallel `codeql.export` and scope
-execution) in Dagster's `wave1_review`. The job never
+or `job_change_context_analysis`), in Dagster's `wave1_review`. Up to `settings.concurrency` (4 in the
+base recipe) database, query and export actions run at once. The job never
 discovers a second target snapshot: it plans from declared `Job.consumes` `Artifact` inputs
 (`src/appsec_review/jobs/artifacts.py`, including `BUILD_WORKSPACES` with `kind="dir"`) and
 verifies every source hash before use. The shared implementation lives in `src/appsec_review/codeql/`
@@ -261,8 +261,11 @@ Go, C# and Rust also run independently hash-pinned `security-extended` profiles 
 under `languages.<language>.additional_queries` and present with the same suite hash in
 `containers/tools/codeql/assets.lock.json`), and C/C++ runs the discovered `cert-cpp` custom
 profile. The C/C++ default profile uses
-`cpp-code-scanning.qls`, while the custom profile uses `cert-cpp-default.qls`. Database identities exclude all query inputs, so a query-suite change reuses a verified database
-while a build recipe, dependency, environment, extractor, source, or runtime change invalidates it.
+`cpp-code-scanning.qls`, while the custom profile uses `cert-cpp-default.qls`. Database identities
+exclude all query inputs, so a query-suite change leaves a verified database valid, while a build
+recipe, dependency, environment, extractor, source, or runtime change invalidates it. Checkpoints
+belong to one attempt: a new attempt creates its databases again unless the predecessor path below
+supplies them.
 Each scope publishes its database as an immutable zero-copy `CODEQL_DATABASE` (`codeql_database`,
 `kind="dir"`, `appsec-review/codeql-database-dir/1`) directory clump under
 `jobs/job_codeql_analysis/<scope_instance>/current/out/codeql_database/database`, without per-file
@@ -349,7 +352,10 @@ coverage checks, receipts and outputs are the same as with the Linux image. Each
 into a new container with no internet access and the results are copied back; the container is then removed.
 
 It covers databases imported from a Windows build, databases that need no build (for example Python and
-JavaScript), the tool inventory, all query sets, and graph export with its query compilation. A scope that
+JavaScript), the tool inventory, all query sets, and graph export with its query compilation. A database
+captured by a Windows build script of `job_project_build` is imported without further settings; other
+finished databases are listed under `settings.external_databases`
+([declaration](job_project_build.md#windows-build-script-declarations-and-imported-codeql-runs)). A scope that
 replays a captured Linux build stays on the Linux image, because its compiler runs there. The Linux image is
 therefore still required.
 
@@ -387,9 +393,10 @@ makes its query profiles eligible; its export waits for that scope's query norma
 can include their observations as seeds. Other scopes need not finish first. With global execution
 safety inactive, an export admission timeout records a scoped failed export and retains usable
 SARIF results. Active fail-stop and cancellation still propagate instead of publishing a fallback.
-The job-level topology is planning, ready-scope execution, then acceptance. Resource admission
-still applies; [current conservative limits](performance-assurance.md#scheduling-and-limits)
-do not permit two ordinary actions to overlap. Its design is
+The job-level topology is planning, ready-scope execution, then acceptance. An action starts only when
+its CPU, memory and staging space can be [reserved](performance-assurance.md#scheduling-and-limits), so
+fewer than `settings.concurrency` may run. An action in the Windows container reserves only the transfer
+on the Linux side. Its design is
 [code-graph precomputation](../architecture/code-graph-precomputation.md) section 7. C/C++, C#,
 Go, Java/Kotlin, JavaScript/TypeScript, Python, Ruby and Rust have pinned packs. Every other
 language (Swift, Actions, and any language without a pin) records the export disposition
@@ -402,7 +409,7 @@ Configuration lives in `appsec-review.toml`:
 
 - `[jobs.job_codeql_analysis.settings.export_queries]` sets `enabled`, `row_limit` (rows decoded
   per export query), `max_bytes` (total export bytes per scope) and `timeout_seconds` (the runner
-  `export` action). The defaults equal the `GraphSettings` contract: 200000, 268435456 and 1800.
+  `export` action). The base recipe sets 200000, 268435456 and 7200.
 - `[[jobs.job_codeql_analysis.settings.languages.<language>.export_queries]]` must equal
   `export_query_packs.<language>` in `containers/tools/codeql/assets.lock.json` field for field.
   At most one pack is allowed per language. `cpp`, `csharp`, `go`, `java`, `javascript`, `python`,
@@ -413,8 +420,8 @@ Configuration lives in `appsec-review.toml`:
   the supplied lock, pack tree, suite or runner. Relevant operator release declarations determine
   reuse, and missing declarations disable it.
 
-For each exportable scope, the job stages lightweight scratch under
-`data/codeql/scopes/<scope-id>/export/` and passes the scope's immutable `CODEQL_DATABASE`
+For each exportable scope, the job stages lightweight scratch under `scopes/<scope-id>/export/` in the
+execution step's folder of the attempt and passes the scope's immutable `CODEQL_DATABASE`
 (`codeql_database`, `kind="dir"`) directory as `database_source`. `_stage_readonly_database_mounts`
 bind-mounts `src.zip` and `db-<lang>/default/*` relations read-only into the container scratch
 wrapper (with a writable `cache/` directory, never copying the database tree),
@@ -441,7 +448,7 @@ Raw exports are the `codeql_graph_export` dataset (`artifact_only`). Their rows 
 internal ids and are never served; `job_code_graph_index` normalizes them. Consumers find them in
 the accepted handoff in three places:
 
-- `outputs["execution.scopes"].graph_export_artifact` points to `artifacts/codeql/graph-exports.json`
+- `outputs["execution.scopes"].graph_export_artifact` points to the attempt's `out/codeql_graph_export/graph-exports.json`
   (`appsec-review/codeql-graph-exports/1`), with one record per scope. The handoff preserves this
   reference and binds its path and SHA-256 in `artifacts`. Readers also accept the legacy
   `outputs["export.scopes"].artifact` reference.
@@ -510,9 +517,8 @@ project, the database and the scope.
 - **`compile` action.** `codeql_runner.py compile` compiles the whole pack with
   `codeql query compile --threads` into the cache and writes nothing else. It has its own
   timeout, CPU and memory limits (`compile_timeout_seconds` 3600, `compile_threads` 8,
-  `compile_ram_mb` 8192 in `[codeql_analysis.export_queries]`) so a cold compile does not consume
-  the export timeout or the two-thread evaluation cap. These settings do not enter the export
-  identity.
+  `compile_ram_mb` 8192 in `[jobs.job_codeql_analysis.settings.export_queries]`) so a cold compile does
+  not consume the export timeout. These settings do not enter the export identity.
 - **Job behaviour.** `job_codeql_analysis` runs the `compile` action once per pack identity per
   process (per-key lock, in-memory memo) before the first export action. A compile that fails or
   times out makes that export `FAILED` with a named gap; it is never read as "no flows".
@@ -831,22 +837,22 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.concurrency` | `2` | execution | 1..16 |
-| `settings.database_timeout_seconds` | `1800` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.concurrency` | `4` | execution | 1..16 |
+| `settings.database_timeout_seconds` | `7200` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.export_queries.compile_ram_mb` | `8192` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.export_queries.compile_threads` | `8` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.export_queries.compile_timeout_seconds` | `3600` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.export_queries.max_bytes` | `268435456` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.export_queries.row_limit` | `200000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.export_queries.timeout_seconds` | `1800` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.export_queries.timeout_seconds` | `7200` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.inventory_timeout_seconds` | `300` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.minimum_codeql_query_level` | `HIGH` (not in the base recipe) | coverage | `CRITICAL`, `HIGH`, `MEDIUM`, `LOW` or `ALL` |
 | `settings.output_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.query_timeout_seconds` | `1800` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.ram_mb` | `4096` | execution | >=2048 MiB |
+| `settings.query_timeout_seconds` | `14400` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.ram_mb` | `8192` | execution | >=2048 MiB |
 | `settings.result_limit` | `100000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.sarif_bytes_limit` | `268435456` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.threads` | `2` | execution | 1..32 |
+| `settings.threads` | `4` | execution | 1..32 |
 
 † The [executing job/parser](../../src/appsec_review/config/codeql.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

@@ -13,7 +13,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 
 What did the admitted build units actually execute and produce, with what source, toolchain,
 capture and product dependencies? Language-build publishes verified receipts and build indices,
-reusing project-owned native/Unity executions where appropriate. It refuses to call a successful
+reusing project-owned native, Unity and Windows build-script executions where appropriate. It refuses to call a successful
 driver exit complete compiler capture, an existing file a newly built output, or a compiled
 artifact proof of runtime shipment, reachability or security.
 
@@ -275,7 +275,7 @@ than redefined here.
    settings. Shared envelope/identity errors are hard failures, not missing family coverage.
 2. Select Wasm output producers from configured rules rather than equating output format with
    source language. Other family selections exclude those Wasm-routed dispatches.
-3. Retain native/project-owned and Unity engine receipts, unavailable upstream units and
+3. Retain project-owned native, Unity engine and Windows build-script receipts, unavailable upstream units and
    explicit platform/policy dispositions. Validate accepted Go/Rust and other family-specific
    recipe requirements; do not silently omit a planned unit whose preparation failed.
 4. Record processing applicability and any unmatched configured Wasm producer reason.
@@ -283,7 +283,10 @@ than redefined here.
 ### `execute`
 
 1. In the admitted iterative path, collect the controller's receipts by output family and add
-   the one-time Unity receipts. Do not rebuild after `iterations.dispatch`.
+   the one-time Unity and Windows build-script receipts. For a successful Windows script, hash its
+   products again and bind them to a new workspace manifest under
+   `out/build_workspaces/<build-unit-id>/windows_script/`; the sealed project-build receipt is not
+   changed. Do not rebuild after `iterations.dispatch`.
 2. Carry both receipt gaps and delivery gaps into the family result. A family with no receipts
    is `NOT_APPLICABLE`; a failed planned unit remains a named receipt, not an absent lane.
 3. Return per-family counts and statuses. The retained non-iterative implementation is not
@@ -315,7 +318,7 @@ flowchart LR
   transaction -->|"admitted Windows native unit"| msvc["Isolated MSBuild + cl.exe"]
   msvc -->|"verified x64 PE/PDB; incomplete command capture"| receipts
   msvc -->|"private MSBuild binlog"| protected
-  owned["project-owned native / Unity receipts"] --> load["load"]
+  owned["project-owned native / Unity / Windows script receipts"] --> load["load"]
   prepared --> load
   controller --> load
   load --> execute["execute"]

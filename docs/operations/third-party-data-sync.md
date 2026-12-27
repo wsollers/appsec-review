@@ -472,7 +472,7 @@ Two deliberately different metadata scopes exist:
   evidence for a particular review execution. Its contents are ignored by Git.
 - `runs/<yyyy-mm-dd-####>/` is immutable-by-convention execution evidence. The resolved TOML copy is
   under `data/configuration/`; job and per-task status/results are under
-  `data/jobs/job_third_party_data_sync/attempts/<attempt-id>/`. These receipts bind the exact feed
+  `jobs/job_third_party_data_sync/default/attempt_<NNNN>/`. These receipts bind the exact feed
   identities and errors observed by that execution. They are the source for later orchestration UI
   display and audit, not the mutable host metadata pointers.
 

@@ -49,8 +49,9 @@ Do not rename opaque data to resemble a text report. `gmon.out`, pprof protobuf,
 
 ## Results and gaps
 
-The accepted summary is beneath the attempt's `artifacts/profile-data/` directory, while immutable
-analysis shards and the composed manifest are beneath `data/indices/`. Use the accepted loader for
+The accepted summary (`accepted-profile-data.json`) and the composed `index-manifest.json` are in the
+attempt's `out/profile_data_handoff/`; the immutable analysis shards are in `out/profile_data/`. A
+shard of the last accepted attempt with the same fingerprint is reused. Use the accepted loader for
 programmatic access. A successful parse does not assert that the workload was representative.
 For bounded indexed access use `query_engineering_signals signal_family=profile`, optionally with
 an exact reported source `path`. Returned profile rows remain artifact-backed context, not verified
@@ -100,7 +101,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
 | `settings.bounds.max_artifact_bytes` | `33554432` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.bounds.max_artifacts` | `256` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_artifacts` | `50000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_frames_per_sample` | `256` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_line_bytes` | `65536` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_rows_per_artifact` | `250000` | coverage | positive integer; exact parser/cross-field bounds† |

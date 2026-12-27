@@ -136,11 +136,12 @@ flowchart LR
 
 ### `discover`
 
-1. In `discover.formalization_package`, resolve `source_files`, `target_documents`, and
-   `catalog_documents` from `job_target_catalog` via `JobContext` consumer helpers
-   (`ctx.inputs(...)`, `ctx.sqlite_inputs(...)`, `ctx.read_json_inputs(...)`) and inspect the
-   immutable target snapshot for `<formalization_subdir>/<lake_subdir>/` (`lakefile.lean` or
-   `lakefile.toml` plus `lean-toolchain`).
+1. In `discover.formalization_package`, inspect the target checkout for a Lake package: a regular
+   `lakefile.toml` or `lakefile.lean` in `<formalization_subdir>/<lake_subdir>/`, otherwise directly
+   in `<formalization_subdir>/`. `lean-toolchain` is recorded when present and is not required. The
+   declared upstream inputs order and bind the job; its steps do not read them. A symlinked or
+   escaping `formalization` directory and an unreadable lakefile are gaps, not "not applicable".
+   `enabled = false` gives `NOT_APPLICABLE`. Invalid settings fall back to the defaults with a gap.
 2. Record package metadata (`formalization_present`, `formalization_root`, `lake_package_dir`,
    `toolchain`, `package_name`, and Lake target `roots`) in the attempt step state, short-circuiting
    downstream container work cleanly when no `formalization/` package exists.
@@ -163,22 +164,28 @@ flowchart LR
 1. In `build.replay_and_audit`, stage the formalization sources into an isolated attempt scratch
    workspace and execute `lake build` inside `tool-lean` (`LeanContainerRunner` with
    `--network none`, `--read-only`, `--cpus 2`, `LEAN_NUM_THREADS=2`, `--memory 4g`,
-   `--memory-swap 4g`, `-DwarningAsError=true`, `-M 3072`, `-T 200000`, `LAKE_NO_CACHE=true`),
-   retaining container stdout, stderr, and `appsec-review/container-execution/1` receipts under
-   `out/lean_formalization_tool_io/`.
-2. Replay built `.olean` modules through fresh `leanchecker` (`require_leanchecker = true`), audit
-   exported declarations with `#print axioms` (`parse_print_axioms` rejecting `sorryAx`,
-   `Lean.ofReduceBool`, and `Lean.trustCompiler`), and verify up to `max_negative_controls = 32`
-   negative-control files to confirm unsound statements are rejected.
-3. Publish compiled `.lake/build` `.olean` and `.ilean` artifacts into `out/lean_build_cache/` so
-   downstream obligation checks reuse verified pre-compiled target modules offline.
+   `--memory-swap 4g`, `LAKE_NO_CACHE=true`). The copy is limited to 2,048 files, 8 MiB per file and
+   64 MiB in total, and rejects symlinks. The axiom audit and the negative controls also run `lean`
+   with `-DwarningAsError=true -M 3072 -T 200000`. Each command keeps its receipt, stdout and stderr
+   under `out/lean_formalization_tool_io/` in `01_lake_build/`, `02_leanchecker/`,
+   `03_axiom_audit/` and `04_negative_<nn>_<name>/`. A failed `lake build` ends the unit.
+2. Replay built `.olean` modules through fresh `leanchecker` (`require_leanchecker = true`). Audit
+   every exported `theorem` and `lemma` with `#print axioms`: any axiom other than `propext`,
+   `Classical.choice` and `Quot.sound` fails the audit, and so does `native_decide` or `bv_decide` in
+   the sources. Then check up to `max_negative_controls = 32` files in
+   `<formalization_subdir>/counterexamples/*.lean`. Each one must compile and use no forbidden axiom
+   or tactic.
+3. When the build, `leanchecker`, the audit and all negative controls pass without a gap, copy the
+   Lake package including `.lake/build` into `out/lean_build_cache/` so downstream obligation checks
+   can reuse the compiled target modules offline.
 
 ### `acceptance`
 
 1. In `acceptance.publish_handoff`, reconcile `excerpt_checks`, `build_verified`,
    `leanchecker_verified`, `axiom_audit`, `negative_controls`, and `cache_published` into
    `out/lean_formalization_summary/lean-formalization-summary.json` and validate against
-   `appsec-review/lean-formalization-summary/1`.
+   `appsec-review/lean-formalization-summary/1`. `cache_published` is true only when the summary is
+   `verified`, so an excerpt mismatch makes it false even when the cache files exist.
 2. Under the 3-layer non-halting fault barrier (`wrap_non_halting_unit`, `wrap_non_halting_job`,
    `strict_gaps = False`), convert any missing image, excerpt mismatch, build/replay failure,
    timeout, OOM (`exit 137`), or unexpected Python fault into bounded `appsec-review/producer-gap/1`
@@ -216,16 +223,20 @@ records to `gaps.jsonl` and resolve the instance to `ProducerStatus.COMPLETED_WI
 zero gaps:
 
 - **Missing or unsigned `tool-lean` image:** `LeanContainerRunner` catches `ImageUnavailableError`
-  and `SignatureVerificationError`, records gap code `producer_reported_gap` (`category = "tool_unavailable"`),
-  sets `cache_published = false`, and publishes a valid `degraded` summary.
+  and `SignatureVerificationError`, records gap code `producer_reported_gap`
+  (`category = "image_unavailable"`, text `lake build failed (image_unavailable): …`), sets `cache_published = false`, and publishes a valid `degraded` summary.
 - **Excerpt SHA-256 drift or missing source files:** Recorded in `excerpt_checks.mismatched` and
   `excerpt_checks.missing_files` with per-file `excerpt_verified = false` in
   `lean_formalization_coverage`, preventing downstream safety theorems on drifted files from
-  claiming `SOURCE_PROPERTY_PROVEN`.
+  claiming `SOURCE_PROPERTY_PROVEN`. Each is also a gap, as are unreadable `check` lines and entries
+  over `max_source_excerpt_files`.
 - **Compilation, `leanchecker`, negative-control, or forbidden-axiom failures:** Nonzero `lake` or
-  `leanchecker` exits, unexpected negative-control acceptance, or forbidden axioms (`sorryAx`,
-  `Lean.ofReduceBool`, `Lean.trustCompiler`) mark `status = "degraded"` and record explicit gaps.
-- **Resource ceiling exhaustion:** Container timeouts (`exit 124`) or 4 GiB memory-cap OOM kills
+  `leanchecker` exits, a negative control that does not compile or uses a forbidden axiom or tactic,
+  and forbidden axioms (for example `sorryAx`, `Lean.ofReduceBool`, `Lean.trustCompiler`) mark
+  `status = "degraded"` and record explicit gaps.
+- **Resource ceiling exhaustion:** The time limit is the tool's own 600 seconds in
+  [`tool.toml`](../../containers/tools/lean/tool.toml); this job does not pass
+  `command_timeout_seconds` to the container. Container timeouts (`exit 124`) or 4 GiB memory-cap OOM kills
   (`exit 137`) stay isolated inside `docker run --rm` and record bounded gap diagnostics alongside
   their container execution receipts.
 
