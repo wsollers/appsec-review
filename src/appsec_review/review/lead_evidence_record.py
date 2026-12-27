@@ -27,6 +27,7 @@ _NAMED_IDS = frozenset({"advisory_id", "check_id", "cve_id", "cve_ids", "rule_id
 _BOOKKEEPING = re.compile(r"(?:^|_)(?:sha256|digest|identity|identities|ids?|schema|ms|bytes)$"
                           r"|^(?:common|observation|provenance)")
 _RATING = re.compile(r"severity|cvss|priority|(?:^|_)scores?(?:_|$)", re.IGNORECASE)
+_RATING_TAG = re.compile(r"external/cert/(?!id/)", re.IGNORECASE)      # its severity, priority and level
 _RANGE = re.compile(r"version|range|fixed", re.IGNORECASE)
 
 
@@ -40,6 +41,7 @@ def _bounded(value: Any, depth: int = 0) -> Any:
                 if (key in _NAMED_IDS or not (_BOOKKEEPING.search(str(key)) or _RATING.search(str(key))))
                 and (kept := _bounded(item, depth + 1)) not in (None, "", [], {})}
     if isinstance(value, Sequence):
+        value = [item for item in value if not (isinstance(item, str) and _RATING_TAG.match(item))]
         kept = [item for item in (_bounded(item, depth + 1) for item in value[:MAX_ITEMS])
                 if item not in (None, "", [], {})]
         return [*kept, f"... {len(value) - MAX_ITEMS} more"] if len(value) > MAX_ITEMS else kept

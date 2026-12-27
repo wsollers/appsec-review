@@ -433,7 +433,8 @@ is vetted. A range whose upper end lies below its lower end is an invalid answer
   counts as unscored.
 - When a tool reported the issue as critical or high, or its CWE usually has that impact, the other model is asked in a
   second conversation that doesn't mention the first one. The higher rating counts. Without a second answer the issue is
-  unscored. In the first check of the leads, "does not look real" needs a second answer under the same condition.
+  unscored. In the first check of the leads, "does not look real" needs a second answer under the same condition, and
+  a high severity that CERT gives the lead's rule asks for one too.
 - An issue known to be exploited (KEV) is never rated below high.
 - A score with the basis `cvss`, the published score of a known library vulnerability, stands without cited lines and
   without a second answer.

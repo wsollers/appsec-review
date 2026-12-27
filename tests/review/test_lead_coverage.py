@@ -327,7 +327,8 @@ def tagged_run(tmp_path_factory):
             ("overflow", 4, "cpp/integer-multiplication-cast-to-long", ["security", "external/cwe/cwe-190"]),
             ("freed", 4, "cpp/cert/do-not-access-freed-memory",
              ["external/cert/id/mem50-cpp", "external/cert/severity/high", "external/cert/obligation/rule"]),
-            ("both", 9, "cpp/both", ["external/cwe/cwe-457", "external/cert/id/mem50-cpp"]),
+            ("both", 9, "cpp/both", ["external/cwe/cwe-457", "external/cert/id/mem50-cpp",
+                                     "external/cert/severity/low"]),
             ("no-guideline", 10, "cpp/cert/range-check-string-element-access", ["external/cert/id/str53-cpp"])):
         identity = LogicalIdentity.derive(EntityKind.TOOL_OBSERVATION, SNAPSHOT, {"tagged": key})
         ids[key] = identity.value
@@ -360,6 +361,9 @@ def test_a_codeql_lead_takes_its_cwe_from_the_rule_tags_or_from_its_cert_rule(ta
         "no-guideline": ((), ()),
     }
     assert collection.cert_rules_without_cwe == {"cert-cpp:str53-cpp": 1}
+    assert {key: leads[identity].cert_severity for key, identity in ids.items()} == {
+        "overflow": None, "freed": "high", "both": "low", "no-guideline": None}
+    assert {leads[identity].reported_severity for identity in ids.values()} == {"unknown"}    # not CERT's
 
 
 def test_codeql_leads_with_different_weaknesses_on_one_line_are_not_grouped(tagged_run) -> None:

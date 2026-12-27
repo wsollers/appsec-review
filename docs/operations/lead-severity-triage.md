@@ -135,10 +135,11 @@ set a lead aside (`review/issue_scores.py`, shared with the
 [score of the candidate issues](../architecture/inference-security-review.md#score-before-vetting)):
 
 - It names source lines that were shown. Otherwise the lead is asked about once more and then counts as unrated.
-- When a tool reported the lead as critical or high, or its CWE usually has that impact, the other model is asked in
-  a second conversation that doesn't mention the first one. The higher rating counts, and it is enough when one of
-  the two names lines. Without a second answer the lead is unrated. The CWE's impact is the worst one of all the
-  lead's CWEs; a lead without a CWE is protected only by the severity that the tool reported.
+- When a tool reported the lead as critical or high, or its CWE usually has that impact, or its rule has the tag
+  `external/cert/severity/high`, the other model is asked in a second conversation that doesn't mention the first
+  one. The higher rating counts, and it is enough when one of the two names lines. Without a second answer the lead
+  is unrated. The CWE's impact is the worst one of all the lead's CWEs. The CERT tag rates the rule in general, so it
+  is not used as the lead's reported severity and not shown to the model.
 - A KEV-listed lead is never rated below high.
 - A known library vulnerability is rated by its published CVSS score, without a model. Without a usable score it is
   unrated. The two rules on cited lines and on a second answer don't apply to it.
@@ -147,9 +148,9 @@ set a lead aside (`review/issue_scores.py`, shared with the
 
 An admitted lead never loses its package because the model doubts the report; only the rating can do that.
 
-A lead that admission leaves out and that doesn't look real stays out whatever its rating is. When a tool or the CWE
-says critical or high (for a library vulnerability its CVSS score), that takes the same answer from a second
-conversation, asked like the one about a low rating. The row's `not_real` holds the outcome and the other answer:
+A lead that admission leaves out and that doesn't look real stays out whatever its rating is. When a tool, the CWE or
+the CERT tag says critical or high (for a library vulnerability its CVSS score), that takes the same answer from a
+second conversation, asked like the one about a low rating. The row's `not_real` holds the outcome and the other answer:
 
 - `confirmed`: both say so, and the lead stays out.
 - `disputed`: the second answer is another one. The lead goes on with that answer, and the higher of the two ratings
@@ -192,7 +193,8 @@ decision, admitted or not, leave the job `COMPLETED_WITH_GAPS`. The block's `est
 call and also goes to the run log (`INFERENCE_REVIEW_FIRST_CHECK_ESTIMATED`); `counts` holds the leads per severity
 (`score_*`), the leads without a rating per cause (`score_unscored_<cause>`), the second opinions asked for and the
 outcomes of `not_real` (`not_real_confirmed`, `not_real_disputed`, `not_real_missing`). `sources` has the same per
-scanner: leads, rated, unscored and why, second opinions, and how many of them changed what happens. Model calls, tokens and cost appear under the task
+scanner: leads, rated, unscored and why, second opinions, how many of them changed what happens, and how many only the
+CERT tag asked for (`second_opinions_by_cert_severity`). Model calls, tokens and cost appear under the task
 `lead_first_check`, apart from the severity turns.
 
 The run-owned `lead-triage.json` artifact records every deterministic decision, bounded model batch,

@@ -40,7 +40,7 @@ from appsec_review.retrieval.observations import (
     RECORD_KIND_FINDING, RECORD_KIND_SUMMARY, SEVERITY_ORDER, SEVERITY_RULE, classify, normalize_reported_severity,
     rule_of, scanner_of,
 )
-from appsec_review.retrieval.rule_tags import cert_rules, property_cwes
+from appsec_review.retrieval.rule_tags import cert_rules, cert_severity, property_cwes
 from appsec_review.review import advisories as advisory_reference
 from appsec_review.review.cert_weaknesses import cwes_for_cert
 from appsec_review.review.dispositions import EXCLUDED_DISPOSITIONS, FIRST_PARTY
@@ -340,6 +340,8 @@ class Lead:
     first_check: str | None = None      # one of FIRST_CHECK_STATES; None when no first check ran
     # The members of ``rule_cwe`` the scanner did not state: the reference map gives them for its CERT rule.
     mapped_cwe: tuple[str, ...] = ()
+    # What CERT says about the rule in general. Not a severity of this finding: it only asks for a second opinion.
+    cert_severity: str | None = None
 
     @property
     def effective_severity(self) -> str:
@@ -1087,6 +1089,7 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                 duplicate_of=state.get("duplicate_of") if isinstance(state.get("duplicate_of"), str) else None,
                 flow_ids=tuple(sorted(str(item) for item in state.get("flow_ids") or ())),
                 related=related, advisory=context, mapped_cwe=mapped_cwe,
+                cert_severity=cert_severity(payload) if family in {"source_sast", "codeql"} else None,
                 coverage_gaps=tuple(ScopeGap(scanner_of(payload), row["identity"], "partial", gap)
                                     for gap in payload.get("gaps", ()) if isinstance(gap, str) and gap),
                 package_hint=(

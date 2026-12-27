@@ -68,12 +68,13 @@ def rating_of(severity: str, ceiling: str | None, *, known_exploited: bool = Fal
     return ends[1], ends[0]
 
 
-def needs_second_opinion(reported: object, usual_impact: object = None) -> bool:
+def needs_second_opinion(reported: object, usual_impact: object = None, cert_severity: object = None) -> bool:
     """Whether one answer is not enough to rate an issue below the setting.
 
-    That is so when a tool reported it as critical or high, or when its weakness type usually has that impact.
+    That is so when a tool reported it as critical or high, when its weakness type usually has that impact, or when
+    CERT gives the rule that found it a high severity.
     """
-    return bool(SERIOUS & {severity_level(reported), severity_level(usual_impact)})
+    return bool(SERIOUS & {severity_level(level) for level in (reported, usual_impact, cert_severity)})
 
 
 def higher(first: PreVettingScore, second: PreVettingScore) -> PreVettingScore:
@@ -96,7 +97,8 @@ def with_second_opinion(first: PreVettingScore, second: PreVettingScore, vetting
 
 
 def settled(score: PreVettingScore, vetting: VettingSettings, *, reported: object = None,
-            usual_impact: object = None, known_exploited: bool = False) -> PreVettingScore:
+            usual_impact: object = None, cert_severity: object = None, known_exploited: bool = False
+            ) -> PreVettingScore:
     """The score as it may be used.
 
     Every score: what is known to be exploited is never rated below high. Only a model's score, when it does not reach
@@ -114,7 +116,7 @@ def settled(score: PreVettingScore, vetting: VettingSettings, *, reported: objec
     if not score.lines:
         return unscored(score, f"rated {ceiling} without a source line that backs the rating: {score.reason}",
                         cause=NO_LINE)
-    if needs_second_opinion(reported, usual_impact) and score.second_opinion is None:
+    if needs_second_opinion(reported, usual_impact, cert_severity) and score.second_opinion is None:
         return unscored(score, f"rated {ceiling}, but the second opinion that this needs is missing",
                         second_opinion=MISSING, cause=NO_SECOND_OPINION)
     return score

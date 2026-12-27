@@ -812,6 +812,7 @@ RECORDS = (
     {"identity": "adv", "payload": {
         "package_name": "parcelkit", "package_version": "2.1.3", "raw_sha256": "c" * 64, "provenance": {"tool": "x"},
         "severity_hint": "high", "cvss_score": 7.5,
+        "rule": {"properties": {"tags": ["correctness", "external/cert/severity/high"]}},
         "matched_row": {"versionEndExcluding": "2.4.0"}}},
     {"identity": "adv-other", "kind": "tool_observation", "name": "CVE-2099-0001", "payload": {
         "package_name": "ParcelKit", "description": "A long label overflows the parser."}},
@@ -831,7 +832,8 @@ def test_a_dependency_lead_without_source_is_judged_from_its_record_and_admitted
     assert look.record["usage"] == {
         "reachability": "package_imported", "imports_or_calls": ["parcel.h"], "source_files": 1}
     assert look.record["scanner_record"] == {
-        "package_name": "parcelkit", "package_version": "2.1.3", "matched_row": {"versionEndExcluding": "2.4.0"}}
+        "package_name": "parcelkit", "package_version": "2.1.3", "matched_row": {"versionEndExcluding": "2.4.0"},
+        "rule": {"properties": {"tags": ["correctness"]}}}
 
     seen = []
 
@@ -1117,6 +1119,32 @@ def test_one_answer_is_enough_when_nothing_serious_was_reported_or_the_lead_goes
 
     assert _states(outcome)["lead"].startswith("does_not_look_real")
     assert len(model.asked) == calls and outcome.document["counts"]["not_real_confirmed"] == calls - 1
+
+
+@pytest.mark.parametrize("answer", ["looks_real", "does_not_look_real"])
+@pytest.mark.parametrize("cert_severity, asked", [("high", 2), ("medium", 1), (None, 1)])
+def test_a_high_cert_severity_asks_for_a_second_opinion_on_a_codeql_lead_without_a_cwe(
+        answer, cert_severity, asked) -> None:
+    lead = replace(_lead("lead", "medium"), family="codeql", scanner="tool-codeql",
+                   rule_id="cpp/cert/rule", rule_cwe=(), cert_severity=cert_severity)
+    model = _Model(lambda *_args: answer, lambda *_args: "medium")
+
+    outcome = _run([lead], model, vetting=VETTED)
+
+    row, source = _rows(outcome)["lead"], outcome.document["sources"]["tool-codeql"]
+    assert row["state"] == ("rated_below_vetting" if answer == "looks_real" else answer)
+    assert len(model.asked) == asked
+    assert (outcome.document["estimate"]["second_opinions_at_most"] == source["second_opinions"]
+            == source["second_opinions_by_cert_severity"] == asked - 1)
+    assert "cert/severity" not in str([request.task_input for request in model.requests])
+
+
+def test_the_cert_severity_is_not_counted_where_the_tool_reported_the_lead_as_high() -> None:
+    outcome = _run([replace(_lead("lead", "high"), cert_severity="high")],
+                   _Model(YES, lambda *_args: "medium"), vetting=VETTED)
+
+    source = outcome.document["sources"]["tool-semgrep"]
+    assert (source["second_opinions"], source["second_opinions_by_cert_severity"]) == (1, 0)
 
 
 def test_a_library_vulnerability_with_a_high_score_is_not_called_unreal_by_one_answer(monkeypatch) -> None:

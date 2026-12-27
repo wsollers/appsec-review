@@ -52,7 +52,7 @@ from dataclasses import dataclass, field, replace
 import json
 import threading
 import time
-from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
+from typing import Any, Callable, Collection, Iterable, Mapping, Protocol, Sequence
 
 from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings, severity_level
 from appsec_review.inference.cyber_filter import CYBER_FILTER_CODES
@@ -759,6 +759,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
     reported = {lead_id: _worst([*(lead.reported_severity for lead in group),
                                  *(library[lead.observation_id].ceiling for lead in group
                                    if lead.observation_id in library)]) for lead_id, group in members.items()}
+    cert = {lead_id: _worst(lead.cert_severity for lead in group) for lead_id, group in members.items()}
     # Where "does not look real" keeps a lead out, so that a serious report needs that answer twice.
     rejecting = {lead_id for lead_id, group in members.items() if rates and not settings.admit_not_real
                  and any(lead.observation_id not in admitted for lead in group)}
@@ -778,7 +779,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
     def announce(stored: int, calls: int) -> None:
         opinions = sum(1 for lead_id, entry in first.items()
                        if (len(entry.unused_ratings) < len(ANSWERS) or lead_id in rejecting)
-                       and needs_second_opinion(reported[lead_id], entry.usual_impact))
+                       and needs_second_opinion(reported[lead_id], entry.usual_impact, cert[lead_id]))
         estimate.update(leads=len(leads), rated_by_cvss=len(library), issues=len(first), stored_answers=stored,
                         second_opinions_at_most=opinions, questions_at_most=len(first) - stored + opinions, calls=calls,
                         calls_at_most=calls + -(-opinions // settings.batch_size))
@@ -821,7 +822,8 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         doubted = []
         for lead_id, entry in {**first, **second}.items():
             scores[lead_id] = _claim(entry)
-            if entry.answer is None or not needs_second_opinion(reported[lead_id], entry.usual_impact):
+            if entry.answer is None or not needs_second_opinion(
+                    reported[lead_id], entry.usual_impact, cert[lead_id]):
                 continue
             answer = entry.answer["answer"]
             if (answer == ANSWER_NOT_REAL and lead_id in rejecting
@@ -833,6 +835,8 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         if check.accounting is not None:
             check.accounting.close(failed=failed)
     not_real: dict[str, _Entry] = {}        # the second conversation about each lead that the first called unreal
+    by_cert = {lead.observation_id for lead_id, opinion in opinions.items()     # nothing else asked for theirs
+               if not needs_second_opinion(reported[lead_id], opinion.usual_impact) for lead in members[lead_id]}
     for lead_id, entry in {**first, **second}.items():
         opinion = opinions.get(lead_id)
         used = any(said is not None and (said.answer is None or said.answer["answer"] not in entry.unused_ratings)
@@ -845,7 +849,8 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
             elif used and (other := _claim(opinion)).status == SCORED:
                 scores[lead_id] = higher(scores[lead_id], other)
         scores[lead_id] = settled(scores[lead_id], vetting, reported=reported[lead_id] if used else None,
-                                  usual_impact=entry.usual_impact if used else None)
+                                  usual_impact=entry.usual_impact if used else None,
+                                  cert_severity=cert[lead_id] if used else None)
 
     def row_of(lead: Lead) -> dict[str, Any]:
         lead_id = lead.observation_id
@@ -905,7 +910,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                      "vetted_severities": list(vetting.severities)},
         "models": dict(sorted(Counter(row["answered_by"] for row in rows if row.get("answered_by")).items())),
         "model_switch": check.switch, "estimate": estimate, "counts": counts,
-        "sources": _by_source(zip((lead.scanner for lead in ordered), rows), ratings),
+        "sources": _by_source(zip((lead.scanner for lead in ordered), rows), ratings, by_cert),
         "causes": dict(sorted(causes.items())),
         "batches": check.batches, "leads": rows}
     check_accounting(document, in_scope)
@@ -916,17 +921,19 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
     return FirstCheckOutcome(document, first_check_gaps(document), check.calls)
 
 
-def _by_source(rows: Iterable[tuple[str, Mapping[str, Any]]], ratings: Iterable[tuple[str, PreVettingScore]]
-               ) -> dict[str, dict[str, int]]:
+def _by_source(rows: Iterable[tuple[str, Mapping[str, Any]]], ratings: Iterable[tuple[str, PreVettingScore]],
+               by_cert: Collection[str]) -> dict[str, dict[str, int]]:
     """Per scanner: its leads, how many are rated, and the counts of ``score_counts``.
 
     A second opinion counts whether it was about the rating or about "does not look real". It changed something when the
-    lead would have been set aside without it.
+    lead would have been set aside without it. ``by_cert`` are the leads for which only CERT's severity asked for one.
     """
     found = {scanner: Counter(counts) for scanner, counts in score_counts(ratings).items()}
     for scanner, row in rows:
         counts = found.setdefault(scanner, Counter())
         counts["leads"] += 1
+        counts["second_opinions_by_cert_severity"] += row["lead_id"] in by_cert and (
+            "not_real" in row or row["score"]["second_opinion"] is not None)
         if "not_real" in row and row["score"]["second_opinion"] is None:
             outcome = row["not_real"]["outcome"]
             counts["second_opinions"] += 1
