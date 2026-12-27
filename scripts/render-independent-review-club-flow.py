@@ -26,7 +26,7 @@ PANELS = (
             ("sast_nom", "external_entity", "SAST & fixed nominations",
              "Scanner alerts, CodeQL SARIF", "Derived & owner questions"),
             ("lead_lane", "process", "Lane A (lead) & triage",
-             "job_inference_security_review", "Admitted scanner leads"),
+             "First check by a small model,", "then admitted scanner leads"),
             ("bhc_lane", "process", "Bounded Hunt Club",
              "Fixed-question comparison", "Approved register (post-seal)"),
             ("fixed_out", "data_store", "Lead claims & referrals",
