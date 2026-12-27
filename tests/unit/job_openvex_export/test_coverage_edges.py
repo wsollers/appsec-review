@@ -218,13 +218,6 @@ def test_job_validate_write_idempotence_and_error_classifications(
     assert exc_info.value.reason == c.ExportFailureReason.IDENTITY_CONFLICT
     unexpected_doc.unlink()
 
-    # Post-handler monotonic deadline check in measured()
-    clock = iter([100.0, 100.0 + disk.settings.timeout_seconds + 1.0])
-    with patch.object(job_mod, "time", SimpleNamespace(monotonic=lambda: next(clock))):
-        with pytest.raises(c.ExportError, match="deadline exceeded") as exc_info:
-            units.execute("acceptance.publish_handoff")
-    assert exc_info.value.reason == c.ExportFailureReason.TIMED_OUT
-
     # Non-ExportError exceptions in measured() emit OPENVEX_EXPORT_FAILED with mapped reasons
     for raised in (OSError("disk error"), ValueError("bad value"), RuntimeError("boom")):
         with patch("appsec_review.jobs.job_openvex_export.job.verify_inputs", side_effect=raised):

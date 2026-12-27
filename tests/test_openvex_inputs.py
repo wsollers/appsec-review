@@ -682,24 +682,36 @@ def test_pointer_changed_during_verification_fails_without_mutating_old_handoff(
     assert_failure(disk.verify, c.ExportFailureReason.INPUT_TAMPERED)
 
 
-@pytest.mark.parametrize("operation", ["start", "review", "gate"])
-def test_deadline_is_checked_at_start_and_after_upstream_verifier(tmp_path, monkeypatch, operation):
+def test_checks_may_take_longer_together_than_the_limit_but_no_gap_between_two_may(tmp_path, monkeypatch):
     disk = AcceptedInputDisk(tmp_path, monkeypatch)
     now = [0.0]
     monkeypatch.setattr(inputs.time, "monotonic", lambda: now[0])
-    if operation == "start":
-        reader = inputs.BoundedInputReader(disk.root, disk.settings, deadline=0.0)
-        assert_failure(lambda: reader.read(c.ArtifactRef(**disk.gate_ref)), c.ExportFailureReason.TIMED_OUT)
-    else:
-        name = "load_accepted_review" if operation == "review" else "load_accepted_gate"
-        original = getattr(inputs, name)
+    reader = inputs.BoundedInputReader(disk.root, disk.settings)
+    for _ in range(3):
+        now[0] += disk.settings.timeout_seconds - 1.0
+        reader.read(c.ArtifactRef(**disk.gate_ref))
+    now[0] += disk.settings.timeout_seconds
+    assert_failure(lambda: reader.read(c.ArtifactRef(**disk.gate_ref)), c.ExportFailureReason.TIMED_OUT)
 
-        def expire(*args, **kwargs):
-            now[0] = disk.settings.timeout_seconds + 1.0
-            return original(*args, **kwargs)
 
-        monkeypatch.setattr(inputs, name, expire)
+@pytest.mark.parametrize("name,counted", [
+    ("load_accepted_review", False), ("load_accepted_gate", False), ("_source", True),
+])
+def test_only_the_jobs_own_work_counts_against_the_limit(tmp_path, monkeypatch, name, counted):
+    disk = AcceptedInputDisk(tmp_path, monkeypatch)
+    now = [0.0]
+    monkeypatch.setattr(inputs.time, "monotonic", lambda: now[0])
+    original = getattr(inputs, name)
+
+    def slow(*args, **kwargs):
+        now[0] += disk.settings.timeout_seconds + 1.0
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(inputs, name, slow)
+    if counted:
         assert_failure(disk.verify, c.ExportFailureReason.TIMED_OUT)
+    else:
+        assert disk.verify().findings
 
 
 @pytest.mark.parametrize("acquisition", [None, "https://example.test/repository", "git@example.test:private/repository"])

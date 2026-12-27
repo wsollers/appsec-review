@@ -200,11 +200,11 @@ The numeric values above are checked-in defaults and hard maxima; positive lower
 are permitted. They are UTF-8 byte
 limits where named as bytes, not character counts. Input hash verification streams through `reader.verify()` without per-file or aggregate input byte rejection ceilings, while parsed JSON uses bounded `BoundedInputReader.json()` with depth <= 32 and result JSON has a fixed 1 MiB limit.
 Unique references/aggregate input bytes are measured rather than silently truncated.
-The job enforces its attempt deadline at unit boundaries, with monotonic checks during
-bounded reads and processing. Exceeding a bound or timeout fails the attempt.
-
-The allowance includes startup time from the immutable attempt claim; entering another
-task does not reset it. This timeout is an explicitly declared execution-only setting.
+`timeout_seconds` is the longest time the job may go without checking anything, not a limit on
+the whole job: every file read and every processing step that finishes starts it again, so the
+export takes as long as the review is large. Verifying the accepted review and the publication
+gate through their own readers doesn't count against it. Exceeding a bound or this limit fails
+the attempt. It is an explicitly declared execution-only setting.
 An admitted operational configuration revision can change it for a fresh attempt in the
 same application run, without changing earlier claims or invalidating accepted upstream
 results. See [recovery admission](recovery-repair.md#operational-configuration-revisions).
@@ -428,7 +428,7 @@ can stale latest without invalidating historical work. Tampered/unreadable histo
 preserve known execution counts but make their semantic contribution unknown with a named gap.
 
 Focused offline unit files cover settings/contracts, input custody, projection/validation,
-handler deadlines, export consumers, topology/wiring and metrics. The certified `/2` reader,
+the time limit between checks, export consumers, topology/wiring and metrics. The certified `/2` reader,
 verifier and projector are implemented at this base; exact combined focused results and final
 source proof belong in the [verification record](../reviews/openvex-export-implementation.md).
 The coordinator's isolated installed-only wheel proof at `212f21a8` verified the earlier nine resource

@@ -12,17 +12,6 @@ import stat
 import time
 from typing import Any, Iterator
 
-_ACTIVE_REMAINING: ContextVar[float | None] = ContextVar("openvex_active_remaining", default=None)
-
-
-@contextmanager
-def deadline_scope(remaining_seconds: float) -> Iterator[None]:
-    token = _ACTIVE_REMAINING.set(remaining_seconds)
-    try:
-        yield
-    finally:
-        _ACTIVE_REMAINING.reset(token)
-
 from appsec_review.applicability import resolved_configuration_identity
 from appsec_review.runtime.configuration import configuration_snapshot, configurations_compatible
 from appsec_review.config.inference_review import parse_frozen_inference_review_settings, semantic_settings_sha256
@@ -48,6 +37,7 @@ from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRE
 from appsec_review.retrieval.index import MANIFEST_SCHEMA, load_verified_manifest
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.ship_block import policy_sha256
+from appsec_review.stall import StallClock
 from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import validation_scope
 
@@ -130,24 +120,18 @@ _MIN_JSON_INPUT_BYTES = 64 * 1024 * 1024
 class BoundedInputReader:
     """Hash exact run-owned bytes; count unique paths, not repeated verification work.
 
-    ``deadline`` is an absolute monotonic time. The reader never treats a constructor,
-    a cached digest, or an upstream validation admission as proof of the current bytes.
+    ``timeout_seconds`` limits the time between two checks, not the whole job, which takes as long as
+    there are files. The reader never treats a constructor, a cached digest, or an upstream validation
+    admission as proof of the current bytes.
     """
 
     def __init__(self, run_root: Path, settings: OpenVexExportSettings, *,
-                 deadline: float | None = None, phase: ExportPhase = ExportPhase.LOAD,
+                 phase: ExportPhase = ExportPhase.LOAD,
                  seed_inventory: Sequence[SizedArtifactRef] = ()) -> None:
         self.root = Path(run_root).absolute()
         self.settings = settings
         self.phase = ExportPhase(phase)
-        default_deadline = time.monotonic() + settings.timeout_seconds
-        active_remaining = _ACTIVE_REMAINING.get()
-        if deadline is not None:
-            self.deadline = deadline
-        elif active_remaining is not None:
-            self.deadline = min(default_deadline, time.monotonic() + active_remaining)
-        else:
-            self.deadline = default_deadline
+        self._stall = StallClock(settings.timeout_seconds, lambda: time.monotonic())
         self._inventory: dict[str, SizedArtifactRef] = {}
         self._seeded_paths: set[str] = set()
         self._accepted_refs: dict[str, ArtifactRef] = {}
@@ -163,8 +147,19 @@ class BoundedInputReader:
             self._seeded_paths.add(item.path)
 
     def check_deadline(self) -> None:
-        _require(time.monotonic() < self.deadline, "OpenVEX input verification timed out",
+        """Fail when nothing was checked for the time limit; otherwise the time starts again."""
+        _require(not self._stall.expired(), "OpenVEX input verification timed out",
                  Reason.TIMED_OUT, phase=self.phase)
+        self._stall.progress()
+
+    @contextmanager
+    def upstream_verifier(self) -> Iterator[None]:
+        """Time in another job's own reader doesn't count: it grows with the review and can't be cut short."""
+        self._stall.pause()
+        try:
+            yield
+        finally:
+            self._stall.resume()
 
     def path(self, relative: str) -> Path:
         with _errors(self.phase, Reason.INPUT_TAMPERED):
@@ -1207,8 +1202,9 @@ def verify_inputs(
         # (``classify.decision_audit_summary``); the projection recomputed here must start from the same document, or
         # the gate's audit limitations (``decision_audit_partial``, ``decision_audit_scope``) never reproduce. Run
         # 2026-11-16-0003 failed its last job on exactly that.
-        authoritative = load_accepted_review(reader.root, SchemaSet(Path(repository_root) / SCHEMA_DIRECTORY),
-                                             max_packages=settings.max_packages, include_decision_audit=True)
+        with reader.upstream_verifier():
+            authoritative = load_accepted_review(reader.root, SchemaSet(Path(repository_root) / SCHEMA_DIRECTORY),
+                                                 max_packages=settings.max_packages, include_decision_audit=True)
         reader.check_deadline()
         certified_bindings = {_ref(raw) for raw in gate["bindings"]}
         _require({_ref(raw) for raw in authoritative.document["bindings"]} | {gate_config_ref} <= certified_bindings,
@@ -1229,7 +1225,7 @@ def verify_inputs(
                  "accepted gate does not exactly equal its authoritative classifier projection", Reason.INPUT_STALE)
         _require(type(published["item_count"]) is int and published["item_count"] == gate["package_counts"]["total"]
                  == len(gate["packages"]), "published gate item count disagrees")
-        with _errors(ExportPhase.LOAD):
+        with _errors(ExportPhase.LOAD), reader.upstream_verifier():
             certified_job, certified_gate = load_accepted_gate(
                 reader.root, schemas, expected_handoff_sha256=gate_job.sha256)
         reader.check_deadline()
@@ -1286,4 +1282,4 @@ def reprove_inputs(
                  "OpenVEX accepted inputs changed after load", Reason.INPUT_STALE, phase=ExportPhase.ACCEPT)
 
 
-__all__ = ["BoundedInputReader", "deadline_scope", "reprove_inputs", "verify_inputs"]
+__all__ = ["BoundedInputReader", "reprove_inputs", "verify_inputs"]

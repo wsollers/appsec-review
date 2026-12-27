@@ -92,7 +92,7 @@ share. A profile changes one in its own `[timeouts]` table; no job or role has t
 | `detailed_model_seconds` | One model call that hunts, verifies or plans | 1800 | As above. It must stay below `stage_stall_seconds` |
 | `lookup_seconds` | One query of the code index | 60 | Raise it when `retrieval query` events of a very large target end with `timeout` |
 | `quick_tool_seconds` | One compiler, kernel or debug-symbol command | 300 | Raise it when a check on a slow host ends with a timeout gap |
-| `long_tool_seconds` | One report rendering or the OpenVEX export | 1800 | Raise it when a very large report isn't finished in time |
+| `long_tool_seconds` | One report rendering, or the OpenVEX export going without checking a single file or step | 1800 | Raise it when a very large report isn't finished in time |
 | `network_seconds` | One request to another host that isn't a model call | 60 | None of the jobs below makes such a request today. The limit is for the jobs that are converted later |
 | `stage_stall_seconds` | How long a review stage may run without finishing anything | 7200 | Raise it when one piece of work can take longer than two hours. It never ends a stage that keeps finishing work |
 

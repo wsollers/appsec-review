@@ -564,7 +564,8 @@ No silent truncation. Enforce fixed local JSON depth <= 32 and reject duplicate 
 values in new documents.
 Existing upstream readers remain the authority for their established schemas.
 
-Use monotonic deadlines checked between bounded reads/validation/assembly phases and existing
+Limit the monotonic time between two checks (bounded reads/validation/assembly phases), never the
+total, leave the accepted review's and gate's own verification out of it, and use existing
 resource admission where applicable. No retry loop for bad evidence. Use the central declared
 exporter component release (or established platform release convention), schema and validation
 identity in existing resume contracts; missing declarations must not silently allow reuse.
