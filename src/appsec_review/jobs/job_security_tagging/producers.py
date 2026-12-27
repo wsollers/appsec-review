@@ -10,7 +10,6 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 import hashlib
-import hmac
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -31,7 +30,8 @@ from appsec_review.retrieval.model import LOCATION_SCHEMA, normalize_relative_pa
 from appsec_review.retrieval.source_resolution import read_source_bytes, source_native
 from appsec_review.retrieval.source_text import WINDOWS_1252, decode_source_text
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
-from appsec_review.storage import canonical_json, file_sha256
+from appsec_review.storage import canonical_json
+from appsec_review.storage.validation import verified_digest
 from appsec_review.swift_policy import SWIFT_KNOWN_GAP, is_swift_language, is_swift_path
 
 from .behavior import SelectionCards
@@ -82,8 +82,10 @@ class AcceptedIndexes:
         path = (self.run_root / str(identity["relative_path"])).resolve()
         if self.run_root.resolve() not in path.parents or not path.is_file():
             raise ValueError(f"index is unavailable: {identity['name']}/{identity.get('shard_id')}")
-        if not hmac.compare_digest(file_sha256(path), str(identity["sha256"])):
-            raise ValueError(f"index integrity mismatch: {identity['name']}/{identity.get('shard_id')}")
+        try:
+            verified_digest(self.run_root, path, str(identity["sha256"]))
+        except ValueError as exc:
+            raise ValueError(f"index integrity mismatch: {identity['name']}/{identity.get('shard_id')}") from exc
         database = sqlite3.connect(f"file:{path.as_posix()}?mode=ro&immutable=1", uri=True)
         database.row_factory = sqlite3.Row
         database.execute("PRAGMA query_only=ON")

@@ -436,6 +436,48 @@ replicating the pattern. `review_package` is a compact composition of accepted i
 counts, paths and gaps, never a copy of every source excerpt or graph. A query may filter a
 product by exact subject/path but cannot cause product generation.
 
+### Shard validation receipts
+
+Loading an index manifest without a selection hashes every shard and checks every shard's SQLite
+payload. A step is a new process, so on a large index each step used to repeat both. Now the first
+process of a run that does such a check leaves a receipt, and later steps and jobs of that run accept
+the receipt instead (`src/appsec_review/storage/shard_receipts.py`).
+
+Receipts live in `runs/<run_id>/data/indexing/shard-validation/{sha256,payload}/`, one per file and
+kind of check, with schema `appsec-review/shard-validation-receipt/1`. A receipt records the run, the
+kind of check, the version of its code, its parameters, the shard's SHA-256, the digest the caller
+expected, the check's result, and the file's device, inode, size, mtime and ctime.
+
+- **Two kinds.** A `sha256` receipt says only that the bytes had this digest. A `payload` receipt says
+  that the full payload check passed for those bytes under these parameters. The first never stands in
+  for the second.
+- **When a receipt is accepted.** Everything in it must match the file about to be read. That file must
+  be a regular file, read-only, and untouched for more than two seconds before the read. A receipt that
+  is missing, damaged, reached through a symlink, from another run or from another version of the check
+  is ignored. The full check then runs and replaces it.
+- **When one is written.** Only after the check passed, and only if the file had the same stamp before
+  and after it. A failed check writes nothing, so the next process checks and fails again.
+- **Checks in progress.** A process that needs a check another process is doing waits for its receipt.
+  The kernel frees the lock when its holder dies. The wait for a holder that hangs ends after one minute
+  plus one second per 16 MiB of shard; the waiting process then does the check itself.
+- **What is still repeated.** Shards under 4 MiB have no receipts. Manifests are read and checked on
+  every load, relations that point to another shard are resolved again, and a selected load runs its
+  own SQL checks.
+
+Receipts are not a setting, a job input or an output, and they change no reuse decision. A run that has
+none works as before. Deleting `data/indexing/shard-validation/` while no job is running is safe and
+makes the next load do the full checks.
+
+**What a receipt does not protect against.** It proves that the bytes were right when they were checked,
+and that the file's metadata hasn't changed since. Rehashing would also notice changes that leave the
+metadata alone, such as silent corruption on disk or a write that bypasses the filesystem. An ordinary
+write, replacement, copy or restore changes the inode, mtime or ctime and leads to a full check. A
+receipt isn't signed: a process with write access to the run can forge one, just as it can rewrite the
+manifests and digests it is compared with. The validation snapshot of `job_review_data_indexing`
+(`src/appsec_review/storage/validation_snapshot.py`) already gives later jobs this level of trust;
+receipts extend it to the jobs before it. A receipt says nothing about the reviewed target and is never
+evidence for a finding or for coverage.
+
 ## Review input packages for hunters and red-team analysts
 
 The machine-readable contract is
