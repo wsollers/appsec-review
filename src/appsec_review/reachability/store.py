@@ -49,6 +49,8 @@ SOURCES = ("network", "ipc", "file", "command_line", "environment", "")
 OWN, ANY, POINTER, INPUT = "own", "any", "pointer", "input"
 GAPS = {"source_file_not_compiled": OWN, "callers_not_recorded": OWN, "caller_files_missing": ANY,
         "calls_cut_by_limit": ANY, "producer_gap": ANY, "pointer_targets_missing": POINTER, "input_facts_missing": INPUT}
+# How a call without a known target picks its target. Without a kind nothing is known about that.
+UNRESOLVED = ("pointer", "virtual", "thread", "template")
 
 REASONS = {
     "only_through_possible_calls": "the best path uses a call that may go elsewhere",
@@ -90,15 +92,15 @@ CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, folded TEX
 CREATE TABLE vias(id INTEGER PRIMARY KEY, text TEXT NOT NULL);
 CREATE TABLE functions(id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, name TEXT NOT NULL, short TEXT NOT NULL,
   file INTEGER NOT NULL, start_line INTEGER NOT NULL, end_line INTEGER NOT NULL, has_body INTEGER NOT NULL,
-  is_virtual INTEGER NOT NULL);
+  is_virtual INTEGER NOT NULL, parameters INTEGER NOT NULL, variadic INTEGER NOT NULL);
 CREATE TABLE calls(source INTEGER PRIMARY KEY, certain INTEGER NOT NULL, targets BLOB NOT NULL, kinds BLOB NOT NULL,
   sites BLOB NOT NULL);
 CREATE TABLE unresolved(function INTEGER NOT NULL, short TEXT NOT NULL, target TEXT NOT NULL, file INTEGER NOT NULL,
-  line INTEGER NOT NULL);
+  line INTEGER NOT NULL, kind TEXT, arguments INTEGER NOT NULL);
 CREATE TABLE roots(function INTEGER NOT NULL, kind TEXT NOT NULL, basis TEXT NOT NULL, source TEXT NOT NULL,
   detail TEXT NOT NULL, file INTEGER NOT NULL, line INTEGER NOT NULL);
 CREATE TABLE gaps(kind TEXT NOT NULL, function INTEGER NOT NULL, file INTEGER NOT NULL, name TEXT NOT NULL,
-  detail TEXT NOT NULL);
+  detail TEXT NOT NULL, line INTEGER NOT NULL);
 """
 _INDEXES = """
 CREATE INDEX files_folded ON files(folded);
@@ -109,12 +111,13 @@ CREATE INDEX roots_function ON roots(function);
 """
 _STAGE = """
 CREATE TABLE functions(key TEXT PRIMARY KEY, id INTEGER, rank INTEGER, path TEXT, start_line INTEGER, end_line INTEGER,
-  name TEXT, is_virtual INTEGER) WITHOUT ROWID;
-CREATE TABLE unresolved(key TEXT, target TEXT, path TEXT, line INTEGER, PRIMARY KEY(key, target, path, line)) WITHOUT ROWID;
+  name TEXT, is_virtual INTEGER, parameters INTEGER, variadic INTEGER) WITHOUT ROWID;
+CREATE TABLE unresolved(key TEXT, target TEXT, path TEXT, line INTEGER, kind TEXT, arguments INTEGER,
+  PRIMARY KEY(key, target, path, line, kind, arguments)) WITHOUT ROWID;
 CREATE TABLE roots(key TEXT, kind TEXT, basis TEXT, source TEXT, detail TEXT, path TEXT, line INTEGER,
   PRIMARY KEY(key, kind, basis, source, detail, path, line)) WITHOUT ROWID;
-CREATE TABLE gaps(kind TEXT, key TEXT, path TEXT, name TEXT, detail TEXT,
-  PRIMARY KEY(kind, key, path, name, detail)) WITHOUT ROWID;
+CREATE TABLE gaps(kind TEXT, key TEXT, path TEXT, name TEXT, detail TEXT, line INTEGER,
+  PRIMARY KEY(kind, key, path, name, detail, line)) WITHOUT ROWID;
 CREATE TABLE outputs(key TEXT, via TEXT, PRIMARY KEY(key, via)) WITHOUT ROWID;
 """
 
@@ -124,6 +127,8 @@ class StoreError(ValueError):
 
 
 class Function(NamedTuple):
+    """``parameters`` counts the declared ones, without the object itself. -1: not known, or not the count of every caller."""
+
     key: str
     name: str
     path: str = ""
@@ -131,6 +136,8 @@ class Function(NamedTuple):
     end_line: int = 0
     has_body: bool = True
     is_virtual: bool | None = None
+    parameters: int = -1
+    variadic: bool = False
 
 
 class Edge(NamedTuple):
@@ -143,10 +150,14 @@ class Edge(NamedTuple):
 
 
 class Unresolved(NamedTuple):
+    """A call without a known target. ``arguments`` leaves out the object itself; -1: not known."""
+
     function: str
     target: str = ""
     path: str = ""
     line: int = 0
+    kind: str = ""
+    arguments: int = -1
 
 
 class Output(NamedTuple):
@@ -168,11 +179,17 @@ class Root(NamedTuple):
 
 
 class Gap(NamedTuple):
+    """Missing facts about one function, about all functions called ``name``, or about what the file ``path`` holds.
+
+    With a function, ``path`` and ``line`` are where the missing fact would be: the file that may call it.
+    """
+
     kind: str
     function: str = ""
     path: str = ""
     name: str = ""
     detail: str = ""
+    line: int = 0
 
 
 class Meter:
@@ -295,7 +312,7 @@ class Builder:
             number = self._ids[digest] = len(self._ids)
             self._degree.append(0)
             if not declared:
-                self._new.append((key, number, 2, "", 0, 0, "", -1))
+                self._new.append((key, number, 2, "", 0, 0, "", -1, -1, 0))
         return number
 
     def _file(self, path: str) -> int:
@@ -313,17 +330,19 @@ class Builder:
         # The best row of a key wins, whatever the order: a body, then a declaration, then a mere mention.
         self._new.sort()
         self._stage.executemany(
-            "INSERT INTO functions VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET rank=excluded.rank,"
+            "INSERT INTO functions VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET rank=excluded.rank,"
             "path=excluded.path,start_line=excluded.start_line,end_line=excluded.end_line,name=excluded.name,"
-            "is_virtual=excluded.is_virtual WHERE (excluded.rank,excluded.path,excluded.start_line,excluded.end_line,"
-            "excluded.name,-excluded.is_virtual)<(rank,path,start_line,end_line,name,-is_virtual)", self._new)
+            "is_virtual=excluded.is_virtual,parameters=excluded.parameters,variadic=excluded.variadic "
+            "WHERE (excluded.rank,excluded.path,excluded.start_line,excluded.end_line,excluded.name,-excluded.is_virtual,"
+            "excluded.parameters,-excluded.variadic)<(rank,path,start_line,end_line,name,-is_virtual,parameters,-variadic)",
+            self._new)
         self._new.clear()
 
     def add_functions(self, rows: Iterable[tuple[Any, ...]]) -> None:
         for batch in _batches(rows):
-            for key, name, path, start, end, has_body, is_virtual in batch:
+            for key, name, path, start, end, has_body, is_virtual, parameters, variadic in (Function(*row) for row in batch):
                 self._new.append((key, self._id(key, True), 0 if has_body else 1, self._path(path), int(start), int(end), name,
-                                  -1 if is_virtual is None else int(is_virtual)))
+                                  -1 if is_virtual is None else int(is_virtual), int(parameters), int(variadic)))
             self._flush()
             self._meter.report("add_functions", len(self._ids))
 
@@ -345,8 +364,9 @@ class Builder:
 
     def add_unresolved(self, rows: Iterable[tuple[Any, ...]]) -> None:
         for batch in _batches(rows):
-            self._insert("unresolved", [(self._key(key), target, self._path(path), int(line))
-                                        for key, target, path, line in batch])
+            self._insert("unresolved", [(self._key(key), target, self._path(path), int(line),
+                                         _known(kind, (*UNRESOLVED, ""), "kind of an unresolved call"), int(arguments))
+                                        for key, target, path, line, kind, arguments in (Unresolved(*row) for row in batch)])
 
     def add_outputs(self, rows: Iterable[tuple[Any, ...]]) -> None:
         for batch in _batches(rows):
@@ -363,8 +383,8 @@ class Builder:
 
     def add_gaps(self, rows: Iterable[tuple[Any, ...]]) -> None:
         for batch in _batches(rows):
-            self._insert("gaps", [(_known(kind, GAPS, "gap kind"), self._key(key) if key else "", self._path(path), name, detail)
-                                  for kind, key, path, name, detail in batch])
+            self._insert("gaps", [(_known(kind, GAPS, "gap kind"), self._key(key) if key else "", self._path(path), name, detail,
+                                   int(line)) for kind, key, path, name, detail, line in (Gap(*row) for row in batch)])
 
     def _key(self, key: str) -> str:
         self._id(key)
@@ -415,14 +435,14 @@ class Builder:
 
         def rows() -> Iterator[tuple[Any, ...]]:
             nonlocal bodies
-            for number, (key, staged, rank, path, start, end, name, is_virtual) in enumerate(self._stage.execute(
+            for number, (key, staged, rank, path, start, end, name, *facts) in enumerate(self._stage.execute(
                     "SELECT * FROM functions ORDER BY key")):
                 ids[staged] = number
                 bodies += rank == 0
                 name = name or key
-                yield number, key, name, short_name(name), files[self._files[path]], start, end, rank == 0, is_virtual
+                yield number, key, name, short_name(name), files[self._files[path]], start, end, rank == 0, *facts
 
-        store.executemany("INSERT INTO functions VALUES(?,?,?,?,?,?,?,?,?)", rows())
+        store.executemany("INSERT INTO functions VALUES(?,?,?,?,?,?,?,?,?,?,?)", rows())
         return ids, {"files": len(self._files) - 1, "functions": len(ids), "functions_with_body": bodies}
 
     def _write_edges(self, store: sqlite3.Connection, ids: array[int], files: array[int], vias: array[int]) -> Counter[int]:
@@ -483,11 +503,13 @@ class Builder:
             return files[self._files[path]]
 
         def unresolved() -> Iterator[tuple[Any, ...]]:
-            for staged, target, path, line in self._stage.execute(
-                    "SELECT f.id,u.target,u.path,u.line FROM unresolved u LEFT JOIN functions f USING(key) "
-                    "ORDER BY u.key,u.target,u.path,u.line"):
+            for staged, target, path, line, kind, arguments in self._stage.execute(
+                    "SELECT f.id,u.target,u.path,u.line,u.kind,u.arguments FROM unresolved u LEFT JOIN functions f USING(key) "
+                    "ORDER BY u.key,u.target,u.path,u.line,u.kind,u.arguments"):
                 counts["unresolved_calls"] += 1
-                yield ids[staged], short_name(target), target, file(path), line
+                # The text of a call through a pointer names a variable, not the function that is called.
+                short = "" if kind in ("pointer", "thread") else short_name(target)
+                yield ids[staged], short, target, file(path), line, kind or None, arguments
 
         def roots() -> Iterator[tuple[Any, ...]]:
             for staged, kind, basis, source, detail, path, line in self._stage.execute(
@@ -497,15 +519,15 @@ class Builder:
                 yield ids[staged], kind, basis, source, detail, file(path), line
 
         def gaps() -> Iterator[tuple[Any, ...]]:
-            for kind, staged, path, name, detail in self._stage.execute(
-                    "SELECT g.kind,f.id,g.path,g.name,g.detail FROM gaps g LEFT JOIN functions f USING(key) "
-                    "ORDER BY g.kind,g.key,g.path,g.name,g.detail"):
+            for kind, staged, path, name, detail, line in self._stage.execute(
+                    "SELECT g.kind,f.id,g.path,g.name,g.detail,g.line FROM gaps g LEFT JOIN functions f USING(key) "
+                    "ORDER BY g.kind,g.key,g.path,g.name,g.detail,g.line"):
                 counts["gaps"][kind] += 1
-                yield kind, -1 if staged is None else ids[staged], file(path), name, detail
+                yield kind, -1 if staged is None else ids[staged], file(path), name, detail, line
 
-        store.executemany("INSERT INTO unresolved VALUES(?,?,?,?,?)", unresolved())
+        store.executemany("INSERT INTO unresolved VALUES(?,?,?,?,?,?,?)", unresolved())
         store.executemany("INSERT INTO roots VALUES(?,?,?,?,?,?,?)", roots())
-        store.executemany("INSERT INTO gaps VALUES(?,?,?,?,?)", gaps())
+        store.executemany("INSERT INTO gaps VALUES(?,?,?,?,?,?)", gaps())
         return counts
 
 

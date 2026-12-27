@@ -159,7 +159,7 @@ def _match(entries: list[DeclaredEntryPoint], functions: Iterable[Function], win
             fixed[path.lower() if windows_paths else path] += by_path[path]
     patterns = [numbers for path, numbers in by_path.items() if "*" in path]
     files: dict[str, _Candidates | None] = {}
-    for key, name, path, line, _, has_body, _ in functions:
+    for key, name, path, line, _, has_body, *_ in functions:
         if path not in files:
             clean = clean_path(path)
             numbers = [*fixed.get(clean.lower() if windows_paths else clean, ()),
