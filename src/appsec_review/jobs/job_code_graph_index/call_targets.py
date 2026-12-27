@@ -10,10 +10,12 @@ from array import array
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from itertools import groupby
 import re
 import sys
 from typing import Any, NamedTuple
 
+from appsec_review.jobs.job_code_graph_index.function_identity import same_definitions
 from appsec_review.review.models import IntegrityError
 
 COMPILER = "compiler"
@@ -125,21 +127,22 @@ class Links(NamedTuple):
     display: str = ""   # The name a compiler-based tool gave, if there is no node
 
 
-def _definitions(rows: Sequence[tuple[str, int, int, str]]) -> list[list[tuple[str, int, int, str]]]:
-    """Sorted ``(path, start, -end, node ID)`` rows of functions with one name, by definition.
+def _definitions(rows: Sequence[tuple[str, int, int, str]], nodes: Mapping[str, Any]
+                 ) -> list[list[tuple[str, int, int, str]]]:
+    """Sorted ``(path, start, -end, node ID)`` rows of functions with one name and language, by definition.
 
     Tools report the same function with other lines, so a definition can have several nodes. This is the only place
     that decides what counts as one candidate.
     """
     groups: list[list[tuple[str, int, int, str]]] = []
-    last = 0
-    for row in rows:
-        if groups and row[0] == groups[-1][0][0] and row[1] <= last:
-            groups[-1].append(row)
-            last = max(last, -row[2])
-        else:
-            groups.append([row])
-            last = -row[2]
+    for _, in_file in groupby(rows, key=lambda row: row[0]):
+        in_file = list(in_file)
+        first = {} if len(in_file) < 2 else {
+            fid: one.nodes[0] for one in same_definitions(nodes[row[3]] for row in in_file) for fid in one.nodes}
+        found: dict[str, list[tuple[str, int, int, str]]] = {}
+        for row in in_file:
+            found.setdefault(first.get(row[3], row[3]), []).append(row)
+        groups.extend(found.values())
     return groups
 
 
@@ -665,7 +668,7 @@ class CallTargets:
         rows = sorted((node["path"], node["start_line"], -node["end_line"], fid)
                       for fid in self._by_name.get(key, ()) if (node := self._nodes[fid]))
         found = []
-        for group in _definitions(rows):
+        for group in _definitions(rows, self._nodes):
             ids = tuple(sorted((row[3] for row in group),
                                key=lambda fid: ("tree_sitter" not in self._nodes[fid]["producers"], fid)))
             headers = [self._headers[fid] for fid in ids if fid in self._headers]
