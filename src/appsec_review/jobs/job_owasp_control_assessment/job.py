@@ -55,7 +55,9 @@ from appsec_review.jobs.artifacts import (
     CLANGD_COVERAGE,
     CLANGD_SYMBOLS,
     CODE_GRAPH_FACTS,
+    CODEQL_DATABASE,
     CODEQL_OBSERVATIONS,
+    CODEQL_PLAN_AND_SUMMARY,
     COMPONENTS,
     CPG_GRAPH_COVERAGE,
     CPG_SCOPE_COVERAGE,
@@ -85,6 +87,7 @@ from appsec_review.jobs.artifacts import (
     TREE_SITTER_AST,
     TREE_SITTER_COVERAGE,
 )
+from appsec_review.jobs.job_owasp_control_assessment.build_files import accepted_build_files
 import sqlite3
 from appsec_review.owasp_workbench.assessment import (
     DYNAMIC_POOL_MAX_WORKERS,
@@ -92,6 +95,7 @@ from appsec_review.owasp_workbench.assessment import (
     prepare_guidance,
     run_batch,
 )
+from appsec_review.owasp_workbench.build_files import name_uncompiled_citations
 from appsec_review.owasp_workbench.engine import (
     DEFAULT_MAX_WORKERS,
     MAX_OPEN_BATCHES,
@@ -121,7 +125,9 @@ CONSUMES = (
     CLANG_STATIC_SCOPE_COVERAGE,
     CODE_GRAPH_FACTS,
     ALTERNATE_CPG_INDEX,
+    CODEQL_DATABASE,
     CODEQL_OBSERVATIONS,
+    CODEQL_PLAN_AND_SUMMARY,
     CPG_GRAPH_COVERAGE,
     CPG_SCOPE_COVERAGE,
     CPP_BUILD_GRAPH,
@@ -548,7 +554,9 @@ def _fixture_or_accepted_inputs(unit: UnitContext) -> dict[str, Any]:
         expected = unit.job.evidence_target_snapshot
         if expected is not None and core.manifest["target_snapshot"] != expected:
             raise ValueError("OWASP accepted evidence target differs from the job's authenticated target")
-        return {**accepted_inputs(core, typed, manifest_path=path), "assessment_mode": "assessment"}
+        builds, unknown_builds = accepted_build_files(unit.job)
+        inputs = accepted_inputs(core, typed, manifest_path=path, builds=builds)
+        return {**inputs, "limitations": [*inputs["limitations"], *unknown_builds], "assessment_mode": "assessment"}
     finally:
         core.close()
 
@@ -2376,8 +2384,10 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 "gap_count": gap_count, "terminal_status": _status(bool(gap_count))}
 
     def join(unit: UnitContext) -> Mapping[str, Any]:
-        joined = deterministic_join(unit.output("applicability.build_matrix")["rows"],
-                                    unit.output("verification.independent_review")["verified_results"])
+        joined = deterministic_join(
+            unit.output("applicability.build_matrix")["rows"],
+            name_uncompiled_citations(unit.output("verification.independent_review")["verified_results"],
+                                      unit.output("characterization.load_inputs").get("evidence", ())))
         gaps = _characterization_gaps(unit)
         gapped = bool(gaps) or any(item["gaps"] for item in joined["results"])
         disposition = coverage_disposition(joined["results"], gaps=gapped)

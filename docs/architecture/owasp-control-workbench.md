@@ -210,8 +210,13 @@ assessor/reviewer dissent only when the two roles hold opposing polarities. A Co
 model refuses goes to the [refusal fallback models](review-inference-and-guidance.md), not to the rescue model.
 The existing source-line, evidence and subject limits still bound dispatched work.
 
-`max_evidence_per_component` is shared between the files that were read, in review-priority order: one
-subject per file, then a second per file, until the cap is used. `max_subjects_per_control` is filled the
+`max_evidence_per_component` is shared between the files that were read, built code first and then in
+review-priority order: one subject per file, then a second per file, until the cap is used. Files that no
+recorded build compiled get only what the others leave. Each source record carries `build_membership`
+(`compiled`, `not_compiled` or `unknown`), read from the build plan and trace summary that
+`job_codeql_analysis` published. `not_compiled` needs a complete compiler list from every build; anything
+else is `unknown` and keeps the earlier order. The label states what was built, never that code is safe or
+that a control does not apply. `max_subjects_per_control` is filled the
 same way, so one large file cannot take the whole quota of a component. A source file belongs to every
 Visual Studio project that lists it (`jobs/project_sources.py`); other files belong to the
 components with the closest folder. A file that several components share is assessed under each of them, and

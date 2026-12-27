@@ -21,6 +21,7 @@ from appsec_review.review.scope import AcceptedScope, accept_manifest
 from appsec_review.review.secret_redaction import REDACTION_RULE, placeholder
 from .standards import digest
 from . import c_subjects
+from .build_files import COMPILED, NOT_COMPILED, UNKNOWN, BuildFiles, is_header
 from .subject_selection import (
     LANGUAGE_LABELS, SELECTION_RULE, SourceSubject, max_excerpt_chars, parse_gaps, parse_subjects, select_subjects,
     subject_language,
@@ -887,9 +888,29 @@ def _shares(sizes: Sequence[int], cap: int) -> list[int]:
     return shares
 
 
-def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any,
-                       settings: OwaspSettings) -> tuple[list[dict[str, Any]], list[str]]:
-    """Bound discovery reads per component; delivery independently re-verifies selected sources."""
+def _build_order(source: Any, membership: str, component_is_built: bool) -> int:
+    """Compiled files, then headers a build read, then files of unknown membership, then files left out.
+
+    The order says where to spend the evidence cap, not that a file is safe or a control does not apply. A
+    language without such builds keeps its place beside the compiled files, and so does every file of a
+    component that no accepted list shows as built.
+    """
+    if membership == NOT_COMPILED:
+        return 3
+    if not component_is_built or subject_language(source.path, source.language) != "c-cpp":
+        return 0
+    if membership == UNKNOWN:
+        return 2
+    return 1 if is_header(source.path) else 0
+
+
+def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any, settings: OwaspSettings,
+                       *, builds: BuildFiles | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+    """Bound discovery reads per component; delivery independently re-verifies selected sources.
+
+    With ``builds``, files a recorded build compiled come first, files known to be in no build only get what the
+    others leave, and every source sample carries its ``build_membership``.
+    """
     supported = supported_source
     gaps = []
     index = resolver.subject_index(settings.max_discovery_files * 8)
@@ -924,8 +945,12 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
     ranks, ranks_capped = resolver.file_priorities(settings.max_discovery_files * 8)
     if ranks_capped:
         gaps.append("accepted review priority scan cap reached; files beyond it are read in path order")
+    membership = {source.path: builds.membership(source.path) if builds else UNKNOWN for source in distinct}
+    built = COMPILED in membership.values()
     ordered = sorted((source for source in distinct if getattr(source, "disposition", FIRST_PARTY) == FIRST_PARTY),
-                     key=lambda source: (not supported(source), source.path not in hints,
+                     key=lambda source: (not supported(source),
+                                         _build_order(source, membership[source.path], built),
+                                         source.path not in hints,
                                          ranks.get(source.path, sys.maxsize), source.path, source.identity))
     omitted_files = max(0, len(ordered) - settings.max_discovery_files)
     if omitted_files:
@@ -994,9 +1019,18 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
         gaps.extend(f"{source.path}: {gap}" for gap in omitted)
         if selected:
             chosen.append((source, location, selected))
-    evidence, omitted_subjects, omitted_context = [], 0, 0
-    shares = _shares([len(selected) for _, _, selected in chosen], settings.max_evidence_per_component)
+    evidence, omitted_subjects, omitted_context, omitted_uncompiled = [], 0, 0, 0
+    # The files left out by every build are last in the order, so they share only what the others leave.
+    first_uncompiled = next((number for number, (source, _, _) in enumerate(chosen)
+                             if membership[source.path] == NOT_COMPILED), len(chosen))
+    sizes = [len(selected) for _, _, selected in chosen]
+    shares = _shares(sizes[:first_uncompiled], settings.max_evidence_per_component)
+    shares += _shares(sizes[first_uncompiled:], settings.max_evidence_per_component - sum(shares))
+    samples: dict[str, int] = {}
     for (source, location, selected), share in zip(chosen, shares):
+        label = membership[source.path]
+        samples[label] = samples.get(label, 0) + share
+        omitted_uncompiled += (len(selected) - share) * (label == NOT_COMPILED)
         for subject in selected[share:]:
             omitted_subjects += subject.recognized
             omitted_context += not subject.recognized
@@ -1004,7 +1038,8 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
             locators = [{"kind": "source", "path": source.path, "file_sha256": location["file_sha256"],
                          "lines": [subject.first, subject.last],
                          "source_custody": location.get("producer_location")} for subject in selected[:share]]
-            evidence.extend({"component_id": component_id, **value} for value in resolver.materialize_each(
+            labels = {"build_membership": label} if builds is not None else {}
+            evidence.extend({"component_id": component_id, **value, **labels} for value in resolver.materialize_each(
                 source.identity, component_id=component_id, locators=locators))
     if unread_files:
         noun = "file" if unread_files == 1 else "files"
@@ -1018,6 +1053,14 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
         gaps.append(f"evidence cap reached; {omitted_subjects} complete recognized subjects omitted")
     if omitted_context:
         gaps.append(f"evidence cap reached; {omitted_context} call-linked context functions omitted")
+    if omitted_uncompiled:
+        gaps.append(f"evidence cap reached; {omitted_uncompiled} of the omitted functions are in files that no "
+                    "recorded build compiled; the other files use the cap first")
+    if samples.get(COMPILED) or samples.get(NOT_COMPILED):
+        gaps.append(f"source samples by build: {samples.get(COMPILED, 0)} from files a recorded build compiled or "
+                    f"included, {samples.get(NOT_COMPILED, 0)} from files no recorded build compiled, "
+                    f"{samples.get(UNKNOWN, 0)} from files whose build membership is unknown; a file that no recorded "
+                    "build compiled may still be used elsewhere")
     extra_ids = sorted(set(records.extras))
     available = max(0, settings.max_evidence_per_component - len(evidence))
     if len(extra_ids) > available:
@@ -1121,7 +1164,8 @@ def _coalesce_classifying(records: list[dict[str, Any]]) -> list[dict[str, Any]]
     return [item for _, item in coalesced] + passthrough
 
 
-def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_path: Path) -> dict[str, Any]:
+def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_path: Path,
+                    builds: BuildFiles | None = None) -> dict[str, Any]:
     scope = accept_manifest(core.run_root, manifest_path=manifest_path,
                             manifest_sha256=core.manifest_sha256, dispositions=settings.source_dispositions,
                             selection=getattr(core, "selection", None))
@@ -1266,7 +1310,7 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
         graph_context = context[cid][:cap]
         if len(context[cid]) > len(graph_context):
             limitations.append(f"{cid}: routing cap reached; at least 1 priority/graph context record omitted")
-        selected, component_gaps = component_evidence(resolver, cid, files, settings)
+        selected, component_gaps = component_evidence(resolver, cid, files, settings, builds=builds)
         evidence.extend(selected)
         # Sources outside the first-party disposition are excluded coverage (a gap), not a method limitation.
         gaps.extend(item for item in component_gaps if FIRST_PARTY_EXCLUSION in item)

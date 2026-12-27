@@ -360,6 +360,11 @@ def _owasp_evidence_status(record: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+_BUILD_MEMBERSHIP_NOTE = (
+    "build_membership=not_compiled: no recorded build of this run compiled the file. Weigh it below compiled code, "
+    "but it can be built elsewhere: the label alone never shows that code is safe or a control does not apply.")
+
+
 def _compact_owasp_evidence_entry(record: Mapping[str, Any]) -> dict[str, Any]:
     ref = record.get("reference") if isinstance(record.get("reference"), Mapping) else record
     loc = ref.get("locator") if isinstance(ref.get("locator"), Mapping) else {}
@@ -375,6 +380,8 @@ def _compact_owasp_evidence_entry(record: Mapping[str, Any]) -> dict[str, Any]:
         entry["subject"] = status["subject_name"]
     if status["subject_kind"]:
         entry["subject_kind"] = status["subject_kind"]
+    if record.get("build_membership"):
+        entry["build_membership"] = record["build_membership"]
     entry["complete"] = status["complete"]
     if not status["complete"] or "completeness" in record:
         entry["completeness"] = status["completeness"]
@@ -849,6 +856,8 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
             ev_status_by_id[ev_id_s] = _owasp_evidence_status(rec)
             compact_ev[alias] = _compact_owasp_evidence_entry(rec)
         ti["evidence"] = compact_ev
+        if any(entry.get("build_membership") == "not_compiled" for entry in compact_ev.values()):
+            ti["build_membership_note"] = _BUILD_MEMBERSHIP_NOTE
 
     next_ev_idx = len(codec.ev_to_alias)
     for t_idx, turn_item in enumerate(prompt.get("transcript") or ()):
