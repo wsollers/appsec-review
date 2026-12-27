@@ -137,9 +137,10 @@ safe-regression placeholders remain unset by the review; gate-certified attachme
 downstream results. Chain memberships can be populated during review publication because chains
 are finalized before the base finding packages are written.
 
-Avoid identity cycles: chain semantic identities use ordered claim/adjudication identities,
+Avoid identity cycles: chain semantic identities use the ordered claim identities and states,
 canonical continuity edges, objective and environment identity, never final finding-package
-hashes. Chain ledger events reference pre-publication chain artifacts that do not contain the
+hashes. Adjudication identities cover cell receipts, so they differ between attempts: the proposal
+record binds them, the chain identity and the model requests leave them out. Chain ledger events reference pre-publication chain artifacts that do not contain the
 final ledger head or final finding hashes. The accepted review handoff binds the resulting ledger,
 chain manifest and final finding packages together. Later attachments point only upstream.
 

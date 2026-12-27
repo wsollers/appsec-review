@@ -288,8 +288,9 @@ class GraphRunner:
                 if dep not in raw_completed and dep not in stage_ids:
                     raise ValueError(f"job {job.job_id} depends on unscheduled upstream {dep}")
 
-        # Model recording/replay binds one active unit per process via module state.
-        worker_limit = 1 if os.environ.get(MODE_ENVIRONMENT, "").strip() else effective_workers
+        # A recording for replay elsewhere and that replay are one conversation, step by step.
+        one_by_one = os.environ.get(MODE_ENVIRONMENT, "").strip() in ("record", "replay")
+        worker_limit = 1 if one_by_one else effective_workers
 
         def _record_reuse(job: Job, decision: ResumeDecision) -> None:
             current_dir = resolve_current_attempt(run_root, job.job_id, "default")
