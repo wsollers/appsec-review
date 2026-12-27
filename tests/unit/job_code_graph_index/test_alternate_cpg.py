@@ -9,6 +9,7 @@ import sys
 import time
 from contextlib import contextmanager
 from dataclasses import asdict, replace
+from functools import partial
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 from typing import Any
@@ -1946,7 +1947,23 @@ def test_a_reading_process_that_dies_is_an_error_and_not_a_wait(tmp_path: Path) 
     from appsec_review.jobs.job_code_graph_index.cpg_spill import SpillArea, read_in_processes
 
     with SpillArea(tmp_path) as spill, pytest.raises(RuntimeError, match=r"without a result \(exit code 9\)"):
-        list(read_in_processes(os._exit, [9, 9, 9], spill, workers=2))
+        list(read_in_processes(os._exit, [9, 9, 9], spill, workers=2, pool="shard-readers"))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hand an open file to another process")
+def test_an_item_over_the_memory_limit_of_a_process_is_read_by_the_calling_one(
+        tmp_path: Path, monkeypatch, reader_choices) -> None:
+    from appsec_review.jobs.job_code_graph_index.cpg_spill import SpillArea, read_in_processes
+    from appsec_review.runtime import host_sizing
+
+    monkeypatch.setattr(host_sizing, "READER_PROCESSES",
+                        replace(host_sizing.READER_PROCESSES, worker_bytes=256 * host_sizing.MIB))
+    large = 300 * host_sizing.MIB  # Zeros nothing writes to, so the memory is reserved but never used.
+    with SpillArea(tmp_path) as spill:
+        values = read_in_processes(partial(map, bytes), [(1, 2, large, 3), (4,)], spill, workers=2,
+                                   pool="shard-readers")
+        assert [len(value) for value in values] == [1, 2, large, 3, 4]
+    assert reader_choices == [(1, "an item needs more than the 256 MiB one process may use")]
 
 
 def test_syntax_rows_are_read_in_table_order_and_not_through_the_kind_index(tmp_path: Path, monkeypatch) -> None:

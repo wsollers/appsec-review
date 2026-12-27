@@ -17,11 +17,13 @@ import tempfile
 from array import array
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from itertools import islice
 from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import Any
 
 from appsec_review.retrieval.worker_process import packed, unpacked_error
+from appsec_review.runtime import host_sizing
 
 # A handle fits an unsigned 64-bit array slot: 64 GiB per file, 256 MiB per value.
 _LENGTH_BITS = 28
@@ -391,10 +393,15 @@ class SpillArea:
         self.close()
 
 
-def write_values(fd: int, read: Callable[[Any], Iterable[Any]], item: Any) -> tuple[int, Exception | None]:
-    """In the reading process: put the values of one item in its file. Returns their number and what stopped it."""
+def write_values(fd: int, read: Callable[[Any], Iterable[Any]]) -> tuple[int, Exception | None]:
+    """In the reading process: replace the item in the file by its values. Returns their number and what stopped it."""
     count = 0
     try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        with open(fd, "rb", closefd=False) as source:
+            item = decode_record(source.read())
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
         with open(fd, "wb", buffering=_WRITE_BUFFER_BYTES, closefd=False) as out:
             for value in read(item):
                 raw = _dumps(value)
@@ -406,6 +413,10 @@ def write_values(fd: int, read: Callable[[Any], Iterable[Any]], item: Any) -> tu
     return count, None
 
 
+class _TooLittleMemory(Exception):
+    """The process reached its memory limit with this item."""
+
+
 class _Reader:
     """A new Python process that reads one item at a time.
 
@@ -413,13 +424,14 @@ class _Reader:
     threads of this process hold at that moment: none of them exists in the new process.
     """
 
-    def __init__(self, task_fd: int, task: int):
+    def __init__(self, task_fd: int, task: int, memory_bytes: int):
         self._socket, theirs = socket.socketpair()
         self._answers = Connection(os.dup(self._socket.fileno()))
         try:
             with theirs:
                 self._process = subprocess.Popen(
-                    [sys.executable, "-m", _READER_MODULE, str(theirs.fileno()), str(task_fd), str(task)],
+                    [sys.executable, "-m", _READER_MODULE, str(theirs.fileno()), str(task_fd), str(task),
+                     str(memory_bytes)],
                     stdin=subprocess.DEVNULL, pass_fds=(theirs.fileno(), task_fd))
         except BaseException:
             self._socket.close()
@@ -427,9 +439,11 @@ class _Reader:
             raise
 
     def start(self, item: Any, file: SpillFile) -> None:
+        # Through the file and not the socket: a process that is still starting would keep this one waiting.
+        with open(file._fd, "wb", closefd=False) as out:
+            out.write(packed(item))
         try:
             socket.send_fds(self._socket, [b"f"], [file._fd])
-            self._answers.send_bytes(packed(item))
         except ConnectionError:
             raise self._ended() from None
 
@@ -451,7 +465,8 @@ class _Reader:
                 length = _VALUE_LENGTH.unpack(source.read(_VALUE_LENGTH.size))[0]
                 yield decode_record(source.read(length))
         if error is not None:
-            raise unpacked_error(error)
+            raised = unpacked_error(error)
+            raise _TooLittleMemory from raised if isinstance(raised, MemoryError) else raised
 
     def _ended(self) -> RuntimeError:
         try:
@@ -459,7 +474,7 @@ class _Reader:
         except subprocess.TimeoutExpired:
             self._process.kill()
             self._process.wait()
-        return RuntimeError(f"index reading process ended without a result (exit code {self._process.returncode})")
+        return RuntimeError(f"helper process ended without a result (exit code {self._process.returncode})")
 
     def close(self) -> None:
         """End the process at once; everything it had to give is already in the files."""
@@ -477,24 +492,29 @@ def no_reader_processes() -> str | None:
 
 
 def read_in_processes(read: Callable[[Any], Iterable[Any]], items: Iterable[Any], area: SpillArea,
-                      *, workers: int) -> Iterator[Any]:
+                      *, workers: int, pool: str) -> Iterator[Any]:
     """Every value of ``read(item)`` for each item, in the order a plain loop would give them.
 
     Up to ``workers`` processes read ahead, one item each, and leave their values in a private file,
     so memory does not grow with an item. An exception of ``read`` is raised here in its place.
     ``read`` and the items are pickled: ``read`` is a module's function or a ``partial`` of one.
+
+    No process can hold more memory than ``host_sizing`` planned for it, so together they stay within the
+    plan. This process reads an item that needs more, as it would without the others; the record of
+    ``pool`` in the pipeline log says so.
     """
-    running: deque[tuple[_Reader, SpillFile]] = deque()
+    memory_bytes = host_sizing.READER_PROCESSES.worker_bytes
+    running: deque[tuple[_Reader, SpillFile, Any]] = deque()
     readers: list[_Reader] = []
     remaining = iter(items)
 
     def start_next(reader: _Reader | None) -> None:
         for item in remaining:
             if reader is None:
-                reader = _Reader(task_file._fd, task)
+                reader = _Reader(task_file._fd, task, memory_bytes)
                 readers.append(reader)
             file = area.file()
-            running.append((reader, file))
+            running.append((reader, file, item))
             reader.start(item, file)
             return
 
@@ -505,13 +525,22 @@ def read_in_processes(read: Callable[[Any], Iterable[Any]], items: Iterable[Any]
         for _ in range(workers):
             start_next(None)
         while running:
-            reader, file = running[0]
-            yield from reader.values(file)
+            reader, file, item = running[0]
+            given = 0
+            try:
+                for value in reader.values(file):
+                    given += 1
+                    yield value
+            except _TooLittleMemory:
+                host_sizing.one_worker(
+                    pool, host_sizing.READER_PROCESSES, 1,
+                    f"an item needs more than the {memory_bytes >> 20} MiB one process may use")
+                yield from islice(read(item), given, None)
             running.popleft()
             file.close()
             start_next(reader)
     finally:
-        for _reader, file in running:
+        for _reader, file, _item in running:
             file.close()
         task_file.close()
         for reader in readers:

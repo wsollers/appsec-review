@@ -5231,7 +5231,7 @@ def _extract_tree_sitter_files(
         rows: Iterator[str | tuple[str, bool, Any]]
         workers = _shard_readers(run_root, shard_set.shards, spill)
         if spill is not None and workers > 1:
-            rows = read_in_processes(read, shard_set.shards, spill, workers=workers)
+            rows = read_in_processes(read, shard_set.shards, spill, workers=workers, pool="shard-readers")
         else:
             rows = itertools.chain.from_iterable(map(read, shard_set.shards))
         for row in rows:

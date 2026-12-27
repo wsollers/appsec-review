@@ -219,9 +219,11 @@ still gain between 4 and 8 workers. The caps of 4 are the numbers used before.
 Shard checks, binary inspection and PDF rendering ask again before each item and every second, so they
 follow other steps that start or finish. The other pools decide once, when they start.
 
-The alternate CPG readers start when there are at least two Tree-sitter shards with 512 MiB in total, and
-there are at most four. With less to read, one process is done before the others would have started. On
-Windows one process always reads.
+The alternate CPG readers start when there are at least two Tree-sitter shards with 512 MiB in total. With
+less to read, one process is done before the others would have started. On Windows one process always reads.
+The 512 MiB per reader process is also its limit, which the kernel enforces, so all readers together never
+hold more than the planned memory in the record below. Pages of the shard files do not count, because the
+system can drop them. The publishing process itself reads an item that needs more, and records that.
 
 The decision is a `WORKERS_CHOSEN` entry in the pipeline log ([telemetry](../architecture/telemetry.md#memory-and-worker-counts)).
 A worker count changes only the time a step takes. It is not part of a job's configuration, input
