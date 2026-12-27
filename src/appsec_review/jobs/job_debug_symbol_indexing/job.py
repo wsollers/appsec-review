@@ -69,7 +69,7 @@ from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.retrieval.model import canonical_json, normalize_relative_path
 from appsec_review.retrieval.debug_symbol_index import LookupLimitError, check_lookup_rows, lookup_cost
 from appsec_review.retrieval.source_resolution import generated_path
-from appsec_review.runtime import Job, TargetAccess, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime import Job, TargetAccess, Unit, UnitContext, UnitExecutor, host_sizing
 from appsec_review.runtime.artifacts import Artifact, resolve_artifact_inputs
 from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import safe_path
@@ -148,7 +148,8 @@ _READ_AHEAD_ARTIFACTS = _PARALLEL_CONTAINER_WORKERS
 def _effective_extraction_workers(task_count: int) -> int:
     if os.environ.get("APPSEC_REVIEW_REDUCED_CONCURRENCY") == "1":
         return 1
-    return max(1, min(_PARALLEL_CONTAINER_WORKERS, max(1, task_count)))
+    return host_sizing.workers("debug-symbol-readers", host_sizing.TOOL_CONTAINERS, max(1, task_count),
+                               fixed=_PARALLEL_CONTAINER_WORKERS, ceiling=_PARALLEL_CONTAINER_WORKERS)
 
 
 def _configured_vendored_globs(run_root: Path) -> tuple[str, ...]:

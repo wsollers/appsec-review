@@ -1552,7 +1552,8 @@ def _verified_shard_payloads(run_root: Path, shards: Sequence[Mapping[str, Any]]
     """Verify whole shards, several at once, and yield the results in manifest order."""
     from appsec_review.observability.inventory import inventory_active
     from appsec_review.retrieval._query_work import query_active
-    from appsec_review.storage.shared import PublicationThreadPoolExecutor
+    from appsec_review.runtime import host_sizing
+    from appsec_review.runtime.capacity import CapacityExecutor
     from appsec_review.storage.validation import current_validation
     # The per-query recorders belong to the calling thread.
     if len(shards) < 2 or inventory_active() or query_active():
@@ -1560,8 +1561,8 @@ def _verified_shard_payloads(run_root: Path, shards: Sequence[Mapping[str, Any]]
             yield _verified_shard_payload(run_root, raw, manifest, swift_enabled=swift_enabled)[0]
         return
     validation = current_validation(run_root)
-    with PublicationThreadPoolExecutor(max_workers=min(_SHARD_VALIDATION_WORKERS, len(shards)),
-                                       thread_name_prefix="shard-validation") as pool:
+    size = host_sizing.slots("shard-validation", host_sizing.SQLITE_THREADS, fixed=_SHARD_VALIDATION_WORKERS)
+    with CapacityExecutor(size, thread_name_prefix="shard-validation") as pool:
         futures = [pool.submit(_verified_shard_payload, run_root, raw, manifest, swift_enabled=swift_enabled)
                    for raw in shards]
         try:

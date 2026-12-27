@@ -519,6 +519,17 @@ class Dispatcher:
         return Room(None if room.memory_bytes is None else room.memory_bytes - memory,
                     None if room.processors is None else room.processors - processors)
 
+    def free_room(self) -> Room:
+        """What a pool that is not sized here may still use; see ``runtime/host_sizing.py``."""
+        room = self._machine.read()
+        with self._cond:
+            return self._free_locked(room, self._clock())
+
+    def promise(self, memory: int, processors: float) -> None:
+        """Count a start of such a pool, so model calls and lookups do not use the same room."""
+        with self._cond:
+            self._promises.add(self._clock(), memory, processors)
+
     def _ceiling_locked(self, reduced: int | None, now: float) -> None:
         """After a memory fault the retry starts with fewer calls over all models, then grows back."""
         if reduced is None:
@@ -727,7 +738,7 @@ class Dispatcher:
                 self._log(event)
 
 
-def _write_event(details: Mapping[str, Any]) -> None:
+def _write_event(details: Mapping[str, Any], event: str = EVENT) -> None:
     from appsec_review.observability.events import PipelineLog
     from appsec_review.storage.shared import current
 
@@ -735,7 +746,7 @@ def _write_event(details: Mapping[str, Any]) -> None:
     if owner is None:
         return
     PipelineLog(owner.run_root).write(
-        EVENT, run_id=str(owner.actor.get("run_id", "-")), job_id=str(owner.actor.get("job_id", "-")),
+        event, run_id=str(owner.actor.get("run_id", "-")), job_id=str(owner.actor.get("job_id", "-")),
         attempt_id=str(owner.actor.get("attempt_id", "-")), details=dict(details))
 
 
