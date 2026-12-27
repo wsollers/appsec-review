@@ -311,6 +311,24 @@ and gives the file `mechanism:networked-listener`, `trust:user-tainted` and `rol
 rule `declared-entry-point`, citing the definition line). The rules above then apply as usual. A function
 that is not found is the gap `collation:declared_entry_point_unresolved:<path>:<function>`.
 
+An entry without wildcards marks the first definition that fits, as before the optional fields existed. The
+optional fields change this:
+
+| Entry | Tags |
+|---|---|
+| `*` in `function` or `path`, such as `*::Execute` in `src/orders/**/*.cpp` | Every matching definition in every matching first-party source file, each with its own citation. After 5000 definitions (`MAX_FAMILY`), in the order of the paths, the rest is left out: `collation:declared_entry_point_bound:<path>:<function>`. |
+| `certain = false` | only `role:input-parsing`, with confidence `low`. It is no evidence of a network or of tainted data. |
+| `sender = "local_user"` | `role:input-parsing` and `trust:user-tainted`, never a `mechanism` or `exposure` tag. With `certain = false`, only the former. |
+| any other `sender`, also `server_only` | the three tags above: the data still comes over the network |
+| `parameter = -1` | no condition on the parameters |
+| `parameter_type` | only definitions with a parameter of this type |
+
+`sender` and `certain` are in the evidence when they aren't the default. The text search needs the class name in
+front of the function name. For a family such as `*::Execute`, definitions that stand inside a class body are
+therefore not marked but counted in the gap `collation:declared_entry_point_in_class:<path>:<function>`; list them
+with an entry for `Execute` alone. Constructors with an initialiser list aren't recognised. A file that a family
+needs and that can't be read is the gap `collation:declared_entry_point_source_unread:<path>`.
+
 ## 4. Placement in the graph
 
 The pass is a new step `collation` of `job_security_tagging`, after `collection` and before

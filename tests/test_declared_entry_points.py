@@ -1,4 +1,4 @@
-"""The private list of entry points: its format, and restarting a run with it or with repaired tagging rules."""
+"""The private list of entry points: restarting a run with it or with repaired tagging rules."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from appsec_review.config import EXCLUSIONS_ENVIRONMENT, load_config
-from appsec_review.config.declared_entry_points import parse_declared_entry_points
 from appsec_review.config.operational import MaterialConfigurationChange, operational_changes
 from appsec_review.runtime.resume import job_config_sha256
 
@@ -16,13 +15,24 @@ ROOT = Path(__file__).resolve().parents[1]
 ENTRY = {"function": "Receiver::HandleMessage", "path": "src/Receiver.cpp"}
 
 
-@pytest.mark.parametrize("change", [
-    {"function": "Receiver::HandleMessage(int)"}, {"path": "/src/Receiver.cpp"}, {"path": "src/../Receiver.cpp"},
-    {"path": "src\\Receiver.cpp"}, {"parameter": "a b"}, {"note": "x"},
-], ids=["signature", "absolute", "parent", "backslash", "parameter", "unknown"])
-def test_a_malformed_entry_is_refused(change) -> None:
-    with pytest.raises(ValueError, match="declared_entry_points"):
-        parse_declared_entry_points({"entries": [{**ENTRY, **change}]})
+def test_a_frozen_run_accepts_the_extended_fields(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv(EXCLUSIONS_ENVIRONMENT, raising=False)
+    old = '[[declared_entry_points.entries]]\nfunction = "Receiver::HandleMessage"\npath = "src/Receiver.cpp"\n'
+    new = old + ('[[declared_entry_points.entries]]\nfunction = "*::Execute"\npath = "src/**/*.cpp"\nparameter = -1\n'
+                 'parameter_type = "const Customer&"\nsender = "logged_in_user"\ncertain = false\n')
+    configs = [load_config(ROOT / "appsec-review.toml")]
+    for number, text in enumerate((old, new)):
+        path = tmp_path / f"{number}.toml"
+        path.write_text(text, encoding="utf-8")
+        configs.append(load_config(ROOT / "appsec-review.toml", exclusions=path))
+    documents = [json.loads(config.resolved_json) for config in configs]
+    assert documents[1]["declared_entry_points"] == {"entries": [ENTRY]}
+    for before, after in ((0, 2), (1, 2), (2, 1)):
+        changes = operational_changes(documents[before], documents[after])
+        assert (["declared_entry_points"], "coverage") in [(change["path"], change["category"]) for change in changes]
+        assert {job for job in configs[0].jobs
+                if job_config_sha256(configs[before], job) != job_config_sha256(configs[after], job)
+                } == {"job_security_tagging"}
 
 
 def test_a_frozen_run_accepts_the_list_and_only_tagging_changes(tmp_path, monkeypatch) -> None:

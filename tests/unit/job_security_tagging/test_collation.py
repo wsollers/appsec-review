@@ -14,7 +14,7 @@ import pytest
 
 from appsec_review.config.collation import CollationSettings, parse_collation_settings
 from appsec_review.config.declared_entry_points import DeclaredEntryPoint
-from appsec_review.jobs.job_security_tagging import job
+from appsec_review.jobs.job_security_tagging import collation, job
 from appsec_review.jobs.job_security_tagging.collation import COLLATION_SCHEMA, collect_facets
 from appsec_review.jobs.job_security_tagging.producers import Row
 from appsec_review.jobs.job_security_tagging.taxonomy import (
@@ -572,3 +572,64 @@ def test_a_listed_function_that_is_not_found_is_a_gap_and_tags_nothing(path, fun
     assert records == facets(source)[0]
     assert any(gap.startswith(f"collation:declared_entry_point_unresolved:{path}:{function}: ") and reason in gap
                for gap in gaps)
+
+
+HANDLERS = """#include "Orders.h"
+
+void PlaceOrder::Execute(const Customer& customer) { if (Allowed(customer)) { Save(); } }
+
+void PlaceOrder::Execute(int kind) { Reset(kind); }
+
+template <class T>
+void Batch<T>::Execute(const Customer& customer)
+{
+  Next();
+}
+
+class Inline { void Execute(const Customer& customer) { Save(); } };
+"""
+
+
+def declared_spans(records, tag="role:input-parsing"):
+    return {(record["subject"]["path"], item["span"]["start_line"]) for record in by_tag(records).get(tag, ())
+            for item in record["evidence"] if item.get("declared_by") == "operator"}
+
+
+def declared_gaps(gaps):
+    return [gap for gap in gaps if "declared_entry_point" in gap]
+
+
+def test_a_family_marks_every_matching_definition_and_reports_the_ones_inside_a_class() -> None:
+    sources = [("src/a/Orders.cpp", HANDLERS, "C++"), ("src/b/Orders.cpp", HANDLERS, "C++"), ("lib/Orders.cpp", HANDLERS, "C++")]
+    entry = DeclaredEntryPoint("src/**/*.cpp", "*::Execute", -1, "const Customer&", "logged_in_user")
+    records, gaps, _ = facets(*sources, declared=[entry])
+    assert declared_spans(records, "mechanism:networked-listener") == {
+        (path, line) for path in ("src/a/Orders.cpp", "src/b/Orders.cpp") for line in (3, 8)}
+    assert "exposure:client-facing" in file_tags(records, "src/a/Orders.cpp")
+    [gap] = declared_gaps(gaps)
+    assert gap.startswith("collation:declared_entry_point_in_class:src/**/*.cpp:*::Execute: 2 ") and "src/a/Orders.cpp:13" in gap
+
+
+@pytest.mark.parametrize(("fields", "tags", "confidence"), [
+    ({"certain": False}, {"role:input-parsing"}, "low"),
+    ({"sender": "local_user"}, {"role:input-parsing", "trust:user-tainted"}, "high"),
+    ({"sender": "local_user", "certain": False}, {"role:input-parsing"}, "low"),
+], ids=["uncertain", "local-user", "both"])
+def test_an_uncertain_or_local_entry_is_no_evidence_of_a_network(fields, tags, confidence) -> None:
+    source = ("src/Receiver.cpp", MESSAGE_HANDLER, "C++")
+    records, gaps, _ = facets(source, declared=[DeclaredEntryPoint(source[0], "Receiver::HandleMessage", **fields)])
+    assert not facets(source)[0]
+    # Without network evidence and without known outputs the component has no class.
+    assert set(by_tag(records)) == tags
+    assert {record["confidence"] for tag in tags for record in by_tag(records)[tag] if record["basis"] == "declared"} == {confidence}
+    assert not declared_gaps(gaps)
+
+
+def test_a_family_that_matches_too_much_or_nothing_is_a_gap(monkeypatch) -> None:
+    monkeypatch.setattr(collation, "MAX_FAMILY", 3)
+    sources = [("src/a.cpp", HANDLERS, "C++"), ("src/b.cpp", HANDLERS, "C++")]
+    records, gaps, _ = facets(*sources, declared=[DeclaredEntryPoint("src/*.cpp", "*::Exec*"),
+                                                  DeclaredEntryPoint("src/*.cpp", "Missing::*")])
+    assert declared_spans(records) == {("src/a.cpp", 3), ("src/a.cpp", 5), ("src/a.cpp", 8)}
+    codes = {gap.split(":")[1] for gap in declared_gaps(gaps)}
+    assert {"declared_entry_point_bound", "declared_entry_point_unresolved"} <= codes

@@ -14,14 +14,15 @@ dispositions keep first-party; vendored, SDK, generated and test files are count
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import PurePosixPath
 import re
 from typing import Any
 
 from appsec_review.config.collation import CollationSettings
-from appsec_review.config.declared_entry_points import DeclaredEntryPoint
+from appsec_review.config.declared_entry_points import MAX_FAMILY, DeclaredEntryPoint, name_regex
 from appsec_review.graph.crosscheck import SourceFile
 from appsec_review.retrieval import EntityKind
 from appsec_review.retrieval.source_text import UTF_8, WINDOWS_1252, SourceEncodingError, decode_source_text
@@ -58,6 +59,8 @@ DECLARED_ENTRY_RULE = "declared-entry-point"
 DECLARED_ENTRY_TAGS = ("mechanism:networked-listener", "role:input-parsing", "trust:user-tainted")
 _MAX_DECLARED_SOURCE_BYTES = 16 * 1024 * 1024
 _MAX_PARAMETER_TEXT = 8192
+_TEMPLATE_ARGUMENTS = r"\s*(?:<(?:[^<>;{}()]|<(?:[^<>;{}()]|<[^<>;{}()]{0,200}>){0,200}>){0,200}>\s*)?"
+_NO_KEYWORD = r"(?!(?:if|for|while|switch|catch)\b)"
 # What may stand between a parameter list and the body it belongs to.
 _BEFORE_BODY = re.compile(
     r"(?:\s|//[^\n]*|/\*.*?\*/|const\b|volatile\b|noexcept\b|override\b|final\b|&)*\{", re.DOTALL)
@@ -113,12 +116,18 @@ def _line_location(location: Mapping[str, Any], line: tuple[int, int, int, str],
             "mapping_method": method, "confidence": 1.0}
 
 
-def _definition_line(lines: list[tuple[int, int, int, str]], entry: DeclaredEntryPoint
-                     ) -> tuple[int, int, int, str] | None:
-    """The line where the function's definition starts; calls and declarations without a body do not count."""
-    text = "\n".join(line[3] for line in lines)
-    name = r"\s*::\s*".join(re.escape(part) for part in entry.function.split("::"))
-    for match in re.finditer(rf"(?<![\w.>~]){name}\s*\(", text):
+def _definition_lines(lines: list[tuple[int, int, int, str]], text: str, entry: DeclaredEntryPoint, *,
+                      without_class: bool = False) -> Iterator[tuple[int, int, int, str]]:
+    """The lines where matching definitions start; calls and declarations without a body do not count.
+
+    ``without_class`` looks for the last name alone, as in a definition inside a class body.
+    """
+    parts = entry.function.split("::")[-1 if without_class else 0:]
+    if not all(piece in text for part in parts for piece in part.split("*")):
+        return
+    name = rf"{_TEMPLATE_ARGUMENTS}::\s*".join(map(name_regex, parts))
+    before = r"\w.>~:" if without_class else r"\w.>~"
+    for match in re.finditer(rf"(?<![{before}]){_NO_KEYWORD}{name}{_TEMPLATE_ARGUMENTS}\(", text):
         depth, end = 1, match.end()
         stop = min(len(text), end + _MAX_PARAMETER_TEXT)
         while end < stop and depth:
@@ -126,11 +135,21 @@ def _definition_line(lines: list[tuple[int, int, int, str]], entry: DeclaredEntr
             end += 1
         if depth:
             continue
-        if entry.parameter and not re.search(rf"\b{re.escape(entry.parameter)}\b", text[match.end():end - 1]):
+        parameters = text[match.end():end - 1]
+        if (isinstance(entry.parameter, str) and entry.parameter
+                and not re.search(rf"\b{re.escape(entry.parameter)}\b", parameters)):
             continue
-        if _BEFORE_BODY.match(text, end):
-            return lines[text.count("\n", 0, match.start())]
-    return None
+        if _BEFORE_BODY.match(text, end) and entry.matches_parameters(parameters):
+            yield lines[text.count("\n", 0, match.start())]
+
+
+def _declared_tags(entry: DeclaredEntryPoint) -> tuple[tuple[str, ...], str]:
+    """The tags of a listed function and their confidence. Only a certain entry shows that outside data arrives."""
+    if not entry.certain:
+        return ("role:input-parsing",), "low"
+    if entry.sender == "local_user":
+        return ("role:input-parsing", "trust:user-tainted"), "high"
+    return DECLARED_ENTRY_TAGS, "high"
 
 
 class _Collector:
@@ -290,7 +309,11 @@ class _Collector:
 
     def declared_entry_points(self, entries: Iterable[DeclaredEntryPoint]) -> None:
         """Tag the files of the functions the operator listed; a function that is not found is a gap."""
+        entries = list(entries)
+        self._declared_families([entry for entry in entries if entry.is_family])
         for entry in entries:
+            if entry.is_family:
+                continue
             label = f"collation:declared_entry_point_unresolved:{entry.path}:{entry.function}"
             file = self.files.get(entry.path)
             if file is None:
@@ -300,21 +323,75 @@ class _Collector:
                 data = self.indexes.source_bytes(file.row.location)
                 if len(data) > _MAX_DECLARED_SOURCE_BYTES:
                     raise ValueError(f"{len(data)} bytes exceeds {_MAX_DECLARED_SOURCE_BYTES}")
-                line = _definition_line(_lines(data), entry)
+                lines = _lines(data)
+                line = next(_definition_lines(lines, "\n".join(line[3] for line in lines), entry), None)
             except (OSError, ValueError, TypeError, KeyError) as exc:
                 self.gaps.append(f"{label}: the source could not be read: {exc}")
                 continue
             if line is None:
                 self.gaps.append(f"{label}: the file has no such function definition"
-                                 + (f" with a parameter {entry.parameter}" if entry.parameter else ""))
+                                 + (f" with a parameter {entry.parameter}" if isinstance(entry.parameter, str)
+                                    and entry.parameter else "")
+                                 + (f" with a parameter of type {entry.parameter_type}" if entry.parameter_type else ""))
                 continue
-            evidence = [{**_evidence(file.row, file.source_identity), "rule": DECLARED_ENTRY_RULE,
-                         "declared_by": "operator", "function": entry.function,
-                         "span": {"start_line": line[0], "end_line": line[0]},
-                         "location": _line_location(file.row.location, line, "collation-declared")}]
-            for tag in DECLARED_ENTRY_TAGS:
-                for subject in file.subjects:
-                    file.records.append(self._declared(tag, subject, DECLARED_ENTRY_RULE, evidence, "high"))
+            self._tag_declared(file, entry, [line])
+
+    def _declared_families(self, entries: list[DeclaredEntryPoint]) -> None:
+        """Tag every definition that an entry with a wildcard matches, up to a limit. Each file is read once."""
+        paths = {entry.path: entry for entry in entries}
+        found: Counter[int] = Counter()
+        in_class: dict[int, list[str]] = defaultdict(list)
+        for path in sorted(self.files) if entries else ():
+            file = self.files[path]
+            matching = {pattern for pattern, entry in paths.items()
+                        if entry.matches_path(path) and (file.language is not None or "*" not in pattern)}
+            wanted = [number for number, entry in enumerate(entries)
+                      if entry.path in matching and found[number] <= MAX_FAMILY]
+            if not wanted:
+                continue
+            try:
+                data = self.indexes.source_bytes(file.row.location)
+                if len(data) > _MAX_DECLARED_SOURCE_BYTES:
+                    raise ValueError(f"{len(data)} bytes exceeds {_MAX_DECLARED_SOURCE_BYTES}")
+                lines = _lines(data)
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                self.gaps.append(f"collation:declared_entry_point_source_unread:{path}: {exc}")
+                continue
+            text = "\n".join(line[3] for line in lines)
+            for number in wanted:
+                entry = entries[number]
+                hits = list(islice(_definition_lines(lines, text, entry), MAX_FAMILY + 1 - found[number]))
+                kept = hits[:MAX_FAMILY - found[number]]
+                found[number] += len(hits)
+                if kept:
+                    self._tag_declared(file, entry, kept)
+                if "::" in entry.function and not entry.function.endswith("::*"):
+                    in_class[number] += (f"{path}:{line[0]}"
+                                         for line in _definition_lines(lines, text, entry, without_class=True))
+        for number, entry in enumerate(entries):
+            label = f"{entry.path}:{entry.function}"
+            if found[number] > MAX_FAMILY:
+                self.gaps.append(f"collation:declared_entry_point_bound:{label}: "
+                                 f"more than {MAX_FAMILY} definitions match, and only the first {MAX_FAMILY} are marked")
+            elif not found[number]:
+                self.gaps.append(f"collation:declared_entry_point_unresolved:{label}: "
+                                 "no first-party source file has a matching function definition")
+            if places := in_class[number]:
+                self.gaps.append(
+                    f"collation:declared_entry_point_in_class:{label}: {len(places)} definitions of the same name have no "
+                    f"class name in front and are not marked, the first at {places[0]}")
+
+    def _tag_declared(self, file: _File, entry: DeclaredEntryPoint, lines: list[tuple[int, int, int, str]]) -> None:
+        stated = {**({"sender": entry.sender} if entry.sender != "unknown" else {}),
+                  **({} if entry.certain else {"certain": False})}
+        evidence = [{**_evidence(file.row, file.source_identity), "rule": DECLARED_ENTRY_RULE,
+                     "declared_by": "operator", "function": entry.function, **stated,
+                     "span": {"start_line": line[0], "end_line": line[0]},
+                     "location": _line_location(file.row.location, line, "collation-declared")} for line in lines]
+        tags, confidence = _declared_tags(entry)
+        for tag in tags:
+            for subject in file.subjects:
+                file.records.append(self._declared(tag, subject, DECLARED_ENTRY_RULE, evidence, confidence))
 
     def _path_facts(self, file: _File) -> None:
         name = PurePosixPath(file.path).name

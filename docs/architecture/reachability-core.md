@@ -150,6 +150,8 @@ atomically. Leaving the block without it leaves nothing behind.
 | `address_in_global_data` | the address is in a global table, so any code may call it |
 | `local_input` | reads input that isn't counted as untrusted, such as the command line |
 
+Functions that the operator listed become roots too; see [below](#functions-that-the-operator-listed).
+
 A function can have several roots. **Don't make `main` an `untrusted_input` root because it reads its arguments**:
 everything below it would become `reachable`. The source of an `input_returned` edge must be a root or be reachable
 from one.
@@ -236,6 +238,40 @@ and becomes a gap. A row is an object with the names below, or a list in this or
 
 A row for a member gives the gap `input_facts_missing`, because the format doesn't say who reads the member. Any
 other missing file is an error.
+
+### Functions that the operator listed
+
+In a large program, the path from `recv` to the message handlers often breaks at a queue, a callback or a table. The
+host's private list names such handlers ([format](../operations/job-tuning.md)).
+`appsec_review.reachability.declared` turns it into roots:
+
+```python
+found = declared_roots(entries, functions, windows_paths=True)   # functions: the Function rows with their full names
+builder.add_roots(found.roots)
+builder.add_gaps(found.gaps())
+```
+
+| Entry | Root | Answer for what the function calls |
+|---|---|---|
+| certain | `untrusted_input`, basis `call_path`, source `network` | `reachable` |
+| `certain = false`, or `sender = "local_user"` | `local_input` | `unknown` with `input_path_not_shown`, unless something else proves more |
+
+`detail` says who declared it, the sender and the parameter:
+`declared by the operator; sender: logged_in_user; parameter: the object itself`. Names match from the end in whole
+`::` parts, so `Basket::Read` also matches `shop::Basket<int>::Read(int)`, but not `MyBasket::Read`. Only functions
+with a body become roots.
+
+`found.problems` lists every entry that didn't work out, with the reason:
+
+| Reason | Roots |
+|---|---|
+| `no_such_function`, `only_declared` | none |
+| `file_not_in_build` | none. This is no gap of the store, because another build may have the file. The caller has to look for entries that have this reason in every build. |
+| `too_many_matches`: more than 5000 definitions | all of them, as `local_input` |
+| `overload_not_known`: `parameter` is a name, several functions of the name are in the file, and `parameter_type` is missing | those, as `local_input` |
+| `parameter_type_not_checked`: the name of the function in the store has no parameter list | those, as `local_input` |
+
+So an export should give names with their parameter types: `shop::PlaceOrder::Execute(const shop::Customer &)`.
 
 ## Answers: for consumers
 
