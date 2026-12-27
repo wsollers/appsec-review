@@ -64,3 +64,11 @@ def test_a_frozen_run_accepts_repaired_tagging_rules(monkeypatch) -> None:
         ("job_security_tagging", ["settings", "taxonomy", "capability_rules_sha256"])]
     with pytest.raises(MaterialConfigurationChange, match="sha256"):
         operational_changes(current, pinned("latest"))
+
+
+def test_the_cert_map_is_pinned_in_code_and_changes_no_frozen_configuration(monkeypatch) -> None:
+    """A run frozen before the map existed restarts without a configuration change to admit."""
+    from appsec_review.review.cert_weaknesses import CERT_CWE_PATH, CERT_CWE_SHA256
+    monkeypatch.delenv(EXCLUSIONS_ENVIRONMENT, raising=False)
+    resolved = json.dumps(json.loads(load_config(ROOT / "appsec-review.toml").resolved_json))
+    assert CERT_CWE_PATH.name not in resolved and CERT_CWE_SHA256 not in resolved
