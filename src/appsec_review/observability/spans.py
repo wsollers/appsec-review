@@ -47,6 +47,9 @@ _PHASES = frozenset({
     "index.prepare", "index.sqlite_write", "index.sqlite_vacuum", "index.digest", "index.publish",
     "index.link", "index.custody_bind", "index.lock_wait", "index.reuse_verify",
     "storage.fsync", "storage.copy", "build.output_classify",
+    "graph.read_shards", "graph.synthesize", "graph.syntax", "graph.semantic", "graph.contradictions",
+    "graph.call_links", "graph.path_search", "graph.fingerprint", "graph.node_records", "graph.edge_records",
+    "graph.edge_groups", "graph.path_records", "graph.manifest", "graph.verify_shards", "graph.scorecard",
     "telemetry.lock_wait", "telemetry.fsync", "telemetry.aggregate",
 })
 MAX_SPAN_PHASES = 32
@@ -378,6 +381,24 @@ def operation_phase(name: str) -> _Phase:
     if name not in _PHASES:
         raise ValueError(f"unknown operation phase: {name}")
     return _Phase(name)
+
+
+class PhaseSequence:
+    """Consecutive sub-phases of one long function: each :meth:`start` ends the phase before it."""
+
+    __slots__ = ("_current",)
+
+    def __init__(self) -> None:
+        self._current: _Phase | None = None
+
+    def start(self, name: str) -> None:
+        self.stop()
+        self._current = operation_phase(name).__enter__()
+
+    def stop(self) -> None:
+        if self._current is not None:
+            self._current.__exit__()
+            self._current = None
 
 
 class _Registration:

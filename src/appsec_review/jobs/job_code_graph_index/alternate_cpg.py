@@ -65,6 +65,7 @@ from appsec_review.jobs.job_code_graph_index.cpg_spill import (
     encode_record,
     read_in_processes,
 )
+from appsec_review.observability.spans import PhaseSequence, operation_phase
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import host_sizing
@@ -1286,6 +1287,8 @@ def synthesize_alternate_cpg(
             "gaps": ["alternate_cpg_disabled: disabled by configuration"],
         }
     gaps = _UniqueGaps()
+    phases = PhaseSequence()
+    phases.start("graph.syntax")
     nodes_by_id: Any = {}
     edges_by_id: Any = {}
     values: Any = _InlineValues()
@@ -2019,6 +2022,7 @@ def synthesize_alternate_cpg(
 
     ts_cfg_node_map.clear()
 
+    phases.start("graph.semantic")
     for sym in _consume_seq(symbol_declarations):
         if not isinstance(sym, Mapping):
             continue
@@ -2913,12 +2917,28 @@ def synthesize_alternate_cpg(
     callsite_callers: dict[str, list[str]] = defaultdict(list)
     callsite_targets: dict[str, list[str]] = defaultdict(list)
     contradict_rels: Any = [] if spill is None else LoggedList(spill.file())
+    # Call sites named by the contradictions of each external target; None when one names no site.
+    contradicted_sites: dict[str, set[tuple[str, int]] | None] = {}
+
+    def _reference_sites(relation: Mapping[str, Any]) -> set[tuple[str, int]]:
+        payload = relation.get("payload") if isinstance(relation.get("payload"), Mapping) else {}
+        refs = payload.get("references") if isinstance(payload.get("references"), Sequence) else ()
+        return {(sys.intern(_safe_rel_path(r.get("path"))), int(r.get("line") or 0))
+                for r in refs if isinstance(r, Mapping)}
+
     for rel in _consume_seq(codeql_relations):
         if not isinstance(rel, Mapping):
             continue
         rkind, src_id, dst_id = str(rel.get("kind") or ""), str(rel.get("source_id") or ""), str(rel.get("target_id") or "")
         if rkind == "CONTRADICTS":
             contradict_rels.append(rel)
+            known_sites = contradicted_sites.setdefault(dst_id, set())
+            if known_sites is not None:
+                named_sites = _reference_sites(rel)
+                if named_sites:
+                    known_sites |= named_sites
+                else:
+                    contradicted_sites[dst_id] = None
             continue
         if src_id in handled_calls or dst_id in handled_calls:
             continue
@@ -3045,10 +3065,39 @@ def synthesize_alternate_cpg(
                             {*(ev_entry.get("conflicting_targets") or ()), *conflicting_targets}
                         )
 
-    calls_by_target: dict[str, list[str]] = defaultdict(list)
-    if contradict_rels:
-        for (_source_id, call_target, _path), call_ids in calls_edge_index.items():
-            calls_by_target[call_target].extend(call_ids)
+    phases.start("graph.contradictions")
+    # A contradiction disputes the calls of its target at the sites it names. One pass over the edges finds
+    # them; reading every call of the target for every contradiction would grow with the product of both.
+    disputed_sites: dict[str, set[tuple[str, int]]] = defaultdict(set)
+    unlocated_targets: set[str] = set()
+    for external_id, named in contradicted_sites.items():
+        disputed_fn = external_id_to_fn.get(external_id)
+        if disputed_fn and named is None:
+            unlocated_targets.add(disputed_fn)
+        elif disputed_fn:
+            disputed_sites[disputed_fn] |= named
+    contradicted_sites.clear()
+    calls_at_site: dict[tuple[str, str, int], list[tuple[str, str]]] = defaultdict(list)
+    calls_by_target: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    sem_calls_by_path_line: dict[tuple[str | None, int], list[str]] = defaultdict(list)
+    for call_id, call_edge in edges_by_id.items():
+        if call_edge["edge_kind"] != "CALLS":
+            continue
+        call_target = call_edge["target_id"]
+        if call_target in unlocated_targets:
+            calls_by_target[call_target].append((call_id, call_edge["source_id"]))
+        if call_target in disputed_sites:
+            call_loc = call_edge.get("location") if isinstance(call_edge.get("location"), Mapping) else {}
+            call_site = (
+                _safe_rel_path(call_edge.get("path") or call_loc.get("path")),
+                int(call_edge.get("line") or call_loc.get("line") or call_loc.get("start_line") or 0),
+            )
+            if call_site in disputed_sites[call_target]:
+                calls_at_site[(call_target, *call_site)].append((call_id, call_edge["source_id"]))
+        if call_edge.get("line") and any(p in {"codeql", "clangd"} for p in call_edge["producers"]):
+            sem_calls_by_path_line[(call_edge.get("path"), int(call_edge["line"]))].append(call_id)
+    disputed_sites.clear()
+    unlocated_targets.clear()
     for crel_item in contradict_rels:
         _release()
         c_src = str(crel_item.get("source_id") or "")
@@ -3068,29 +3117,24 @@ def synthesize_alternate_cpg(
                 _mark_edge_disputed(edges_by_id[peid], reason=c_amb, contradiction=contradiction_rec)
         contra_fn = external_id_to_fn.get(c_dst)
         if contra_fn:
-            refs = c_payload.get("references") if isinstance(c_payload.get("references"), Sequence) else ()
-            ref_coords = {
-                (_safe_rel_path(r.get("path")), int(r.get("line") or 0), int(r.get("column") or 0))
-                for r in refs if isinstance(r, Mapping)
-            }
             primary_srcs = [
                 edges_by_id[peid]["source_id"] for peid in primary_edge_ids if peid in edges_by_id
             ]
-            for call_id in calls_by_target.get(contra_fn, ()):
-                eobj = edges_by_id[call_id]
-                if primary_srcs and not any(
-                    eobj["source_id"] == psrc or _same_function_projections([eobj["source_id"], psrc])
-                    for psrc in primary_srcs
-                ):
-                    continue
-                eloc = eobj.get("location") if isinstance(eobj.get("location"), Mapping) else {}
-                epath = _safe_rel_path(eobj.get("path") or eloc.get("path"))
-                eline = int(eobj.get("line") or eloc.get("line") or eloc.get("start_line") or 0)
-                ecol = int(eloc.get("column") or eloc.get("start_column") or 0)
-                if not ref_coords or (epath, eline, ecol) in ref_coords or any(
-                    rp == epath and rl == eline for rp, rl, _ in ref_coords
-                ):
-                    _mark_edge_disputed(eobj, reason=c_amb, contradiction=contradiction_rec)
+            named_sites = _reference_sites(crel_item)
+            candidates = (
+                [call for site in sorted(named_sites) for call in calls_at_site.get((contra_fn, *site), ())]
+                if named_sites
+                else calls_by_target.get(contra_fn, ())
+            )
+            same_source: dict[str, bool] = {}
+            for call_id, call_source in candidates:
+                if call_source not in same_source:
+                    same_source[call_source] = not primary_srcs or any(
+                        call_source == psrc or _same_function_projections([call_source, psrc])
+                        for psrc in primary_srcs
+                    )
+                if same_source[call_source]:
+                    _mark_edge_disputed(edges_by_id[call_id], reason=c_amb, contradiction=contradiction_rec)
         disp_path, disp_line = "", 0
         for peid in primary_edge_ids:
             if peid in edges_by_id:
@@ -3112,14 +3156,6 @@ def synthesize_alternate_cpg(
         gaps.append(f"disputed_call_target: {disp_site}")
 
     # Detect cross-producer call-site target disagreements at identical located call occurrences.
-    sem_calls_by_path_line: dict[tuple[str | None, int], list[str]] = defaultdict(list)
-    for eid in list(edges_by_id):
-        _release()
-        eobj = edges_by_id[eid]
-        if eobj["edge_kind"] == "CALLS" and eobj.get("line") and any(
-            p in {"codeql", "clangd"} for p in eobj["producers"]
-        ):
-            sem_calls_by_path_line[(eobj.get("path"), int(eobj["line"]))].append(eid)
     for (path_k, line_k), call_ids in sem_calls_by_path_line.items():
         if len(call_ids) < 2:
             continue
@@ -3176,6 +3212,7 @@ def synthesize_alternate_cpg(
 
     sem_calls_by_path_line.clear()
     calls_by_target.clear()
+    calls_at_site.clear()
     del contradict_rels
     fact_to_call_edges.clear()
     codeql_entity_by_id.clear()
@@ -3185,6 +3222,7 @@ def synthesize_alternate_cpg(
     handled_calls.clear()
     semantic_call_pairs.clear()
 
+    phases.start("graph.call_links")
     known_cpg_paths = set(fns_by_path) | set(boundary_by_path)
     seen_sarif_obs_ids: set[str] = set()
     for obs in _consume_seq(sarif_observations):
@@ -3726,6 +3764,7 @@ def synthesize_alternate_cpg(
         "nodes": sorted_nodes,
         "edges": sorted_edges,
     }
+    phases.start("graph.path_search")
     path_view: _SpilledCpgView | None = None
     resolution_breakdown: dict[str, int] = {tier: 0 for tier in RESOLUTION_TIERS}
     if spill is None:
@@ -3754,6 +3793,7 @@ def synthesize_alternate_cpg(
         view=path_view,
         wide=True,
     )
+    phases.stop()
     cpg_base["paths"] = precomputed_paths
     cpg_base["gaps"] = bucket_call_site_coverage_gaps([*gaps, *traversal.get("gaps", ())])
     cpg_base["traversal"] = traversal
@@ -4016,9 +4056,9 @@ class _SpilledCpgView(_MappingCpgView):
 
     def __init__(self, nodes: SortedRecords, edges: SortedRecords, tiers: dict[str, int]) -> None:
         self.nodes: dict[str, _PathNode] = {}
-        for node_id, handle, _raw in nodes.raw_items():
+        for node_id, _handle, raw in nodes.raw_items():
             if not node_id.startswith("cpg:blk:"):
-                self.nodes[node_id] = _PathNode(nodes.read(handle), len(self.nodes))
+                self.nodes[node_id] = _PathNode(decode_record(raw), len(self.nodes))
         self._order = sorted(self.nodes, key=lambda nid: _location_order(nid, self.nodes[nid]))
         ends = array("I"), array("I")
         handles = array("Q")
@@ -5251,7 +5291,7 @@ def build_run_alternate_cpg(
         for s in graph_shards
         if (s.get("producer") or {}).get("kind") in {"codeql_database", "producer_neighborhood"}
     ]
-    with validation_scope(run_root):
+    with operation_phase("graph.read_shards"), validation_scope(run_root):
         ts_files = _extract_tree_sitter_files(
             run_root, ts_shards, target_snapshot=target_snapshot, gaps=gaps, dispositions=dispositions,
             spill=spill,
@@ -5320,22 +5360,23 @@ def build_run_alternate_cpg(
                     _record_verified_sha(blk_rec.get("path") or file.get("path"), blk_rec.get("file_sha256"))
             yield file
 
-    cpg = synthesize_alternate_cpg(
-        tree_sitter_files=_recorded_files(ts_files),
-        codeql_facts=cql_facts,
-        codeql_relations=cql_rels,
-        sarif_observations=sarif_obs,
-        clangd_symbols=clangd_syms,
-        clangd_relations=clangd_rels,
-        symbol_declarations=symbol_decls,
-        route_entrypoints=routes,
-        run_id=run_id,
-        target_snapshot=target_snapshot,
-        settings=settings,
-        consume_inputs=True,
-        dispositions=dispositions,
-        spill=spill,
-    )
+    with operation_phase("graph.synthesize"):
+        cpg = synthesize_alternate_cpg(
+            tree_sitter_files=_recorded_files(ts_files),
+            codeql_facts=cql_facts,
+            codeql_relations=cql_rels,
+            sarif_observations=sarif_obs,
+            clangd_symbols=clangd_syms,
+            clangd_relations=clangd_rels,
+            symbol_declarations=symbol_decls,
+            route_entrypoints=routes,
+            run_id=run_id,
+            target_snapshot=target_snapshot,
+            settings=settings,
+            consume_inputs=True,
+            dispositions=dispositions,
+            spill=spill,
+        )
     if input_file is not None:
         input_file.close()
     del ts_files, cql_facts, cql_rels, sarif_obs, clangd_syms, clangd_rels, symbol_decls, routes
@@ -5546,10 +5587,11 @@ def publish_alternate_cpg(
     shas: Mapping[str, str] = file_shas if file_shas is not None else {}
     synthesis_gaps = list(cpg.get("gaps", ()))
     gaps = _UniqueGaps()
-    fingerprint = _canonical_json_sha256({
-        "schema": INDEX_SCHEMA, "index": "analysis", "shard_id": ALTERNATE_CPG_SHARD_ID,
-        "graph": cpg, "file_shas": shas if type(shas) is dict else dict(shas),
-    })
+    with operation_phase("graph.fingerprint"):
+        fingerprint = _canonical_json_sha256({
+            "schema": INDEX_SCHEMA, "index": "analysis", "shard_id": ALTERNATE_CPG_SHARD_ID,
+            "graph": cpg, "file_shas": shas if type(shas) is dict else dict(shas),
+        })
 
     run_id_val = str(cpg.get("run_id") or "offline")
     languages_val = list(cpg.get("languages", ()))
@@ -5721,7 +5763,8 @@ def publish_alternate_cpg(
             ))
             yield n
 
-    remember_digest(run_root, nodes_path, _atomic_jsonl(nodes_path, _iter_enriched_nodes()))
+    with operation_phase("graph.node_records"):
+        remember_digest(run_root, nodes_path, _atomic_jsonl(nodes_path, _iter_enriched_nodes()))
     nodes_list = None
     if consume_cpg and isinstance(file_shas, MutableMapping):
         file_shas.clear()
@@ -5745,13 +5788,16 @@ def publish_alternate_cpg(
                 )
             yield edge
 
-    remember_digest(run_root, edges_path, _atomic_jsonl(edges_path, _iter_edges()))
+    with operation_phase("graph.edge_records"):
+        remember_digest(run_root, edges_path, _atomic_jsonl(edges_path, _iter_edges()))
     edges_list = None
     _endpoint_identity.cache_clear()
     node_kinds.clear()
     if can_consume:
         _reclaim_heap()
 
+    phases = PhaseSequence()
+    phases.start("graph.edge_groups")
     for group_key, group in groupby(edge_groups.items(), key=lambda entry: entry[0]):
         kind_val, src_val, dst_val = group_key.split("\0")
         rkind = RelationKind(kind_val)
@@ -5799,6 +5845,7 @@ def publish_alternate_cpg(
         )
         relations.add(rel.relation_id, rel)
     group_file.close()
+    phases.stop()
 
     paths_list: Any = cpg.pop("paths", []) if can_consume else cpg.get("paths", ())
 
@@ -5830,7 +5877,8 @@ def publish_alternate_cpg(
             ))
             yield prec
 
-    remember_digest(run_root, paths_path, _atomic_jsonl(paths_path, _iter_paths()))
+    with operation_phase("graph.path_records"):
+        remember_digest(run_root, paths_path, _atomic_jsonl(paths_path, _iter_paths()))
     paths_list = None
     if can_consume:
         cpg.clear()

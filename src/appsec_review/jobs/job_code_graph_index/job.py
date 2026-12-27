@@ -49,6 +49,7 @@ from appsec_review.graph.normalize import COLUMNS_PATH, EXPORT_UPSTREAM_INDEX, n
 from appsec_review.graph.scorecard import assemble_scorecard, render_scorecard, scope_scorecard
 from appsec_review.graph.settings import RunConfigurationError, run_configuration
 from appsec_review.indexing.store import ShardSet
+from appsec_review.observability.spans import PhaseSequence
 from appsec_review.retrieval import IndexIdentity, write_manifest
 from appsec_review.retrieval.core import resolve_context_manifest
 from appsec_review.retrieval.index import (
@@ -645,6 +646,8 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                     summary_path=unit.job.output_file(CODE_GRAPH_SUMMARY, "alternate-cpg-summary.json"),
                 )
                 del alt_cpg, alt_file_shas
+            phases = PhaseSequence()
+            phases.start("graph.manifest")
             manifest_path = unit.job.output_file(CODE_GRAPH_SUMMARY, f"code-graph-{unit.job.attempt_id}.json")
             write_manifest(manifest_path, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
                            target_root=unit.job.target_root or Path(), indexes=[*base, *indexes, alt_shard],
@@ -652,6 +655,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                                                 "sha256": upstream_sha},))
             manifest_doc, _ = load_verified_manifest(
                 run_root, manifest_path, file_sha256(manifest_path), selection=_ENVELOPE_SELECTION)
+            phases.start("graph.verify_shards")
             _verify_shards(
                 run_root,
                 manifest_doc,
@@ -665,6 +669,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                     ),
                 ],
             )
+            phases.start("graph.scorecard")
             del upstream_indexes, consumed_shards, base, raw_graph_shards
             families: dict[str, dict[str, int]] = {family.value: {state.value: 0 for state in Coverage} for family in Family}
             for scope in published["scopes"]:
@@ -678,6 +683,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
             atomic_json(scorecard_path, scorecard)
             rendering_path = unit.job.output_file(CODE_GRAPH_SCORECARD, "graph-quality-scorecard.txt")
             rendering_path.write_text(render_scorecard(scorecard), encoding="utf-8", newline="\n")
+            phases.stop()
             alt_counts = alt_summary["counts"]
             gaps = [*published["gaps"], *alt_shard.gaps]
             counts = {"scopes": len(published["scopes"]), "databases": len(published["scopes"]), "shards": len(indexes),

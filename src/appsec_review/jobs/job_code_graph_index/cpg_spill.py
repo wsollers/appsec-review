@@ -29,6 +29,8 @@ _WRITE_BUFFER_BYTES = 4 * 1024 * 1024
 _BUCKET_BUFFER_BYTES = 32 * 1024 * 1024
 _LIVE_RECORD_LIMIT = 16_384
 _LIVE_BYTE_LIMIT = 32 * 1024 * 1024
+_READ_RUN_BYTES = 1024 * 1024
+_READ_GAP_BYTES = 4096
 
 
 def _dumps(value: Any) -> bytes:
@@ -84,6 +86,30 @@ class SpillFile:
             offset += len(part)
             length -= len(part)
         return parts[0] if len(parts) == 1 else b"".join(parts)
+
+    def read_many(self, handles: Iterable[int]) -> Iterator[bytes]:
+        """The values of ``handles`` in the given order; neighbours in the file share one read."""
+        run: list[int] = []
+        start = end = 0
+        for handle in handles:
+            offset, length = handle >> _LENGTH_BITS, handle & _LENGTH_MASK
+            if run and not (0 <= offset - end <= _READ_GAP_BYTES and offset + length - start <= _READ_RUN_BYTES):
+                yield from self._read_run(start, end, run)
+                run = []
+            if not run:
+                start = offset
+            run.append(handle)
+            end = offset + length
+        if run:
+            yield from self._read_run(start, end, run)
+
+    def _read_run(self, start: int, end: int, handles: list[int]) -> Iterator[bytes]:
+        if end > self._flushed:
+            self.flush()
+        data = self.read((start << _LENGTH_BITS) | (end - start))
+        for handle in handles:
+            position = (handle >> _LENGTH_BITS) - start
+            yield data[position:position + (handle & _LENGTH_MASK)]
 
     def close(self) -> None:
         if self._fd >= 0:
@@ -145,8 +171,9 @@ class LoggedList(Sequence[Any]):
         return decode_record(self._file.read(self._handles[index]))
 
     def __iter__(self) -> Iterator[Any]:
-        for handle in self._handles:
-            yield decode_record(self._file.read(handle))
+        """Every item in order. The list must not change meanwhile."""
+        for raw in self._file.read_many(self._handles):
+            yield decode_record(raw)
 
 
 class RecordStore:
@@ -204,11 +231,20 @@ class RecordStore:
             if raw != previous:
                 self._handles[key] = self._file.append(raw)
 
+    def items(self) -> Iterator[tuple[str, Any]]:
+        """Every record in insertion order, for reading only: a record from disk does not become live.
+
+        The store must not change meanwhile.
+        """
+        stored = self._file.read_many(handle for key, handle in self._handles.items() if key not in self._live)
+        for key in self._handles:
+            record = self._live.get(key)
+            yield key, decode_record(next(stored)) if record is None else record
+
     def raw_items(self) -> Iterator[tuple[str, bytes]]:
         """Every record in insertion order, still encoded. The store must not change meanwhile."""
         self._evict(len(self._live))
-        for key, handle in self._handles.items():
-            yield key, self._file.read(handle)
+        yield from zip(self._handles, self._file.read_many(self._handles.values()), strict=True)
 
 
 def id_bucket(key: str) -> str:
