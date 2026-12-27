@@ -759,7 +759,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
     reported = {lead_id: _worst([*(lead.reported_severity for lead in group),
                                  *(library[lead.observation_id].ceiling for lead in group
                                    if lead.observation_id in library)]) for lead_id, group in members.items()}
-    cert = {lead_id: _worst(lead.cert_severity for lead in group) for lead_id, group in members.items()}
+    author = {lead_id: _worst(lead.rule_author_severity_tag for lead in group) for lead_id, group in members.items()}
     # Where "does not look real" keeps a lead out, so that a serious report needs that answer twice.
     rejecting = {lead_id for lead_id, group in members.items() if rates and not settings.admit_not_real
                  and any(lead.observation_id not in admitted for lead in group)}
@@ -779,7 +779,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
     def announce(stored: int, calls: int) -> None:
         opinions = sum(1 for lead_id, entry in first.items()
                        if (len(entry.unused_ratings) < len(ANSWERS) or lead_id in rejecting)
-                       and needs_second_opinion(reported[lead_id], entry.usual_impact, cert[lead_id]))
+                       and needs_second_opinion(reported[lead_id], entry.usual_impact, author[lead_id]))
         estimate.update(leads=len(leads), rated_by_cvss=len(library), issues=len(first), stored_answers=stored,
                         second_opinions_at_most=opinions, questions_at_most=len(first) - stored + opinions, calls=calls,
                         calls_at_most=calls + -(-opinions // settings.batch_size))
@@ -823,7 +823,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         for lead_id, entry in {**first, **second}.items():
             scores[lead_id] = _claim(entry)
             if entry.answer is None or not needs_second_opinion(
-                    reported[lead_id], entry.usual_impact, cert[lead_id]):
+                    reported[lead_id], entry.usual_impact, author[lead_id]):
                 continue
             answer = entry.answer["answer"]
             if (answer == ANSWER_NOT_REAL and lead_id in rejecting
@@ -850,7 +850,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                 scores[lead_id] = higher(scores[lead_id], other)
         scores[lead_id] = settled(scores[lead_id], vetting, reported=reported[lead_id] if used else None,
                                   usual_impact=entry.usual_impact if used else None,
-                                  cert_severity=cert[lead_id] if used else None)
+                                  rule_author_severity=author[lead_id] if used else None)
 
     def row_of(lead: Lead) -> dict[str, Any]:
         lead_id = lead.observation_id

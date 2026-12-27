@@ -1122,11 +1122,11 @@ def test_one_answer_is_enough_when_nothing_serious_was_reported_or_the_lead_goes
 
 
 @pytest.mark.parametrize("answer", ["looks_real", "does_not_look_real"])
-@pytest.mark.parametrize("cert_severity, asked", [("high", 2), ("medium", 1), (None, 1)])
+@pytest.mark.parametrize("tag, asked", [("high", 2), ("medium", 1), (None, 1)])
 def test_a_high_cert_severity_asks_for_a_second_opinion_on_a_codeql_lead_without_a_cwe(
-        answer, cert_severity, asked) -> None:
+        answer, tag, asked) -> None:
     lead = replace(_lead("lead", "medium"), family="codeql", scanner="tool-codeql",
-                   rule_id="cpp/cert/rule", rule_cwe=(), cert_severity=cert_severity)
+                   rule_id="cpp/cert/rule", rule_cwe=(), rule_author_severity_tag=tag)
     model = _Model(lambda *_args: answer, lambda *_args: "medium")
 
     outcome = _run([lead], model, vetting=VETTED)
@@ -1140,7 +1140,7 @@ def test_a_high_cert_severity_asks_for_a_second_opinion_on_a_codeql_lead_without
 
 
 def test_the_cert_severity_is_not_counted_where_the_tool_reported_the_lead_as_high() -> None:
-    outcome = _run([replace(_lead("lead", "high"), cert_severity="high")],
+    outcome = _run([replace(_lead("lead", "high"), rule_author_severity_tag="high")],
                    _Model(YES, lambda *_args: "medium"), vetting=VETTED)
 
     source = outcome.document["sources"]["tool-semgrep"]

@@ -6,6 +6,7 @@ literal reaches a lead menu, a package, a view or a published file.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import re

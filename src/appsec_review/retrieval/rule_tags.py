@@ -11,8 +11,6 @@ from collections.abc import Iterator, Mapping
 import re
 from typing import Any
 
-_CERT_SEVERITY = "external/cert/severity/"
-
 
 def normalize_cwe(value: str) -> str | None:
     """``CWE-079``, ``external/cwe/cwe-079``, and ``cwe:79`` all become ``cwe:79``."""
@@ -78,16 +76,6 @@ def property_cwes(payload: Mapping[str, Any]) -> tuple[str, ...]:
         found.update(cwe_candidates(properties.get("tags")))
         found.update(cwe_candidates(properties.get("cwe"), allow_bare_int=True))
     return tuple(sorted(found))
-
-
-def cert_severity(payload: Mapping[str, Any]) -> str | None:
-    """``high``, ``medium`` or ``low`` as the CERT page of the rule says (``external/cert/severity/high``).
-
-    It rates the guideline and not the finding, so it is no severity that the tool reported.
-    """
-    tags = {tag.strip().lower() for properties in _properties(payload)
-            if isinstance(values := properties.get("tags"), (list, tuple)) for tag in values if isinstance(tag, str)}
-    return next((level for level in ("high", "medium", "low") if _CERT_SEVERITY + level in tags), None)
 
 
 def cert_rules(payload: Mapping[str, Any], rule_id: str) -> tuple[str, ...]:
