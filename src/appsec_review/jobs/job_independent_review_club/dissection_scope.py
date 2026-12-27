@@ -1863,6 +1863,7 @@ def _assemble_dissection_board_impl(
                 (root for cid in candidates for root in roots_by_comp[cid]
                  if root == "." or path.startswith(f"{root}/")),
                 key=lambda root: (root != ".", len(root)),
+                default=".",
             )
             listed = listing.owners.get(path, ())
             part_cid, part_name, part_root = _unresolved_partition(listed, shared_root, names)
