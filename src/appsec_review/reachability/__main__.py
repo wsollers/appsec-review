@@ -1,5 +1,6 @@
-"""Command line. ``export`` turns CodeQL result tables into an export and ``load`` turns an export into a store.
-``summary``, ``query`` and ``pairs`` only read stores."""
+"""Command line. ``export`` turns CodeQL result tables into an export, ``load`` turns an export into a store and
+``publish`` makes a database's stores available to the runs that use it. ``summary``, ``query`` and ``pairs`` only read
+stores."""
 from __future__ import annotations
 
 import argparse
@@ -10,6 +11,7 @@ import sys
 from typing import Any
 
 from .export import load_export
+from .published import publish_stores
 from .query import query, query_pairs
 from .store import Program
 from .sweep import sweep
@@ -41,7 +43,8 @@ def main(arguments: list[str] | None = None) -> int:
     command.add_argument("--source-files", type=Path, help="text file with one reviewed file per line; default: all files")
     command.add_argument("--compile-list", type=Path, action="append", default=[],
                          help="what the build compiles: compile_commands.json or a text file with one path per line; may be repeated")
-    command.add_argument("--database-sha256", required=True, help="identity of the database")
+    command.add_argument("--database-sha256", required=True,
+                         help="identity of the database: database_identity in the CodeQL job's summary.json")
     command.add_argument("--windows-paths", action="store_true", help="upper and lower case mean the same file")
     command.add_argument("--output", type=Path, required=True, help="new folder")
     command = commands.add_parser("load", help="write the store of an export")
@@ -49,6 +52,10 @@ def main(arguments: list[str] | None = None) -> int:
     command.add_argument("--build", required=True, help="name of the build")
     command.add_argument("--windows-paths", action="store_true", help="upper and lower case mean the same file")
     command.add_argument("--output", type=Path, required=True, help="new file")
+    command = commands.add_parser("publish", help="make all stores of one database available to the runs that use it")
+    command.add_argument("--store", type=Path, action="append", required=True, help="one per build")
+    command.add_argument("--database-identity", required=True, help="database_identity in the CodeQL job's summary.json")
+    command.add_argument("--metadata-root", type=Path, required=True, help="the metadata folder beside the runs")
     options = parser.parse_args(arguments)
 
     def progress(phase: str, done: int) -> None:
@@ -69,6 +76,9 @@ def main(arguments: list[str] | None = None) -> int:
         elif options.command == "load":
             metrics = load_export(options.export, options.output, build=options.build,
                                   windows_paths=options.windows_paths, progress=progress)
+        elif options.command == "publish":
+            metrics = publish_stores(options.store, database_identity=options.database_identity,
+                                     metadata_root=options.metadata_root)
         elif options.command == "query":
             metrics = query(options.store, _lines(options.items), options.output, cache=options.cache, progress=progress)
         else:
