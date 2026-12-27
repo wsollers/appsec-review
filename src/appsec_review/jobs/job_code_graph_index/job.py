@@ -7,13 +7,16 @@ docs/architecture/code-graph-precomputation.md (D4, sections 7.1 to 7.4) is norm
     every succeeded scope's export directory against the export-manifest identity bound to that
     handoff (a mismatch is an :class:`IntegrityError`), checks the graph catalog against the run-bound
     CodeQL export pin, restores clangd/IR/AST shards the accepted manifest dropped from their producers'
-    verified handoffs, assigns each clangd/IR/AST shard to exactly one CodeQL scope, computes every
-    scope's checkpoint identity and reuses verified checkpoints.
+    verified handoffs, assigns each clangd/IR/AST/SVF shard to one CodeQL scope and each tree-sitter shard
+    to every C/C++ scope that plans one of its files, computes every scope's checkpoint identity and
+    reuses verified checkpoints.
 ``normalize.scopes``
     ``graph.normalize.normalize_scope`` per scope that needs a rebuild.
 ``crosscheck.scopes``
     ``graph.crosscheck.cross_check`` with only that scope's own secondary shards; disagreements and
-    ``secondary_only`` facts make the ``call_site`` coverage row partial. When a ``clang-static`` shard is
+    ``secondary_only`` facts make the ``call_site`` coverage row partial, and so do the named gaps
+    ``no_secondary_index`` and ``no_tree_sitter_index`` of a scope no such shard could check. A tree-sitter
+    shard of several scopes is read once. When a ``clang-static`` shard is
     accepted, ``graph.analyzers.apply_analyzer_sinks`` corroborates CodeQL ``sink_site`` facts with mapped
     Clang-Tidy / Static Analyzer diagnostics and adds inexact, never direct-eligible analyzer-only sinks.
 ``correlate.scopes``
@@ -43,7 +46,7 @@ from appsec_review.graph.analyzers import apply_analyzer_sinks
 from appsec_review.graph.catalog import Catalog, load_catalog
 from appsec_review.graph.contract import Coverage, Family, GraphSettings, Producer
 from appsec_review.graph.correlate import correlate
-from appsec_review.graph.crosscheck import CrossCheckInputs, cross_check, read_secondary
+from appsec_review.graph.crosscheck import CrossCheckInputs, SharedSyntaxCalls, cross_check, read_secondary
 from appsec_review.graph.svf_crosscheck import read_svf, svf_cross_check
 from appsec_review.graph.normalize import COLUMNS_PATH, EXPORT_UPSTREAM_INDEX, normalize_scope
 from appsec_review.graph.scorecard import assemble_scorecard, render_scorecard, scope_scorecard
@@ -308,6 +311,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
             implementation = releases.values.get("graph_normalizer", "undeclared")
             restored = s.restored_secondary(run_root, shard_set.shards)
             secondary = s.assign_secondary(run_root, [*shard_set.shards, *restored], codeql["scopes"])
+            absent = s.secondary_absence([*shard_set.shards, *restored], codeql["scopes"], secondary)
             analyzers = s.assign_analyzers([*shard_set.shards, *restored], codeql["scopes"])
             assigned_obs, unclaimed_obs = s.assign_observations(shard_set, codeql["scopes"])
             priority = s.priority_shards(shard_set) or None
@@ -319,6 +323,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                 if scope["export_status"] == s.SUCCEEDED:
                     s.verify_exports(run_root, scope, settings)
                     s.scope_sources(unit.job.target_root, scope["files"])
+                    scope["secondary_absent"] = absent.get(scope["scope_id"], {})
                 scope["inputs"] = {
                     "secondary": secondary.get(scope["scope_id"], {producer.value: [] for producer in s.SECONDARY_PRODUCERS}),
                     "analyzers": analyzers.get(scope["scope_id"], {}),
@@ -394,15 +399,24 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
         settings = graph_settings(unit)
         dispositions = job_dispositions(unit.job.config.settings)
         stages = {item["scope_id"]: item["stage"] for item in unit.output("normalize.scopes")["scopes"]}
-        shard_set = ShardSet(run_root, [shard for scope in scopes_needing(unit)
-                                        for values in scope["inputs"]["secondary"].values() for shard in values])
+        scopes = [scope for scope in scopes_needing(unit) if scope["scope_id"] in stages]
+        uses: dict[tuple[str, ...], list[tuple[Mapping[str, Any], Mapping[str, Any]]]] = {}
+        for scope in scopes:
+            for values in scope["inputs"]["secondary"].values():
+                for shard in values:
+                    uses.setdefault(tuple(s.shard_ref(shard).values()), []).append((shard, scope))
+        shard_set = ShardSet(run_root, [users[0][0] for users in uses.values()])
+        # Only tree-sitter shards have more than one scope.
+        shared_shards = {key for key, users in uses.items() if len(users) > 1}
+        shared_paths = {str(item["path"]) for key in shared_shards for _, scope in uses[key] for item in scope["files"]}
 
         def one(scope: Mapping[str, Any]) -> dict[str, Any]:
             facts, symbols, relations, coverage = s.decode_stage(s.read_artifact(run_root, stages[scope["scope_id"]]))
             sources = s.scope_sources(unit.job.target_root, scope["files"])
             secondary = {producer: tuple(
                 read_secondary(shard_set, shard, producer,
-                               tool_version=str((shard.get("producer") or {}).get("tool_version") or "unknown"))
+                               tool_version=str((shard.get("producer") or {}).get("tool_version") or "unknown"),
+                               shared=syntax if tuple(s.shard_ref(shard).values()) in shared_shards else None)
                 for shard in scope["inputs"]["secondary"].get(producer.value, ())) for producer in s.CALL_EDGE_PRODUCERS}
             svf = tuple(read_svf(shard_set, shard) for shard in scope["inputs"]["secondary"].get(Producer.SVF.value, ()))
             result = cross_check(facts, CrossCheckInputs(clangd=secondary[Producer.CLANGD],
@@ -412,6 +426,8 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                                  target_snapshot=unit.job.source_fingerprint, scope=_scope_block(scope),
                                  sources=sources, graph_symbols=symbols)
             summary = dict(result.summary)
+            summary["gaps"] = [*summary.get("gaps", ()), *s.absence_gaps(
+                scope, facts=len(facts), calls=sum(fact.family is Family.CALL_SITE for fact in facts))]
             facts_out = result.facts
             analyzer_shards = scope["inputs"]["analyzers"].get(Producer.CLANG_STATIC.value) or []
             sink_gaps: list[str] = []
@@ -491,8 +507,8 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                     "producers": summary.get("producers", {}),
                     "gaps": [f"{scope['scope_id']}: {gap}" for gap in gaps]}
 
-        with validation_scope(run_root):
-            results = _map(unit, one, [scope for scope in scopes_needing(unit) if scope["scope_id"] in stages])
+        with validation_scope(run_root), SharedSyntaxCalls(unit.unit_root, shared_paths) as syntax:
+            results = _map(unit, one, scopes)
         gaps = [gap for item in results for gap in item["gaps"]]
         return {"scopes": results, "scope_count": len(results), "gaps": gaps,
                 "terminal_status": _status(gaps, empty=not results)}

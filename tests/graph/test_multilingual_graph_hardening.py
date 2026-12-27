@@ -178,10 +178,11 @@ def test_native_secondary_shards_ignore_incompatible_scopes_before_overlap_assig
         _scope("z-failed-export", "cpp", status="FAILED"),
     ]
     assigned = assign_secondary(tmp_path, [shard], scopes)
-    assert assigned["native"][producer.value] == [shard]
+    owners = {scope_id for scope_id, by_producer in assigned.items() if any(by_producer.values())}
+    # Both scopes plan the file. Syntax serves both; what describes one build serves the first of them.
+    assert owners == ({"native", "z-failed-export"} if producer is Producer.TREE_SITTER else {"native"})
+    assert all(assigned[scope_id][producer.value] == [shard] for scope_id in owners)
     assert "z-failed-export" in assigned
-    assert all(not values for scope_id, by_producer in assigned.items() if scope_id != "native"
-               for values in by_producer.values())
 
 
 @pytest.mark.parametrize("language", ["java", "kotlin", "python", "csharp", "go", "rust", "", "unknown"])
