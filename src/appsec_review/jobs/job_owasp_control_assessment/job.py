@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter, deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from contextvars import copy_context
 import copy
@@ -1204,6 +1204,15 @@ def _priority_sort_key(idx: int, record: Mapping[str, Any]) -> tuple[int, float,
     return (rank_key, score_key, idx)
 
 
+def _graph_fallback(rows: Sequence[tuple[int, Mapping[str, Any]]], limit: int) -> list[Mapping[str, Any]]:
+    """The first ``limit`` graph rows with the mix of kinds they were selected in, each kind best ranked first."""
+    ranked: dict[str, Iterator[tuple[int, Mapping[str, Any]]]] = {}
+    for kind in {str(record.get("kind")) for _, record in rows}:
+        ranked[kind] = iter(sorted((item for item in rows if str(item[1].get("kind")) == kind),
+                                   key=lambda item: _priority_sort_key(*item)))
+    return [next(ranked[str(record.get("kind"))])[1] for _, record in rows[:limit]]
+
+
 def scope_package_context(
     package: Mapping[str, Any],
     *,
@@ -1303,9 +1312,8 @@ def scope_package_context(
             ctx = rec.get("context") if isinstance(rec.get("context"), Mapping) else {}
             res = ctx.get("result") if isinstance(ctx.get("result"), Mapping) else {}
             spans_by_p, unspanned_p, fshas, refs = _record_locations(rec)
-            has_any_loc = bool(spans_by_p or unspanned_p or fshas)
             lang_ok = _lang_compatible(rec, scope["languages"])
-            if not has_any_loc and lang_ok:
+            if lang_ok:
                 unmapped_gc.append((idx, rec))
             tier: int | None = None
             if refs & scope["identities"]:
@@ -1369,13 +1377,9 @@ def scope_package_context(
             ordered_gc = sorted(gc_tiers.items(), key=lambda kv: (kv[1], kv[0]))
             scoped_gc = [raw_gc[idx] for idx, _ in ordered_gc]
         elif same_file_gc:
-            scoped_gc = [
-                rec for _, rec in sorted(same_file_gc, key=lambda p: _priority_sort_key(p[0], p[1]))[:fallback_limit]
-            ]
+            scoped_gc = _graph_fallback(same_file_gc, fallback_limit)
         elif unmapped_gc:
-            scoped_gc = [
-                rec for _, rec in sorted(unmapped_gc, key=lambda p: _priority_sort_key(p[0], p[1]))[:fallback_limit]
-            ]
+            scoped_gc = _graph_fallback(unmapped_gc, fallback_limit)
         else:
             scoped_gc = []
 

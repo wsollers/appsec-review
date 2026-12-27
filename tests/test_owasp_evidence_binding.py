@@ -450,8 +450,7 @@ def test_tag_cloud_priorities_and_graph_are_bounded_routing_not_proof(publicatio
                for item in limited["components"])
     assert all(sum(item["component_id"] == component["component_id"] for item in limited["evidence"]) <= 1
                for component in limited["components"])
-    assert "at least" in " ".join(limited["limitations"])
-    assert "omitted" in " ".join(limited["limitations"])
+    assert f"{COMPONENT}: routing cap reached; 1 priority/graph context records omitted" in limited["limitations"]
     source(
         publication,
         path="svc/api/util.py",

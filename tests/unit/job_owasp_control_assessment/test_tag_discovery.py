@@ -85,14 +85,15 @@ def fixture_sources() -> dict:
 
 
 def test_target_class_is_read_behind_a_graph_shard_larger_than_the_context_scan(accepted, settings, monkeypatch):
-    rows = [*graph_rows(300), tag_row("target:cli", "derived"), tag_row("mechanism:cli", "declared"),
+    rows = [*graph_rows(1200), tag_row("target:cli", "derived"), tag_row("mechanism:cli", "declared"),
             tag_row("mechanism:cli", "declared", subject="source_file")]
-    assert settings.max_evidence_per_component * 4 < 300, "the graph shard must exceed the context scan cap"
-    result = discovered(accepted, settings, monkeypatch, rows)
+    cap = 20
+    assert cap * 40 < 1200, "the graph shard must exceed the context scan cap"
+    result = discovered(accepted, settings, monkeypatch, rows, max_evidence_per_component=cap)
     [component] = result["components"]
     assert {row["index"] for row in component["routing_context"]} == {"tags"}
     assert {row["index"] for row in component["graph_context"]} == {"graph"}
-    assert len(component["graph_context"]) == settings.max_evidence_per_component
+    assert len(component["graph_context"]) == cap
     assert component["tag_cloud"]["counts"] == {"mechanism:cli": 2, "target:cli": 1}
     assert result["gaps"] == [] and component["gaps"] == [] and component["tag_scan_complete"] is True
     assert any("routing index scan cap reached" in item for item in result["limitations"])

@@ -234,7 +234,7 @@ above the former hard-coded 100-reference cut. The binding and acceptance identi
 `owasp-complete-source-subjects/2` carries the subject `language`); no runtime adapter is implied. See the [design and unit record](../tasks/2026-11-13-behavior-oriented-review.md).
 
 At the transport seam, Python-local `WireCodec` (`src/appsec_review/inference/wire_codec.py`)
-strips `retrieval_manifest` and component routing bloat, exposes obligation eligibility metadata,
+strips `retrieval_manifest` and component routing bloat (it keeps short `code_facts` lines), exposes obligation eligibility metadata,
 compacts rows (`R*`), obligations (`O*`), shared/transcript evidence (`E*`), and expansion
 identities (`X*`) across both `staged` and `direct` (`copilot-prod-hybrid`) flows, and
 reconstitutes canonical IDs and typed citation envelopes before validator checks. The staged
@@ -256,8 +256,9 @@ class and facet tags from the accepted `tags` index ([collation pass](collation-
 the workbench has no classifier of its own. It retains confidence, citations (tag identities and
 assignment ids) and coverage limitations. Tag discovery reads `tag_assignment` rows of the `tags`
 index alone under `max_tag_records` (`routing_context`); priority and graph rows are a second,
-separately capped context list (`graph_context`), so a large graph shard cannot hide the class
-(run `2026-11-16-0005` lost `target:cli` that way). A component-level target or facet record the
+separately capped context list (`graph_context`, see
+[the shared context limits](#shared-limits-of-the-priority-and-graph-context)), so a large graph shard
+cannot hide the class (run `2026-11-16-0005` lost `target:cli` that way). A component-level target or facet record the
 cap drops is a **gap** ("target class not read: routing cap omitted tag records"), never a
 limitation. A control family applies only to a component whose class admits it
 (`applicability-rules/4`): ASVS fully for `target:web-api`, and for `target:network-service` (a
@@ -268,6 +269,31 @@ other class is a not-applicable ledger line, not a gap. A component whose accept
 recogniser reads (Python and C/C++ are read; T-5013) gets `unsupported_missing_evidence` with the
 reason "no supported source language for this component" on every admitted row. A component with
 no class is `cannot_determine`, not N/A, and is not dispatched.
+
+### Shared limits of the priority and graph context
+
+`graph_context` holds at most `max_evidence_per_component` records of a component, and all components together
+read at most `max(4 ? components, 33)` times that many rows. Both limits are shared
+(`_component_context` in `owasp_workbench/evidence.py`), so one large build or one frequent kind cannot use them up:
+
+- **Kinds**, in this order: `entry_point`, `sink_site`, `dataflow_path`, `flow_summary` and `priority_item` with
+  weight 4; then guard, range, review-flow, points-to, memory, tool and IR facts, every other kind together,
+  `call_site` and `symbol` with weight 1. A kind gets its weighted part of the rows still to read, and what it
+  leaves goes to the next. Each kind is read by its own index, never by passing over call sites.
+- **Index parts**: the rows of a kind are taken from every graph and priority shard in turn.
+- **Build scopes**: a component's records are taken in rounds. A round holds up to `weight` rows of each kind from
+  each build scope. When the accepted compiler lists show which builds read the component's files, the rounds of
+  the other listed builds come after theirs. A scope without a list of its own is not treated as another build.
+
+Within a kind and scope the order is that of the stable record identities, so the result is deterministic, and any
+prefix of the list keeps the mix. Limitations name what is left out: one line per component with the number of
+records omitted ("at least" when unread rows remain), and one line with the kinds that have unread rows and in how
+many index parts.
+
+A package keeps the records near its evidence. When none is near, it keeps 32 records in the same mix. For
+`copilot-sdk` profiles the wire request holds at most 24 of them per component, as `code_facts` lines
+(`kind | path:line | label`) with a note that they are orientation and never evidence to cite; the
+rest of the routing records stay off the wire. Other providers receive the records themselves.
 
 Control roles are derived, not ingested: the upstream ASVS 5.0 JSON and MASVS Markdown carry no
 component-role metadata, so the normalizer stores `component_roles: []` and the pinned
