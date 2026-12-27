@@ -52,6 +52,11 @@ class Ledger:
         return str(self.claims.get(claim_id, {}).get("state", "proposed"))
 
 
+def ledger_lines(path: Path) -> list[str]:
+    """One event per line. A model's text may hold U+2028, which ``str.splitlines`` would cut at."""
+    return path.read_text(encoding="utf-8").split("\n")
+
+
 class RunReader:
     def __init__(self, run_dir: Path) -> None:
         self.run_dir = Path(run_dir)
@@ -163,7 +168,7 @@ class RunReader:
         for shard in shards:
             ledger.shards += 1
             try:
-                lines = shard.read_text(encoding="utf-8").splitlines()
+                lines = ledger_lines(shard)
             except (OSError, ValueError) as exc:
                 self.gap(f"review ledger: {self.rel(shard)} is unreadable ({type(exc).__name__})")
                 continue

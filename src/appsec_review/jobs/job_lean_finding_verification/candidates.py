@@ -444,7 +444,8 @@ def _load_claim_ledger_index(
         name = item.path.name
         if name.endswith(".jsonl"):
             try:
-                for line in item.path.read_text(encoding="utf-8").splitlines():
+                # Not splitlines(): model text may hold U+2028, which would cut an event in two.
+                for line in item.path.read_text(encoding="utf-8").split("\n"):
                     if not line.strip():
                         continue
                     ev = json.loads(line)

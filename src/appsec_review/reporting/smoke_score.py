@@ -407,7 +407,7 @@ class RunData:
             return []
         self.seen(path)
         records = []
-        for number, line in enumerate(text.splitlines(), start=1):
+        for number, line in enumerate(text.split("\n"), start=1):
             if not line.strip():
                 continue
             try:
