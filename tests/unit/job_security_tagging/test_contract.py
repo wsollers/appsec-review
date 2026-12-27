@@ -592,6 +592,13 @@ def test_observation_crosswalk_vendored_dispositions_and_catalog_fixture_flags()
             {"tool_id": "tool-flawfinder", "category": "source_sast",
              "native_rule_id": "buffer:strcpy"},
             loc_vendored),
+        # The CodeQL CERT pack: the rule id names no CERT rule, only the rule's tags do.
+        Row("obs:codeql:cert", "tool_observation", "cq:1", "cpp/cert/do-not-access-freed-memory",
+            {"tool_id": "codeql", "category": "sast", "native_rule_id": "cpp/cert/do-not-access-freed-memory",
+             "rule": {"id": "cpp/cert/do-not-access-freed-memory",
+                      "properties": {"tags": ["external/cert/id/mem50-cpp", "external/cert/severity/high"]}},
+             "properties": {}},
+            loc_main),
     ]
     obs_rows_dep = [
         Row("obs:dep:1", "tool_observation", "adv:1", "CVE-2023-45853",
@@ -608,5 +615,6 @@ def test_observation_crosswalk_vendored_dispositions_and_catalog_fixture_flags()
     obs_records, obs_gaps = collect_observation_facts(obs_indexes, sc, vocabulary, rules, 100)
     assert not obs_gaps
     obs_tags = {rec["tag"] for rec in obs_records}
-    assert {"cwe:120", "cert-c:err34-c", "cwe:476", "cwe:1395", "cwe:787", "vuln:severity:critical"} <= obs_tags
+    assert {"cwe:120", "cert-c:err34-c", "cert-cpp:mem50-cpp", "cwe:476", "cwe:1395", "cwe:787",
+            "vuln:severity:critical"} <= obs_tags
     assert "gap:crosswalk-unmapped" not in obs_tags

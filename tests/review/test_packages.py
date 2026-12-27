@@ -567,7 +567,7 @@ def test_lead_site_classes_come_from_the_rule_cwe_then_the_sink_class_on_the_lin
     classes, sinks = GraphContext.lead_site(graph, _site_lead(1, 137, ()))
     assert classes == {"command_injection"} and sinks == {sink.identity}
     assert GraphContext.lead_site(graph, _site_lead(2, 137, ("CWE-134",)))[0] == {"memory_corruption"}
-    # A CWE-less CodeQL, clang or cppcheck rule id decides before the sink on the line (run 0005: CodeQL rows carry no CWE).
+    # A CWE-less CodeQL, clang or cppcheck rule id decides before the sink on the line (some rules state none).
     assert GraphContext.lead_site(graph, _site_lead(6, 137, (), scanner="codeql", rule="cpp/tainted-format-string"))[0] == {
         "memory_corruption"}
     from appsec_review.review.packages import rule_classes

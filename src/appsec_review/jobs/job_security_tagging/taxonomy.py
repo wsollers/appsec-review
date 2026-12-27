@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from appsec_review.retrieval.rule_tags import normalize_cert, normalize_cwe
 from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.identifiable_data import (
     CATEGORY_PREFIXES, FLOW_PREFIXES, PrivacyCatalog, category_operation, parse_privacy_catalog,
@@ -69,24 +70,9 @@ def segment(value: str) -> str:
     return text[:64].rstrip("-.")
 
 
-def normalize_cwe(value: str) -> str | None:
-    """``CWE-079``, ``external/cwe/cwe-079``, and ``cwe:79`` all become ``cwe:79``."""
-    match = re.fullmatch(r"(?:external/cwe/)?cwe[-:_ ]?0*([1-9][0-9]{0,4})", str(value).strip(), re.I)
-    return f"cwe:{match.group(1)}" if match else None
-
-
 def normalize_attack(value: str) -> str | None:
     match = re.fullmatch(r"(?:attack:)?(t[0-9]{4}(?:\.[0-9]{3})?)", str(value).strip().lower())
     return f"attack:{match.group(1)}" if match else None
-
-
-def normalize_cert(value: str) -> str | None:
-    """``MEM30-C`` and clang-tidy ``cert-err58-cpp`` become ``cert-c:mem30-c`` / ``cert-cpp:err58-cpp``."""
-    match = re.fullmatch(r"(?:cert-)?([a-z]{3})([0-9]{2})-(c|cpp)", str(value).strip().lower())
-    if match is None:
-        return None
-    category, number, language = match.groups()
-    return f"cert-{language}:{category}{number}-{language}"
 
 
 @dataclass(frozen=True, slots=True)
