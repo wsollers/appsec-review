@@ -104,8 +104,8 @@ On a host that also runs Windows containers, the WSL disk cache can take most of
 restart. Remove the value and run the script again to remove the service. `--check` reports whether the service
 matches the setting. Run the script again after an update that changes it.
 
-The service trims only while Windows needs the memory: a process-isolated Windows container runs, or less than an
-eighth of the Windows memory is free. It asks Windows through `powershell.exe`, and only when the cache is over the
+The service trims only while Windows needs the memory: less than an eighth of the Windows memory is free, or less
+than a quarter while a process-isolated Windows container runs. It asks Windows through `powershell.exe`, and only when the cache is over the
 limit. Without an answer it keeps the cache below the limit. It asks the kernel to reclaim only the excess, through
 `/sys/fs/cgroup/memory.reclaim`; where that is missing or fails, it drops the whole cache.
 
