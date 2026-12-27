@@ -98,6 +98,10 @@ _RESPONSE_PARAM_RE = re.compile(
     r"\b(?:Response|ResponseWriter|response|res|resp|writer)\b"
 )
 
+# Any program can have a ``Client``. These are HTTP clients also in a file that names no HTTP library.
+_HTTP_CLIENT_TYPE_RE = re.compile(r"\b(?:httplib::(?:SSL)?Client|SSLClient|Https?Client)\b")
+_HTTP_CLIENT_VAR_RE = re.compile(r"^(?:https?|ssl)_?cli(?:ent)?_?$", re.IGNORECASE)
+
 _MAC_IDENT_RE = re.compile(
     r"(?:^|_)(?:hmac|mac|sig|signature|digest|auth_tag|expected_mac|computed_mac|"
     r"expected_sig|computed_sig|expected_digest|computed_digest|pkt_mac|token_mac)(?:$|_)",
@@ -1531,9 +1535,13 @@ def _extract_cpp_file(
                 for a_s, a_e in call.args
             )
             is_client = not has_lambda_arg and bool(
-                _CLIENT_TYPE_RE.search(recv_type)
-                or _CLIENT_TYPE_RE.search(call.receiver_text)
-                or _CLIENT_VAR_RE.match(call.receiver_root)
+                _HTTP_CLIENT_TYPE_RE.search(recv_type)
+                or _HTTP_CLIENT_TYPE_RE.search(call.receiver_text)
+                or recv_type in {"", "auto"} and _HTTP_CLIENT_VAR_RE.match(call.receiver_root)
+                or "httplib" in frameworks and (
+                    _CLIENT_TYPE_RE.search(recv_type)
+                    or _CLIENT_TYPE_RE.search(call.receiver_text)
+                    or recv_type in {"", "auto"} and _CLIENT_VAR_RE.match(call.receiver_root))
             )
             if is_client:
                 a0_s, a0_e = call.args[0]

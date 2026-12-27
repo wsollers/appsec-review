@@ -206,6 +206,11 @@ primary graph's admissibility rules (T-5098/T-5099).
 - The tier of a path is that of its weakest step, and only a path of exact steps is `exact`. The first path of each
   start is one of known steps if it has one within the hop limit, also if a shorter one exists: known means no call
   linked by name alone (`name_only` in the edge's evidence), no return and no `unproven_flow` step.
+- A call is a sink by its name only if the name is that of a specific function, such as `strcpy`. Names that any
+  class can have, such as `Execute`, `Start`, `Get` or `rand`, also need a receiver that names a database, a
+  process or an HTTP client, or a language in which the plain name means that function. The receiver's type counts
+  where CodeQL or the C++ facts know it. The gap `alternate_cpg_sink_name_without_evidence` counts the other calls
+  and lists their most common names. They are not stored as sinks and were not assessed.
 - Two producers can store one function as two nodes, for example one with the calls and one with the sinks. A
   path search, stored or live, treats all nodes of one definition as one function: same file, language and name,
   overlapping lines, and qualified names that agree. Overloads, methods of other classes and a declaration in

@@ -112,6 +112,7 @@ from appsec_review.jobs.job_code_graph_index.path_selection import (
     select_paths,
     sink_distances,
 )
+from appsec_review.jobs.job_code_graph_index.sink_names import sink_by_name
 from appsec_review.observability.spans import PhaseSequence, operation_phase
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.review.models import IntegrityError
@@ -453,80 +454,6 @@ _EXT_LANG: dict[str, str] = {
     ".rs": "rust",
     ".php": "php",
 }
-
-_SINK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (
-        "command_injection",
-        re.compile(
-            r"(?:^|[.:>])(?:system|popen|_popen|execv|execve|execvp|execvpe|execl|execle|execlp|fexecve|"
-            r"posix_spawn|posix_spawnp|execSync|spawnSync|"
-            r"shell_exec|passthru|proc_open|capture3|Popen|Start|Command::new)$"
-            r"|(?:Runtime\.getRuntime\(\)\.exec|os\.(?:system|popen|execl|execle|execlp|execlpe|execv|execve|execvp|execvpe)|"
-            r"subprocess\.(?:run|call|check_call|check_output|Popen)|"
-            r"Process\.Start|child_process\.(?:exec|execSync|spawn)|exec\.Command(?:Context)?)",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "sql_injection",
-        re.compile(
-            r"(?:^|[.:>])(?:execute|executemany|executeQuery|executeUpdate|createNativeQuery|"
-            r"ExecuteSqlRaw|FromSqlRaw|mysqli_query|pg_query|sql_query|QueryRow|Raw)$"
-            r"|(?:\bdb\.(?:query|exec|raw)|cursor\.execute)",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "memory_safety",
-        re.compile(
-            r"(?:^|[.:>])(?:memcpy|memmove|strcpy|strncpy|strcat|strncat|sprintf|vsprintf|"
-            r"gets|copy_nonoverlapping|write_unaligned)$",
-        ),
-    ),
-    (
-        "deserialization",
-        re.compile(
-            r"(?:pickle\.loads|yaml\.(?:load|unsafe_load)|Marshal\.load|unserialize|"
-            r"readObject|BinaryFormatter\.Deserialize|DeserializeObject|\beval\b)",
-        ),
-    ),
-    (
-        "path_traversal",
-        re.compile(
-            r"(?:^|[.:>])(?:fopen|readFile|readFileSync|writeFile|writeFileSync|"
-            r"ReadAllText|ReadAllBytes|WriteAllText|read_to_string|file_get_contents|"
-            r"file_put_contents|send_file)$|(?:os\.(?:Open|ReadFile|WriteFile)|File\.(?:Open|ReadAllText))",
-        ),
-    ),
-    (
-        "ssrf",
-        re.compile(
-            r"(?:requests\.(?:get|post|put|delete|patch|head|options|request)|"
-            r"httpx\.(?:get|post|put|delete|patch|head|options|request)|"
-            r"urllib\.request\.(?:urlopen|urlretrieve)|(?:HTTPConnection|HTTPSConnection)\.request|"
-            r"(?:httplib::)?(?:SSL)?Client(?:\.|->|::)(?:Get|Post|Put|Delete|Patch|Head|Options)|"
-            r"curl_easy_(?:setopt|perform)|cpr::(?:Get|Post|Put|Delete|Patch)|"
-            r"http\.(?:Get|Post|Do)|HttpClient\.(?:GetAsync|PostAsync|SendAsync)|"
-            r"axios\.(?:get|post|request)|curl_exec|\bfetch\b)",
-        ),
-    ),
-    (
-        "crypto_misuse",
-        re.compile(
-            r"(?:^|[.:>])(?:EVP_(?:md5|md4|mdc2|sha1|rc4|rc2_cbc|des_ecb|des_cbc|des_ede3?|bf_cbc)|"
-            r"MD5(?:_Init|_Update|_Final)?|SHA1(?:_Init|_Update|_Final)?|RC4(?:_set_key)?|"
-            r"DES_(?:set_key|ecb_encrypt|ncbc_encrypt|cbc_encrypt|ede3_cbc_encrypt)|"
-            r"rand|rand_r|srand|mt19937|mt19937_64)$"
-            r"|(?:hashlib\.(?:md5|sha1)|hmac\.new|random\.(?:random|randint|randrange|choice|choices|getrandbits|seed))",
-        ),
-    ),
-    (
-        "xss_or_template",
-        re.compile(
-            r"(?:render_template_string|mark_safe|Html\.Raw|dangerouslySetInnerHTML)",
-        ),
-    ),
-)
 
 _ENTRYPOINT_NAME_RE = re.compile(
     r"(?:^main$|^ServeHTTP$|^do(?:Get|Post|Put|Delete|Patch)$|"
@@ -964,9 +891,9 @@ def classify_syntactic_sink(callee_name: str, language: str = "") -> str | None:
     text = str(callee_name or "").strip()
     if not text:
         return None
-    for sink_class, pattern in _SINK_PATTERNS:
-        if pattern.search(text):
-            return sink_class
+    sink_class, _named = sink_by_name(text, language)
+    if sink_class:
+        return sink_class
     simple = _simple_symbol(text)
     if language == "python" and simple in {"open", "eval", "exec"}:
         return "path_traversal" if simple == "open" else "command_injection"
@@ -3726,6 +3653,8 @@ def synthesize_alternate_cpg(
     file_blocks: dict[str, tuple[int, int, Any]] = {}
     file_nodes, file_edges = nodes_by_id, edges_by_id
 
+    only_named_sinks: Counter[str] = Counter()
+
     def _pending_calls() -> Iterator[dict[str, Any]]:
         nonlocal file_blocks, file_nodes, file_edges
         for calls, file_blocks in _consume_seq(pending_batches, force=True):
@@ -3867,6 +3796,8 @@ def synthesize_alternate_cpg(
             ln == cline or (s_blk_start <= ln <= s_blk_end)
             for ln in semantic_sink_locs.get((cpath, simple_callee), ())
         )
+        if not sink_class and not has_sem_sink and sink_by_name(raw_callee, clang)[1]:
+            only_named_sinks[simple_callee[:80]] += 1
         if sink_class and not has_sem_sink:
             sink_id = _cpg_digest(
                 "cpg:sink", {"path": cpath, "line": cline, "class": sink_class, "name": raw_callee,
@@ -3936,6 +3867,13 @@ def synthesize_alternate_cpg(
                     occurrence=call_item.get("occurrence") or blk_id,
                     location=call_item.get("location"),
                 )
+
+    if only_named_sinks:
+        gaps.append(f"alternate_cpg_sink_name_without_evidence: {only_named_sinks.total()} call(s) have the name of a "
+                    "database, process, HTTP or similar function, but nothing shows that they call one, so they are not "
+                    "stored as sinks and were not assessed: " + ", ".join(
+                        f"{name} ({count})" for name, count in sorted(
+                            only_named_sinks.items(), key=lambda item: (-item[1], item[0]))[:12]))
 
     if flow_steps and spill is None:
         # Without a spill the calls of the syntax trees are only now all there, next to every other edge.
