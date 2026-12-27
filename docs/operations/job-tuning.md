@@ -173,9 +173,39 @@ path = "src/net/Receiver.cpp"
 parameter = "message"
 ```
 
-`path` is relative to the reviewed source. `parameter` is optional and picks the right function when several
-share a name. A listed function that is not found is reported as a gap. A changed list makes
-`job_security_tagging` and everything after it run again.
+Only `function` and `path` are required:
+
+| Field | Meaning |
+|---|---|
+| `function` | the name without parameters. Outer namespaces may be left out. `*` stands for any part of a name, but never crosses a `::`: `*::Execute`, `Receiver::On*`, `Receiver::*`. |
+| `path` | the file, relative to the reviewed source, with forward slashes. `*` stands for any part of one folder or file name, and `**` for any number of folders: `src/orders/**/*.cpp`. |
+| `parameter` | the parameter that carries the data; in tagging, a function without it doesn't match. `-1` means that the object itself holds the data and no parameter does. |
+| `parameter_type` | the type of one parameter, to tell overloads apart: `const Customer&`. Write it as the source does, without the namespace. A part of the type is enough. |
+| `sender` | who controls the data: `unauthenticated_remote`, `logged_in_user`, `other_user_through_server`, `server_only`, `local_user` or `unknown` (the default) |
+| `certain` | `false` if it isn't proved that the function reads data from outside, such as a serializer that both reads and writes. The default is `true`. |
+
+A family of functions, whose objects hold the received data, and a function that isn't certain:
+
+```toml
+[[declared_entry_points.entries]]
+function = "*::Execute"
+path = "src/orders/**/*.cpp"
+parameter = -1
+parameter_type = "const Customer&"
+sender = "logged_in_user"
+
+[[declared_entry_points.entries]]
+function = "Basket::Serialize"
+path = "src/orders/Basket.cpp"
+certain = false
+```
+
+A name or path may have at most 8 wildcards, and one entry may match at most 5000 functions. What each field
+does to the tags is in the [collation pass](../architecture/collation-pass.md#37-entry-points-the-operator-lists),
+and what it does to reachability answers is in the
+[reachability core](../architecture/reachability-core.md#functions-that-the-operator-listed). A listed function
+that is not found is reported as a gap. A changed list makes `job_security_tagging` and everything after it run
+again; a frozen run accepts it.
 
 Keep `stage_stall_seconds` longer than all attempts of one model call together (attempts times
 `detailed_model_seconds`). Otherwise the last call of a stage can end the stage while it is still retried.
