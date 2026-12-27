@@ -181,13 +181,24 @@ def workers(pool: str, kind: Kind, waiting: int, *, fixed: int, worker_bytes: in
 
     current = dispatcher()
     if current is None:
-        return max(1, min(fixed, waiting))
+        count = max(1, min(fixed, waiting))
+        if waiting > 1:
+            _log(pool, {"work_kind": kind.name, "workers": count, "live": 0, "waiting": waiting,
+                        "limited_by": "fixed count", "reason": "there is no dispatcher to ask"})
+        return count
     if waiting <= 1:
         return 1
     sizing, details = _decide(current, kind, 0, waiting, worker_bytes, ceiling)
     current.promise(sizing.memory_bytes, sizing.workers * kind.cores)
     _log(pool, details)
     return sizing.workers
+
+
+def one_worker(pool: str, kind: Kind, waiting: int, reason: str) -> int:
+    """Record that a pool does its work without starting workers, and why."""
+    _log(pool, {"work_kind": kind.name, "workers": 1, "live": 0, "waiting": waiting,
+                "limited_by": "caller", "reason": reason})
+    return 1
 
 
 def slots(pool: str, kind: Kind, *, fixed: int, worker_bytes: int | None = None,

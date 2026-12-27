@@ -26,7 +26,7 @@ from array import array
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from dataclasses import asdict, dataclass
-from functools import lru_cache
+from functools import lru_cache, partial
 import gc
 import hashlib
 import heapq
@@ -60,9 +60,9 @@ from appsec_review.jobs.job_code_graph_index.cpg_spill import (
     SpillArea,
     SpillFile,
     ValueLog,
-    can_read_in_processes,
     decode_record,
     encode_record,
+    no_reader_processes,
     read_in_processes,
 )
 from appsec_review.observability.spans import PhaseSequence, operation_phase
@@ -4946,9 +4946,10 @@ def _add_ast_function(entry: dict[str, Any], row: Mapping[str, Any], fpath: str,
             entry[list_key].append({**item, "function_id": fn_id, "path": fpath, "language": flang})
 
 
-# Processes that read analysis shards at the same time, and the shard size that is worth starting them for.
+# Processes that read analysis shards at the same time, and the shard size that is worth starting them for:
+# a new process first imports this package, which takes seconds; one process reads this much in about that time.
 _SHARD_READERS = 4
-_PARALLEL_READ_BYTES = 64 * 1024 * 1024
+_PARALLEL_READ_BYTES = 512 * 1024 * 1024
 
 
 class _TreeSitterFiles(Sequence[dict[str, Any]]):
@@ -5175,6 +5176,23 @@ def _shard_bytes(run_root: Path, shard: Mapping[str, Any]) -> int:
         return 0
 
 
+def _shard_readers(run_root: Path, shards: Sequence[Mapping[str, Any]], spill: SpillArea | None) -> int:
+    """How many processes read the analysis shards; the pipeline log gets the count and the reason."""
+    total = sum(_shard_bytes(run_root, shard) for shard in shards)
+    if spill is None:
+        reason: str | None = "there is no scratch space for several readers"
+    elif len(shards) < 2:
+        reason = "there are fewer than two shards"
+    elif total < _PARALLEL_READ_BYTES:
+        reason = f"{total >> 20} MiB of shards are read before more processes would have started"
+    else:
+        reason = no_reader_processes()
+    if reason is not None:
+        return host_sizing.one_worker("shard-readers", host_sizing.READER_PROCESSES, len(shards), reason)
+    return host_sizing.workers("shard-readers", host_sizing.READER_PROCESSES, len(shards),
+                               fixed=min(_SHARD_READERS, os.cpu_count() or 1))
+
+
 def _extract_tree_sitter_files(
     run_root: Path,
     ts_shards: Sequence[Mapping[str, Any]],
@@ -5202,17 +5220,10 @@ def _extract_tree_sitter_files(
     # 2. Enrich / fallback from accepted job_tree_sitter_ast SQLite analysis shards.
     if ts_shards:
         shard_set = ShardSet(run_root, [s for s in ts_shards if not str(s.get("shard_id", "")).startswith("tree-sitter-coverage-")])
-
-        def read(shard: Mapping[str, Any]) -> Iterator[str | tuple[str, bool, Any]]:
-            return _tree_sitter_ast_rows(run_root, shard, target_snapshot=target_snapshot,
-                                         dispositions=dispositions, encoded=spill is not None)
-
+        read = partial(_tree_sitter_ast_rows, run_root, target_snapshot=target_snapshot,
+                       dispositions=dispositions, encoded=spill is not None)
         rows: Iterator[str | tuple[str, bool, Any]]
-        workers = 1
-        if (spill is not None and len(shard_set.shards) > 1 and can_read_in_processes()
-                and sum(_shard_bytes(run_root, shard) for shard in shard_set.shards) >= _PARALLEL_READ_BYTES):
-            workers = host_sizing.workers("shard-readers", host_sizing.READER_PROCESSES, len(shard_set.shards),
-                                          fixed=min(_SHARD_READERS, os.cpu_count() or 1))
+        workers = _shard_readers(run_root, shard_set.shards, spill)
         if spill is not None and workers > 1:
             rows = read_in_processes(read, shard_set.shards, spill, workers=workers)
         else:

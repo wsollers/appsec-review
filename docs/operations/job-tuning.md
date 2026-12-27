@@ -218,6 +218,11 @@ still gain between 4 and 8 workers. The caps of 4 are the numbers used before.
 
 Shard checks, binary inspection and PDF rendering ask again before each item and every second, so they
 follow other steps that start or finish. The other pools decide once, when they start.
+
+The alternate CPG readers start when there are at least two Tree-sitter shards with 512 MiB in total, and
+there are at most four. With less to read, one process is done before the others would have started. On
+Windows one process always reads.
+
 The decision is a `WORKERS_CHOSEN` entry in the pipeline log ([telemetry](../architecture/telemetry.md#memory-and-worker-counts)).
 A worker count changes only the time a step takes. It is not part of a job's configuration, input
 identity or output, so a run can continue on another machine.
