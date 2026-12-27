@@ -518,6 +518,9 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_source_history_analysis', ('settings', 'symbols', 'max_file_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_source_history_analysis', ('settings', 'symbols', 'max_files'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_source_history_analysis', ('settings', 'symbols', 'max_nodes_per_file'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_library_reachability', ('settings', 'max_paths'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_library_reachability', ('settings', 'memory_mib'), category='execution', value_type='positive_integer'),
+    OperationalSetting('job_library_reachability', ('settings', 'processes'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_svf_alias_analysis', ('settings', 'andersen_time_limit_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_svf_alias_analysis', ('settings', 'compile_timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_svf_alias_analysis', ('settings', 'link_timeout_seconds'), category='coverage', value_type='positive_integer'),
@@ -979,6 +982,24 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             "max_turns": 1,
             "timeout_seconds": TimeoutSettings().quick_model_seconds,
             "thinking_min_output_tokens": 4096,
+        },
+        # A run frozen before this job existed: the same as the job switched off.
+        ("jobs", "job_library_reachability"): {
+            "name": "library_reachability",
+            "workers": 1,
+            "settings": {
+                "enabled": False,
+                "processes": 8,
+                "memory_mib": 4096,
+                "max_paths": 5,
+                "cache_root": "data/caches/library-reachability",
+                "releases_root": "data/library-releases",
+                "environment": [],
+            },
+            "steps": {
+                "analyse": {"workers": 1, "tasks": {"libraries": {}}},
+                "acceptance": {"workers": 1, "tasks": {"publish_handoff": {}}},
+            },
         },
     }
 

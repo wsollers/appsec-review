@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import re
 from typing import Any, Iterable, Mapping, Sequence
 
-from appsec_review.jobs import source_only_view
+from appsec_review.jobs import library_reachability_view, source_only_view
 from appsec_review.jobs.completion_contracts import DOSSIER_SCHEMA
 from .dimensions import build_radar_tracker
 from .dossier_receipts import FORMAT_LEGACY, FORMAT_UNLOADED
@@ -533,6 +533,18 @@ def _source_only_box(document: Mapping[str, Any]) -> Box:
     return Box(BoxKind.GAP if document.get("gaps") else BoxKind.RESULT, source_only_view.TITLE, items=tuple(items))
 
 
+def _library_box(document: Mapping[str, Any]) -> Box:
+    """Known vulnerabilities of bundled libraries, the reachable ones first."""
+    rows, _left_out = library_reachability_view.table_rows(document)
+    notes = library_reachability_view.notes(document)
+    items: list[Any] = [_fields(library_reachability_view.summary_lines(document)), Para(library_reachability_view.NOTE, muted=True)]
+    if rows:
+        items.append(_table(library_reachability_view.HEADINGS, rows, (.13, .12, .17, .07, .10, .15, .26)))
+    if notes:
+        items.append(_bullets(notes))
+    return Box(BoxKind.GAP if document.get("gaps") else BoxKind.RESULT, library_reachability_view.TITLE, items=tuple(items))
+
+
 def _attachment_blocks(report: Mapping[str, Any]) -> list[Any]:
     blocks: list[Any] = [Heading(1, "Related analysis and validation", "attachments")]
     cards = report.get("attack_chain_cards")
@@ -577,6 +589,8 @@ def _attachment_blocks(report: Mapping[str, Any]) -> list[Any]:
         )))
     if isinstance(report.get("source_only_judgment"), Mapping):
         blocks.append(_source_only_box(report["source_only_judgment"]))
+    if isinstance(report.get("library_vulnerabilities"), Mapping):
+        blocks.append(_library_box(report["library_vulnerabilities"]))
     for key, title in (("poc_outcomes", "Proof-of-concept outcomes (compile only)"),
                        ("remediation_planning", "Remediation proposals"),
                        ("remediation_validation", "Remediation validation")):
@@ -820,11 +834,13 @@ def render_executive_html(
     claim_metadata: Mapping[str, Mapping[str, Any]] | None = None,
     independent_club_verification: Mapping[str, Any] | None = None,
     source_only_judgment: Mapping[str, Any] | None = None,
+    library_vulnerabilities: Mapping[str, Any] | None = None,
     companion_links: Mapping[str, str] | None = None,
 ) -> str:
     _ = source_date_epoch  # HTML rendering is pure and reads no clock or epoch formatting
     report_view = with_attached_records(report, independent_club_verification=independent_club_verification,
-                                        source_only_judgment=source_only_judgment)
+                                        source_only_judgment=source_only_judgment,
+                                        library_vulnerabilities=library_vulnerabilities)
     normalized_dossiers = _normalize_dossiers(report_view, dossiers)
     by_claim = {row.finding["claim_id"]: row for row in normalized_dossiers if row.kind == "confirmed_finding"}
     ordered_rows = _ordered_findings(report_view, by_claim)

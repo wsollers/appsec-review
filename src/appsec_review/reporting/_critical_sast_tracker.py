@@ -235,6 +235,7 @@ SCANNER_DISPLAY_NAMES: Mapping[str, str] = {
     "tool-zizmor": "Zizmor",
     "native-advisory-lookup": "DepIntel",
     "sca-reachability": "DepIntel",
+    "library-reachability": "LibReach",
     "dependency-intelligence": "DepIntel",
     "tool-cve-bin-tool": "cve-bin-tool",
     "cve-bin-tool": "cve-bin-tool",
@@ -1689,7 +1690,7 @@ def build_critical_sast_tracker(
 
         is_sca = (
             cat_raw in {"dependency_advisory", "vulnerability_matching"}
-            or scanner in {"native-advisory-lookup", "tool-cve-bin-tool", "cve-bin-tool", "grype", "tool-grype"}
+            or scanner in {"native-advisory-lookup", "library-reachability", "tool-cve-bin-tool", "cve-bin-tool", "grype", "tool-grype"}
             or rule_id.upper().startswith("CVE-")
         )
         category_norm = (

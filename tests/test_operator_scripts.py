@@ -1372,7 +1372,7 @@ def test_review_recover_refuses_runs_it_cannot_recover(box: Sandbox) -> None:
 
 # -- review restart: one command over stop, reload, reconcile and targeted re-execution -------------
 RESTART_JOB = "job_security_tagging"
-OUTSIDE_PLAN = ("job_cpg_analysis", "job_svf_alias_analysis")
+OUTSIDE_PLAN = ("job_cpg_analysis", "job_library_reachability", "job_svf_alias_analysis")
 
 
 def seal(run_root: Path, job: str, *, terminal: str = "SUCCEEDED", artifacts: tuple[str, ...] = ("report",),
@@ -1498,7 +1498,7 @@ def test_review_restart_dry_run_plans_an_active_run_and_changes_nothing(box: San
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"stop {UUID_ONE} STARTED" in result.stdout and "git merge --ff-only origin/main" in result.stdout
     assert f"restart from (1): {RESTART_JOB}" in result.stdout
-    assert f"not in this run's graph, so not restarted (2): {', '.join(OUTSIDE_PLAN)}" in result.stdout
+    assert f"not in this run's graph, so not restarted ({len(OUTSIDE_PLAN)}): {', '.join(OUTSIDE_PLAN)}" in result.stdout
     assert (f"--profile dev --overlay none --compiler-target clang --run-id {APP_ID} --parent-run-id {UUID_ONE} "
             f"--restart-from-job {RESTART_JOB} --dry-run") in result.stdout
     assert "dry run: nothing changed" in result.stdout

@@ -127,6 +127,7 @@ _UPSTREAM_REVIEW_JOBS = (
     "job_security_tagging",
     "job_owasp_control_assessment",
     "job_threat_model_generation",
+    "job_library_reachability",
 )
 
 CONSUMES = tuple(
@@ -138,6 +139,7 @@ CONSUMES = tuple(
 SCHEDULE_AFTER = (
     "job_binary_evidence_indexing",
     "job_dependency_intelligence",
+    "job_library_reachability",
     "job_owasp_control_assessment",
     "job_profile_data",
     "job_sanitizer_build",

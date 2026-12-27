@@ -12,8 +12,12 @@ from jsonschema import Draft202012Validator
 
 from appsec_review.indexing.store import AcceptedHandoff
 from appsec_review.interchange import GapCode, producer_gap
-from appsec_review.jobs.artifacts import DEPENDENCY_HANDOFF, SCA_REACHABILITY
+from appsec_review.jobs.artifacts import (
+    DEPENDENCY_HANDOFF, LIBRARY_REACHABILITY_SUMMARY, LIBRARY_VULNERABILITIES, SCA_REACHABILITY,
+)
 from appsec_review.jobs.engineering_contracts import DEPENDENCY_INTELLIGENCE_HANDOFF_SCHEMA
+from appsec_review.library_reachability.report import LABELS, gap_texts, grouped, purl
+from appsec_review.library_reachability.score import REACHABLE
 
 from .contracts import (
     ArtifactRef, ExportFailureReason as Reason, VerifiedInputs, canonical_bytes, parse_json_bytes,
@@ -155,6 +159,44 @@ def read_dependency_inputs(
     return accepted, reference, document
 
 
+def library_source(verified: VerifiedInputs) -> tuple[ArtifactRef, ArtifactRef] | None:
+    """The library reachability summary and rows, if the publication gate certified them."""
+    bound = {}
+    for row in verified.gate["bindings"]:
+        for artifact in (LIBRARY_REACHABILITY_SUMMARY, LIBRARY_VULNERABILITIES):
+            if row["path"].startswith(f"jobs/{artifact.job}/") and f"/out/{artifact.name}/" in row["path"]:
+                bound[artifact.name] = _ref(row)
+    return (bound[LIBRARY_REACHABILITY_SUMMARY.name], bound[LIBRARY_VULNERABILITIES.name]) if len(bound) == 2 else None
+
+
+def _library_advisories(
+    reader: BoundedInputReader, verified: VerifiedInputs,
+) -> tuple[ArtifactRef | None, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Gate-certified known vulnerabilities of bundled libraries. Only a traced call path says "affected"; the rest stays open."""
+    certified = library_source(verified)
+    if certified is None:
+        return None, [], []
+    source, vulnerabilities = certified
+    summary = reader.json(source)
+    _require(summary.get("run_id") == verified.run_id, "library reachability summary belongs to another run")
+    rows = [json.loads(line) for line in reader.read(vulnerabilities).splitlines()]
+    advisories = []
+    for group in grouped(rows):
+        worst = group[0]
+        traced = worst["status"] in REACHABLE and worst["confidence"] != "low"
+        advisories.append({
+            "advisory_id": worst["cve_id"], "cve_ids": [worst["cve_id"]], "package_name": worst["library"],
+            "package_version": worst["version"], "purl": purl(worst["library"], worst["version"]), "ecosystem": "generic",
+            "reachability": "call_path_reachable" if traced else "unknown",
+            "call_path": (worst["example_path"] or {}).get("functions") or [], "coverage_complete": False,
+            "gaps": [f"{LABELS[worst['status']]} ({worst['confidence']} confidence): {worst['reason']}"],
+        })
+    evidence = [item.to_json() for item in reader.inventory if item.path == source.path]
+    gaps = [producer_gap(GapCode.PRODUCER_REPORTED_GAP, text, scope_id=LIBRARY_REACHABILITY_SUMMARY.job, evidence_refs=evidence)
+            for text in gap_texts(summary["gaps"])]
+    return source, advisories, gaps
+
+
 def dependency_projection(
     run_root: Path, verified: VerifiedInputs, settings: OpenVexExportSettings,
     repository_root: Path, release: str, *, already_reproved: bool = False,
@@ -212,6 +254,9 @@ def dependency_projection(
         advisory["coverage_complete"] = False
         advisory["gaps"] = source_reasons
         advisories.append(advisory)
+    libraries, library_advisories, library_gaps = _library_advisories(reader, verified)
+    advisories += library_advisories
+    gaps += library_gaps
     bundle = project_dependency_advisories_to_openvex(
         advisories, author=settings.author, role=settings.role, timestamp=verified.gate_completed_at,
         product_id=source_product_id(
@@ -230,7 +275,8 @@ def dependency_projection(
     result = {
         "schema": RESULT_SCHEMA, "run_id": verified.run_id,
         "source": {"handoff": {"path": accepted.path, "sha256": accepted.sha256},
-                   "artifact": reference.to_json(), "gate": verified.provenance.gate.to_json()},
+                   "artifact": reference.to_json(), "gate": verified.provenance.gate.to_json(),
+                   **({"library_reachability": libraries.to_json()} if libraries else {})},
         "statements_by_status": bundle.statements_by_status,
         "gaps": gaps,
         "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED",

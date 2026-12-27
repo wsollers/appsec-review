@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
 
 from .linkage import LINKED
 from .score import ATTACKER, CODE_ABSENT, FIXED, NOT_PRESENT, PRESENT, STATUSES, TRUSTED, UNPROVEN
@@ -10,11 +11,37 @@ LABELS = {ATTACKER: "Reachable with attacker input", UNPROVEN: "Reachable, input
           PRESENT: "Present, reachability unknown", CODE_ABSENT: "Version matches, but the vulnerable code isn't in this copy",
           NOT_PRESENT: "Vulnerable function not in this binary", FIXED: "Fixed in this copy"}
 _MAX_ROWS = 200
+_LISTED_SCOPES = 5
 
 
 def cell(value: object) -> str:
     """Text that can't break out of a table cell."""
     return " ".join(str("" if value is None else value).replace("\\", "\\\\").replace("|", "\\|").replace("<", "&lt;").replace("`", "'").split())
+
+
+def purl(library: str, version: str | None) -> str:
+    return f"pkg:generic/{library}" + (f"@{version}" if version else "")
+
+
+def grouped(rows: Iterable[Mapping[str, Any]]) -> list[list[Mapping[str, Any]]]:
+    """Rows of one CVE and library version together, the worst status first."""
+    groups: dict[tuple[str, str, str], list[Mapping[str, Any]]] = {}
+    for row in rows:
+        groups.setdefault((row["library"], str(row.get("version") or ""), row["cve_id"]), []).append(row)
+    return [sorted(groups[key], key=lambda row: (STATUSES.index(row["status"]), row["binary"], row["id"])) for key in sorted(groups)]
+
+
+def gap_texts(gaps: Sequence[Mapping[str, str]]) -> list[str]:
+    """One text per kind of gap; the summary keeps every single one."""
+    kinds: dict[str, list[Mapping[str, str]]] = {}
+    for item in gaps:
+        kinds.setdefault(item["gap"], []).append(item)
+    texts = []
+    for name, items in sorted(kinds.items()):
+        scopes = sorted({item["scope"] for item in items})
+        more = f" and {len(scopes) - _LISTED_SCOPES} more" if len(scopes) > _LISTED_SCOPES else ""
+        texts.append(f"{name} ({', '.join(scopes[:_LISTED_SCOPES])}{more}): {items[0]['effect']}"[:480])
+    return texts
 
 
 def render(summary: Mapping, rows: Sequence[Mapping]) -> str:

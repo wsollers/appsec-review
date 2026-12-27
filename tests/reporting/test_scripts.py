@@ -1,6 +1,7 @@
 """The render scripts: syntax, help, argument errors and the HTML path (no Docker)."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -15,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BASH_SCRIPT = ROOT / "scripts" / "render-report.sh"
 PS_SCRIPT = ROOT / "scripts" / "render-report.ps1"
 EXCEPTIONS_SCRIPT = ROOT / "scripts" / "apply-risk-exceptions.sh"
+LIBRARIES_SCRIPT = ROOT / "scripts" / "library-reachability.sh"
 bash = shutil.which("bash")
 pwsh = shutil.which("pwsh")
 needs_bash = pytest.mark.skipif(bash is None or os.name == "nt", reason="needs a POSIX bash")
@@ -158,3 +160,29 @@ def test_the_risk_exception_powershell_wrapper_checks_its_arguments() -> None:
     assert help_text.returncode == 0 and "-AsOf <YYYY-MM-DD>" in help_text.stdout
     done = subprocess.run([pwsh, "-NoProfile", "-File", script, "-Run", "x"], capture_output=True, text=True, timeout=60)
     assert done.returncode == 2 and "nothing to leave out" in done.stderr
+
+
+@pytest.mark.parametrize("args, code, message", [
+    (["--help"], 0, "--shipped <dir>"),
+    (["--processes", "1"], 2, "--run is required"),
+    (["--run", "x", "--shipped=/nonexistent"], 2, "is not a directory"),
+    (["--run", "no-such-run"], 2, "not found"),
+    (["--bogus"], 2, "unknown argument"),
+], ids=["help", "no-run-given", "missing-folder", "no-run", "unknown"])
+def test_the_library_wrapper_checks_its_arguments(args: list[str], code: int, message: str) -> None:
+    done = subprocess.run([bash, str(LIBRARIES_SCRIPT), *args], capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "APPSEC_PYTHON": sys.executable})
+    assert (done.returncode, message in done.stdout + done.stderr) == (code, True), done.stderr
+
+
+def test_the_library_wrapper_analyses_a_run_without_writing_to_it(tmp_path: Path) -> None:
+    run, out = tmp_path / "runs" / "2099-01-01-0001", tmp_path / "out put"
+    (run / "jobs").mkdir(parents=True)
+    done = subprocess.run([
+        bash, str(LIBRARIES_SCRIPT), "--run", run.name, "--runs-dir", str(run.parent), "--output-dir", str(out), "--environment=CR:H",
+        "--feeds-root", str(tmp_path / "feeds"), "--cache-dir", str(tmp_path / "cache"), "--processes", "1"],
+        capture_output=True, text=True, timeout=60, env={**os.environ, "APPSEC_PYTHON": sys.executable})
+    assert done.returncode == 0, done.stderr
+    summary = json.loads((out / "library-reachability.json").read_text())
+    assert summary["run_id"] == run.name and summary["environment"] == {"CR": "H"} and summary["gaps"]
+    assert (out / "library-reachability.md").is_file() and [path.name for path in run.rglob("*")] == ["jobs"]

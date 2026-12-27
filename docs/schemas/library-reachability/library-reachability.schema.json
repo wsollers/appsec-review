@@ -1,0 +1,533 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/library-reachability/library-reachability.schema.json",
+  "title": "Known vulnerabilities of bundled libraries",
+  "description": "Libraries, linkage per binary, feed dates, gaps, metrics and step times of one analysis. A run without the analysis has status disabled or degraded and no metrics; neither means that nothing is vulnerable.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "run_id",
+    "status",
+    "analysis_version",
+    "gaps",
+    "metrics"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/library-reachability/1"
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "completed",
+        "completed_with_gaps",
+        "disabled",
+        "degraded"
+      ]
+    },
+    "analysis_version": {
+      "type": "string"
+    },
+    "feeds": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "feed",
+          "snapshot_id",
+          "date",
+          "manifest_sha256"
+        ],
+        "properties": {
+          "feed": {
+            "type": "string"
+          },
+          "snapshot_id": {
+            "type": "string"
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "manifest_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "libraries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "library",
+          "found_by",
+          "copies",
+          "recipe"
+        ],
+        "properties": {
+          "library": {
+            "type": "string"
+          },
+          "found_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "copies": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "recipe": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "bill_of_materials_versions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "instances": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "instance_id",
+          "library",
+          "binary",
+          "linkage",
+          "version",
+          "version_state",
+          "provided_by",
+          "evidence",
+          "gaps"
+        ],
+        "properties": {
+          "instance_id": {
+            "type": "string"
+          },
+          "library": {
+            "type": "string"
+          },
+          "binary": {
+            "type": "string"
+          },
+          "linkage": {
+            "enum": [
+              "compiled_in",
+              "static_lib",
+              "dynamic_import",
+              "delay_load",
+              "runtime_load",
+              "recipe_only",
+              "string_only",
+              "not_linked",
+              "unknown"
+            ]
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version_state": {
+            "enum": [
+              "proven",
+              "guessed",
+              "weak",
+              "unknown"
+            ]
+          },
+          "provided_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "gaps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "binaries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "binary",
+          "sha256",
+          "role",
+          "variant",
+          "analysed",
+          "format",
+          "machine",
+          "symbols",
+          "metrics"
+        ],
+        "properties": {
+          "binary": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "variant": {
+            "type": "string"
+          },
+          "analysed": {
+            "type": "boolean"
+          },
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "symbols": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "metrics": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "folders_not_in_target": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "folder",
+          "source_files",
+          "generated",
+          "examples"
+        ],
+        "properties": {
+          "folder": {
+            "type": "string"
+          },
+          "source_files": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generated": {
+            "type": "boolean"
+          },
+          "examples": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "description": "Folders the build compiled and the target copy lacks."
+    },
+    "undecided_cves": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "description": "CVEs whose version range could not be compared with the version found."
+    },
+    "scanner_only": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "description": "Matches of the binary scanner that this analysis did not confirm."
+    },
+    "gaps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "gap",
+          "scope",
+          "effect"
+        ],
+        "properties": {
+          "gap": {
+            "type": "string",
+            "description": "Name of the gap."
+          },
+          "scope": {
+            "type": "string",
+            "description": "The binary, folder, feed or step it concerns."
+          },
+          "effect": {
+            "type": "string",
+            "description": "What can't be told because of it."
+          }
+        }
+      }
+    },
+    "metrics": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": true,
+      "required": [
+        "libraries",
+        "versions",
+        "linkage",
+        "cves",
+        "statuses",
+        "answered_share"
+      ],
+      "properties": {
+        "libraries": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "found",
+            "by_source",
+            "compiled_copies",
+            "copies_not_in_target"
+          ],
+          "properties": {
+            "found": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "by_source": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "compiled_copies": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "copies_not_in_target": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "versions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "linkage": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "cves": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "distinct",
+            "rows",
+            "with_known_function",
+            "without_known_function",
+            "by_detail",
+            "undecided_range",
+            "already_fixed_in_version",
+            "reported_by_scanner_only"
+          ],
+          "properties": {
+            "distinct": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "rows": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "with_known_function": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "without_known_function": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "by_detail": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "undecided_range": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "already_fixed_in_version": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reported_by_scanner_only": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "vulnerable_functions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "binaries": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "source": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "paths": {
+          "type": "object"
+        },
+        "statuses": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "confidence": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "answered_share": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Share of rows with an answer other than present_reachability_unknown; null without rows."
+        }
+      }
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "step",
+          "items_in",
+          "items_out",
+          "bytes_read",
+          "reused",
+          "milliseconds",
+          "peak_rss_bytes",
+          "largest_worker_rss_bytes"
+        ],
+        "properties": {
+          "step": {
+            "type": "string"
+          },
+          "items_in": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "items_out": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "bytes_read": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reused": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "milliseconds": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "peak_rss_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "largest_worker_rss_bytes": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  }
+}

@@ -27,8 +27,9 @@ from appsec_review.storage import file_sha256
 SCOPE_RULE = "appsec-review/review-scope/1"
 GAP_STATES = ("missing", "skipped", "failed", "unavailable", "partial", "stale", "ambiguous", "truncated")
 # Dependency scanner observation shards: the evidence-collection package scanners and dependency
-# intelligence's NVD CPE range lookup of corroborated native releases (``native-advisory``).
-DEPENDENCY_SHARDS = frozenset({"osv_scanner", "grype", "native-advisory"})
+# intelligence's NVD CPE range lookup of corroborated native releases (``native-advisory``), and the
+# bundled libraries with their reachability (``library-reachability``).
+DEPENDENCY_SHARDS = frozenset({"osv_scanner", "grype", "native-advisory", "library-reachability"})
 REFERENCE_QUERY_SETS = ("dependency_advisories", "reference_intelligence")
 
 

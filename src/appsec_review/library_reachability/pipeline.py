@@ -528,7 +528,7 @@ class _Analysis:
         libraries = self._libraries()
         scanner = self._scanner(rows)
         summary = {
-            "schema": SCHEMA, "run_id": self.facts.run_id, "analysis_version": ANALYSIS_VERSION,
+            "schema": SCHEMA, "run_id": self.facts.run_id, "status": "completed_with_gaps" if self.facts.gaps else "completed", "analysis_version": ANALYSIS_VERSION,
             "feeds": feeds.provenance, "environment": dict(self.options.environment),
             "libraries": libraries,
             "instances": [item.as_dict() for item in self.instances if _shown(item)],

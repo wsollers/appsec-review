@@ -106,6 +106,8 @@ INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str
      ("query_artifacts", "query_observations", "query_precomputed")),
     ("dependency_vulnerability_matches", ("job_evidence_collection",), "current",
      ("dependency_advisories", "scanner_correlation"), ("query_observations", "query_artifacts", "query_precomputed")),
+    ("library_reachability", ("job_library_reachability",), "current", ("dependency_advisories",),
+     ("query_observations", "query_precomputed")),
     ("dependency_scorecards", ("job_dependency_intelligence",), "current",
      ("review_package", "hotspot_context"), ("query_artifacts", "query_precomputed", "coverage")),
     ("configuration_scans", ("job_evidence_collection",), "current",

@@ -144,6 +144,7 @@ def _final_report(run_root: Path, repository_root: Path, accepted: Any, gate: Ma
     claims, club = reports.bind_gate_render_context(run_root, gate, report, remediation)
     club = pruned(view, club)
     source_only = pruned(view, reports._source_only_context(unit, gate))
+    libraries = reports._library_context(unit, gate)
     files = {
         reports.REPORT_JSON: canonical_json(report),
         SARIF_DOCUMENT_NAME: sarif.sarif_bytes,
@@ -152,10 +153,11 @@ def _final_report(run_root: Path, repository_root: Path, accepted: Any, gate: Ma
             report, evidence_ids=settings.markdown_evidence_ids, gap_ids=settings.markdown_gap_ids,
             dossier_formats={row.dossier_id: row.additional_formats for row in dossiers},
             lean_context=pruned_lean(view, reports._gate_bound_lean_context(run_root, gate)),
-            source_only=source_only).encode("utf-8"),
+            source_only=source_only, libraries=libraries).encode("utf-8"),
         reports.REPORT_HTML: render_executive_html(
             report, dossiers, poc_metadata=poc, remediation_metadata=remediation, claim_metadata=claims,
-            independent_club_verification=club, source_only_judgment=source_only).encode("utf-8"),
+            independent_club_verification=club, source_only_judgment=source_only,
+            library_vulnerabilities=libraries).encode("utf-8"),
     }
     candidate_tex = {}
     for name in candidates.CANDIDATE_IDS:
@@ -178,7 +180,7 @@ def _final_report(run_root: Path, repository_root: Path, accepted: Any, gate: Ma
                   "repository_root": repository_root, "executor_factory": executor_factory}
         document = (report if club is None or "independent_club_verification" in report
                     else ChainMap({"independent_club_verification": club}, report))
-        attached = with_attached_records(document, source_only_judgment=source_only)
+        attached = with_attached_records(document, source_only_judgment=source_only, library_vulnerabilities=libraries)
         made = {pdf.PDF_NAME: _pdf(lambda: pdf.render_executive_pdf(
             output, output / "pdf", attached, dossiers, **common))}
         for name, tex in candidate_tex.items():

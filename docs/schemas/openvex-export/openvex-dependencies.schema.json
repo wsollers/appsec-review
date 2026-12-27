@@ -14,7 +14,8 @@
       "properties": {
         "handoff": {"$ref": "#/$defs/artifact"},
         "artifact": {"$ref": "#/$defs/artifact"},
-        "gate": {"$ref": "#/$defs/artifact"}
+        "gate": {"$ref": "#/$defs/artifact"},
+        "library_reachability": {"$ref": "#/$defs/artifact"}
       }
     },
     "document": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/artifact"}]},

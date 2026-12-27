@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/library-reachability/library-trace.schema.json",
+  "title": "Reverse call tree of a vulnerable function",
+  "description": "One line of traces.jsonl: the callers of a vulnerable function in the binary and in the source, example paths with typed edges, and what was not written.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "trace_id",
+    "binary",
+    "source"
+  ],
+  "properties": {
+    "trace_id": {
+      "type": "string"
+    },
+    "binary": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "functions_walked",
+            "edges",
+            "paths_found",
+            "paths_not_written",
+            "ends_without_caller",
+            "first_callers",
+            "paths",
+            "input"
+          ],
+          "properties": {
+            "functions_walked": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "edges": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "paths_found": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "paths_not_written": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "ends_without_caller": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "first_callers": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "paths": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "input": {
+              "type": "object"
+            }
+          }
+        }
+      ]
+    },
+    "source": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "functions_walked",
+            "edges",
+            "paths_found",
+            "paths_not_written",
+            "ends_without_caller",
+            "first_callers",
+            "paths",
+            "input"
+          ],
+          "properties": {
+            "functions_walked": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "edges": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "paths_found": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "paths_not_written": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "ends_without_caller": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "first_callers": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "paths": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "input": {
+              "type": "object"
+            }
+          }
+        }
+      ]
+    },
+    "where": {
+      "type": "object"
+    },
+    "milliseconds": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}
