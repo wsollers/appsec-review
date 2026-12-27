@@ -5630,17 +5630,18 @@ def _extract_tree_sitter_files(
         shard_set = ShardSet(run_root, [s for s in ts_shards if not str(s.get("shard_id", "")).startswith("tree-sitter-coverage-")])
         read = partial(_tree_sitter_ast_rows, run_root, target_snapshot=target_snapshot,
                        dispositions=dispositions, encoded=spill is not None)
-        rows: Iterator[str | tuple[str, bool, Any]]
+        rows: Generator[str | tuple[str, bool, Any], None, None]
         workers = _shard_readers(run_root, shard_set.shards, spill)
         if spill is not None and workers > 1:
             rows = read_in_processes(read, shard_set.shards, spill, workers=workers, pool="shard-readers")
         else:
-            rows = itertools.chain.from_iterable(map(read, shard_set.shards))
-        for row in rows:
-            if isinstance(row, str):
-                gaps.append(row)
-            else:
-                files.add_ast_row(*row)
+            rows = (row for shard in shard_set.shards for row in read(shard))
+        with host_sizing.held(workers), closing(rows):
+            for row in rows:
+                if isinstance(row, str):
+                    gaps.append(row)
+                else:
+                    files.add_ast_row(*row)
 
     return files if spill is not None else list(files)
 
@@ -6350,10 +6351,11 @@ def _in_batches(
     inherited: Iterable[SpillFile] = (),
 ) -> Generator[Any, None, None]:
     """The results of ``work`` for each batch, in the order of the batches."""
-    if workers > 1:
-        yield from read_in_processes(work, batches, area, workers=workers, pool=pool, inherited=inherited)
-    else:
-        yield from itertools.chain.from_iterable(map(work, batches))
+    with host_sizing.held(workers):
+        if workers > 1:
+            yield from read_in_processes(work, batches, area, workers=workers, pool=pool, inherited=inherited)
+        else:
+            yield from itertools.chain.from_iterable(map(work, batches))
 
 
 def publish_alternate_cpg(

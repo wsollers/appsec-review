@@ -1428,7 +1428,8 @@ def _index_target_source_files(
 
         workers = host_sizing.workers("source-hashing", host_sizing.HASH_THREADS, len(items),
                                       fixed=min(8, os.cpu_count() or 4))
-        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="val-snap") as pool:
+        with (host_sizing.held(workers),
+              ThreadPoolExecutor(max_workers=workers, thread_name_prefix="val-snap") as pool):
             results = list(pool.map(_probe_one, items))
     else:
         results = [_probe_one(item) for item in items]
