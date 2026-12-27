@@ -4,18 +4,18 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_clang_static_analysis", "job_cpg_analysis", "job_cpp_symbol_index"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Analyzer attempt-local scope artifacts
 
 Clang static analysis, the C++ symbol index and CPG analysis keep their scope
 checkpoints and execution generations beneath the current job attempt:
 
-| Job | Scope directory under the run |
+| Job | Scope directory under `jobs/<job-id>/default/attempt_<NNNN>/` |
 | --- | --- |
-| `job_clang_static_analysis` | `data/clang-static/<scope-id>/attempts/<attempt-id>/` |
-| `job_cpp_symbol_index` | `data/code-index/clangd/<scope-id>/attempts/<attempt-id>/` |
-| `job_cpg_analysis` | `data/code-index/joern/<scope-id>/attempts/<attempt-id>/` |
+| `job_clang_static_analysis` | `out/clang_static_raw/<scope-id>/` |
+| `job_cpp_symbol_index` | `out/clangd_tool_io/<scope-id>/` |
+| `job_cpg_analysis` | `out/cpg_binary/<scope-id>/` |
 
 A new whole-job attempt executes all selected scopes even when settings and
 source identities are unchanged. It does not use another attempt's scope

@@ -7,17 +7,20 @@ string: every assignment names its subject, its basis, the producer, and resolvi
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 from pathlib import Path
 import re
 from typing import Any
 
+from appsec_review.retrieval.rule_tags import normalize_cert, normalize_cwe
 from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.identifiable_data import (
     CATEGORY_PREFIXES, FLOW_PREFIXES, PrivacyCatalog, category_operation, parse_privacy_catalog,
 )
+
+from .code_text import CODE_TEXT_LANGUAGES, call_pattern
 
 
 VOCABULARY_SCHEMA = "appsec-review/tag-vocabulary/1"
@@ -67,24 +70,9 @@ def segment(value: str) -> str:
     return text[:64].rstrip("-.")
 
 
-def normalize_cwe(value: str) -> str | None:
-    """``CWE-079``, ``external/cwe/cwe-079``, and ``cwe:79`` all become ``cwe:79``."""
-    match = re.fullmatch(r"(?:external/cwe/)?cwe[-:_ ]?0*([1-9][0-9]{0,4})", str(value).strip(), re.I)
-    return f"cwe:{match.group(1)}" if match else None
-
-
 def normalize_attack(value: str) -> str | None:
     match = re.fullmatch(r"(?:attack:)?(t[0-9]{4}(?:\.[0-9]{3})?)", str(value).strip().lower())
     return f"attack:{match.group(1)}" if match else None
-
-
-def normalize_cert(value: str) -> str | None:
-    """``MEM30-C`` and clang-tidy ``cert-err58-cpp`` become ``cert-c:mem30-c`` / ``cert-cpp:err58-cpp``."""
-    match = re.fullmatch(r"(?:cert-)?([a-z]{3})([0-9]{2})-(c|cpp)", str(value).strip().lower())
-    if match is None:
-        return None
-    category, number, language = match.groups()
-    return f"cert-{language}:{category}{number}-{language}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,6 +217,7 @@ class CollationRules:
     facet_rules: tuple[Mapping[str, Any], ...]
     target_rules: tuple[Mapping[str, Any], ...]
     patterns: Mapping[str, tuple[re.Pattern[str], ...]]  # lexical rule id -> compiled patterns
+    requires: Mapping[str, tuple[re.Pattern[str], ...]] = field(default_factory=dict)  # file evidence, same key
 
 
 @dataclass(frozen=True, slots=True)
@@ -400,6 +389,7 @@ def _parse_collation_rules(document: Any, vocabulary: Vocabulary, seen: set[str]
     _require(set(document) <= {"note", "lexical_rules", "path_rules", "tag_rules", "facet_rules", "target_rules"},
              "unknown collation rule keys")
     patterns: dict[str, tuple[re.Pattern[str], ...]] = {}
+    requires: dict[str, tuple[re.Pattern[str], ...]] = {}
 
     def rule_list(key: str, allowed: set[str], required: set[str]) -> tuple[Mapping[str, Any], ...]:
         values = tuple(document.get(key, ()))
@@ -414,8 +404,8 @@ def _parse_collation_rules(document: Any, vocabulary: Vocabulary, seen: set[str]
                      and all(isinstance(tag, str) for tag in rule["emit"]), f"collation rule emits nothing: {rule_id}")
         return values
 
-    lexical = rule_list("lexical_rules", {"id", "kind", "languages", "patterns", "emit", "confidence", "rationale"},
-                        {"id", "kind", "patterns", "emit", "rationale"})
+    lexical = rule_list("lexical_rules", {"id", "kind", "languages", "patterns", "calls", "requires", "code_only", "emit",
+                                          "confidence", "rationale"}, {"id", "kind", "emit", "rationale"})
     for rule in lexical:
         _require(rule["kind"] in _LEXICAL_KINDS, f"collation lexical kind is invalid: {rule['id']}")
         _require(isinstance(rule["rationale"], str) and bool(rule["rationale"].strip()),
@@ -428,11 +418,22 @@ def _parse_collation_rules(document: Any, vocabulary: Vocabulary, seen: set[str]
             for tag in rule["languages"]:
                 vocabulary.validate_tag(tag, "declared")
                 _require(split_tag(tag)[0] == "lang", f"collation lexical languages must be lang tags: {rule['id']}")
-        _require(isinstance(rule["patterns"], list) and bool(rule["patterns"])
-                 and all(isinstance(item, str) and item for item in rule["patterns"]),
-                 f"collation lexical patterns are invalid: {rule['id']}")
+        for key in ("patterns", "calls", "requires"):
+            _require(key not in rule or isinstance(rule[key], list) and bool(rule[key])
+                     and all(isinstance(item, str) and item for item in rule[key]),
+                     f"collation lexical {key} are invalid: {rule['id']}")
+        _require("patterns" in rule or "calls" in rule, f"collation lexical rule has no matcher: {rule['id']}")
+        _require(rule.get("code_only", True) is True, f"collation lexical code_only is invalid: {rule['id']}")
+        _require("code_only" in rule or not {"calls", "requires"} & set(rule),
+                 f"collation lexical calls and requires need code_only: {rule['id']}")
+        _require("code_only" not in rule or set(rule.get("languages", ("",))) <= CODE_TEXT_LANGUAGES,
+                 f"collation lexical code_only supports C and C++ only: {rule['id']}")
+        _require(all(re.fullmatch(r"(?:::)?[A-Za-z_]\w*", name) for name in rule.get("calls", ())),
+                 f"collation lexical calls must be function names: {rule['id']}")
         try:
-            patterns[rule["id"]] = tuple(re.compile(item) for item in rule["patterns"])
+            patterns[rule["id"]] = (*(re.compile(item) for item in rule.get("patterns", ())),
+                                    *((call_pattern(rule["calls"]),) if "calls" in rule else ()))
+            requires[rule["id"]] = tuple(re.compile(item) for item in rule.get("requires", ()))
         except re.error as exc:
             raise TaxonomyError(f"collation lexical pattern does not compile: {rule['id']}: {exc}") from exc
         for tag in rule["emit"]:
@@ -473,7 +474,7 @@ def _parse_collation_rules(document: Any, vocabulary: Vocabulary, seen: set[str]
         for tag in rule["emit"]:
             _require(vocabulary.validate_tag(tag, "derived").name == TARGET_NAMESPACE,
                      f"collation target rule must emit a target class: {rule['id']}")
-    return CollationRules(lexical, paths, tags, facets, targets, patterns)
+    return CollationRules(lexical, paths, tags, facets, targets, patterns, requires)
 
 
 def load_capability_rules(path: Path, expected_sha256: str, vocabulary: Vocabulary) -> CapabilityRules:

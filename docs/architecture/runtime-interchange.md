@@ -4,13 +4,13 @@ kind: "architecture"
 subsystem: "runtime interchange"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Runtime interchange
 
 ## As built today
 
-The immutable directory runtime (`appsec-review/immutable-directory/1`, `T-5275`) gives all 51
+The immutable directory runtime (`appsec-review/immutable-directory/1`, `T-5275`) gives all 55
 registered jobs first-class Python `Artifact` contracts, write-once attempt directories, bounded
 `<16 KB` `status.json` summaries (`appsec-review/instance-status/1`), streaming `gaps.jsonl` logs
 (`appsec-review/producer-gap/1`), and atomic `current -> attempt_<NNNN>` publication flips. Direct
@@ -69,15 +69,15 @@ compose read-only SQLite shards (`appsec-review/retrieval-index/2`); see
 
 [`ResumePlanner`](../../src/appsec_review/runtime/resume.py) reuses completed instances whose
 `current -> attempt_<NNNN>` has reusable `status.json` (`SUCCEEDED`, `COMPLETED_WITH_GAPS`, or
-`NOT_APPLICABLE`, `retry_required == False`, matching `source_fingerprint`) and `claim.json`
+`NOT_APPLICABLE`, `retry_required == False`, matching `source_fingerprint` for jobs that read the
+checkout) and `claim.json`
 (`appsec-review/attempt-claim/2`: matching `job_config_sha256`, `input_identity`, and
 `upstream_attempts`). [`prepare_topological_restart`](../../src/appsec_review/runtime/repair.py)
 unlinks `current` symlinks across a restarted job and its downstream closure (`appsec-review/immutable-directory/1`,
-`appsec-review/immutable-worker/1`) while preserving historical `attempt_*` directories. In
-explicitly selected `-dev` profiles only, `development.input_overrides` snapshots override inputs
-into `<attempt>/inputs/development/`, marks `status.json` `development_tainted: true`, and blocks
-`job_final_publication_gate`, `job_dossier_publication`, and `job_openvex_export` until a clean
-rerun clears the taint.
+`appsec-review/immutable-worker/1`) while preserving historical `attempt_*` directories.
+`development.input_overrides` is accepted only from a development profile and is part of the job
+configuration hash, but its replacement files are not used by a review at present; see
+[job input contracts](job-input-contracts.md#jobcontext-consumer-helpers).
 
 ## Decisions
 
@@ -93,16 +93,13 @@ rerun clears the taint.
   describe the payload and read boundary actually implemented.
 - [T-157](../TODO.md) owns missing applicability/language declarations; matrix gaps are not
   runtime absence proofs.
-- [T-159](../TODO.md) owns SVF module-level partial reasons that do not reach the root canonical
-  outcome projection. The module rows remain present; this is an accounting boundary gap,
-  not evidence that all SVF coverage was lost.
-- [T-153 and T-156](../TODO.md) retain the paired warrant-policy evaluation, semantic-resolution
-  and execution-coverage boundaries beyond T-150's implemented audit and T-152's opt-in warrant
-  enforcement.
+- [T-156](../TODO.md) retains the execution-coverage boundary beyond T-150's implemented audit and
+  T-152's opt-in warrant enforcement.
 - [T-164](../TODO.md) owns construction-time validation of `IndexIdentity.producer["job"]` across
   synthetic test fixtures.
 - [T-5001, T-5004 and T-5015](../TODO.md) own bounding `pipeline.jsonl` with streaming reporting
-  consumers and narrowing OWASP declared inputs/reads.
+  consumers, narrowing OWASP declared inputs/reads, and repair plans for a job whose declared
+  inputs grew.
 
 ## Jobs and pages
 
@@ -120,17 +117,12 @@ rerun clears the taint.
 ```mermaid
 flowchart TD
   declarations["Python Artifact contracts (PRODUCES / CONSUMES)"] --> registry["Registry validation + DAG projection"]
-  devoverride["development.input_overrides (-dev profiles only)"] --> dispatch["JobRunner attempt dispatch (claim.json)"]
-  nondev["Base config / overlays / non-dev profiles"] -. "override table refused" .-> rejected["Failed attempt status.json (current untouched)"]
-  registry --> dispatch
+  registry --> dispatch["JobRunner attempt dispatch (claim.json)"]
   dispatch --> units["Instance execution in jobs/<job_id>/<instance>/attempt_<NNNN>/"]
   units --> out["out/<artifact_name>/ + streaming gaps.jsonl"]
   out --> seal["fsync + seal_tree (chmod a-w) + <16 KB status.json"]
   seal --> flip["Atomic symlink flip: current -> attempt_<NNNN>"]
-  units -. "exception / terminal failure" .-> rejected
-  flip -. "-dev override or tainted upstream" .-> taint["development_tainted=true propagated in -dev"]
-  taint -. "blocked at gate / dossier / OpenVEX" .-> rejected
-  taint -. "override removed + clean restart" .-> flip
+  units -. "exception / terminal failure" .-> rejected["Failed attempt status.json (current untouched)"]
   flip --> consumer["Downstream JobContext helpers (jobs/<job_id>/*/current/out/)"]
   consumer --> manifest["Retrieval manifest + read-only SQLite shards / zero-copy dir clumps"]
   flip --> resume["ResumePlanner reuse or prepare_topological_restart"]
@@ -140,7 +132,7 @@ flowchart TD
 ### Operational configuration compatibility and attempt ownership
 
 `config/operational.py` is the single exact-path declaration/comparison mechanism.
-All 51 configured jobs are accounted for in their canonical job pages, linked from
+All 56 configured jobs are accounted for in their canonical job pages, linked from
 [job tuning](../operations/job-tuning.md). Jobs without independent mutable job settings still
 document their `Artifact` input contracts and inherited scheduling/build settings rather than
 silently omitting them.
@@ -197,7 +189,7 @@ Clang/CPG/symbol/SVF analysis; Tree-sitter shards/CFGs; graph stages; build work
 are all attempt-owned under `attempt_<NNNN>/out/<artifact_name>/` and sealed read-only on completion.
 
 Inference review starts each attempt with its own cell receipts, triage and memo namespace, and
-model budget. Dependency scorecard caching is attempt-local. Build probes and image-repair caches
+model budget. Dependency Scorecard responses are fetched again in each attempt. Build probes and image-repair caches
 include the attempt identity. Tool installation/compilation caches and pinned feed/source inputs
 are not review-result salvage.
 

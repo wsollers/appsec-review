@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_artifact_security_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_artifact_security_analysis — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 4 steps / 14 tasks (max workers: `8`) |
 | **Accepted Inputs** | 10 artifacts (6 required, 4 optional) from 3 upstream producer(s) |
 | **Published Datasets** | 4 datasets (1 indexed, 3 artifact-only) |
-| **Downstream Consumers** | 13 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 15 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `observations` / `coverage`, `query_artifacts`, `query_dataset_inventory`, `query_precomputed` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -58,9 +58,9 @@ Imported Wasm resources participate in feature summaries without losing import p
 Universal Mach-O files are recognized by bounded architecture/slice validation rather than being
 treated as JVM bytecode because of their shared magic. Builtin native/package tasks now emit
 bounded, unrated header/text-pattern candidates, not vulnerability verdicts or invented severity.
-See [builtin artifact risks and immutable scan reuse](../../operations/artifact-security-analysis.md#builtin-artifact-risk-candidates)
+See [builtin artifact risks and immutable scan results](../../operations/artifact-security-analysis.md#builtin-artifact-risk-candidates)
 for inspection scope and explicit coverage limits. Results and diagnostic streams are immutable
-per execution; checkpoints and indexes bind actual result content and coverage, so same-count
+per execution; indexes bind actual result content and coverage, so same-count
 changed findings cannot reuse stale observations.
 This includes invocation-unique native executor scratch and execution receipts, not only retained
 diagnostic copies. Probe-limited JVM classes retain SpotBugs applicability with explicit partial
@@ -111,7 +111,7 @@ flowchart LR
     DN9["job_review_data_indexing<br/>4 artifact(s)"]:::down
     DN10["job_review_package_assembly<br/>1 artifact(s)"]:::down
     DN11["job_review_prioritization<br/>3 artifact(s)"]:::down
-    DN_MORE["+1 more downstream jobs"]:::down
+    DN_MORE["+3 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -251,7 +251,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.accepted_artifacts` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L836`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L836) |
+| W0 | `load.accepted_artifacts` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L846`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L846) |
 
 ### Step 2: `analyze` (11 tasks)
 
@@ -263,8 +263,8 @@ flowchart LR
    installed-package anchors to it. Avoid repeated package scans where that record supplies
    coverage; preserve dev-package omissions, incomplete record scans and unreported Syft anchors.
 3. Fingerprint each selected artifact/capability using accepted artifact/build/index identities,
-   classification, delivery policy, scanner/tool releases and settings. Reuse only eligible
-   within-attempt checkpoints with verified raw and native references.
+   classification, delivery policy, scanner/tool releases and settings. Every selected pair runs in
+   every attempt; no scan checkpoint is kept.
 4. Run inventory/native/JVM/package/Wasm built-ins as bounded byte readers. Archive inspection
    enforces member, expanded-byte, member-byte, ratio and path policy without executing members.
    The helper checks an explicitly supplied depth, but current callers use depth zero and do
@@ -290,17 +290,17 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `analyze.blint` | **CONTAINER** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L854`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L854) |
-| W1 | `analyze.cve_bin_tool` | **DET** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L854`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L854) |
-| W1 | `analyze.grype` | **DET** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L854`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L854) |
-| W1 | `analyze.inventory` | **DET** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L854`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L854) |
-| W1 | `analyze.jvm` | **DET** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L854`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L854) |
-| W1 | `analyze.native` | **DET** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L854`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L854) |
-| W1 | `analyze.osv` | **CONTAINER** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L854`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L854) |
-| W1 | `analyze.packages` | **DET** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L854`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L854) |
-| W1 | `analyze.spotbugs` | **CONTAINER** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L854`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L854) |
-| W1 | `analyze.syft` | **CONTAINER** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L854`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L854) |
-| W1 | `analyze.wasm` | **DET** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L854`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L854) |
+| W1 | `analyze.blint` | **CONTAINER** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L864`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L864) |
+| W1 | `analyze.cve_bin_tool` | **DET** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L864`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L864) |
+| W1 | `analyze.grype` | **DET** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L864`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L864) |
+| W1 | `analyze.inventory` | **DET** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L864`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L864) |
+| W1 | `analyze.jvm` | **DET** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L864`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L864) |
+| W1 | `analyze.native` | **DET** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L864`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L864) |
+| W1 | `analyze.osv` | **CONTAINER** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L864`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L864) |
+| W1 | `analyze.packages` | **DET** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L864`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L864) |
+| W1 | `analyze.spotbugs` | **CONTAINER** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L864`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L864) |
+| W1 | `analyze.syft` | **CONTAINER** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L864`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L864) |
+| W1 | `analyze.wasm` | **DET** | `1` / `application` | `load.accepted_artifacts` | In-process / undeclared (`T-147`) · [`job.py#L864`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L864) |
 
 ### Step 3: `index` (1 task)
 
@@ -319,7 +319,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `index.observations` | **INDEX** | `1` / `application` | `analyze.inventory`, `analyze.native`, `analyze.jvm`, `analyze.packages`, `analyze.wasm`, `analyze.spotbugs`, `analyze.blint`, `analyze.syft`, `analyze.grype`, `analyze.osv`, `analyze.cve_bin_tool` | In-process / undeclared (`T-147`) · [`job.py#L978`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L978) |
+| W2 | `index.observations` | **INDEX** | `1` / `application` | `analyze.inventory`, `analyze.native`, `analyze.jvm`, `analyze.packages`, `analyze.wasm`, `analyze.spotbugs`, `analyze.blint`, `analyze.syft`, `analyze.grype`, `analyze.osv`, `analyze.cve_bin_tool` | In-process / undeclared (`T-147`) · [`job.py#L989`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L989) |
 
 ### Step 4: `acceptance` (1 task)
 
@@ -336,7 +336,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `index.observations` | In-process / undeclared (`T-147`) · [`job.py#L1076`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L1076) |
+| W3 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `index.observations` | In-process / undeclared (`T-147`) · [`job.py#L1087`](../../../src/appsec_review/jobs/job_artifact_security_analysis/job.py#L1087) |
 
 ---
 
@@ -379,6 +379,7 @@ flowchart LR
 | `archive_member_bytes` | `134217728` |
 | `archive_member_limit` | `10000` |
 | `archive_ratio_limit` | `1000` |
+| `blint_memory` | `4g` |
 | `diagnostic_tail_bytes` | `32768` |
 | `osv_memory` | `3g` |
 | `parser_input_limit_bytes` | `67108864` |

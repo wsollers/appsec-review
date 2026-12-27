@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import hashlib
@@ -17,13 +17,14 @@ import uuid
 
 from appsec_review.fault_context import activity
 from appsec_review.interchange import GAP_SCHEMA, GapCode, ProducerGap
-from appsec_review.storage.atomic import atomic_json
+from appsec_review.storage.atomic import atomic_bytes, atomic_json
 
 ArtifactKind = Literal["file", "json", "jsonl", "sqlite", "dir"]
 
 RUN_METADATA_SCHEMA = "appsec-review/run-metadata/1"
 INSTANCE_STATUS_SCHEMA = "appsec-review/instance-status/1"
 MAX_STATUS_JSON_BYTES = 16 * 1024
+FINISH_STARTED = ".finish-started"
 
 COMPLETED_TERMINAL_STATUSES = frozenset({
     "SUCCEEDED",
@@ -351,8 +352,22 @@ def seal_tree(root: Path) -> int:
     return file_count
 
 
-def unseal_tree(root: Path) -> None:
-    """Restore owner write bits on a sealed tree (intended for test fixture cleanup)."""
+def mark_finish_started(attempt_root: Path) -> bool:
+    """Record durably that a finish of this attempt has started; return whether one had started before.
+
+    A process killed while it seals leaves sealed files and no status. Only this record tells the repeat,
+    which may be a new process, that those files are leftovers.
+    """
+    marker = Path(attempt_root) / FINISH_STARTED
+    if os.path.lexists(marker):
+        return True
+    atomic_bytes(marker, b"")
+    fsync_dir(marker.parent)
+    return False
+
+
+def unseal_tree(root: Path, *, keep: Callable[[Path, os.stat_result], bool] | None = None) -> None:
+    """Restore owner write bits on a sealed tree, except on files for which ``keep`` is true."""
     target = Path(root)
     if not target.exists():
         return
@@ -368,7 +383,7 @@ def unseal_tree(root: Path) -> None:
             fpath = dirpath / filename
             try:
                 fst = fpath.lstat()
-                if not stat.S_ISLNK(fst.st_mode):
+                if not stat.S_ISLNK(fst.st_mode) and not (keep is not None and keep(fpath, fst)):
                     os.chmod(fpath, stat.S_IMODE(fst.st_mode) | 0o600)
             except OSError:
                 pass
@@ -786,6 +801,7 @@ __all__ = [
     "instance_root",
     "iter_instance_gaps",
     "job_instances_root",
+    "mark_finish_started",
     "next_attempt_dir",
     "read_instance_status",
     "resolve_artifact_inputs",

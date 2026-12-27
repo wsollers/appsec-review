@@ -4,13 +4,16 @@ kind: "operations"
 subsystem: "runtime interchange"
 status: "current"
 jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_build_iteration", "job_cbmc_analysis", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_document_issue_analysis", "job_dossier_publication", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_security_tagging", "job_source_history_analysis", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_tree_sitter_ast"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # All-job operational tuning
 
-Every configured job is accounted for below. Forty-six have exact declared local or
-inherited controls; two expose no independent mutable job setting. This is not
-blanket compatibility for every field in those jobs.
+All 56 registered jobs are listed below. Fifty-three have at least one setting of their own that may
+change between two attempts of a run; `job_build_iteration`, `job_image_pin_verification` and
+`job_target_acquisition` have none. The count covers only settings that carry the job's own id. Shared
+settings (for example `[timeouts]`, `[capacity]`, `[turn_limits]`, `[orchestration]`, `[target_acquisition]`
+and `[binary_decompilation]`) are declared separately and also apply to the jobs that read them. All other
+fields of a job stay fixed for a run.
 
 The authoritative declarations are in
 [`config/operational.py`](../../src/appsec_review/config/operational.py).
@@ -28,11 +31,11 @@ The [paired mode](smoke-scorecard.md#paired-decision-comparison) takes two compl
 and two separately bound label files. Its control digests identify operator records; they do
 not override the settings or prove that worker grants, models and budgets were the same.
 
-| Configured job | Declared local/inherited fields | Canonical tuning/recovery documentation |
+| Configured job | Own declared settings | Canonical tuning/recovery documentation |
 | --- | ---: | --- |
 | `job_artifact_indexing` | 4 | [artifact-indexing](artifact-indexing.md#tuning-and-whole-job-recovery-job_artifact_indexing) |
-| `job_artifact_security_analysis` | 5 | [artifact-security-analysis](artifact-security-analysis.md#tuning-and-whole-job-recovery-job_artifact_security_analysis) |
-| `job_binary_evidence_indexing` | 20 | [binary-decompilation](binary-decompilation.md#tuning-and-whole-job-recovery-job_binary_evidence_indexing) |
+| `job_artifact_security_analysis` | 6 | [artifact-security-analysis](artifact-security-analysis.md#tuning-and-whole-job-recovery-job_artifact_security_analysis) |
+| `job_binary_evidence_indexing` | 7 | [binary-decompilation](binary-decompilation.md#tuning-and-whole-job-recovery-job_binary_evidence_indexing) |
 | `job_build_environment_analysis` | 5 | [build-environment-analysis](build-environment-analysis.md#tuning-and-whole-job-recovery-job_build_environment_analysis) |
 | `job_build_iteration` | 0 | [language-build](language-build.md#tuning-and-whole-job-recovery-job_build_iteration) |
 | `job_cbmc_analysis` | 16 | [job_cbmc_analysis](job_cbmc_analysis.md#tuning-and-whole-job-recovery-job_cbmc_analysis) |
@@ -40,41 +43,47 @@ not override the settings or prove that worker grants, models and budgets were t
 | `job_ci_configuration_analysis` | 3 | [ci-configuration-analysis](ci-configuration-analysis.md#tuning-and-whole-job-recovery-job_ci_configuration_analysis) |
 | `job_clang_static_analysis` | 5 | [clang-static-analysis](clang-static-analysis.md#tuning-and-whole-job-recovery-job_clang_static_analysis) |
 | `job_code_graph_index` | 4 | [code-graph-index](code-graph-index.md#tuning-and-whole-job-recovery-job_code_graph_index) |
-| `job_codeql_analysis` | 18 | [codeql-analysis](codeql-analysis.md#tuning-and-whole-job-recovery-job_codeql_analysis) |
+| `job_codeql_analysis` | 16 | [codeql-analysis](codeql-analysis.md#tuning-and-whole-job-recovery-job_codeql_analysis) |
 | `job_cpg_analysis` | 4 | [cpp-index-jobs](cpp-index-jobs.md#tuning-and-whole-job-recovery-job_cpg_analysis) |
 | `job_cpp_compiled_analysis` | 4 | [cpp-compiled-analysis](cpp-compiled-analysis.md#tuning-and-whole-job-recovery-job_cpp_compiled_analysis) |
 | `job_cpp_symbol_index` | 5 | [cpp-index-jobs](cpp-index-jobs.md#tuning-and-whole-job-recovery-job_cpp_symbol_index) |
-| `job_debug_symbol_indexing` | 6 | [debug-symbol-indexing](../architecture/debug-symbol-indexing.md#tuning-and-whole-job-recovery-job_debug_symbol_indexing) |
+| `job_debug_symbol_indexing` | 9 | [debug-symbol-indexing](../architecture/debug-symbol-indexing.md#tuning-and-whole-job-recovery-job_debug_symbol_indexing) |
 | `job_dependency_intelligence` | 44 | [dependency-intelligence](dependency-intelligence.md#tuning-and-whole-job-recovery-job_dependency_intelligence) |
+| `job_detailed_finding_report` | 4 | [job_detailed_finding_report](job_detailed_finding_report.md#resume-and-invalidation) |
 | `job_document_issue_analysis` | 7 | [document-issue-analysis](document-issue-analysis.md#tuning-and-whole-job-recovery-job_document_issue_analysis) |
 | `job_dossier_publication` | 9 | [dossier-publication](dossier-publication.md#tuning-and-whole-job-recovery-job_dossier_publication) |
-| `job_evidence_collection` | 4 | [static-analysis](static-analysis.md#tuning-and-whole-job-recovery-job_evidence_collection) |
+| `job_evidence_collection` | 7 | [static-analysis](static-analysis.md#tuning-and-whole-job-recovery-job_evidence_collection) |
 | `job_final_publication_gate` | 1 | [final-report](final-report.md#tuning-and-whole-job-recovery-job_final_publication_gate) |
-| `job_final_report_publication` | 7 | [final-report](final-report.md#tuning-and-whole-job-recovery-job_final_report_publication) |
+| `job_final_report_publication` | 4 | [final-report](final-report.md#tuning-and-whole-job-recovery-job_final_report_publication) |
 | `job_image_pin_verification` | 0 | [image-pin-verification](image-pin-verification.md#tuning-and-whole-job-recovery-job_image_pin_verification) |
-| `job_inference_security_review` | 99 | [inference-security-review](../architecture/inference-security-review.md#tuning-and-whole-job-recovery-job_inference_security_review) |
-| `job_language_build` | 12 | [language-build](language-build.md#tuning-and-whole-job-recovery-job_language_build) |
+| `job_independent_review_club` | 9 | [job_independent_review_club](job_independent_review_club.md#resume-and-invalidation) |
+| `job_inference_security_review` | 119 | [inference-security-review](../architecture/inference-security-review.md#tuning-and-whole-job-recovery-job_inference_security_review) |
+| `job_language_build` | 10 | [language-build](language-build.md#tuning-and-whole-job-recovery-job_language_build) |
+| `job_lean_finding_verification` | 21 | [job_lean_finding_verification](job_lean_finding_verification.md#resume-and-invalidation) |
+| `job_lean_formalization` | 9 | [job_lean_formalization](job_lean_formalization.md#resume-and-invalidation) |
 | `job_library_reachability` | 3 | [job_library_reachability](job_library_reachability.md#settings) |
 | `job_model_connectivity` | 1 | [jobs-and-runtime](../architecture/jobs-and-runtime.md#tuning-and-whole-job-recovery-job_model_connectivity) |
 | `job_openvex_export` | 7 | [openvex-export](../architecture/openvex-export.md#tuning-and-whole-job-recovery-job_openvex_export) |
-| `job_owasp_control_assessment` | 31 | [owasp-control-assessment](owasp-control-assessment.md#tuning-and-whole-job-recovery-job_owasp_control_assessment) |
-| `job_poc_generation` | 41 | [poc-generation](poc-generation.md#tuning-and-whole-job-recovery-job_poc_generation) |
-| `job_post_build_security_assessment` | 16 | [post-build-security-assessment](post-build-security-assessment.md#tuning-and-whole-job-recovery-job_post_build_security_assessment) |
+| `job_owasp_control_assessment` | 29 | [owasp-control-assessment](owasp-control-assessment.md#tuning-and-whole-job-recovery-job_owasp_control_assessment) |
+| `job_poc_generation` | 38 | [poc-generation](poc-generation.md#tuning-and-whole-job-recovery-job_poc_generation) |
+| `job_post_build_security_assessment` | 17 | [post-build-security-assessment](post-build-security-assessment.md#tuning-and-whole-job-recovery-job_post_build_security_assessment) |
 | `job_profile_data` | 5 | [profile-data](profile-data.md#tuning-and-whole-job-recovery-job_profile_data) |
 | `job_project_build` | 14 | [project-build](project-build.md#tuning-and-whole-job-recovery-job_project_build) |
-| `job_remediation_planning` | 22 | [remediation](remediation.md#tuning-and-whole-job-recovery-job_remediation_planning) |
-| `job_remediation_validation` | 26 | [remediation](remediation.md#tuning-and-whole-job-recovery-job_remediation_validation) |
+| `job_remediation_planning` | 19 | [remediation](remediation.md#tuning-and-whole-job-recovery-job_remediation_planning) |
+| `job_remediation_validation` | 23 | [remediation](remediation.md#tuning-and-whole-job-recovery-job_remediation_validation) |
+| `job_results_repository_push` | 3 | [job_results_repository_push](job_results_repository_push.md#configuration) |
 | `job_review_data_indexing` | 8 | [review-data-indexing](review-data-indexing.md#tuning-and-whole-job-recovery-job_review_data_indexing) |
-| `job_review_intake` | 15 | [jobs-and-runtime](../architecture/jobs-and-runtime.md#tuning-and-whole-job-recovery-job_review_intake) |
+| `job_review_intake` | 1 | [jobs-and-runtime](../architecture/jobs-and-runtime.md#tuning-and-whole-job-recovery-job_review_intake) |
 | `job_review_package_assembly` | 8 | [review-package-contract](../architecture/review-package-contract.md#tuning-and-whole-job-recovery-job_review_package_assembly) |
 | `job_review_prioritization` | 14 | [review-prioritization](review-prioritization.md#tuning-and-whole-job-recovery-job_review_prioritization) |
-| `job_sanitizer_build` | 5 | [sanitizer-build](sanitizer-build.md#tuning-and-whole-job-recovery-job_sanitizer_build) |
+| `job_sanitizer_build` | 3 | [sanitizer-build](sanitizer-build.md#tuning-and-whole-job-recovery-job_sanitizer_build) |
 | `job_security_tagging` | 10 | [security-tagging](security-tagging.md#tuning-and-whole-job-recovery-job_security_tagging) |
 | `job_source_history_analysis` | 25 | [source-history-analysis](source-history-analysis.md#tuning-and-whole-job-recovery-job_source_history_analysis) |
+| `job_source_only_judgment` | 13 | [job_source_only_judgment](job_source_only_judgment.md#switching-it-on-and-off) |
 | `job_svf_alias_analysis` | 16 | [svf-alias-analysis](svf-alias-analysis.md#tuning-and-whole-job-recovery-job_svf_alias_analysis) |
-| `job_target_acquisition` | 9 | [target-acquisition](target-acquisition.md#tuning-and-whole-job-recovery-job_target_acquisition) |
+| `job_target_acquisition` | 0 | [target-acquisition](target-acquisition.md#tuning-and-whole-job-recovery-job_target_acquisition) |
 | `job_target_analysis_plan` | 24 | [target-analysis-planning](target-analysis-planning.md#tuning-and-whole-job-recovery-job_target_analysis_plan) |
-| `job_target_catalog` | 8 | [target-analysis-planning](target-analysis-planning.md#tuning-and-whole-job-recovery-job_target_catalog) |
+| `job_target_catalog` | 7 | [target-analysis-planning](target-analysis-planning.md#tuning-and-whole-job-recovery-job_target_catalog) |
 | `job_test_coverage` | 5 | [test-coverage-ingestion](test-coverage-ingestion.md#tuning-and-whole-job-recovery-job_test_coverage) |
 | `job_third_party_data_sync` | 16 | [third-party-data-sync](third-party-data-sync.md#tuning-and-whole-job-recovery-job_third_party_data_sync) |
 | `job_threat_model_generation` | 32 | [threat-model-generation](threat-model-generation.md#tuning-and-whole-job-recovery-job_threat_model_generation) |
@@ -129,6 +138,77 @@ not over a number that a job setting states itself:
 detailed_model_seconds = 2700
 lookup_seconds = 120
 ```
+
+The same file takes these other tables. Any other key is refused, and the message names it:
+
+- `[exclusions]` with `patterns` and `[[exclusions.asset_classes]]`, `[jobs.<job>.exclusions]` with `patterns`,
+  [`[risk_exceptions]`](risk-exceptions.md) and `[[declared_entry_points.entries]]` (see below). Lists are added to the lists of the base file; an asset class
+  replaces the one with the same name.
+- `[jobs.<job>.settings]` with only these keys:
+
+| Job | Keys |
+| --- | --- |
+| `job_inference_security_review` | `source_dispositions.{vendored,sdk,generated,test}` |
+| `job_source_history_analysis` | `filters.{generated,lockfile,fixture,documentation,vendored,test}` |
+| `job_codeql_analysis` | `external_databases`, `export_queries`, `windows_analysis`, `minimum_codeql_query_level`, and its time, thread and memory limits |
+| `job_code_graph_index` | the numeric limits under `graph` |
+| `job_independent_review_club` | `coordination.max_areas_per_run` |
+| `job_threat_model_generation` | the limits on the size of the model: `max_processes`, `max_data_stores`, `max_external_entities`, `max_boundaries`, `max_roles`, `max_assumptions`, `max_threats`, `max_threats_per_piece`, `max_tm7_threats`, `max_declaration_records`, `max_core_bundle_kb` |
+| `job_review_data_indexing` | `max_facts_per_product`, `fts_max_records`, `fts_max_input_bytes` |
+| `job_owasp_control_assessment` | `max_discovery_bytes`, `max_discovery_files`, `max_evidence_per_component`, `max_tag_records` |
+| `job_review_package_assembly` | `max_sinks_per_package`, `max_guards_per_package`, `max_findings_per_package`, `max_dependencies_per_package` |
+| `job_project_build` | `windows_build_script`, `windows_build_scripts` |
+| `job_results_repository_push` | its [push settings](job_results_repository_push.md#configuration) |
+
+The path must be under `data/`. `lifecycle.py start` and `reload` refuse when the file is named but missing.
+
+**Functions that receive network data.** The review finds socket reads by itself. When a program passes
+received messages on to a class of its own, list the functions that handle them, so that their files count
+as reachable from the network. The list goes in the same private file; the repository's
+configuration refuses it:
+
+```toml
+[[declared_entry_points.entries]]
+function = "Receiver::HandleMessage"
+path = "src/net/Receiver.cpp"
+parameter = "message"
+```
+
+Only `function` and `path` are required:
+
+| Field | Meaning |
+|---|---|
+| `function` | the name without parameters. Outer namespaces may be left out. `*` stands for any part of a name, but never crosses a `::`: `*::Execute`, `Receiver::On*`, `Receiver::*`. |
+| `path` | the file, relative to the reviewed source, with forward slashes. `*` stands for any part of one folder or file name, and `**` for any number of folders: `src/orders/**/*.cpp`. |
+| `parameter` | the parameter that carries the data; in tagging, a function without it doesn't match. `-1` means that the object itself holds the data and no parameter does. |
+| `parameter_type` | the type of one parameter, to tell overloads apart: `const Customer&`. Write it as the source does, without the namespace. A part of the type is enough. |
+| `sender` | who controls the data: `unauthenticated_remote`, `logged_in_user`, `other_user_through_server`, `server_only`, `local_user` or `unknown` (the default) |
+| `certain` | `false` if it isn't proved that the function reads data from outside, such as a serializer that both reads and writes. The default is `true`. |
+
+A family of functions, whose objects hold the received data, and a function that isn't certain:
+
+```toml
+[[declared_entry_points.entries]]
+function = "*::Execute"
+path = "src/orders/**/*.cpp"
+parameter = -1
+parameter_type = "const Customer&"
+sender = "logged_in_user"
+
+[[declared_entry_points.entries]]
+function = "Basket::Serialize"
+path = "src/orders/Basket.cpp"
+certain = false
+```
+
+A name or path may have at most 8 wildcards, and one entry may match at most 5000 functions. What each field
+does to the tags is in the [collation pass](../architecture/collation-pass.md#37-entry-points-the-operator-lists),
+and what it does to reachability answers is in the
+[reachability core](../architecture/reachability-core.md#functions-that-the-operator-listed). A listed function
+that is not found is reported as a gap. The list also gives the code graph entry points, at which its stored
+paths start ([alternate graph](code-graph-index.md#alternate-graph-context)). A changed list makes
+`job_code_graph_index`, `job_security_tagging` and everything after them run again, and no earlier job; a frozen
+run accepts it. Without a list both jobs keep their identity.
 
 Keep `stage_stall_seconds` longer than all attempts of one model call together (attempts times
 `detailed_model_seconds`). Otherwise the last call of a stage can end the stage while it is still retried.
@@ -208,7 +288,7 @@ always runs:
 |---|---|---|---|
 | SQLite files, in threads | 256 MiB | 8 | checking index shards, reading them for the validation snapshot |
 | Hashing, in threads | 32 MiB | 8 | validation snapshot |
-| Reader processes | 512 MiB | 8 | alternate CPG readers |
+| Reader processes | 512 MiB | 8 | alternate CPG shard readers, node records, edge records, edge groups |
 | Python code, in threads | 512 MiB | 4 | binary inspection |
 | Tool processes and containers | 512 MiB | 4 | Git readers, debug symbols, dossier and final report PDFs |
 
@@ -219,6 +299,20 @@ still gain between 4 and 8 workers. The caps of 4 are the numbers used before.
 
 Shard checks, binary inspection and PDF rendering ask again before each item and every second, so they
 follow other steps that start or finish. The other pools decide once, when they start.
+
+The alternate CPG readers start when there are at least two Tree-sitter shards with 512 MiB in total. With
+less to read, one process is done before the others would have started. On Windows one process always reads.
+The 512 MiB per reader process is also its limit, which the kernel enforces, so all readers together never
+hold more than the planned memory in the record below. Pages of the shard files do not count, because the
+system can drop them. The publishing process itself reads an item that needs more, and records that.
+
+The same kind of process prepares the node and edge records of the finished graph, from 20,000 nodes and
+200,000 edges on, and joins the edges between the same two nodes into one relation, from 60,000 edges on. A
+process gets one batch at a time: up to 1,024 nodes or 8,192 edges, or fewer once their records reach 8 MiB.
+All edges of one relation stay in one batch, which can make it larger. The publishing process looks up edge
+ends and stores the results in order, so this part gains less than the number of processes suggests. The pools
+run one after the other, never together.
+
 The decision is a `WORKERS_CHOSEN` entry in the pipeline log ([telemetry](../architecture/telemetry.md#memory-and-worker-counts)).
 A worker count changes only the time a step takes. It is not part of a job's configuration, input
 identity or output, so a run can continue on another machine.

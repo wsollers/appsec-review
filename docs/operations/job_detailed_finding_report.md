@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_detailed_finding_report"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # detailed_finding_report
@@ -125,6 +125,7 @@ and [`reporting/code_flow.py`](../../src/appsec_review/reporting/code_flow.py).
 2. Optionally read the consumed `job_code_graph_index` `alternate_cpg` artifact via
    `Job.consumes`; when absent or degraded, stream a bounded `appsec-review/producer-gap/1`
    qualification rather than inventing call-graph edges or reading unverified files.
+3. Read the Lean results that the gate bound, only to show their status and count.
 
 ### `report`
 
@@ -136,6 +137,8 @@ and [`reporting/code_flow.py`](../../src/appsec_review/reporting/code_flow.py).
    materialize deterministic `3a`, `3b` (up to `max_fanout_nodes`), and `3c` (up to `max_cfg_nodes`)
    diagram bundles (`.svg`, `.mmd`, `.dot`) under `out/detailed_finding_reports/diagrams/<defect_slug>/`
    plus `detailed-finding-report.json`.
+   Findings hidden by a [risk exception](risk-exceptions.md) are left out. Without control-flow
+   blocks, a diagram says that the guard state isn't shown.
 2. In `report.render`, render `detailed-finding-report.md` and self-contained
    `detailed-finding-report.html` embedding the inline SVG slices and explicit gap notices when a
    slice has no accepted graph backing.
@@ -186,7 +189,7 @@ sibling defect diagrams and the JSON, Markdown and HTML publications.
    `job_final_publication_gate`, `job_code_graph_index`, and `job_language_build` `current` attempt
    bindings and artifact hashes and never mounts or reads the live target checkout.
 2. **B. Independent comparison:** Compare the published defect count and IDs against the gate's
-   `publishable_findings` bucket and verify that each defect owns deterministic `3a`, `3b`, and
+   `publishable` bucket and verify that each defect owns deterministic `3a`, `3b`, and
    `3c` diagram records matching the bound dossier evidence, `alternate_cpg`, or headless
    `tool-exe-viewer` binary graph slice.
 3. **C. Gaps:** Reconcile streamed `gaps.jsonl` (`appsec-review/producer-gap/1`) records with

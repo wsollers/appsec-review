@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "code intelligence"
 status: "historical"
 jobs: ["job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_evidence_collection", "job_inference_security_review", "job_review_data_indexing", "job_review_prioritization", "job_security_tagging", "job_svf_alias_analysis", "job_tree_sitter_ast"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Code-graph precomputation for direct review evidence
 
@@ -110,6 +110,12 @@ Secondary (cross-checking) producers, C/C++ only in this batch:
 |---|---|---|---|
 | `call_site` (call graph) | CodeQL export | clangd `CALLS` edges (`analysis` shards), LLVM IR unique direct `CALLS` (`analysis` IR shard), Clang AST `CallExpr` nodes | agreement/disagreement per resolved edge, by exact caller/callee symbol identity (clangd) or callee name within the same TU (IR, AST) |
 | `sink_site`, `entry_point`, `flow_summary`, `dataflow_path`, `guard_fact`, `range_fact` | CodeQL export | none in this batch | the fact carries `cross_check.state = not_covered` |
+
+A clangd, IR or AST shard describes one build and checks one CodeQL scope. A tree-sitter shard describes
+source text and checks every C/C++ scope that plans one of its files, also when one source tree is compiled
+into two databases. The syntactic entry points and sinks that the job adds to a native scope are directly
+eligible only in files that the scope's build compiled or included. See
+[`../operations/code-graph-index.md`](../operations/code-graph-index.md#build-membership).
 
 Disagreement representation (never silently merged, never dropped):
 
@@ -373,7 +379,7 @@ scope whose export failed is `unavailable`, never an empty complete result.
   candidate_count}, argument_count, in_loop: bool|unknown, cross_check}`.
 - **Soundness gaps it must publish.** Unresolved indirect calls are listed, not dropped; the
   per-function neighbor bound (`max_neighbors_per_function`) truncates deterministically by
-  identity and records `truncated_neighbors`; inline assembly and macro-generated calls CodeQL
+  identity and records `truncated_neighbors` (a kept call that lost no target stays complete); inline assembly and macro-generated calls CodeQL
   does not model are a scope-level gap; functions outside the accepted sources are
   `external_undefined`.
 - **R4 predicates.** Direct for `affected_construct` when the call is the construct the claim
@@ -429,17 +435,23 @@ the scope's coverage row.
 
 - **Producer.** `Paths.ql`: a `TaintTracking::Global` configuration whose sources are the catalog
   `entry_point` set and sinks the catalog `sink_site` set, exported as path rows (`PathGraph`
-  edges flattened into ordered steps) with at most `max_paths_per_sink` shortest paths per sink
-  (ties by step-location hash) and `max_path_steps` steps per path. Guards and sanitizers on the
+  edges flattened into ordered steps) with at most `max_paths_per_sink` paths per sink
+  and `max_path_steps` steps per path. The places go first to the shortest path of each source,
+  then to the shortest path of each further route (the same source through other call or return
+  places), one route per source in turn, and only then to near-copies: paths that differ from a
+  published one only inside functions. Shorter paths win within each group (ties by step-location
+  hash), and `rank` numbers the published paths by length. Guards and sanitizers on the
   path are joined from the same database (`Guards.ql` rows for the path's sink and the
   configuration's `isBarrier`/`isSanitizer` hits).
 - **Result.** `{source: {entry_point, source_class}, sink: {sink_site, sink_class, cwe_family},
   steps: [{n, location, role: source | step | call | return | sink, symbol, display}],
   hop_count, call_depth, guards: [guard_fact ids], sanitizers: [{location, api}],
-  truncated_steps: bool, selection: "shortest-k"}`. Each step location is a full
+  truncated_steps: bool, selection: "distinct-routes-shortest-k"}`. Each step location is a full
   `SourceLocation`.
 - **Soundness gaps.** Paths beyond the per-sink bound are counted in `omitted_paths` on the sink's
-  coverage row ("other paths exist" is reported, their shape is not); the search for one flow's
+  coverage row ("other paths exist" is reported, their shape is not). Of those, `omitted_routes`
+  counts the distinct routes left out (the rest are near-copies), and `omitted_sources` counts,
+  per sink, the sources left without any published path. The search for one flow's
   paths goes shortest first and stops at a fixed number of paths or partial paths, named
   `path_enumeration_bound`; a flow that only loops back to its own source has no path and is named
   `flow_without_end`; a path with any ambiguous
@@ -527,6 +539,13 @@ state: bridged | partial | broken}`, and `SAME_AS` relations between `review_flo
 (when the prioritization shard is accepted) and path steps. `broken` correlations are published,
 so a CodeQL alert whose flow the export cannot reproduce is visible as such. The `sarif_path` mode
 (section 5) returns the correlated paths with their states.
+
+A flow whose sink step has no stored path of its own is also matched to a path from its entry point
+that passes exactly through that step: the step is then the argument of a wrapper call, such as `new T[n]`
+over a project's own `operator new[]`, and the state is `partial`. The scope result counts broken flows by
+reason (`counts.correlation_broken`). The `dataflow_path` row starts with these totals and separates flows of
+rules the graph does not model (their source or sink is no catalog class, for example a type confusion) from
+flows of modelled rules that did not match.
 
 Correlation is not evidence of anything by itself; it lets the verifier move from a
 `tool_observation` (direct for reachability only by its rule mapping) to a `dataflow_path` whose
@@ -882,6 +901,8 @@ Fallbacks when a producer is unavailable, each a named gap and never a clean res
 | Scope has no CodeQL database (planning gap, failed build) | every family `unavailable` with the CodeQL scope gap; packages carry `code_graph: unavailable`; `sink_up`/`entry_down` fall back to `persona_sweep` with `required_source_unavailable` |
 | Export query timed out or exceeded `max_export_bytes` | design: families from that query `unavailable`, other families from the same database stay usable. As implemented, the CodeQL `export` action runs every query of a scope as one unit bounded by `jobs.job_codeql_analysis.settings.export_queries.{row_limit,max_bytes,timeout_seconds}`; a timeout, non-zero exit or over-size export marks the whole scope's export `FAILED` and the graph job publishes all of that scope's families `unavailable` (see [`../operations/code-graph-index.md`](../operations/code-graph-index.md)). `settings.graph.max_export_bytes` is re-checked when the graph job loads the export and exceeding it is an integrity error; `max_paths_per_sink` and `max_path_steps` bound normalization (`graph/normalize.py`), not export cost; `graph.export_timeout_seconds` is a fallback default only |
 | clangd/IR/AST shard absent for a C/C++ scope | `cross_check.state = not_covered`; facts stay `direct_eligible` (cross-check is a second opinion, not a prerequisite) |
+| No secondary shard for a scope with facts, in any language | the same state, plus the named gap `no_secondary_index` with the language, fact count and reason |
+| No tree-sitter shard for a C/C++ scope with calls | the named gap `no_tree_sitter_index`, whatever other shards the scope has |
 | Export pack or catalog hash differs from the lock | framework-integrity failure in `plan.inventory` (same rule as the SARIF suites) |
 | Tree-sitter-only language | no graph facts; the language matrix row says so; no syntactic call-site substitute is published in this batch |
 
@@ -1003,8 +1024,8 @@ Unit tests: the synthetic fixture yields the expected fact multiset (golden JSON
 shuffled input rows; a path with one line-only step is `exact=false` and `direct_eligible=false`
 with reason `ambiguous_step_location`; an `unresolved_indirect` call is published, counted and
 makes the scope coverage `partial`; `unclassified` sink is published and ineligible; the
-`max_paths_per_sink` bound keeps the shortest paths by `(hop_count, step hash)` and records
-`omitted_paths`; `max_neighbors_per_function` truncation is deterministic and keeps every
+`max_paths_per_sink` bound keeps distinct sources and routes before near-copies, shortest first by
+`(hop_count, step hash)`, and records `omitted_paths`, `omitted_routes` and `omitted_sources`; `max_neighbors_per_function` truncation is deterministic and keeps every
 call once, certain targets first, before any call's further possible targets; a file
 hash mismatch between export and accepted snapshot rejects the scope (`IntegrityError`); no
 CodeQL element id string survives into any payload (regex scan of serialized facts); range facts
@@ -1504,12 +1525,13 @@ falls back to call depth and carries a named gap. See
 
 - Measured seeded versus whole-program wall time on a 20k-100k LOC project (calibration database
   only so far).
-- One batched `run-queries` over all seven queries instead of serial runs.
+- Done: the export runs all its queries in one batch and falls back to single queries when the batch
+  fails (`src/appsec_review/jobs/job_codeql_analysis/batch_export.py`).
 - Running `query-packs --warm` automatically from image rebuild. The compile itself is already a
   separate cached `compile` action, and `containers/build.py query-packs --warm` precompiles it
   into the payload-keyed cache volume.
-- Java/Kotlin, JavaScript/TypeScript and Python packs would reuse the same two external
-  predicates.
+- Done: the Java/Kotlin, JavaScript/TypeScript and Python packs of section 8 use the same two
+  external predicates.
 - Seeded Clang producers: container-level measurements, source-level `clang::CFG`, a bounded CPG
   export and the remaining workflow consumers (`docs/TODO.md`, "Measure and extend seeded Clang
   neighborhoods").

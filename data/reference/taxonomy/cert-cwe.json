@@ -1,0 +1,185 @@
+{
+  "schema": "appsec-review/cert-cwe/1",
+  "source": {
+    "publisher": "SEI CERT C++ Coding Standard, section \"Related Guidelines\" of each rule page, MITRE CWE rows",
+    "revision": "98706f871dd6fc6494250cb24addd08302ca11ea",
+    "retrieved": "2026-10-10"
+  },
+  "scope": "The 82 CERT C++ rules the cert-cpp CodeQL suite reports. A rule is mapped only when its own official page names the CWE in that section. CTR53-CPP is unmapped: CWE-119 is only a page label there, not a guideline row.",
+  "mappings": [
+    {
+      "cert": "cert-cpp:con50-cpp",
+      "cwe": ["CWE-667"],
+      "source_url": "https://cmu-sei.github.io/secure-coding-standards/sei-cert-cpp-coding-standard/rules/concurrency-con/con50-cpp",
+      "source_sha256": "57422be3b7d8091f15f4f18d0f1d960b4e6e8196798087c3593691888c7372f1"
+    },
+    {
+      "cert": "cert-cpp:con51-cpp",
+      "cwe": ["CWE-667"],
+      "source_url": "https://cmu-sei.github.io/secure-coding-standards/sei-cert-cpp-coding-standard/rules/concurrency-con/con51-cpp",
+      "source_sha256": "d77db14d1fb447f9801fe8929b76bd8af32fa2a74006ff1a3d6fa7dcd916c4b9"
+    },
+    {
+      "cert": "cert-cpp:con53-cpp",
+      "cwe": ["CWE-764"],
+      "source_url": "https://cmu-sei.github.io/secure-coding-standards/sei-cert-cpp-coding-standard/rules/concurrency-con/con53-cpp",
+      "source_sha256": "536b2d9ec061ce63ec9916a00c8350e053eefe7746826b337a46638086a3e8ea"
+    },
+    {
+      "cert": "cert-cpp:con56-cpp",
+      "cwe": ["CWE-667"],
+      "source_url": "https://cmu-sei.github.io/secure-coding-standards/sei-cert-cpp-coding-standard/rules/concurrency-con/con56-cpp",
+      "source_sha256": "5508b8d04e5b62f8aceb91f35fa791991726af078a2ee8db758a607cbc7db0f5"
+    },
+    {
+      "cert": "cert-cpp:ctr50-cpp",
+      "cwe": ["CWE-119", "CWE-129"],
+      "source_url": "https://cmu-sei.github.io/secure-coding-standards/sei-cert-cpp-coding-standard/rules/containers-ctr/ctr50-cpp",
+      "source_sha256": "fe485b540099cea0617605fbcc0debdc75dd274ea6bb5b45fc3d1e50d8efb24f"
+    },
+    {
+      "cert": "cert-cpp:ctr52-cpp",
+      "cwe": ["CWE-119", "CWE-805"],
+      "source_url": "https://cmu-sei.github.io/secure-coding-standards/sei-cert-cpp-coding-standard/rules/containers-ctr/ctr52-cpp",
+      "source_sha256": "f5ab8ecc1d1c12fadc4f73358d46e0a677595f50d8c0a0ca9c10ddc0834a2280"
+    },
+    {
+      "cert": "cert-cpp:ctr54-cpp",
+      "cwe": ["CWE-469"],
+      "source_url": "https://cmu-sei.github.io/secure-coding-standards/sei-cert-cpp-coding-standard/rules/containers-ctr/ctr54-cpp",
+      "source_sha256": "08330831a4b5ba330c190823fd4e7e4269741276fc1559bcadcc00f87fb162bd"
+    },
+    {
+      "cert": "cert-cpp:ctr55-cpp",
+      "cwe": ["CWE-129"],
+      "source_url": "https://cmu-sei.github.io/secure-coding-standards/sei-cert-cpp-coding-standard/rules/containers-ctr/ctr55-cpp",
+      "source_sha256": "eb39621256b03ac9129c8cf448429e9406540758cd35b9ca3daf3a935c066a01"
+    },
+    {
+      "cert": "cert-cpp:err50-cpp",
+      "cwe": ["CWE-754"],
+      "source_url": "https://cmu-sei.github.io/secure-coding-standards/sei-cert-cpp-coding-standard/rules/exceptions-and-error-handling-err/err50-cpp",
+      "source_sha256": "773a0ed6cba20728e76b9404cd421281ee5384a32bc618526b415c4f73fef1c4"
+    },
+    {
+      "cert": "cert-cpp:err51-cpp",
+      "cwe": ["CWE-754"],
+      "source_url": "https://cmu-sei.github.io/secure-coding-standards/sei-cert-cpp-coding-standard/rules/exceptions-and-error-handling-err/err51-cpp",
+      "source_sha256": "bbbdc7404d1de92e14cb3ceb05ecaf9d85f99f976017cf3ca5351af03228cb4f"
+    },
+    {
+      "cert": "cert-cpp:err56-cpp",
+      "cwe": ["CWE-703", "CWE-754", "CWE-755"],
+      "source_url": "https://cmu-sei.github.io/secure-coding-standards/sei-cert-cpp-coding-standard/rules/exceptions-and-error-handling-err/err56-cpp",
+      "source_sha256": "dc4f98019056d6f9fb6537604b7198f217f20ea2620db6681e013add83fd84c4"
+    },
+    {
+      "cert": "cert-cpp:err62-cpp",
+      "cwe": ["CWE-20", "CWE-676"],
+      "source_url": "https://cmu-sei.github.io/secure-coding-standards/sei-cert-cpp-coding-standard/rules/exceptions-and-error-handling-err/err62-cpp",
+      "source_sha256": "c6bca2b73d9e8efbf18e18c7cdb86da7119abe766978d2bdd1a0ccf37c7d54c0"
+    },
+    {
+      "cert": "cert-cpp:mem50-cpp",
+      "cwe": ["CWE-415", "CWE-416"],
+      "source_url": "https://cmu-sei.github.io/secure-coding-standards/sei-cert-cpp-coding-standard/rules/memory-management-mem/mem50-cpp",
+      "source_sha256": "0754a576cd5a1de10e1386290701ed07b449004259f56dc6c7d3f2d7d03782fe"
+    },
+    {
+      "cert": "cert-cpp:mem51-cpp",
+      "cwe": ["CWE-404", "CWE-415", "CWE-590", "CWE-762"],
+      "source_url": "https://cmu-sei.github.io/secure-coding-standards/sei-cert-cpp-coding-standard/rules/memory-management-mem/mem51-cpp",
+      "source_sha256": "a6f46e2d8e7afc5354e44b1e21ebe13975a07866822edc6fe19d9bfe9120c5d9"
+    },
+    {
+      "cert": "cert-cpp:mem52-cpp",
+      "cwe": ["CWE-252", "CWE-391", "CWE-476", "CWE-690", "CWE-703", "CWE-754"],
+      "source_url": "https://cmu-sei.github.io/secure-coding-standards/sei-cert-cpp-coding-standard/rules/memory-management-mem/mem52-cpp",
+      "source_sha256": "624a6e7da240c5863f67c59485697a95a59b846d4044880480e6bd305fda847f"
+    },
+    {
+      "cert": "cert-cpp:mem56-cpp",
+      "cwe": ["CWE-415", "CWE-416", "CWE-762"],
+      "source_url": "https://cmu-sei.github.io/secure-coding-standards/sei-cert-cpp-coding-standard/rules/memory-management-mem/mem56-cpp",
+      "source_sha256": "13f87c1db4eccd32e7b58dda22189988dea9d791bea725cb15bfbdd6abae7ea6"
+    },
+    {
+      "cert": "cert-cpp:msc50-cpp",
+      "cwe": ["CWE-327", "CWE-330"],
+      "source_url": "https://cmu-sei.github.io/secure-coding-standards/sei-cert-cpp-coding-standard/rules/miscellaneous-msc/msc50-cpp",
+      "source_sha256": "72de47d67cb80c8cec1038902eee46f54e640d33b66f476b968755c574afd677"
+    },
+    {
+      "cert": "cert-cpp:msc51-cpp",
+      "cwe": ["CWE-327", "CWE-330", "CWE-337"],
+      "source_url": "https://cmu-sei.github.io/secure-coding-standards/sei-cert-cpp-coding-standard/rules/miscellaneous-msc/msc51-cpp",
+      "source_sha256": "3158e3a2ab7a4cbd8c4cb466a912e8705abfbb572dda287b2ac544cb6949e95a"
+    }
+  ],
+  "unmapped": [
+    "cert-cpp:con52-cpp",
+    "cert-cpp:con54-cpp",
+    "cert-cpp:con55-cpp",
+    "cert-cpp:ctr51-cpp",
+    "cert-cpp:ctr53-cpp",
+    "cert-cpp:ctr56-cpp",
+    "cert-cpp:ctr57-cpp",
+    "cert-cpp:ctr58-cpp",
+    "cert-cpp:dcl50-cpp",
+    "cert-cpp:dcl51-cpp",
+    "cert-cpp:dcl53-cpp",
+    "cert-cpp:dcl54-cpp",
+    "cert-cpp:dcl55-cpp",
+    "cert-cpp:dcl56-cpp",
+    "cert-cpp:dcl57-cpp",
+    "cert-cpp:dcl58-cpp",
+    "cert-cpp:dcl59-cpp",
+    "cert-cpp:dcl60-cpp",
+    "cert-cpp:err52-cpp",
+    "cert-cpp:err53-cpp",
+    "cert-cpp:err54-cpp",
+    "cert-cpp:err55-cpp",
+    "cert-cpp:err57-cpp",
+    "cert-cpp:err58-cpp",
+    "cert-cpp:err59-cpp",
+    "cert-cpp:err60-cpp",
+    "cert-cpp:err61-cpp",
+    "cert-cpp:exp50-cpp",
+    "cert-cpp:exp51-cpp",
+    "cert-cpp:exp52-cpp",
+    "cert-cpp:exp53-cpp",
+    "cert-cpp:exp54-cpp",
+    "cert-cpp:exp55-cpp",
+    "cert-cpp:exp56-cpp",
+    "cert-cpp:exp57-cpp",
+    "cert-cpp:exp58-cpp",
+    "cert-cpp:exp59-cpp",
+    "cert-cpp:exp60-cpp",
+    "cert-cpp:exp61-cpp",
+    "cert-cpp:exp62-cpp",
+    "cert-cpp:exp63-cpp",
+    "cert-cpp:fio50-cpp",
+    "cert-cpp:fio51-cpp",
+    "cert-cpp:int50-cpp",
+    "cert-cpp:mem53-cpp",
+    "cert-cpp:mem54-cpp",
+    "cert-cpp:mem55-cpp",
+    "cert-cpp:mem57-cpp",
+    "cert-cpp:msc52-cpp",
+    "cert-cpp:msc53-cpp",
+    "cert-cpp:msc54-cpp",
+    "cert-cpp:oop50-cpp",
+    "cert-cpp:oop51-cpp",
+    "cert-cpp:oop52-cpp",
+    "cert-cpp:oop53-cpp",
+    "cert-cpp:oop54-cpp",
+    "cert-cpp:oop55-cpp",
+    "cert-cpp:oop56-cpp",
+    "cert-cpp:oop57-cpp",
+    "cert-cpp:oop58-cpp",
+    "cert-cpp:str50-cpp",
+    "cert-cpp:str51-cpp",
+    "cert-cpp:str52-cpp",
+    "cert-cpp:str53-cpp"
+  ]
+}

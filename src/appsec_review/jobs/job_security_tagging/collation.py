@@ -16,16 +16,19 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import PurePosixPath
 from typing import Any
 
 from appsec_review.config.collation import CollationSettings
-from appsec_review.graph.crosscheck import SourceFile
+from appsec_review.config.declared_entry_points import MAX_FAMILY, DeclaredEntryPoint
+from appsec_review.graph.declared_definitions import MAX_DECLARED_SOURCE_BYTES, definition_lines, source_lines
 from appsec_review.retrieval import EntityKind
-from appsec_review.retrieval.source_text import UTF_8, WINDOWS_1252, SourceEncodingError, decode_source_text
 from appsec_review.review.dispositions import FIRST_PARTY
 from appsec_review.storage import canonical_json
+from appsec_review.tag_subjects import subject_components
 
+from .code_text import code_lines
 from .producers import AcceptedIndexes, Row, Scope, _evidence
 from .taxonomy import (
     COLLATION_NAMESPACES, FACET_NAMESPACES, TARGET_NAMESPACE, CapabilityRules, Vocabulary, assignment,
@@ -50,6 +53,10 @@ STRUCTURAL_TARGET_RULES = {
     "target-library": "target:library", "target-build-tooling": "target:build-tooling",
     "target-test-only": "target:test-only",
 }
+# What the operator states by listing a function: outside data reaches it.
+DECLARED_ENTRY_RULE = "declared-entry-point"
+DECLARED_ENTRY_TAGS = ("mechanism:networked-listener", "role:input-parsing", "surface:entry:remote-input",
+                       "trust:user-tainted")
 
 
 @dataclass
@@ -76,30 +83,21 @@ def _any(patterns: Iterable[str], tags: Iterable[str]) -> list[str]:
     return [tag for tag in present if any(_matches(pattern, tag) for pattern in patterns)]
 
 
-def _lines(data: bytes) -> list[tuple[int, int, int, str]]:
-    """``(line_number, start_byte, end_byte, text)`` per line, bytes exact, text decoded for matching."""
-    decoded = decode_source_text(data)
-    if decoded.encoding not in {UTF_8, WINDOWS_1252}:
-        raise SourceEncodingError("UTF-16 source has no byte-exact line table")
-    source = SourceFile.from_bytes(data)
-    result = []
-    for number, start in enumerate(source.line_starts, 1):
-        if start == len(data):
-            break
-        end = source.line_starts[number] if number < source.line_count else len(data)
-        raw = data[start:end]
-        if raw.endswith(b"\n"):
-            raw = raw[:-1].removesuffix(b"\r")
-        result.append((number, start, start + len(raw), decoded.decode(raw)))
-    return result
-
-
 def _line_location(location: Mapping[str, Any], line: tuple[int, int, int, str],
                    method: str) -> dict[str, Any]:
     number, start, end, text = line
     return {**location, "start_byte": start, "end_byte": end, "start_line": number,
             "end_line": number, "start_column": 1, "end_column": len(text.encode("utf-16-le")) // 2 + 1,
             "mapping_method": method, "confidence": 1.0}
+
+
+def _declared_tags(entry: DeclaredEntryPoint) -> tuple[tuple[str, ...], str]:
+    """The tags of a listed function and their confidence. Only a certain entry shows that outside data arrives."""
+    if not entry.certain:
+        return ("role:input-parsing",), "low"
+    if entry.sender == "local_user":
+        return ("role:input-parsing", "trust:user-tainted"), "high"
+    return DECLARED_ENTRY_TAGS, "high"
 
 
 class _Collector:
@@ -154,13 +152,17 @@ class _Collector:
                     self.skipped[disposition] += 1
                     continue
                 subjects = self.scope.subjects("source_file", row.identity, path)
-                components = tuple(sorted(subject["component_id"] for subject in subjects
-                                          if subject.get("component_id")))
-                if components and any(per_component[cid] >= self.settings.max_files_per_component
-                                      for cid in components):
+                owners = self.scope.ownership(path).component_ids
+                components = tuple(cid for cid in owners
+                                   if per_component[cid] < self.settings.max_files_per_component)
+                if components != owners:
+                    # A full component drops the file only for itself, never for its other owners.
                     self.gaps.append(f"collation:file_bound: {path}: max_files_per_component "
                                      f"{self.settings.max_files_per_component} reached")
-                    continue
+                    if not components:
+                        continue
+                    subjects = [subject for subject in subjects
+                                if subject.get("component_id") is None or subject["component_id"] in components]
                 for cid in components:
                     per_component[cid] += 1
                 language = row.payload.get("language")
@@ -190,10 +192,11 @@ class _Collector:
             elif kind == "component" and cid in eligible:
                 if subject.get("logical_id") == self.scope.component_subject(cid)["logical_id"]:
                     self.component_inputs[cid].append(record)
-            elif kind == "tool_observation" and record.get("basis") == "declared" and cid in eligible:
+            elif kind == "tool_observation" and record.get("basis") == "declared" and isinstance(path, str):
                 # A package capability (declared through a manifest or SBOM entry) is a component fact.
-                if isinstance(path, str) and cid in self.scope.ownership(path).component_ids:
-                    self.component_inputs[cid].append(record)
+                for owner in subject_components(subject):
+                    if owner in eligible and owner in self.scope.ownership(path).component_ids:
+                        self.component_inputs[owner].append(record)
 
     # Lexical and path facts -----------------------------------------------------------------------
     def _language_tag(self, file: _File) -> str | None:
@@ -226,13 +229,20 @@ class _Collector:
                                  f"max_source_bytes_per_file {self.settings.max_source_bytes_per_file}")
                 continue
             try:
-                lines = _lines(data)
+                lines = source_lines(data)
             except UnicodeError:
                 self.gaps.append(f"collation:source_unread:{path}: source is not decodable text")
                 continue
+            texts = [line[3] for line in lines]
+            code = code_lines(texts) if any("code_only" in rule for rule in applicable) else texts
             for rule in applicable:
+                searched = code if "code_only" in rule else texts
+                requires = self.collation.requires.get(rule["id"], ())
+                if requires and not any(pattern.search(text) for text in searched for pattern in requires):
+                    continue
                 patterns = self.collation.patterns[rule["id"]]
-                hits = [line for line in lines if any(pattern.search(line[3]) for pattern in patterns)]
+                hits = [line for line, text in zip(lines, searched, strict=True)
+                        if any(pattern.search(text) for pattern in patterns)]
                 if not hits:
                     continue
                 number = hits[0][0]
@@ -244,6 +254,92 @@ class _Collector:
                 for tag in rule["emit"]:
                     for subject in file.subjects:
                         file.records.append(self._declared(tag, subject, rule["id"], evidence, confidence))
+
+    def declared_entry_points(self, entries: Iterable[DeclaredEntryPoint]) -> None:
+        """Tag the files of the functions the operator listed; a function that is not found is a gap."""
+        entries = list(entries)
+        self._declared_families([entry for entry in entries if entry.is_family])
+        for entry in entries:
+            if entry.is_family:
+                continue
+            label = f"collation:declared_entry_point_unresolved:{entry.path}:{entry.function}"
+            file = self.files.get(entry.path)
+            if file is None:
+                self.gaps.append(f"{label}: the file is not a first-party source file of this review")
+                continue
+            try:
+                data = self.indexes.source_bytes(file.row.location)
+                if len(data) > MAX_DECLARED_SOURCE_BYTES:
+                    raise ValueError(f"{len(data)} bytes exceeds {MAX_DECLARED_SOURCE_BYTES}")
+                lines = source_lines(data)
+                line = next(definition_lines(lines, "\n".join(line[3] for line in lines), entry), None)
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                self.gaps.append(f"{label}: the source could not be read: {exc}")
+                continue
+            if line is None:
+                self.gaps.append(f"{label}: the file has no such function definition"
+                                 + (f" with a parameter {entry.parameter}" if isinstance(entry.parameter, str)
+                                    and entry.parameter else "")
+                                 + (f" with a parameter of type {entry.parameter_type}" if entry.parameter_type else ""))
+                continue
+            self._tag_declared(file, entry, [line])
+
+    def _declared_families(self, entries: list[DeclaredEntryPoint]) -> None:
+        """Tag every definition that an entry with a wildcard matches, up to a limit. Each file is read once."""
+        paths = {entry.path: entry for entry in entries}
+        found: Counter[int] = Counter()
+        in_class: dict[int, list[str]] = defaultdict(list)
+        for path in sorted(self.files) if entries else ():
+            file = self.files[path]
+            matching = {pattern for pattern, entry in paths.items()
+                        if entry.matches_path(path) and (file.language is not None or "*" not in pattern)}
+            wanted = [number for number, entry in enumerate(entries)
+                      if entry.path in matching and found[number] <= MAX_FAMILY]
+            if not wanted:
+                continue
+            try:
+                data = self.indexes.source_bytes(file.row.location)
+                if len(data) > MAX_DECLARED_SOURCE_BYTES:
+                    raise ValueError(f"{len(data)} bytes exceeds {MAX_DECLARED_SOURCE_BYTES}")
+                lines = source_lines(data)
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                self.gaps.append(f"collation:declared_entry_point_source_unread:{path}: {exc}")
+                continue
+            text = "\n".join(line[3] for line in lines)
+            for number in wanted:
+                entry = entries[number]
+                hits = list(islice(definition_lines(lines, text, entry), MAX_FAMILY + 1 - found[number]))
+                kept = hits[:MAX_FAMILY - found[number]]
+                found[number] += len(hits)
+                if kept:
+                    self._tag_declared(file, entry, kept)
+                if "::" in entry.function and not entry.function.endswith("::*"):
+                    in_class[number] += (f"{path}:{line[0]}"
+                                         for line in definition_lines(lines, text, entry, without_class=True))
+        for number, entry in enumerate(entries):
+            label = f"{entry.path}:{entry.function}"
+            if found[number] > MAX_FAMILY:
+                self.gaps.append(f"collation:declared_entry_point_bound:{label}: "
+                                 f"more than {MAX_FAMILY} definitions match, and only the first {MAX_FAMILY} are marked")
+            elif not found[number]:
+                self.gaps.append(f"collation:declared_entry_point_unresolved:{label}: "
+                                 "no first-party source file has a matching function definition")
+            if places := in_class[number]:
+                self.gaps.append(
+                    f"collation:declared_entry_point_in_class:{label}: {len(places)} definitions of the same name have no "
+                    f"class name in front and are not marked, the first at {places[0]}")
+
+    def _tag_declared(self, file: _File, entry: DeclaredEntryPoint, lines: list[tuple[int, int, int, str]]) -> None:
+        stated = {**({"sender": entry.sender} if entry.sender != "unknown" else {}),
+                  **({} if entry.certain else {"certain": False})}
+        evidence = [{**_evidence(file.row, file.source_identity), "rule": DECLARED_ENTRY_RULE,
+                     "declared_by": "operator", "function": entry.function, **stated,
+                     "span": {"start_line": line[0], "end_line": line[0]},
+                     "location": _line_location(file.row.location, line, "collation-declared")} for line in lines]
+        tags, confidence = _declared_tags(entry)
+        for tag in tags:
+            for subject in file.subjects:
+                file.records.append(self._declared(tag, subject, DECLARED_ENTRY_RULE, evidence, confidence))
 
     def _path_facts(self, file: _File) -> None:
         name = PurePosixPath(file.path).name
@@ -429,7 +525,8 @@ class _Collector:
             by_tag: dict[str, set[str]] = defaultdict(set)
             for file in files:
                 for record in file.records:
-                    by_tag[record["tag"]].add(record["assignment_id"])
+                    if record["namespace"] in FACET_NAMESPACES:   # an entry point stays with its file
+                        by_tag[record["tag"]].add(record["assignment_id"])
             for tag in sorted(by_tag):
                 records.append(self._derived(tag, subject, "component-rollup", sorted(by_tag[tag])))
             self._apply_tag_rules(self.component_inputs.get(cid, []), [subject], records)
@@ -476,16 +573,19 @@ class _Collector:
                 self.gaps.append(f"collation:target_class_unresolved:{cid}: "
                                  "build artifacts have unresolved first-party scope")
                 return
-            only_libraries = bool(build_kinds) and build_kinds <= LIBRARY_KINDS
-            if only_libraries or self.sources.get("build") == "unavailable" or not build_kinds:
+            if not build_kinds:
+                # OWASP marks most controls "not applicable" for a library, so it is never a default.
+                self.gaps.append(f"collation:target_class_unresolved:{cid}: no entry mechanism was found and no "
+                                 "known build output shows whether the component is a program or a library")
+                return
+            if build_kinds <= LIBRARY_KINDS:
                 evidence = [{"ref": RULE_PREFIX + "target-library",
                              "condition": {"build_point_kinds": sorted(build_kinds), "mechanisms": []},
-                             "rests_on_absence": not only_libraries},
+                             "rests_on_absence": False},
                             *(value for _, value in sorted(self.build_evidence.get(cid, {}).items()))]
                 ids = sorted({r["assignment_id"] for r in records})
                 if ids:
-                    classes.append(("target:library", "target-library", ids, evidence,
-                                    "high" if only_libraries else "medium"))
+                    classes.append(("target:library", "target-library", ids, evidence, "high"))
                 else:
                     self.gaps.append(f"collation:target_class_unresolved:{cid}: no facet on any first-party file")
                     return
@@ -503,7 +603,7 @@ class _Collector:
             "vocabulary_sha256": self.vocabulary.sha256, "capability_rules_sha256": self.rules.sha256,
             "settings": self.settings.record(),
             "files": [{"path": path, "component_ids": list(file.component_ids), "language": file.language,
-                       "facets": sorted({r["tag"] for r in file.records}),
+                       "facets": sorted({r["tag"] for r in file.records if r["namespace"] in FACET_NAMESPACES}),
                        "assignment_ids": sorted({r["assignment_id"] for r in file.records})}
                       for path, file in sorted(self.files.items())],
             "skipped_dispositions": dict(sorted(self.skipped.items())),
@@ -577,8 +677,8 @@ def _coalesce_component_records(vocabulary: Vocabulary,
 
 
 def collect_facets(indexes: AcceptedIndexes, scope: Scope, vocabulary: Vocabulary, rules: CapabilityRules,
-                   settings: CollationSettings, inputs: Iterable[Mapping[str, Any]], limit: int
-                   ) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
+                   settings: CollationSettings, inputs: Iterable[Mapping[str, Any]], limit: int,
+                   declared: Iterable[DeclaredEntryPoint] = ()) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
     """Facet and target assignments for the first-party files and components of the accepted scope.
 
     Returns ``(records, gaps, document)``: the validated ``tag-assignment/1`` records, the named gaps
@@ -589,6 +689,7 @@ def collect_facets(indexes: AcceptedIndexes, scope: Scope, vocabulary: Vocabular
     collector.resolve_files()
     collector.take_inputs(sorted(inputs, key=lambda record: record["assignment_id"]))
     collector.lexical_facts()
+    collector.declared_entry_points(declared)
     collector.derive_files()
     components = collector.derive_components()
     records = merge_assignments([*(record for file in collector.files.values() for record in file.records),

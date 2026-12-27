@@ -1058,6 +1058,12 @@ def _require_windows_analysis(value: Any) -> None:
 
 
 _RISK_EXCEPTIONS = ("risk_exceptions",)
+_DECLARED_ENTRY_POINTS = ("declared_entry_points",)
+# Hashes that pin a data file shipped with the code. A repaired file changes its pin and makes its job run again.
+_ASSET_PINS = (
+    ("jobs", "job_codeql_analysis", "settings", "asset_lock_sha256"),
+    ("jobs", "job_security_tagging", "settings", "taxonomy", "capability_rules_sha256"),
+)
 
 
 def _require_risk_exceptions(value: Any) -> None:
@@ -1066,6 +1072,18 @@ def _require_risk_exceptions(value: Any) -> None:
         parse_risk_exceptions(value)
     except ValueError as exc:
         raise MaterialConfigurationChange(f"operational setting must be valid: {exc}") from exc
+
+
+def _require_declared_entry_points(value: Any) -> None:
+    from .declared_entry_points import parse_declared_entry_points
+    try:
+        parse_declared_entry_points(value)
+    except ValueError as exc:
+        raise MaterialConfigurationChange(f"operational setting must be valid: {exc}") from exc
+
+
+_HOST_LISTS = {_RISK_EXCEPTIONS: _require_risk_exceptions,
+               _DECLARED_ENTRY_POINTS: _require_declared_entry_points}
 
 
 def _development(path: tuple[str, ...]) -> bool:
@@ -1149,14 +1167,14 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
                                 "operational setting must retain " + retired_prof.value_type + ": "
                                 + ".".join((*path, "document", *key)))
                     continue
-                if key == ("jobs", "job_codeql_analysis", "settings", "asset_lock_sha256"):
+                if key in _ASSET_PINS:
                     for present in ([first[key]] if key in first else []) + ([second[key]] if key in second else []):
                         if not isinstance(present, str) or not re.fullmatch(r"[0-9a-f]{64}", present):
                             raise MaterialConfigurationChange(
                                 "operational setting must retain sha256: " + ".".join((*path, "document", *key)))
                     continue
                 if key[:4] == _CODEQL_WINDOWS_ANALYSIS or (
-                        path == ("configuration_exclusions",) and key[:1] == _RISK_EXCEPTIONS):
+                        path == ("configuration_exclusions",) and key[:1] in _HOST_LISTS):
                     # The effective table is validated and recorded below.
                     continue
                 if (len(key) == 6
@@ -1190,17 +1208,17 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
             changes.append({"job_id": path[1], "path": list(path[2:]), "category": "development",
                             "before": left, "after": right})
             return
-        if path == ("jobs", "job_codeql_analysis", "settings", "asset_lock_sha256"):
+        if path in _ASSET_PINS:
             if (not isinstance(left, str) or not re.fullmatch(r"[0-9a-f]{64}", left)
                     or not isinstance(right, str) or not re.fullmatch(r"[0-9a-f]{64}", right)):
                 raise MaterialConfigurationChange("operational setting must retain sha256: " + ".".join(path))
-            changes.append({"job_id": "job_codeql_analysis", "path": ["settings", "asset_lock_sha256"],
+            changes.append({"job_id": path[1], "path": list(path[2:]),
                             "category": "coverage", "before": left, "after": right})
             return
-        if path == _RISK_EXCEPTIONS:
+        if path in _HOST_LISTS:
             for present in (left, right):
                 if present is not None:
-                    _require_risk_exceptions(present)
+                    _HOST_LISTS[path](present)
             changes.append({"job_id": None, "path": list(path), "category": "coverage",
                             "before": left, "after": right})
             return
@@ -1239,7 +1257,7 @@ def operational_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> 
                 if key not in left or key not in right:
                     if not path and key in ("configuration_profile", "configuration_overlay", "configuration_exclusions"):
                         compare(left.get(key, {}), right.get(key, {}), (key,))
-                    elif child_path in (_CODEQL_WINDOWS_ANALYSIS, _RISK_EXCEPTIONS):
+                    elif child_path == _CODEQL_WINDOWS_ANALYSIS or child_path in _HOST_LISTS:
                         compare(left.get(key), right.get(key), child_path)
                     elif _development(child_path):
                         compare(left.get(key), right.get(key), child_path)

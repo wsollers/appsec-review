@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import ast
 from bisect import bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import PurePosixPath
@@ -36,8 +36,16 @@ from appsec_review.graph.contract import (
     fact_identity,
     validate_payload,
 )
+from appsec_review.graph.catalog import LANGUAGE_ALIASES
 from appsec_review.graph.crosscheck import SourceFile
 from appsec_review.graph.normalize import CoverageRow
+from appsec_review.jobs.job_code_graph_index.build_membership import (
+    COMPILED,
+    NOT_COMPILED,
+    NOT_COMPILED_GAP,
+    file_membership,
+    membership_gaps,
+)
 from appsec_review.retrieval.model import (
     EntityKind,
     EntityRecord,
@@ -347,6 +355,9 @@ class _FactCollector:
             "build_unit_id": scope.get("build_unit_id"),
             "component_id": scope.get("component_id"),
         }
+        # Set per file in a native scope; None keeps the scope's own block and state.
+        self.membership: str | None = None
+        self.compiled_unit: str | None = None
         self.snapshot = target_snapshot
         self.settings = settings
         self.producer_block = {
@@ -401,6 +412,14 @@ class _FactCollector:
             return list(self.base_upstream)
         return [{"index": "source", "shard_id": f"{self.scope_id}:{path}"[:128], "sha256": source.sha256}]
 
+    def _scope_for_file(self) -> dict[str, Any]:
+        block = dict(self.scope_block)
+        if self.membership == COMPILED:
+            block["build_unit_id"] = self.compiled_unit or block["build_unit_id"]
+        elif self.membership == NOT_COMPILED:
+            block["build_unit_id"] = None
+        return block
+
     def _make_payload(
         self,
         family: Family,
@@ -411,7 +430,7 @@ class _FactCollector:
             "schema": GRAPH_FACT_SCHEMA,
             "family": family.value,
             "producer": dict(self.producer_block),
-            "scope": dict(self.scope_block),
+            "scope": self._scope_for_file(),
             "exact": True,
             "coverage_status": Coverage.COMPLETE.value,
             "gaps": [],
@@ -430,6 +449,11 @@ class _FactCollector:
             "upstream": upstream,
             "authority": AUTHORITY,
         }
+        if self.membership is not None:
+            payload["cross_check"].update(state=CrossCheckState.NOT_COVERED.value, producers=[])
+            payload["result"]["build_membership"] = self.membership
+        if self.membership == NOT_COMPILED:
+            payload.update(coverage_status=Coverage.PARTIAL.value, gaps=[NOT_COMPILED_GAP])
         payload["admissibility"] = admissibility(payload)
         validate_payload(payload)
         return payload
@@ -486,7 +510,7 @@ class _FactCollector:
                 payload={
                     "producer": Producer.TREE_SITTER.value,
                     "rule_version": SYNTACTIC_MODELS_RULE,
-                    "scope": dict(self.scope_block),
+                    "scope": self._scope_for_file(),
                     "kind": "function",
                     "qualified_name": qualified_name[:256],
                     "exact": True,
@@ -2765,8 +2789,14 @@ def supplement_scope_graph_facts(
     tool_version: str = "builtin",
     upstream: Sequence[Mapping[str, str]] = (),
     dispositions: SourceDispositions | None = None,
+    build_membership: Mapping[str, Any] | None = None,
 ) -> SyntacticModelResult:
-    """Supplement one CodeQL scope's graph facts with missing C/C++ and Python HTTP/UDP/crypto/sink/path facts."""
+    """Supplement one CodeQL scope's graph facts with missing C/C++ and Python HTTP/UDP/crypto/sink/path facts.
+
+    A native scope is one build. ``build_membership`` (``build_membership.build_memberships``) lists the
+    files that build read; facts of other files are kept but not direct-eligible. Without a list, the
+    facts are kept as they are and marked as unknown.
+    """
     cfg = settings or GraphSettings()
     collector = _FactCollector(
         scope=scope,
@@ -2782,11 +2812,16 @@ def supplement_scope_graph_facts(
     classify_disp = dispositions.classify if dispositions is not None else None
     scope_lang = str(scope.get("language") or "")
     max_depth = max(1, min(cfg.max_call_depth, 4))
+    native = LANGUAGE_ALIASES.get(scope_lang.strip().lower()) == "cpp"
+    if build_membership is not None and build_membership.get("compiled") is not None:
+        build_membership = {**build_membership, "compiled": frozenset(build_membership["compiled"])}
+    collector.compiled_unit = (build_membership or {}).get("build_unit_id")
 
     for path in sorted(sources):
         if classify_disp is not None and classify_disp(path) != FIRST_PARTY:
             continue
         lang = _canonical_language(scope_lang, path)
+        collector.membership = file_membership(build_membership, path) if native and lang == "cpp" else None
         if lang == "cpp":
             _extract_cpp_file(source=sources[path], path=path, collector=collector, max_depth=max_depth)
         elif lang == "python":
@@ -2808,7 +2843,9 @@ def supplement_scope_graph_facts(
         by_family[fact.family].append(fact)
     kept_facts: list[GraphFact] = []
     for fam in Family:
-        ordered = sorted(by_family.get(fam, ()), key=lambda item: item.identity.value)
+        # Files the build did not compile come last, so the cap never drops a compiled fact for one of them.
+        ordered = sorted(by_family.get(fam, ()), key=lambda item: (
+            item.payload["result"].get("build_membership") == NOT_COMPILED, item.identity.value))
         kept_facts.extend(ordered[:cap])
     kept_facts.sort(key=lambda item: item.identity.value)
     kept_symbols = sorted(collector.symbols_by_id.values(), key=lambda item: item.identity.value)
@@ -2823,6 +2860,13 @@ def supplement_scope_graph_facts(
         if rel.relation_id in existing_rel_ids or (rel.source_id in local_ids and rel.target_id in local_ids):
             kept_relations.append(rel)
 
+    member_counts: dict[str, Counter[str]] = defaultdict(Counter)
+    for fact in kept_facts:
+        if (state := fact.payload["result"].get("build_membership")) is not None:
+            member_counts[fact.family.value][state] += 1
+    member_gaps = {family: membership_gaps(build_membership, family, counts)
+                   for family, counts in sorted(member_counts.items())}
+
     out_coverage: list[CoverageRow] = []
     for row in coverage:
         added_fam = int(collector.added_counts.get(row.family.value, 0))
@@ -2831,6 +2875,9 @@ def supplement_scope_graph_facts(
             continue
         fam_count = sum(1 for f in kept_facts if f.family is row.family)
         new_counts = {**dict(row.counts), "syntactic_models": int(row.counts.get("syntactic_models", 0)) + added_fam}
+        row_gaps = member_gaps.get(row.family.value, [])
+        if not_compiled := member_counts[row.family.value][NOT_COMPILED]:
+            new_counts["syntactic_not_compiled"] = not_compiled
         if row.status is Coverage.UNAVAILABLE:
             gap = f"syntactic_models_supplement: {added_fam} {row.family.value} fact(s) synthesized from accepted source"
             out_coverage.append(
@@ -2838,7 +2885,7 @@ def supplement_scope_graph_facts(
                     scope_id=row.scope_id,
                     family=row.family,
                     status=Coverage.PARTIAL,
-                    gaps=tuple(dict.fromkeys([*row.gaps, gap])),
+                    gaps=tuple(dict.fromkeys([*row.gaps, gap, *row_gaps])),
                     facts=fam_count,
                     counts=new_counts,
                 )
@@ -2848,8 +2895,8 @@ def supplement_scope_graph_facts(
                 CoverageRow(
                     scope_id=row.scope_id,
                     family=row.family,
-                    status=row.status,
-                    gaps=row.gaps,
+                    status=Coverage.PARTIAL if row_gaps else row.status,
+                    gaps=tuple(dict.fromkeys([*row.gaps, *row_gaps])),
                     facts=fam_count,
                     counts=new_counts,
                 )
@@ -2863,6 +2910,7 @@ def supplement_scope_graph_facts(
         summary={
             "rule": SYNTACTIC_MODELS_RULE,
             "added": {k: v for k, v in sorted(collector.added_counts.items()) if v},
+            **({"gaps": gaps} if (gaps := [gap for values in member_gaps.values() for gap in values]) else {}),
         },
     )
 

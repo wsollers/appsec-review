@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_inference_security_review"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Lead severity triage
 
@@ -27,6 +27,31 @@ The stage chooses an assessed severity in this order:
    class decides nothing);
 3. one bounded `lead_triager` model turn per batch, using the configured `triage` model profile
    (leads reported `unknown` only).
+
+### Where a lead's CWE comes from
+
+The CWE decides more than the assessed severity: it picks the reviewer persona, goes to the first check, and keeps
+different defects at one place in different groups. A lead takes its CWEs from the first of these that has any:
+
+1. The scanner: a CWE field, `rule_mapping`, or the SARIF tags of the rule or result. CodeQL uses only the tags
+   (`external/cwe/cwe-190`).
+2. For SAST and CodeQL leads whose scanner names only a CERT rule (`external/cert/id/mem50-cpp`), the CWEs that the
+   rule's SEI CERT page lists under Related Guidelines. They are in
+   [`data/reference/taxonomy/cert-cwe.json`](../../data/reference/taxonomy/cert-cwe.json), with the source page of each
+   row. The package marks such a CWE with the origin `cert_rule`, because the scanner did not state it.
+
+For SAST and CodeQL leads the dangerous-sink rules then add the CWE of a known sink call.
+
+Most C++ CERT pages list no CWE. The map names those rules in `unmapped`, their leads stay without a CWE, and
+`counts.cert_rules_without_cwe` in the package manifest counts them per rule. The file is pinned by its SHA-256 in
+[`review/cert_weaknesses.py`](../../src/appsec_review/review/cert_weaknesses.py), not in the configuration, so a new
+version of it does not change a frozen run's configuration. Update both together.
+
+The lead also keeps the rule author's own rating of a CERT rule (`external/cert/severity/high`, `medium` or `low`) as
+`rule_author_severity_tag`. It rates the rule, not the finding: the reported and assessed severity, admission and
+ranking don't read it, and the package doesn't show it.
+
+### Leads without a triage row
 
 A lead with a known reported severity and no table row or rule CWE gets no row: the scanner's value
 stands alone (`triage_state: not_needed`).
@@ -69,7 +94,7 @@ this check.
 The assessed value controls lead ordering and admission only. It does not feed scoring, claim state,
 or ship-block policy. Lane A admission (`lanes.lead_admission`) weighs the two severities under
 `lanes.lead_admission_basis` through
-[`review.packages.severity_admission`](../../src/appsec_review/review/packages.py#L469):
+[`review.packages.severity_admission`](../../src/appsec_review/review/packages.py#L569):
 
 - `either` (default): the lead is admitted when its reported **or** its assessed severity is in the
   policy; the `admission_reasons` name the severity that admitted (`reported_severity`,

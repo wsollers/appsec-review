@@ -23,11 +23,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from appsec_review.config.collation import CollationSettings
+from appsec_review.graph.declared_definitions import source_lines
 from appsec_review.retrieval import EntityKind
 from appsec_review.review.dispositions import FIRST_PARTY
 from appsec_review.storage import canonical_json
 
-from .collation import _line_location, _lines
+from .collation import _line_location
 from .producers import AcceptedIndexes, Row, Scope, _evidence
 from .taxonomy import Vocabulary, assignment, merge_assignments
 
@@ -94,7 +95,7 @@ def _excerpts(paths: Iterable[str], cited: Mapping[str, set[int]], sources: Mapp
             gaps.append(f"collation:model_pass_source_unread:{component_id}:{path}: exceeds max_source_bytes_per_file")
             continue
         try:
-            lines = _lines(data)
+            lines = source_lines(data)
         except UnicodeError:
             gaps.append(f"collation:model_pass_source_unread:{component_id}:{path}: source is not decodable text")
             continue

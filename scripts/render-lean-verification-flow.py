@@ -39,7 +39,7 @@ PANELS = (
             ("lake_replay", "cache_out"),
         ),
         (
-            ("b01_base", "subsystem", "Async baseline formalization (job_lean_formalization, workers = 2)",
+            ("b01_base", "subsystem", "Baseline check (job_lean_formalization)",
              ("py_excerpt", "cov_parser", "lake_replay", "cache_out", "cov_out")),
         ),
         (),
@@ -80,7 +80,7 @@ PANELS = (
             ("verdict_pass", "down_join"),
         ),
         (
-            ("b02_fork", "subsystem", "Forked Lean verifier (job_lean_finding_verification, workers = 2)",
+            ("b02_fork", "subsystem", "Forked check (job_lean_finding_verification)",
              ("ob_writer", "kern_check", "verdict_cx", "verdict_ref", "verdict_pass")),
         ),
         (

@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 from types import MappingProxyType, SimpleNamespace
 from typing import Any
+from collections import Counter
 from collections.abc import Mapping
 
 import pytest
@@ -14,6 +15,7 @@ import pytest
 from appsec_review.config.assurance import ComponentReleases, ReviewPolicy
 from appsec_review.graph.catalog import CATALOG_PATH
 from appsec_review.graph.contract import GRAPH_INDEX, Family
+from appsec_review.graph.crosscheck import SharedSyntaxCalls
 from appsec_review.indexing import matrix
 from appsec_review.indexing.inventory import InventoryInputs, build_inventory
 from appsec_review.indexing.store import ShardSet, accepted_handoff
@@ -46,6 +48,7 @@ from tests.fixtures.graph.job.builder import (
     ROOT,
     SNAPSHOT,
     SYNTHETIC,
+    TWIN,
     Staged,
     stage_run,
 )
@@ -184,6 +187,12 @@ def test_full_unit_pipeline_publishes_shards_cards_scorecard_queries_matrix_and_
     assert (states["agree"], states["disagree"]) == (1, 1)
     corr_states = outputs["correlate.scopes"]["scopes"][0]["counts"]["correlation_states"]
     assert corr_states == {"bridged": 1, "partial": 0, "broken": 1}
+    assert outputs["correlate.scopes"]["scopes"][0]["scorecard"]["correlation"]["broken"] == 1
+    broken = outputs["correlate.scopes"]["scopes"][0]["counts"]["correlation_broken"]
+    assert broken["reasons"] == {"source_unmatched": 1} and broken["neither_endpoint"] == 0
+    [flows_gap] = [gap for gap in outputs["correlate.scopes"]["scopes"][0]["gaps"] if ":dataflow_path:" in gap]
+    assert flows_gap.partition(":dataflow_path: partial: ")[2].startswith(
+        "sarif_correlation_broken: 1 of 2 code flows have no graph path")
 
     counts = outputs["acceptance.publish_handoff"]["counts"]
     assert counts["shards"] == 36 and counts["databases"] == 4
@@ -261,7 +270,12 @@ def test_full_unit_pipeline_publishes_shards_cards_scorecard_queries_matrix_and_
     lang_rows = {row["language"]: row["lanes"]["code_graph"] for row in matrix.language_matrix(full_shards, {})}
     assert lang_rows["c/c++"]["state"] == "partial" and lang_rows["go"]["state"] == "unavailable"
     bu_rows = {row["build_unit_id"]: row["lanes"]["code_graph"] for row in matrix.build_unit_matrix(full_shards)}
-    assert bu_rows["build-unit-native"]["state"] == "complete"
+    # No accepted secondary index holds a file of the native scope, so none of its calls was checked.
+    assert bu_rows["build-unit-native"]["state"] == "partial"
+    native_gaps = [gap for gap in outputs["crosscheck.scopes"]["gaps"] if gap.startswith(f"{NATIVE}: no_")]
+    assert [gap.split(": ")[1] for gap in native_gaps] == ["no_secondary_index", "no_tree_sitter_index"]
+    calls = shards.coverage([item for item in family_shards if item["shard_id"] == f"graph-{NATIVE}-call_site"])
+    assert all(gap.partition(": ")[2] in calls[0]["gap"] for gap in native_gaps)
 
     steps = {jid: tuple(staged.config.job(jid).steps) for jid in (JOB_ID, "job_codeql_analysis")}
     handoffs = {
@@ -312,6 +326,39 @@ def test_full_unit_pipeline_publishes_shards_cards_scorecard_queries_matrix_and_
 
     third = _execute_units(staged, attempt_id="attempt_0003", with_releases=False)
     assert third["outputs"]["load.accepted_inputs"]["reused_count"] == 0
+
+
+def test_two_databases_of_one_source_tree_are_both_checked_against_its_syntax(tmp_path, monkeypatch) -> None:
+    staged = stage_run(tmp_path, twin=True)
+    copied: list[str] = []
+    monkeypatch.setattr(SharedSyntaxCalls, "_write", lambda self, copy, rows, _write=SharedSyntaxCalls._write: (
+        copied.append(str(rows.shard["shard_id"])), _write(self, copy, rows))[1])
+    result = _execute_units(staged)
+    outputs = result["outputs"]
+    assert copied == ["component-synthetic"]
+
+    scopes = {item["scope_id"]: item for item in outputs["crosscheck.scopes"]["scopes"]}
+    for scope_id in (SYNTHETIC, TWIN):
+        assert [item["shard_id"] for item in scopes[scope_id]["producers"]["tree-sitter"]] == ["component-synthetic"]
+        assert not [gap for gap in scopes[scope_id]["gaps"] if "no_tree_sitter_index" in gap]
+    # clangd indexed one build: only the first database of the two has it.
+    assert "clangd" in scopes[SYNTHETIC]["producers"] and "clangd" not in scopes[TWIN]["producers"]
+
+    document = _publish_unit_handoff(staged, result)
+    calls = {scope_id: [item for item in document["indexes"] if item["shard_id"] == f"graph-{scope_id}-call_site"]
+             for scope_id in (SYNTHETIC, TWIN)}
+    shards = ShardSet(staged.run_root, [item for items in calls.values() for item in items])
+    checked = {}
+    for scope_id, items in calls.items():
+        rows = {row["identity"]: row["payload"] for row in shards.entities(items) if "cross_check" in row["payload"]}
+        agreed = {identity: payload["producer"]["name"] for identity, payload in rows.items() if any(
+            item["name"] == "tree-sitter" and item["state"] == "agree"
+            for item in payload["cross_check"]["producers"])}
+        assert Counter(agreed.values()) == {"codeql-export": 5, "tree-sitter": 1}
+        checked[scope_id] = set(agreed)
+    assert not checked[SYNTHETIC] & checked[TWIN]
+    upstream = [item for item in document["indexes"] if item["shard_id"] == "component-synthetic"]
+    assert len(upstream) == 1
 
 
 def test_empty_scopes_analyzer_and_svf_crosscheck_catalog_drift_and_missing_shard_guard(

@@ -904,31 +904,16 @@ class IndexEvidenceView:
     def _captured_paths(codeql: _Producer, scope: Mapping[str, Any],
                         recorded: list[Mapping[str, Any]]) -> tuple[tuple[str, ...], str | None]:
         """The scope's target files its database archived, or none and why the list cannot be used."""
-        from appsec_review.jobs.job_codeql_analysis.source_coverage import archived_files
+        from appsec_review.jobs.job_codeql_analysis.source_coverage import target_files_in_database
 
         folder = codeql.directories.get(CODEQL_DATABASE_INPUT[1], {}).get(sanitize_instance_slug(scope["scope_id"]))
         if folder is None:
             return (), "its CodeQL database was not published"
-        counts = {(row.get("scope_files_in_database"), row.get("outside_target_files_in_database"))
-                  for row in recorded}
-        if len(counts) != 1 or type((expected := next(iter(counts)))[0]) is not int:
-            return (), "the accepted CodeQL summary does not say how many of its files the database holds"
         prefix = scope.get("external_source_prefix")
-        archived = archived_files(folder / "database", source_prefix=prefix if isinstance(prefix, str) else None)
-        if archived is None:
-            return (), "the source archive of its CodeQL database is too large to list"
-        # Windows may archive another letter case; a name only one scope file has still identifies it.
-        files = frozenset(str(item.get("path")) for item in _maps(scope, "files"))
-        by_folded: dict[str, list[str]] = {}
-        for path in files:
-            by_folded.setdefault(path.casefold(), []).append(path)
-        named = {path if path in files or len(same := by_folded.get(path.casefold(), ())) != 1 else same[0]
-                 for path in archived}
-        held, outside = files & named, named - files
-        if len(held) != expected[0] or expected[1] not in {None, len(outside)}:
-            return (), (f"its CodeQL database lists {len(held)} target files and {len(outside)} others, not the "
-                        f"{expected[0]} and {expected[1]} the accepted summary recorded")
-        return tuple(sorted(held)), None
+        held, problem = target_files_in_database(
+            folder / "database", (str(item.get("path")) for item in _maps(scope, "files")),
+            source_prefix=prefix if isinstance(prefix, str) else None, recorded=recorded)
+        return tuple(sorted(held)), problem
 
     # -- citation resolver -----------------------------------------------------------------------
 

@@ -406,7 +406,7 @@
    },
    "ownership_rules": {
     "tables_sha256": "<sha256>",
-    "version": "appsec-review/component-ownership/1"
+    "version": "appsec-review/component-ownership/2"
    },
    "schema": "appsec-review/security-tagging-handoff/1",
    "security_findings#count": 0,
@@ -520,7 +520,7 @@
    "component_topology_sha256": "<sha256>",
    "ownership_rules": {
     "tables_sha256": "<sha256>",
-    "version": "appsec-review/component-ownership/1"
+    "version": "appsec-review/component-ownership/2"
    },
    "terminal_status": "SUCCEEDED"
   },

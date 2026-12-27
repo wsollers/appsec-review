@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_owasp_control_assessment"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Operating the OWASP control-assessment stage
 
@@ -171,13 +171,13 @@ and `max_requests_per_turn` inherit from `[turn_limits]` when omitted from the j
 | `max_source_lines` | 120 (`800` in `copilot-prod-hybrid`) | 1–2000 | Source materialization cap, recorded in publication `assessment_bounds` |
 | `max_subjects_per_control` | 8 (`32` in `copilot-prod-hybrid`) | 1–64 | Named proof subjects per control |
 | (derived) package evidence budget | `model.max_input_tokens` × 4 ÷ 2 ÷ rows in the batch | bytes | Evidence excerpts carried per package; obligations' own records first, the rest through expansion |
-| `max_batches` | 10000 | 1–100000 | Admitted validation batches (dispatched via dynamic `deque` work-stealing across `validation.cell_01..cell_04` with parallel request-part execution, `gpt-6.3-astra` timeout rescue on Gemini batches, opposing-polarity dissent gating, and `6` parallel `independent_review` workers); excluded work remains gaps |
+| `max_batches` | 10000 | 1–100000 | Admitted validation batches (dispatched via dynamic `deque` work-stealing across `validation.cell_01..cell_04` with parallel request-part execution, one more try of a timed-out or failed worker part with the reviewer profile's model when that is a different one, opposing-polarity dissent gating, and `6` parallel `independent_review` workers); excluded work remains gaps |
 | `max_turns` | 4 | 4–16 staged assessment; 1–16 otherwise | Model-turn ceiling per role and part, excluding bounded same-turn retries |
 | `max_queries` | 12 (`24` in `copilot-prod-hybrid`) | 1–100 | Model-requested retrieval budget per investigation |
 | `min_requests_per_turn` | 1 (`[turn_limits]`) | 1–100 (`<= max_requests_per_turn`) | Minimum retrieval requests required on a `retrieve` turn (clamped to `min(min_requests_per_turn, remaining_queries)` when remaining queries are smaller); disclosed in `contract`, `capability_limits`, and `Capability & Artifact Cards` |
 | `max_requests_per_turn` | 24 (`[turn_limits]`) | 1–100 (`>= min_requests_per_turn`) | Maximum retrieval requests accepted on a `retrieve` turn; disclosed in `contract`, `capability_limits`, `remaining_budget`, and `Capability & Artifact Cards` |
 | `max_text_chars` | 8000 | 1–65536 | Character limit per staged statement and validated final or retrieval text field, including identifiers; choose a value that fits the required IDs. Disclosed in `capability_limits` |
-| `max_list_items` | 40 | 1–200 | Maximum list items per final-turn array (`assumptions`, `limitations`, `evidence_requests`, `gaps`, `dissent`, `steps`, `preconditions`, `blocking_conditions`); disclosed in `capability_limits` |
+| `max_list_items` | 40 | 1–200 | Maximum list items per final-turn array (`assumptions`, `limitations`, `evidence_requests`, `gaps`, `dissent`, `steps`, `preconditions`); disclosed in `capability_limits` |
 | `max_citations` | 24 | 1–100 | Maximum citations per subject assessment or hypothesis; disclosed in `capability_limits` |
 | `max_hypotheses` | 8 | 1–32 | Maximum adverse finding hypotheses per control-component row; disclosed in `capability_limits` |
 | `max_obligations_per_batch` | 48 | 1–512 | Total subject obligations permitted per batch before splitting |
@@ -195,11 +195,15 @@ size check: oversized batches split, and oversized single rows trim bounded cont
 order while retaining subject/reference identities. Inspect each part's receipt, estimates,
 trim/non-dispatch gaps and independent turn/query budget, not just the original batch count.
 See [request assembly](../architecture/owasp-control-workbench.md) for the exact trimming order.
-During `batching.assemble`, `component_packages` (`limitations` and `routing_context`) are scoped per
-`component_id` so one component's discovery/tag omissions never leak into unrelated component rows in
+During `batching.assemble`, the `limitations` and `routing_context` of a component are kept with its own
+`component_id`, so one component's discovery/tag omissions never leak into unrelated component rows in
 the same batch. If cumulative conversation growth exceeds `max_input_tokens` on turn `>= 1` after an
 initial call succeeded, the worker records an `OWASP_MODEL_ATTEMPT` receipt (`input_budget`),
 appends the failed attempt, and records structured `row_gaps` rather than silently ending the loop.
+A request the provider refuses as too long splits the part, like a token-cap error. An answer that goes
+over the output cap but still passes validation is kept, and its attempt is marked `output_cap_salvaged`
+(event `OWASP_OUTPUT_CAP_SALVAGED`). When a model refused the request before a fallback model answered, the
+metrics count the refused calls too.
 Enabling assessment requires both selected
 profiles enabled; enabling qualification requires both disabled. Token estimates bound requests;
 provider output, time, turn and retrieval limits are enforced. No prompt may widen these bounds.
@@ -232,15 +236,16 @@ Inspect these run-owned paths after a run:
 
 - `data/configuration/resolved.json` and configuration manifest: frozen global settings identity;
 - `data/guidance/<sha256>/`: exact hash-pinned worker/reviewer bundles;
-- `data/indexes/owasp/accepted.json`: accepted immutable shard manifest pointing to the winning
-  attempt's `<attempt_dir>/indexes/owasp_controls.sqlite`, mode, upstream identity and resolved
-  `assessment_bounds`;
-- `jobs/job_owasp_control_assessment/attempts/<attempt_id>/owasp/receipts/<semantic-key>.json`:
-  attempt-scoped model receipts (never shared across attempts);
-- the attempt's `artifacts/owasp-workbench/`: `standards-manifest.json`, `selection.json`,
+- `jobs/job_owasp_control_assessment/default/current/out/owasp_workbench/owasp_workbench.sqlite`: the
+  assessment database of the accepted attempt;
+- `out/owasp_model_receipts/*.json` of the same attempt: attempt-scoped model receipts (never shared
+  across attempts);
+- `out/owasp_documents/`: `standards-manifest.json`, `selection.json`,
   `component-classifications.json`, `target-class-ledger.json`, `applicability.json`,
   `validation-work.json`, `finding-packages.json`, `verified-results.json`,
-  `control-results.json` and `owasp-workbench-result.json`; and
+  `control-results.json`, `owasp-workbench-result.json` and `owasp-workbench-manifest.json` (mode,
+  upstream identity and resolved `assessment_bounds`);
+- `out/owasp_control_gaps/owasp-control-gaps.json`: the named gaps;
 - `data/logs/pipeline.jsonl`: task/worker lifecycle, correlated model attempts, reuse and expansion
   dispositions; and
 - `data/telemetry/summary.json`: regenerated by `appsec-review metrics --run-id <id>`, including
@@ -322,12 +327,12 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `[global] turn_limits.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.high_reasoning_tokens_per_subject` | `1250` | coverage | 50..20000; exact parser/cross-field bounds† |
 | `settings.max_batch_size` | `12` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_batches` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_batches` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_citations` | `24` | coverage | 1..100; exact parser/cross-field bounds† |
-| `settings.max_components` | `128` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_components` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_components_per_batch` | `5` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_discovery_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_discovery_files` | `512` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_discovery_files` | `100000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_evidence_per_component` | `60` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_hypotheses` | `8` | coverage | 1..32; exact parser/cross-field bounds† |
 | `settings.max_list_items` | `40` | coverage | 1..200; exact parser/cross-field bounds† |
@@ -336,7 +341,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.max_requests_per_turn` | `24` | coverage | 1..100; >=min_requests_per_turn |
 | `settings.max_source_lines` | `120` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_subjects_per_control` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_tag_records` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_tag_records` | `500000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_text_chars` | `8000` | coverage | 1..65536; exact parser/cross-field bounds† |
 | `settings.max_turns` | `4` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |

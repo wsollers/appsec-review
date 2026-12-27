@@ -1486,7 +1486,7 @@
      "hop_count": 5,
      "rank": 1,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-805",
       "sink_class": "memory_write",
@@ -1731,7 +1731,7 @@
      "hop_count": 4,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-805",
       "sink_class": "memory_write",
@@ -1954,7 +1954,7 @@
      "hop_count": 5,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-787",
       "sink_class": "memory_write",
@@ -2199,7 +2199,7 @@
      "hop_count": 5,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-805",
       "sink_class": "memory_write",
@@ -2443,7 +2443,7 @@
      "hop_count": 5,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-120",
       "sink_class": "memory_write",

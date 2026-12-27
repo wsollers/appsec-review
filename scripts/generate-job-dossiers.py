@@ -9,8 +9,9 @@ Data sources:
 
 Outputs:
 - docs/jobs/README.md
-- docs/jobs/markdown/<job_id>.md  (51 files)
-- docs/jobs/pdf/<job_id>.pdf      (51 files, Letter Landscape via headless Edge/Chromium)
+- docs/jobs/markdown/<job_id>.md  (one per registered job)
+- docs/jobs/pdf/<job_id>.pdf      (one per registered job, Letter Landscape via headless Edge/Chromium;
+  not written with --skip-pdf, and a job without a PDF is then listed without a PDF link)
 - docs/generated/developer-guide-jobs.tex (Section 10 index + pdfpages embeds)
 """
 
@@ -129,6 +130,7 @@ PIPELINE_STAGES: list[tuple[str, str, list[str]]] = [
             "job_final_report_publication",
             "job_detailed_finding_report",
             "job_openvex_export",
+            "job_results_repository_push",
         ],
     ),
     (
@@ -243,6 +245,16 @@ def stage_lookup() -> dict[str, tuple[int, str, str]]:
     return mapping
 
 
+# Jobs whose PDF this run writes, so pages may link to it before it exists.
+PDFS_TO_RENDER: set[str] = set()
+
+
+def pdf_link(job_id: str, label: str, directory: str) -> str:
+    if job_id not in PDFS_TO_RENDER and not (OUT_PDF_DIR / f"{job_id}.pdf").is_file():
+        return "not built yet"
+    return f"[{label}]({directory}/{job_id}.pdf)"
+
+
 def ordered_job_ids(inventory: dict[str, Any]) -> list[str]:
     lookup = stage_lookup()
     all_jobs = list(inventory["job_order"])
@@ -267,13 +279,12 @@ def parse_authored_page(path: Path) -> dict[str, Any]:
 
     def _rebase_link(m: re.Match[str]) -> str:
         label, target = m.group(1), m.group(2).strip()
-        if not target or target.startswith(("#", "http://", "https://", "mailto:", "app://")):
+        if not target or target.startswith(("http://", "https://", "mailto:", "app://")):
             return m.group(0)
         rel_part, sep, frag = target.partition("#")
-        if not rel_part:
-            return m.group(0)
         import os as _os
-        resolved = (src_dir / rel_part).resolve()
+        # A dossier carries only some sections, so a same-page anchor points back to the authored page.
+        resolved = (src_dir / (rel_part or path.name)).resolve()
         rebased = Path(_os.path.relpath(resolved, dst_dir)).as_posix()
         return f"[{label}]({rebased}{sep}{frag})"
 
@@ -670,7 +681,7 @@ def render_markdown_dossier(
         f"> **Pipeline Stage:** {stage_code} — {stage_name} | **Dispatch:** `{job['contract']['dispatch']}` | "
         f"**Target Access:** `{job['contract']['target_access']}` | **Enabled (dev):** `{str(job['enabled']).lower()}` | "
         f"**Canonical Contract:** [`docs/operations/{job_id}.md`](../../operations/{job_id}.md) | "
-        f"**PDF Edition:** [`{job_id}.pdf`](../pdf/{job_id}.pdf)",
+        f"**PDF Edition:** {pdf_link(job_id, f'`{job_id}.pdf`', '../pdf')}",
         "",
         "## Job Contract & Epistemic Boundary",
         "",
@@ -2034,7 +2045,7 @@ def render_jobs_readme(
                 f"| `{jid}` | {len(job['steps'])} / {len(topo['tasks'])} | "
                 f"{len(job['contract']['inputs'])} / {len(job['datasets'])} | "
                 f"{len(consumers_map.get(jid, []))} | {mode} | `{str(job['enabled']).lower()}` | "
-                f"[MD](markdown/{jid}.md) | [PDF](pdf/{jid}.pdf) | "
+                f"[MD](markdown/{jid}.md) | {pdf_link(jid, 'PDF', 'pdf')} | "
                 f"[Contract](../operations/{jid}.md) |"
             )
         lines.append("")
@@ -2043,7 +2054,7 @@ def render_jobs_readme(
     if extras:
         lines += ["## Additional Registered Jobs", ""]
         for jid in extras:
-            lines.append(f"- `{jid}` — [MD](markdown/{jid}.md) · [PDF](pdf/{jid}.pdf)")
+            lines.append(f"- `{jid}` — [MD](markdown/{jid}.md) · {pdf_link(jid, 'PDF', 'pdf')}")
         lines.append("")
 
     return "\n".join(lines)
@@ -2154,6 +2165,9 @@ def main(argv: list[str] | None = None) -> int:
 
     OUT_MD_DIR.mkdir(parents=True, exist_ok=True)
     OUT_PDF_DIR.mkdir(parents=True, exist_ok=True)
+
+    if not args.skip_pdf:
+        PDFS_TO_RENDER.update(target_ids)
 
     html_jobs: list[tuple[str, str]] = []
     for jid in target_ids:

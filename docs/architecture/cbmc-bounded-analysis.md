@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_cbmc_analysis", "job_inference_security_review", "job_review_data_indexing", "job_review_package_assembly"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Finding-seeded CBMC bounded analysis
 
@@ -12,8 +12,10 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 
 Use the [CBMC tooling image](../../containers/tools/cbmc/README.md) as a deterministic,
 source-level producer, `job_cbmc_analysis`, after accepted C/C++ compilation and scanner
-evidence, before review indexing and package assembly. The owner selected automatic execution
-on eligible C/C++ targets, within strict budgets. Enabling this job does not authorize an agent
+evidence, before review indexing and package assembly. The job is off in the checked-in recipe
+(`settings.enabled = false`): CBMC reads C and C++98 only and checks unconstrained function-entry
+harnesses. When an operator turns it on, it runs automatically on eligible C/C++ targets, within
+strict budgets. Enabling this job does not authorize an agent
 to launch a review, run live validation or execute a target binary.
 
 The useful question is: **can CBMC exhibit a violation of a selected safety property in the

@@ -4305,7 +4305,7 @@
        }
       }
      ],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-22",
       "sink_class": "path_access",
@@ -4659,7 +4659,7 @@
      "hop_count": 4,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-918",
       "sink_class": "server_side_request",
@@ -4882,7 +4882,7 @@
      "hop_count": 9,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-22",
       "sink_class": "path_access",
@@ -5214,7 +5214,7 @@
      "hop_count": 8,
      "rank": 2,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-918",
       "sink_class": "server_side_request",
@@ -5524,7 +5524,7 @@
      "hop_count": 11,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-89",
       "sink_class": "sql_query",
@@ -5900,7 +5900,7 @@
      "hop_count": 1,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-502",
       "sink_class": "deserialization",
@@ -6056,7 +6056,7 @@
      "hop_count": 7,
      "rank": 1,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-78",
       "sink_class": "command_execution",
@@ -6344,7 +6344,7 @@
      "hop_count": 7,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-470",
       "sink_class": "unsafe_reflection",
@@ -6632,7 +6632,7 @@
      "hop_count": 6,
      "rank": 1,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-918",
       "sink_class": "server_side_request",
@@ -6898,7 +6898,7 @@
      "hop_count": 4,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-78",
       "sink_class": "command_execution",
@@ -7120,7 +7120,7 @@
      "hop_count": 7,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-22",
       "sink_class": "path_access",
@@ -7408,7 +7408,7 @@
      "hop_count": 3,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-117",
       "sink_class": "log_output",
@@ -7608,7 +7608,7 @@
      "hop_count": 8,
      "rank": 0,
      "sanitizers": [],
-     "selection": "shortest-k",
+     "selection": "distinct-routes-shortest-k",
      "sink": {
       "cwe_family": "CWE-22",
       "sink_class": "path_access",

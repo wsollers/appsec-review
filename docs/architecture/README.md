@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 <!-- generated from: document frontmatter by scripts/generate-docs.py; do not edit -->
@@ -58,6 +58,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [Profile-data ingestion](profile-data.md) | scanners and evidence collection | current |
 | [Python and retrieval architecture](python-and-retrieval.md) | runtime interchange | current |
 | [Hosted querying and indexing skills architecture](querying-and-indexing-skills.md) | code intelligence | current |
+| [Reachability core](reachability-core.md) | scanners and evidence collection | current |
 | [Red discovery output contract](red-discovery-output.md) | review inference and guidance | current |
 | [Reporting and metrics](reporting-and-metrics.md) | reporting and metrics | current |
 | [Retrieval surfaces: tools, MCP, review cells, and skills](retrieval-surfaces.md) | code intelligence | current |

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_code_graph_index", "job_cpp_compiled_analysis", "job_inference_security_review", "job_svf_alias_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Operating SVF points-to analysis
 
@@ -29,14 +29,14 @@ All settings are positive integers except `enabled`, and are validated before an
 | --- | --- | --- |
 | `enabled` | `false` | retired/default-disabled; a disabled job is omitted from execution plans |
 | `workers` | 2 | concurrent accepted C/C++ scopes (one container each) |
-| `max_modules_per_scope` | 32 | planned modules analyzed per scope; the rest are a named gap |
+| `max_modules_per_scope` | 4096 | planned modules analyzed per scope; the rest are a named gap |
 | `max_module_bitcode_bytes` | 268435456 (256 MiB) | a larger linked module is `too_large` and is not analyzed |
 | `max_module_output_bytes` | 8388608 (8 MiB) | driver document per module |
 | `max_output_bytes` | 1048576 (1 MiB) | the run result document |
 | `field_limit` | 64 | passed to SVF's field-sensitivity option; the driver emits no `field_limit_collapsed` reason |
-| `max_sites` | 20000 | pointer sites exported per module |
+| `max_sites` | 500000 | pointer sites exported per module |
 | `max_pts_size` | 256 | objects kept per points-to set |
-| `max_indirect_calls` | 20000 | indirect calls exported per module |
+| `max_indirect_calls` | 500000 | indirect calls exported per module |
 | `max_targets_per_call` | 64 | targets kept per indirect call |
 | `max_unmodeled_names` | 64 | unmodeled external names listed per module |
 | `compile_timeout_seconds` | 120 | per compile unit, inside the container |
@@ -96,7 +96,7 @@ scope gap (`tool-svf image unavailable`), never zero points-to records.
   (`llvm-dilocation`) source points. Every record repeats its module's `module_closed_world`
   flag and `open_world_reasons`.
 - Raw plans, compile databases, run/driver documents, execution receipts and stdout/stderr stay
-  under `data/svf/` as protected run artifacts. Module bitcode is removed after analysis; compile
+  under the attempt's `out/svf_alias_raw/<scope-id>/` as protected run artifacts. Module bitcode is removed after analysis; compile
   unit bitcode can remain in scope scratch.
 
 Module failures, missing outcomes and normalization reasons propagate into aggregate gaps.
@@ -162,14 +162,14 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.compile_timeout_seconds` | `120` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.link_timeout_seconds` | `120` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_accessors_per_object` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_indirect_calls` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_indirect_calls` | `500000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_module_bitcode_bytes` | `268435456` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_module_output_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_modules_per_scope` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_modules_per_scope` | `4096` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_objects_per_module` | `5000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_output_bytes` | `1048576` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_pts_size` | `256` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_sites` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_sites` | `500000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_targets_per_call` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_unmodeled_names` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.module_timeout_seconds` | `300` | coverage | positive integer; exact parser/cross-field bounds† |

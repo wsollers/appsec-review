@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_independent_review_club", "job_inference_security_review"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Independent Review Club architecture
 
@@ -55,6 +55,27 @@ issues worker capabilities (`appsec-review/cell-capability/1`) with `scanner_bli
 | Withheld SAST, scanner, and advisory inputs | `job_evidence_collection`, `job_codeql_analysis` SARIF alert shards, `job_clang_static_analysis`, `job_cbmc_analysis`, `job_artifact_security_analysis`, `job_dependency_intelligence` advisory leads, `lead_hints`, answer keys | Excluded from `IndexSelection`; `CellCapability` forbids `observations`, `query_observations`, `query_codeql`, and `asr:tool_observation:` parameters |
 | PII metadata-only anchor (`PiiMetadataRef`) | `job_security_tagging` privacy/data-classification metadata (`entity_id`, `classification_kind`, `category`, `resolving_source_id`) | Carries structural classification, read, and movement metadata only—never personal values, sample payloads, or value hashes; privacy-tag `read_excerpt` calls return metadata-only gaps |
 
+### Files without a single owner
+
+The folder of a first-party file can belong to several components alike, for example to two solutions in one folder. The
+club reviews such a file once, in an area of its own. It is not withheld.
+
+| Case | Component ID of the area |
+| --- | --- |
+| Exactly one readable project file lists the file | `partition:listed-by:<project component id>` |
+| Several projects list it, or none does | `partition:ownership-unresolved:<closest shared folder>` |
+
+- Large areas are split into `:m01`, `:m02` and so on, like all others. A file that is already part of another first-party
+  area, such as a manifest, is not repeated.
+- `shared_boundaries` of the area names the candidate owners as `ownership-unresolved:<id> (<name>)`, and the single
+  listing project as `listed-by:<id> (<name>)`. It names up to 16 and counts the rest. These names do not affect the
+  review order.
+- The club reads the accepted project files as target source. It does not open the tagging documents, because they also
+  hold classes derived from scanner results. A project file that cannot be read is an `input_unavailable` gap.
+- The areas of all other files, with their IDs and evidence, are the same as without these files. The lead's selection
+  prompt lists all open areas, so it does change.
+- `max_areas` limits the whole board. The areas are ranked first, and a `truncated` gap states how many were left out.
+
 ## Roles and information boundaries
 
 Opaque runtime identifiers prevent role or model identity leakage across audit and verification
@@ -92,7 +113,8 @@ next available board area. When `coordination.max_reanalysis_bounces > 0` (`2` i
 non-empty `unresolved` critiques) push priority-0 SAST-blind `ReanalysisTicket`s back for 1-hop
 caller expansion and targeted Lead refinement, short-circuiting on unchanged proposition digests or
 withdrawn claims while recording all bounce actors and critiques in `origin_actor_records` and
-`forbidden_markers`. Any evidence or clarification surfaced through post-seal `team_inbox` or
+`forbidden_markers`. A file that is too large for one turn is cut, between functions where possible, and each part is a
+board item of its own ([`area_slices.py`](../../src/appsec_review/jobs/job_independent_review_club/area_slices.py)). Any evidence or clarification surfaced through post-seal `team_inbox` or
 `cross_team_inbox` turns carries `fact_origin = "collaborative"` (`FactOrigin.COLLABORATIVE`) and
 never overwrites a `SealedObservation`.
 
@@ -177,7 +199,7 @@ state that persisted audit receipts always normalize timestamps to UTC:
 
 | Output / artifact | Schema | Producer step | Consumers | Authority & disposition |
 | --- | --- | --- | --- | --- |
-| Job handoff summary (`handoff.json` payload) | `appsec-review/independent-review-club-handoff/1` | `publication` | `job_inference_security_review`, `job_final_publication_gate`, `smoke_score`, `observability.findings` | Control summary binding all artifact `{path, sha256, size_bytes}` refs and `semantic_settings_sha256` |
+| Job summary (`independent-review-club-handoff.json` in the `club_accounting_and_metrics` output) | `appsec-review/independent-review-club-handoff/1` | `publication` | `job_inference_security_review`, `job_final_publication_gate`, `smoke_score`, `observability.findings` | Control summary binding all artifact `{path, sha256, size_bytes}` refs and `semantic_settings_sha256` |
 | `club_board_and_coverage` | `appsec-review/independent-club-board/1` | `publication` | `job_inference_security_review`, `smoke_score`, `observability.findings` | `PRODUCER_EVIDENCE`, `artifact_only` |
 | `sealed_observations` | `appsec-review/independent-club-observation/1` | `publication` | `observability.findings` operator audit | `PROVISIONAL`, `protected` (`seal_sha256` verified) |
 | Reconciliation records | `appsec-review/independent-club-reconciliation/1` | `publication` | `observability.findings` operator audit | `PROVISIONAL`, `protected` |

@@ -532,6 +532,14 @@ def partition_work(rows: Sequence[Mapping[str, Any]], repository_root, *, max_ba
     }
 
 
+def _may_call(first: Mapping[str, Any], second: Mapping[str, Any]) -> bool:
+    """Whether either record names the other's function; ``prerequisite_binding`` can only accept such a pair."""
+    names = [(record.get("source_subject") or {}).get("name") for record in (first, second)]
+    texts = [record.get("excerpt") for record in (first, second)]
+    return any(isinstance(name, str) and isinstance(text, str) and name in text
+               for name, text in zip(names, reversed(texts)))
+
+
 def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str, Any]],
                            controls: Sequence[Mapping[str, Any]],
                            classifications: Sequence[Mapping[str, Any]],
@@ -548,14 +556,18 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
     row_by_id = {row["row_id"]: row for row in rows}
     control_by_id = {control["control_identity"]: control for control in controls}
     component_by_id = {item["component_id"]: item for item in classifications}
+    by_component: dict[str, list[Mapping[str, Any]]] = {
+        row_by_id[row_id]["component_id"]: [] for row_id in batch["row_ids"]}
+    for item in evidence:
+        if item.get("component_id") in by_component:
+            by_component[item["component_id"]].append(item)
     packages = []
     for row_id in batch["row_ids"]:
         row = row_by_id[row_id]
         control = control_by_id[row["control_identity"]]
         component = component_by_id[row["component_id"]]
-        observations = [dict(item) for item in evidence
-                        if item.get("component_id") == row["component_id"] and
-                        item.get("control_id") in {None, row["control_id"]}]
+        observations = [dict(item) for item in by_component[row["component_id"]]
+                        if item.get("control_id") in {None, row["control_id"]}]
         omitted = max(0, len(observations) - max_evidence)
         observations = observations[:max_evidence]
         package = {
@@ -598,6 +610,8 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
                     key=lambda record: str(record.get("evidence_id", "")),
                 ):
                     for primary in primary_records:
+                        if not _may_call(primary, candidate):
+                            continue
                         try:
                             prerequisite_binding(primary, candidate)
                             prereq_records.append(candidate)

@@ -24,9 +24,10 @@ from __future__ import annotations
 
 from array import array
 from collections import Counter, defaultdict, deque
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, MutableMapping, Sequence
+from contextlib import closing
 from dataclasses import asdict, dataclass
-from functools import lru_cache
+from functools import lru_cache, partial
 import gc
 import hashlib
 import heapq
@@ -51,7 +52,10 @@ from appsec_review.graph.correlate import (
     is_external_sarif_location,
     normalize_sarif_path,
 )
+from appsec_review.graph.contract import SourceClass
+from appsec_review.config.declared_entry_points import DeclaredEntryPoint
 from appsec_review.jobs.artifacts import TREE_SITTER_ACCEPTANCE
+from appsec_review.jobs.job_code_graph_index.build_membership import NOT_COMPILED
 from appsec_review.jobs.job_code_graph_index.cpg_spill import (
     BucketSpill,
     LoggedList,
@@ -60,10 +64,32 @@ from appsec_review.jobs.job_code_graph_index.cpg_spill import (
     SpillArea,
     SpillFile,
     ValueLog,
-    can_read_in_processes,
     decode_record,
     encode_record,
+    no_reader_processes,
     read_in_processes,
+)
+from appsec_review.jobs.job_code_graph_index.declared_entries import (
+    DECLARED_LOCAL_SOURCE,
+    DECLARED_SOURCE,
+    DECLARED_SOURCES,
+    MAX_ENTRIES_PER_NODE,
+    DeclaredResolver,
+    declared_record,
+    declared_strength,
+)
+from appsec_review.jobs.job_code_graph_index.path_selection import (
+    FIRST_SUPPORT_RANK,
+    MAX_CALLS,
+    MAX_FOLDERS,
+    NO_SINK,
+    GroupedEdges,
+    PathGraph,
+    StartFunction,
+    edge_mark,
+    is_support_code,
+    select_paths,
+    sink_distances,
 )
 from appsec_review.observability.spans import PhaseSequence, operation_phase
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
@@ -87,17 +113,18 @@ from appsec_review.retrieval.model import (
     normalize_relative_path,
     sanitize_producer_data,
 )
+from appsec_review.retrieval.source_resolution import read_source_bytes, source_native
 from appsec_review.storage import atomic_json, file_sha256
 
 ALTERNATE_CPG_SCHEMA = "appsec-review/alternate-cpg/1"
 MAX_PATH_STATES = 1024
 MAX_PATH_FRONTIER = 1024
 MAX_TRAVERSAL_EDGES = 16384
-# A build-time search that exceeds the budget above goes on in groups of starts, each with that budget.
-PATH_GROUP_STARTS = 16
-MAX_WIDE_PATH_STATES = 262_144
+# In total, for the further sinks of all start functions when a build has to choose its stored paths.
+MAX_WIDE_PATH_STATES = 1_048_576
 MAX_WIDE_TRAVERSAL_EDGES = 4_194_304
-_PATH_BUDGET_CUTS = frozenset({"work_limit", "frontier_limit", "edge_work_limit"})
+DEFAULT_STORED_PATHS = 2000
+MAX_STORED_PATHS = 5000
 
 SUPPORTED_LANGUAGES: tuple[str, ...] = (
     "cpp",
@@ -485,6 +512,10 @@ _ENTRYPOINT_NAME_RE = re.compile(
     r"^(?:handle|on|serve|dispatch|process|route|api_|endpoint_)[A-Za-z0-9_]*|"
     r"[A-Za-z0-9_]*(?:Handler|Endpoint|Action|Controller|Route|View|Webhook)$)"
 )
+# Names a C or C++ runtime or operating system calls by itself.
+_CPP_PROGRAM_ENTRY_NAMES = frozenset({
+    "main", "wmain", "_tmain", "WinMain", "wWinMain", "_tWinMain", "DllMain", "DriverEntry",
+})
 _ENTRYPOINT_PATH_RE = re.compile(
     r"(?:^|/)(?:routes?|controllers?|handlers?|views?|endpoints?|api|cmd|web|http|rpc|server)(?:/|_|\.|$)",
     re.IGNORECASE,
@@ -495,7 +526,7 @@ _ENTRYPOINT_PATH_RE = re.compile(
 class AlternateCpgSettings:
     enabled: bool = True
     max_hops: int = 10
-    max_precomputed_paths: int = 200
+    max_precomputed_paths: int = DEFAULT_STORED_PATHS
     max_slice_depth: int = 8
 
     @classmethod
@@ -517,9 +548,10 @@ class AlternateCpgSettings:
         max_hops = raw.get("max_hops", 10)
         if isinstance(max_hops, bool) or not isinstance(max_hops, int) or not 1 <= max_hops <= 16:
             raise ValueError("alternate_cpg.max_hops must be an integer between 1 and 16")
-        max_paths = raw.get("max_precomputed_paths", 200)
-        if isinstance(max_paths, bool) or not isinstance(max_paths, int) or not 1 <= max_paths <= 2000:
-            raise ValueError("alternate_cpg.max_precomputed_paths must be an integer between 1 and 2000")
+        max_paths = raw.get("max_precomputed_paths", DEFAULT_STORED_PATHS)
+        if isinstance(max_paths, bool) or not isinstance(max_paths, int) or not 1 <= max_paths <= MAX_STORED_PATHS:
+            raise ValueError("alternate_cpg.max_precomputed_paths must be an integer between 1 and "
+                             f"{MAX_STORED_PATHS}")
         max_slice = raw.get("max_slice_depth", 8)
         if isinstance(max_slice, bool) or not isinstance(max_slice, int) or not 1 <= max_slice <= 16:
             raise ValueError("alternate_cpg.max_slice_depth must be an integer between 1 and 16")
@@ -605,14 +637,19 @@ def _cpg_digest(prefix: str, payload: Mapping[str, Any]) -> str:
     return f"{prefix}:" + hashlib.sha256(canonical_json(payload)).hexdigest()[:24]
 
 
-def _is_fabricated_path_digest(digest: str, *, path: str = "", snapshot: str = "") -> bool:
+@lru_cache(maxsize=32768)
+def _path_digests(path: str, snapshot: str) -> frozenset[str]:
     candidates: set[str] = set()
     for p in (path, _safe_rel_path(path) if path else ""):
         if p and p != "unknown":
             candidates.add(hashlib.sha256(p.encode("utf-8")).hexdigest())
             if snapshot:
                 candidates.add(hashlib.sha256(f"{snapshot}:{p}".encode("utf-8")).hexdigest())
-    return digest in candidates
+    return frozenset(candidates)
+
+
+def _is_fabricated_path_digest(digest: str, *, path: str = "", snapshot: str = "") -> bool:
+    return digest in _path_digests(path, snapshot)
 
 
 def _verified_file_sha256(value: Any, *, path: str = "", snapshot: str = "") -> str | None:
@@ -752,12 +789,18 @@ def _located_entities(
     kinds: Sequence[str] = (),
     where_sql: str = "",
     where_params: Sequence[Any] = (),
+    most_rows: bool = False,
 ) -> Iterable[dict[str, Any]]:
-    """Stream entities with full location provenance in a single SQLite pass per shard."""
+    """Stream entities with full location provenance in a single SQLite pass per shard.
+
+    ``most_rows`` says that the kinds are most of the shard. The table is then read from start to end: finding
+    each row through the index on kinds reads the pages of the table several times. The rows are the same.
+    """
     clauses: list[str] = []
     params: list[Any] = []
     if kinds:
-        clauses.append("e.kind IN (" + ",".join("?" for _ in kinds) + ")")
+        # The plus sign keeps SQLite from using the index on this column.
+        clauses.append(("+" if most_rows else "") + "e.kind IN (" + ",".join("?" for _ in kinds) + ")")
         params.extend(kinds)
     if where_sql:
         clauses.append(f"({where_sql})")
@@ -909,7 +952,13 @@ def classify_syntactic_sink(callee_name: str, language: str = "") -> str | None:
     return None
 
 
-def _is_entrypoint_route_signal(row: Mapping[str, Any]) -> bool:
+def _is_entrypoint_route_signal(row: Mapping[str, Any], language: str = "") -> bool:
+    """Whether a prioritization row or an explicit route makes the function it lies in an entry point.
+
+    In C and C++ the ``ingress`` signals are calls such as ``fgets`` or ``getenv``, and the ``public_api``
+    signals are header declarations. Neither says that input from outside arrives at this function, so
+    there only a route counts. The signals themselves stay in the priority index.
+    """
     kind = row.get("kind")
     payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else row
     if any(
@@ -926,6 +975,12 @@ def _is_entrypoint_route_signal(row: Mapping[str, Any]) -> bool:
         )
     ):
         return True
+    if kind in {"review_signal", "priority_item"}:
+        loc = row.get("location") if isinstance(row.get("location"), Mapping) else payload
+        if (language or canonical_cpg_language(payload.get("language") or row.get("language"),
+                                               str(loc.get("path") or row.get("path") or ""))) == "cpp":
+            return (payload.get("category") in {"route", "entrypoint"}
+                    or payload.get("surface") in {"route", "route_handler", "request_binding"})
     if kind == "review_signal":
         return (
             payload.get("category") in {"ingress", "public_api", "route", "entrypoint"}
@@ -942,10 +997,19 @@ def is_syntactic_entrypoint(
     qualified_name: str = "",
     path: str = "",
     decorators_or_text: str = "",
+    language: str = "",
 ) -> bool:
+    """Whether the declaration alone makes this function an entry point.
+
+    A C or C++ function name says nothing about its callers: ``OpenAction`` or ``MapView`` is as often
+    editor or UI code. There only a program entry name counts. Server handlers get the mark from the
+    entry point facts of ``syntactic_models``, which require server evidence in the source.
+    """
     simple = _simple_symbol(name)
     if not simple:
         return False
+    if canonical_cpg_language(language) == "cpp":
+        return simple in _CPP_PROGRAM_ENTRY_NAMES and "::" not in qualified_name.removeprefix("::")
     if _ENTRYPOINT_NAME_RE.search(simple):
         return True
     if qualified_name and _ENTRYPOINT_NAME_RE.search(qualified_name):
@@ -1267,8 +1331,15 @@ def synthesize_alternate_cpg(
     consume_inputs: bool = False,
     dispositions: SourceDispositions | None = None,
     spill: SpillArea | None = None,
+    uncompiled_files: Collection[str] = frozenset(),
+    declared_entries: Sequence[DeclaredEntryPoint] = (),
+    read_declared_source: Callable[[str], bytes] | None = None,
 ) -> dict[str, Any]:
     """Build the universal Alternate CPG across all 9 target languages.
+
+    A C or C++ function in one of ``uncompiled_files`` (see ``build_membership.uncompiled_files``) is kept,
+    but neither its name nor a route signal makes it an entry point, and neither does an entry of the
+    operator's list. ``declared_entries`` is that list; ``read_declared_source`` returns the bytes of a source file.
 
     With ``spill`` the graph is kept in scratch files and ``nodes``/``edges`` of the result are
     read-only sequences over them, valid while the scratch directory exists. Each source file must
@@ -1401,6 +1472,8 @@ def synthesize_alternate_cpg(
             if qname == name:
                 boundary_by_lang_name[(lang, simple)].append(entry)
 
+    uncompiled_entries: set[str] = set()
+
     def _register_function(
         *,
         name: str,
@@ -1482,9 +1555,11 @@ def synthesize_alternate_cpg(
                     existing["qualified_name"] = qname
                     if not boundary and existing_id not in fns_by_lang_qname[(lang, qname)]:
                         fns_by_lang_qname[(lang, qname)].append(existing_id)
-                if not boundary and node_kind == "function" and is_syntactic_entrypoint(simple, qname, norm_path, decorators_text):
-                    existing["is_entrypoint"] = True
-                    if "syntactic_entrypoint" not in existing["entrypoint_sources"]:
+                if not boundary and node_kind == "function" and is_syntactic_entrypoint(simple, qname, norm_path, decorators_text, lang):
+                    if lang == "cpp" and norm_path in uncompiled_files:
+                        uncompiled_entries.add(existing_id)
+                    else:
+                        existing["is_entrypoint"] = True
                         existing["entrypoint_sources"] = sorted(
                             {*existing["entrypoint_sources"], "syntactic_entrypoint"}
                         )
@@ -1516,8 +1591,11 @@ def synthesize_alternate_cpg(
         ep_flag = (
             not boundary
             and node_kind == "function"
-            and is_syntactic_entrypoint(simple, qname, norm_path, decorators_text)
+            and is_syntactic_entrypoint(simple, qname, norm_path, decorators_text, lang)
         )
+        if ep_flag and lang == "cpp" and norm_path in uncompiled_files:
+            uncompiled_entries.add(fn_id)
+            ep_flag = False
         node = {
             "schema": ALTERNATE_CPG_SCHEMA,
             "record_type": "cpg_node",
@@ -2543,6 +2621,7 @@ def synthesize_alternate_cpg(
 
     semantic_sink_locs: dict[tuple[str, str], set[int]] = defaultdict(set)
     handled_calls: set[str] = set()
+    not_compiled_entries: set[str] = set()
     for fact in codeql_facts:
         _release()
         if not isinstance(fact, Mapping):
@@ -2570,6 +2649,11 @@ def synthesize_alternate_cpg(
         if kind == "entry_point" and fpath != "unknown":
             if not _first_party(fpath):
                 continue
+            ep_id = _cpg_digest("cpg:ep", {"path": fpath, "line": sline, "name": str(fact.get("name") or "entry")})
+            if result_blk.get("build_membership") == NOT_COMPILED:
+                not_compiled_entries.add(ep_id)
+                continue
+            ep_source = "codeql_entry_point" if fact_producer == "codeql" else "syntactic_model_entry_point"
             ep_owner = result_blk.get("enclosing_function") if isinstance(result_blk.get("enclosing_function"), Mapping) else {}
             enc_fn = external_id_to_fn.get(str(ep_owner.get("symbol") or ""))
             if enc_fn is None:
@@ -2589,10 +2673,10 @@ def synthesize_alternate_cpg(
                     evidence=fact_evidence,
                 )
             sclass_ep = str(result_blk.get("source_class") or payload.get("source_class") or "")
-            ep_id = _cpg_digest("cpg:ep", {"path": fpath, "line": sline, "name": str(fact.get("name") or "entry")})
             if ep_id in nodes_by_id:
                 ex_ep = nodes_by_id[ep_id]
                 ex_ep["producers"] = sorted({*ex_ep["producers"], fact_producer})
+                ex_ep["entrypoint_sources"] = sorted({*ex_ep["entrypoint_sources"], ep_source})
                 ex_ep["resolution_tier"] = _merge_tier(ex_ep["producers"])
                 if not ex_ep.get("location") and fact_loc_clean:
                     ex_ep["location"] = fact_loc_clean
@@ -2639,7 +2723,7 @@ def synthesize_alternate_cpg(
                     "defs": [],
                     "uses": [],
                     "is_entrypoint": True,
-                    "entrypoint_sources": ["codeql_entry_point"],
+                    "entrypoint_sources": [ep_source],
                     "sink_class": None,
                     "resolution_tier": _merge_tier([fact_producer]),
                     "producers": [fact_producer],
@@ -2649,7 +2733,7 @@ def synthesize_alternate_cpg(
             if enc_fn:
                 fn_n = nodes_by_id[enc_fn]
                 fn_n["is_entrypoint"] = True
-                fn_n["entrypoint_sources"] = sorted({*fn_n["entrypoint_sources"], "codeql_entry_point"})
+                fn_n["entrypoint_sources"] = sorted({*fn_n["entrypoint_sources"], ep_source})
                 _add_edge(
                     edge_kind="ENTRYPOINT_TO_FN",
                     source_id=ep_id,
@@ -2911,6 +2995,10 @@ def synthesize_alternate_cpg(
                     gaps.append(f"dataflow_unmapped_step: {fid}:{step.get('n')}")
                     prev_fn = None
 
+    not_compiled = sum(1 for ep_id in not_compiled_entries if ep_id not in nodes_by_id)
+    if not_compiled:
+        gaps.append(f"alternate_cpg_entry_points_not_compiled: {not_compiled} tree-sitter entry point(s) in files "
+                    "no scope's build compiled are not entry points of this graph")
     if consume_inputs and isinstance(codeql_facts, list):
         codeql_facts.clear()
 
@@ -3339,6 +3427,12 @@ def synthesize_alternate_cpg(
                 target_fn = cands[0]
         if target_fn is not None:
             fn_n = nodes_by_id[target_fn]
+            if fn_n["language"] == "cpp":
+                if not _is_entrypoint_route_signal(route, "cpp"):
+                    continue
+                if rpath in uncompiled_files or fn_n["path"] in uncompiled_files:
+                    uncompiled_entries.add(target_fn)
+                    continue
             fn_n["is_entrypoint"] = True
             fn_n["entrypoint_sources"] = sorted({*fn_n["entrypoint_sources"], "framework_route"})
             ep_id = _cpg_digest(
@@ -3388,6 +3482,40 @@ def synthesize_alternate_cpg(
                 location=route_loc,
             )
 
+    declared_functions: set[tuple[str, int]] = set()
+    if declared_entries:
+        assert read_declared_source is not None
+        resolver = DeclaredResolver(declared_entries, read_declared_source)
+        named: dict[str, dict[str, list[str]]] = {
+            path: {} for path in resolver.choose_files({path for path, _name in fns_by_path_name if _first_party(path)})}
+        for (path, name), ids in fns_by_path_name.items():
+            if path in named and (functions := [fid for fid in ids if fid in fn_lines]):
+                named[path][name] = functions
+        for found in resolver.definitions(named, fn_lines, lambda fid: str(nodes_by_id[fid]["qualified_name"])):
+            _release()
+            if found.path in uncompiled_files and nodes_by_id[found.node_ids[0]]["language"] == "cpp":
+                if uncompiled_entries.isdisjoint(found.node_ids):
+                    uncompiled_entries.add(found.node_ids[0])
+                continue
+            declared_functions.add((found.path, found.line))
+            record = declared_record(declared_entries[found.entry], found.path, found.line)
+            for fid in found.node_ids:
+                fn_n = nodes_by_id[fid]
+                records = sorted([*fn_n.get("declared_entry_points", ()), record], key=declared_strength)
+                fn_n["is_entrypoint"] = True
+                fn_n["declared_entry_points"] = records[:MAX_ENTRIES_PER_NODE]
+                fn_n["entrypoint_sources"] = sorted(
+                    {*fn_n["entrypoint_sources"]}.difference(DECLARED_SOURCES) | {records[0]["source"]})
+        for gap in resolver.gaps():
+            gaps.append(gap)
+        del named, resolver
+
+    uncompiled_count = sum(not nodes_by_id[fid]["is_entrypoint"] for fid in uncompiled_entries)
+    if uncompiled_count:
+        gaps.append(f"alternate_cpg_entry_functions_not_compiled: {uncompiled_count} function(s) with a program entry "
+                    "name, a route signal or a declared entry point in files no scope's build compiled are not entry "
+                    "points of this graph")
+
     for fid in list(nodes_by_id):
         _release()
         fn_n = nodes_by_id[fid]
@@ -3423,6 +3551,7 @@ def synthesize_alternate_cpg(
                 "producers": list(fn_n["producers"]),
                 "location": fn_ep_loc,
                 "evidence": list(fn_n.get("evidence", ())),
+                **({"declared_entry_points": fn_n["declared_entry_points"]} if "declared_entry_points" in fn_n else {}),
             }
             _add_edge(
                 edge_kind="ENTRYPOINT_TO_FN",
@@ -3810,6 +3939,10 @@ def synthesize_alternate_cpg(
         "syntactic_fallback_edges_count": syntactic_edges,
         "entrypoints_linked": entrypoints_linked,
         "reachable_sink_paths_precomputed": len(precomputed_paths),
+        **({"declared_entry_functions": len(declared_functions),
+            "declared_entry_functions_with_path": len({
+                (path["declared_entry"]["path"], path["declared_entry"]["line"])
+                for path in precomputed_paths if "declared_entry" in path})} if declared_entries else {}),
     }
     cpg_base["resolution_breakdown"] = resolution_breakdown
     return cpg_base
@@ -3875,6 +4008,31 @@ class Candidates(dict[str, str]):
         return list(itertools.islice(self, count))
 
 
+def _remote_function(node: Mapping[str, Any]) -> str | None:
+    """The function that an entry point fact with the source class ``remote`` belongs to."""
+    if node["node_kind"] == "entrypoint" and any(
+            isinstance(ev, Mapping) and (ev.get("result") or {}).get("source_class") == SourceClass.REMOTE
+            for ev in node.get("evidence") or ()):
+        return node.get("function_id")
+    return None
+
+
+def _entry_evidence_rank(node: Mapping[str, Any], remote: bool = False) -> int:
+    """The order in which the starts of stored paths count.
+
+    0 and 1 are functions the operator listed, 2 receives remote input as a tool reports, 3 is another entry point
+    of CodeQL, 4 has other source evidence, 5 only a name match. From ``FIRST_SUPPORT_RANK`` on come those of tools,
+    scripts and tests that are not listed.
+    """
+    sources = {*(node.get("entrypoint_sources") or ())} - {"syntactic_entrypoint"}
+    if DECLARED_SOURCE in sources:
+        return 0
+    if DECLARED_LOCAL_SOURCE in sources:
+        return 1
+    rank = 2 if remote else 3 if "codeql_entry_point" in sources else 4 if sources else 5
+    return rank + is_support_code(str(node.get("path") or "")) * (FIRST_SUPPORT_RANK - 2)
+
+
 class _MappingCpgView:
     """What the traversals below read, over an in-memory CPG document.
 
@@ -3883,9 +4041,15 @@ class _MappingCpgView:
     every later sort is stable and leaves ties in that order.
     """
 
+    # The build's path search takes entry points with source evidence before those known by name only.
+    evidence_first = False
+
     def __init__(self, cpg: Mapping[str, Any], check_deadline: Callable[[], None] | None = None) -> None:
         self.nodes: Mapping[str, Mapping[str, Any]] = {
             str(n["node_id"]): n for n in cpg.get("nodes", ()) if isinstance(n, Mapping)}
+        remote = {_remote_function(n) for n in self.nodes.values()}
+        self._entry_ranks = {nid: _entry_evidence_rank(n, nid in remote) for nid, n in self.nodes.items()
+                             if n.get("is_entrypoint")}
         self._order = sorted(self.nodes, key=lambda nid: _location_order(nid, self.nodes[nid]))
         self._rank = {nid: rank for rank, nid in enumerate(self._order)}
         self._cpg_edges = cpg.get("edges", ())
@@ -3893,6 +4057,20 @@ class _MappingCpgView:
         self._interprocedural: dict[str, dict[str, list[Mapping[str, Any]]]] | None = None
         self._cross_language = False
         self.max_slice_depth = int(cpg.get("max_slice_depth", 16))
+
+    def path_graph(self) -> tuple[PathGraph, Sequence[str], Callable[[int], Mapping[str, Any]]]:
+        """The edges of paths as arrays, the node ID of each position, and the record of each edge."""
+        ids = list(self.nodes)
+        positions = {nid: position for position, nid in enumerate(ids)}
+        records = []
+        sources, targets, marks = array("I"), array("I"), array("B")
+        for source, target, edge in self._edges(INTERPROCEDURAL_EDGE_KINDS):
+            records.append(edge)
+            sources.append(positions[source])
+            targets.append(positions[target])
+            marks.append(_edge_mark(edge, self.nodes[target]))
+        return (PathGraph(len(ids), sources, targets, marks, GroupedEdges(sources, len(ids)),
+                          GroupedEdges(targets, len(ids))), ids, records.__getitem__)
 
     def rank(self, node_id: str) -> int:
         return self._rank[node_id]
@@ -3913,6 +4091,10 @@ class _MappingCpgView:
             if source in self.nodes and target in self.nodes:
                 yield source, target, edge
 
+    def entry_rank(self, node_id: str) -> int:
+        rank = self._entry_ranks.get(node_id)
+        return _entry_evidence_rank(self.nodes[node_id]) if rank is None else rank
+
     def candidates(self, query: str | None, kinds: Collection[str], *, entrypoint_only: bool = False,
                    sink_class: str | None = None, language: str | None = None) -> Candidates:
         found = Candidates()
@@ -3925,6 +4107,8 @@ class _MappingCpgView:
                 node_language = str(node.get("language") or "unknown")
                 if language is None or node_language == language:
                     found[nid] = node_language
+        if entrypoint_only and self.evidence_first:
+            return Candidates(sorted(found.items(), key=lambda item: self._entry_ranks[item[0]]))
         return found
 
     def slice_seeds(self, *, criterion_node_id: str | None, path: str | None, line: int | None,
@@ -3999,7 +4183,8 @@ class _PathNode:
     """The few fields path search reads of a node, readable like the node record itself."""
 
     __slots__ = (
-        "is_entrypoint", "language", "name", "node_kind", "path", "position", "sink_class", "start_line",
+        "declared_entry_points", "is_entrypoint", "language", "name", "node_kind", "path", "position", "sink_class",
+        "start_line",
     )
 
     def __init__(self, node: Mapping[str, Any], position: int) -> None:
@@ -4011,6 +4196,8 @@ class _PathNode:
         self.start_line = node["start_line"]
         self.is_entrypoint = node["is_entrypoint"]
         self.sink_class = node.get("sink_class")
+        if "declared_entry_points" in node:
+            self.declared_entry_points = node["declared_entry_points"]
 
     def __getitem__(self, key: str) -> Any:
         return getattr(self, key)
@@ -4019,32 +4206,27 @@ class _PathNode:
         return getattr(self, key, default)
 
 
+def _edge_mark(edge: Mapping[str, Any], target: Any) -> int:
+    return edge_mark(_TIER_RANK.get(str(edge.get("resolution_tier")), 9),
+                     free=edge["edge_kind"] == "FN_TO_SINK" and target["node_kind"] == "sink")
+
+
 class _SpilledAdjacency:
     """``node id -> interprocedural edges`` in edge order; edge records are read when asked for."""
 
-    def __init__(self, nodes: Mapping[str, _PathNode], ends: array[int], handles: array[int],
-                 read: Callable[[int], dict[str, Any]]) -> None:
-        self._nodes, self._read = nodes, read
-        self._starts = array("Q", bytes(8 * (len(nodes) + 1)))
-        for end in ends:
-            self._starts[end + 1] += 1
-        for position in range(len(nodes)):
-            self._starts[position + 1] += self._starts[position]
-        self._handles = array("Q", bytes(8 * len(handles)))
-        cursor = array("Q", self._starts)
-        for end, handle in zip(ends, handles, strict=True):
-            self._handles[cursor[end]] = handle
-            cursor[end] += 1
+    def __init__(self, nodes: Mapping[str, _PathNode], grouped: GroupedEdges, read: Callable[[int], dict[str, Any]]
+                 ) -> None:
+        self._nodes, self._grouped, self._read = nodes, grouped, read
 
-    def _range(self, node_id: str) -> range:
+    def _numbers(self, node_id: str) -> Sequence[int]:
         node = self._nodes.get(node_id)
-        return range(0) if node is None else range(self._starts[node.position], self._starts[node.position + 1])
+        return () if node is None else self._grouped.at(node.position)
 
     def __contains__(self, node_id: str) -> bool:
-        return len(self._range(node_id)) > 0
+        return len(self._numbers(node_id)) > 0
 
     def get(self, node_id: str, default: Any = None) -> Any:
-        return [self._read(self._handles[slot]) for slot in self._range(node_id)] or default
+        return [self._read(number) for number in self._numbers(node_id)] or default
 
 
 class _SpilledCpgView(_MappingCpgView):
@@ -4056,12 +4238,21 @@ class _SpilledCpgView(_MappingCpgView):
 
     def __init__(self, nodes: SortedRecords, edges: SortedRecords, tiers: dict[str, int]) -> None:
         self.nodes: dict[str, _PathNode] = {}
+        self._entry_ranks = {}
+        remote = set()
         for node_id, _handle, raw in nodes.raw_items():
             if not node_id.startswith("cpg:blk:"):
-                self.nodes[node_id] = _PathNode(decode_record(raw), len(self.nodes))
+                node = decode_record(raw)
+                self.nodes[node_id] = _PathNode(node, len(self.nodes))
+                if node["is_entrypoint"]:
+                    self._entry_ranks[node_id] = _entry_evidence_rank(node)
+                    remote.add(_remote_function(node))
+        for node_id in remote & self._entry_ranks.keys():
+            rank = self._entry_ranks[node_id]
+            self._entry_ranks[node_id] = (2 if 2 < rank < FIRST_SUPPORT_RANK
+                                          else min(rank, FIRST_SUPPORT_RANK))
         self._order = sorted(self.nodes, key=lambda nid: _location_order(nid, self.nodes[nid]))
-        ends = array("I"), array("I")
-        handles = array("Q")
+        sources, targets, marks, handles = array("I"), array("I"), array("B"), array("Q")
         self._cross_language = False
         for _edge_id, handle, raw in edges.raw_items():
             edge = decode_record(raw)
@@ -4070,12 +4261,20 @@ class _SpilledCpgView(_MappingCpgView):
                 continue
             source, target = self.nodes.get(edge["source_id"]), self.nodes.get(edge["target_id"])
             if source is not None and target is not None:
-                ends[0].append(source.position)
-                ends[1].append(target.position)
+                sources.append(source.position)
+                targets.append(target.position)
+                marks.append(_edge_mark(edge, target))
                 handles.append(handle)
                 self._cross_language |= source.language != target.language
-        self._adjacent = {direction: _SpilledAdjacency(self.nodes, end, handles, edges.read)
-                          for direction, end in zip(("forward", "backward"), ends, strict=True)}
+        self._read_edge = lambda number: edges.read(handles[number])
+        count = len(self.nodes)
+        self._path_graph = PathGraph(count, sources, targets, marks, GroupedEdges(sources, count),
+                                     GroupedEdges(targets, count))
+        self._adjacent = {"forward": _SpilledAdjacency(self.nodes, self._path_graph.forward, self._read_edge),
+                          "backward": _SpilledAdjacency(self.nodes, self._path_graph.backward, self._read_edge)}
+
+    def path_graph(self) -> tuple[PathGraph, Sequence[str], Callable[[int], Mapping[str, Any]]]:
+        return self._path_graph, list(self.nodes), self._read_edge
 
     @property
     def cross_language_edge(self) -> bool:
@@ -4301,83 +4500,75 @@ def interprocedural_path_chains(
     return finish(results)
 
 
-def widen_path_chains(
-    view: Any,
-    chains: list[PathChain],
-    *,
-    entrypoint_only: bool,
-    max_hops: int,
-    max_paths: int,
-    stats: dict[str, Any],
-    dispositions: SourceDispositions | None = None,
-) -> list[PathChain]:
-    """Add paths to an all-program search that ran out of its state, edge or queue budget.
+def _start_functions(view: Any, starts: Candidates, distance: bytearray, positions: Mapping[str, int]
+                     ) -> list[StartFunction]:
+    """The starts that reach a sink, one per definition: tools can report one function as several nodes."""
+    nodes_of: dict[tuple[Any, ...], list[str]] = defaultdict(list)
+    for nid, language in starts.items():
+        if distance[positions[nid]] == NO_SINK:
+            continue
+        node = view.nodes[nid]
+        declared = node.get("declared_entry_points")
+        nodes_of[(node["path"], declared[0]["line"]) if declared else
+                 (node["path"], node["start_line"], _simple_symbol(node["name"]) or node["name"], language)].append(nid)
+    found = []
+    for (path, *_rest), node_ids in nodes_of.items():
+        best = min(node_ids, key=lambda nid: view.entry_rank(nid))
+        declared = view.nodes[best].get("declared_entry_points")
+        found.append(StartFunction(
+            tuple(positions[nid] for nid in node_ids), view.entry_rank(best),
+            (declared[0]["sender"] if declared else "", starts[best], *str(path).split("/")[:MAX_FOLDERS])))
+    return found
 
-    One budget shared by every start is spent on the starts alone in a large program. Each language
-    whose search was cut is searched again in small groups of starts, each group with that budget, up
-    to a total. The groups are spread over the program, and each gives one path in turn. ``chains``
-    is what the first search found; it is kept, and a search inside its budget is returned as it is.
+
+def choose_path_chains(view: Any, chains: list[PathChain], *, entrypoint_only: bool, max_hops: int, max_paths: int,
+                       stats: dict[str, Any]) -> list[PathChain]:
+    """The stored paths of a program that one search does not cover (``path_selection``).
+
+    ``chains`` is what that search found. If it found everything it is returned as it is; otherwise it only fills
+    room that is left when each start function has a path to each sink it reaches.
     """
-    if len(chains) >= max_paths or not stats["cuts"].keys() & _PATH_BUDGET_CUTS:
+    if not stats["cuts"].keys() - {"hop_limit"}:
         return chains
     starts = view.candidates(None, {"function"}, entrypoint_only=entrypoint_only)
     targets = view.candidates(None, {"sink"})
-    languages: list[str | None] = [None]
-    if not view.cross_language_edge and "unknown" not in starts.languages():
-        languages = sorted((starts.languages().keys() & targets.languages().keys()) - {"unknown"}) or [None]
-    cuts: Counter[str] = Counter()
-    wide: list[str | None] = []
-    for language in languages:
-        own: dict[str, Any] = stats
-        if len(languages) > 1:
-            own = {}
-            interprocedural_path_chains(
-                view, source=None, sink=None, sink_class=None, entrypoint_only=entrypoint_only, language=language,
-                max_hops=max_hops, max_paths=max_paths, stats=own, dispositions=dispositions)
-        if own["cuts"].keys() & _PATH_BUDGET_CUTS:
-            wide.append(language)
-        else:
-            cuts.update(own["cuts"])
+    graph, ids, edge_at = view.path_graph()
+    positions = dict(zip(ids, range(len(ids)), strict=True))
+    sinks = [positions[nid] for nid in targets]
+    distance = sink_distances(graph, sinks)
+    chosen = select_paths(graph, _start_functions(view, starts, distance, positions), sinks, distance,
+                          max_hops=max_hops, max_paths=max_paths, states=MAX_WIDE_PATH_STATES,
+                          states_each=MAX_PATH_STATES, edges=MAX_WIDE_TRAVERSAL_EDGES)
+    results: list[PathChain] = []
+    for path in chosen.paths:
+        edges = tuple(edge_at(number) for number in path.edges)
+        results.append((tuple(ids[position] for position in path.positions), edges,
+                        tuple(str(edge["edge_id"]) for edge in edges)))
+    seen = {signature for _nodes, _edges, signature in results}
+    results += [chain for chain in chains if chain[2] not in seen][:max_paths - len(results)]
 
-    results = list(chains)
-    seen = {signature for _nodes, _edges, signature in chains}
-    unfollowed: list[str] = []
-    for index, language in enumerate(wide):
-        own_starts, own_targets = starts, targets
-        if language is not None:
-            own_starts, own_targets = (
-                Candidates((nid, value) for nid, value in candidates.items() if value == language)
-                for candidates in (starts, targets))
-        seeds = [nid for nid in own_starts if view.has_interprocedural(nid, "forward")]
-        if not seeds:
-            unfollowed.append(f"alternate_cpg_paths_not_followed: {language or 'all languages'}: "
-                              f"no call or flow edge leaves any of {len(own_starts)} start functions")
-            continue
-        room = -(-(max_paths - len(results)) // (len(wide) - index))
-        states = stats["visited_states"] + MAX_WIDE_PATH_STATES // len(wide)
-        edges = stats["inspected_edges"] + MAX_WIDE_TRAVERSAL_EDGES // len(wide)
-        group_count = -(-len(seeds) // PATH_GROUP_STARTS)
-        found: list[list[PathChain]] = []
-        steps: dict[str, list[Mapping[str, Any]]] = {}
-        for group in range(group_count):
-            spent = stats["visited_states"] >= states or stats["inspected_edges"] >= edges
-            if spent or len(found) >= room:
-                cuts["frontier_limit" if spent else "path_limit"] += sum(
-                    len(range(rest, len(seeds), group_count)) for rest in range(group, group_count))
-                break
-            if len(steps) > MAX_PATH_STATES:
-                steps.clear()
-            paths = _search_paths(
-                view, seeds[group::group_count], "forward", starts=own_starts, targets=own_targets, max_hops=max_hops,
-                max_paths=room, steps=steps, seen_signatures=seen, stats=stats, cuts=cuts,
-                check_deadline=None, dispositions=dispositions)
-            if paths:
-                found.append(paths)
-        in_turn = [path for turn in itertools.zip_longest(*found) for path in turn if path is not None]
-        results.extend(in_turn[:room])
-        if len(in_turn) > room:
-            cuts["path_limit"] += len(in_turn) - room
-    stats.update(cuts=dict(cuts), truncated=bool(cuts or unfollowed), gaps=[*_path_gaps(cuts), *unfollowed])
+    languages = starts.languages()
+    reaching = {starts[nid] for nid in starts if view.has_interprocedural(nid, "forward")}
+    if view.cross_language_edge:
+        silent = [] if reaching else [("all languages", len(starts))]
+    else:
+        silent = [(language, languages[language])
+                  for language in sorted((languages.keys() & targets.languages().keys()) - reaching)]
+    texts = {
+        "start_path_limit": (chosen.unstored, "reach a sink but have no stored path, because at most "
+                                              f"{max_paths} paths are stored"),
+        "path_limit": (chosen.partly_stored, "reach further sinks without a stored path to them, because at most "
+                                             f"{max_paths} paths are stored"),
+        "work_limit": (chosen.stopped, "may reach further sinks, but the search for those stopped at its work limit"),
+        "hop_limit": (chosen.too_far, f"reach a sink only through more than {min(max_hops, MAX_CALLS)} calls"),
+    }
+    cuts = {kind: count for kind, (count, _text) in texts.items() if count}
+    gaps = [f"alternate_cpg_{kind}: {count} start function(s) {texts[kind][1]}" for kind, count in sorted(cuts.items())]
+    gaps += [f"alternate_cpg_paths_not_followed: {language}: no call or flow edge leaves any of {count} start functions"
+             for language, count in silent]
+    stats.update(visited_states=stats["visited_states"] + chosen.visited,
+                 inspected_edges=stats["inspected_edges"] + chosen.inspected,
+                 cuts=cuts, truncated=bool(gaps), gaps=gaps)
     return results
 
 
@@ -4442,6 +4633,7 @@ def interprocedural_path_record(nodes: Mapping[str, Mapping[str, Any]], node_cha
         "guard_dominators": doms_out,
         "hops": hops_out,
         "exact": all(bool(edge.get("exact")) for edge in edge_chain),
+        **({"declared_entry": start_node["declared_entry_points"][0]} if start_node.get("declared_entry_points") else {}),
     }
 
 
@@ -4463,21 +4655,23 @@ def find_interprocedural_paths(
 ) -> list[dict[str, Any]]:
     """Deterministic, cycle-safe bounded inter-procedural call+dataflow path finder.
 
-    ``wide`` lets a search without a source or sink that exceeded its budget continue in groups of
-    starts (:func:`widen_path_chains`). Interactive lookups keep the single budget.
+    ``wide`` is the search for the stored paths of a build, without a source or sink. When it does not
+    find everything within its budget, :func:`choose_path_chains` gives each start function its part.
+    Interactive lookups keep the single budget and location order.
     """
     if view is None:
         view = _MappingCpgView(cpg, check_deadline)
     if wide and (source, sink, sink_class, language, check_deadline) != (None,) * 5:
         raise ValueError("a wide path search covers the whole program")
+    view.evidence_first = wide
     stats = diagnostics if diagnostics is not None else {}
     chains = interprocedural_path_chains(
         view, source=source, sink=sink, sink_class=sink_class, entrypoint_only=entrypoint_only,
         language=language, max_hops=max_hops, max_paths=max_paths, stats=stats,
         check_deadline=check_deadline, dispositions=dispositions)
     if wide:
-        chains = widen_path_chains(view, chains, entrypoint_only=entrypoint_only, max_hops=max_hops,
-                                   max_paths=max_paths, stats=stats, dispositions=dispositions)
+        chains = choose_path_chains(view, chains, entrypoint_only=entrypoint_only, max_hops=max_hops,
+                                    max_paths=max_paths, stats=stats)
     return [interprocedural_path_record(view.nodes, *chain) for chain in chains]
 
 
@@ -4946,9 +5140,19 @@ def _add_ast_function(entry: dict[str, Any], row: Mapping[str, Any], fpath: str,
             entry[list_key].append({**item, "function_id": fn_id, "path": fpath, "language": flang})
 
 
-# Processes that read analysis shards at the same time, and the shard size that is worth starting them for.
+# Processes that read analysis shards at the same time, and the shard size that is worth starting them for:
+# a new process first imports this package, which takes seconds; one process reads this much in about that time.
 _SHARD_READERS = 4
-_PARALLEL_READ_BYTES = 64 * 1024 * 1024
+_PARALLEL_READ_BYTES = 512 * 1024 * 1024
+# The same for the records of the finished graph: how many one process writes before others have started, and
+# how many of them one batch holds, which is about a quarter of a second of work. A batch also ends at
+# ``_BATCH_BYTES``, so that large records do not make a large batch.
+_PARALLEL_NODES = 20_000
+_PARALLEL_EDGES = 200_000
+_PARALLEL_GROUPED_EDGES = 60_000
+_NODE_BATCH = 1024
+_EDGE_BATCH = 8192
+_BATCH_BYTES = 8 * 1024 * 1024
 
 
 class _TreeSitterFiles(Sequence[dict[str, Any]]):
@@ -5098,7 +5302,7 @@ def _tree_sitter_ast_rows(
     ast_params = (*native_types, *_RELEVANT_AST_NTYPES)
     seen: set[str] = set()
     for ent in _located_entities(
-        ShardSet(run_root, [shard]), kinds=("ast_node",), where_sql=ast_where, where_params=ast_params
+        ShardSet(run_root, [shard]), kinds=("ast_node",), where_sql=ast_where, where_params=ast_params, most_rows=True
     ):
         payload = ent.get("payload") if isinstance(ent.get("payload"), Mapping) else {}
         loc = ent.get("location") if isinstance(ent.get("location"), Mapping) else {}
@@ -5175,6 +5379,23 @@ def _shard_bytes(run_root: Path, shard: Mapping[str, Any]) -> int:
         return 0
 
 
+def _shard_readers(run_root: Path, shards: Sequence[Mapping[str, Any]], spill: SpillArea | None) -> int:
+    """How many processes read the analysis shards; the pipeline log gets the count and the reason."""
+    total = sum(_shard_bytes(run_root, shard) for shard in shards)
+    if spill is None:
+        reason: str | None = "there is no scratch space for several readers"
+    elif len(shards) < 2:
+        reason = "there are fewer than two shards"
+    elif total < _PARALLEL_READ_BYTES:
+        reason = f"{total >> 20} MiB of shards are read before more processes would have started"
+    else:
+        reason = no_reader_processes()
+    if reason is not None:
+        return host_sizing.one_worker("shard-readers", host_sizing.READER_PROCESSES, len(shards), reason)
+    return host_sizing.workers("shard-readers", host_sizing.READER_PROCESSES, len(shards),
+                               fixed=min(_SHARD_READERS, os.cpu_count() or 1))
+
+
 def _extract_tree_sitter_files(
     run_root: Path,
     ts_shards: Sequence[Mapping[str, Any]],
@@ -5202,19 +5423,12 @@ def _extract_tree_sitter_files(
     # 2. Enrich / fallback from accepted job_tree_sitter_ast SQLite analysis shards.
     if ts_shards:
         shard_set = ShardSet(run_root, [s for s in ts_shards if not str(s.get("shard_id", "")).startswith("tree-sitter-coverage-")])
-
-        def read(shard: Mapping[str, Any]) -> Iterator[str | tuple[str, bool, Any]]:
-            return _tree_sitter_ast_rows(run_root, shard, target_snapshot=target_snapshot,
-                                         dispositions=dispositions, encoded=spill is not None)
-
+        read = partial(_tree_sitter_ast_rows, run_root, target_snapshot=target_snapshot,
+                       dispositions=dispositions, encoded=spill is not None)
         rows: Iterator[str | tuple[str, bool, Any]]
-        workers = 1
-        if (spill is not None and len(shard_set.shards) > 1 and can_read_in_processes()
-                and sum(_shard_bytes(run_root, shard) for shard in shard_set.shards) >= _PARALLEL_READ_BYTES):
-            workers = host_sizing.workers("shard-readers", host_sizing.READER_PROCESSES, len(shard_set.shards),
-                                          fixed=min(_SHARD_READERS, os.cpu_count() or 1))
+        workers = _shard_readers(run_root, shard_set.shards, spill)
         if spill is not None and workers > 1:
-            rows = read_in_processes(read, shard_set.shards, spill, workers=workers)
+            rows = read_in_processes(read, shard_set.shards, spill, workers=workers, pool="shard-readers")
         else:
             rows = itertools.chain.from_iterable(map(read, shard_set.shards))
         for row in rows:
@@ -5236,6 +5450,9 @@ def build_run_alternate_cpg(
     settings: AlternateCpgSettings | None = None,
     dispositions: SourceDispositions | None = None,
     spill: SpillArea | None = None,
+    uncompiled_files: Collection[str] = frozenset(),
+    declared_entries: Sequence[DeclaredEntryPoint] = (),
+    target_root: Path | None = None,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """Harvest accepted shards from a run and synthesize the universal Alternate CPG.
 
@@ -5265,6 +5482,7 @@ def build_run_alternate_cpg(
     ]
     gaps: list[str] = []
     file_shas: dict[str, str] = {}
+    sources: dict[str, Mapping[str, Any]] = {}
     input_file = None if spill is None else spill.file()
     symbol_decls, clangd_syms, clangd_rels, sarif_obs, routes, cql_facts, cql_rels = (
         [] if input_file is None else LoggedList(input_file) for _ in range(7)
@@ -5304,6 +5522,8 @@ def build_run_alternate_cpg(
                     loc.get("path") or sf.get("name"),
                     loc.get("file_sha256") or (sf.get("payload") or {}).get("sha256"),
                 )
+                if declared_entries and loc.get("path") and loc.get("file_sha256"):
+                    sources[_safe_rel_path(loc["path"])] = loc
             symbol_decls.extend(_located_entities(cat_set, kinds=("symbol",)))
 
         if clangd_shards:
@@ -5346,6 +5566,16 @@ def build_run_alternate_cpg(
         for row in rows:
             loc = row.get("location") or {}
             _record_verified_sha(loc.get("path"), loc.get("file_sha256"))
+            if declared_entries and loc.get("path") and loc.get("file_sha256"):
+                sources.setdefault(_safe_rel_path(loc["path"]), loc)
+
+    def _read_source(path: str) -> bytes:
+        if target_root is None:
+            raise ValueError("the job has no target root")
+        loc = sources[path]
+        return read_source_bytes(run_root, target_root, target_snapshot=target_snapshot, path=loc["path"],
+                                 sha256=loc["file_sha256"], native=source_native(loc.get("producer_location") or {}))
+
     def _recorded_files(files: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
         # Each pass over the files parses them again, so identities are recorded on the way to synthesis.
         for file in files:
@@ -5376,6 +5606,9 @@ def build_run_alternate_cpg(
             consume_inputs=True,
             dispositions=dispositions,
             spill=spill,
+            uncompiled_files=uncompiled_files,
+            declared_entries=declared_entries,
+            read_declared_source=_read_source,
         )
     if input_file is not None:
         input_file.close()
@@ -5408,6 +5641,12 @@ def _attempt_segment(run_root: Path, unit_root: Path, attempt_id: str | None) ->
 _RETRIEVAL_CANONICAL_ENCODER = json.JSONEncoder(
     sort_keys=True, separators=(",", ":"), ensure_ascii=False,
 )
+# What :func:`sanitize_producer_data` keeps of a string, of a list and of an object.
+_INDEXED_TEXT = 8192
+_INDEXED_ITEMS = 500
+_INDEXED_KEYS = 200
+# JSON text escapes control characters, so these two occur in it only as separators.
+_MARKED_JSON_ENCODER = json.JSONEncoder(sort_keys=True, separators=("\0", "\1"))
 _MALLOC_TRIM_FN: Callable[[int], Any] | None = None
 _MALLOC_TRIM_RESOLVED = False
 
@@ -5507,17 +5746,15 @@ def _canonical_json_sha256(value: Any) -> str:
     return digest.hexdigest()
 
 
-def _atomic_jsonl(path: Path, records: Iterable[Mapping[str, Any]]) -> str:
-    """Stream JSONL lines atomically without overwriting conflicting existing bytes."""
+def _atomic_jsonl(path: Path, lines: Iterable[bytes]) -> str:
+    """Stream encoded JSONL lines atomically without overwriting conflicting existing bytes."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256()
     descriptor, temporary = tempfile.mkstemp(prefix=f".tmp-{uuid.uuid4().hex}-", dir=path.parent)
     try:
         with os.fdopen(descriptor, "wb") as stream:
-            for item in records:
-                obj = item if type(item) is dict else dict(item)
-                encoded = (json.dumps(obj, sort_keys=True) + "\n").encode("utf-8")
+            for encoded in lines:
                 digest.update(encoded)
                 stream.write(encoded)
             stream.flush()
@@ -5563,6 +5800,350 @@ def _first_per_key(spill: BucketSpill, file: SpillFile) -> Iterator[Any]:
             previous = key
             yield decode_record(raw)
     file.close()
+
+
+def _kept_whole(encoded: str) -> bool:
+    """Whether the index stores this text without cutting or redacting it."""
+    return len(encoded) <= _INDEXED_TEXT and sanitize_producer_data(encoded) == encoded
+
+
+def _record_payload(
+    name: str, record: Any, encoded: str, label: str, gaps: _UniqueGaps | list[str], *, path_hint: str | None = None,
+) -> dict[str, Any]:
+    """The payload entry for ``record``, whose compact JSON with sorted keys is ``encoded``."""
+    if _kept_whole(encoded):
+        return {name + "_json": encoded}
+    return _bounded_payload(name, record, label, gaps, path_hint=path_hint)[0]
+
+
+def _bounded_payload(
+    name: str, record: Any, label: str, gaps: _UniqueGaps | list[str], *, path_hint: str | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """The payload entry for a record that does not fit as one string, and whether it lost anything."""
+    # An opaque JSON string is subject to the index's string limit/redaction. Use
+    # structured producer data rather than storing truncated, unparseable JSON.
+    bounded = sanitize_producer_data({name: record})[name]
+    limited = bounded != record
+    if limited:
+        site_txt = (
+            f"{path_hint} ({label})"
+            if path_hint and path_hint != "unknown"
+            else label
+        )
+        gaps.append(f"alternate_cpg_projection_limited: {site_txt}")
+        for item in bounded if isinstance(bounded, list) else [bounded]:
+            if isinstance(item, dict) and "exact" in item:
+                item["exact"] = False
+    return {name: bounded}, limited
+
+
+def _json_forms(record: Any) -> tuple[str, bytes]:
+    """``record`` with sorted keys, encoded once: as compact JSON, and as a line of a JSONL file."""
+    marked = _MARKED_JSON_ENCODER.encode(record)
+    line = marked.replace("\0", ", ").replace("\1", ": ") + "\n"
+    return marked.replace("\0", ",").replace("\1", ":"), line.encode("utf-8")
+
+
+def _node_key(node_id: str) -> bytes:
+    return hashlib.blake2b(node_id.encode("utf-8"), digest_size=16).digest()
+
+
+def _own_record(item: Any) -> dict[str, Any]:
+    """A record to change: from the scratch file of the build, or a copy of the caller's."""
+    return decode_record(item) if isinstance(item, bytes) else dict(item)
+
+
+def _enriched_node(
+    n: dict[str, Any], snapshot: str, shas: Mapping[str, str], cpg_settings: Mapping[str, Any], gaps: list[str],
+) -> tuple[bytes, EntityKind, str, bytes]:
+    """The JSONL line of a node, its kind, and the key and encoded record of its entity."""
+    ekind = _NODE_ENTITY_KIND.get(str(n["node_kind"]), EntityKind.AST_NODE)
+    lid = LogicalIdentity.derive(ekind, snapshot, {"cpg_node_id": str(n["node_id"])})
+    n["logical_id"] = lid.value
+
+    npath = str(n.get("path") or "unknown")
+    loc_obj: SourceLocation | None = None
+    if npath != "unknown":
+        try:
+            rel_p = normalize_relative_path(npath)
+            original = n.get("location") if isinstance(n.get("location"), Mapping) else {}
+            orig_sha = _verified_file_sha256(
+                original.get("file_sha256"), path=rel_p, snapshot=snapshot
+            )
+            cat_sha = _verified_file_sha256(
+                shas.get(rel_p), path=rel_p, snapshot=snapshot
+            )
+            if orig_sha and cat_sha and orig_sha != cat_sha:
+                raise IntegrityError(f"alternate CPG conflicting source identity: {rel_p}")
+            fsha = orig_sha or cat_sha
+            if not fsha:
+                raise ValueError("source_identity_unavailable")
+            sline = max(1, int(n.get("start_line") or 1))
+            eline = max(sline, int(n.get("end_line") or sline))
+            location_data: dict[str, Any] = dict(
+                target_snapshot=snapshot,
+                path=rel_p,
+                file_sha256=fsha,
+                start_byte=0,
+                end_byte=0,
+                start_line=sline,
+                end_line=eline,
+                start_column=1,
+                end_column=1,
+                producer_location={"node_id": str(n["node_id"])},
+                mapping_method="alternate-cpg-line-only",
+                confidence=0.5,
+                ambiguous=True,
+            )
+            has_byte_span = False
+            if original:
+                norm_orig = _source_location(original)
+                osb = norm_orig.get("start_byte")
+                oeb = norm_orig.get("end_byte")
+                if (
+                    isinstance(osb, int) and not isinstance(osb, bool)
+                    and isinstance(oeb, int) and not isinstance(oeb, bool)
+                    and 0 <= osb <= oeb
+                ):
+                    has_byte_span = oeb > osb or "start_byte" in original
+                    location_data["start_byte"] = osb
+                    location_data["end_byte"] = oeb
+                for k in ("start_line", "end_line", "start_column", "end_column"):
+                    val = norm_orig.get(k)
+                    if isinstance(val, int) and not isinstance(val, bool) and val >= 1:
+                        location_data[k] = val
+                if isinstance(norm_orig.get("producer_location"), Mapping):
+                    location_data["producer_location"] = dict(norm_orig["producer_location"])
+                if isinstance(norm_orig.get("mapping_method"), str) and norm_orig["mapping_method"]:
+                    location_data["mapping_method"] = norm_orig["mapping_method"]
+                conf_v = norm_orig.get("confidence")
+                if isinstance(conf_v, (int, float)) and not isinstance(conf_v, bool):
+                    location_data["confidence"] = float(conf_v)
+                if "ambiguous" in norm_orig:
+                    location_data["ambiguous"] = bool(norm_orig["ambiguous"])
+            loc_obj = SourceLocation(**location_data)
+            if not has_byte_span:
+                gaps.append(f"source_span_unavailable: {npath}:{sline}: line-only alternate projection")
+        except ValueError as exc:
+            loc_obj = None
+            gaps.append(f"source_identity_unavailable: {npath}:{n.get('start_line')}: {exc}")
+
+    encoded, line = _json_forms(n)
+    node_payload = _record_payload("cpg_node", n, encoded, str(n["node_id"]), gaps, path_hint=npath)
+    payload = {
+        "schema": ALTERNATE_CPG_SCHEMA,
+        "cpg_record": "cpg_node",
+        "node_id": n["node_id"],
+        "node_kind": n["node_kind"],
+        "language": n["language"],
+        "path": npath,
+        "file_path": npath,
+        "start_line": n["start_line"],
+        "end_line": n["end_line"],
+        "function_id": n.get("function_id"),
+        "block_kind": n.get("block_kind"),
+        "guard_polarity": n.get("guard_polarity"),
+        "sink_class": n.get("sink_class"),
+        "is_entrypoint": n.get("is_entrypoint", False),
+        "resolution_tier": n["resolution_tier"],
+        **node_payload,
+        "cpg_settings": cpg_settings,
+    }
+    search_text = f"{n['node_kind']} {n['name']} {n.get('qualified_name', '')} {n['language']} {npath}"
+    record = EntityRecord(
+        identity=lid,
+        native_id=str(n["node_id"]),
+        name=str(n["name"]),
+        text=search_text[:512],
+        payload=_CompressedOneShotMapping(payload),
+        location=loc_obj,
+    )
+    return line, ekind, lid.value, encode_record(record)
+
+
+def _node_batch(
+    snapshot: str, shas: Mapping[str, str], cpg_settings: Mapping[str, Any], batch: Sequence[Any],
+) -> Iterator[tuple[bytes, list[tuple[bytes, EntityKind]], list[tuple[str, bytes]], list[str]]]:
+    """The lines, kinds, entities and gaps of some nodes. Uses nothing else, so any process can do it."""
+    lines, kinds, entities = [], [], []
+    gaps: list[str] = []
+    for item in batch:
+        n = _own_record(item)
+        line, kind, key, record = _enriched_node(n, snapshot, shas, cpg_settings, gaps)
+        lines.append(line)
+        kinds.append((_node_key(str(n["node_id"])), kind))
+        entities.append((key, record))
+    yield b"".join(lines), kinds, entities, gaps
+
+
+@lru_cache(maxsize=65536)
+def _node_identity(kind: EntityKind, snapshot: str, node_id: str) -> str:
+    return LogicalIdentity.derive(kind, snapshot, {"cpg_node_id": node_id}).value
+
+
+def _edge_batch(
+    snapshot: str, batch: Sequence[tuple[Any, EntityKind | None, EntityKind | None]],
+) -> Iterator[tuple[list[bytes], list[tuple[str, bytes]]]]:
+    """The lines of some edges, and the group and record of those between two known nodes, given their kinds."""
+    lines, grouped = [], []
+    for item, source_kind, target_kind in batch:
+        edge = _own_record(item)
+        encoded, line = _json_forms(edge)
+        lines.append(line)
+        if source_kind is not None and target_kind is not None:
+            source = _node_identity(source_kind, snapshot, str(edge["source_id"]))
+            target = _node_identity(target_kind, snapshot, str(edge["target_id"]))
+            rkind = _EDGE_RELATION_KIND.get(str(edge["edge_kind"]), RelationKind.FLOWS_TO)
+            grouped.append((f"{rkind.value}\0{source}\0{target}", encode_record(tuple(_grouped_edge(edge, encoded)))))
+    yield lines, grouped
+
+
+class _GroupedEdge(NamedTuple):
+    """What the relation of a group needs to know of one edge, so that its JSON is seldom decoded."""
+
+    edge_id: str
+    edge_kind: Any
+    tier: str
+    disputed: bool
+    exact: bool
+    confidence: float
+    path: str | None
+    encoded: str
+    # The same with its keys in their first order, for an edge that may lose keys to the index's limit.
+    many_keys: str | None
+
+
+def _grouped_edge(edge: Mapping[str, Any], encoded: str) -> _GroupedEdge:
+    confidence = 1.0
+    for evidence in edge.get("evidence") or ():
+        if isinstance(evidence, Mapping):
+            value = evidence.get("confidence")
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                confidence = min(confidence, max(0.0, float(value)))
+    path = edge.get("path")
+    return _GroupedEdge(
+        str(edge["edge_id"]), edge["edge_kind"], str(edge["resolution_tier"]), _edge_is_disputed(edge),
+        bool(edge.get("exact")), confidence, str(path) if path and path != "unknown" else None, encoded,
+        json.dumps(edge, separators=(",", ":")) if encoded.count('":') > _INDEXED_KEYS else None,
+    )
+
+
+def _group_relation(group_key: str, records: Sequence[bytes], gaps: list[str]) -> RelationRecord:
+    """The relation for all edges of one kind between two nodes."""
+    kind, source, target = group_key.split("\0")
+    edges = sorted((_GroupedEdge(*decode_record(raw)) for raw in records), key=lambda edge: edge.edge_id)
+    disputed = any(edge.disputed for edge in edges)
+    confidence = min(1.0, *(edge.confidence for edge in edges))
+    limited = False
+    encoded = ""
+    if sum(len(edge.encoded) + 1 for edge in edges) + 1 <= _INDEXED_TEXT:
+        encoded = "[" + ",".join(edge.encoded for edge in edges) + "]"
+    if encoded and _kept_whole(encoded):
+        edge_payload: dict[str, Any] = {"cpg_edges_json": encoded}
+    else:
+        # The index keeps the first items of a list; one more is enough to see that some are left out.
+        shown = [json.loads(edge.many_keys or edge.encoded) for edge in edges[:_INDEXED_ITEMS + 1]]
+        edge_payload, limited = _bounded_payload(
+            "cpg_edges", shown, f"{source}->{target}", gaps,
+            path_hint=next((edge.path for edge in edges if edge.path is not None), None))
+    exact = not limited and not disputed and all(edge.exact for edge in edges)
+    payload: dict[str, Any] = {
+        "schema": ALTERNATE_CPG_SCHEMA,
+        "cpg_edge_kind": edges[0].edge_kind,
+        "resolution_tier": min((edge.tier for edge in edges), key=lambda tier: _TIER_RANK.get(tier, 9)),
+        **edge_payload,
+    }
+    if disputed:
+        payload["disputed"] = True
+    if exact:
+        most, ambiguity = 0.95, None
+    elif disputed:
+        most = 0.50
+        ambiguity = "disputed_call_evidence: conflicting producer targets or cross-check disagreement; context only"
+    else:
+        most, ambiguity = 0.70, "alternate_context_only: inexact, disputed, or unverified projection"
+    return RelationRecord(
+        kind=RelationKind(kind),
+        source_id=source,
+        target_id=target,
+        exact=exact,
+        confidence=min(most, confidence),
+        ambiguity=ambiguity,
+        payload=_CompressedOneShotMapping(payload),
+    )
+
+
+def _group_batch(batch: Sequence[tuple[str, Sequence[bytes]]]) -> Iterator[tuple[list[tuple[str, bytes]], list[str]]]:
+    """The identities, encoded relations and gaps of some groups of edges."""
+    relations = []
+    gaps: list[str] = []
+    for group_key, records in batch:
+        relation = _group_relation(group_key, records, gaps)
+        relations.append((relation.relation_id, encode_record(relation)))
+    yield relations, gaps
+
+
+def _group_batches(entries: Iterable[tuple[str, int, bytes]]) -> Iterator[list[tuple[str, list[bytes]]]]:
+    """Whole groups, in lists that end by the number and size of their edges: groups are very uneven."""
+    batch: list[tuple[str, list[bytes]]] = []
+    count = held = 0
+    for group_key, group in groupby(entries, key=lambda entry: entry[0]):
+        records = [raw for _key, _handle, raw in group]
+        batch.append((group_key, records))
+        count += len(records)
+        held += sum(map(len, records))
+        if count >= _EDGE_BATCH or held >= _BATCH_BYTES:
+            yield batch
+            batch, count, held = [], 0, 0
+    if batch:
+        yield batch
+
+
+def _raw_records(records: Any, consume: bool) -> Iterator[Any]:
+    """Like :func:`_drain`, but records of the scratch file stay encoded."""
+    if isinstance(records, SortedRecords):
+        return (raw for _key, _handle, raw in records.raw_items())
+    return _drain(records, consume)
+
+
+def _record_writers(pool: str, count: int, on_disk: bool, enough: int, batch: int) -> int:
+    """How many processes prepare the records; the pipeline log gets the count and the reason."""
+    batches = -(-count // batch)
+    if not on_disk:
+        reason: str | None = "the graph is held in memory"
+    elif count < enough:
+        reason = f"{count} records are written before more processes would have started"
+    else:
+        reason = no_reader_processes()
+    if reason is not None:
+        return host_sizing.one_worker(pool, host_sizing.READER_PROCESSES, batches, reason)
+    return host_sizing.workers(pool, host_sizing.READER_PROCESSES, batches,
+                               fixed=min(_SHARD_READERS, os.cpu_count() or 1))
+
+
+def _batches(items: Iterable[Any], most: int) -> Iterator[list[Any]]:
+    """The items in lists of ``most``, or fewer when their encoded records are large."""
+    batch: list[Any] = []
+    held = 0
+    for item in items:
+        batch.append(item)
+        raw = item[0] if isinstance(item, tuple) else item
+        held += len(raw) if isinstance(raw, bytes) else 0
+        if len(batch) >= most or held >= _BATCH_BYTES:
+            yield batch
+            batch, held = [], 0
+    if batch:
+        yield batch
+
+
+def _in_batches(
+    pool: str, work: Callable[[Any], Iterable[Any]], batches: Iterable[Any], area: SpillArea, workers: int,
+) -> Generator[Any, None, None]:
+    """The results of ``work`` for each batch, in the order of the batches."""
+    if workers > 1:
+        yield from read_in_processes(work, batches, area, workers=workers, pool=pool)
+    else:
+        yield from itertools.chain.from_iterable(map(work, batches))
 
 
 def publish_alternate_cpg(
@@ -5623,148 +6204,29 @@ def publish_alternate_cpg(
     edge_groups = BucketSpill(group_file, _relation_group_bucket)
     relations = BucketSpill(relation_file)
 
-    def record_payload(
-        name: str, record: Any, label: str, *, path_hint: str | None = None,
-    ) -> tuple[dict[str, Any], bool]:
-        encoded = json.dumps(record, sort_keys=True, separators=(",", ":"))
-        if len(encoded) <= 8192 and sanitize_producer_data(encoded) == encoded:
-            return {name + "_json": encoded}, False
-        # An opaque JSON string is subject to the index's string limit/redaction. Use
-        # structured producer data rather than storing truncated, unparseable JSON.
-        bounded = sanitize_producer_data({name: record})[name]
-        limited = bounded != record
-        if limited:
-            site_txt = (
-                f"{path_hint} ({label})"
-                if path_hint and path_hint != "unknown"
-                else label
-            )
-            gaps.append(f"alternate_cpg_projection_limited: {site_txt}")
-            for item in bounded if isinstance(bounded, list) else [bounded]:
-                if isinstance(item, dict) and "exact" in item:
-                    item["exact"] = False
-        return {name: bounded}, limited
-
     node_kinds: dict[bytes, EntityKind] = {}
-
-    def _node_key(node_id: str) -> bytes:
-        return hashlib.blake2b(node_id.encode("utf-8"), digest_size=16).digest()
-
-    @lru_cache(maxsize=65536)
-    def _endpoint_identity(node_id: str) -> str | None:
-        kind = node_kinds.get(_node_key(node_id))
-        return None if kind is None else LogicalIdentity.derive(kind, snapshot, {"cpg_node_id": node_id}).value
 
     nodes_list: Any = cpg.pop("nodes", []) if can_consume else cpg.get("nodes", ())
 
-    def _iter_enriched_nodes() -> Iterable[dict[str, Any]]:
-        for raw_n in _drain(nodes_list, can_consume):
-            n = raw_n if (can_consume and type(raw_n) is dict) else dict(raw_n)
-            ekind = _NODE_ENTITY_KIND.get(str(n["node_kind"]), EntityKind.AST_NODE)
-            lid = LogicalIdentity.derive(ekind, snapshot, {"cpg_node_id": str(n["node_id"])})
-            node_kinds[_node_key(str(n["node_id"]))] = ekind
-            n["logical_id"] = lid.value
+    def _node_lines() -> Generator[bytes, None, None]:
+        work = partial(_node_batch, snapshot, dict(shas), cpg_settings)
+        workers = _record_writers(
+            "node-records", len(nodes_list), isinstance(nodes_list, SortedRecords), _PARALLEL_NODES, _NODE_BATCH)
+        batches = _batches(_raw_records(nodes_list, can_consume), _NODE_BATCH)
+        for lines, kinds, records, found in _in_batches("node-records", work, batches, scratch, workers):
+            node_kinds.update(kinds)
+            for key, record in records:
+                entities.add_raw(key, record)
+            for gap in found:
+                gaps.append(gap)
+            yield lines
 
-            npath = str(n.get("path") or "unknown")
-            loc_obj: SourceLocation | None = None
-            if npath != "unknown":
-                try:
-                    rel_p = normalize_relative_path(npath)
-                    original = n.get("location") if isinstance(n.get("location"), Mapping) else {}
-                    orig_sha = _verified_file_sha256(
-                        original.get("file_sha256"), path=rel_p, snapshot=snapshot
-                    )
-                    cat_sha = _verified_file_sha256(
-                        shas.get(rel_p), path=rel_p, snapshot=snapshot
-                    )
-                    if orig_sha and cat_sha and orig_sha != cat_sha:
-                        raise IntegrityError(f"alternate CPG conflicting source identity: {rel_p}")
-                    fsha = orig_sha or cat_sha
-                    if not fsha:
-                        raise ValueError("source_identity_unavailable")
-                    sline = max(1, int(n.get("start_line") or 1))
-                    eline = max(sline, int(n.get("end_line") or sline))
-                    location_data: dict[str, Any] = dict(
-                        target_snapshot=snapshot,
-                        path=rel_p,
-                        file_sha256=fsha,
-                        start_byte=0,
-                        end_byte=0,
-                        start_line=sline,
-                        end_line=eline,
-                        start_column=1,
-                        end_column=1,
-                        producer_location={"node_id": str(n["node_id"])},
-                        mapping_method="alternate-cpg-line-only",
-                        confidence=0.5,
-                        ambiguous=True,
-                    )
-                    has_byte_span = False
-                    if original:
-                        norm_orig = _source_location(original)
-                        osb = norm_orig.get("start_byte")
-                        oeb = norm_orig.get("end_byte")
-                        if (
-                            isinstance(osb, int) and not isinstance(osb, bool)
-                            and isinstance(oeb, int) and not isinstance(oeb, bool)
-                            and 0 <= osb <= oeb
-                        ):
-                            has_byte_span = oeb > osb or "start_byte" in original
-                            location_data["start_byte"] = osb
-                            location_data["end_byte"] = oeb
-                        for k in ("start_line", "end_line", "start_column", "end_column"):
-                            val = norm_orig.get(k)
-                            if isinstance(val, int) and not isinstance(val, bool) and val >= 1:
-                                location_data[k] = val
-                        if isinstance(norm_orig.get("producer_location"), Mapping):
-                            location_data["producer_location"] = dict(norm_orig["producer_location"])
-                        if isinstance(norm_orig.get("mapping_method"), str) and norm_orig["mapping_method"]:
-                            location_data["mapping_method"] = norm_orig["mapping_method"]
-                        conf_v = norm_orig.get("confidence")
-                        if isinstance(conf_v, (int, float)) and not isinstance(conf_v, bool):
-                            location_data["confidence"] = float(conf_v)
-                        if "ambiguous" in norm_orig:
-                            location_data["ambiguous"] = bool(norm_orig["ambiguous"])
-                    loc_obj = SourceLocation(**location_data)
-                    if not has_byte_span:
-                        gaps.append(f"source_span_unavailable: {npath}:{sline}: line-only alternate projection")
-                except ValueError as exc:
-                    loc_obj = None
-                    gaps.append(f"source_identity_unavailable: {npath}:{n.get('start_line')}: {exc}")
-
-            node_payload, _ = record_payload("cpg_node", n, str(n["node_id"]), path_hint=npath)
-            payload = {
-                "schema": ALTERNATE_CPG_SCHEMA,
-                "cpg_record": "cpg_node",
-                "node_id": n["node_id"],
-                "node_kind": n["node_kind"],
-                "language": n["language"],
-                "path": npath,
-                "file_path": npath,
-                "start_line": n["start_line"],
-                "end_line": n["end_line"],
-                "function_id": n.get("function_id"),
-                "block_kind": n.get("block_kind"),
-                "guard_polarity": n.get("guard_polarity"),
-                "sink_class": n.get("sink_class"),
-                "is_entrypoint": n.get("is_entrypoint", False),
-                "resolution_tier": n["resolution_tier"],
-                **node_payload,
-                "cpg_settings": cpg_settings,
-            }
-            search_text = f"{n['node_kind']} {n['name']} {n.get('qualified_name', '')} {n['language']} {npath}"
-            entities.add(lid.value, EntityRecord(
-                identity=lid,
-                native_id=str(n["node_id"]),
-                name=str(n["name"]),
-                text=search_text[:512],
-                payload=_CompressedOneShotMapping(payload),
-                location=loc_obj,
-            ))
-            yield n
+    def _publish_lines(path: Path, lines: Generator[bytes, None, None]) -> None:
+        with closing(lines):  # Ends the processes behind it, also after an error.
+            remember_digest(run_root, path, _atomic_jsonl(path, lines))
 
     with operation_phase("graph.node_records"):
-        remember_digest(run_root, nodes_path, _atomic_jsonl(nodes_path, _iter_enriched_nodes()))
+        _publish_lines(nodes_path, _node_lines())
     nodes_list = None
     if consume_cpg and isinstance(file_shas, MutableMapping):
         file_shas.clear()
@@ -5775,88 +6237,55 @@ def publish_alternate_cpg(
     # Group edges by (RelationKind, src_logical, dst_logical) so RelationRecord.relation_id never collides.
     edges_list: Any = cpg.pop("edges", []) if can_consume else cpg.get("edges", ())
 
-    def _iter_edges() -> Iterable[dict[str, Any]]:
-        for raw_e in _drain(edges_list, can_consume):
-            edge = raw_e if (can_consume and type(raw_e) is dict) else dict(raw_e)
-            src_lid = _endpoint_identity(str(edge["source_id"]))
-            dst_lid = _endpoint_identity(str(edge["target_id"]))
-            if src_lid is not None and dst_lid is not None:
-                rkind = _EDGE_RELATION_KIND.get(str(edge["edge_kind"]), RelationKind.FLOWS_TO)
-                edge_groups.add_raw(
-                    f"{rkind.value}\0{src_lid}\0{dst_lid}",
-                    json.dumps(edge, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
-                )
-            yield edge
+    def _edge_items(encoded: bool) -> Iterator[tuple[Any, EntityKind | None, EntityKind | None]]:
+        for item in _raw_records(edges_list, can_consume):
+            edge = decode_record(item) if isinstance(item, bytes) else item
+            yield (item if encoded else edge, node_kinds.get(_node_key(str(edge["source_id"]))),
+                   node_kinds.get(_node_key(str(edge["target_id"]))))
+
+    edges_on_disk = isinstance(edges_list, SortedRecords)
+    grouped_edges = 0
+
+    def _edge_lines() -> Generator[bytes, None, None]:
+        nonlocal grouped_edges
+        workers = _record_writers("edge-records", len(edges_list), edges_on_disk, _PARALLEL_EDGES, _EDGE_BATCH)
+        batches = _batches(_edge_items(workers > 1), _EDGE_BATCH)
+        for lines, grouped in _in_batches("edge-records", partial(_edge_batch, snapshot), batches, scratch, workers):
+            for key, record in grouped:
+                edge_groups.add_raw(key, record)
+            grouped_edges += len(grouped)
+            yield b"".join(lines)
 
     with operation_phase("graph.edge_records"):
-        remember_digest(run_root, edges_path, _atomic_jsonl(edges_path, _iter_edges()))
+        _publish_lines(edges_path, _edge_lines())
     edges_list = None
-    _endpoint_identity.cache_clear()
+    _node_identity.cache_clear()
     node_kinds.clear()
     if can_consume:
         _reclaim_heap()
 
-    phases = PhaseSequence()
-    phases.start("graph.edge_groups")
-    for group_key, group in groupby(edge_groups.items(), key=lambda entry: entry[0]):
-        kind_val, src_val, dst_val = group_key.split("\0")
-        rkind = RelationKind(kind_val)
-        elist: list[dict[str, Any]] = [json.loads(raw) for _key, _handle, raw in group]
-        elist.sort(key=lambda e: str(e["edge_id"]))
-        first_edge_kind = elist[0]["edge_kind"]
-        best_tier = min((str(e["resolution_tier"]) for e in elist), key=lambda t: _TIER_RANK.get(t, 9))
-        disputed = any(_edge_is_disputed(e) for e in elist)
-        min_ev_conf = 1.0
-        for edge_rec in elist:
-            for ev_rec in edge_rec.get("evidence") or ():
-                if isinstance(ev_rec, Mapping):
-                    cval = ev_rec.get("confidence")
-                    if isinstance(cval, (int, float)) and not isinstance(cval, bool):
-                        min_ev_conf = min(min_ev_conf, max(0.0, float(cval)))
-        edge_ph = next((str(e.get("path")) for e in elist if e.get("path") and e.get("path") != "unknown"), None)
-        edge_payload, limited = record_payload("cpg_edges", elist, f"{src_val}->{dst_val}", path_hint=edge_ph)
-        exact = (not limited) and (not disputed) and all(bool(edge.get("exact")) for edge in elist)
-        del elist
-        rel_payload: dict[str, Any] = {
-            "schema": ALTERNATE_CPG_SCHEMA,
-            "cpg_edge_kind": first_edge_kind,
-            "resolution_tier": best_tier,
-            **edge_payload,
-        }
-        if disputed:
-            rel_payload["disputed"] = True
-        if exact:
-            rel_conf = min(0.95, min_ev_conf)
-            rel_amb = None
-        elif disputed:
-            rel_conf = min(0.50, min_ev_conf)
-            rel_amb = "disputed_call_evidence: conflicting producer targets or cross-check disagreement; context only"
-        else:
-            rel_conf = min(0.70, min_ev_conf)
-            rel_amb = "alternate_context_only: inexact, disputed, or unverified projection"
-        rel = RelationRecord(
-            kind=rkind,
-            source_id=src_val,
-            target_id=dst_val,
-            exact=exact,
-            confidence=rel_conf,
-            ambiguity=rel_amb,
-            payload=_CompressedOneShotMapping(rel_payload),
-        )
-        relations.add(rel.relation_id, rel)
-    group_file.close()
-    phases.stop()
+    with operation_phase("graph.edge_groups"):
+        workers = _record_writers("edge-groups", grouped_edges, edges_on_disk, _PARALLEL_GROUPED_EDGES, _EDGE_BATCH)
+        batches = _group_batches(edge_groups.items())
+        with closing(_in_batches("edge-groups", _group_batch, batches, scratch, workers)) as results:
+            for prepared, found in results:
+                for key, record in prepared:
+                    relations.add_raw(key, record)
+                for gap in found:
+                    gaps.append(gap)
+        group_file.close()
 
     paths_list: Any = cpg.pop("paths", []) if can_consume else cpg.get("paths", ())
 
-    def _iter_paths() -> Iterable[dict[str, Any]]:
+    def _path_lines() -> Generator[bytes, None, None]:
         for raw_p in _drain(paths_list, can_consume):
             prec = raw_p if (can_consume and type(raw_p) is dict) else dict(raw_p)
             plid = LogicalIdentity.derive(
                 EntityKind.DATAFLOW_PATH, snapshot, {"cpg_path_id": str(prec["path_id"])}
             )
             path_ph = str(prec.get("source_path") or ((prec.get("hops") or [{}])[0].get("path") if prec.get("hops") else "") or "") or None
-            path_payload, _ = record_payload("cpg_path", prec, str(prec["path_id"]), path_hint=path_ph)
+            encoded, line = _json_forms(prec)
+            path_payload = _record_payload("cpg_path", prec, encoded, str(prec["path_id"]), gaps, path_hint=path_ph)
             full_path_payload: Mapping[str, Any] = {
                 "schema": ALTERNATE_CPG_SCHEMA,
                 "cpg_record": "cpg_path",
@@ -5875,10 +6304,10 @@ def publish_alternate_cpg(
                 payload=_CompressedOneShotMapping(full_path_payload),
                 location=None,
             ))
-            yield prec
+            yield line
 
     with operation_phase("graph.path_records"):
-        remember_digest(run_root, paths_path, _atomic_jsonl(paths_path, _iter_paths()))
+        _publish_lines(paths_path, _path_lines())
     paths_list = None
     if can_consume:
         cpg.clear()

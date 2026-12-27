@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_review_data_indexing", "job_review_prioritization", "job_security_tagging", "job_tree_sitter_ast"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Code-graph index
 
@@ -21,17 +21,36 @@ accepted CodeQL plan names, each verified against its accepted SHA-256.
 | Input | Where it comes from | How it is verified |
 |---|---|---|
 | Per-scope export records | `outputs["execution.scopes"].graph_export_artifact` in the accepted `job_codeql_analysis` result (`appsec-review/codeql-graph-exports/1`), not the compact handoff output projection | The artifact, the result and the plan must be bound to the accepted handoff by path and SHA-256 |
-| Raw exports | `data/codeql/scopes/<scope>/exports/` | `export-manifest.json` must equal the manifest identity bound to the accepted handoff, then `codeql.runtime.load_graph_exports` checks every file. The CodeQL job's own `export-checkpoint.json` is never read |
+| Raw exports | `out/codeql_graph_export/<scope>/` of the accepted `job_codeql_analysis` attempt | `export-manifest.json` must equal the manifest identity bound to the accepted handoff, then `codeql.runtime.load_graph_exports` checks every file. The CodeQL job's own `export-checkpoint.json` is never read |
 | Scope files | The accepted CodeQL plan (`plan.inventory`) | Bytes are read from the target root and must match the planned SHA-256 |
 | clangd, LLVM IR, Clang AST and tree-sitter shards | `analysis` shards of `job_cpp_symbol_index` (`clangd-*`), `job_cpp_compiled_analysis` (`branch` `ir` and `ast`) and `job_tree_sitter_ast` (one per component, build unit and language; the `tree-sitter-coverage-*` shard is not a producer), from the accepted manifest or, when the `job_codeql_analysis` manifest rewrite dropped them, from those jobs' own accepted handoffs (`restored_secondary` in the load output) | Accepted manifest verification; a restored shard's handoff manifest is re-verified and the shard must be produced by that handoff's job |
+| Compiled files of a native scope | `src.zip` of the scope's published CodeQL database, with `source_coverage` in the CodeQL `summary.json` | The archive's file counts must match `source_coverage`. A missing or mismatched archive makes build membership unknown for the scope and records a gap; it never fails the job |
 | Source dispositions | `settings.source_dispositions`, the review's T-165 table frozen into this job by the loader (`config/first_party.py`) | A table that differs from `jobs.job_inference_security_review.settings.source_dispositions` fails loading |
 | CodeQL observations | Accepted `observations` shards `codeql-<language>-<scope>-*` | Accepted manifest verification |
 | Prioritization flow steps | Accepted `priority` shards of `job_review_prioritization`, when present | Accepted manifest verification |
 | Catalog and columns | Supplied `rules/codeql-graph-export/catalog.json` and `columns.json` | Catalog shape and export contracts are checked; the catalog release must match frozen `review_policy.releases.graph_catalog`. Missing bound configuration or a contradictory release fails. Reuse requires declared graph catalog, columns, normalizer and validation releases, not fresh customer-evidence hashes of supplied files. |
 
-Each clangd, IR, AST and tree-sitter shard serves exactly one CodeQL scope: the scope whose planned
-files hold most of the shard's located paths, with ties broken by scope id. A shard is never shared
-between two scopes, and a scope without one of its own is cross-checked as `not_covered`.
+Each clangd, IR, AST and SVF shard describes one build and serves exactly one CodeQL scope: the scope
+whose planned files hold most of the shard's located paths, with ties broken by scope id. A tree-sitter
+shard describes source text and depends on no build, so it serves every C/C++ scope that plans one of its
+files: when a target is compiled into two databases, both are checked against the same syntax. Each scope
+publishes its own facts, relations and coverage, so per-scope counts such as `agree` and `secondary_only`
+count a shared file once per scope. A shard that matches no planned file, or has no located rows, still
+gets at most one owner, by its declared scope, build unit or project root.
+
+A scope that has facts but no shard to check them is `not_covered` and says so, in the `call_site` row and
+the job's gaps. Both gaps name the language, the number of facts and the reason:
+
+| Gap | Meaning |
+|---|---|
+| `no_secondary_index` | No clangd, IR, AST, tree-sitter or SVF shard was assigned to the scope |
+| `no_tree_sitter_index` | A C/C++ scope with calls got no tree-sitter shard. It can have other shards |
+
+Call matching supports C and C++ only. Tree-sitter shards of another language are never assigned, to a scope
+of their own language or of any other, and such a scope carries `no_secondary_index`. A language needs
+its own matching rules first: class instantiation and chained calls in Python, unresolved indirect calls in
+JavaScript, delegates and dynamic calls in C#, and calls outside a function, which the Python and
+JavaScript exports leave out.
 
 On smoke-cpp run `2026-11-14-0005` no shard was assigned at all: the clangd job had indexed nothing
 because `job_cpp_compiled_analysis` marked the only build unit `BLOCKED_BY_COMPILE` on a single
@@ -59,6 +78,26 @@ server, or a handler that takes the framework's request type. A framework type o
 namespace counts only when the file names that framework. A server declared in another file, with a handler
 whose parameters do not name the request type, is therefore not found.
 
+### Build membership
+
+A CodeQL plan lists every source file under a scope's root, so two builds of one tree plan the same files.
+For a native (C/C++) scope, the syntactic models therefore check each file against the files that build
+really read: the sources and headers CodeQL stored in the scope's database. Folder and platform names are
+never used, and paths match across Windows and Linux separators and letter case. Each syntactic entry
+point, sink and path of a native scope carries `result.build_membership`:
+
+| Value | Meaning | Fact |
+|---|---|---|
+| `compiled` | The build compiled the file or included it as a header | Directly eligible. `build_unit_id` is the plan's build unit; it is `null` for an imported database, whose plan entry names only the database |
+| `not_compiled` | No record that this build read the file | Kept, with `build_unit_id: null`, `coverage_status: partial`, a `not_compiled_by_build` gap and `direct_eligible: false`. These facts take what is left of the per-family limit after the others |
+| `unknown` | The scope has no usable record of compiled files | Eligible as before |
+
+The coverage row of a family with such facts is `partial`, and the row and the job's gaps give the number:
+`syntactic_not_compiled` (also a count on the row) or `build_membership_unknown` with the reason.
+
+A native syntactic fact has one producer, so its `cross_check.state` is `not_covered`, never `agree`.
+Facts from CodeQL, and all facts of Python and JavaScript scopes, are unchanged.
+
 ## First-party scoping
 
 The graph producers spend their budgets on first-party code first and keep every exclusion as a count
@@ -72,7 +111,8 @@ non-first-party file are counted per query (`excluded_results`) and not publishe
 `normalize.scopes` drops facts located in non-first-party files with per-family `excluded_<disposition>`
 counts on the coverage row: a path survives when its source or its sink is first-party and keeps that
 sink site as its boundary, and every function `symbol` stays so a first-party call into vendored code
-keeps its callee. The disposition table is part of each scope's checkpoint identity.
+keeps its callee. The disposition table is part of each scope's checkpoint identity, and so is a native scope's
+build membership record.
 
 ## Graph quality scorecard
 
@@ -80,15 +120,19 @@ keeps its callee. The disposition table is part of each scope's checkpoint ident
 (`appsec-review/graph-quality-scorecard/1`, closed schema
 `docs/schemas/graph-quality-scorecard.schema.json`, dataset `code_graph_scorecard`) and a one-screen
 `graph-quality-scorecard.txt` beside `code-graph-summary.json`. Per scope it lists every first-party
-function once with its call edges by cross-check verdict (`agree`, `disagree`, `partial`, `not_covered`
+function that has a source location once with its call edges by cross-check verdict (`agree`, `disagree`, `partial`, `not_covered`
 = CodeQL only, `secondary_only`) and the producers that agreed; every dataflow path with its endpoints,
-classes, direct eligibility and SARIF correlation state (`bridged`, `partial`, `broken`,
-`uncorrelated`); sink classification coverage with the unclassified APIs; the cross-check producers
+classes, direct eligibility and SARIF correlation state (`bridged`, `partial`, `uncorrelated`); the
+code flows that found no path (`correlation.broken`, split in `broken_code_flows` into rules the graph
+does not model and real mismatches); sink classification coverage with the unclassified APIs; the cross-check producers
 attached; and the first-party exclusion counts. The report renders the text in its coverage section
 (`reporting/graph_quality.py`). It is a measurement of the published graph, never evidence about the
 target. [Smoke runs](test-targets.md#smoke-runs) says how to read it.
 
 Function and path detail arrays are bounded samples (5,000 functions and 1,000 paths per scope).
+Functions on a dataflow path come first, then those with a source, then those with the most sinks, then
+those with the most calls. A function without a source location is never listed or counted as
+first-party; `functions_without_location` counts it, and its calls are under `call_sites.unattributed`.
 Run totals count all analyzed functions and eligible paths, not just displayed rows; the
 `functions_omitted` and `paths_omitted` counts describe display omissions.
 SARIF correlation requires monotonically ordered step matches, including endpoints. An exact span
@@ -111,6 +155,54 @@ primary graph's admissibility rules (T-5098/T-5099).
   dispositions, retaining a typed summary read receipt alongside shard and CFG receipts. Missing or
   malformed acceptance metadata fails; a valid scope without CFG artifacts remains a named
   `tree_sitter_cfg_unavailable` coverage gap.
+- A function is an entry point (`is_entrypoint`) when an entry point fact, a CodeQL source or a route
+  signal lies in it, or when its declaration says so. For C and C++ only the names a runtime or the
+  operating system calls count as such a declaration (`main`, `wmain`, `WinMain`, `wWinMain`,
+  `DllMain`, `DriverEntry`), outside any class or namespace. A name such as `OpenAction` or `MapView`
+  is as often editor or UI code. HTTP handlers get the mark from the tree-sitter entry point facts,
+  which require server evidence in the source. Other languages keep their framework name conventions.
+  `entrypoint_sources` names the evidence: `codeql_entry_point`, `syntactic_model_entry_point`,
+  `framework_route` (route signal), `syntactic_entrypoint` (name or decorator only) or one of the
+  `declared_*` labels below.
+- Functions the operator lists in `[declared_entry_points]` ([job tuning](job-tuning.md)) are entry points
+  too. The label says how the entry describes them: `declared_entry_point`; `declared_local_entry_point` for
+  `sender = "local_user"`; `declared_possible_entry_point` for `certain = false`. The last two aren't remote
+  input. The node's `declared_entry_points` holds the entry's position in the list (from 0), definition
+  line, `sender`, `certain` and tainted parameter; a stored path that starts there repeats the strongest as
+  `declared_entry`. The graph uses the same name and path rules as security tagging, but marks every
+  overload that fits. It also marks a definition in a class body if the graph has the function. Lambdas and
+  constructors with an initialiser list aren't found. A function in a file no build compiled isn't marked,
+  but counted in the gap below. An entry without any function is the gap
+  `alternate_cpg_declared_entry_point_unresolved: declared_entry_points.entries[N]: <reason>`; the job goes on.
+- The `ingress` and `public_api` signals of `job_review_prioritization` count as route signals except in
+  C and C++. There they mean a call such as `fgets` or `getenv`, or a declaration in a header, and make
+  no entry point. They stay in the priority index. An explicit route still counts.
+- A tree-sitter entry point in a file no build compiled (`build_membership: not_compiled`) marks
+  nothing here unless another scope's build compiled that file. The gap
+  `alternate_cpg_entry_points_not_compiled` counts them; the facts stay in the primary graph.
+- The same holds for a C or C++ function with a program entry name or a route signal. The function stays
+  in the graph, and the gap `alternate_cpg_entry_functions_not_compiled` counts those that no other
+  evidence marks. A file counts as not compiled only when every native scope that plans it has a compile
+  record without it. If one of these scopes has no usable record, for example because its database
+  failed, membership is unknown and the function is marked as before.
+- Stored paths show that a sink can be reached from the start through calls, together with the flow steps the
+  graph happens to have. They don't prove that received data reaches the sink. The search goes forward from the
+  start, so data a reading function returns to its caller gives no path from the reading function.
+- At most 2000 paths are stored (`max_precomputed_paths`, at most 5000). If all of them fit, all are stored.
+  Otherwise the room is shared out in rounds: each start function that reaches a sink gets one path before any
+  gets a second one, with one path for each pair of start function and sink. The order in each round is:
+  1. listed functions that are certain, those with a local sender last
+  2. remote input that CodeQL or the syntax facts report
+  3. other CodeQL entry points
+  4. other source evidence, including listed functions that aren't certain
+  5. name matches
+
+  Starts in folders named `tools`, `scripts`, `tests`, `examples`, `samples`, `demos` or `benchmarks` (also in
+  the singular) come after all others, and get at most a quarter of the room while the rest of the program has
+  more sinks to show. A listed, certain function keeps its place wherever it is. If the room ends within one
+  group, it is split evenly by sender, language and folder. The gaps `path_limit`, `start_path_limit`,
+  `work_limit`, `hop_limit` and `alternate_cpg_paths_not_followed` count what was left out. Interactive
+  `query_call_paths` lookups keep location order and their own limits.
 - clangd variable symbols stay non-call symbols. `REFERENCES` stays a reference; only `CALLS`
   contributes invocation reachability, and each available occurrence keeps its producer location.
   Missing occurrences, unresolved overloads and ambiguous enclosing/guard contexts are gaps.
@@ -128,7 +220,7 @@ primary graph's admissibility rules (T-5098/T-5099).
 - Source hashes come only from accepted source locations/catalog rows. Original bytes, coordinates
   and backing metadata are retained. Line-only projections are ambiguous; absent identities
   publish no fabricated source location and carry `source_identity_unavailable`.
-- Alternate JSONL files live under `data/code-graph/alternate-cpg/<content-fingerprint>/`; the
+- Alternate JSONL files live under `out/alternate_cpg/<content-fingerprint>/` of the attempt; the
   SQLite name also uses a content fingerprint covering graph content, source identities and
   synthesis settings. Publication never unlinks a previously named SQLite shard.
 - Indexed records retain the legacy JSON-string representation when it fits the index's existing
@@ -138,7 +230,9 @@ primary graph's admissibility rules (T-5098/T-5099).
   portable JSONL artifact remains available. Readers accept both representations under the same
   declared schema version.
 - Path traversal bounds are 1,024 visited states, 1,024 frontier states and 16,384 edge inspections,
-  independent of configured path/hop limits. Slice seeds obey the node bound; reaching depth,
+  independent of configured path/hop limits. When the precomputed path search exceeds them, it searches
+  each affected language again in groups of 16 entry functions, each group with that budget, up to
+  262,144 states and 4,194,304 edge inspections in total. Lookups keep the single budget. Slice seeds obey the node bound; reaching depth,
   node, path or work bounds records cut metadata and named gaps. Counts describe unexamined
   branches, not a claimed count of all omitted complete paths.
 - Slice admission follows breadth distance, path, source line and node identity before applying
@@ -160,11 +254,18 @@ as exactness.
 |---|---|
 | `load.accepted_inputs` | Loads and verifies the inputs above and computes each scope's checkpoint identity. It reuses every scope whose checkpoint and shards still verify. A changed export, export manifest or source is an `IntegrityError` that fails the unit |
 | `normalize.scopes` | `graph.normalize.normalize_scope` for each scope that has to be rebuilt |
-| `crosscheck.scopes` | `graph.crosscheck.cross_check` with only the scope's own secondary shards. Disagreements and `secondary_only` call sites make the scope's `call_site` row `partial` |
+| `crosscheck.scopes` | `graph.crosscheck.cross_check` with only the scope's own secondary shards. Disagreements, `secondary_only` call sites and the two missing-index gaps make the scope's `call_site` row `partial` |
 | `correlate.scopes` | `graph.correlate.correlate` with the scope's observations and the prioritization shard. Every broken flow becomes a named `dataflow_path` gap. The unit then publishes the shards and the scope checkpoint |
 | `acceptance.publish_handoff` | Composes the graph shards and any restored secondary shards onto the current accepted manifest and replaces only this job's earlier shards. It fails if a shard the graph was built from has left the accepted set |
 
-Intermediate fact sets pass between units as `data/code-graph/scopes/<scope>/work/*.json`.
+Intermediate fact sets pass between units as `out/code_graph_stages/<scope>-<stage>.json`.
+
+`crosscheck.scopes` maps up to 2 GiB of each secondary shard into memory instead of reading it through
+SQLite's small page cache, which read the same pages many times. Mapped pages appear in the process's
+resident memory but are file cache that the kernel can reclaim. The calls of a tree-sitter shard that
+several scopes use are read once and copied to a `syntax-calls-*` directory in the unit's directory,
+about 700 bytes per call, which is deleted when the unit ends. Plan 1 to 2 GB of free disk for it on a
+target with more than 100 GB of tree-sitter shards.
 
 ## Shards and coverage
 
@@ -218,7 +319,7 @@ C runtime's `corecrt_io.h` declares it. The catalog hash recorded per language i
 
 ## Resume and invalidation
 
-A scope's checkpoint (`data/code-graph/scopes/<scope>/checkpoint.json`) binds:
+A scope's checkpoint (`out/code_graph_checkpoints/<scope>-checkpoint.json`) binds:
 
 - the scope's identity, root, build unit, database identity and export status
 - the export-manifest hash and the export pack
@@ -227,14 +328,16 @@ A scope's checkpoint (`data/code-graph/scopes/<scope>/checkpoint.json`) binds:
 - the rule versions: `graph-normalize/2`, `graph-cross-check/1`, `graph-sarif-correlation/1` and
   `graph-fact-admissibility/1`
 - the `GraphSettings` bounds and the CodeQL version
-- the identities of every secondary, observation and prioritization shard read
+- the identities of every secondary, observation and prioritization shard read, and why a secondary
+  index is missing when one is
 - the declared graph normalizer release
 
-A rerun with unchanged eligible identities reuses its scope without normalizing again. Missing
+A rerun with unchanged eligible identities reuses its scope without normalizing again. It looks in its own
+attempt first, then in earlier completed attempts of the same run, newest first. Missing
 required releases disables scope reuse. A changed catalog declaration requires a new frozen run;
 do not infer arbitrary cross-run database/export reuse from the local graph key. CodeQL's
 explicit predecessor admission is a separate boundary. If a local output checkpoint
-matches but its shards no longer verify, the job deletes it and rebuilds the scope.
+matches but its shards no longer verify, the job rebuilds the scope.
 
 ## Configuration
 
@@ -266,7 +369,7 @@ neither an empty aggregate gap list nor an unavailable secondary is a negative g
 
 ## Verification
 
-Offline: `tests/test_code_graph_index_job.py` (staged accepted run) and
+Offline: `tests/unit/job_code_graph_index/` (staged accepted run) and
 `tests/integration/test_code_graph_end_to_end.py` (the real CodeQL job with an injected executor,
 this job, indexing and the inference review). Both use recordings
 (`tests/fixtures/graph/codeql_export/`); the C/C++ native recording is copied from a live export.
@@ -303,7 +406,7 @@ Execution changes affect only new attempts. Coverage changes preserve accepted r
 | `workers` | Structural plan metadata, not a job-local pool control; use the listed pool/scheduler settings. |
 | `settings.graph.max_call_depth` | Changes graph traversal/path/guard semantics presented to consumers, not export capacity. |
 | `settings.graph.max_neighbors_per_function` | Changes graph traversal/path/guard semantics presented to consumers, not export capacity. |
-| `settings.graph.max_paths_per_sink` | Changes graph traversal/path/guard semantics presented to consumers, not export capacity. |
+| `settings.graph.max_paths_per_sink` | Changes graph traversal/path/guard semantics presented to consumers, not export capacity. Raise it only when the `dataflow_path` coverage row counts `omitted_sources` or `omitted_routes`; a published path is about 1 KB per step, and the same value bounds the paths in a review package. |
 | `settings.graph.max_path_steps` | Changes graph traversal/path/guard semantics presented to consumers, not export capacity. |
 | `settings.graph.max_guards_per_sink` | Changes graph traversal/path/guard semantics presented to consumers, not export capacity. |
 | `steps.load.workers` | Structural plan metadata, not a job-local pool control; use the listed pool/scheduler settings. |

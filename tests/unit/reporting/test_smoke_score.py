@@ -541,6 +541,18 @@ def test_facets_missing_for_one_file_fails_the_facet_check(tmp_path) -> None:
     assert checks["first_party_files_have_facets"]["offenders"] == [UTIL]
 
 
+@pytest.mark.parametrize(("omitted", "status"), [(4, "pass"), (3, "fail")])
+def test_scorecard_functions_beyond_the_listing_limit_count_towards_the_total(tmp_path, omitted, status) -> None:
+    run = build_run(tmp_path)
+    [path] = run.rglob("graph-quality-scorecard.json")
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["totals"]["first_party_functions"] = 7
+    document["scopes"][0]["functions_omitted"] = omitted
+    path.chmod(0o644)
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert _checks(score_run(run))["scorecard_lists_first_party_functions_once"]["status"] == status
+
+
 def test_scorecard_absent_after_the_graph_job_ran_is_a_failure(tmp_path) -> None:
     checks = _checks(score_run(build_run(tmp_path, scorecard=False)))
     assert checks["scorecard_lists_first_party_functions_once"]["status"] == "fail"

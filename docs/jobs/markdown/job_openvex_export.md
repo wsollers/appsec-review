@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_openvex_export"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_openvex_export — Visual Architecture & Dataflow Dossier
@@ -298,7 +298,7 @@ remain separate from the primary document's statement count.
 | `max_packages` | `100000` |
 | `repository_iri` | `` |
 | `role` | `Automated local application-security review` |
-| `timeout_seconds` | `1800` |
+| `timeout_seconds` | `long_tool` |
 
 ### Epistemic Gaps & Fail Gates
 

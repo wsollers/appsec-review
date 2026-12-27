@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_source_only_judgment"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Judgment of findings from the source code alone
 
@@ -824,11 +824,10 @@ the metrics. It never stops the run.
 | `not_asked` | The model couldn't be reached for many findings in a row, so the rest weren't tried |
 | `internal_error` | An unexpected error of the application |
 
-A refused request goes, unchanged, to the models of `[inference] refusal_fallback_models`, in that
-order, where the shared refusal fallback is present. The model that takes over keeps the finding until
-its answer. The record names the models that refused and the one that answered; if all refuse, the
-gap names them. On a branch without the shared fallback, a refusal is a gap at once
-([T-5296](../TODO.md#t-5296-complete-the-source-only-judgment-after-its-first-reviews)).
+With the Copilot provider, a refused request goes, unchanged, to the models of `[inference]
+refusal_fallback_models`, in that order. The model that takes over keeps the finding until its answer.
+The record names the models that refused and the one that answered; if all refuse, the gap names them.
+With another provider or an empty list, a refusal is a gap at once.
 
 When the job itself fails, it still publishes a summary, with the status `degraded` and the reason.
 
@@ -846,7 +845,8 @@ When the job itself fails, it still publishes a summary, with the status `degrad
 
 ## Resume and invalidation
 
-A new attempt judges all findings again; single findings aren't carried over. A resumed run reuses the
+A new attempt judges all findings again; single findings aren't carried over. Identical requests can
+[reuse paid answers](recovery-repair.md#reusing-paid-answers-after-a-restart). A resumed run reuses the
 job when its settings, its code and the outputs it reads are unchanged. Restarting from this job also
 renews the publication gate and the reports, and leaves the review as it is. See
 [recovery and repair](recovery-repair.md).

@@ -1313,10 +1313,11 @@ def check_scorecard(run: RunData) -> dict[str, Any]:
     dispositions = run.dispositions()
     seen: Counter[tuple[str, str, int]] = Counter()
     offenders: list[str] = []
-    functions = 0
+    functions = omitted = 0
     for scope in document.get("scopes", ()):
         if not isinstance(scope, Mapping):
             continue
+        omitted += int(scope.get("functions_omitted") or 0)
         for function in scope.get("functions", ()):
             if not isinstance(function, Mapping):
                 continue
@@ -1328,8 +1329,9 @@ def check_scorecard(run: RunData) -> dict[str, Any]:
     offenders.extend(f"{path_}:{line} {name} listed {count} times" for (path_, name, line), count in seen.items() if count > 1)
     totals = document.get("totals") if isinstance(document.get("totals"), Mapping) else {}
     declared = totals.get("first_party_functions")
-    if declared is not None and int(declared) != functions:
-        offenders.append(f"totals.first_party_functions={declared} but {functions} functions are listed")
+    if declared is not None and int(declared) != functions + omitted:
+        offenders.append(f"totals.first_party_functions={declared} but {functions} functions are listed and "
+                         f"{omitted} omitted")
     counts = {"functions": functions, "distinct_functions": len(seen), "scopes": len(document.get("scopes", ())),
               "paths": int(totals.get("paths") or 0), "paths_eligible": int(totals.get("paths_eligible") or 0)}
     status = "pass" if not offenders else "fail"

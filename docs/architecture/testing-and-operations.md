@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Testing and operations
 
@@ -68,8 +68,8 @@ Shared-host checkout/environment and serialized integration custody remain gover
   a successful historical-document check.
 - [T-5019](../TODO.md) owns the smoke-run verification harness checking end-to-end run behavior and
   artifact production.
-- [T-5021](../TODO.md) owns splitting and repairing `tests/test_evidence_collection_job.py` so
-  every case passes under the 10-second unit limit.
+- [T-5021](../TODO.md) (done) split the evidence-collection job tests into
+  `tests/unit/job_evidence_collection/`, where every case stays under the 10-second unit limit.
 
 No integration, acceptance, live review or deployment result is claimed by this documentation
 program's offline checks.

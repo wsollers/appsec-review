@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "images and deployment"
 status: "current"
 jobs: ["job_poc_generation", "job_sanitizer_build"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Deployment image and source mount
 
@@ -97,25 +97,22 @@ Signed-module enforcement over the mount:
   `lifecycle.py` skips module signing, prints a warning and launches with
   `APPSEC_REVIEW_REQUIRE_SIGNED_MODULES=0` and an empty signature. The image is still verified and
   launched by exact ID. The operator owns the consequence: after editing sources, run `reload` so
-  the measured manifest matches the running code; the repair-admission check
-  (`bind_release`) still refuses to restart a run whose recorded release differs from the current
-  measurement.
+  the measured manifest matches the running code.
 
-Attempt immutability is unchanged. `bind_release` copies the launch's manifest into
-`data/recovery/releases/<sha>.json` and pins it in `data/recovery/current.json`; a later `reload`
-writes a new manifest but never rewrites the copy an attempt recorded. Restarting a run under a
-changed source identity requires `plan-repair` and `admit-repair`, exactly as before.
+A finished attempt is never rewritten. A later `reload` writes a new manifest, and the same run can
+then be resumed with the changed code; there is no separate admission command. `plan-repair` shows
+which jobs a restart would run again and changes nothing.
 
 ## The repair cycle this enables
 
 ```text
 review faults
-  -> appsec-review failure-replay ...            (bounded evidence, no execution)
+  -> read the failed job's status, gaps and log
   -> edit the checkout on the host
   -> run the focused unit tests on the host
   -> lifecycle.py reload                         (re-sign sources, recreate image services: seconds)
-  -> appsec-review plan-repair / admit-repair    (new source identity, same image identity)
-  -> appsec-review resume
+  -> appsec-review plan-repair --run-id ...      (shows the jobs a restart runs again; read-only)
+  -> appsec-review resume --run-id ... --restart-from-job <job>
 ```
 
 No `docker build` appears in the loop. `scripts/stack-rebuild` is needed only when
@@ -130,6 +127,13 @@ No `docker build` appears in the loop. `scripts/stack-rebuild` is needed only wh
   read-only mount to succeed, which `lifecycle.py` guarantees for signed and unsigned launches alike.
 - The host signing environment (`APPSEC_SIGNING_PRIVATE_KEY`, trust anchors, OpenSSL, a Python with
   this checkout's dependencies) is now needed at `start`/`reload`, not only at `build`.
+- `APPSEC_REVIEW_EXCLUSIONS_FILE` may name one host-local exclusions file. It must exist and live
+  under `data/`. `APPSEC_REVIEW_CAPACITY` may name a table in `deploy/dagster/capacity/`.
+  `start`/`reload` refuse when that file is missing or outside `data/`, or when the host has less
+  capacity than the table needs.
+- Compose also passes `APPSEC_REVIEW_PRODUCT` and `APPSEC_REVIEW_MODEL_RECORDING` (reuse of recorded
+  model answers) to the services, and mounts the host pins file and `test/acceptance` read-only.
+  `compose.msvc.yaml` adds the read-only directory with the Docker contexts of the Windows build hosts.
 
 ## What did not change
 

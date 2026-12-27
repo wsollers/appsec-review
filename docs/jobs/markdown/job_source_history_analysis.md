@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_source_history_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_source_history_analysis — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 4 steps / 17 tasks (max workers: `1`) |
 | **Accepted Inputs** | 10 artifacts (9 required, 1 optional) from 2 upstream producer(s) |
 | **Published Datasets** | 4 datasets (1 indexed, 3 artifact-only) |
-| **Downstream Consumers** | 13 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 14 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `history` / `coverage`, `find`, `query_dataset_inventory`, `query_precomputed`, `search`, `trace` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -73,7 +73,7 @@ flowchart LR
     DN9["job_review_package_assembly<br/>2 artifact(s)"]:::down
     DN10["job_review_prioritization<br/>4 artifact(s)"]:::down
     DN11["job_security_tagging<br/>4 artifact(s)"]:::down
-    DN_MORE["+1 more downstream jobs"]:::down
+    DN_MORE["+2 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -210,6 +210,8 @@ flowchart LR
    execution policy without inventing target scope.
 2. Discover bounded local/acquired source lanes, retaining source IDs, root mappings, and pinned
    revisions. Each lane owns its files rather than borrowing a neighboring repository's history.
+   When repositories are found only below the target root, the inventoried files outside all of them
+   become a separate source `.` with the gap `history_paths_unowned`.
 3. Resolve local Git metadata. `resolve_git_source` anchors at resolved `HEAD`; only unresolved
    `HEAD` falls back to a known mainline tip, with an observation. Verify acquired revision
    binding; do not silently analyze a newer branch tip.
@@ -256,10 +258,10 @@ flowchart LR
    code eligibility for `Dockerfile*`, `.S`/`.s`/`.asm` assembly, and C++ `.ipp`/`.inl`/`.tpp`
    implementation headers while applying ranking exclusions to non-code/tooling files, generated,
    vendored, fixture, documentation, lockfile, bulk, and formatting work as configured.
-2. Select highest-churn eligible files up to AAA-scale bounds (`blame_max_files = 50000`,
-   `line_history.max_files = 50000`) for blame, co-change, and line-history analysis. Divergent
+2. Select highest-churn eligible files up to AAA-scale bounds (`blame_max_files = 250000`,
+   `line_history.max_files = 250000`) for blame, co-change, and line-history analysis. Divergent
    files do not acquire exact line attribution.
-3. Obtain bounded Tree-sitter spans (`symbols.max_files = 50000`,
+3. Obtain bounded Tree-sitter spans (`symbols.max_files = 250000`,
    `symbols.max_nodes_per_file = 200000`) only for supported, exact files. Verify grammar/image,
    request scope, file hashes, and returned locations; report missing/truncated parsing.
 4. Attribute hunks to innermost symbols and detect fix-on-fix only where line/symbol evidence
@@ -292,7 +294,9 @@ flowchart LR
    shallow/truncated/unrelated coverage; otherwise use `supplement`. Never add entry mentions
    to Git commit counts or SII.
 3. Recompute the history identity before writing `HISTORY_DOCUMENTS` (`out/history_documents/`,
-   `appsec-review/source-history-analysis/2`); reject drift.
+   `appsec-review/source-history-analysis/2`); reject drift. If some inventoried files belong to no
+   source, the document's `decision` is `PARTIAL` instead of `SUCCEEDED` and `coverage` holds the
+   unowned and inventoried file counts.
 4. Seal `jobs/job_source_history_analysis/default/attempt_<NNNN>/` read-only (`chmod a-w`), write
    compact `<16 KB` `status.json` (`appsec-review/instance-status/1`) plus streaming `gaps.jsonl`
    (`appsec-review/producer-gap/1`), and atomically flip `current -> attempt_<NNNN>`. Multi-source
@@ -341,7 +345,7 @@ flowchart LR
 | Key | Default Value |
 | --- | --- |
 | `blame_max_file_bytes` | `1048576` |
-| `blame_max_files` | `50000` |
+| `blame_max_files` | `250000` |
 | `bulk_change_file_threshold` | `500` |
 | `changelog` | `{6 keys}` |
 | `co_change_min_support` | `3` |
@@ -354,7 +358,7 @@ flowchart LR
 | `history_window_months` | `6` |
 | `hotspot_count` | `10` |
 | `line_history.max_file_bytes` | `1048576` |
-| `line_history.max_files` | `50000` |
+| `line_history.max_files` | `250000` |
 | `max_changes` | `20000` |
 | `minor_author_share` | `0.05` |
 | `ranking_top_n` | `200` |
@@ -363,7 +367,7 @@ flowchart LR
 | `sii` | `{4 keys}` |
 | `symbols.enabled` | `true` |
 | `symbols.max_file_bytes` | `1048576` |
-| `symbols.max_files` | `50000` |
+| `symbols.max_files` | `250000` |
 
 ### Epistemic Gaps & Fail Gates
 
@@ -376,9 +380,9 @@ before `current` moves.
 
 | Observing area | Source-derived reasons and interpretation |
 | --- | --- |
-| Source discovery/binding | Missing Git metadata or commits can be `SKIPPED_NA`; disabled Git/Swift is policy. Outside-target metadata, linked worktrees, unsupported object/ref formats, partial clones, unresolved alternates, invalid shallow data, discovery bounds, unsupported acquisition backends, and revision mismatches leave missing/unsupported history. `tree_listing_truncated`, `submodule_history_not_followed`, `history_not_of_snapshot`, `working_tree_divergent`, and `untracked_path` limit binding. |
+| Source discovery/binding | `no_commits` and `no_target` are `SKIPPED_NA`; missing Git metadata is the gap `no_git_metadata`. `history_paths_unowned` names inventoried files outside every discovered repository. Disabled Git/Swift is policy. Outside-target metadata, linked worktrees, unsupported object/ref formats, partial clones, unresolved alternates, invalid shallow data, discovery bounds, unsupported acquisition backends, and revision mismatches leave missing/unsupported history. `tree_listing_truncated`, `submodule_history_not_followed`, `history_not_of_snapshot`, `working_tree_divergent`, and `untracked_path` limit binding. |
 | Acquisition/normalization/classification | `git_execution_failed`, `git_output_limit_reached`, `git_record_bound_reached`, `git_changed_path_bound_reached`, `history_window_truncated`, `shallow_history`, `commit_message_bound_reached`, and `message_stream_misaligned` retain incomplete history or classification. |
-| GitHub enrichment | Disabled/unidentified repositories are explicit skips. Missing credentials, unavailable/not-found snapshot, transport/auth/rate-limit failures, request budget, malformed/unavailable pages, unsafe pagination, and page/record bounds leave missing or indeterminate review facts; incomplete review history is not proof of bypass. |
+| GitHub enrichment | Disabled/unidentified repositories are explicit skips. When Git history itself is a gap, enrichment is `PARTIAL` with `no_git_history`. Missing credentials, unavailable/not-found snapshot, transport/auth/rate-limit failures, request budget, malformed/unavailable pages, unsafe pagination, and page/record bounds leave missing or indeterminate review facts; incomplete review history is not proof of bypass. |
 | Blame/line/symbol analysis | `blame_bound_reached`, `blame_execution_failed`; line-history file/count/truncation/parse/execution limits; disabled/unsupported/oversize/bounded/truncated symbols; unavailable/failed/omitted Tree-sitter results; `fix_on_fix_undetermined` and `symbol_attribution_incomplete`. Per-hotspot coverage also names unavailable complexity, young-line share, PR timing, and deployment timing. |
 
 `acquire.changelog_history` emits typed `producer-gap/1` records, all with `retryable=False`:

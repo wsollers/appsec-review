@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_independent_review_club"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Independent Review Club operations
 
@@ -22,11 +22,11 @@ complete telemetry and metrics catalog.
 setting with closed table schemas and explicit integer/enum bounds. Team counts and budgets are
 explicit configuration fields, never inferred from model names.
 
-| Setting path under `[jobs.job_independent_review_club.settings]` | Type / units | Parser bounds | Base / `prod` / `wsollers1-dev` | All nine `copilot-*` profiles | Notes |
+| Setting path under `[jobs.job_independent_review_club.settings]` | Type / units | Parser bounds | Base / `prod` / `wsollers1-dev` | `copilot-*` profiles | Notes |
 | --- | --- | --- | --- | --- | --- |
 | `enabled` | `bool` | `true` / `false` | `true` (`false` in `fast-triage`) | `true` (`false` in `copilot-fast-triage`) | Controls scheduling in `wave1_review` and direct `start` / `resume` |
 | `sast_blind` | `bool` | must be `true` | `true` | `true` | Fails closed (`ValueError`) if set to `false` |
-| `teams` | `"auto"` or `int` (teams) | `"auto"`, `1..16` | `2` (`9` logical participants) | `6` (`25` participants) in `copilot-prod-neon` & `copilot-prod-hybrid`; `4` (`17` participants) in the eight single-family/legacy `copilot-*` profiles | `logical_participants = managers_per_club + teams * (leads_per_team + reviewers_per_team + blue_per_team)` |
+| `teams` | `"auto"` or `int` (teams) | `"auto"`, `1..16` | `2` (`9` logical participants) | `6` (`25` participants) in `copilot-prod-neon`, `copilot-prod-neon-hydrogen`, `copilot-prod-neon-no-build`, `copilot-prod-hybrid` and `copilot-prod-opus-5.6`; `"auto"` in `copilot-dev`; `4` (`17` participants) in the others | `logical_participants = managers_per_club + teams * (leads_per_team + reviewers_per_team + blue_per_team)` |
 | `team_composition.leads_per_team` | `int` | `1..1` | `1` | `1` | Fixed 1 `club_team_lead` per team (Turn-0 `select_and_frame_area` routes to `models.astra` when configured) |
 | `team_composition.reviewers_per_team` | `int` | `2..2` | `2` | `2` | Fixed 1 `club_outside_in_reviewer` + 1 `club_inside_out_reviewer` |
 | `team_composition.blue_per_team` | `int` | `1..1` | `1` | `1` | Fixed 1 `club_blue_challenger` per team (no veto) |
@@ -93,7 +93,8 @@ Configuring a profile, registering a CLI command, or enabling `job_independent_r
 delivered evidence to a worker. Always verify
 `runs/<run-id>/jobs/job_independent_review_club/default/current/status.json`
 (`appsec-review/instance-status/1`), `current/gaps.jsonl`, and `current/out/` artifacts
-(`club_handoff`, `cohort_accounting`, `club_metrics`, and `club_timeline`).
+(`club_accounting_and_metrics/` with `independent-review-club-handoff.json`, `accounting.json` and
+`metrics.json`, and `club_operator_timeline/timeline.json`).
 
 ### 1. Full-graph execution (Dagster `wave1_review` and direct CLI)
 
@@ -165,7 +166,7 @@ Serialized by `ClubCohortAccounting` (`src/appsec_review/review/independent_club
 | `teams_configured`, `logical_participants_total` | `int`, `int` | Configured `teams`, or with `"auto"` the number of teams that were started, and `1 + 4 * teams` logical actors |
 | `max_concurrent_inflight_observed` | `int` | Peak simultaneous in-flight model calls observed (`<= max_concurrent_inflight_calls` when that is a number) |
 | `club_deadline_seconds`, `stage_stall_seconds`, `club_elapsed_ms`, `deadline_expired` | `int`, `int`, `int`, `bool` | `deadline_expired = true` means that nothing finished for `stage_stall_seconds`, or that a total cap above 0 was reached. It explains `expired_post_deadline_skips` and `areas_uncovered` |
-| `eligible_components_total`, `untagged_first_party_components_total`, `withheld_non_blind_components` | `int`, `int`, `int` | Board intake partition: `untagged_first_party_components_total <= eligible_components_total`; withheld components never enter `areas_available` |
+| `eligible_components_total`, `untagged_first_party_components_total`, `withheld_non_blind_components` | `int`, `int`, `int` | Board intake partition: `untagged_first_party_components_total <= eligible_components_total`; withheld components never enter `areas_available`. A first-party file without a single owner is not withheld: it has an area of its own |
 | `areas_available`, `areas_claimed`, `areas_closed`, `areas_uncovered`, `area_claim_collisions` | `int` | `areas_claimed + areas_uncovered == areas_available`; `areas_closed / areas_claimed` is completion of claimed work, whereas `areas_uncovered` is unreviewed coverage debt, never clean code |
 | `areas_unfinished`, `work_complete` | `int`, `bool` | Areas that failed or were still waiting when the club ended. `work_complete` is `true` only when every board area is done; the reasons are in `work_accounting` of the board document and in `gaps.jsonl` |
 | `assignments_by_lifecycle` | `map[AssignmentLifecycle, int]` | Partition of all worker assignments across `unstarted`, `dispatched_no_result`, `returned_not_included`, `included_in_dispatched_turn`, `signed_off_final`, `no_claim`, `wrapper_failed`, `cli_failed`, `model_failed`, `schema_failed`, `expired_no_dispatch` |

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "testing and operations"
 status: "current"
 jobs: ["job_ci_configuration_analysis", "job_independent_review_club", "job_model_connectivity", "job_review_intake", "job_source_history_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Recovery and repair admission
 
@@ -16,9 +16,9 @@ captured commands, workers, Docker builds, or models.
 
 Prefer topological recovery of the existing application run (`runs/<run_id>/run.json`,
 `appsec-review/run-metadata/1`) when its frozen inputs remain compatible.
-Inspect the exact plan before restarting (`appsec-review plan-repair` or
-`appsec-review plan-resume`): report `REUSE` and `RUN` job counts and their reasons separately from
-any top-level errors. If a small repair invalidates unrelated jobs, diagnose the `Job.consumes` /
+Inspect the exact plan before restarting. `appsec-review plan-resume` gives `REUSE` or `RUN` and the
+reasons for each job; `appsec-review plan-repair` lists the jobs that run again and the jobs that are
+kept, without reasons. Report the job counts and reasons separately from any top-level errors. If a small repair invalidates unrelated jobs, diagnose the `Job.consumes` /
 `schedule_after` dependency boundary rather than choosing a new run or forcing the whole graph. New
 runs still require the operator's explicit decision.
 
@@ -150,7 +150,7 @@ fingerprint changes cause whole-job recomputation, never partial or fallback out
 ## Operational configuration revisions
 
 `config.operational.OPERATIONAL_SETTINGS` explicitly declares exact execution, coverage, and
-`-dev`-only development leaves across 52 of the 55 configured jobs (the remaining three jobs have
+`-dev`-only development leaves across 53 of the 56 configured jobs (the remaining three jobs have
 no independent mutable job-local setting and are explicitly accounted for in
 [job tuning](job-tuning.md)), while analyzer retries isolate per-attempt working directories as
 documented in [analyzer attempt scopes](analyzer-attempt-scopes.md). Names or suffixes such as
@@ -187,7 +187,7 @@ scripts/review-restart.sh --run-id RUN --update
 ```
 
 See [Restarting the same run after a fix](operator-scripts.md#restarting-the-same-run-after-a-fix)
-for the options, the refusals and when to use `review-recover` instead. The rest of this section
+for the options and the refusals. The rest of this section
 explains the mechanism and the single commands, for when you must choose the boundary yourself.
 
 Resuming an application run ID and restarting from a specific job are complementary topological
@@ -383,18 +383,22 @@ appsec-review resume --run-id RUN --target TARGET --restart-from-job JOB
   renames a temporary symlink over `current`. A crash before the symlink swap leaves `current`
   absent so incomplete outputs are never read by downstream consumers.
 
-### Guarded Dagster recovery (`scripts/review-recover` and `scripts/review-start`)
+### Guarded Dagster recovery by hand
 
 To continue the same run after a code fix, use `scripts/review-restart.sh --run-id RUN`, which does all
 of this in the right order. By hand, for a Dagster `wave1_review` run, stop any active run (`scripts/review-stop-id.sh`), reload the
 code-location container if Python sources changed (`scripts/stack-restart.sh --code-location-only`),
-and either resume from a specific boundary with `scripts/review-start.sh --run-id RUN --parent-run-id
-FAILED_DAGSTER_UUID --restart-from-job JOB` or use the guarded `scripts/review-recover.sh RUN`
-wrapper (see [operator scripts](operator-scripts.md#recovering-a-failed-run)). Every recorded
-Dagster dispatch of `RUN` must be terminal before recovery proceeds, and `--force` overrides only
-the active-run guard for *other* reviews, never a non-terminal dispatch of `RUN` itself.
+and resume from a specific boundary with `scripts/review-start.sh --run-id RUN --parent-run-id
+FAILED_DAGSTER_UUID --restart-from-job JOB`. Every recorded Dagster dispatch of `RUN` must be terminal
+before recovery proceeds, and `--force` overrides only the active-run guard for *other* reviews, never a
+non-terminal dispatch of `RUN` itself.
+
+`scripts/review-recover.sh` does not work on runs made by the current code
+([why](operator-scripts.md#recovering-a-failed-run), [T-5305](../TODO.md)).
 
 ### Stepwise walk comparison accounting
+
+`stepwise.py` does not start at present ([T-5305](../TODO.md)); these rules apply once it is repaired.
 
 In stepwise corpus verification (`deploy/dagster/bin/stepwise.py`), replayed jobs are compared
 against preserved normalized corpus keys without broad environmental reclassification: semantic

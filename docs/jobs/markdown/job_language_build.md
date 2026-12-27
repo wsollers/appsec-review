@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_language_build"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_language_build — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 4 steps / 20 tasks (max workers: `8`) |
 | **Accepted Inputs** | 18 artifacts (14 required, 4 optional) from 5 upstream producer(s) |
 | **Published Datasets** | 5 datasets (2 indexed, 3 artifact-only) |
-| **Downstream Consumers** | 26 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 27 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `build` / `coverage`, `find`, `query_dataset_inventory`, `query_precomputed`, `trace` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -32,7 +32,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 
 What did the admitted build units actually execute and produce, with what source, toolchain,
 capture and product dependencies? Language-build publishes verified receipts and build indices,
-reusing project-owned native/Unity executions where appropriate. It refuses to call a successful
+reusing project-owned native, Unity and Windows build-script executions where appropriate. It refuses to call a successful
 driver exit complete compiler capture, an existing file a newly built output, or a compiled
 artifact proof of runtime shipment, reachability or security.
 
@@ -76,7 +76,7 @@ flowchart LR
     DN9["job_final_publication_gate<br/>1 artifact(s)"]:::down
     DN10["job_independent_review_club<br/>4 artifact(s)"]:::down
     DN11["job_inference_security_review<br/>5 artifact(s)"]:::down
-    DN_MORE["+14 more downstream jobs"]:::down
+    DN_MORE["+15 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -247,7 +247,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `iterations.dispatch` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L2186`](../../../src/appsec_review/jobs/job_language_build/job.py#L2186) |
+| W0 | `iterations.dispatch` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L2198`](../../../src/appsec_review/jobs/job_language_build/job.py#L2198) |
 
 ### Step 2: `load` (9 tasks)
 
@@ -255,27 +255,30 @@ flowchart LR
    settings. Shared envelope/identity errors are hard failures, not missing family coverage.
 2. Select Wasm output producers from configured rules rather than equating output format with
    source language. Other family selections exclude those Wasm-routed dispatches.
-3. Retain native/project-owned and Unity engine receipts, unavailable upstream units and
+3. Retain project-owned native, Unity engine and Windows build-script receipts, unavailable upstream units and
    explicit platform/policy dispositions. Validate accepted Go/Rust and other family-specific
    recipe requirements; do not silently omit a planned unit whose preparation failed.
 4. Record processing applicability and any unmatched configured Wasm producer reason.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `load.dotnet` | **DET** | `1` / `application` | `iterations.dispatch` | In-process / undeclared (`T-147`) · [`job.py#L2198`](../../../src/appsec_review/jobs/job_language_build/job.py#L2198) |
-| W1 | `load.go` | **DET** | `1` / `application` | `iterations.dispatch` | In-process / undeclared (`T-147`) · [`job.py#L2198`](../../../src/appsec_review/jobs/job_language_build/job.py#L2198) |
-| W1 | `load.java` | **DET** | `1` / `application` | `iterations.dispatch` | In-process / undeclared (`T-147`) · [`job.py#L2198`](../../../src/appsec_review/jobs/job_language_build/job.py#L2198) |
-| W1 | `load.native` | **DET** | `1` / `application` | `iterations.dispatch` | In-process / undeclared (`T-147`) · [`job.py#L2198`](../../../src/appsec_review/jobs/job_language_build/job.py#L2198) |
-| W1 | `load.node` | **DET** | `1` / `application` | `iterations.dispatch` | In-process / undeclared (`T-147`) · [`job.py#L2198`](../../../src/appsec_review/jobs/job_language_build/job.py#L2198) |
-| W1 | `load.php` | **DET** | `1` / `application` | `iterations.dispatch` | In-process / undeclared (`T-147`) · [`job.py#L2198`](../../../src/appsec_review/jobs/job_language_build/job.py#L2198) |
-| W1 | `load.python` | **DET** | `1` / `application` | `iterations.dispatch` | In-process / undeclared (`T-147`) · [`job.py#L2198`](../../../src/appsec_review/jobs/job_language_build/job.py#L2198) |
-| W1 | `load.rust` | **DET** | `1` / `application` | `iterations.dispatch` | In-process / undeclared (`T-147`) · [`job.py#L2198`](../../../src/appsec_review/jobs/job_language_build/job.py#L2198) |
-| W1 | `load.wasm` | **DET** | `1` / `application` | `iterations.dispatch` | In-process / undeclared (`T-147`) · [`job.py#L2198`](../../../src/appsec_review/jobs/job_language_build/job.py#L2198) |
+| W1 | `load.dotnet` | **DET** | `1` / `application` | `iterations.dispatch` | In-process / undeclared (`T-147`) · [`job.py#L2210`](../../../src/appsec_review/jobs/job_language_build/job.py#L2210) |
+| W1 | `load.go` | **DET** | `1` / `application` | `iterations.dispatch` | In-process / undeclared (`T-147`) · [`job.py#L2210`](../../../src/appsec_review/jobs/job_language_build/job.py#L2210) |
+| W1 | `load.java` | **DET** | `1` / `application` | `iterations.dispatch` | In-process / undeclared (`T-147`) · [`job.py#L2210`](../../../src/appsec_review/jobs/job_language_build/job.py#L2210) |
+| W1 | `load.native` | **DET** | `1` / `application` | `iterations.dispatch` | In-process / undeclared (`T-147`) · [`job.py#L2210`](../../../src/appsec_review/jobs/job_language_build/job.py#L2210) |
+| W1 | `load.node` | **DET** | `1` / `application` | `iterations.dispatch` | In-process / undeclared (`T-147`) · [`job.py#L2210`](../../../src/appsec_review/jobs/job_language_build/job.py#L2210) |
+| W1 | `load.php` | **DET** | `1` / `application` | `iterations.dispatch` | In-process / undeclared (`T-147`) · [`job.py#L2210`](../../../src/appsec_review/jobs/job_language_build/job.py#L2210) |
+| W1 | `load.python` | **DET** | `1` / `application` | `iterations.dispatch` | In-process / undeclared (`T-147`) · [`job.py#L2210`](../../../src/appsec_review/jobs/job_language_build/job.py#L2210) |
+| W1 | `load.rust` | **DET** | `1` / `application` | `iterations.dispatch` | In-process / undeclared (`T-147`) · [`job.py#L2210`](../../../src/appsec_review/jobs/job_language_build/job.py#L2210) |
+| W1 | `load.wasm` | **DET** | `1` / `application` | `iterations.dispatch` | In-process / undeclared (`T-147`) · [`job.py#L2210`](../../../src/appsec_review/jobs/job_language_build/job.py#L2210) |
 
 ### Step 3: `execute` (9 tasks)
 
 1. In the admitted iterative path, collect the controller's receipts by output family and add
-   the one-time Unity receipts. Do not rebuild after `iterations.dispatch`.
+   the one-time Unity and Windows build-script receipts. For a successful Windows script, hash its
+   products again and bind them to a new workspace manifest under
+   `out/build_workspaces/<build-unit-id>/windows_script/`; the sealed project-build receipt is not
+   changed. Do not rebuild after `iterations.dispatch`.
 2. Carry both receipt gaps and delivery gaps into the family result. A family with no receipts
    is `NOT_APPLICABLE`; a failed planned unit remains a named receipt, not an absent lane.
 3. Return per-family counts and statuses. The retained non-iterative implementation is not
@@ -283,15 +286,15 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `execute.dotnet` | **DET** | `1` / `cpp_build` | `load.dotnet` | In-process / undeclared (`T-147`) · [`job.py#L2294`](../../../src/appsec_review/jobs/job_language_build/job.py#L2294) |
-| W2 | `execute.go` | **DET** | `1` / `cpp_build` | `load.go` | In-process / undeclared (`T-147`) · [`job.py#L2294`](../../../src/appsec_review/jobs/job_language_build/job.py#L2294) |
-| W2 | `execute.java` | **DET** | `1` / `cpp_build` | `load.java` | In-process / undeclared (`T-147`) · [`job.py#L2294`](../../../src/appsec_review/jobs/job_language_build/job.py#L2294) |
-| W2 | `execute.native` | **DET** | `1` / `cpp_build` | `load.native` | In-process / undeclared (`T-147`) · [`job.py#L2294`](../../../src/appsec_review/jobs/job_language_build/job.py#L2294) |
-| W2 | `execute.node` | **DET** | `1` / `cpp_build` | `load.node` | In-process / undeclared (`T-147`) · [`job.py#L2294`](../../../src/appsec_review/jobs/job_language_build/job.py#L2294) |
-| W2 | `execute.php` | **DET** | `1` / `cpp_build` | `load.php` | In-process / undeclared (`T-147`) · [`job.py#L2294`](../../../src/appsec_review/jobs/job_language_build/job.py#L2294) |
-| W2 | `execute.python` | **DET** | `1` / `cpp_build` | `load.python` | In-process / undeclared (`T-147`) · [`job.py#L2294`](../../../src/appsec_review/jobs/job_language_build/job.py#L2294) |
-| W2 | `execute.rust` | **DET** | `1` / `cpp_build` | `load.rust` | In-process / undeclared (`T-147`) · [`job.py#L2294`](../../../src/appsec_review/jobs/job_language_build/job.py#L2294) |
-| W2 | `execute.wasm` | **DET** | `1` / `cpp_build` | `load.wasm` | In-process / undeclared (`T-147`) · [`job.py#L2294`](../../../src/appsec_review/jobs/job_language_build/job.py#L2294) |
+| W2 | `execute.dotnet` | **DET** | `1` / `cpp_build` | `load.dotnet` | In-process / undeclared (`T-147`) · [`job.py#L2312`](../../../src/appsec_review/jobs/job_language_build/job.py#L2312) |
+| W2 | `execute.go` | **DET** | `1` / `cpp_build` | `load.go` | In-process / undeclared (`T-147`) · [`job.py#L2312`](../../../src/appsec_review/jobs/job_language_build/job.py#L2312) |
+| W2 | `execute.java` | **DET** | `1` / `cpp_build` | `load.java` | In-process / undeclared (`T-147`) · [`job.py#L2312`](../../../src/appsec_review/jobs/job_language_build/job.py#L2312) |
+| W2 | `execute.native` | **DET** | `1` / `cpp_build` | `load.native` | In-process / undeclared (`T-147`) · [`job.py#L2312`](../../../src/appsec_review/jobs/job_language_build/job.py#L2312) |
+| W2 | `execute.node` | **DET** | `1` / `cpp_build` | `load.node` | In-process / undeclared (`T-147`) · [`job.py#L2312`](../../../src/appsec_review/jobs/job_language_build/job.py#L2312) |
+| W2 | `execute.php` | **DET** | `1` / `cpp_build` | `load.php` | In-process / undeclared (`T-147`) · [`job.py#L2312`](../../../src/appsec_review/jobs/job_language_build/job.py#L2312) |
+| W2 | `execute.python` | **DET** | `1` / `cpp_build` | `load.python` | In-process / undeclared (`T-147`) · [`job.py#L2312`](../../../src/appsec_review/jobs/job_language_build/job.py#L2312) |
+| W2 | `execute.rust` | **DET** | `1` / `cpp_build` | `load.rust` | In-process / undeclared (`T-147`) · [`job.py#L2312`](../../../src/appsec_review/jobs/job_language_build/job.py#L2312) |
+| W2 | `execute.wasm` | **DET** | `1` / `cpp_build` | `load.wasm` | In-process / undeclared (`T-147`) · [`job.py#L2312`](../../../src/appsec_review/jobs/job_language_build/job.py#L2312) |
 
 ### Step 4: `acceptance` (1 task)
 
@@ -310,7 +313,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `execute.native`, `execute.go`, `execute.dotnet`, `execute.node`, `execute.python`, `execute.rust`, `execute.php`, `execute.java`, `execute.wasm` | In-process / undeclared (`T-147`) · [`job.py#L2402`](../../../src/appsec_review/jobs/job_language_build/job.py#L2402) |
+| W3 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `execute.native`, `execute.go`, `execute.dotnet`, `execute.node`, `execute.python`, `execute.rust`, `execute.php`, `execute.java`, `execute.wasm` | In-process / undeclared (`T-147`) · [`job.py#L2421`](../../../src/appsec_review/jobs/job_language_build/job.py#L2421) |
 
 ---
 

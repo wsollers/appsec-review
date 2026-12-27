@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "historical"
 jobs: ["job_inference_security_review", "job_language_build", "job_poc_generation", "job_sanitizer_build", "job_test_coverage"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Judge role and proof-of-concept generation
 
@@ -379,7 +379,7 @@ them touches the claim ledger, R5, R6 or the judge. Operating details are in
 2. **Not a target job; manual while disabled.** The job reads no target tree: the source copy is the run's accepted
    `job_language_build` workspace (re-hashed file by file against its manifest), the compile command is the exact captured argv
    of the sink's translation unit from the protected compile database, and the labelled package view comes from the retrieval
-   core pinned to the review's accepted manifest. It is therefore deliberately absent from `launch.TARGET_JOBS` (like the review,
+   core pinned to the review's accepted manifest. It is therefore registered with `TargetAccess.ACCEPTED_EVIDENCE` (like the review,
    the gate and the report) and runs with no target root and the `none` source fingerprint. `settings.enabled` (new-run default `true`)
    only decides membership in the automatic graphs. Because a finished run's resolved configuration is frozen, a direct dispatch
    of a *disabled* job normally refused by `cli` is allowed for this job alone (`cli.MANUAL_JOB_IDS`), and

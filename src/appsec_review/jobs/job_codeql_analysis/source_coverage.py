@@ -179,6 +179,34 @@ def archived_files(database: Path, *, source_prefix: str | None = None) -> froze
     return frozenset(extracted)
 
 
+def target_files_in_database(database: Path, files: Iterable[str], *, source_prefix: str | None,
+                             recorded: Iterable[Mapping[str, Any]]) -> tuple[frozenset[str], str | None]:
+    """Those of ``files`` the database archived, or none and why its list cannot be used.
+
+    A published database has no digest, so its list counts only while it still holds exactly the
+    number of files the accepted summary ``recorded`` for the scope.
+    """
+    counts = {(row.get("scope_files_in_database"), row.get("outside_target_files_in_database"))
+              for row in recorded}
+    if len(counts) != 1 or type((expected := next(iter(counts)))[0]) is not int:
+        return frozenset(), "the accepted CodeQL summary does not say how many of its files the database holds"
+    archived = archived_files(database, source_prefix=source_prefix)
+    if archived is None:
+        return frozenset(), "the source archive of its CodeQL database is too large to list"
+    # Windows may archive another letter case; a name only one scope file has still identifies it.
+    known = frozenset(files)
+    by_folded: dict[str, list[str]] = {}
+    for path in known:
+        by_folded.setdefault(path.casefold(), []).append(path)
+    named = {path if path in known or len(same := by_folded.get(path.casefold(), ())) != 1 else same[0]
+             for path in archived}
+    held, outside = known & named, named - known
+    if len(held) != expected[0] or expected[1] not in {None, len(outside)}:
+        return frozenset(), (f"its CodeQL database lists {len(held)} target files and {len(outside)} others, not the "
+                             f"{expected[0]} and {expected[1]} the accepted summary recorded")
+    return held, None
+
+
 def database_record(scope: CodeQLScope, expected: ExpectedFiles, archived: frozenset[str] | None,
                     first_party: Callable[[str], bool]) -> dict[str, Any]:
     files = _scope_files(scope)

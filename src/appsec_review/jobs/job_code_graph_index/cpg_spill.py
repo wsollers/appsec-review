@@ -7,17 +7,23 @@ the process however it ends, frees its space.
 """
 from __future__ import annotations
 
-import multiprocessing
 import os
 import pickle
+import socket
 import struct
+import subprocess
+import sys
 import tempfile
-import threading
 from array import array
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from itertools import islice
+from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import Any
+
+from appsec_review.retrieval.worker_process import packed, unpacked_error
+from appsec_review.runtime import host_sizing
 
 # A handle fits an unsigned 64-bit array slot: 64 GiB per file, 256 MiB per value.
 _LENGTH_BITS = 28
@@ -31,6 +37,8 @@ _LIVE_RECORD_LIMIT = 16_384
 _LIVE_BYTE_LIMIT = 32 * 1024 * 1024
 _READ_RUN_BYTES = 1024 * 1024
 _READ_GAP_BYTES = 4096
+_READER_MODULE = "appsec_review.jobs.job_code_graph_index.reader_process"
+_READER_CHECK_S = 1.0
 
 
 def _dumps(value: Any) -> bytes:
@@ -45,6 +53,20 @@ def encode_record(value: Any) -> bytes:
 def decode_record(raw: bytes) -> Any:
     """Decode a record this module encoded."""
     return pickle.loads(raw)  # noqa: S301 - only bytes this build wrote to a private file
+
+
+def read_value(fd: int, handle: int) -> bytes:
+    """One flushed value of a :class:`SpillFile`, from its open file."""
+    offset, length = handle >> _LENGTH_BITS, handle & _LENGTH_MASK
+    parts: list[bytes] = []
+    while length:
+        part = os.pread(fd, length, offset)
+        if not part:
+            raise OSError("alternate CPG scratch file is truncated")
+        parts.append(part)
+        offset += len(part)
+        length -= len(part)
+    return parts[0] if len(parts) == 1 else b"".join(parts)
 
 
 class SpillFile:
@@ -77,15 +99,7 @@ class SpillFile:
         if offset >= self._flushed:
             start = offset - self._flushed
             return bytes(self._pending[start:start + length])
-        parts: list[bytes] = []
-        while length:
-            part = os.pread(self._fd, length, offset)
-            if not part:
-                raise OSError("alternate CPG scratch file is truncated")
-            parts.append(part)
-            offset += len(part)
-            length -= len(part)
-        return parts[0] if len(parts) == 1 else b"".join(parts)
+        return read_value(self._fd, handle)
 
     def read_many(self, handles: Iterable[int]) -> Iterator[bytes]:
         """The values of ``handles`` in the given order; neighbours in the file share one read."""
@@ -379,82 +393,157 @@ class SpillArea:
         self.close()
 
 
-def _write_values(fd: int, sender: Any, read: Callable[[Any], Iterable[Any]], item: Any) -> None:
+def write_values(fd: int, read: Callable[[Any], Iterable[Any]]) -> tuple[int, Exception | None]:
+    """In the reading process: replace the item in the file by its values. Returns their number and what stopped it."""
     count = 0
     try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        with open(fd, "rb", closefd=False) as source:
+            item = decode_record(source.read())
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
         with open(fd, "wb", buffering=_WRITE_BUFFER_BYTES, closefd=False) as out:
             for value in read(item):
                 raw = _dumps(value)
                 out.write(_VALUE_LENGTH.pack(len(raw)))
                 out.write(raw)
                 count += 1
-        answer: tuple[int, Exception | None] = (count, None)
     except Exception as exc:  # noqa: BLE001 - raised again in the calling process
-        answer = (count, exc)
-    sender.send(answer)
-    sender.close()
+        return count, exc
+    return count, None
 
 
-def _values_of(process: Any, receiver: Any, file: SpillFile) -> Iterator[Any]:
-    try:
-        count, error = receiver.recv()
-    except EOFError:
-        process.join()
-        raise RuntimeError(f"index reading process ended without a result (exit code {process.exitcode})") from None
-    process.join()
-    # The file position is shared with the process that wrote the file.
-    os.lseek(file._fd, 0, os.SEEK_SET)
-    with open(file._fd, "rb", buffering=_WRITE_BUFFER_BYTES, closefd=False) as source:
-        for _ in range(count):
-            # A length before each value: unpickling from the file itself copies its whole buffer every time.
-            length = _VALUE_LENGTH.unpack(source.read(_VALUE_LENGTH.size))[0]
-            yield decode_record(source.read(length))
-    if error is not None:
-        raise error
+class _TooLittleMemory(Exception):
+    """The process reached its memory limit with this item."""
 
 
-def can_read_in_processes() -> bool:
-    # A forked reader inherits any lock another thread holds at that moment and would wait on it forever.
-    return ("fork" in multiprocessing.get_all_start_methods()
-            and not multiprocessing.current_process().daemon
-            and threading.active_count() == 1)
+class _Reader:
+    """A new Python process that reads one item at a time.
+
+    It is started as a new program, not split off this one, so it does not matter which locks the other
+    threads of this process hold at that moment: none of them exists in the new process.
+    """
+
+    def __init__(self, task_fd: int, task: int, memory_bytes: int):
+        self._socket, theirs = socket.socketpair()
+        self._answers = Connection(os.dup(self._socket.fileno()))
+        try:
+            with theirs:
+                self._process = subprocess.Popen(
+                    [sys.executable, "-m", _READER_MODULE, str(theirs.fileno()), str(task_fd), str(task),
+                     str(memory_bytes)],
+                    stdin=subprocess.DEVNULL, pass_fds=(theirs.fileno(), task_fd))
+        except BaseException:
+            self._socket.close()
+            self._answers.close()
+            raise
+
+    def start(self, item: Any, file: SpillFile) -> None:
+        # Through the file and not the socket: a process that is still starting would keep this one waiting.
+        with open(file._fd, "wb", closefd=False) as out:
+            out.write(packed(item))
+        try:
+            socket.send_fds(self._socket, [b"f"], [file._fd])
+        except ConnectionError:
+            raise self._ended() from None
+
+    def values(self, file: SpillFile) -> Iterator[Any]:
+        try:
+            # The end of the process is looked for as well: a process another thread split off meanwhile may
+            # hold a copy of the socket, and then the socket does not report the end.
+            while not self._answers.poll(_READER_CHECK_S):
+                if self._process.poll() is not None and not self._answers.poll(0):
+                    raise EOFError
+            count, error = self._answers.recv()
+        except (EOFError, OSError):
+            raise self._ended() from None
+        # The file position is shared with the process that wrote the file.
+        os.lseek(file._fd, 0, os.SEEK_SET)
+        with open(file._fd, "rb", buffering=_WRITE_BUFFER_BYTES, closefd=False) as source:
+            for _ in range(count):
+                # A length before each value: unpickling from the file itself copies its whole buffer every time.
+                length = _VALUE_LENGTH.unpack(source.read(_VALUE_LENGTH.size))[0]
+                yield decode_record(source.read(length))
+        if error is not None:
+            raised = unpacked_error(error)
+            if isinstance(raised, MemoryError):
+                raise _TooLittleMemory from raised
+            raise raised
+
+    def _ended(self) -> RuntimeError:
+        try:
+            self._process.wait(_READER_CHECK_S)  # It has closed its socket; its own exit code follows.
+        except subprocess.TimeoutExpired:
+            self._process.kill()
+            self._process.wait()
+        return RuntimeError(f"helper process ended without a result (exit code {self._process.returncode})")
+
+    def close(self) -> None:
+        """End the process at once; everything it had to give is already in the files."""
+        self._socket.close()
+        self._answers.close()
+        self._process.kill()
+        self._process.wait()
+
+
+def no_reader_processes() -> str | None:
+    """Why this system cannot read in several processes, or None if it can."""
+    if os.name != "posix" or not hasattr(socket, "send_fds"):
+        return "this system cannot hand an open file to another process"
+    return None
 
 
 def read_in_processes(read: Callable[[Any], Iterable[Any]], items: Iterable[Any], area: SpillArea,
-                      *, workers: int) -> Iterator[Any]:
+                      *, workers: int, pool: str) -> Iterator[Any]:
     """Every value of ``read(item)`` for each item, in the order a plain loop would give them.
 
     Up to ``workers`` processes read ahead, one item each, and leave their values in a private file,
     so memory does not grow with an item. An exception of ``read`` is raised here in its place.
+    ``read`` and the items are pickled: ``read`` is a module's function or a ``partial`` of one.
+
+    No process can hold more memory than ``host_sizing`` planned for it, so together they stay within the
+    plan. This process reads an item that needs more, as it would without the others; the record of
+    ``pool`` in the pipeline log says so.
     """
-    context = multiprocessing.get_context("fork")
-    running: deque[tuple[Any, Any, SpillFile]] = deque()
+    memory_bytes = host_sizing.READER_PROCESSES.worker_bytes
+    running: deque[tuple[_Reader, SpillFile, Any]] = deque()
+    readers: list[_Reader] = []
     remaining = iter(items)
 
-    def start_next() -> None:
+    def start_next(reader: _Reader | None) -> None:
         for item in remaining:
+            if reader is None:
+                reader = _Reader(task_file._fd, task, memory_bytes)
+                readers.append(reader)
             file = area.file()
-            receiver, sender = context.Pipe(duplex=False)
-            process = context.Process(target=_write_values, args=(file._fd, sender, read, item), daemon=True)
-            with sender:
-                process.start()
-            running.append((process, receiver, file))
+            running.append((reader, file, item))
+            reader.start(item, file)
             return
 
+    task_file = area.file()
     try:
+        task = task_file.append(_dumps(read))
+        task_file.flush()
         for _ in range(workers):
-            start_next()
+            start_next(None)
         while running:
-            process, receiver, file = running[0]
-            yield from _values_of(process, receiver, file)
+            reader, file, item = running[0]
+            given = 0
+            try:
+                for value in reader.values(file):
+                    given += 1
+                    yield value
+            except _TooLittleMemory:
+                host_sizing.one_worker(
+                    pool, host_sizing.READER_PROCESSES, 1,
+                    f"an item needs more than the {memory_bytes >> 20} MiB one process may use")
+                yield from islice(read(item), given, None)
             running.popleft()
-            receiver.close()
             file.close()
-            start_next()
+            start_next(reader)
     finally:
-        for process, receiver, file in running:
-            if process.is_alive():
-                process.kill()
-            process.join()
-            receiver.close()
+        for _reader, file, _item in running:
             file.close()
+        task_file.close()
+        for reader in readers:
+            reader.close()

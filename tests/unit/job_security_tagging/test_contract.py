@@ -118,13 +118,13 @@ def test_unit_executor_drives_all_twelve_units_and_reuses_existing_shards(tmp_pa
         by_tag.setdefault(record["tag"], []).append(record)
     assert "cwe:89" in by_tag and "capec:66" in by_tag
     assert "surface:boundary:ci-trust" in by_tag
-    assert "role:auth" in by_tag and "target:library" in by_tag
+    assert "role:auth" in by_tag and not any(tag.startswith("target:") for tag in by_tag)
     assert "gap:no-sast:tool-semgrep" in by_tag and "gap:catalog-fixture" not in by_tag
 
     scope_doc = json.loads((run_root / outputs["scope.resolve_inputs"]["artifact"]["path"]).read_text(encoding="utf-8"))
     assert scope_doc["schema"] == job_module.SCOPE_SCHEMA
     assert scope_doc["component_topology_sha256"] == component_topology_sha256(
-        scope_doc["components"], ownership_rules()
+        scope_doc["components"], ownership_rules(), scope_doc["project_sources"]
     )
 
     manifest_info = outputs["publication.publish_index"]["index_manifest"]
@@ -592,6 +592,13 @@ def test_observation_crosswalk_vendored_dispositions_and_catalog_fixture_flags()
             {"tool_id": "tool-flawfinder", "category": "source_sast",
              "native_rule_id": "buffer:strcpy"},
             loc_vendored),
+        # The CodeQL CERT pack: the rule id names no CERT rule, only the rule's tags do.
+        Row("obs:codeql:cert", "tool_observation", "cq:1", "cpp/cert/do-not-access-freed-memory",
+            {"tool_id": "codeql", "category": "sast", "native_rule_id": "cpp/cert/do-not-access-freed-memory",
+             "rule": {"id": "cpp/cert/do-not-access-freed-memory",
+                      "properties": {"tags": ["external/cert/id/mem50-cpp", "external/cert/severity/high"]}},
+             "properties": {}},
+            loc_main),
     ]
     obs_rows_dep = [
         Row("obs:dep:1", "tool_observation", "adv:1", "CVE-2023-45853",
@@ -608,5 +615,6 @@ def test_observation_crosswalk_vendored_dispositions_and_catalog_fixture_flags()
     obs_records, obs_gaps = collect_observation_facts(obs_indexes, sc, vocabulary, rules, 100)
     assert not obs_gaps
     obs_tags = {rec["tag"] for rec in obs_records}
-    assert {"cwe:120", "cert-c:err34-c", "cwe:476", "cwe:1395", "cwe:787", "vuln:severity:critical"} <= obs_tags
+    assert {"cwe:120", "cert-c:err34-c", "cert-cpp:mem50-cpp", "cwe:476", "cwe:1395", "cwe:787",
+            "vuln:severity:critical"} <= obs_tags
     assert "gap:crosswalk-unmapped" not in obs_tags

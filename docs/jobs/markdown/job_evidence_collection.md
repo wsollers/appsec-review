@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_evidence_collection"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_evidence_collection — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 7 steps / 62 tasks (max workers: `8`) |
 | **Accepted Inputs** | 10 artifacts (10 required, 0 optional) from 3 upstream producer(s) |
 | **Published Datasets** | 4 datasets (1 indexed, 3 artifact-only) |
-| **Downstream Consumers** | 22 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 23 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `observations` / `coverage`, `find`, `query_dataset_inventory`, `query_precomputed`, `search` |
 | **Bound Tools** | Container: `tool-blint`, `tool-checkov`, `tool-cppcheck`, `tool-gitleaks`, `tool-gosec`, `tool-grype`, `tool-hadolint`, `tool-mobsfscan`, `tool-opengrep`, `tool-osv-scanner`, `tool-phpcs`, `tool-phpstan`, `tool-pmd`, `tool-psalm`, `tool-semgrep`, `tool-shellcheck`, `tool-spotbugs`, `tool-syft`, `tool-trivy`, `tool-zizmor` · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -80,7 +80,7 @@ flowchart LR
     DN9["job_final_publication_gate<br/>1 artifact(s)"]:::down
     DN10["job_inference_security_review<br/>1 artifact(s)"]:::down
     DN11["job_lean_finding_verification<br/>1 artifact(s)"]:::down
-    DN_MORE["+10 more downstream jobs"]:::down
+    DN_MORE["+11 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -177,15 +177,17 @@ flowchart LR
 1. Select accepted catalog binary inputs for blint. This is not the post-build artifact-scanning
    lane and does not infer a binary from source-only availability.
 2. Run blint, assemble its bounded report and retain supported native `findings.json` selectors.
-   Missing report, assembly failure, byte limits and truncation prevent complete evidence.
+   Missing report, assembly failure, byte limits and truncation prevent complete evidence. When the
+   metadata report of one binary is over the size limit, only that binary loses its hardening
+   properties: a gap names it and its size, and the results of the other binaries are kept.
 3. Normalize reported checks and publish their scanner provenance, not a source-level or
    exploitability claim.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `binary_hardening.blint_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-blint` · [`job.py#L1731`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1731) |
-| W1 | `binary_hardening.blint_normalize` | **CONTAINER** | `1` / `application` | `binary_hardening.blint_scan` | In-process / undeclared (`T-147`) · [`job.py#L1753`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1753) |
-| W2 | `binary_hardening.blint_index` | **INDEX** | `1` / `index` | `binary_hardening.blint_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1755`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1755) |
+| W0 | `binary_hardening.blint_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-blint` · [`job.py#L1860`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1860) |
+| W1 | `binary_hardening.blint_normalize` | **CONTAINER** | `1` / `application` | `binary_hardening.blint_scan` | In-process / undeclared (`T-147`) · [`job.py#L1882`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1882) |
+| W2 | `binary_hardening.blint_index` | **INDEX** | `1` / `index` | `binary_hardening.blint_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1884`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1884) |
 
 ### Step 2: `configuration` (12 tasks)
 
@@ -201,18 +203,18 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `configuration.checkov_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-checkov` · [`job.py#L1731`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1731) |
-| W0 | `configuration.hadolint_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-hadolint` · [`job.py#L1731`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1731) |
-| W0 | `configuration.trivy_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-trivy` · [`job.py#L1731`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1731) |
-| W0 | `configuration.zizmor_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-zizmor` · [`job.py#L1731`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1731) |
-| W1 | `configuration.checkov_normalize` | **CONTAINER** | `1` / `application` | `configuration.checkov_scan` | In-process / undeclared (`T-147`) · [`job.py#L1753`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1753) |
-| W1 | `configuration.hadolint_normalize` | **CONTAINER** | `1` / `application` | `configuration.hadolint_scan` | In-process / undeclared (`T-147`) · [`job.py#L1753`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1753) |
-| W1 | `configuration.trivy_normalize` | **CONTAINER** | `1` / `application` | `configuration.trivy_scan` | In-process / undeclared (`T-147`) · [`job.py#L1753`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1753) |
-| W1 | `configuration.zizmor_normalize` | **CONTAINER** | `1` / `application` | `configuration.zizmor_scan` | In-process / undeclared (`T-147`) · [`job.py#L1753`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1753) |
-| W2 | `configuration.checkov_index` | **INDEX** | `1` / `index` | `configuration.checkov_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1755`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1755) |
-| W2 | `configuration.hadolint_index` | **INDEX** | `1` / `index` | `configuration.hadolint_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1755`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1755) |
-| W2 | `configuration.trivy_index` | **INDEX** | `1` / `index` | `configuration.trivy_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1755`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1755) |
-| W2 | `configuration.zizmor_index` | **INDEX** | `1` / `index` | `configuration.zizmor_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1755`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1755) |
+| W0 | `configuration.checkov_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-checkov` · [`job.py#L1860`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1860) |
+| W0 | `configuration.hadolint_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-hadolint` · [`job.py#L1860`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1860) |
+| W0 | `configuration.trivy_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-trivy` · [`job.py#L1860`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1860) |
+| W0 | `configuration.zizmor_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-zizmor` · [`job.py#L1860`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1860) |
+| W1 | `configuration.checkov_normalize` | **CONTAINER** | `1` / `application` | `configuration.checkov_scan` | In-process / undeclared (`T-147`) · [`job.py#L1882`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1882) |
+| W1 | `configuration.hadolint_normalize` | **CONTAINER** | `1` / `application` | `configuration.hadolint_scan` | In-process / undeclared (`T-147`) · [`job.py#L1882`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1882) |
+| W1 | `configuration.trivy_normalize` | **CONTAINER** | `1` / `application` | `configuration.trivy_scan` | In-process / undeclared (`T-147`) · [`job.py#L1882`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1882) |
+| W1 | `configuration.zizmor_normalize` | **CONTAINER** | `1` / `application` | `configuration.zizmor_scan` | In-process / undeclared (`T-147`) · [`job.py#L1882`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1882) |
+| W2 | `configuration.checkov_index` | **INDEX** | `1` / `index` | `configuration.checkov_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1884`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1884) |
+| W2 | `configuration.hadolint_index` | **INDEX** | `1` / `index` | `configuration.hadolint_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1884`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1884) |
+| W2 | `configuration.trivy_index` | **INDEX** | `1` / `index` | `configuration.trivy_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1884`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1884) |
+| W2 | `configuration.zizmor_index` | **INDEX** | `1` / `index` | `configuration.zizmor_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1884`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1884) |
 
 ### Step 3: `secrets` (3 tasks)
 
@@ -225,9 +227,9 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `secrets.gitleaks_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-gitleaks` · [`job.py#L1731`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1731) |
-| W1 | `secrets.gitleaks_normalize` | **CONTAINER** | `1` / `application` | `secrets.gitleaks_scan` | In-process / undeclared (`T-147`) · [`job.py#L1753`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1753) |
-| W2 | `secrets.gitleaks_index` | **INDEX** | `1` / `index` | `secrets.gitleaks_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1755`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1755) |
+| W0 | `secrets.gitleaks_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-gitleaks` · [`job.py#L1860`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1860) |
+| W1 | `secrets.gitleaks_normalize` | **CONTAINER** | `1` / `application` | `secrets.gitleaks_scan` | In-process / undeclared (`T-147`) · [`job.py#L1882`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1882) |
+| W2 | `secrets.gitleaks_index` | **INDEX** | `1` / `index` | `secrets.gitleaks_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1884`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1884) |
 
 ### Step 4: `software_inventory` (3 tasks)
 
@@ -240,9 +242,9 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `software_inventory.syft_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-syft` · [`job.py#L1731`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1731) |
-| W1 | `software_inventory.syft_normalize` | **CONTAINER** | `1` / `application` | `software_inventory.syft_scan` | In-process / undeclared (`T-147`) · [`job.py#L1753`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1753) |
-| W2 | `software_inventory.syft_index` | **INDEX** | `1` / `index` | `software_inventory.syft_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1755`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1755) |
+| W0 | `software_inventory.syft_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-syft` · [`job.py#L1860`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1860) |
+| W1 | `software_inventory.syft_normalize` | **CONTAINER** | `1` / `application` | `software_inventory.syft_scan` | In-process / undeclared (`T-147`) · [`job.py#L1882`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1882) |
+| W2 | `software_inventory.syft_index` | **INDEX** | `1` / `index` | `software_inventory.syft_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1884`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1884) |
 
 ### Step 5: `source_sast` (33 tasks)
 
@@ -282,39 +284,39 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `source_sast.cppcheck_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-cppcheck` · [`job.py#L1731`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1731) |
-| W0 | `source_sast.gosec_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-gosec` · [`job.py#L1731`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1731) |
-| W0 | `source_sast.mobsfscan_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-mobsfscan` · [`job.py#L1731`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1731) |
-| W0 | `source_sast.opengrep_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-opengrep` · [`job.py#L1731`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1731) |
-| W0 | `source_sast.phpcs_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-phpcs` · [`job.py#L1731`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1731) |
-| W0 | `source_sast.phpstan_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-phpstan` · [`job.py#L1731`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1731) |
-| W0 | `source_sast.pmd_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-pmd` · [`job.py#L1731`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1731) |
-| W0 | `source_sast.psalm_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-psalm` · [`job.py#L1731`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1731) |
-| W0 | `source_sast.semgrep_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-semgrep` · [`job.py#L1731`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1731) |
-| W0 | `source_sast.shellcheck_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-shellcheck` · [`job.py#L1731`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1731) |
-| W0 | `source_sast.spotbugs_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-spotbugs` · [`job.py#L1731`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1731) |
-| W1 | `source_sast.cppcheck_normalize` | **CONTAINER** | `1` / `application` | `source_sast.cppcheck_scan` | In-process / undeclared (`T-147`) · [`job.py#L1753`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1753) |
-| W1 | `source_sast.gosec_normalize` | **CONTAINER** | `1` / `application` | `source_sast.gosec_scan` | In-process / undeclared (`T-147`) · [`job.py#L1753`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1753) |
-| W1 | `source_sast.mobsfscan_normalize` | **DET** | `1` / `application` | `source_sast.mobsfscan_scan` | In-process / undeclared (`T-147`) · [`job.py#L1753`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1753) |
-| W1 | `source_sast.opengrep_normalize` | **DET** | `1` / `application` | `source_sast.opengrep_scan` | In-process / undeclared (`T-147`) · [`job.py#L1753`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1753) |
-| W1 | `source_sast.phpcs_normalize` | **DET** | `1` / `application` | `source_sast.phpcs_scan` | In-process / undeclared (`T-147`) · [`job.py#L1753`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1753) |
-| W1 | `source_sast.phpstan_normalize` | **DET** | `1` / `application` | `source_sast.phpstan_scan` | In-process / undeclared (`T-147`) · [`job.py#L1753`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1753) |
-| W1 | `source_sast.pmd_normalize` | **CONTAINER** | `1` / `application` | `source_sast.pmd_scan` | In-process / undeclared (`T-147`) · [`job.py#L1753`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1753) |
-| W1 | `source_sast.psalm_normalize` | **DET** | `1` / `application` | `source_sast.psalm_scan` | In-process / undeclared (`T-147`) · [`job.py#L1753`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1753) |
-| W1 | `source_sast.semgrep_normalize` | **CONTAINER** | `1` / `application` | `source_sast.semgrep_scan` | In-process / undeclared (`T-147`) · [`job.py#L1753`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1753) |
-| W1 | `source_sast.shellcheck_normalize` | **DET** | `1` / `application` | `source_sast.shellcheck_scan` | In-process / undeclared (`T-147`) · [`job.py#L1753`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1753) |
-| W1 | `source_sast.spotbugs_normalize` | **CONTAINER** | `1` / `application` | `source_sast.spotbugs_scan` | In-process / undeclared (`T-147`) · [`job.py#L1753`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1753) |
-| W2 | `source_sast.cppcheck_index` | **INDEX** | `1` / `index` | `source_sast.cppcheck_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1755`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1755) |
-| W2 | `source_sast.gosec_index` | **INDEX** | `1` / `index` | `source_sast.gosec_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1755`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1755) |
-| W2 | `source_sast.mobsfscan_index` | **INDEX** | `1` / `index` | `source_sast.mobsfscan_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1755`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1755) |
-| W2 | `source_sast.opengrep_index` | **INDEX** | `1` / `index` | `source_sast.opengrep_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1755`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1755) |
-| W2 | `source_sast.phpcs_index` | **INDEX** | `1` / `index` | `source_sast.phpcs_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1755`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1755) |
-| W2 | `source_sast.phpstan_index` | **INDEX** | `1` / `index` | `source_sast.phpstan_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1755`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1755) |
-| W2 | `source_sast.pmd_index` | **INDEX** | `1` / `index` | `source_sast.pmd_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1755`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1755) |
-| W2 | `source_sast.psalm_index` | **INDEX** | `1` / `index` | `source_sast.psalm_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1755`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1755) |
-| W2 | `source_sast.semgrep_index` | **INDEX** | `1` / `index` | `source_sast.semgrep_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1755`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1755) |
-| W2 | `source_sast.shellcheck_index` | **INDEX** | `1` / `index` | `source_sast.shellcheck_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1755`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1755) |
-| W2 | `source_sast.spotbugs_index` | **INDEX** | `1` / `index` | `source_sast.spotbugs_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1755`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1755) |
+| W0 | `source_sast.cppcheck_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-cppcheck` · [`job.py#L1860`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1860) |
+| W0 | `source_sast.gosec_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-gosec` · [`job.py#L1860`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1860) |
+| W0 | `source_sast.mobsfscan_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-mobsfscan` · [`job.py#L1860`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1860) |
+| W0 | `source_sast.opengrep_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-opengrep` · [`job.py#L1860`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1860) |
+| W0 | `source_sast.phpcs_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-phpcs` · [`job.py#L1860`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1860) |
+| W0 | `source_sast.phpstan_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-phpstan` · [`job.py#L1860`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1860) |
+| W0 | `source_sast.pmd_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-pmd` · [`job.py#L1860`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1860) |
+| W0 | `source_sast.psalm_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-psalm` · [`job.py#L1860`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1860) |
+| W0 | `source_sast.semgrep_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-semgrep` · [`job.py#L1860`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1860) |
+| W0 | `source_sast.shellcheck_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-shellcheck` · [`job.py#L1860`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1860) |
+| W0 | `source_sast.spotbugs_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-spotbugs` · [`job.py#L1860`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1860) |
+| W1 | `source_sast.cppcheck_normalize` | **CONTAINER** | `1` / `application` | `source_sast.cppcheck_scan` | In-process / undeclared (`T-147`) · [`job.py#L1882`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1882) |
+| W1 | `source_sast.gosec_normalize` | **CONTAINER** | `1` / `application` | `source_sast.gosec_scan` | In-process / undeclared (`T-147`) · [`job.py#L1882`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1882) |
+| W1 | `source_sast.mobsfscan_normalize` | **DET** | `1` / `application` | `source_sast.mobsfscan_scan` | In-process / undeclared (`T-147`) · [`job.py#L1882`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1882) |
+| W1 | `source_sast.opengrep_normalize` | **DET** | `1` / `application` | `source_sast.opengrep_scan` | In-process / undeclared (`T-147`) · [`job.py#L1882`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1882) |
+| W1 | `source_sast.phpcs_normalize` | **DET** | `1` / `application` | `source_sast.phpcs_scan` | In-process / undeclared (`T-147`) · [`job.py#L1882`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1882) |
+| W1 | `source_sast.phpstan_normalize` | **DET** | `1` / `application` | `source_sast.phpstan_scan` | In-process / undeclared (`T-147`) · [`job.py#L1882`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1882) |
+| W1 | `source_sast.pmd_normalize` | **CONTAINER** | `1` / `application` | `source_sast.pmd_scan` | In-process / undeclared (`T-147`) · [`job.py#L1882`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1882) |
+| W1 | `source_sast.psalm_normalize` | **DET** | `1` / `application` | `source_sast.psalm_scan` | In-process / undeclared (`T-147`) · [`job.py#L1882`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1882) |
+| W1 | `source_sast.semgrep_normalize` | **CONTAINER** | `1` / `application` | `source_sast.semgrep_scan` | In-process / undeclared (`T-147`) · [`job.py#L1882`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1882) |
+| W1 | `source_sast.shellcheck_normalize` | **DET** | `1` / `application` | `source_sast.shellcheck_scan` | In-process / undeclared (`T-147`) · [`job.py#L1882`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1882) |
+| W1 | `source_sast.spotbugs_normalize` | **CONTAINER** | `1` / `application` | `source_sast.spotbugs_scan` | In-process / undeclared (`T-147`) · [`job.py#L1882`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1882) |
+| W2 | `source_sast.cppcheck_index` | **INDEX** | `1` / `index` | `source_sast.cppcheck_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1884`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1884) |
+| W2 | `source_sast.gosec_index` | **INDEX** | `1` / `index` | `source_sast.gosec_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1884`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1884) |
+| W2 | `source_sast.mobsfscan_index` | **INDEX** | `1` / `index` | `source_sast.mobsfscan_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1884`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1884) |
+| W2 | `source_sast.opengrep_index` | **INDEX** | `1` / `index` | `source_sast.opengrep_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1884`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1884) |
+| W2 | `source_sast.phpcs_index` | **INDEX** | `1` / `index` | `source_sast.phpcs_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1884`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1884) |
+| W2 | `source_sast.phpstan_index` | **INDEX** | `1` / `index` | `source_sast.phpstan_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1884`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1884) |
+| W2 | `source_sast.pmd_index` | **INDEX** | `1` / `index` | `source_sast.pmd_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1884`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1884) |
+| W2 | `source_sast.psalm_index` | **INDEX** | `1` / `index` | `source_sast.psalm_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1884`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1884) |
+| W2 | `source_sast.semgrep_index` | **INDEX** | `1` / `index` | `source_sast.semgrep_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1884`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1884) |
+| W2 | `source_sast.shellcheck_index` | **INDEX** | `1` / `index` | `source_sast.shellcheck_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1884`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1884) |
+| W2 | `source_sast.spotbugs_index` | **INDEX** | `1` / `index` | `source_sast.spotbugs_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1884`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1884) |
 
 ### Step 6: `vulnerability_matching` (6 tasks)
 
@@ -332,12 +334,12 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `vulnerability_matching.osv_scanner_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-osv-scanner` · [`job.py#L1731`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1731) |
-| W1 | `vulnerability_matching.grype_scan` | **CONTAINER** | `1` / `scanner` | `software_inventory.syft_scan` | `tool-grype` · [`job.py#L1731`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1731) |
-| W1 | `vulnerability_matching.osv_scanner_normalize` | **CONTAINER** | `1` / `application` | `vulnerability_matching.osv_scanner_scan` | In-process / undeclared (`T-147`) · [`job.py#L1753`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1753) |
-| W2 | `vulnerability_matching.grype_normalize` | **DET** | `1` / `application` | `vulnerability_matching.grype_scan` | In-process / undeclared (`T-147`) · [`job.py#L1753`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1753) |
-| W2 | `vulnerability_matching.osv_scanner_index` | **INDEX** | `1` / `index` | `vulnerability_matching.osv_scanner_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1755`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1755) |
-| W3 | `vulnerability_matching.grype_index` | **INDEX** | `1` / `index` | `vulnerability_matching.grype_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1755`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1755) |
+| W0 | `vulnerability_matching.osv_scanner_scan` | **CONTAINER** | `1` / `scanner` | _none (entry)_ | `tool-osv-scanner` · [`job.py#L1860`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1860) |
+| W1 | `vulnerability_matching.grype_scan` | **CONTAINER** | `1` / `scanner` | `software_inventory.syft_scan` | `tool-grype` · [`job.py#L1860`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1860) |
+| W1 | `vulnerability_matching.osv_scanner_normalize` | **CONTAINER** | `1` / `application` | `vulnerability_matching.osv_scanner_scan` | In-process / undeclared (`T-147`) · [`job.py#L1882`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1882) |
+| W2 | `vulnerability_matching.grype_normalize` | **DET** | `1` / `application` | `vulnerability_matching.grype_scan` | In-process / undeclared (`T-147`) · [`job.py#L1882`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1882) |
+| W2 | `vulnerability_matching.osv_scanner_index` | **INDEX** | `1` / `index` | `vulnerability_matching.osv_scanner_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1884`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1884) |
+| W3 | `vulnerability_matching.grype_index` | **INDEX** | `1` / `index` | `vulnerability_matching.grype_normalize` | In-process / undeclared (`T-147`) · [`job.py#L1884`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1884) |
 
 ### Step 7: `evidence_publication` (2 tasks)
 
@@ -345,8 +347,9 @@ flowchart LR
    and skipped-input accounting inside `jobs/job_evidence_collection/default/attempt_<NNNN>/out/`.
 2. Independently compare catalog languages with declared source-analyzer support; publish bounded
    unsupported-path detail and full unsupported counts.
-3. Write `evidence-collection-summary.json` (`out/evidence_collection_summary/`) and
-   `sast_corroboration` (`out/sast_corroboration/`), stream canonical `appsec-review/producer-gap/1`
+3. Write `handoff.json` and the combined index manifest (`out/static_tool_evidence/`) and
+   `corroborated-sast-evidence.json` (`out/corroborated_sast_evidence/`), stream canonical
+   `appsec-review/producer-gap/1`
    records to `gaps.jsonl`, write `<16 KB` `status.json` (`appsec-review/instance-status/1`) with
    tool dispositions, reasons and an empty security-findings list (item count is normalized records
    across tools, not confirmed findings), seal `attempt_<NNNN>/` read-only (`chmod a-w`), and
@@ -354,8 +357,8 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W4 | `evidence_publication.assemble_manifest` | **DET** | `1` / `application` | `secrets.gitleaks_index`, `source_sast.semgrep_index`, `source_sast.opengrep_index`, `source_sast.gosec_index`, `source_sast.mobsfscan_index`, `source_sast.shellcheck_index`, `source_sast.phpcs_index`, `source_sast.phpstan_index`, `source_sast.psalm_index`, `source_sast.spotbugs_index`, `source_sast.cppcheck_index`, `source_sast.pmd_index`, `software_inventory.syft_index`, `vulnerability_matching.osv_scanner_index`, `vulnerability_matching.grype_index`, `configuration.hadolint_index`, `configuration.checkov_index`, `configuration.trivy_index`, `configuration.zizmor_index`, `binary_hardening.blint_index` | In-process / undeclared (`T-147`) · [`job.py#L1761`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1761) |
-| W5 | `evidence_publication.publish_handoff` | **SEAL** | `1` / `application` | `evidence_publication.assemble_manifest` | In-process / undeclared (`T-147`) · [`job.py#L1763`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1763) |
+| W4 | `evidence_publication.assemble_manifest` | **DET** | `1` / `application` | `secrets.gitleaks_index`, `source_sast.semgrep_index`, `source_sast.opengrep_index`, `source_sast.gosec_index`, `source_sast.mobsfscan_index`, `source_sast.shellcheck_index`, `source_sast.phpcs_index`, `source_sast.phpstan_index`, `source_sast.psalm_index`, `source_sast.spotbugs_index`, `source_sast.cppcheck_index`, `source_sast.pmd_index`, `software_inventory.syft_index`, `vulnerability_matching.osv_scanner_index`, `vulnerability_matching.grype_index`, `configuration.hadolint_index`, `configuration.checkov_index`, `configuration.trivy_index`, `configuration.zizmor_index`, `binary_hardening.blint_index` | In-process / undeclared (`T-147`) · [`job.py#L1890`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1890) |
+| W5 | `evidence_publication.publish_handoff` | **SEAL** | `1` / `application` | `evidence_publication.assemble_manifest` | In-process / undeclared (`T-147`) · [`job.py#L1892`](../../../src/appsec_review/jobs/job_evidence_collection/job.py#L1892) |
 
 ---
 

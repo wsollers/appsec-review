@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_clang_static_analysis", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_language_build"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # C/C++ compiled-analysis operations
 
@@ -130,6 +130,14 @@ The producer retains Infer's JSON report, execution receipt, compilation databas
 run-owned artifacts. Each observation resolves through the accepted source mapping and is indexed
 as tool evidence rather than an adjudicated finding. A capture-count mismatch, invalid report,
 timeout, OOM, nonzero exit, or unmapped result path is an explicit coverage gap.
+
+Infer runs in two containers. `infer capture` compiles the files with four workers and
+`--keep-going`; `infer analyze` then checks them with one worker, because its memory use grows with
+each worker. Together they get 20 seconds per distinct source file, at least one hour and at most
+two. Capture may use half of that and analysis gets the rest. If capture is cut off, the files it did
+capture are still analyzed, and the gap says how many were captured and analyzed:
+`Infer capture was cut off at its time limit: X of Y source files captured, Z analyzed`. The coverage
+record carries the same count as `analyzed_source_files`.
 Infer may report `/target/source/<path>` or project-relative `source/<path>`. Both resolve
 only through the prepared source mapping and its verified source hash; foreign roots,
 bare paths and traversal do not acquire authority. The Infer adapter identity is included
@@ -177,8 +185,8 @@ destructors as blocks; blocks carry no line numbers, named `source_cfg_no_block_
 `[jobs.job_cpp_compiled_analysis.settings.seeded_bounds]` (`function_limit`, `unit_limit`, `block_limit`,
 `include_scan_files`); every bound hit is a named gap. Zero seeds is a nonexecuted scope with a gap and the job
 is `COMPLETED_WITH_GAPS`; a failed replay is a gap on the seeds that unit carried. `mode = "whole_program"`
-keeps the previous behavior. The `native.py` change alters the `tool-native-cpp` image identity: rebuild
-and re-pin it. Contract: `docs/architecture/seeded-neighborhoods.md`.
+keeps the previous behavior. The job runs `native.py` from the mounted checkout, so a driver change needs
+a source reload, not an image rebuild. Contract: `docs/architecture/seeded-neighborhoods.md`.
 
 Seeded IR neighborhood, seed-ledger, range and unit-handoff keys are opaque
 `<compile_unit_id>:<linkage_name>` identities, not display names. The handoff's `functions`
@@ -225,10 +233,11 @@ planning. Incomplete branches that are not checkpointable carry `disposition = "
 accepted-attempt reuse. Checkpointable seeded coverage limitations remain reusable; the summary's
 disposition map is unchanged.
 
-Use the admitted recovery path for the same frozen application run. Re-executing preparation
-recreates the case root and the project's local branch checkpoints; branch reuse therefore depends on
-the prepared case surviving. Checkpoints are kept in the attempt's `checkpoints/<project>/` folder,
-outside the case root that the tool containers can write to. The [canonical job page](job_cpp_compiled_analysis.md) records these
+Use the admitted recovery path for the same frozen application run. Checkpoints are kept in the
+attempt's `checkpoints/<project>/` folder, outside the case root that the tool containers can write
+to, so branch reuse is limited to one attempt. Re-executing preparation recreates the case root and
+these checkpoints. A new attempt can still reuse the verified sysroot that an earlier attempt staged
+from the identical language-build handoff. The [canonical job page](job_cpp_compiled_analysis.md) records these
 selective boundaries and the distinction between branch-declared gaps and shard coverage.
 Generic build reuse is decided upstream from source, recipe, dependency, image, probe,
 executor, capture, and handoff identities. An Infer image or adapter change affects Infer
@@ -243,10 +252,10 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.seeded_bounds.block_limit` | `2000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.seeded_bounds.function_limit` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.seeded_bounds.include_scan_files` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.seeded_bounds.unit_limit` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.seeded_bounds.block_limit` | `1000000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.seeded_bounds.function_limit` | `200000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.seeded_bounds.include_scan_files` | `25000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.seeded_bounds.unit_limit` | `50000` | coverage | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_review_data_indexing", "job_third_party_data_sync"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Third-party data synchronization
 
@@ -472,7 +472,7 @@ Two deliberately different metadata scopes exist:
   evidence for a particular review execution. Its contents are ignored by Git.
 - `runs/<yyyy-mm-dd-####>/` is immutable-by-convention execution evidence. The resolved TOML copy is
   under `data/configuration/`; job and per-task status/results are under
-  `data/jobs/job_third_party_data_sync/attempts/<attempt-id>/`. These receipts bind the exact feed
+  `jobs/job_third_party_data_sync/default/attempt_<NNNN>/`. These receipts bind the exact feed
   identities and errors observed by that execution. They are the source for later orchestration UI
   display and audit, not the mutable host metadata pointers.
 

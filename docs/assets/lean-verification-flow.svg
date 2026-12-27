@@ -14,7 +14,7 @@
     <text x="28" y="45" font-size="13.5">Python verifies check-sources.sh SHA-256 excerpts without executing shell code; tool-lean replays Lake + leanchecker offline.</text>
     <g transform="translate(0 -42)">
       <rect x="470" y="110" width="1132" height="332" rx="10" fill="#f8fafc" stroke="#186456" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
-      <text x="482.0" y="125.0" font-size="12" fill="#186456" font-weight="bold">Async baseline formalization (job_lean_formalization, workers = 2)</text>
+      <text x="482.0" y="125.0" font-size="12" fill="#186456" font-weight="bold">Baseline check (job_lean_formalization)</text>
       <polyline points="712,387 817,387 817,84 1255,84 1255,348 1360,348" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
       <polyline points="1150,227 1330,227 1330,195 1360,195" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
       <polyline points="712,284 817,284 817,468 1255,468 1255,298 1360,298" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
@@ -52,7 +52,7 @@
     <text x="28" y="45" font-size="13.5">Candidate findings fork alongside LLM lanes; only excerpt-verified whole-value theorems earn SOURCE_PROPERTY_PROVEN.</text>
     <g transform="translate(0 -42.4167)">
       <rect x="470.05" y="110.417" width="1208.9" height="496.167" rx="10" fill="#f8fafc" stroke="#285888" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
-      <text x="482.05" y="125.42" font-size="12" fill="#285888" font-weight="bold">Forked Lean verifier (job_lean_finding_verification, workers = 2)</text>
+      <text x="482.05" y="125.42" font-size="12" fill="#285888" font-weight="bold">Forked check (job_lean_finding_verification)</text>
       <rect x="470.05" y="612.58" width="694" height="156" rx="10" fill="#f8fafc" stroke="#285888" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
       <text x="482.05" y="627.58" font-size="12" fill="#285888" font-weight="bold">Parallel LLM &amp; publication join</text>
       <polyline points="260.05,294.417 280.05,294.417 280.05,677.583 484.05,677.583" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_inference_security_review"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_inference_security_review — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 12 steps / 19 tasks (max workers: `8`) |
 | **Accepted Inputs** | 102 artifacts (70 required, 32 optional) from 32 upstream producer(s) |
 | **Published Datasets** | 16 datasets (0 indexed, 16 artifact-only) |
-| **Downstream Consumers** | 7 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 8 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | None / `coverage`, `query_dataset_inventory` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | Providers: `claude-cli` · Models: `claude-haiku-5-5`, `claude-sonnet-5-5` · Specialized workers: 0 |
@@ -43,8 +43,8 @@ without running another review. Neither this projection nor its receipt links ch
 
 An optional owner-supplied `settings.bounded_club` register adds fixed-question comparisons
 after the discovery/claim ledger is sealed. Separately, when `job_independent_review_club`
-publishes neutral propositions (`independent_club_propositions`, `independent_club_handoff`,
-`independent_club_cohort_accounting`) via `Job.consumes`,
+publishes neutral propositions (`verifier_handoffs`, `club_board_and_coverage`,
+`club_accounting_and_metrics`) via `Job.consumes`,
 [`independent_club_bridge.py`](../../../src/appsec_review/jobs/job_inference_security_review/independent_club_bridge.py)
 evaluates every `NeutralVerifierProposition` (including those disputed by Embedded Blue) in
 parallel fresh blinded `independent_verifier` sessions (`independent-club-verifier-bridge/1`) using
@@ -115,6 +115,7 @@ flowchart LR
     DN4["job_poc_generation<br/>7 artifact(s)"]:::down
     DN5["job_remediation_planning<br/>7 artifact(s)"]:::down
     DN6["job_remediation_validation<br/>7 artifact(s)"]:::down
+    DN7["job_source_only_judgment<br/>3 artifact(s)"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -136,6 +137,7 @@ flowchart LR
   SEAL --> DN4
   SEAL --> DN5
   SEAL --> DN6
+  SEAL --> DN7
 ```
 
 ---
@@ -202,8 +204,10 @@ flowchart LR
   T13 --> T14
   T0 --> T2
   T14 --> T15
+  T6 --> T7
   T5 --> T7
   T6 --> T8
+  T5 --> T8
   T8 --> T9
   T7 --> T9
   T4 --> T5
@@ -310,8 +314,8 @@ flowchart LR
 ### Step 1: `scope` (2 tasks)
 
 1. In `scope.accept_manifest`, resolve upstream SQLite index shards and optional
-   `job_independent_review_club` neutral propositions (`independent_club_propositions`,
-   `independent_club_handoff`, `independent_club_cohort_accounting`) via `Job.consumes`
+   `job_independent_review_club` neutral propositions (`verifier_handoffs`,
+   `club_board_and_coverage`, `club_accounting_and_metrics`) via `Job.consumes`
    (`ctx.inputs(...)`, `ctx.sqlite_inputs(...)`, `ctx.read_json_inputs(...)`) from
    `jobs/<upstream>/*/current/out/`. Reject evaluator-root input, remove target-owned
    agent-guidance identities from cell scope, and classify each accepted source file's
@@ -322,8 +326,8 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `scope.accept_manifest` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L575`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L575) |
-| W1 | `scope.assemble_scope` | **DET** | `1` / `application` | `scope.accept_manifest` | In-process / undeclared (`T-147`) · [`job.py#L629`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L629) |
+| W0 | `scope.accept_manifest` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L617`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L617) |
+| W1 | `scope.assemble_scope` | **DET** | `1` / `application` | `scope.accept_manifest` | In-process / undeclared (`T-147`) · [`job.py#L671`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L671) |
 
 ### Step 2: `club_verification` (1 task)
 
@@ -340,7 +344,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `club_verification.verify_propositions` | **LLM** | `1` / `inference_teams` | `scope.accept_manifest` | In-process / undeclared (`T-147`) · [`job.py#L1823`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1823) |
+| W1 | `club_verification.verify_propositions` | **LLM** | `1` / `inference_teams` | `scope.accept_manifest` | In-process / undeclared (`T-147`) · [`job.py#L1947`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1947) |
 
 ### Step 3: `triage` (1 task)
 
@@ -351,13 +355,13 @@ flowchart LR
    audited severity triager with pinned CWE context and guidance.
 3. With `first_check` on, ask about every in-scope lead that admission would leave out
    ([first check](../../operations/lead-severity-triage.md#first-check-of-the-leads-left-out)): one that looks real is admitted, one that needs more
-   context gets a second look and is admitted when it stays undecided, one without an answer is recorded as unchecked and admitted. Excluded test and style leads are not sent.
+   context gets a second look and is admitted when it stays undecided, one without an answer is recorded as unchecked. Excluded test and style leads are not sent.
 4. Reuse only valid triage receipts. Unresolved leads stay unknown with a named coverage gap;
    triage affects routing, not claim confirmation.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `triage.lead_severity` | **LLM** | `1` / `application` | `scope.assemble_scope` | In-process / undeclared (`T-147`) · [`job.py#L642`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L642) |
+| W2 | `triage.lead_severity` | **LLM** | `1` / `application` | `scope.assemble_scope` | In-process / undeclared (`T-147`) · [`job.py#L684`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L684) |
 
 ### Step 4: `packages` (3 tasks)
 
@@ -389,13 +393,13 @@ areas remain coverage gaps. A mission is routing context, never evidence or a re
    Lead admission uses the configured reported/assessed severity basis (default `either`,
    critical/high, plus the KEV exception). Same-site leads can share a bounded cluster;
    `excluded-leads.json` retains omitted leads and their reasons rather than losing them at
-   admission. Exact accepted CBMC seed context remains indirect bounded-analysis evidence.
+   admission. Exact accepted ESBMC and CBMC seed context remains indirect bounded-analysis evidence.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `packages.plan_hunt_campaign` | **LLM** | `1` / `application` | `triage.lead_severity` | In-process / undeclared (`T-147`) · [`job.py#L696`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L696) |
-| W4 | `packages.assemble_hunt_packages` | **LLM** | `1` / `application` | `packages.plan_hunt_campaign` | In-process / undeclared (`T-147`) · [`job.py#L959`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L959) |
-| W4 | `packages.assemble_lead_packages` | **DET** | `1` / `application` | `packages.plan_hunt_campaign` | In-process / undeclared (`T-147`) · [`job.py#L959`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L959) |
+| W3 | `packages.plan_hunt_campaign` | **LLM** | `1` / `application` | `triage.lead_severity` | In-process / undeclared (`T-147`) · [`job.py#L778`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L778) |
+| W4 | `packages.assemble_hunt_packages` | **LLM** | `1` / `application` | `packages.plan_hunt_campaign` | In-process / undeclared (`T-147`) · [`job.py#L1038`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1038) |
+| W4 | `packages.assemble_lead_packages` | **DET** | `1` / `application` | `packages.plan_hunt_campaign` | In-process / undeclared (`T-147`) · [`job.py#L1038`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1038) |
 
 ### Step 5: `hunt_review` (1 task)
 
@@ -412,7 +416,7 @@ areas remain coverage gaps. A mission is routing context, never evidence or a re
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W5 | `hunt_review.teams` | **LLM** | `1` / `inference_teams` | `packages.assemble_hunt_packages` | In-process / undeclared (`T-147`) · [`job.py#L1233`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1233) |
+| W5 | `hunt_review.teams` | **LLM** | `1` / `inference_teams` | `packages.assemble_lead_packages`, `packages.assemble_hunt_packages` | In-process / undeclared (`T-147`) · [`job.py#L1335`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1335) |
 
 ### Step 6: `lead_review` (1 task)
 
@@ -435,7 +439,7 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W5 | `lead_review.teams` | **LLM** | `1` / `inference_teams` | `packages.assemble_lead_packages` | In-process / undeclared (`T-147`) · [`job.py#L1233`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1233) |
+| W5 | `lead_review.teams` | **LLM** | `1` / `inference_teams` | `packages.assemble_lead_packages`, `packages.assemble_hunt_packages` | In-process / undeclared (`T-147`) · [`job.py#L1335`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1335) |
 
 ### Step 7: `merge` (1 task)
 
@@ -450,7 +454,7 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W6 | `merge.claims` | **DET** | `1` / `application` | `lead_review.teams`, `hunt_review.teams` | In-process / undeclared (`T-147`) · [`job.py#L1339`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1339) |
+| W6 | `merge.claims` | **DET** | `1` / `application` | `lead_review.teams`, `hunt_review.teams` | In-process / undeclared (`T-147`) · [`job.py#L1448`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1448) |
 
 ### Step 8: `adjudicate` (1 task)
 
@@ -468,7 +472,7 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W7 | `adjudicate.apply_policy` | **DET** | `1` / `application` | `merge.claims` | In-process / undeclared (`T-147`) · [`job.py#L1371`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1371) |
+| W7 | `adjudicate.apply_policy` | **DET** | `1` / `application` | `merge.claims` | In-process / undeclared (`T-147`) · [`job.py#L1487`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1487) |
 
 ### Step 9: `scoring` (1 task)
 
@@ -476,30 +480,38 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
    providers using re-resolved evidence factors and accepted tags.
 2. Keep unknown factors, provider gaps and pinned CWE-class impact/reference limitations.
    Advisory CVSS/KEV context is not a target-specific exploit assessment; EPSS is not a scoring input.
-3. Retain score packages and ledger events. A score does not alter claim state or fill missing
+3. With `scoring.assume_real = true` (the checked-in value) the technical severity rates the claimed
+   problem as if it is real: verification counts as confirmed, and a missing factor takes its
+   fixed low value instead of leaving the severity unrated
+   ([details](../../operations/inference-security-review.md#rating-a-finding-as-if-it-is-real)).
+4. Retain score packages and ledger events. A score does not alter claim state or fill missing
    evidence; final ship-block policy is evaluated separately.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W8 | `scoring.score_claims` | **DET** | `1` / `inference_score` | `adjudicate.apply_policy` | In-process / undeclared (`T-147`) · [`job.py#L1398`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1398) |
+| W8 | `scoring.score_claims` | **DET** | `1` / `inference_score` | `adjudicate.apply_policy` | In-process / undeclared (`T-147`) · [`job.py#L1514`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1514) |
 
 ### Step 10: `attack_chains` (3 tasks)
 
-1. The stable `attack_chains.compose_candidates` unit checks only existing, adjudicated findings'
+1. The stable `attack_chains.compose_candidates` unit first checks existing, adjudicated findings'
    cited `dataflow_path` facts. It re-resolves the original content hash and reads ordered steps
-   from the pinned graph shard. It does not expand pairs, use seed hints, or launch a composer.
-2. The `refute_edges` / `verify_weakest_links` unit IDs remain for the existing job contract. The
-   deterministic checker records a contradictory endpoint only for an explicit recorded sink
-   mismatch; absent anchors and conflicting evidence are limitations, not proof of refutation.
+   from the pinned graph shard. The checker records a contradictory endpoint only for an explicit
+   recorded sink mismatch; absent anchors and conflicting evidence are limitations, not proof of
+   refutation. It then pairs findings. A pair is considered only when a seed names it or its
+   predicates plausibly chain, and a continuity source covers it. With at least two supported or
+   confirmed findings and at least one such pair, composer cells (model calls) propose chains;
+   otherwise no composer runs.
+2. `refute_edges` and `verify_weakest_links` run their challenge cells on the proposed chains. With
+   no candidate they make no model call and publish an empty manifest.
 3. Publish the bounded static assessments in `finding_paths` on the protected chain manifest.
    Do not change claim state, severity or ship-block policy. Historical chain items are still
    verifiable under their original receipt and ledger contracts.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W9 | `attack_chains.compose_candidates` | **DET** | `1` / `inference_teams` | `scoring.score_claims` | In-process / undeclared (`T-147`) · [`job.py#L1434`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1434) |
-| W10 | `attack_chains.refute_edges` | **DET** | `1` / `inference_teams` | `attack_chains.compose_candidates` | In-process / undeclared (`T-147`) · [`job.py#L1456`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1456) |
-| W11 | `attack_chains.verify_weakest_links` | **LLM** | `1` / `inference_teams` | `attack_chains.refute_edges` | In-process / undeclared (`T-147`) · [`job.py#L1456`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1456) |
+| W9 | `attack_chains.compose_candidates` | **DET** | `1` / `inference_teams` | `scoring.score_claims` | In-process / undeclared (`T-147`) · [`job.py#L1551`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1551) |
+| W10 | `attack_chains.refute_edges` | **DET** | `1` / `inference_teams` | `attack_chains.compose_candidates` | In-process / undeclared (`T-147`) · [`job.py#L1573`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1573) |
+| W11 | `attack_chains.verify_weakest_links` | **LLM** | `1` / `inference_teams` | `attack_chains.refute_edges` | In-process / undeclared (`T-147`) · [`job.py#L1573`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1573) |
 
 ### Step 11: `completeness` (1 task)
 
@@ -514,7 +526,7 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W12 | `completeness.audit` | **DET** | `1` / `application` | `attack_chains.verify_weakest_links` | In-process / undeclared (`T-147`) · [`job.py#L1501`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1501) |
+| W12 | `completeness.audit` | **DET** | `1` / `application` | `attack_chains.verify_weakest_links` | In-process / undeclared (`T-147`) · [`job.py#L1618`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1618) |
 
 ### Step 12: `publication` (3 tasks)
 
@@ -550,9 +562,9 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W13 | `publication.publish_claim_ledger` | **DET** | `1` / `lifecycle` | `completeness.audit` | In-process / undeclared (`T-147`) · [`job.py#L1536`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1536) |
-| W14 | `publication.compare_approved_questions` | **DET** | `1` / `inference_teams` | `publication.publish_claim_ledger` | In-process / undeclared (`T-147`) · [`job.py#L1571`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1571) |
-| W15 | `publication.publish_handoff` | **SEAL** | `1` / `lifecycle` | `publication.compare_approved_questions`, `club_verification.verify_propositions` | In-process / undeclared (`T-147`) · [`job.py#L1609`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1609) |
+| W13 | `publication.publish_claim_ledger` | **DET** | `1` / `lifecycle` | `completeness.audit` | In-process / undeclared (`T-147`) · [`job.py#L1653`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1653) |
+| W14 | `publication.compare_approved_questions` | **DET** | `1` / `inference_teams` | `publication.publish_claim_ledger` | In-process / undeclared (`T-147`) · [`job.py#L1689`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1689) |
+| W15 | `publication.publish_handoff` | **SEAL** | `1` / `lifecycle` | `publication.compare_approved_questions`, `club_verification.verify_propositions` | In-process / undeclared (`T-147`) · [`job.py#L1728`](../../../src/appsec_review/jobs/job_inference_security_review/job.py#L1728) |
 
 ---
 
@@ -695,12 +707,13 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
 | Key | Default Value |
 | --- | --- |
 | `attack_chains` | `{7 keys}` |
-| `budgets` | `{9 keys}` |
+| `budgets` | `{10 keys}` |
 | `decision_audit` | `{7 keys}` |
+| `first_check` | `{11 keys}` |
 | `hunting` | `{7 keys}` |
 | `lanes` | `{11 keys}` |
 | `lead_filters.stylistic` | `{'native_severities': ['style', 'performance', 'portability', 'information'], 'reason': 'cppcheck style, performance, portability and information checks (unusedStructMember, variableScope, constVariablePointer, constParameterPointer, unreadVariable, ...) are readability and maintainability findings', 'scanner': 'tool-cppcheck'}` |
-| `models` | `{4 keys}` |
+| `models` | `{5 keys}` |
 | `packages` | `{19 keys}` |
 | `poc` | `{17 keys}` |
 | `poc_candidates.accept_partly` | `true` |
@@ -716,14 +729,13 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
 | `rounds.stable_rounds_required` | `1` |
 | `routing.persona_rule` | `persona-routing/1` |
 | `routing.stack_rule` | `stack-routing/1` |
-| `scoring` | `{5 keys}` |
-| `ship_block.blocking_technical_severities` | `high, critical` |
+| `scoring` | `{6 keys}` |
 
 ### Model Usage & Guidance
 
 [lead_triager](../../generated/guidance.md#roles-lead_triager) uses
 [generalist](../../generated/guidance.md#personas-generalist) for unknown-severity routing;
-[lead_first_checker](../../generated/guidance.md#roles-lead_first_checker) takes the first look at leads before the full review.
+[lead_first_checker](../../generated/guidance.md#roles-lead_first_checker) takes the first look at the leads admission leaves out.
 [red_team_analyst](../../generated/guidance.md#roles-red_team_analyst) uses the package's routed
 persona/stack for lead lenses; [hypothesis_hunter](../../generated/guidance.md#roles-hypothesis_hunter)
 uses deterministic strategy/persona panel pairs for hunts. Selection follows accepted CWE/tags,
@@ -734,11 +746,12 @@ and reachability. [independent_verifier](../../generated/guidance.md#roles-indep
 uses a fresh blind context; model distinctness is measured separately.
 [adjudication_judge](../../generated/guidance.md#roles-adjudication_judge) uses the generalist
 viewpoint to assess anonymized positions, without state authority.
-Active `attack_chains` execution runs model-free deterministic `finding_paths` static path
-verification on the `application` pool without `max_challenge_cells`, `max_queries`, or `max_turns`
-settings; [attack_chain_analyst](../../generated/guidance.md#roles-attack_chain_analyst) and the chain
-refuter/verifier tasks remain registered only for historical ledger/receipt verification, alongside
-deterministic adjudication, scoring and completeness.
+`attack_chains` runs the deterministic `finding_paths` check without a model, on the
+`inference_teams` pool. [attack_chain_analyst](../../generated/guidance.md#roles-attack_chain_analyst)
+proposes chains only when an eligible pair exists, and the chain refuter and weakest-link verifier
+challenge what it proposed. The chain settings have no `max_challenge_cells`, `max_queries` or
+`max_turns`; the cells use the limits of their role's model profile. Adjudication, scoring and
+completeness are deterministic.
 
 Exact personas and strategies are recorded in routing/cell receipts and selected through
 [guidance procedures](../../architecture/guidance-procedures.md#selection-and-provenance).
@@ -807,7 +820,7 @@ retains detailed cell/claim/predicate coverage.
 | `score_gap` | Missing provider/factor evidence; do not map unrated to low severity. |
 | `chain_gap` | Chain proposal/challenge/weakest-link coverage is qualified or incomplete. |
 | `lead_triage`, `cwe_reference`, lane gap counts, `review_incomplete`, accounting violations, non-`COMPLETE` status | Handler summaries of unresolved severity/reference/lane/completeness facts; resolve to underlying receipts, not duplicate gap counts. |
-| `decision_audit_capacity_exceeded`, `decision_audit_input_unavailable` | Protected trace projection is unavailable; the handler retains a descriptor and reports the limitation without changing existing finding decisions. |
+| `decision_audit_<reason>: protected audit unavailable`, for example `decision_audit_max_records` or `decision_audit_max_input_bytes` | Protected trace projection is unavailable; the handler retains a descriptor and reports the limitation without changing existing finding decisions. |
 
 The taxonomy also contains PoC-policy/execution and blocking integrity/publication classes; their
 existence does not mean this job ran PoCs. Integrity errors block publication rather than being
@@ -856,16 +869,17 @@ remain separate operation/evidence/coverage and stage-loss work.
 Topological `--restart-from-job` unlinks `current` on `job_inference_security_review` and
 transitive descendants while keeping valid upstream `*/current` symlinks and historical
 `attempt_<NNNN>` directories intact; any rerun executes all triage, hunting, package adjudication,
-blinded club verification (`independent_club_bridge.py`), deterministic `finding_paths`,
+blinded club verification (`independent_club_bridge.py`), `finding_paths`,
 `attack_chains`, and audit publication steps inside a fresh
 `jobs/job_inference_security_review/default/attempt_<NNNN>/` directory without salvaging individual
 failed or prior-attempt model cells, seals `out/` read-only (`chmod a-w`), and atomically flips
-`current -> attempt_<NNNN>`. Within an attempt, cell provenance binds semantic package content,
+`current -> attempt_<NNNN>`. With answer reuse switched on (off by default), a new attempt of the
+same run can take a recorded model answer for an exactly identical request; the answer is
+validated again and no cell output is carried over
+([recovery runbook](../../operations/recovery-repair.md)). Within an attempt, cell provenance binds semantic package content,
 dependency shards, lane, claim, role/persona/stack/strategy, task input, round/delta, readable
 evidence, guidance, model, capabilities, budgets, output schema and validator versions; bounded
-within-attempt blue-cell memoization never shares prior answers with blind verifiers or judges, and
-`attack_chains` runs deterministically without model cells (replaying historical chain cells only
-when auditing legacy ledgers).
+within-attempt blue-cell memoization never shares prior answers with blind verifiers or judges.
 
 Audit settings retain their own frozen policy identity within the resolved configuration; the
 sidecar binds the original inner summary and source references while the published artifacts pin

@@ -28,6 +28,7 @@ PANELS = (
         "Lane and club origins survive deduplication; Lean adds checked proofs, and one blind verdict per finding is recorded.",
         (
             ("leads", "external_entity", "Scanner leads", "Eligible vs admitted"),
+            ("first", "process", "First check", "Small model rates leads"),
             ("scope", "external_entity", "Scoped review", "Assigned units"),
             ("dissect", "external_entity", "Dissection board", "SAST-blind components"),
             ("lean_base", "external_entity", "Lean formalization", "job_lean_formalization"),
@@ -41,7 +42,8 @@ PANELS = (
             ("beside", "data_store", "Second verdict", "Report and metrics only"),
         ),
         (
-            ("leads", "cells"),
+            ("leads", "first"),
+            ("first", "cells"),
             ("scope", "cells"),
             ("dissect", "irc"),
             ("cells", "policy"),
@@ -56,8 +58,8 @@ PANELS = (
         "#285888",
     ),
     (
-        "03   Optional publication and operator records",
-        "Fixed questions need an approved register; a missing fact stays unresolved.",
+        "03   Publication extras and operator records",
+        "Accepted risks leave the reports but stay listed; fixed questions need an approved register.",
         (
             ("approved", "external_entity", "Approved intake", "Plus sealed ledger"),
             ("compare", "process", "Bounded Club", "Compare shown evidence"),
@@ -65,8 +67,12 @@ PANELS = (
             ("turns", "external_entity", "Scoped receipts", "Cell & club timelines"),
             ("audit", "process", "Operator audit", "Decision & club CLI"),
             ("observed", "data_store", "Observed activity", "Returned vs dispatched"),
+            ("accepted", "external_entity", "Risk exceptions", "Rules and findings"),
+            ("reports", "process", "Report jobs", "Leave them out, list them"),
+            ("push", "data_store", "Results repository", "Opt-in push"),
         ),
-        (("approved", "compare"), ("compare", "review"), ("turns", "audit"), ("audit", "observed")),
+        (("approved", "compare"), ("compare", "review"), ("turns", "audit"), ("audit", "observed"),
+         ("accepted", "reports"), ("reports", "push")),
         "#794a21",
     ),
 )
@@ -81,10 +87,10 @@ def render():
                      **{"aria-labelledby": "title desc", "font-family": "sans-serif"})
     ET.SubElement(doc, "title", id="title").text = "Review evidence and publication flow"
     ET.SubElement(doc, "desc", id="desc").text = (
-        "Three panels show evidence lookup, scoped and SAST-blind Independent Review Club claim "
-        "verification with forked Lean formalization and finding verification and a blind verdict per "
+        "Three panels show evidence lookup, a first check of scanner leads, scoped and SAST-blind Independent "
+        "Review Club claim verification with forked Lean formalization and finding verification and a blind verdict per "
         "finding from its text and the source alone, and the optional "
-        "Bounded Hunt Club referral and operator activity records. Panels are supported data "
+        "Bounded Hunt Club referral, operator activity records, risk exceptions and results push. Panels are supported data "
         "paths, not a complete job DAG or live execution receipt.")
     arrow = ET.SubElement(ET.SubElement(doc, "defs"), "marker", id="arrow", viewBox="0 0 10 10",
                           refX="10", refY="5", markerWidth="5", markerHeight="5", orient="auto")

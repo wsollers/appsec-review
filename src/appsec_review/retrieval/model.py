@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from enum import StrEnum
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import PurePosixPath
@@ -110,6 +111,11 @@ def normalize_relative_path(value: str) -> str:
     """Return a canonical target-relative POSIX path, rejecting traversal and absolutes."""
     if not isinstance(value, str) or not value or "\x00" in value:
         raise ValueError("relative path is required")
+    return _normalized_path(value)
+
+
+@lru_cache(maxsize=32768)
+def _normalized_path(value: str) -> str:
     raw = value.replace("\\", "/")
     if raw.startswith("/") or re.match(r"^[A-Za-z]:", raw):
         raise ValueError("absolute paths are not allowed")

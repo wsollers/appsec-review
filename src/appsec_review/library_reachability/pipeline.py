@@ -11,7 +11,6 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-import threading
 import time
 
 try:
@@ -37,6 +36,7 @@ from .packed import pack
 from .recipe import scan
 from .score import NOT_IN_BINARY, judge, rank, score
 from .source_graph import COMPILED_SUFFIXES, READER_VERSION, SOURCE_SUFFIXES, Capture, SourceProgram, build, source_prefix
+from .workers import start as start_worker
 
 SCHEMA = "appsec-review/library-reachability/1"
 ANALYSIS_VERSION = "library-analysis/3"
@@ -250,7 +250,7 @@ class _Analysis:
     @staticmethod
     def _pool_once(function: Callable, items: list, processes: int, initializer: Callable | None, arguments: tuple,
                    alone: list | None) -> Iterator[tuple]:
-        with ProcessPoolExecutor(processes, initializer=_start_worker, initargs=(initializer, arguments)) as executor:
+        with ProcessPoolExecutor(processes, initializer=start_worker, initargs=(initializer, arguments)) as executor:
             futures: dict[Future, object] = {executor.submit(function, item): item for item in items}
             for future in as_completed(futures):
                 error = future.exception()
@@ -670,19 +670,6 @@ def _assessed(item: Instance) -> bool:
 
 def _shown(item: Instance) -> bool:
     return item.linkage not in ("not_linked", NO_ANSWER) or bool(item.gaps) or any(row["kind"] != "string" for row in item.evidence)
-
-
-def _start_worker(initializer: Callable | None, arguments: tuple) -> None:
-    threading.Thread(target=_end_with, args=(os.getppid(),), daemon=True).start()
-    if initializer is not None:
-        initializer(*arguments)
-
-
-def _end_with(parent: int) -> None:
-    """A worker whose main process was killed would otherwise wait for work forever and keep its memory."""
-    while os.getppid() == parent:
-        time.sleep(2)
-    os._exit(1)
 
 
 def _build_graph(job: tuple) -> dict:

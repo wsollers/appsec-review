@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_owasp_control_assessment", "job_security_tagging"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Operating the security-tagging stage
 
@@ -32,6 +32,10 @@ The vocabulary, capability rules, and crosswalk are pinned by path and SHA-256 u
 files without updating its pinned hash fails the job before any unit runs. A namespace marked
 `proposed` in the vocabulary cannot be emitted until its catalog is pinned.
 
+A collector or the optional model pass that fails twice leaves a named gap. Any other step that fails
+twice fails the job with `SecurityTaggingError` and stops the run, because the later jobs would
+otherwise review the target with an empty tag index. After a fix, restart from `job_security_tagging`.
+
 The collation pass (T-5008, [design](../architecture/collation-pass.md)) adds a `collation` step
 after capability collection that assigns closed facet tags (`role`, `exposure`, `trust`,
 `mechanism`, `asset`, `state`) to every first-party file and component, and a `target:*` class
@@ -49,8 +53,8 @@ and the named gaps) beside the other collector artifacts. Settings:
 
 | Key (`settings.collation`) | Default | Effect |
 |---|---|---|
-| `max_source_bytes_per_file` | 262144 | a larger first-party file is not read; gap `collation:source_unread:<path>` |
-| `max_files_per_component` | 4096 | further first-party files of a component are skipped; gap `collation:file_bound` |
+| `max_source_bytes_per_file` | 262144 | a larger first-party file is not read; gap `collation:source_unread:<path>`. A file that is not UTF-8 or Windows-1252 text gets the same gap |
+| `max_files_per_component` | 500000 | further first-party files of a component are skipped; gap `collation:file_bound` |
 | `source_dispositions` | resolved from `jobs.job_inference_security_review.settings.source_dispositions` | which files are first-party; a literal table must equal the review's |
 | `model_pass.enabled` | `false` | the recorded model pass (stage 4); needs an enabled `model_pass.model` profile |
 
@@ -62,18 +66,17 @@ Two bounds sit beside the taxonomy pins in `jobs.job_security_tagging.settings`:
 
 | Key | Default | Allowed | Effect when exceeded |
 |---|---|---|---|
-| `max_entities_per_shard` | 50000 | 1 to 1,000,000 | entities read per accepted shard; reaching it records a named gap |
-| `max_assignments` | 500000 | 1 to 2,000,000 | assignments per collector; exceeding it fails that collector |
+| `max_entities_per_shard` | 500000 | 1 to 2,000,000 | entities read per accepted shard; reaching it records a named gap |
+| `max_assignments` | 5000000 | 1 to 10,000,000 | assignments per collector; exceeding it fails that collector |
 
-Check these outputs after a run:
+Check these outputs after a run, under
+`runs/<run-id>/jobs/job_security_tagging/default/attempt_<NNNN>/out/`:
 
-- the job attempt's `artifacts/security-tagging/` directory: `taxonomy-identity.json`,
-  `scope.json`, one assignment set per collector, `derived.json`, the validated `assignments.json`,
-  `tag-cloud.json`, and `handoff.json`;
-- `data/indices/tags/<family>/` for the immutable tag shards; and
-- `data/indices/accepted.json`, which now points at `data/indices/manifests/tags-<attempt>.json`.
-  That manifest carries every upstream shard plus the tag shards, so retrieval and MCP clients
-  keep seeing earlier evidence.
+- `tagging_documents/`: `taxonomy-identity.json`, `scope.json`, one assignment set per collector,
+  `derived.json`, the validated `assignments.json`, `tag-cloud.json`, and `handoff.json`;
+- `tag_assignments/`: the immutable tag shards, one per tag family; and
+- `tagging_documents/tags-<attempt-id>.json`: an index manifest that carries every upstream shard
+  plus the tag shards, so retrieval keeps seeing earlier evidence.
 
 Query assignments with the existing retrieval tools, for example `search` with
 `indexes=["tags"]` and `kinds=["tag_assignment"]`, or `trace` from an assignment to its subject and
@@ -97,9 +100,9 @@ Reading the results:
 The [current job page](job_security_tagging.md) names the exact collector decisions, rejected
 graph-fact causes, immutable publication and acceptance checks.
 
-A re-run in the same application run produces the same assignment set for the same accepted
-manifest and pinned taxonomy, and replaces earlier tag shards in the accepted manifest instead of
-duplicating them.
+A re-run in the same application run produces the same assignment set for the same inputs and
+pinned taxonomy. It writes a new attempt directory, and `current` then points at that attempt, so
+earlier tag shards are replaced, not duplicated.
 
 
 ## Tuning and whole-job recovery: `job_security_tagging`
@@ -109,16 +112,16 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.collation.max_files_per_component` | `4096` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.collation.max_files_per_component` | `500000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.collation.max_source_bytes_per_file` | `262144` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.collation.model_pass.max_classes_per_component` | `4` | coverage | 1..32; exact parser/cross-field bounds† |
-| `settings.collation.model_pass.max_components` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.collation.model_pass.max_excerpt_lines` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.collation.model_pass.max_facets_per_component` | `8` | coverage | 0..64; exact parser/cross-field bounds† |
-| `settings.collation.model_pass.max_reason_chars` | `400` | coverage | 64..4096; exact parser/cross-field bounds† |
-| `settings.collation.model_pass.max_sample_paths` | `24` | coverage | 1..256; exact parser/cross-field bounds† |
-| `settings.max_assignments` | `500000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_entities_per_shard` | `50000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.collation.model_pass.max_citations_per_claim` | `16` | coverage | 1..64; exact parser/cross-field bounds† |
+| `settings.collation.model_pass.max_claim_chars` | `1200` | coverage | 32..8192; exact parser/cross-field bounds† |
+| `settings.collation.model_pass.max_claims_per_component` | `64` | coverage | 1..512; exact parser/cross-field bounds† |
+| `settings.collation.model_pass.max_components` | `64` | coverage | 1..100000; exact parser/cross-field bounds† |
+| `settings.collation.model_pass.max_excerpt_lines` | `400` | coverage | 1..10000; exact parser/cross-field bounds† |
+| `settings.collation.model_pass.min_citations_per_claim` | `1` | coverage | 1..64; exact parser/cross-field bounds† |
+| `settings.max_assignments` | `5000000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_entities_per_shard` | `500000` | coverage | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/config/collation.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

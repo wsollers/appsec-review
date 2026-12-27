@@ -262,8 +262,7 @@ def collect_behavior_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: V
                     raise ValueError("graph location does not resolve to the exact accepted span")
                 p = row.payload
                 graph_scope = p["scope"]
-                owners = scope.ownership(location.path).component_ids
-                if graph_scope["component_id"] and owners and graph_scope["component_id"] not in owners:
+                if scope.disagrees(location.path, graph_scope["component_id"]):
                     raise ValueError("graph scope and source ownership disagree")
                 block = p["result"].get("caller" if row.kind == "call_site" else "enclosing_function")
                 if isinstance(block, Mapping) and block.get("symbol") is not None:

@@ -3236,7 +3236,7 @@ class _Assembler:
                 continue
             cid = str(result.get("component_id"))
             resolved = {item["source_identity"] for item in result["evidence"] if item["resolved"]}
-            sources = set()
+            sources: dict[str, str] = {}
             for item in result["obligations"]:
                 if not item["obligation"].get("supported") or not item["obligation"].get("subject_id"):
                     continue
@@ -3247,10 +3247,11 @@ class _Assembler:
                                 and ref.get("source_identity") in resolved):
                             source = scope.source_for(ref.get("locator", {}).get("path"))
                             if source:
-                                sources.add(source.identity)
-            for source_id in sorted(sources):
-                self.control_context[(cid, source_id)].append(context_entry(
-                    row["identity"], "control_context", shard_sha, control_assessment=result))
+                                sources[source.identity] = source.path
+            for source_id, path in sorted(sources.items()):
+                for owner in scope.review_components(cid, path):
+                    self.control_context[(owner, source_id)].append(context_entry(
+                        row["identity"], "control_context", shard_sha, control_assessment=result))
         for shard in scope.producer("security_tagging").shards:
             for row in scope.store.entities((shard,), kinds=("tag_assignment",)):
                 subject = row["payload"].get("subject") or {}
@@ -3624,8 +3625,10 @@ class _Assembler:
         return gaps
 
     def weaknesses(self, lead: Lead) -> list[dict[str, Any]]:
-        """Weakness blocks for the lead's rule CWEs and its advisories' NVD CWEs (bounded)."""
-        origins: dict[str, str] = {cwe: "rule" for cwe in lead.rule_cwe}
+        """Weakness blocks for the lead's rule CWEs and its advisories' NVD CWEs (bounded).
+
+        ``cert_rule`` marks a CWE the scanner did not state: the reference map gives it for the rule's CERT id."""
+        origins: dict[str, str] = {cwe: "cert_rule" if cwe in lead.mapped_cwe else "rule" for cwe in lead.rule_cwe}
         for cwe in advisory_reference.nvd_cwes(lead.advisory):
             origins.setdefault(cwe, "nvd")
         if not origins and lead.family == "dependency_advisory" and (
@@ -3898,6 +3901,8 @@ class _Assembler:
         if unit is not None:
             context.append(context_entry(unit.identity, "build_unit"))
         paths = tuple(dict.fromkeys([*(member.path for member in leads if member.path), *sca_paths]))
+        context.extend(context_entry(item.identity, "component")
+                       for item in self.scope.shared_owners(component_id, paths))
         context.extend(self.scoped_tags(component_id, sources, paths))
         context.extend(self.scoped_controls(component_id, sources))
         context.extend(self.document_entries(paths))
@@ -4909,7 +4914,7 @@ def sorted_collection(collection: LeadCollection) -> LeadCollection:
                           collection.gaps, collection.available, collection.correlation_audit,
                           collection.correlation_shards, collection.non_lead_counts,
                           tuple(sorted(collection.excluded, key=lambda item: item.lead.observation_id)),
-                          collection.repeated_patterns)
+                          collection.repeated_patterns, collection.cert_rules_without_cwe)
 
 
 def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = None, *,
@@ -5111,6 +5116,8 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
         "cwe_reference": cwe_reference.record() if cwe_reference is not None else None,
         "counts": {"leads": collection.counts(), "admitted": admitted_counts, "kev_admitted": kev_admitted,
                    "non_lead_observations": dict(collection.non_lead_counts),
+                   **({"cert_rules_without_cwe": dict(collection.cert_rules_without_cwe)}
+                      if collection.cert_rules_without_cwe else {}),
                    "dispositions": {"rule": DISPOSITION_RULE, "files": scope.disposition_counts(),
                                     "leads": {FIRST_PARTY: len(collection.leads),
                                               **collection.exclusion_counts()}},

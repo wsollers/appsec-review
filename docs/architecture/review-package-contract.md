@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_artifact_security_analysis", "job_ci_configuration_analysis", "job_code_graph_index", "job_cpg_analysis", "job_dependency_intelligence", "job_document_issue_analysis", "job_inference_security_review", "job_profile_data", "job_review_package_assembly", "job_svf_alias_analysis", "job_test_coverage"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Review package and finding-lead contract
 
@@ -60,7 +60,8 @@ projections; assembly does not read protected capture bytes.
 Catalog scanner packages grant the produced artifact IDs already in their own
 `scope.artifact_ids`/`build_context.artifact_ids`, not every artifact in the run. A scoped lookup
 still requires the actual typed, admitted producer inputs and exact shard hashes; neither an
-artifact name in a fact, a manifest ancestor nor an available `latest.json` grants a new input.
+artifact name in a fact, a manifest ancestor nor an available `current` output of another job grants a new
+input.
 Missing optional build context adds a named gap and no artifact grant.
 
 ## Source of each field
@@ -70,10 +71,10 @@ Missing optional build context adds a named gap and no artifact grant.
 | `run_id`, `manifest_sha256`, `target_snapshot` | `resolve_accepted_manifest` and `load_verified_manifest` in `retrieval/core.py` and `retrieval/index.py`; verify each shard and the source snapshot before assembly. |
 | `scope`, `source_ids`, `artifact_ids` | Catalog component, source, build-unit and artifact entities; `find`, `query_artifacts`. No synthetic trust boundary: use `null` until an accepted producer provides it. On a hunt package (v7) `scope` has no `source_ids`: the unit's source identities are in the referenced unit context document. |
 | `unit_context` (v7, hunt lane) | `{schema, path, sha256, size_bytes, counts}`: the hash-pinned reference to the unit's context document (`package-unit-context/2`, `unit-context/<sha256>.json` beside the packages), published once per hunted unit and listed in the manifest under `unit_contexts`. It holds the unit's `context` entries, `scope.source_ids`, unit-wide `entity_ids` and, from `/2`, the unit's collation `facets` ([collation-pass.md](collation-pass.md)); the body's `context` is empty and its `retrieval.entity_ids` are the partition's own. `null` on a finding-lead package. Consumers read the body through `resolve_package_document`, which verifies and merges the document back ([dataflow-bounded-slices.md](dataflow-bounded-slices.md), "Package, view and manifest"). |
-| `lead_menu` | `review/lead_families.py`: one versioned rule per lead family (see gate 3). Source-SAST and CodeQL reuse `normalize_reported_severity` and the accepted `scanner_correlation` lead facts of `indexing/sast.py` for suppression, duplicate and flow identities. Each lead keeps its accepted identity, scanner, rule, bounded `message`, `rule_cwe`, native severity, reported severity, `severity_rule` and `severity_basis`. `severity_record` preserves the original values, any audited assessment and reason, the effective value, and any unresolved triage gap. |
+| `lead_menu` | `review/lead_families.py`: one versioned rule per lead family (see gate 3). Source-SAST and CodeQL reuse `normalize_reported_severity` and the accepted `scanner_correlation` lead facts of `indexing/sast.py` for suppression, duplicate and flow identities. Each lead keeps its accepted identity, scanner, rule, bounded `message`, `rule_cwe` (from the scanner's CWE fields or its SARIF rule and result tags, else from the CERT rule; `retrieval/rule_tags.py`, `review/cert_weaknesses.py`), native severity, reported severity, `severity_rule` and `severity_basis`. `severity_record` preserves the original values, any audited assessment and reason, the effective value, and any unresolved triage gap. |
 | `lead_menu[].advisory_context` (lane A only) | `review/advisories.py` over the accepted `dependency_advisories` facts that cite the lead's observation: up to three advisories, each with the OSV summary, fixed versions and aliases; CVE ids; NVD records (status, dates, bounded description, CWEs, up to six CVSS metrics with family, version, vector, base score and severity); KEV entries (listed, date added, due date, ransomware use, name); EPSS entries (score, percentile, score date); per-join status; the snapshot id and staleness of each feed; and the fact's gaps. `null` when no accepted fact cites the lead. Reference context only (R3: indirect for every predicate). |
 | `lead_menu[].advisory_summary` | The compact form on every lead (the only advisory form on hunt menus): CVE ids, KEV flag (`null` when unknown), highest EPSS percentile and max CVSS base score; `null` without an advisory fact. |
-| `lead_menu[].weaknesses` | One block per CWE in `rule_cwe` (origin `rule`) and in the joined NVD records (origin `nvd`), at most eight: CWE id, name and abstraction from the run-pinned MITRE catalog (`source: mitre_catalog`), else from accepted `reference_intelligence` facts, else `unresolved`. |
+| `lead_menu[].weaknesses` | One block per CWE in `rule_cwe` (origin `rule` when the scanner states it, `cert_rule` when the scanner names only a CERT rule and [`data/reference/taxonomy/cert-cwe.json`](../../data/reference/taxonomy/cert-cwe.json) gives the CWE) and in the joined NVD records (origin `nvd`), at most eight: CWE id, name and abstraction from the run-pinned MITRE catalog (`source: mitre_catalog`), else from accepted `reference_intelligence` facts, else `unresolved`. |
 | `lead_menu[].admission_reasons` (lane A only) | `reported_severity` when the scanner-reported value is admitted, `assessed_severity` when an audited triage assessment is admitted (both when both qualify under `lanes.lead_admission_basis = "either"`), `kev_listed` when the advisory is KEV-listed and `lead_admission_kev` is on, and `first_check_looks_real`, `first_check_true_but_harmless`, `first_check_undecided`, `first_check_no_source`, `first_check_unchecked` or, with `first_check.admit_not_real`, `first_check_does_not_look_real` when the [first check](../operations/lead-severity-triage.md#first-check-of-the-leads-left-out) lets the lead through: alone when no severity qualifies, after the severity reasons when `first_check.check_admitted` had the lead checked first. |
 | `lane`, `lead_family`, `rank` | `finding_lead` packages are lane `lead` with a non-null family and `rank: null`. `hunt` packages are lane `hunt` with `lead_family: null` and carry the unit's `review-unit-rank/5` rank and basis. |
 | `persona`, `stack_profile` | Always `null` at assembly. Routing fills them later; assembly never guesses them. |
@@ -207,7 +208,7 @@ embedded identity is evidence only when a cell cites it and it re-resolves.
 
 The proposed `buffer_bound` role in
 [`graph-alias-slice-layout-modes.md`](graph-alias-slice-layout-modes.md) (chunk G7) planned to
-claim version 5. It now needs version 6.
+claim version 5. Versions 5, 6 and 7 are taken, so it needs a later one.
 
 `input_fingerprint` hashes canonical JSON of the accepted manifest hash, package scope, all
 sorted referenced shard hashes (including every applying graph shard), lead IDs, rule versions
@@ -399,9 +400,12 @@ The three view bounds live next to the package bounds:
 3. **Lane A.** Admit every lead whose reported or assessed severity is in `admit_severities` (default
    `critical`, `high`, `unknown`) under `admission_basis` (`lanes.lead_admission_basis`: `either` by
    default, `reported` for the earlier effective-severity policy, `assessed`) from every family, plus every lead whose advisory is KEV-listed
-   when `admit_kev` (`lanes.lead_admission_kev`, default `true`) is set, and create exactly one
-   `finding_lead` package per admitted lead, including suppressed, duplicate, unresolved-location and
-   unknown-severity records. Preserve the original identity, native and reported severity, and the
+   when `admit_kev` (`lanes.lead_admission_kev`, default `true`) is set. Every admitted lead goes in exactly
+   one `finding_lead` package, including suppressed, duplicate, unresolved-location and unknown-severity
+   records. Leads of one defect site share a package: the same file, within `packages.lead_cluster_lines`
+   lines (default `8`), the same function, and the same sink or weakness class. One package holds at most
+   `max_leads_per_package` leads (default `16`), and a group that is too large is split.
+   Preserve the original identity, native and reported severity, and the
    assessment reason or unresolved triage gap separately.
    Duplicate and suppression state is context, not a reason to remove the package.
 4. **Lane B.** Build accepted graph-operation units with exact source sites and bounded generated
@@ -564,8 +568,8 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 A host reviewing a very large target can raise `max_sinks_per_package`, `max_guards_per_package`,
 `max_findings_per_package` and `max_dependencies_per_package` in its untracked
 `APPSEC_REVIEW_EXCLUSIONS_FILE`, also for a run that already started. The same file takes the element,
-threat and bundle limits of `job_threat_model_generation` and the fact and search limits of
-`job_review_data_indexing`. This is a stopgap until these jobs process their input in batches.
+threat and bundle limits of `job_threat_model_generation`, the fact and search limits of
+`job_review_data_indexing` and the discovery, evidence and tag limits of `job_owasp_control_assessment`. This is a stopgap until these jobs process their input in batches.
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_review_package_assembly/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

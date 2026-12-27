@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_security_tagging"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Security tag taxonomy
 
@@ -260,6 +260,12 @@ abstraction levels:
 | `cwe:862` | Missing Authorization | Class |
 | `cwe:918` | Server-Side Request Forgery | Base |
 | `cwe:1333` | Inefficient Regular Expression (ReDoS) | Base |
+
+**CERT.** A rule id such as `MEM30-C` or `cert-err58-cpp`, a scanner's `rule_mapping`, and the CodeQL rule tag
+`external/cert/id/mem50-cpp` all name the CERT rule (`cert-c:mem30-c`, `cert-cpp:mem50-cpp`). Security tagging and the
+review leads read the SARIF tags with one parser,
+[`retrieval/rule_tags.py`](../../src/appsec_review/retrieval/rule_tags.py). Tagging assigns no CWE for a CERT rule;
+the review lead does, see [lead severity triage](../operations/lead-severity-triage.md#where-a-leads-cwe-comes-from).
 
 The repository producers map onto this namespace as follows:
 
@@ -820,7 +826,7 @@ carry:
 | --- | --- | --- |
 | Vocabulary | Namespace registry, grammar, ID normalizers, namespace/basis table, `proposed` rejection | Pinned NIST, SSDF, MISRA, PSS, SLSA, CI/CD and Kubernetes Top 10, Scorecard, and KEV catalogs |
 | Code facts | `lang` from source inventory; file/package capabilities (`declared`); CI capabilities (`reported`); bounded graph capabilities and the behavior leaves above | Unsupported calls and classes; sensitivity outside the pinned sources; privilege facts; published `component` role tags |
-| Weaknesses | `cwe` from CodeQL SARIF rule tags, Gitleaks (`cwe:798`), and CI rules; `cert-*` from CERT rule IDs; `vuln:severity:*` and `cwe:1395` from advisory matches; `gap:crosswalk-unmapped` for unmapped findings | Semgrep, Checkov, and Trivy declared CWEs (the evidence normalizer does not retain them yet) |
+| Weaknesses | `cwe` from CodeQL SARIF rule tags, Gitleaks (`cwe:798`), and CI rules; `cert-*` from CERT rule IDs and CodeQL CERT rule tags; `vuln:severity:*` and `cwe:1395` from advisory matches; `gap:crosswalk-unmapped` for unmapped findings | Semgrep, Checkov, and Trivy declared CWEs (the evidence normalizer does not retain them yet) |
 | Crosswalk | Curated one-hop rules with `same_subject`, `component`, `ci_job`, and `project` scopes; conflict and proposed-namespace rejection at assembly | `upstream` CWE→CAPEC→ATT&CK rules from a run-pinned MITRE feed; `taint_path`, `iac_resource`, `k8s_object`, and `container_stage` scopes |
 | Gaps | Per-shard coverage gaps, absent required indexes, `gap:catalog-fixture` for fixture-only control catalogs | Infrastructure gaps (`unrendered`, `deployed-state`, `offline`) |
 | Rendering | `tag-cloud.json` with site, function, path, subject and component counts, fill by strongest basis, red/blue lens membership | CWE-1003, CAPEC category, and ATT&CK tactic rollups (need the pinned feeds) |

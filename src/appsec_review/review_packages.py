@@ -742,7 +742,7 @@ def _build_document_subject_resolver(
             return priority_comp[rel_path]
         if len(component_roots) == 1:
             return component_roots[0][1]
-        return "component:0001"
+        return "unassigned"
 
     source_shards = view.select("source", job="job_target_catalog") or view.select("source")
     impl_source_by_path: dict[str, Any] = {}
@@ -849,6 +849,8 @@ def _build_document_subject_resolver(
                     for cid in tb_res.get("component_ids", ()):
                         if isinstance(cid, str) and cid and cid != "document-corpus":
                             comp_ids.add(cid)
+            if len(comp_ids) > 1:
+                comp_ids.discard("unassigned")
             if len(comp_ids) == 1:
                 ordered_sources = sorted(impl_rows_by_id.values(), key=lambda item: item.identity)[:4]
                 return next(iter(comp_ids)), ordered_sources, None

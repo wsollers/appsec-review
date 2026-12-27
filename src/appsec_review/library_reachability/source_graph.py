@@ -19,6 +19,8 @@ import re
 import sqlite3
 import zipfile
 
+from .workers import start as start_worker
+
 READER_VERSION = "library-source-graph/2"
 NAME, AMBIGUOUS, TABLE, INFERRED, GRAPH = "name", "ambiguous", "table", "inferred", "code_graph"
 _SYSTEM = re.compile(r"(?i)^(?:usr/(?:include|lib|lib64|local/include|share)/|opt/|proc/|sys/|"
@@ -410,7 +412,7 @@ def _parts(capture: Capture, chosen: list[str], workers: int) -> Iterator[tuple[
         for part in parts:
             yield from _read_part(*part)
         return
-    with ProcessPoolExecutor(max_workers=workers) as pool:
+    with ProcessPoolExecutor(max_workers=workers, initializer=start_worker) as pool:
         for found in pool.map(_read_part, *zip(*parts, strict=True)):
             yield from found
 

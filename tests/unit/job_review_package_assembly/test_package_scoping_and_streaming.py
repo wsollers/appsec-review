@@ -850,6 +850,33 @@ def test_document_hunt_emits_gap_only_when_unmapped_or_ambiguous(tmp_path: Path)
     assert [g["state"] for g in dup_pkg["coverage_gaps"]] == ["ambiguous"]
 
 
+def test_a_document_subject_in_a_file_without_a_component_is_unassigned(tmp_path: Path) -> None:
+    route = b'from flask import Flask\napp = Flask(__name__)\n@app.get("/api/%s")\ndef handler():\n    return {}\n'
+    boundary = {"fact_type": "boundary_context", "summary": "Tools ingress"}
+    run_root, target, _snap, manifest_path, manifest_sha = _build_run(
+        tmp_path,
+        files={
+            "svc_a/routes.py": (route % b"a", "Python", "component:0001"),
+            "svc_b/routes.py": (route % b"b", "Python", "component:0002"),
+            "tools/routes.py": (route % b"tools", "Python", ""),
+        },
+        leads_spec=[("svc_a/routes.py", "component:0001", 4)],
+        document_subjects=[
+            {"fact_type": "route_context", "key": "GET /api/tools", "summary": "Tools endpoint"},
+            {**boundary, "key": "tools_only", "source_paths": ["tools/routes.py"], "component_ids": []},
+            {**boundary, "key": "tools_and_b", "source_paths": ["tools/routes.py", "svc_b/routes.py"],
+             "component_ids": ["component:0002"]},
+        ],
+    )
+    core = RetrievalCore(run_root.parent, run_root.name, manifest_path=manifest_path, manifest_sha256=manifest_sha)
+    core.target_root = target
+    packages, _manifest = assemble_review_packages(core, max_page_size=20)
+    components = {pkg["scope"]["partition_key"]: pkg["scope"]["component_id"]
+                  for pkg in packages if pkg["kind"] == "document_hunt"}
+    assert components == {"route:GET /api/tools": "unassigned", "boundary:tools_only": "unassigned",
+                          "boundary:tools_and_b": "component:0002"}
+
+
 def test_function_scope_falls_back_to_ast_and_symbols_and_handles_module_level(tmp_path: Path) -> None:
     snapshot = "target-sha256:" + "a" * 64
     pref_bytes = b"def handler(x):\n    return x + 1\n"

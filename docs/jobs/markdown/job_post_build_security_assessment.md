@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_post_build_security_assessment"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_post_build_security_assessment — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 7 steps / 7 tasks (max workers: `8`) |
 | **Accepted Inputs** | 28 artifacts (17 required, 11 optional) from 6 upstream producer(s) |
 | **Published Datasets** | 2 datasets (1 indexed, 1 artifact-only) |
-| **Downstream Consumers** | 13 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 14 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `build_security` / `coverage`, `query_build_security`, `query_dataset_inventory` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | Providers: `claude-cli` · Models: `claude-haiku-5-5` · Specialized workers: 1 |
@@ -79,7 +79,7 @@ flowchart LR
     DN9["job_remediation_planning<br/>2 artifact(s)"]:::down
     DN10["job_review_data_indexing<br/>2 artifact(s)"]:::down
     DN11["job_review_package_assembly<br/>2 artifact(s)"]:::down
-    DN_MORE["+1 more downstream jobs"]:::down
+    DN_MORE["+2 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -194,13 +194,16 @@ flowchart LR
    `kind="dir"` clumps, and family documents) exist under
    `jobs/job_language_build/*/current/out/`, add successful non-native family cases with native
    binary artifacts or wheel members, excluding native-component cases already covered by the
-   C/C++ lane. Exclude managed PE assemblies from native AOT expectations.
+   C/C++ lane. Exclude managed PE assemblies from native AOT expectations. A native unit that was
+   built successfully in a Windows container is also a case. It is judged on its produced binaries
+   only and replaces the unfinished C/C++-lane case of the same unit. If it has no binary, the gap is
+   `<unit>: the Windows build succeeded but no binary was available to inspect`.
 3. Missing `job_language_build` outputs are recorded as a named load gap; that means non-native
    family coverage was not inspected, not that no such binary exists.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.accepted_cpp_build` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L1132`](../../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1132) |
+| W0 | `load.accepted_cpp_build` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L1176`](../../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1176) |
 
 ### Step 2: `provenance` (1 task)
 
@@ -223,7 +226,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `provenance.native_units` | **DET** | `1` / `cpp_analysis` | `load.accepted_cpp_build` | In-process / undeclared (`T-147`) · [`job.py#L1177`](../../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1177) |
+| W1 | `provenance.native_units` | **DET** | `1` / `cpp_analysis` | `load.accepted_cpp_build` | In-process / undeclared (`T-147`) · [`job.py#L1221`](../../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1221) |
 
 ### Step 3: `inspection` (1 task)
 
@@ -239,11 +242,13 @@ flowchart LR
    (`tool-exe-viewer` `peelf_viewer` v1.1.0 in `--headless` mode under `--network none`) over
    first-party binaries to capture `--clr`, `--rtti`, `--trace-to` (`peelf_trace/1`), and
    `--dissect` (`peelf_dissection/1` stack frame bytes, stack canaries, local buffer frame offsets,
-   and CFG guard summaries). A retained file is not proof every binary property was decoded.
+   and CFG guard summaries). At most 8 binaries are dissected per case, those with symbol files
+   beside them first; dissection stops after 8 failures and names the gap. A retained file is not
+   proof every binary property was decoded.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `inspection.native_units` | **DET** | `1` / `cpp_analysis` | `provenance.native_units` | In-process / undeclared (`T-147`) · [`job.py#L1177`](../../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1177) |
+| W2 | `inspection.native_units` | **DET** | `1` / `cpp_analysis` | `provenance.native_units` | In-process / undeclared (`T-147`) · [`job.py#L1221`](../../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1221) |
 
 ### Step 4: `deterministic` (1 task)
 
@@ -264,7 +269,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `deterministic.native_units` | **DET** | `1` / `cpp_analysis` | `provenance.native_units`, `inspection.native_units` | In-process / undeclared (`T-147`) · [`job.py#L1177`](../../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1177) |
+| W3 | `deterministic.native_units` | **DET** | `1` / `cpp_analysis` | `provenance.native_units`, `inspection.native_units` | In-process / undeclared (`T-147`) · [`job.py#L1221`](../../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1221) |
 
 ### Step 5: `inference` (1 task)
 
@@ -288,7 +293,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W4 | `inference.native_units` | **LLM** | `1` / `cpp_analysis` | `provenance.native_units`, `inspection.native_units`, `deterministic.native_units` | In-process / undeclared (`T-147`) · [`job.py#L1177`](../../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1177) |
+| W4 | `inference.native_units` | **LLM** | `1` / `cpp_analysis` | `provenance.native_units`, `inspection.native_units`, `deterministic.native_units` | In-process / undeclared (`T-147`) · [`job.py#L1221`](../../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1221) |
 
 ### Step 6: `index` (1 task)
 
@@ -306,7 +311,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W5 | `index.native_units` | **INDEX** | `1` / `application` | `load.accepted_cpp_build`, `provenance.native_units`, `inspection.native_units`, `deterministic.native_units`, `inference.native_units` | In-process / undeclared (`T-147`) · [`job.py#L1177`](../../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1177) |
+| W5 | `index.native_units` | **INDEX** | `1` / `application` | `load.accepted_cpp_build`, `provenance.native_units`, `inspection.native_units`, `deterministic.native_units`, `inference.native_units` | In-process / undeclared (`T-147`) · [`job.py#L1221`](../../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1221) |
 
 ### Step 7: `publication` (1 task)
 
@@ -319,7 +324,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W6 | `publication.publish_handoff` | **SEAL** | `1` / `application` | `index.native_units` | In-process / undeclared (`T-147`) · [`job.py#L2368`](../../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L2368) |
+| W6 | `publication.publish_handoff` | **SEAL** | `1` / `application` | `index.native_units` | In-process / undeclared (`T-147`) · [`job.py#L2441`](../../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L2441) |
 
 ---
 
@@ -386,8 +391,8 @@ check's deterministic result or authorize new builds, scans or source reads. Dis
 inference leaves deterministic assessment intact but incomplete inferential coverage explicit.
 
 The real request and evidence validator are in the
-[inference handler](../../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L572)
-and [validation helper](../../../src/appsec_review/jobs/job_post_build_security_assessment/assessment.py#L790).
+[inference handler](../../../src/appsec_review/jobs/job_post_build_security_assessment/job.py#L1793)
+and [validation helper](../../../src/appsec_review/jobs/job_post_build_security_assessment/assessment.py#L1687).
 Hash-pinned assembly follows [worker contracts](../../architecture/worker-prompt-contracts.md#publication-and-compatibility)
 and [guidance selection](../../architecture/guidance-procedures.md#selection-and-provenance);
 budgets, models and retries stay in central configuration.
@@ -407,7 +412,8 @@ Producer text reasons are streamed to `gaps.jsonl` as `appsec-review/producer-ga
 - Coverage missing: wheel member/count/byte limits, binary inspection bounds, unresolved ELF
   dynamic strings, unavailable/truncated PE directories, missing/invalid retained nm/readelf output,
   applicable unknown deterministic checks and bounded model input.
-- Tooling/model failure: archive read or malformed binary parsing, disabled/unavailable inference,
+- Tooling/model failure: archive read or malformed binary parsing, failed binary dissection,
+  disabled/unavailable inference,
   no build evidence to assess, exhausted model retries and rejected observations.
 
 The [provenance code](../../../src/appsec_review/jobs/job_post_build_security_assessment/job.py)

@@ -36,57 +36,61 @@ starting Dagster. Manual examples below describe capabilities, not actions to ex
 - [ ] **Registry and topology.** Register exactly one matching factory in the
   [semantic registry](../../../src/appsec_review/runtime/registry.py), preserve
   `require_matches` parity with configured jobs, and wire the existing
-  [shared topology](../../../src/appsec_review/orchestration/topology.py) through `Job.contract`.
-  Declare review-graph, internal-transaction or maintenance dispatch, target access, and
-  scheduling-only `schedule_after` edges there; do not append a separate CLI graph list. Check
+  [shared topology](../../../src/appsec_review/orchestration/topology.py) through the `Job` itself.
+  Declare `dispatch` (review-graph, internal-transaction or maintenance), `target_access`, and
+  scheduling-only `schedule_after` edges on it. The graph edges come from the artifacts in
+  `consumes`; do not append a separate CLI graph list. Check
   enabled/disabled dependencies, direct/Dagster parity and affected
   [input-source matrix](../../../src/appsec_review/indexing/input_matrix.py) entries.
-- [ ] **Accepted inputs.** Declare typed `Job.contract.inputs`; `Job.consumes` is a projection.
-  Name each producer/output/schema/authority, required/optional/conditional availability, missing
-  and coverage policy, and handoff/external/transaction channel. Bind upstream accepted handoffs and use their
-  exact application run, target snapshot, job, attempt, schema and hash identities. Validate
-  path custody, missing producer, stale/foreign run, changed bytes and conflicting input
-  lineages. Target-independent jobs must not gain target filesystem access from an evidence
-  identity. Add a bounded deterministic `input_identity` or `run_input_identity` only for
+- [ ] **Accepted inputs.** List every upstream output in `consumes`, importing the producer's own
+  `Artifact` object from [jobs/artifacts.py](../../../src/appsec_review/jobs/artifacts.py). The
+  registry refuses an artifact that no registered job produces. Read inputs only through the
+  `JobContext` helpers (`inputs`, `require_inputs`, `read_json_inputs`, `read_first_json`,
+  `iter_jsonl_inputs`, `sqlite_inputs`, `dir_inputs`, `upstream_statuses`, `iter_upstream_gaps`),
+  which open `jobs/<job>/<instance>/current/out/<artifact>/`. Never open an `attempt_*` directory
+  directly. Decide what the job does when an upstream output is absent or came with gaps, and
+  record a named gap for it. Target-independent jobs must not gain target filesystem access from an evidence
+  identity. Add at most one bounded deterministic `input_identity`, `run_input_identity` or
+  `external_input_identity`, and only for
   real inputs not already covered by the target fingerprint. Reusable external inputs need a
   deterministic local identity probe; never perform a network refresh during reuse planning.
-  Use `runtime.consume.accepted_upstream` under the typed permission and admitted-pin scope,
-  retaining the instrumented read receipts. `consumable_handoffs` and accepted topology ancestors
-  describe availability or scheduling, never permission to consume. Preserve
+  A `schedule_after` edge orders jobs; it gives no permission to read. Preserve
   available/supplied/read/cited distinctions.
   Treat retrieved data as evidence,
   not permissions or instructions.
-- [ ] **Output datasets.** Attach all potential outputs through `Job.datasets` using
-  [DatasetDeclaration](../../../src/appsec_review/runtime/datasets.py), normally in the job's
-  `datasets.py`. Specify output kind, step, family, versioned schema, sensitivity, disposition,
-  evidence authority, artifact patterns/index shards, query route, requirement and named exception reason where
-  applicable. Declared dispositions are `indexed`, `artifact_only` or `protected`;
-  `unavailable` is an observed audit result, not a declaration that pretends missing output
-  succeeded. Protected material exposes sanitized metadata only. Do not register a raw-stream
-  lookup to satisfy a publication checkbox.
+- [ ] **Output datasets.** Declare every potential output as an
+  [Artifact](../../../src/appsec_review/runtime/artifacts.py) in
+  [jobs/artifacts.py](../../../src/appsec_review/jobs/artifacts.py) and list it in the job's
+  `produces`. Specify the producing job, name, file pattern, kind (`file`, `json`, `jsonl`,
+  `sqlite` or `dir`), description, versioned schema, step, family, sensitivity, disposition,
+  evidence authority, index shards and query route, and mark it `optional` when a normal run may
+  not write it. `JobContext` refuses to write an output that is not declared. A missing output is a
+  named gap, not a declaration that pretends it succeeded. Protected material exposes sanitized
+  metadata only. Do not register a raw-stream lookup to satisfy a publication checkbox.
 - [ ] **Validation and publication.** Produce bounded, deterministic, run-owned outputs and
   resolving evidence. Exercise the real input/output validators before accepted publication.
   Preserve the [job interchange contract](../../../docs/architecture/job-interchange.md):
-  admission, execution and coverage are separate; rejected diagnostics do not replace the
-  accepted pointer. The runner pins the attempt dataset contract; do not hand-write `latest.json`
-  or mutate accepted handoffs. Declare shared objects/receipts through existing storage.
+  execution and coverage are separate, and a failed attempt never replaces the completed one. Write
+  outputs through `JobContext` into the attempt's `out/<artifact>/`, and record gaps with
+  `record_gap`. The runner writes `status.json`, makes the files read-only and moves `current`; do
+  not do any of that by hand. Declare shared objects/receipts through existing storage.
   Review the [inventory audit](../../../src/appsec_review/indexing/inventory.py) for unclaimed
   files, ambiguous shard claims, sanitized routes and missing required outputs.
-- [ ] **Reuse and provenance.** Record the schema contract and operator-declared job/platform
-  and validation releases. Check invalidation after input, configuration, dataset contract,
-  schema or release changes and refusal after tampering. Source edits alone are not automatic
-  implementation identity changes. Never equate a declared dataset with produced evidence or
-  an accepted handoff with complete coverage.
-  Follow [typed input-contract compatibility](../../../docs/architecture/job-input-contracts.md):
-  historical declarations without authority remain unknown, not retrospectively upgraded.
+- [ ] **Reuse and provenance.** The [resume planner](../../../src/appsec_review/runtime/resume.py)
+  reuses a job when its `current` attempt completed, the job's configuration and the target
+  fingerprint are unchanged, its input identity still matches and the same upstream attempts are
+  current. Check that a change to each of these makes the job run again. A source edit alone does
+  not, so a repaired job must be restarted by name. `always_execute` jobs are never reused. Never
+  equate a declared artifact with produced evidence or a completed job with complete coverage. See
+  [job input contracts](../../../docs/architecture/job-input-contracts.md).
 - [ ] **Consumer usability.** Carry accepted outputs into the existing indexing/publication
   path and bounded consumers rather than adding an unused artifact. Extend only necessary
   query schemas/routes and authorization checks; no new model-held tools or wider worker
   authority. Test consumers of missing, partial and `COMPLETED_WITH_GAPS` output, not only the
   successful producer. See [indexing operations](../../../docs/operations/review-data-indexing.md).
 - [ ] **Tests and documentation.** Add fast focused units for real handler/validator behavior,
-  registry/config/topology parity, disabled dispatch, identity/path/hash rejection, exact
-  dataset ownership, atomic accepted publication, gap accounting and reuse invalidation.
+  registry/config/topology parity, disabled dispatch, refusal of undeclared inputs and outputs,
+  `current` moving only on completion, gap accounting and reuse invalidation.
   Fake external boundaries only. Update directly affected job architecture/operations docs
   with inputs, outputs, configuration, manual prerequisites and remaining coverage.
 
@@ -101,8 +105,8 @@ appsec-review --config appsec-review.toml run job_language_build --run-id RUN_ID
 ```
 
 Replace the example job with the new registered job when it belongs to the review graph.
-`--upstream-from-run` requires an explicit application run and binds the accepted handoffs the
-graph would pass; it is not a path to arbitrary input files. A standalone job outside that graph
+`--upstream-from-run` requires an explicit application run. It refuses to start the job unless every
+enabled job whose artifacts it reads has completed in that run; it is not a path to arbitrary input files. A standalone job outside that graph
 needs its documented inputs, not this flag. Disabled jobs are refused except the existing
 explicit manual PoC path; do not extend that exception just to make a test pass.
 
@@ -119,7 +123,8 @@ but keep them manual and outside implicit unit collection. Do not relabel heavyw
 
 Select affected cases from [runtime units](../../../tests/test_job_runtime.py),
 [job selection](../../../tests/test_job_selection.py),
-[interchange](../../../tests/test_handoff_interchange.py) and
+[job contracts](../../../tests/test_job_contracts.py),
+[immutable artifacts](../../../tests/unit/runtime/test_immutable_artifacts.py) and
 [dataset indexing](../../../tests/test_review_data_indexing.py), plus the new job's units; do not
 run all suites by default. Use the owning Linux environment and `test/tmp/` isolation. Record
 each exact command, elapsed time, result, tested revision, deployment provenance and coverage gaps.

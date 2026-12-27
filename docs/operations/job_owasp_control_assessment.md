@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_owasp_control_assessment"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # owasp_control_assessment
@@ -446,7 +446,7 @@ The [handler](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py) 
    (`max_discovery_files = 100000`, `max_tag_records = 500000`, `max_components = 10000`,
    `max_batches = 10000`). Record discovery, ownership, language, byte, subject and excerpt
    omissions without converting missing evidence into N/A.
-3. Bind each source file to components (`owasp_workbench/project_files.py`, `EvidenceResolver.path_owners`):
+3. Bind each source file to components (`jobs/project_sources.py`, `EvidenceResolver.path_owners`):
    - The accepted `.vcxproj`, `.vcproj`, `.csproj`, `.vbproj` and `.fsproj` manifests are read once and checked
      against their accepted hash; a changed manifest fails the job. Their source lists, including wildcards and
      imported `.vcxitems`, match accepted paths exactly, or without case when only one file fits.
@@ -461,6 +461,13 @@ The [handler](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py) 
    rank, path. Files left unread at `max_discovery_bytes` (per component) are counted in one limitation. An index
    location that ends after its hash-verified source is omitted and counted; one that names other source bytes
    fails the job, because it means mixed or altered publications.
+   - `max_evidence_per_component` is shared between the files that were read: one subject per file in that
+     order, then a second per file, until the cap is used. Omitted subjects are counted exactly.
+   - `instantiate` keeps at most `max_subjects_per_control` of the subjects its recognizer finds for a control,
+     also one per file first, in the same file order.
+   - A host with very large components can raise `max_discovery_bytes`, `max_discovery_files`,
+     `max_evidence_per_component` and `max_tag_records` in its untracked `APPSEC_REVIEW_EXCLUSIONS_FILE`, also
+     for a run that already started. Raise the first and third together: more bytes alone mostly add omissions.
 5. In `characterization.classify_components`, derive roles from accepted metadata and eligible
    routing tags. Retain ambiguity when unresolved. The handler does not pass the helper's optional
    inference callback; component classification is deterministic here.
@@ -518,8 +525,10 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
 
 ### `verification`
 
-1. In `verification.independent_review`, start a fresh reviewer context with original evidence
-   and obligations, not the worker's answer or transcript.
+1. In `verification.cell_01` to `verification.cell_04`, and then in `verification.independent_review`,
+   start a fresh reviewer context with original evidence and obligations, not the worker's answer or
+   transcript. Each verification cell takes the batches of the validation cell with the same number,
+   and only those that need an independent review.
 2. Resolve and validate both sets of proof obligations. A satisfied proposal requires agreeing
    independent assessment; otherwise downgrade it to `cannot_verify`.
 3. Preserve disagreements and adverse hypotheses separately. Observation state is provisional/
@@ -565,7 +574,8 @@ flowchart LR
   app --> partition["batching.partition_work"]
   partition --> packages["batching.build_packages"]
   packages --> cells["validation.cell_01 / validation.cell_02 / validation.cell_03 / validation.cell_04"]
-  cells --> verify["verification.independent_review"]
+  cells --> verifycells["verification.cell_01 / cell_02 / cell_03 / cell_04"]
+  verifycells --> verify["verification.independent_review"]
   verify --> join["join.deterministic_join"]
   join --> indexes["publication.publish_indexes"]
   indexes --> pub["publication.publish_handoff"]
@@ -634,9 +644,12 @@ does not close it.
 Each execution runs as an atomic whole-job attempt inside a fresh
 `jobs/job_owasp_control_assessment/default/attempt_<NNNN>/` directory without salvaging partial
 batches or unit checkpoints from prior attempts. Within-attempt receipts bind mode, per-component
-semantic packages, guidance hash, model policy, result-rule/parser versions (`"2"`/`"5"`) and typed
+semantic packages, guidance hash, model policy, result-rule and parser versions and typed
 limits, revalidating every cited reference before sealing `attempt_<NNNN>` read-only (`chmod a-w`)
-and atomically flipping `current -> attempt_<NNNN>`.
+and atomically flipping `current -> attempt_<NNNN>`. The six values in the `parser_versions` table
+must equal the versions the code has, or the job stops. Model answers recorded earlier can be used
+again when that is switched on; see
+[reusing paid answers](recovery-repair.md#reusing-paid-answers-after-a-restart).
 
 Running `--restart-from-job` on `job_owasp_control_assessment` or any upstream producer invokes
 `prepare_topological_restart`, unlinking `current` on `job_owasp_control_assessment` and its

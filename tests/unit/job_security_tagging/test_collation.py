@@ -9,11 +9,13 @@ from copy import deepcopy
 import hashlib
 import json
 from pathlib import PurePosixPath
+from types import SimpleNamespace
 
 import pytest
 
 from appsec_review.config.collation import CollationSettings, parse_collation_settings
-from appsec_review.jobs.job_security_tagging import job
+from appsec_review.config.declared_entry_points import DeclaredEntryPoint
+from appsec_review.jobs.job_security_tagging import collation, job
 from appsec_review.jobs.job_security_tagging.collation import COLLATION_SCHEMA, collect_facets
 from appsec_review.jobs.job_security_tagging.producers import Row
 from appsec_review.jobs.job_security_tagging.taxonomy import (
@@ -21,6 +23,7 @@ from appsec_review.jobs.job_security_tagging.taxonomy import (
 )
 from appsec_review.retrieval import EntityKind, LogicalIdentity
 from appsec_review.review.dispositions import SourceDispositions
+from appsec_review.runtime.oom_guard import is_fail_closed_exception
 
 from .helpers import ROOT, SNAPSHOT, CannedIndexes, scope, shard, taxonomy, unit_context
 
@@ -245,7 +248,7 @@ def test_oversized_and_unreadable_files_are_gaps_and_the_file_cap_is_named() -> 
     assert any(gap.startswith("collation:source_unread:c/x.c: target source changed") for gap in gaps)
 
 
-def test_library_class_rests_on_build_points_or_recorded_absence() -> None:
+def test_library_class_rests_on_known_build_points() -> None:
     vocabulary, rules, _ = taxonomy()
     build = Row("build:1", "build_action", "cmake", "cmake", {"build_points": [
         {"kind": "static_library", "name": "libx", "sources": ["lib/x.c"]}]}, None)
@@ -261,6 +264,16 @@ def test_library_class_rests_on_build_points_or_recorded_absence() -> None:
     assert library["confidence"] == "high" and library["evidence"][0]["rests_on_absence"] is False
     assert document["components"][0]["target_classes"] == ["target:library"]
     assert "role:crypto" in component_tags(records)
+    # A shared library is a library too; one program among the outputs, or no known output, is not.
+    for kinds, expected in ((("shared_library", "static_library"), ["target:library"]),
+                            (("executable",), []), (("static_library", "executable"), []), ((), [])):
+        build = Row("build:1", "build_action", "cmake", "cmake", {"build_points": [
+            {"kind": kind, "name": kind, "sources": ["lib/x.c"]} for kind in kinds]}, None)
+        _, gaps, document = collect_facets(
+            canned(("lib/x.c", "#include <openssl/evp.h>\nint x(void) { return 1; }\n", "C"), build_rows=[build]),
+            scope(), vocabulary, rules, settings(), [], LIMIT)
+        assert document["components"][0]["target_classes"] == expected, kinds
+        assert any(gap.startswith("collation:target_class_unresolved") for gap in gaps) is not bool(expected)
 
 
 # (c) ---------------------------------------------------------------------------------- pinned rules and settings
@@ -272,7 +285,8 @@ def rule_document():
 
 @pytest.mark.parametrize("case", ["unknown-key", "bad-regex", "lexical-weakness", "lexical-control", "tag-emit-capability",
                                   "tag-input-facet", "target-emit-facet", "facet-emit-target", "duplicate-id",
-                                  "missing-rationale", "bad-kind", "bad-language", "unknown-term"])
+                                  "missing-rationale", "bad-kind", "bad-language", "unknown-term",
+                                  "code-only-language", "requires-raw-text", "call-not-a-name"])
 def test_pinned_collation_rules_reject_invalid_or_widening_rules(case: str) -> None:
     vocabulary, _, _ = taxonomy()
     document = rule_document()
@@ -303,6 +317,12 @@ def test_pinned_collation_rules_reject_invalid_or_widening_rules(case: str) -> N
         lexical["kind"] = "regex"
     elif case == "bad-language":
         lexical["languages"] = ["python"]
+    elif case == "code-only-language":
+        lexical["languages"] = ["lang:python"]
+    elif case == "requires-raw-text":
+        lexical.pop("code_only")
+    elif case == "call-not-a-name":
+        lexical["calls"] = ["recv\\s*"]
     else:
         facet["any_of"] = ["mechanism:telepathy"]
     with pytest.raises(TaxonomyError):
@@ -434,3 +454,206 @@ def test_serialization_role_needs_a_parse_or_print_call_not_an_include() -> None
     assert declared["confidence"] == "medium"
     assert declared["evidence"][0]["rule"] == "lex-c-serialization"
     assert declared["evidence"][0]["span"] == {"start_line": 3, "end_line": 3}
+
+
+# Exposure needs positive evidence -----------------------------------------------------------------
+
+FILE_READER = """#include <stdio.h>
+
+int load(const char *name) { FILE *f = fopen(name, "rb"); return f != 0; }
+"""
+WINDOWS_RECEIVE = """#include <winsock2.h>
+
+int pull(SOCKET s, WSABUF *b, DWORD *n, DWORD *f) { return WSARecv(s, b, 1, n, f, 0, 0); }
+"""
+MESSAGE_HANDLER = """#include "Receiver.h"
+
+void Receiver::HandleMessage(int kind);
+
+void Receiver::Pump() { HandleMessage(4); }
+
+void Receiver::HandleMessage(int kind) { Reset(kind); }
+
+bool Receiver::HandleMessage(
+    Reader& message,
+    int kind) const
+{
+  return Apply(message.ReadInt());
+}
+"""
+
+
+def facets(*files, declared=()):
+    vocabulary, rules, _ = taxonomy()
+    return collect_facets(canned(*files), scope(), vocabulary, rules, settings(), [], LIMIT, declared)
+
+
+def test_reading_a_file_does_not_show_that_only_an_operator_reaches_the_code() -> None:
+    tags = file_tags(facets(("src/load.c", FILE_READER, "C"))[0], "src/load.c")
+    assert "mechanism:file" in tags and not any(tag.startswith("exposure:") for tag in tags)
+
+
+def test_a_windows_socket_read_is_a_network_listener() -> None:
+    tags = file_tags(facets(("src/net.c", WINDOWS_RECEIVE, "C"))[0], "src/net.c")
+    assert {"mechanism:networked-listener", "exposure:client-facing", "trust:user-tainted"} <= tags
+
+
+@pytest.mark.parametrize("source", [
+    "void Panel::closeEvent(Event *event) {\n  event->accept();\n  box.accept(event, 1);\n}\n",
+    "void Dialog::accept() {\n  Base::accept();\n  Base::accept(1, 2);\n}\n",
+    "// recv( s, buf, n, 0 )\n/* ::accept( s, 0, 0 );\n   recv( s, buf, n, 0 ) */\nint x;\n",
+    'const char *help = "accept(s, a, b) recv(s, b, n, 0)";\nconst char *raw = R"(\nrecv(s, b, n, 0)\n)";\n',
+    "void Form::apply() {\n  accept(first, second);\n  listen(first, second);\n}\n",
+    "#include <sys/socket.h>\nint accept(int s, void *a, void *n);\nvoid done() { accept(); }\n",
+], ids=["member", "qualified", "comment", "string", "no-socket-evidence", "declaration"])
+def test_accept_and_recv_outside_a_socket_call_are_no_listener(source: str) -> None:
+    tags = file_tags(facets(("src/panel.cpp", source, "C++"))[0], "src/panel.cpp")
+    assert not tags & {"mechanism:networked-listener", "exposure:client-facing", "trust:user-tainted"}
+
+
+@pytest.mark.parametrize("call", [
+    "int c = ::accept( s, &addr, &len );", "while( ( n = recv( s, buf, n, 0 ) ) > 0 ) {}", "return ::recvfrom(s, b, n,",
+    "const int big = 1'000; recv(s, b, big, 0);", "if (WSAAccept(s, a, n, 0, 0) == bad) {}",
+    "AcceptEx(s, c, b, 0, 1, 1, n, o);", "WSARecv(s, b, 1, n, f, 0, 0);", "WSARecvFrom(\n  s, b, 1, n, f, a, l, 0, 0);",
+    "WSARecvMsg(s, m, n, 0, 0);", "SOCKET s; accept(s, 0, 0);", "sockaddr_in a; bind(s, a, n); listen(s, 4);",
+], ids=["accept-global", "recv", "recvfrom", "digit-separator", "WSAAccept", "AcceptEx", "WSARecv", "WSARecvFrom",
+        "WSARecvMsg", "accept", "listen"])
+def test_socket_accepts_and_reads_are_a_listener(call: str) -> None:
+    source = f"int serve() {{\n  {call}\n}}\n"
+    tags = file_tags(facets(("src/serve.cpp", source, "C++"))[0], "src/serve.cpp")
+    assert {"mechanism:networked-listener", "exposure:client-facing", "trust:user-tainted"} <= tags
+
+
+def test_the_evidence_line_of_a_code_only_rule_is_the_original_source_line() -> None:
+    source = "/* recv(s, b, n, 0)\n */\nint n = recv(s, b, 8, 0); // read\n"
+    listener = by_tag(facets(("src/read.c", source, "C"))[0])["mechanism:networked-listener"][0]
+    assert listener["evidence"][0]["span"] == {"start_line": 3, "end_line": 3}
+    assert listener["evidence"][0]["match_count"] == 1
+    assert listener["evidence"][0]["location"]["end_column"] == len("int n = recv(s, b, 8, 0); // read") + 1
+
+
+@pytest.mark.parametrize(("path", "language", "source", "tag", "expected"), [
+    ("a.cpp", "C++", "void f() { dialog->open(parent, 1); }", "mechanism:file", False),
+    ("a.cpp", "C++", "void f() { file.open(QIODevice::ReadOnly); }", "mechanism:file", True),
+    ("a.cpp", "C++", "int f() { return open(name, 0); }", "mechanism:file", True),
+    ("a.cpp", "C++", "// getenv(name)", "role:config", False),
+    ("a.py", "Python", "webbrowser.open(url)", "mechanism:file", False),
+    ("a.py", "Python", "handle = gzip.open(name)", "mechanism:file", True),
+    ("a.py", "Python", "tree.path('a')", "mechanism:networked-listener", False),
+    ("a.py", "Python", "routes = [path('a', view)]", "mechanism:networked-listener", True),
+    ("a.php", "PHP", "<?php $r = mysql_query($q);", "role:storage", True),
+    ("a.php", "PHP", "<?php $r = mysql_db_query($d, $q);", "role:storage", True),
+    ("a.php", "PHP", "<?php $c = mysql_connect($h);", "role:storage", True),
+], ids=["cpp-member-open", "cpp-file-open", "cpp-open", "cpp-comment", "py-member-open", "py-gzip-open", "py-member-path",
+        "py-path", "mysql-query", "mysql-db-query", "mysql-connect"])
+def test_generic_names_need_the_call_the_rule_means(path, language, source, tag, expected) -> None:
+    assert (tag in file_tags(facets((path, source + "\n", language))[0], path)) is expected
+
+
+def test_a_function_the_operator_listed_makes_its_file_reachable_from_the_network() -> None:
+    path = "src/Receiver.cpp"
+    source = (path, MESSAGE_HANDLER, "C++")
+    assert "mechanism:networked-listener" not in file_tags(facets(source)[0], path)
+    records, gaps, document = facets(
+        source, declared=[DeclaredEntryPoint(path, "Receiver::HandleMessage", "message")])
+    assert {"mechanism:networked-listener", "exposure:client-facing", "trust:user-tainted"} <= file_tags(records, path)
+    listener = next(record for record in by_tag(records)["mechanism:networked-listener"]
+                    if record["basis"] == "declared")
+    # The overload that takes the message, not the declaration, the call or the other overload.
+    assert listener["evidence"][0]["span"] == {"start_line": 9, "end_line": 9}
+    assert not [gap for gap in gaps if "declared_entry_point" in gap]
+
+
+@pytest.mark.parametrize(("path", "function", "reason"), [
+    ("src/Receiver.cpp", "Receiver::Missing", "no such function definition"),
+    ("src/Other.cpp", "Receiver::HandleMessage", "not a first-party source file"),
+], ids=["function", "file"])
+def test_a_listed_function_that_is_not_found_is_a_gap_and_tags_nothing(path, function, reason) -> None:
+    source = ("src/Receiver.cpp", MESSAGE_HANDLER, "C++")
+    records, gaps, _ = facets(source, declared=[DeclaredEntryPoint(path, function)])
+    assert records == facets(source)[0]
+    assert any(gap.startswith(f"collation:declared_entry_point_unresolved:{path}:{function}: ") and reason in gap
+               for gap in gaps)
+
+
+HANDLERS = """#include "Orders.h"
+
+void PlaceOrder::Execute(const Customer& customer) { if (Allowed(customer)) { Save(); } }
+
+void PlaceOrder::Execute(int kind) { Reset(kind); }
+
+template <class T>
+void Batch<T>::Execute(const Customer& customer)
+{
+  Next();
+}
+
+class Inline { void Execute(const Customer& customer) { Save(); } };
+"""
+
+
+def declared_spans(records, tag="role:input-parsing"):
+    return {(record["subject"]["path"], item["span"]["start_line"]) for record in by_tag(records).get(tag, ())
+            for item in record["evidence"] if item.get("declared_by") == "operator"}
+
+
+def declared_gaps(gaps):
+    return [gap for gap in gaps if "declared_entry_point" in gap]
+
+
+def test_a_family_marks_every_matching_definition_and_reports_the_ones_inside_a_class() -> None:
+    sources = [("src/a/Orders.cpp", HANDLERS, "C++"), ("src/b/Orders.cpp", HANDLERS, "C++"), ("lib/Orders.cpp", HANDLERS, "C++")]
+    entry = DeclaredEntryPoint("src/**/*.cpp", "*::Execute", -1, "const Customer&", "logged_in_user")
+    records, gaps, _ = facets(*sources, declared=[entry])
+    assert declared_spans(records, "mechanism:networked-listener") == {
+        (path, line) for path in ("src/a/Orders.cpp", "src/b/Orders.cpp") for line in (3, 8)}
+    assert declared_spans(records, "surface:entry:remote-input") == declared_spans(records, "mechanism:networked-listener")
+    assert "exposure:client-facing" in file_tags(records, "src/a/Orders.cpp")
+    [gap] = declared_gaps(gaps)
+    assert gap.startswith("collation:declared_entry_point_in_class:src/**/*.cpp:*::Execute: 2 ") and "src/a/Orders.cpp:13" in gap
+
+
+@pytest.mark.parametrize(("fields", "tags", "confidence"), [
+    ({"certain": False}, {"role:input-parsing"}, "low"),
+    ({"sender": "local_user"}, {"role:input-parsing", "trust:user-tainted"}, "high"),
+    ({"sender": "local_user", "certain": False}, {"role:input-parsing"}, "low"),
+], ids=["uncertain", "local-user", "both"])
+def test_an_uncertain_or_local_entry_is_no_evidence_of_a_network(fields, tags, confidence) -> None:
+    source = ("src/Receiver.cpp", MESSAGE_HANDLER, "C++")
+    records, gaps, _ = facets(source, declared=[DeclaredEntryPoint(source[0], "Receiver::HandleMessage", **fields)])
+    assert not facets(source)[0]
+    # Without network evidence and without known outputs the component has no class.
+    assert set(by_tag(records)) == tags
+    assert {record["confidence"] for tag in tags for record in by_tag(records)[tag] if record["basis"] == "declared"} == {confidence}
+    assert not declared_gaps(gaps)
+
+
+def test_a_family_that_matches_too_much_or_nothing_is_a_gap(monkeypatch) -> None:
+    monkeypatch.setattr(collation, "MAX_FAMILY", 3)
+    sources = [("src/a.cpp", HANDLERS, "C++"), ("src/b.cpp", HANDLERS, "C++")]
+    records, gaps, _ = facets(*sources, declared=[DeclaredEntryPoint("src/*.cpp", "*::Exec*"),
+                                                  DeclaredEntryPoint("src/*.cpp", "Missing::*")])
+    assert declared_spans(records) == {("src/a.cpp", 3), ("src/a.cpp", 5), ("src/a.cpp", 8)}
+    codes = {gap.split(":")[1] for gap in declared_gaps(gaps)}
+    assert {"declared_entry_point_bound", "declared_entry_point_unresolved"} <= codes
+
+
+@pytest.mark.parametrize("source", ["", "\n", "int x;", "int x;\n", "int x;\n\n", "/* open\n"],
+                         ids=["empty", "newline", "no-final-newline", "one-line", "blank-end", "open-comment"])
+def test_an_empty_or_oddly_ended_file_does_not_stop_the_other_files(source: str) -> None:
+    records, gaps, _ = facets(("src/odd.cpp", source, "C++"), ("src/net.c", WINDOWS_RECEIVE, "C"))
+    assert "mechanism:networked-listener" in file_tags(records, "src/net.c")
+    assert "mechanism:networked-listener" not in file_tags(records, "src/odd.cpp")
+    assert not [gap for gap in gaps if "src/odd.cpp" in gap and "unread" in gap]
+
+
+def test_only_units_the_index_can_do_without_may_fail_without_failing_the_job() -> None:
+    optional = set()
+    for unit in job.build_job().units:
+        if not hasattr(unit.handler, "salvage_degraded"):
+            optional.add(unit.unit_id)
+            continue
+        with pytest.raises(job.SecurityTaggingError, match=f"{unit.unit_id}.*bad file") as raised:
+            unit.handler.salvage_degraded(SimpleNamespace(unit_id=unit.unit_id), reason="bad file")
+        assert is_fail_closed_exception(raised.value)
+    assert optional == {*job.COLLECTORS, job.MODEL_PASS}

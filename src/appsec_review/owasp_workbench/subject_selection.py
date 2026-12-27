@@ -130,6 +130,8 @@ def _parse_python(text: str) -> tuple[SourceSubject, ...]:
 
 
 def _c_direct_call(caller_excerpt: str, callee_name: str) -> bool:
+    if callee_name not in caller_excerpt:
+        return False
     caller_text = c_subjects.blank(caller_excerpt)
     brace = caller_text.find("{")
     if brace < 0:

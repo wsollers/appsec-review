@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_dossier_publication"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Dossier publication operations
 
@@ -148,6 +148,13 @@ no PDF ref, while policy-disabled rendering gives `latex_only`. Both keep the fo
 Integrity failures stop publication. The image pin is source-verified here; the owner smoked that
 image and retained the real seeded sample below. Template fix `e9a8333a` checksum-checks `.toc`
 changes so LaTeX reruns even when `LastPage` is unchanged; it does not change the image pin.
+
+How many PDFs are rendered at once follows the host's memory and processors, like other tool containers.
+
+A dossier of a finding that [`job_lean_finding_verification`](job_lean_finding_verification.md) checked
+also has a "Lean 4 Formal Verification" section. It checks the modelled property only; it isn't a runtime
+test and changes no state. [Risk exceptions](risk-exceptions.md) don't remove a finding's dossier, only its
+place in the reports.
 
 ### Private format custody
 

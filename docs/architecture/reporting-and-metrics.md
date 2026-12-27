@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_detailed_finding_report", "job_dossier_publication", "job_final_publication_gate", "job_final_report_publication", "job_inference_security_review", "job_openvex_export", "job_poc_generation", "job_remediation_planning", "job_remediation_validation"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Reporting and metrics
 
@@ -292,6 +292,32 @@ The [operator guide](../operations/finding-metrics.md#1-publish-a-runs-finding-s
 the adjacent and all-pairs denominators and when either is unavailable.
 None of these presentation paths establishes new finding, coverage or runtime-proof authority.
 
+### Lean results, the source-only judgment and risk exceptions in the reports
+
+- **Lean results.** The gate binds the accepted results of `job_lean_formalization` and
+  `job_lean_finding_verification`. Dossiers and the final report show them as a separate record with the
+  verdict, the proof strength and how well the model matches the source. A model theorem that rests on an
+  assumed match says so. These results check a model, not the running program. See
+  [Lean formalization and verification](lean-formalization-verification.md).
+- **Judgment from the source alone.** When `job_source_only_judgment` published a summary, the gate binds it
+  and the report shows its verdict beside the review's own state, with the differing findings first. It
+  changes no finding, score or count. See the [job page](../operations/job_source_only_judgment.md).
+- **Risk exceptions.** Rules and findings that the operator lists are left out of the reports and named in
+  `risk-exceptions.json` and `risk-exceptions.md`. `python -m appsec_review.reporting exceptions` makes the
+  reports of a finished run again with such a list: it starts no job and no model, and writes outside the run
+  ([`risk_exceptions_filter.py`](../../src/appsec_review/reporting/risk_exceptions_filter.py),
+  [operator guide](../operations/risk-exceptions.md)).
+- **Name of the reviewed source.** Reports show a Git commit, a Perforce changelist or a fingerprint of the
+  files as what it is; a fingerprint is never shown as a commit
+  ([`revision_display.py`](../../src/appsec_review/reporting/revision_display.py)).
+- **HTML report suite.** `python -m appsec_review.reporting suite` renders up to six self-contained HTML
+  reports from a run without changing it: metrics, run over run, model and lane, performance, developer
+  workbench and Lean verification, plus `suite-summary.json`
+  ([`reporting/suite/`](../../src/appsec_review/reporting/suite/__init__.py)).
+- **Results repository.** The optional `job_results_repository_push`, off by default, copies the finished
+  results to a private repository after the final report. See the
+  [job page](../operations/job_results_repository_push.md).
+
 ### Developer Guide and per-job Style 03 architecture dossiers
 
 Repository-level developer documentation follows the same read-only projection boundary as run
@@ -388,6 +414,8 @@ implementation absent.
 | Accepted claims and engineering inputs | [Inference review](../operations/job_inference_security_review.md), [PoC generation](../operations/job_poc_generation.md), [remediation planning](../operations/job_remediation_planning.md), [remediation validation](../operations/job_remediation_validation.md) |
 | Protected developer publication | [Dossier publication](../operations/job_dossier_publication.md) |
 | Certification and final presentation | [Final gate](../operations/job_final_publication_gate.md), [final report](../operations/job_final_report_publication.md), [detailed finding report](../operations/job_detailed_finding_report.md) |
+| Second opinions shown in the report | [Lean finding verification](../operations/job_lean_finding_verification.md), [source-only judgment](../operations/job_source_only_judgment.md) |
+| Known results left out, and copies of the results | [Risk exceptions](../operations/risk-exceptions.md), [results repository push](../operations/job_results_repository_push.md) |
 | Affected-only machine-readable export | [OpenVEX export](../operations/job_openvex_export.md) |
 | Operational measurements | [Metrics](../operations/metrics.md), [telemetry report](../operations/telemetry-report.md), [finding metrics](../operations/finding-metrics.md), [model comparison report](../operations/model-comparison-report.md), [manual guidance evaluation](../operations/guidance-evaluation.md) |
 | Developer documentation & job dossiers | [Style 03 job dossier index](../jobs/README.md), [report rendering](../operations/report-rendering.md#developer-guide-and-per-job-style-03-dossiers), `docs/developer-guide.tex` |
@@ -444,6 +472,11 @@ flowchart TD
   review["job_inference_security_review: accepted findings + attack chains"] --> engineering["job_poc_generation (compile-only) / job_remediation_planning / job_remediation_validation"]
   review --> dossiers["job_dossier_publication: appsec-review/dossier/1"]
   engineering --> dossiers
+  review --> lean["job_lean_finding_verification"]
+  review --> sourceonly["job_source_only_judgment: recorded only"]
+  lean --> dossiers
+  lean --> gate
+  sourceonly --> gate
   review --> gate["job_final_publication_gate"]
   engineering --> gate
   dossiers --> gate

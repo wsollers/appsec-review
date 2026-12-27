@@ -4,7 +4,7 @@ kind: "history"
 subsystem: "review inference and guidance"
 status: "historical"
 jobs: ["job_code_graph_index", "job_codeql_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_document_issue_analysis", "job_inference_security_review", "job_language_build", "job_review_data_indexing", "job_review_package_assembly", "job_sanitizer_build", "job_svf_alias_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Buildout Plan: SAST-to-Lean Verification and Proof-Directed Fuzzing
 

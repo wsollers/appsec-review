@@ -55,6 +55,12 @@ def read_only_run(run_root: Path) -> Iterator[None]:
         _READ_ONLY_RUNS[root] -= 1
 
 
+def may_have_receipt(path: Path, status: os.stat_result) -> bool:
+    """Whether a change to this file's mode could cost the run a receipt."""
+    return (path.suffix == ".sqlite" and stat.S_ISREG(status.st_mode) and not status.st_mode & 0o222
+            and status.st_size >= RECEIPT_MIN_BYTES)
+
+
 def _stamp(status: os.stat_result) -> FileStamp:
     return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns
 

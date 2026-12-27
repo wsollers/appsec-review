@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Finding metrics: operator guide
 
@@ -452,7 +452,7 @@ The reader verifies the accepted handoff, manifest/snapshot bindings, and SHA-25
 `{"available": false, "reason": "not_published"}` when absent, or `2` on integrity failure).
 
 When `--timeline` is selected, `appsec-review/independent-club-timeline/1` surfaces sanitized
-`TimelineEvent` phases in monotonic `sequence` order?never raw source bodies, secrets, or free-text
+`TimelineEvent` phases in monotonic `sequence` order, never raw source bodies, secrets, or free-text
 search queries:
 
 | Phase | Meaning |

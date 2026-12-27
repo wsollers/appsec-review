@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -20,6 +20,11 @@ from appsec_review.jobs.cataloging import (
     MANIFEST_ECOSYSTEMS, MANIFEST_SUFFIX_ECOSYSTEMS, SOURCE_ECOSYSTEMS, manifest_ecosystem,
 )
 from appsec_review.jobs.component_ownership import Ownership, resolve_ownership
+from appsec_review.graph.analyzers import NO_ARGUMENT
+from appsec_review.jobs.project_sources import (
+    LISTED_BASIS, PROJECT_SUFFIXES, SOLUTION_ECOSYSTEM, SOLUTION_ONLY_BASIS, ProjectListing, ProjectUnreadable,
+    project_listing, settle_ownership,
+)
 from appsec_review.graph.catalog import LANGUAGE_ALIASES
 from appsec_review.graph.contract import fact_identity, validate_payload
 from appsec_review.graph.crosscheck import SourceFile
@@ -27,6 +32,7 @@ from appsec_review.retrieval import EntityKind, LogicalIdentity, SourceLocation
 from appsec_review.retrieval.core import resolve_accepted_manifest
 from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.retrieval.model import LOCATION_SCHEMA, normalize_relative_path
+from appsec_review.retrieval.rule_tags import cert_rules, cwe_candidates, property_cwes
 from appsec_review.retrieval.source_resolution import read_source_bytes, source_native
 from appsec_review.retrieval.source_text import WINDOWS_1252, decode_source_text
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
@@ -37,11 +43,12 @@ from appsec_review.swift_policy import SWIFT_KNOWN_GAP, is_swift_language, is_sw
 from .behavior import SelectionCards
 from .privacy_accessors import ReadSite, _classified_pii_read, read_assignments, servlet_call
 from .taxonomy import (
-    CapabilityRules, TaxonomyError, Vocabulary, assignment, merge_assignments, normalize_cert, normalize_cwe, segment,
+    CapabilityRules, TaxonomyError, Vocabulary, assignment, merge_assignments, segment,
 )
 
 
 TAG_INDEX = "tags"
+_NO_PROJECT = "unowned: no project lists the file and only solution files share its folder"
 REQUIRED_INDEXES = ("source", "observations", "components")
 _SEVERITIES = {"critical", "high", "medium", "low"}
 _NON_FINDING_CATEGORIES = {"software_inventory", "tool_diagnostic"}
@@ -57,6 +64,23 @@ class Row:
     name: str
     payload: Mapping[str, Any]
     location: Mapping[str, Any] | None
+
+
+_SOURCE = "json_extract({}.payload_json, '$.syntax.source_identity')"
+# ``syntax_lookup`` starts with the source file, so the calls are looked up file by file. The list of files comes from
+# the index as well: each step jumps to the next one, and the last row is NULL, for nodes that name no file.
+_INDEXED_WRITTEN_CALLS = f"""e.identity IN (
+    WITH RECURSIVE sources(source) AS (
+        SELECT (SELECT {_SOURCE.format("n")} FROM entities n INDEXED BY syntax_lookup WHERE n.kind = 'ast_node'
+                AND {_SOURCE.format("n")} IS NOT NULL ORDER BY 1 LIMIT 1)
+        UNION ALL
+        SELECT (SELECT {_SOURCE.format("n")} FROM entities n INDEXED BY syntax_lookup WHERE n.kind = 'ast_node'
+                AND {_SOURCE.format("n")} > sources.source ORDER BY 1 LIMIT 1)
+        FROM sources WHERE sources.source IS NOT NULL)
+    SELECT c.identity FROM sources CROSS JOIN entities c INDEXED BY syntax_lookup WHERE c.kind = 'ast_node'
+    AND {_SOURCE.format("c")} IS sources.source
+    AND json_extract(c.payload_json, '$.syntax.category') = 'call_expression'
+    AND json_extract(c.payload_json, '$.syntax.written_name') IN ({{}}))"""
 
 
 class AcceptedIndexes:
@@ -99,12 +123,18 @@ class AcceptedIndexes:
     def written_calls(self, identity: Mapping[str, Any], names: tuple[str, ...], limit: int) -> tuple[list[Row], bool]:
         """Bound the matching syntax calls, not every identifier or every node in the syntax tree."""
         placeholders = ",".join("?" for _ in names)
-        return self._rows(identity, "e.kind = 'ast_node' AND "
+        with self._open(identity) as database:
+            indexed = database.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'syntax_lookup'").fetchone() is not None
+        # ``+`` keeps SQLite from walking every node in identity order to look for these few.
+        return self._rows(identity, _INDEXED_WRITTEN_CALLS.format(placeholders) if indexed else
+                          "e.kind = 'ast_node' AND "
                           "json_extract(e.payload_json, '$.syntax.category') = 'call_expression' AND "
-                          f"json_extract(e.payload_json, '$.syntax.written_name') IN ({placeholders})", names, limit)
+                          f"json_extract(e.payload_json, '$.syntax.written_name') IN ({placeholders})", names, limit,
+                          order="+e.identity" if indexed else "e.identity")
 
     def _rows(self, identity: Mapping[str, Any], predicate: str, values: tuple[str, ...],
-              limit: int) -> tuple[list[Row], bool]:
+              limit: int, *, order: str = "e.identity") -> tuple[list[Row], bool]:
         with self._open(identity) as database:
             hits = database.execute(
                 "SELECT e.identity, e.kind, e.native_id, e.name, e.payload_json, l.path, l.file_sha256, "
@@ -112,7 +142,7 @@ class AcceptedIndexes:
                 "l.target_snapshot, l.mapping_method, l.confidence "
                 ", l.ambiguous, l.producer_location_json "
                 f"FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                f"WHERE {predicate} ORDER BY e.identity LIMIT ?", (*values, limit + 1)).fetchall()
+                f"WHERE {predicate} ORDER BY {order} LIMIT ?", (*values, limit + 1)).fetchall()
         rows = []
         for value in hits[:limit]:
             location = None
@@ -140,7 +170,7 @@ class AcceptedIndexes:
                     for row in database.execute("SELECT area, status, gap FROM coverage ORDER BY area, status")]
 
 
-OWNERSHIP_RULES_VERSION = "appsec-review/component-ownership/1"
+OWNERSHIP_RULES_VERSION = "appsec-review/component-ownership/3"
 OWNERSHIP_STATUSES = ("owned", "shared", "ambiguous", "unowned", "not_applicable")
 
 
@@ -152,9 +182,11 @@ def ownership_rules() -> dict[str, Any]:
             "tables_sha256": hashlib.sha256(canonical_json(tables)).hexdigest()}
 
 
-def component_topology_sha256(components: Iterable[Mapping[str, Any]], rules: Mapping[str, Any]) -> str:
-    """Hash the component roots, manifests, and ecosystems together with the ownership rules."""
+def component_topology_sha256(components: Iterable[Mapping[str, Any]], rules: Mapping[str, Any],
+                              project_sources: Mapping[str, Any] | None = None) -> str:
+    """Hash the component roots, manifests, ecosystems and project source lists with the ownership rules."""
     return hashlib.sha256(canonical_json({"components": [dict(item) for item in components],
+                                          "project_sources": dict(project_sources or {}),
                                           "ownership_rules": dict(rules)})).hexdigest()
 
 
@@ -166,12 +198,42 @@ class Scope:
     project: Mapping[str, Any]
     components: tuple[Mapping[str, Any], ...]
     dispositions: SourceDispositions = SourceDispositions()
+    listing: ProjectListing = ProjectListing()
+    # path -> (folder decision, decision with the project source lists)
+    _decisions: dict[str | None, tuple[Ownership, Ownership]] = field(
+        init=False, repr=False, compare=False, default_factory=dict)
+
+    def _decide(self, path: str | None) -> tuple[Ownership, Ownership]:
+        found = self._decisions.get(path)
+        if found is None:
+            folder = resolve_ownership(path, self.components)
+            near = [item for item in self.components if item["component_id"] in folder.candidates]
+            projects = [item for item in near if item.get("ecosystem") != SOLUTION_ECOSYSTEM]
+            candidates = folder
+            if folder.status == "ambiguous" and projects and len(projects) < len(near):
+                candidates = resolve_ownership(path, projects)
+            found = self._decisions[path] = (folder, settle_ownership(
+                candidates, self.listing.owners.get(path, ()) if path else (), explicit=self.listing.explicit,
+                solutions=[item["component_id"] for item in near if item not in projects]))
+        return found
 
     def ownership(self, path: str | None) -> Ownership:
-        return resolve_ownership(path, self.components)
+        """Every component that owns ``path``: its folder's component and the projects that list it."""
+        return self._decide(path)[1]
+
+    def disagrees(self, path: str | None, component_id: str | None) -> bool:
+        """Whether a producer's component contradicts both the folder and the project source lists."""
+        folder, decision = self._decide(path)
+        return bool(component_id and folder.component_ids and component_id not in folder.component_ids
+                    and component_id not in decision.component_ids)
 
     def subjects(self, kind: str, logical_id: str, path: str | None = None, **extra: Any) -> list[dict[str, Any]]:
-        """Return one subject per component the path resolves to, or one unassigned subject."""
+        """Return one subject per component the path resolves to, or one unassigned subject.
+
+        A file that project lists give to several components gets one ``shared`` subject that names them
+        all: shared code of a large product has tens of owners, and one record per owner would multiply
+        every assignment.
+        """
         disposition = self.dispositions.classify(path)
         if path is not None and disposition != FIRST_PARTY:
             base: dict[str, Any] = {
@@ -195,7 +257,7 @@ class Scope:
         if path:
             base["path"] = path
         base.update({key: item for key, item in extra.items() if item is not None})
-        if not decision.component_ids:
+        if not decision.component_ids or (decision.basis == LISTED_BASIS and len(decision.component_ids) > 1):
             return [base]
         return [{**base, "component_id": component_id} for component_id in decision.component_ids]
 
@@ -230,6 +292,44 @@ def resolve_scope(indexes: AcceptedIndexes, limit: int) -> tuple[Scope, list[str
                                    "ecosystem": manifest_ecosystem(manifest)})
     components.sort(key=lambda item: (item["component_id"], item["logical_id"]))
     return Scope(indexes.target_snapshot, project, tuple(components)), gaps
+
+
+def read_project_sources(indexes: AcceptedIndexes, scope: Scope, limit: int) -> tuple[ProjectListing, list[str]]:
+    """Read each cataloged project file once, hash-checked, and return who lists which accepted file."""
+    known = {str(item["component_id"]) for item in scope.components}
+    gaps: list[str] = []
+    manifests: list[tuple[str, str, str]] = []
+    for identity in indexes.shards("components"):
+        for row in indexes.rows(identity, (EntityKind.COMPONENT.value,), limit)[0]:
+            component_id, manifest, digest = (row.payload.get(key) for key in (
+                "component_id", "manifest", "manifest_sha256"))
+            if (component_id not in known or not isinstance(manifest, str)
+                    or not manifest.lower().endswith(PROJECT_SUFFIXES)):
+                continue
+            if not isinstance(digest, str):
+                gaps.append(f"project-sources:{manifest}: the catalog records no digest for the project file; "
+                            "its source list is unknown")
+                continue
+            manifests.append((str(component_id), normalize_relative_path(manifest), digest))
+    if not manifests:
+        return ProjectListing(), gaps
+    digests: dict[str, str] = {}
+    for identity in indexes.shards("source"):
+        rows, truncated = indexes.rows(identity, (EntityKind.SOURCE_FILE.value,), limit)
+        if truncated:
+            gaps.append(f"project-sources:source_bound: source/{identity.get('shard_id')}: {limit}")
+        for row in rows:
+            if row.location is not None and row.location.get("target_snapshot") == scope.target_snapshot:
+                digests[str(row.location["path"])] = str(row.location["file_sha256"])
+
+    def read(path: str, digest: str | None) -> bytes:
+        try:
+            return indexes.source_bytes({"path": path, "file_sha256": digest or digests[path]})
+        except (OSError, ValueError) as exc:
+            raise ProjectUnreadable(str(exc)) from exc
+
+    listing = project_listing(sorted(set(manifests)), digests, read)
+    return listing, sorted({*gaps, *listing.gaps()})
 
 
 def _evidence(row: Row, identity: Mapping[str, Any]) -> dict[str, Any]:
@@ -469,10 +569,11 @@ def _graph_location(row: Row, snapshot: str, *, allow_line_native_identity: bool
             raise ValueError("operation class is missing")
         base_fields[field] = result[field]
     if row.kind == "sink_site":
-        argument = result.get("argument_index")
-        if type(argument) is not int or argument < -1:
+        argument = result["argument_index"]
+        if argument is not None and (type(argument) is not int or argument < NO_ARGUMENT):
             raise ValueError("sink argument index is invalid")
-        base_fields["argument_index"] = argument
+        # A call without a dangerous argument publishes null, but its identity is built with NO_ARGUMENT.
+        base_fields["argument_index"] = NO_ARGUMENT if argument is None else argument
     native = {"scope_id": row.payload["scope"]["scope_id"], "path": location.path,
               "start_byte": location.start_byte, "end_byte": location.end_byte, **base_fields}
     valid_identities = {fact_identity(row.kind, snapshot, native).value}
@@ -681,11 +782,11 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
             continue
         ownership = scope.ownership(location.path)
         component = row.payload["scope"]["component_id"]
-        if component and ownership.component_ids and component not in ownership.component_ids:
+        if scope.disagrees(location.path, component):
             gap("component_scope_disagreement", "graph scope and source ownership disagree")
             continue
         if ownership.status in {"ambiguous", "unowned"}:
-            gap("component_ownership", ownership.status)
+            gap("component_ownership", _NO_PROJECT if ownership.basis == SOLUTION_ONLY_BASIS else ownership.status)
         subjects = _site_subjects(scope, location)
         producer = identity.get("producer", {})
         src_location = {**row.location, "producer_location": native}
@@ -754,78 +855,17 @@ def _producer_matches(patterns: tuple[str, ...], key: str) -> bool:
                for pattern in patterns)
 
 
-def _parse_cwe_candidate(value: Any, *, allow_bare_int: bool = False) -> list[str]:
-    if isinstance(value, bool) or value is None:
-        return []
-    if isinstance(value, int):
-        tag = normalize_cwe(f"CWE-{value}") if value > 0 else None
-        return [tag] if tag else []
-    if isinstance(value, Mapping):
-        return _parse_cwe_candidate(value.get("id") or value.get("cwe_id") or value.get("cwe"), allow_bare_int=True)
-    if isinstance(value, (list, tuple, set)):
-        found: list[str] = []
-        for item in value:
-            found.extend(_parse_cwe_candidate(item, allow_bare_int=allow_bare_int))
-        return found
-    if not isinstance(value, str):
-        return []
-    text = value.strip()
-    if not text:
-        return []
-    if allow_bare_int and text.isdigit() and int(text) > 0:
-        tag = normalize_cwe(f"CWE-{int(text)}")
-        return [tag] if tag else []
-    lowered = text.lower()
-    if lowered.startswith(("external/cwe/", "cwe")):
-        direct = normalize_cwe(text)
-        if direct is not None:
-            return [direct]
-        if re.match(r"(?i)^cwe-\d+\s*:", text):
-            prefixed = normalize_cwe(text.split(":", 1)[0])
-            if prefixed is not None:
-                return [prefixed]
-    return []
-
-
 def _sarif_cwe_tags(payload: Mapping[str, Any]) -> list[str]:
-    tags: list[str] = []
-    for container in (payload.get("rule"), payload):
-        properties = container.get("properties") if isinstance(container, Mapping) else None
-        if isinstance(properties, Mapping):
-            tags.extend(_parse_cwe_candidate(properties.get("tags")))
-            tags.extend(_parse_cwe_candidate(properties.get("cwe"), allow_bare_int=True))
+    tags = list(property_cwes(payload))
     rule_mapping = payload.get("rule_mapping")
     if isinstance(rule_mapping, Mapping):
-        tags.extend(_parse_cwe_candidate(rule_mapping.get("cwe"), allow_bare_int=True))
-    tags.extend(_parse_cwe_candidate(payload.get("cwe_family"), allow_bare_int=True))
+        tags.extend(cwe_candidates(rule_mapping.get("cwe"), allow_bare_int=True))
+    tags.extend(cwe_candidates(payload.get("cwe_family"), allow_bare_int=True))
     for key in ("cwe", "cwe_id", "cwe_ids", "cwes"):
-        tags.extend(_parse_cwe_candidate(payload.get(key), allow_bare_int=True))
+        tags.extend(cwe_candidates(payload.get(key), allow_bare_int=True))
     advisory = payload.get("advisory")
     if isinstance(advisory, Mapping):
-        tags.extend(_parse_cwe_candidate(advisory.get("cwes") or advisory.get("cwe"), allow_bare_int=True))
-    return sorted(set(tags))
-
-
-def _cert_tags(row: Row, rule_id: str) -> list[str]:
-    tags: list[str] = []
-    direct = normalize_cert(rule_id)
-    if direct is not None:
-        tags.append(direct)
-    if "cert" in rule_id.lower():
-        for part in re.split(r"[./:]+", rule_id):
-            candidate = normalize_cert(part)
-            if candidate is not None:
-                tags.append(candidate)
-    rule_mapping = row.payload.get("rule_mapping")
-    if isinstance(rule_mapping, Mapping):
-        for field_name in ("cert", "cert_also"):
-            raw = rule_mapping.get(field_name)
-            items = raw if isinstance(raw, (list, tuple, set)) else ([raw] if raw is not None else [])
-            for item in items:
-                if isinstance(item, str):
-                    candidate = normalize_cert(item)
-                    if candidate is not None:
-                        tags.append(candidate)
+        tags.extend(cwe_candidates(advisory.get("cwes") or advisory.get("cwe"), allow_bare_int=True))
     return sorted(set(tags))
 
 
@@ -859,7 +899,7 @@ def _extract(kind: str, row: Row, rule_id: str, rules: CapabilityRules,
     if kind == "sarif-rule-cwe-tags":
         return [(tag, "reported", kind) for tag in _sarif_cwe_tags(row.payload)]
     if kind == "cert-rule-id":
-        return [(tag, "reported", kind) for tag in _cert_tags(row, rule_id)]
+        return [(tag, "reported", kind) for tag in cert_rules(row.payload, rule_id)]
     if kind == "advisory-severity":
         return [(f"vuln:severity:{_advisory_severity(row.payload)}", "reported", kind)]
     if kind == "advisory-metadata":

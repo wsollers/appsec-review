@@ -148,7 +148,7 @@ class SecondaryFixture:
         result = {"source": {"entry_point": entry.identity.value, "source_class": "file"},
                   "sink": {"sink_site": sink.identity.value, "sink_class": "memory_write", "cwe_family": "CWE-787"},
                   "steps": rendered, "hop_count": len(rendered) - 1, "call_depth": 0, "guards": [], "sanitizers": [],
-                  "truncated_steps": False, "selection": "shortest-k"}
+                  "truncated_steps": False, "selection": "distinct-routes-shortest-k"}
         return c.GraphFact(identity, "read -> memcpy", payload(c.Family.DATAFLOW_PATH, result), sink.location)
 
     def symbol(self, name: str, *, needle: str | None = None, nth: int = 0) -> EntityRecord:

@@ -4,7 +4,7 @@ kind: "process"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Integration-tier walk: the per-job session brief for a review host (T-113)
 
@@ -24,11 +24,12 @@ You are giving **one job**, `<JOB_ID>`, of the appsec-review application-securit
 its integration tier. This is deferred item T-113 in `docs/TODO.md`. Read, in this order, before
 touching anything:
 
-1. `AGENTS.md` ("Verification", "Workspace hygiene", "Signing policy").
+1. `AGENTS.md` ("Requested verification", "Workspace hygiene", "Signing policy").
 2. `docs/architecture/testing.md`: "Tiers", "Standards for integration, acceptance and live
    tests", "The test-tier walk".
 3. `docs/processes/job-pass-checklist.md`.
-4. The job: `src/appsec_review/jobs/<JOB_ID>/`, its `datasets.py`, the tool images it launches
+4. The job: `src/appsec_review/jobs/<JOB_ID>/`, its `CONSUMES` and `PRODUCES` in `job.py` (the
+   artifacts are defined in `src/appsec_review/jobs/artifacts.py`), the tool images it launches
    (`containers/catalog.toml`, `appsec-review.toml` `[jobs.<JOB_ID>]`), and its entries in
    `tests/job-test-map.json`.
 5. Its finished unit tier: `tests/unit/<JOB_ID>/` (what is already proven at code level) and the
@@ -86,7 +87,7 @@ touching anything:
    the provider key.
 4. **Contract against real artifacts.** Reuse `tests/unit/<JOB_ID>/test_contract.py`'s
    expectations: after a real boundary run, every produced file lands inside its declared
-   `DATASETS` glob with its declared schema id, and nothing is written outside the run root.
+   `Artifact` pattern with its declared schema id, and nothing is written outside the run root.
 5. **Bookkeeping, same commit:** the `<JOB_ID>` entry in `tests/job-test-map.json`
    (integration and acceptance lists; the live list empties as files move), the T-113 progress
    line in `docs/TODO.md`, `.venv/bin/ruff check` on touched files, and

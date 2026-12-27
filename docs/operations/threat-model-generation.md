@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_artifact_indexing", "job_ci_configuration_analysis", "job_code_graph_index", "job_cpp_compiled_analysis", "job_dependency_intelligence", "job_evidence_collection", "job_language_build", "job_owasp_control_assessment", "job_review_data_indexing", "job_review_prioritization", "job_security_tagging", "job_target_catalog", "job_threat_model_generation", "job_tree_sitter_ast"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Generated DFD and threat model
 
@@ -26,9 +26,12 @@ supplied `dfd` or `threat_model`, and it is not direct claim evidence: its autho
 keeps its resolved configuration snapshot, so existing runs retain their original job graph unless
 explicitly recreated.
 
-When enabled, the job runs after `job_owasp_control_assessment`, `job_dependency_intelligence`,
-`job_security_tagging`, `job_ci_configuration_analysis` and `job_evidence_collection` (scheduling
-edges) and before `job_review_data_indexing`, which schedules after it so dataset inventory and
+When enabled, the job runs after every producer in the table below, plus
+`job_dependency_intelligence`, `job_security_tagging`, `job_ci_configuration_analysis`,
+`job_evidence_collection`, `job_code_graph_index`, `job_cpp_symbol_index`, `job_svf_alias_analysis`,
+`job_codeql_analysis`, `job_clang_static_analysis`, `job_cpp_compiled_analysis`,
+`job_binary_evidence_indexing` and `job_artifact_security_analysis` (scheduling edges,
+`SCHEDULE_AFTER`), and before `job_review_data_indexing`, which schedules after it so dataset inventory and
 precomputed projection see its published files. `job_inference_security_review` optionally reads an
 admitted handoff through `review/behavior.py::load_model`, revalidates the origin, source
 references and hashes, and attaches bounded routing context to operation packages while always
@@ -55,7 +58,11 @@ network. Every read is a bounded query of an artifact or index shard bound in an
 | `job_language_build` | `build_actions`, `language_build_receipts` | optional |
 | `job_codeql_analysis` | `codeql_observations`, `codeql_plan_and_summary`, `codeql_database` (source archive file list) | optional |
 | `job_artifact_security_analysis` | `artifact_security_observations` (targets of security tags) | optional |
-| `job_cpp_compiled_analysis` | `cpp_build_graph` | optional |
+| `job_cpp_compiled_analysis` | `cpp_build_graph`, `infer_observations` | optional |
+| `job_cpp_symbol_index` | `clangd_symbols` | optional |
+| `job_svf_alias_analysis` | `svf_alias_sets` | optional |
+| `job_binary_evidence_indexing` | `binary_functions` | optional |
+| `job_clang_static_analysis` | `clang_static_observations` | optional |
 | `job_code_graph_index` | `code_graph_facts` | optional |
 | `job_tree_sitter_ast` | `tree_sitter_ast` | optional |
 | `job_dependency_intelligence` | `dependency_context`, `native_spdx` | optional |
@@ -67,7 +74,7 @@ network. Every read is a bounded query of an artifact or index shard bound in an
 
 An absent, disabled, empty or partial optional input never fails the job: it becomes an input-ledger
 row and a `producer-gap/1` record. Reference data comes from `data/reference/threat-model/`
-(`interaction-catalog.json`, `threat-templates.json`, `crosswalk.json`, `piece-taxonomy.json`);
+(`interaction-catalog.json`, `threat-templates.json`, `threat-crosswalk.json`, `functional-pieces.json`);
 all four SHA-256 digests plus `settings_sha256` are recorded in every document's `origin`.
 
 Graph interactions require a CodeQL-export origin and the existing graph admissibility conditions
@@ -111,26 +118,31 @@ does not answer the receive question.
 - **Overall and per-piece models**: When `emit_piece_models = true`, `assembly.pieces` partitions
   processes, data stores, flows, boundaries, roles, assumptions and threats into higher-level
   functional pieces (such as authentication, API ingress, persistence, outbound integration,
-  scripting or build/CI) governed by `piece-taxonomy.json`, `max_pieces`, `min_piece_elements` and
+  scripting or build/CI) governed by `functional-pieces.json`, `max_pieces`, `min_piece_elements` and
   `max_threats_per_piece`.
 
 ## What it writes
 
-Everything is under `data/jobs/job_threat_model_generation/attempts/<attempt>/artifacts/threat-model/`
-and is hash-bound by the handoff. Nothing is written to any retrieval index or to `documents`.
+Everything is under
+`runs/<run-id>/jobs/job_threat_model_generation/default/attempt_<NNNN>/out/<artifact>/` and is
+hash-bound by the handoff. The threats are also written to one retrieval shard,
+`observations/threat-model-stride`. Nothing is written to `documents`.
 
-| File | Dataset | Content |
+| File | Artifact | Content |
 | --- | --- | --- |
 | `dfd.json`, `pieces/<slug>/dfd.json` | `generated_dfd` | System-level and per-piece elements, flows, boundaries, roles, assumptions, pieces, unknowns |
 | `threat-model.json`, `pieces/<slug>/threat-model.json` | `generated_threat_model` | System-level and per-piece actors, assets, roles, assumptions, entry points, STRIDE threats, unknowns |
-| `evidence.json` | `generated_model_evidence` | Deduplicated resolving evidence catalog cited by all root and piece models |
-| `views/dfd.svg`, `views/dfd-proc-*.svg`, `views/dfd.dot`, `views/dfd.mmd`, `views/dfd-proc-*.mmd`, `views/threat-model.md`, `views/pieces/<slug>/*` | `generated_model_views` | Deterministic layered SVG diagrams, Graphviz DOT, Mermaid diagrams and Markdown reports for overall and piece models |
-| `exports/threat-model.tm7`, `exports/pieces/<slug>.tm7` | `generated_tm7` | Microsoft Threat Modeling Tool v7.x `.tm7` XML exports (overall + per-piece) |
-| `exports/threat-model.otm.json`, `exports/pieces/<slug>.otm.json` | `generated_otm` | Open Threat Model (`otm/0.2.0`) JSON exports with trust zones, components, dataflows, threats and mitigations |
-| `result.json`, `work/*.json` | `threat_model_documents` | Input ledger, piece manifest, counts, joined gaps, artifact references and canonical working records |
+| `evidence.json`, `pieces/<slug>/evidence.json` | `generated_model_evidence` | Deduplicated resolving evidence catalog cited by the root model, and the part each piece cites |
+| `views/dfd.dot`, `views/dfd.mmd`, `views/dfd-proc-*.mmd`, `views/threat-model.md`, `views/pieces/<slug>.dot`, `.mmd` and `.md` | `generated_model_views` | Graphviz DOT, Mermaid diagrams and Markdown reports for overall and piece models |
+| `views/dfd.svg`, `views/threat-model.svg`, `views/pieces/<slug>.svg` | `generated_model_views` | Layered SVG diagrams, only with `emit_svg = true` (off by default) |
+| `exports/threat-model.tm7` | `generated_tm7` | Microsoft Threat Modeling Tool v7.x `.tm7` XML export of the whole system |
+| `exports/threat-model.otm.json` | `generated_otm` | Open Threat Model (`otm/0.2.0`) JSON export with trust zones, components, dataflows, threats and mitigations |
+| `exports/threat-model.sarif.json` | `generated_sarif` | SARIF export of the candidate threats |
+| `result.json`, `pieces/<slug>/result.json`, `work/*.json` | `threat_model_documents` | Input ledger, piece manifest, counts, joined gaps, artifact references and canonical working records |
+| `threat-model-stride-<fingerprint>.sqlite` | `threat_model_observations` | Index shard of the threats and their control assessments |
 
-All seven datasets are `artifact_only`, sensitivity `internal`, authority `routing_context`. JSON
-Schemas live in `docs/schemas/threat-model/`.
+All nine artifacts have sensitivity `internal` and authority `routing_context`. All except the index
+shard are `artifact_only`. JSON Schemas live in `docs/schemas/threat-model/`.
 
 ## Steps
 
@@ -145,9 +157,9 @@ verified, and every emitted view/export is re-rendered and compared byte for byt
 ## Configuration and deployment-inventory policy
 
 `[jobs.job_threat_model_generation.settings]` is a closed key set of `enabled`, 28 bounded integer
-limits (`max_*`, `min_piece_elements`, `svg_canvas_max_*`), 6 boolean feature/policy switches
-(`emit_element_stride_threats`, `emit_piece_models`, `emit_tm7`, `emit_otm`, `emit_svg`,
-`require_deployment_inventory`), and `[...settings.reservation]`.
+limits (`max_*`, `min_piece_elements`, `svg_canvas_max_*`), 7 boolean feature/policy switches
+(`emit_element_stride_threats`, `emit_piece_models`, `emit_tm7`, `emit_otm`, `emit_sarif`,
+`emit_svg`, `require_deployment_inventory`), and `[...settings.reservation]`.
 
 Until deployment inventory ([T-108](../TODO.md)) is registered, `input_ledger` always records its
 `not_registered` state and `dfd.json` / `threat-model.json` retain explicit exposure `unknowns`.
@@ -179,8 +191,8 @@ appsec-review --config appsec-review.toml run job_threat_model_generation --run-
 
 - Model elaboration (`elaboration.model_review`), its runtime guidance, receipts and `model` settings.
 - Registered deployment inventory producer ([T-108](../TODO.md)) for live listener/service topology.
-- Direct inclusion of generated SVGs/tables inside final LaTeX/HTML report publication (outputs
-  remain `artifact_only` routing context).
+- Direct inclusion of the generated diagrams and tables in the final report. They are published in a
+  separate report by [`job_threat_model_report`](job_threat_model_report.md).
 
 ## Verification boundary
 
@@ -196,38 +208,38 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.max_assets` | `500` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_assumptions` | `300` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_boundaries` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_callee_queries` | `256` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_core_bundle_kb` | `6144` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_data_stores` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_declaration_records` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_entry_points` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_evidence_refs_per_element` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_evidence_refs_per_threat` | `6` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_external_entities` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_flows` | `8000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_link_depth` | `16` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_mitigation_refs_per_threat` | `6` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_owasp_records` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_pieces` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_processes` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_query_rows` | `2000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_render_nodes` | `120` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_roles` | `100` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_svg_edges` | `300` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_svg_nodes` | `120` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_threats` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_threats_per_piece` | `500` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_tm7_threats` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_assets` | `1000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_assumptions` | `600` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_boundaries` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_callee_queries` | `1024` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_core_bundle_kb` | `32768` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_data_stores` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_declaration_records` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_entry_points` | `16000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_evidence_refs_per_element` | `16` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_evidence_refs_per_threat` | `12` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_external_entities` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_flows` | `32000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_link_depth` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_mitigation_refs_per_threat` | `12` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_owasp_records` | `16000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_pieces` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_processes` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_query_rows` | `50000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_render_nodes` | `240` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_roles` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_svg_edges` | `600` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_svg_nodes` | `240` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_threats` | `16000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_threats_per_piece` | `2000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_tm7_threats` | `16000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.min_piece_elements` | `1` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.reservation.admission_timeout_seconds` | `600` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.reservation.cpu` | `2` | execution | 1..256; cross-field checks apply |
 | `settings.reservation.io_slots` | `1` | execution | 0..256; cross-field checks apply |
 | `settings.reservation.memory_mb` | `1024` | execution | positive integer; exact parser/cross-field bounds† |
-| `settings.svg_canvas_max_height` | `2400` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.svg_canvas_max_width` | `3200` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.svg_canvas_max_height` | `4800` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.svg_canvas_max_width` | `6400` | coverage | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_threat_model_generation/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 
@@ -243,6 +255,7 @@ Execution changes affect only new attempts. Coverage changes preserve accepted r
 | `settings.emit_piece_models` | Changes published per-piece artifact structure and model decomposition, not an operational bound. |
 | `settings.emit_tm7` | Changes whether `.tm7` dataset files are emitted in the published artifact contract. |
 | `settings.emit_otm` | Changes whether Open Threat Model dataset files are emitted in the published artifact contract. |
+| `settings.emit_sarif` | Changes whether SARIF dataset files are emitted in the published artifact contract. |
 | `settings.emit_svg` | Changes whether SVG diagram views are emitted in `generated_model_views`. |
 | `settings.require_deployment_inventory` | Changes missing-producer gap policy for deployment inventory ([T-108](../TODO.md)). |
 | `steps.load.workers` | Structural plan metadata, not a job-local pool control; use the listed pool/scheduler settings. |

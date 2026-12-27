@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_review_intake"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_review_intake — Visual Architecture & Dataflow Dossier
@@ -184,7 +184,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `binary_evidence.resolve_publications` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L458`](../../../src/appsec_review/jobs/job_review_intake/job.py#L458) |
+| W0 | `binary_evidence.resolve_publications` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L518`](../../../src/appsec_review/jobs/job_review_intake/job.py#L518) |
 
 ### Step 2: `model_preflight` (2 tasks)
 
@@ -192,20 +192,23 @@ flowchart LR
    jobs and model settings, then check every distinct pair once per provider.
 2. In the wired production path, write `out/model_preflight/model-preflight.json`; unavailable
    non-required pairs become `producer_blocked`, `retryable=True`. Raise `ModelPreflightBlocked`
-   for any unavailable required pair, after retaining the report.
+   for any unavailable required pair, after retaining the report. The configured refusal fallback
+   models are checked too when a required model uses their provider; an unavailable one is the same
+   retryable gap and never blocks the review.
 3. A directly constructed fixture without a callback returns `NOT_APPLICABLE` and a reason;
    this is not the hard gate's behavior and is not evidence that a provider was checked.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `model_preflight.resolve_models` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L290`](../../../src/appsec_review/jobs/job_review_intake/job.py#L290) |
-| W1 | `model_preflight.verify_models` | **DET** | `1` / `application` | `model_preflight.resolve_models` | In-process / undeclared (`T-147`) · [`job.py#L296`](../../../src/appsec_review/jobs/job_review_intake/job.py#L296) |
+| W0 | `model_preflight.resolve_models` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L304`](../../../src/appsec_review/jobs/job_review_intake/job.py#L304) |
+| W1 | `model_preflight.verify_models` | **DET** | `1` / `application` | `model_preflight.resolve_models` | In-process / undeclared (`T-147`) · [`job.py#L310`](../../../src/appsec_review/jobs/job_review_intake/job.py#L310) |
 
 ### Step 3: `prepare_target` (3 tasks)
 
-1. Resolve the supplied target directory. Inventory files across AAA-scale repositories
-   (`max_inventory_files = 500000`) with configured exclusions and per-file bounds; record omitted
-   paths, asset exclusions and discovery counts.
+1. Resolve the supplied target directory. Inventory its files with the configured exclusions. There
+   is no limit on the number of files or their total size; a file larger than
+   `[inventory].max_file_bytes` (`67108864`) is a named `file_too_large` gap. Record omitted
+   paths, asset exclusions and discovery counts. Perforce client files are left out and only counted.
 2. If no bounded text files remain, raise `TargetIntakeError`. Convert non-policy inventory
    omissions to path-scoped records without discarding the raw coverage detail.
 3. Recompute `source_fingerprint` and require equality with the planning fingerprint. Despite
@@ -217,23 +220,26 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `prepare_target.resolve_target` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L435`](../../../src/appsec_review/jobs/job_review_intake/job.py#L435) |
-| W1 | `prepare_target.validate_target` | **DET** | `1` / `application` | `prepare_target.resolve_target` | In-process / undeclared (`T-147`) · [`job.py#L439`](../../../src/appsec_review/jobs/job_review_intake/job.py#L439) |
-| W2 | `prepare_target.fingerprint_target` | **DET** | `1` / `application` | `prepare_target.validate_target` | In-process / undeclared (`T-147`) · [`job.py#L450`](../../../src/appsec_review/jobs/job_review_intake/job.py#L450) |
+| W0 | `prepare_target.resolve_target` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L494`](../../../src/appsec_review/jobs/job_review_intake/job.py#L494) |
+| W1 | `prepare_target.validate_target` | **DET** | `1` / `application` | `prepare_target.resolve_target` | In-process / undeclared (`T-147`) · [`job.py#L498`](../../../src/appsec_review/jobs/job_review_intake/job.py#L498) |
+| W2 | `prepare_target.fingerprint_target` | **DET** | `1` / `application` | `prepare_target.validate_target` | In-process / undeclared (`T-147`) · [`job.py#L510`](../../../src/appsec_review/jobs/job_review_intake/job.py#L510) |
 
 ### Step 4: `resolve_configuration` (3 tasks)
 
 1. Read the base source identity from the frozen configuration manifest.
 2. Require the host-pins layer last. Verify its bytes/hash/document; verify profile and optional
-   capacity-overlay identities, order and allowed override keys. Reject inconsistent layers.
+   capacity-overlay identities, order and allowed override keys, then the optional local-exclusions
+   layer, which must follow them. Reject inconsistent layers. If `job_results_repository_push` is
+   enabled, its token environment variable must be non-empty. In the wired production path, verify the
+   Docker daemon and image of every configured Windows build script, within 30 seconds each.
 3. Return the run-owned TOML path/hash and verified layers from `freeze_config`; do not replace
    the run's configuration with current host files.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `resolve_configuration.fetch_config` | **FEED** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L331`](../../../src/appsec_review/jobs/job_review_intake/job.py#L331) |
-| W1 | `resolve_configuration.resolve_layers` | **DET** | `1` / `application` | `resolve_configuration.fetch_config` | In-process / undeclared (`T-147`) · [`job.py#L342`](../../../src/appsec_review/jobs/job_review_intake/job.py#L342) |
-| W2 | `resolve_configuration.freeze_config` | **DET** | `1` / `application` | `resolve_configuration.resolve_layers` | In-process / undeclared (`T-147`) · [`job.py#L428`](../../../src/appsec_review/jobs/job_review_intake/job.py#L428) |
+| W0 | `resolve_configuration.fetch_config` | **FEED** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L345`](../../../src/appsec_review/jobs/job_review_intake/job.py#L345) |
+| W1 | `resolve_configuration.resolve_layers` | **DET** | `1` / `application` | `resolve_configuration.fetch_config` | In-process / undeclared (`T-147`) · [`job.py#L356`](../../../src/appsec_review/jobs/job_review_intake/job.py#L356) |
+| W2 | `resolve_configuration.freeze_config` | **DET** | `1` / `application` | `resolve_configuration.resolve_layers` | In-process / undeclared (`T-147`) · [`job.py#L487`](../../../src/appsec_review/jobs/job_review_intake/job.py#L487) |
 
 ### Step 5: `publish_intake` (1 task)
 
@@ -247,7 +253,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `publish_intake.publish_handoff` | **SEAL** | `1` / `application` | `model_preflight.verify_models`, `resolve_configuration.freeze_config`, `prepare_target.fingerprint_target`, `binary_evidence.resolve_publications` | In-process / undeclared (`T-147`) · [`job.py#L498`](../../../src/appsec_review/jobs/job_review_intake/job.py#L498) |
+| W3 | `publish_intake.publish_handoff` | **SEAL** | `1` / `application` | `model_preflight.verify_models`, `resolve_configuration.freeze_config`, `prepare_target.fingerprint_target`, `binary_evidence.resolve_publications` | In-process / undeclared (`T-147`) · [`job.py#L558`](../../../src/appsec_review/jobs/job_review_intake/job.py#L558) |
 
 ---
 
@@ -294,8 +300,8 @@ describe unreviewed content; false does not mean advisory.
 At publication, acquisition reason `component_acquisition_failed` becomes `producer_failed`.
 That reason, `component_not_acquired` and `target_changed_since_acquisition` have
 `retryable=True`; other acquisition reasons retain `producer_reported_gap` with false.
-Optional binary failures emit `input_unavailable` with true; disabled-only model failures emit
-`producer_blocked` with true. Required binary/model failures, changed target/configuration,
+Optional binary failures emit `input_unavailable` with true; disabled-only and refusal-fallback
+model failures emit `producer_blocked` with true. Required binary/model failures, changed target/configuration,
 invalid manifests and publication errors fail the attempt before `current` is updated instead of
 publishing a successful gap result. See [job interchange](../../architecture/job-interchange.md) for
 canonical accounting. No known omission is automatically on a walk's expected-gaps list.

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_final_publication_gate"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # final_publication_gate
@@ -369,8 +369,8 @@ See the [handler](../../src/appsec_review/jobs/job_final_publication_gate/job.py
    bound. Retain each verified package-manifest unit context as a run-relative path/hash binding,
    including contexts shared across packages; do not inline its contents. Explicitly verify the
    decision audit and its declared original scanner/control sources, retaining all certified pins.
-   Historical declaration absence is `legacy_unrecorded` through `when_output_declared`; a present
-   wrong schema/authority fails.
+   A review from before the audit existed is `legacy_unrecorded`; a present wrong schema/authority
+   fails. Read the recorded gaps of `job_review_data_indexing` for missing or stale reference feeds.
 2. Read and bind the frozen configuration. Determine enabled completion producers from it;
    attack-chain work is always part of the accepted review. An explicit PoC upstream binding also
    commissions that otherwise optional producer.
@@ -378,7 +378,10 @@ See the [handler](../../src/appsec_review/jobs/job_final_publication_gate/job.py
    `job_remediation_validation`) from `jobs/<upstream>/*/current/out/` and their exact
    review/finding identities. Reject missing enabled producer artifacts under `Job.consumes` and
    reject corrupt, mismatched or unbound attachments. Disabled producers are not silently
-   discovered as evidence.
+   discovered as evidence. Bind the results of
+   [`job_lean_finding_verification`](job_lean_finding_verification.md) and
+   [`job_source_only_judgment`](job_source_only_judgment.md) as well, so the reports can show them. No
+   gate decision reads their verdicts.
 4. Write the verified snapshot inside `jobs/job_final_publication_gate/default/attempt_<NNNN>/`
    with capabilities, attachments, every binding and only a sanitized audit availability/population
    summary. Add the frozen-configuration binding idempotently; conflicting hashes fail rather than
@@ -445,6 +448,7 @@ source-supplied retryability override.
 | `pending_distinct_verification` | Finding cannot receive the stronger shipment disposition without required independent verification. |
 | `technical_severity_unrated`, `decision_pending`, `findings_without_scores` | Missing scoring or decision evidence, not low severity. |
 | `withheld_packages`, `possible_duplicates` | Referenced outcome class unavailable, or unresolved duplicate pair. |
+| `repeated_patterns` | Further sites of a repeated scanner pattern were reviewed only through their group's representatives. The count is those further sites; the statement names the groups that repeat a supported or confirmed claim. |
 | `reference_feed_unavailable`, `reference_feed_stale` | OSV, NVD, KEV, EPSS or MITRE data was missing or out of date when `job_review_data_indexing` built its reference products. Missing severity is not low severity. |
 | `poc_generation_gap`, `attack_chains_gap`, `remediation_planning_gap`, `remediation_validation_gap`, `dossiers_gap` | Accepted completion capability has gaps/omissions. |
 | `poc_lane_not_run`, `attack_chain_composition_not_run`, `remediation_planning_not_run`, `remediation_validation_not_run`, `dossiers_not_run` | `not_run` limitations when the capability is policy-skipped; not converted to handler gaps. |

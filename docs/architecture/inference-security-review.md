@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_code_graph_index", "job_cpg_analysis", "job_document_issue_analysis", "job_dossier_publication", "job_final_publication_gate", "job_final_report_publication", "job_independent_review_club", "job_inference_security_review", "job_poc_generation", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_tree_sitter_ast"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Near-terminal inference security review
 
@@ -194,9 +194,9 @@ contracts and the implemented slice's limits are:
 
 No remediation or report job may reinterpret a claim state or a `ship-block-policy/1` status. It
 projects the accepted state and provenance from this job. Central `indexing/input_matrix.py`
-now names actual remediation/dossier producers and the pre-gate consumer graph. Older
-`datasets.py::PLANNED_CONSUMERS` metadata still records the original four reservations; its
-`planned` status is not a current build-status claim and full metadata reconciliation is pending.
+now names actual remediation/dossier producers and the pre-gate consumer graph.
+`PLANNED_CONSUMERS` in the job's `stages.py` still marks five later jobs `planned`; that word is
+not a statement about whether they are built.
 Gate `/2` now replaces unconditional absence text with verified five-capability accounting;
 current report `/4` consumes only that certified snapshot (older `/2` and `/3` validators remain).
 See
@@ -894,8 +894,8 @@ Budgets are expressed per lane in team-packages, with cell-level caps beneath th
   ceiling. If package allocations exceed `max_active_claims`, fair-share/work-conserving allocation
   is applied under the claim cap before launching teams; every allocated package receives at
   least one claim slot and omitted packages record explicit budget gaps instead of running with
-  zero slots. `prod` and `copilot-prod` select `"all"` and 1,000 active claims; `dev`
-  and `copilot-dev` retain 200 packages and 500 active claims. Unused claim allocations are not
+  zero slots. `prod`, `copilot-prod` and `copilot-dev` select `"all"` and 1,000 active claims; the
+  base recipe has 200 packages and 10,000 active claims. Unused claim allocations are not
   recycled; per-package caps remain 3 lead / 5 hunt. The run-wide budget counts every launched package.
 - Each cell is bounded by its model profile's turn, token, query, and timeout caps from
   [R2](#r2-worker-transport-and-bounded-retrieval-loop).
@@ -1634,8 +1634,8 @@ red results, normalized hypotheses, blue results, blind verifier results, adjudi
 PoC plans/attempts/results, deterministic `finding_paths` chain manifests (plus historical chain proposals/refutations when replaying legacy ledgers), audits, and ledger events. A shard receipt
 contains schema, producer step/task/attempt, fingerprint, content hash, row count, dependency hashes,
 coverage/gaps, and validator version. The accepted job manifest composes only reverified shards,
-then a serialized publisher writes the claim-ledger head, package manifests, `handoff.json`, and
-finally advances `latest.json`. A manifest is a cacheable description, not authority by itself; a
+then a serialized publisher writes the claim-ledger head and package manifests, and the runtime
+finally switches the job's `current` link to the attempt. A manifest is a cacheable description, not authority by itself; a
 reader re-hashes and revalidates it.
 
 ## Attack-chain composition and refutation
@@ -1900,7 +1900,8 @@ or scores anything.
 ## Proposed source, package, and schema locations
 
 This tree is the original proposal. The implemented layout differs: the job package holds
-`job.py`, `stages.py`, `teams.py`, `datasets.py` and `schemas.py`; `review/` holds `accounting`,
+`job.py`, `stages.py`, `teams.py`, `chains.py`, `schemas.py` and helper modules for audit, bounded
+comparison and publication, evidence, finding paths, guards and the club; `review/` holds `accounting`,
 `advisories`, `budget`, `capability`, `cells`, `claims`, `evidence`, `identity`, `independence`,
 `lead_families`, `ledger`, `models`, `obligations`, `packages`, `ranking`, `red_discovery`,
 `references`, `scope`, `ship_block`, `teams`, `units` and the `scoring/` package
@@ -2174,7 +2175,7 @@ Three questions are kept apart, because answering the first does not answer the 
 - **Support.** Does the content establish the proposition without anyone interpreting it? A source
   span proves the construct is at that location; whether a loop bounds the copy is a judgment.
 
-Relevance and support are the closed, versioned `predicate-admission/1` table
+Relevance and support are the closed, versioned `predicate-admission/2` table
 (`review/admission.py`), pinned in the obligation policy hash. Each `(kind, predicate)` cell is one of:
 
 - `direct`: the application can establish the proposition from the entity's structured content.
@@ -2423,8 +2424,8 @@ resolve to the same model.
   `verifier-result`, `adjudication`, `score-package`, `finding-package`, and the job
   manifest/handoff. Each role's `final.result` schema is the only output that role can produce;
   the allowed transitions follow from it.
-- **Input.** The input is the accepted index set at `runs/<run-id>/data/indices/accepted.json`
-  (`appsec-review/accepted-index-set/1`). The job resolves the attempt-pinned input manifest
+- **Input.** The input is the accepted index manifest, the `index_manifest` output of
+  `job_review_data_indexing`. The job resolves the attempt-pinned input manifest
   through `retrieval/core.py::resolve_context_manifest` and falls back to
   `resolve_accepted_manifest` only when none is pinned.
   Slice 1 implements review-package-contract assembly steps 1–6 inside `scope.*` and
@@ -2558,7 +2559,7 @@ These record how slice 1 meets the decisions above where the decisions leave a c
   and a `coverage_gap` (`reference:mitre_cwe`) in the completeness ledger record it; the fallback is
   never silent. Each lead with a CWE carries `weaknesses` blocks (CWE id, name, abstraction) from the
   pinned catalog, else from accepted `reference_intelligence` facts.
-- **Advisory enrichment.** `dependency_advisories` (`dependency-advisories/2`) resolves each
+- **Advisory enrichment.** `dependency_advisories` (`dependency-advisories/4`) resolves each
   advisory's CVE ids from the advisory id or its OSV aliases and joins the run-pinned NVD
   (`index/nvd.sqlite`: CVSS, CWEs, description, `vulnStatus`, dates), KEV (`index/kev.sqlite`) and
   EPSS (`index/epss.sqlite`) snapshots. Every join records its feed reference and its own gaps
@@ -2643,7 +2644,7 @@ both lanes, and one score dimension. It does not execute PoCs, run variant hunts
   `source_to_sink_reachability`, besides `affected_construct`, and only for a path result, per
   `review/tool_rules.py`; OWASP PRECOMPUTED interpretations are indirect for **every** final
   predicate, including `missing_or_ineffective_guard`, and
-  `ci_rule`/`post_build_hardening` for `configuration_enables`), from source constructs the model cites (analyst-assessed for everything but the construct itself, `predicate-admission/1`), and, for C/C++ scopes with an
+  `ci_rule`/`post_build_hardening` for `configuration_enables`), from source constructs the model cites (analyst-assessed for everything but the construct itself, `predicate-admission/2`), and, for C/C++ scopes with an
   accepted graph export, from direct-eligible graph facts (`evidence-admissibility/3`,
   [`code-graph-precomputation.md`](code-graph-precomputation.md)): `dataflow_path`, `entry_point`,
   `sink_site`, `call_site`, `guard_fact` and `range_fact`. `sink_up` and `entry_down` launch per
@@ -2727,7 +2728,7 @@ will be enforced in code.
    status, policy version and `policy_sha256`, the evaluated conditions, the inputs (with the
    deciding score id) and citations, and CVSS/NVD reference context under `displayed_context` with
    `decides = false`. The handoff counts findings per status and lane (`ship_block`). Schemas:
-   `finding-package/2`, `inference-review-handoff/2`.
+   `finding-package/2`, `inference-review-handoff/3`.
 2. **Verifier independence — decided and implemented.** A different provider is not required. For ship-blocking
    candidates the verifier must use a different model profile than the red cells, so their errors
    are less correlated. `provider_distinct` is still recorded, and provider distinctness becomes
@@ -2818,16 +2819,16 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.attack_chains.max_links` | `6` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.attack_chains.max_result_bytes` | `65536` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.budgets.budget_team_packages` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.budgets.max_input_tokens` | `480000000` | coverage | 1..2000000; cross-field checks apply |
+| `settings.budgets.max_input_tokens` | `480000000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.budgets.max_model_turns` | `12000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.budgets.max_output_tokens` | `48000000` | coverage | 1..1000000; cross-field checks apply |
+| `settings.budgets.max_output_tokens` | `48000000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.budgets.max_requests_per_turn` | `32` | coverage | 1..100; >=min_requests_per_turn |
 | `settings.budgets.max_retrieval_queries` | `40000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.budgets.max_window_lines` | `240` | coverage | 10..2000; cross-field checks apply |
 | `settings.budgets.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.budgets.stage_stall_seconds` | `"stage_stall"` (7200) | coverage | a [shared timeout](../operations/job-tuning.md#shared-timeouts) or a number of seconds; 0 = off |
 | `settings.budgets.timeout_seconds` | `0` | coverage | 0..86400 seconds; 0 = no cap on the total time |
-| `settings.decision_audit.max_input_bytes` | `67108864` | coverage | 4096..67108864; cross-field checks apply |
+| `settings.decision_audit.max_input_bytes` | `268435456` | coverage | 4096..536870912; cross-field checks apply |
 | `settings.decision_audit.max_page_size` | `200` | coverage | 1..100; cross-field checks apply |
 | `settings.decision_audit.max_records` | `100000` | coverage | 1..1000000; cross-field checks apply |
 | `settings.decision_audit.page_size` | `50` | coverage | 1..200; cross-field checks apply |
@@ -2848,11 +2849,11 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.hunting.brief_bounds.max_files` | `120` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.hunting.brief_bounds.max_functions` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.hunting.brief_bounds.max_leads` | `60` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.hunting.max_areas` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.hunting.max_areas` | `128` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.hunting.max_mission_chars` | `2000` | coverage | 64..16000; cross-field checks apply |
 | `settings.hunting.max_text_chars` | `2400` | coverage | 64..16000; cross-field checks apply |
 | `settings.lanes.hunt_max_claims_per_package` | `5` | coverage | 1..100; cross-field checks apply |
-| `settings.lanes.hunt_max_units` | `10` | coverage | 0..100000; cross-field checks apply |
+| `settings.lanes.hunt_max_units` | `256` | coverage | 0..100000; cross-field checks apply |
 | `settings.lanes.lead_max_claims_per_package` | `3` | coverage | 1..100; cross-field checks apply |
 | `settings.models.default.max_input_tokens` | `128000` | coverage | 1..2000000; cross-field checks apply |
 | `settings.models.default.max_output_tokens` | `32000` | coverage | 1..1000000; cross-field checks apply |
@@ -2898,7 +2899,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.packages.max_view_bytes` | `49152` | coverage | 4096..1048576; cross-field checks apply |
 | `settings.packages.max_view_source_lines` | `160` | coverage | 10..2000; cross-field checks apply |
 | `settings.packages.max_view_type_declarations` | `6` | coverage | 0..32; cross-field checks apply |
-| `settings.packages.unit_max_files` | `200` | coverage | 1..100000; cross-field checks apply |
+| `settings.packages.unit_max_files` | `2000` | coverage | 1..100000; cross-field checks apply |
 | `settings.red_output.max_chain_seeds` | `4` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.red_output.max_chain_steps` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.red_output.max_evidence_refs` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
@@ -2919,7 +2920,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.roles.adjudication_judge.max_why_chars` | `600` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.roles.adjudication_judge.workers` | `4` | execution | 1..64; cross-field checks apply |
 | `settings.roles.independent_verifier.workers` | `4` | execution | 1..64; cross-field checks apply |
-| `settings.rounds.max_active_claims` | `500` | coverage | 1..100000; cross-field checks apply |
+| `settings.rounds.max_active_claims` | `10000` | coverage | 1..100000; cross-field checks apply |
 | `settings.rounds.max_attack_chains` | `50` | coverage | 0..10000; cross-field checks apply |
 | `settings.rounds.max_rounds` | `1` | coverage | 1..16; cross-field checks apply |
 | `settings.triage.batch_size` | `20` | coverage | positive integer; exact parser/cross-field bounds† |

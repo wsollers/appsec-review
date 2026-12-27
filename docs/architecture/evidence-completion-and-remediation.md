@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_dossier_publication", "job_final_publication_gate", "job_final_report_publication", "job_inference_security_review", "job_poc_generation", "job_remediation_planning", "job_remediation_validation"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Evidence completion and remediation
 
@@ -353,8 +353,8 @@ tampered accepted manifests fail integrity validation.
 
 The gate freezes a single upstream snapshot, re-hashes all referenced artifacts and verifies exact
 candidate/package partitions. Validate that the accepted upstream identities did not change
-before acceptance. The report reads only this accepted gate snapshot, never a later `latest.json`
-for a PoC or remediation job.
+before acceptance. The report reads only this accepted gate snapshot, never a later `current` output
+of a PoC or remediation job.
 
 Report sections are confirmed findings, verification backlog, qualified/confirmed chains,
 compile-only PoC outcomes, remediation proposals and validation levels, withheld items, and
