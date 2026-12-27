@@ -1938,3 +1938,101 @@ def test_shards_are_read_in_this_process_while_another_thread_runs(tmp_path: Pat
     finally:
         release.set()
         other.join()
+
+
+def _contradicted_calls(callers: int, contradictions: int) -> dict[str, Any]:
+    """Functions that all call one function on line 5, and contradictions of some of these calls."""
+    def symbol(name: str) -> dict[str, Any]:
+        path = f"src/{name}.c"
+        return {"identity": f"sym:{name}", "kind": "symbol", "name": name,
+                "payload": {"family": "symbol", "kind": "function", "exact": True},
+                "location": {"path": path, "start_line": 1, "end_line": 9}}
+
+    names = [f"caller_{index}" for index in range(callers)]
+    facts = [symbol(name) for name in ("shared", *names)]
+    relations = []
+    for name in names:
+        facts.append({
+            "identity": f"call:{name}", "kind": "call_site", "name": "shared",
+            "payload": {"family": "call_site", "exact": True, "result": {
+                "caller": {"symbol": f"sym:{name}", "display": name},
+                "callee": {"symbol": "sym:shared", "display": "shared", "dispatch": "direct"}}},
+            "location": {"path": f"src/{name}.c", "start_line": 5, "end_line": 5}})
+    for index in range(contradictions):
+        name = names[index]
+        # The fact is unknown, so only the target and the named site select the disputed call.
+        relations.append({
+            "kind": "CONTRADICTS", "source_id": f"other:{name}", "target_id": "sym:shared",
+            "ambiguity": f"another target at {name}",
+            "payload": {"producer": "clangd", "references": [{"path": f"src/{name}.c", "line": 5, "column": 1}]}})
+    return {"codeql_facts": facts, "codeql_relations": relations}
+
+
+def _calls_by_path(cpg: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {edge["path"]: edge for edge in cpg["edges"] if edge["edge_kind"] == "CALLS"}
+
+
+def test_contradictions_dispute_only_the_named_calls_spilled_or_in_memory(tmp_path: Path, monkeypatch) -> None:
+    from appsec_review.jobs.job_code_graph_index import cpg_spill
+
+    monkeypatch.setattr(cpg_spill, "_LIVE_RECORD_LIMIT", 0)
+    inputs = _contradicted_calls(6, 2)
+    first = inputs["codeql_relations"][0]
+    inputs["codeql_relations"].append({**first, "ambiguity": "a second reason"})
+    in_memory = synthesize_alternate_cpg(**inputs)
+    calls = _calls_by_path(in_memory)
+    assert len(calls) == 6
+    reasons = {path: str(edge["evidence"]) for path, edge in calls.items()}
+    assert "another target at caller_0" in reasons["src/caller_0.c"] and "a second reason" in reasons["src/caller_0.c"]
+    assert "another target at caller_1" in reasons["src/caller_1.c"]
+    assert [path for path, edge in sorted(calls.items()) if not edge["exact"]] == ["src/caller_0.c", "src/caller_1.c"]
+    with cpg_spill.SpillArea(tmp_path) as spill:
+        spilled = synthesize_alternate_cpg(**inputs, spill=spill)
+        assert list(spilled["edges"]) == list(in_memory["edges"])
+        assert list(spilled["gaps"]) == list(in_memory["gaps"])
+
+    unlocated = [{**first, "payload": {"producer": "svf"}}]
+    everywhere = synthesize_alternate_cpg(**{**inputs, "codeql_relations": unlocated})
+    assert not any(edge["exact"] for edge in _calls_by_path(everywhere).values())
+
+
+def test_a_contradiction_does_not_read_every_call_of_its_target(tmp_path: Path, monkeypatch) -> None:
+    from appsec_review.jobs.job_code_graph_index import cpg_spill
+
+    loads = []
+    load = cpg_spill.RecordStore.__getitem__
+    monkeypatch.setattr(cpg_spill.RecordStore, "__getitem__",
+                        lambda store, key: (loads.append(key), load(store, key))[1])
+    counts = []
+    for contradictions in (0, 60):
+        loads.clear()
+        with cpg_spill.SpillArea(tmp_path) as spill:
+            synthesize_alternate_cpg(**_contradicted_calls(60, contradictions), spill=spill)
+        counts.append(len(loads))
+    assert counts[1] - counts[0] < 60 * 10, counts
+
+
+def test_spill_file_returns_neighbouring_and_scattered_values_in_the_requested_order(tmp_path: Path) -> None:
+    from appsec_review.jobs.job_code_graph_index import cpg_spill
+
+    with cpg_spill.SpillArea(tmp_path) as spill:
+        file = spill.file()
+        values = [bytes([index % 251]) * (index * 37 % 9000) for index in range(400)]
+        handles = [file.append(value) for value in values]
+        order = [*range(400), *range(399, -1, -7), 5, 5, *range(0, 400, 3)]
+        assert list(file.read_many(handles[index] for index in order)) == [values[index] for index in order]
+
+
+def test_record_store_items_keep_order_and_do_not_make_records_live(tmp_path: Path) -> None:
+    from appsec_review.jobs.job_code_graph_index import cpg_spill
+
+    with cpg_spill.SpillArea(tmp_path) as spill:
+        store = cpg_spill.RecordStore(spill.file())
+        for index in range(20):
+            store[f"k{index}"] = {"value": index}
+        store._evict(15)
+        store["k3"]["value"] = 300
+        live = list(store._live)
+        assert [(key, item["value"]) for key, item in store.items()] == [
+            (f"k{index}", 300 if index == 3 else index) for index in range(20)]
+        assert list(store._live) == live

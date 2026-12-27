@@ -311,6 +311,16 @@ phase inside it, so phase times are not additive. The initial vocabulary is:
 | `storage.fsync` | `timed_fsync` storage fsyncs |
 | `storage.copy` | storage copy paths that also count `copy_bytes` |
 | `build.output_classify` | language-build output classification and cataloguing in `unit.execute` |
+| `graph.read_shards` | code graph publish: reading the syntax, semantic and CodeQL shards |
+| `graph.synthesize` | building the Alternate CPG; contains the next five phases and the lazy parse of syntax files |
+| `graph.syntax`, `graph.semantic` | adding the syntax records, and the semantic records of clangd, SVF and CodeQL |
+| `graph.contradictions` | marking the call edges and call sites that a cross-check disputes |
+| `graph.call_links` | linking SARIF, routes and the remaining calls, and sorting nodes and edges |
+| `graph.path_search` | the precomputed inter-procedural paths |
+| `graph.fingerprint` | the Alternate CPG index fingerprint |
+| `graph.node_records`, `graph.edge_records`, `graph.path_records` | the published JSONL files and their index records |
+| `graph.edge_groups` | the packed relation groups of the Alternate CPG shard |
+| `graph.manifest`, `graph.verify_shards`, `graph.scorecard` | the published manifest, the check of its shards, and the quality scorecard |
 
 The closed `work` counter vocabulary adds `receipts_processed`, `artifacts_processed`,
 `shards_built`, `shards_reused`, `entities_written`, `relations_written`, `invocations_scanned` and
