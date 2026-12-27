@@ -1063,6 +1063,7 @@
         "origin": {
           "enum": [
             "rule",
+            "cert_rule",
             "nvd"
           ]
         }
