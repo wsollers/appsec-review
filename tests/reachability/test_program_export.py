@@ -10,6 +10,7 @@ import pytest
 from appsec_review.config.declared_entry_points import parse_declared_entry_points
 from appsec_review.reachability import Program
 from appsec_review.reachability.export import load_export
+from appsec_review.reachability.query import query
 from appsec_review.reachability.outside import definition_file, export, mentions, pragma_exports, read_compile_list
 from appsec_review.reachability.tables import build_export
 
@@ -129,15 +130,24 @@ def test_a_text_list_names_files_as_the_database_does(tmp_path, windows):
 def test_a_listed_file_that_the_database_lacks_keeps_what_it_and_the_headers_name(tmp_path):
     case = Case(tmp_path, {"src/net.cpp": "\nvoid f() { parse(0); }\n", "src/inline.h": "inline void g() { s->Run(); }\n",
                            "src/tests/t.cpp": "plugin_init();\n"})
-    commands = compile_commands(tmp_path, *(f"/workspace/src/{name}.cpp" for name in ("main", "net", "generated")))
+    commands = compile_commands(tmp_path, *(f"/workspace/src/{name}.cpp" for name in ("main", "parse", "net", "generated")))
     manifest = case.export(compile_lists=[commands])
-    assert manifest["compile_list"] == {"files": 3, "missing": ("src/generated.cpp", "src/net.cpp"), "unlisted": ("src/parse.cpp",)}
-    assert [warning.split()[0] for warning in manifest["warnings"]] == ["2", "1"]
+    assert manifest["compile_list"] == {"files": 4, "missing": ("src/generated.cpp", "src/net.cpp"), "unlisted": ()}
+    assert [warning.split()[0] for warning in manifest["warnings"]] == ["2"]
     assert case.gaps() == {
         ("callers_not_recorded", "src/net.cpp", ""), ("callers_not_recorded", "src/net.cpp", "parse"),
         ("callers_not_recorded", "src/inline.h", ""), ("callers_not_recorded", "src/inline.h", "Run"),
         ("caller_files_missing", "src/generated.cpp", ""), ("source_file_not_compiled", "src/tests/t.cpp", "")}
     assert next(row[5] for row in case.rows("gaps") if row[3] == "parse") == 2
+
+
+def test_a_compile_list_that_is_not_the_whole_build_rules_no_file_out(tmp_path):
+    case = Case(tmp_path, {"src/tests/t.cpp": "plugin_init();\n", "src/Service.java": "parse();\n"})
+    manifest = case.export(compile_lists=[compile_commands(tmp_path, "/workspace/src/main.cpp")])
+    assert manifest["compile_list"] == {"files": 1, "missing": (), "unlisted": ("src/parse.cpp",)}
+    assert [warning.split()[0] for warning in manifest["warnings"]] == ["1"]
+    assert case.gaps() == {("callers_not_recorded", "src/tests/t.cpp", ""), ("callers_not_recorded", "src/tests/t.cpp", "plugin_init"),
+                           ("source_file_not_compiled", "src/Service.java", "")}
 
 
 def test_without_a_compile_list_every_missing_file_may_be_part_of_the_build(tmp_path):
@@ -163,13 +173,19 @@ def test_other_languages_reach_only_c_names_and_linker_names(tmp_path):
         ("callers_not_recorded", "src/lib.rs", ""), ("callers_not_recorded", "src/lib.rs", "void plugin_init()"),
         ("callers_not_recorded", "src/fast.asm", ""), ("callers_not_recorded", "src/fast.asm", "Run"),
         ("callers_not_recorded", "", "void plugin_init()"), ("source_file_not_compiled", "src/Service.java", "")}
-    assert manifest["source_files"]["c_functions_without_a_caller"] == 1
+    assert manifest["source_files"]["functions_with_c_linkage"] == 1
 
 
-def test_a_c_function_with_a_known_caller_has_no_gap(tmp_path):
-    case = Case(tmp_path, calls__calls=[call(MAIN, PLUGIN)], shapes__shapes=[[MAIN, 0, "false", "c"], [PLUGIN, 0, "false", "extern_c"]])
+def test_linked_code_may_call_a_c_function_that_only_unused_code_calls(tmp_path):
+    case = Case(tmp_path, calls__calls=[call(RUN, PLUGIN), call(RUN, PARSE)],
+                shapes__shapes=[[MAIN, 0, "false", "c"], [PLUGIN, 0, "false", "extern_c"]])
     case.export(compile_lists=[compile_commands(tmp_path, "/workspace/src/main.cpp", "/workspace/src/parse.cpp")])
-    assert case.gaps() == set()
+    assert case.gaps() == {("callers_not_recorded", "", "void plugin_init()")}
+    case.load()
+    query([tmp_path / "store"], [{"item": "c", "path": "src/parse.cpp", "line": 20}, {"item": "c++", "path": "src/parse.cpp", "line": 3}],
+          tmp_path / "answers")
+    assert {row["item"]: row["result"] for row in map(json.loads, (tmp_path / "answers").read_text().splitlines())} == {
+        "c": "unknown", "c++": "not_reachable"}
 
 
 def test_a_compile_error_names_the_file_and_what_its_text_names(tmp_path):
@@ -226,9 +242,16 @@ def test_results_without_the_newer_query_still_load_and_say_what_that_means(tmp_
                 unfinished=["input_returned"], calls__calls=[call(MAIN, "", "unresolved", 7, text="run")])
     manifest = case.export(compile_lists=[compile_commands(tmp_path, "/workspace/src/main.cpp", "/workspace/src/parse.cpp")])
     assert [warning.split(":")[0] for warning in manifest["warnings"]] == ["input_returned is partial", "shapes is missing"]
+    assert manifest["complete"] is False        # it would have named the functions that only a library calls
     assert {name for _, _, name in case.gaps()} == {"", "Run", "plugin_init"}      # linkage isn't known, so every word counts
     _, tables = case.load()
     assert [row[-2:] for row in tables["unresolved"]] == [(None, -1)]
+
+
+def test_a_partial_answer_about_linkage_and_callbacks_rules_nothing_out(tmp_path):
+    case = Case(tmp_path, shapes__shapes=[[PLUGIN, 0, "false", "extern_c"]], unfinished=["shapes"])
+    assert case.export()["complete"] is False
+    assert Case(tmp_path / "finished").export()["complete"] is True
 
 
 def test_the_operators_list_becomes_roots_and_reports_what_it_did_not_find(tmp_path):
