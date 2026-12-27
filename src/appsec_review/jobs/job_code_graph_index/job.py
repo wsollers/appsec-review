@@ -491,6 +491,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                     *(sh.upstream for sh in secondary[Producer.TREE_SITTER]),
                 ],
                 dispositions=dispositions,
+                build_membership=scope.get("build_membership"),
             )
             facts_out = supplement.facts
             symbols_out = supplement.symbols
@@ -498,6 +499,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
             coverage = list(supplement.coverage)
             if supplement.summary.get("added"):
                 summary["syntactic_models"] = dict(supplement.summary)
+                gaps.extend(supplement.summary.get("gaps", ()))
             stage = partial(s.write_stage, attempt_id=unit.job.attempt_id, stages_dir=unit.job.output_dir(CODE_GRAPH_STAGES))(run_root, scope["scope_id"], "crosschecked", s.encode_stage(
                 scope["scope_id"], facts_out, symbols_out,
                 stage_relations, coverage,

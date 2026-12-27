@@ -279,7 +279,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `correlate.scopes` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `crosscheck.scopes` | In-process / undeclared (`T-147`) · [`job.py#L516`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L516) |
+| W3 | `correlate.scopes` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `crosscheck.scopes` | In-process / undeclared (`T-147`) · [`job.py#L518`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L518) |
 
 ### Step 5: `acceptance` (1 task)
 
@@ -337,7 +337,7 @@ function" and "not indexed" stay apart. The rules above apply: here the gap mean
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W4 | `acceptance.publish_handoff` | **SEAL** | `1` / `index` | `load.accepted_inputs`, `correlate.scopes` | In-process / undeclared (`T-147`) · [`job.py#L605`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L605) |
+| W4 | `acceptance.publish_handoff` | **SEAL** | `1` / `index` | `load.accepted_inputs`, `correlate.scopes` | In-process / undeclared (`T-147`) · [`job.py#L607`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L607) |
 
 ---
 

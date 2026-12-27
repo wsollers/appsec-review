@@ -24,6 +24,7 @@ accepted CodeQL plan names, each verified against its accepted SHA-256.
 | Raw exports | `out/codeql_graph_export/<scope>/` of the accepted `job_codeql_analysis` attempt | `export-manifest.json` must equal the manifest identity bound to the accepted handoff, then `codeql.runtime.load_graph_exports` checks every file. The CodeQL job's own `export-checkpoint.json` is never read |
 | Scope files | The accepted CodeQL plan (`plan.inventory`) | Bytes are read from the target root and must match the planned SHA-256 |
 | clangd, LLVM IR, Clang AST and tree-sitter shards | `analysis` shards of `job_cpp_symbol_index` (`clangd-*`), `job_cpp_compiled_analysis` (`branch` `ir` and `ast`) and `job_tree_sitter_ast` (one per component, build unit and language; the `tree-sitter-coverage-*` shard is not a producer), from the accepted manifest or, when the `job_codeql_analysis` manifest rewrite dropped them, from those jobs' own accepted handoffs (`restored_secondary` in the load output) | Accepted manifest verification; a restored shard's handoff manifest is re-verified and the shard must be produced by that handoff's job |
+| Compiled files of a native scope | `src.zip` of the scope's published CodeQL database, with `source_coverage` in the CodeQL `summary.json` | The archive's file counts must match `source_coverage`. A missing or mismatched archive makes build membership unknown for the scope and records a gap; it never fails the job |
 | Source dispositions | `settings.source_dispositions`, the review's T-165 table frozen into this job by the loader (`config/first_party.py`) | A table that differs from `jobs.job_inference_security_review.settings.source_dispositions` fails loading |
 | CodeQL observations | Accepted `observations` shards `codeql-<language>-<scope>-*` | Accepted manifest verification |
 | Prioritization flow steps | Accepted `priority` shards of `job_review_prioritization`, when present | Accepted manifest verification |
@@ -77,6 +78,26 @@ server, or a handler that takes the framework's request type. A framework type o
 namespace counts only when the file names that framework. A server declared in another file, with a handler
 whose parameters do not name the request type, is therefore not found.
 
+### Build membership
+
+A CodeQL plan lists every source file under a scope's root, so two builds of one tree plan the same files.
+For a native (C/C++) scope, the syntactic models therefore check each file against the files that build
+really read: the sources and headers CodeQL stored in the scope's database. Folder and platform names are
+never used, and paths match across Windows and Linux separators and letter case. Each syntactic entry
+point, sink and path of a native scope carries `result.build_membership`:
+
+| Value | Meaning | Fact |
+|---|---|---|
+| `compiled` | The build compiled the file or included it as a header | Directly eligible. `build_unit_id` is the plan's build unit; it is `null` for an imported database, whose plan entry names only the database |
+| `not_compiled` | No record that this build read the file | Kept, with `build_unit_id: null`, `coverage_status: partial`, a `not_compiled_by_build` gap and `direct_eligible: false`. These facts take what is left of the per-family limit after the others |
+| `unknown` | The scope has no usable record of compiled files | Eligible as before |
+
+The coverage row of a family with such facts is `partial`, and the row and the job's gaps give the number:
+`syntactic_not_compiled` (also a count on the row) or `build_membership_unknown` with the reason.
+
+A native syntactic fact has one producer, so its `cross_check.state` is `not_covered`, never `agree`.
+Facts from CodeQL, and all facts of Python and JavaScript scopes, are unchanged.
+
 ## First-party scoping
 
 The graph producers spend their budgets on first-party code first and keep every exclusion as a count
@@ -90,7 +111,8 @@ non-first-party file are counted per query (`excluded_results`) and not publishe
 `normalize.scopes` drops facts located in non-first-party files with per-family `excluded_<disposition>`
 counts on the coverage row: a path survives when its source or its sink is first-party and keeps that
 sink site as its boundary, and every function `symbol` stays so a first-party call into vendored code
-keeps its callee. The disposition table is part of each scope's checkpoint identity.
+keeps its callee. The disposition table is part of each scope's checkpoint identity, and so is a native scope's
+build membership record.
 
 ## Graph quality scorecard
 
@@ -129,6 +151,21 @@ primary graph's admissibility rules (T-5098/T-5099).
   dispositions, retaining a typed summary read receipt alongside shard and CFG receipts. Missing or
   malformed acceptance metadata fails; a valid scope without CFG artifacts remains a named
   `tree_sitter_cfg_unavailable` coverage gap.
+- A function is an entry point (`is_entrypoint`) when an entry point fact, a CodeQL source or route
+  signal lies in it, or when its declaration says so. For C and C++ only the names a runtime or the
+  operating system calls count as such a declaration (`main`, `wmain`, `WinMain`, `wWinMain`,
+  `DllMain`, `DriverEntry`), outside any class or namespace. A name such as `OpenAction` or `MapView`
+  is as often editor or UI code. HTTP handlers get the mark from the tree-sitter entry point facts,
+  which require server evidence in the source. Other languages keep their framework name conventions.
+  `entrypoint_sources` names the evidence: `codeql_entry_point`, `syntactic_model_entry_point`,
+  a route signal or `syntactic_entrypoint` (name or decorator only).
+- A tree-sitter entry point in a file no build compiled (`build_membership: not_compiled`) marks
+  nothing here unless another scope's build compiled that file. The gap
+  `alternate_cpg_entry_points_not_compiled` counts them; the facts stay in the primary graph.
+- The stored path search starts at functions CodeQL reports as entry points, then at those with other
+  source evidence, then at name matches. It follows calls and flows forward from the start, so data a
+  reading function returns to its caller gives no path from the reading function. Interactive
+  `query_call_paths` lookups keep location order.
 - clangd variable symbols stay non-call symbols. `REFERENCES` stays a reference; only `CALLS`
   contributes invocation reachability, and each available occurrence keeps its producer location.
   Missing occurrences, unresolved overloads and ambiguous enclosing/guard contexts are gaps.

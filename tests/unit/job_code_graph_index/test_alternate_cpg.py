@@ -610,13 +610,15 @@ def test_syntactic_fallback_across_all_nine_smoke_languages(
 ) -> None:
     assert set(SUPPORTED_LANGUAGES) == {"cpp", "java", "javascript", "python", "ruby", "go", "csharp", "rust", "php"}
     validator = _validator()
+    # A C++ name such as handle_request says nothing about its callers; a program entry name does.
+    entry_name = "main" if lang == "cpp" else "handle_request"
     ast_tree = _make_two_fn_ast(
         fn_type=fn_type,
         body_type=body_type,
         if_type=if_type,
         ret_type=ret_type,
         call_type=call_type,
-        entry_name="handle_request",
+        entry_name=entry_name,
         helper_name="run_worker",
         guard_expr=guard_expr,
         sink_call=sink_call,
@@ -650,7 +652,7 @@ def test_syntactic_fallback_across_all_nine_smoke_languages(
     paths = find_interprocedural_paths(cpg, entrypoint_only=True, sink_class=expected_sink, language=lang, max_hops=10)
     assert len(paths) >= 1
     top = paths[0]
-    assert top["source_name"] == "handle_request"
+    assert top["source_name"] == entry_name
     assert top["hop_count"] == 2
     assert top["entrypoint_linked"] is True
     assert top["resolution_tier"] == "syntactic_fallback"
