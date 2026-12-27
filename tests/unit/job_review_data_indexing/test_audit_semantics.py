@@ -522,6 +522,31 @@ def _owasp_input(run, *, corruption=None):
                            {OWASP: OWASP_PRODUCES}, {}, {OWASP: accepted}, {}, [], artifacts={}), handoff_path
 
 
+def test_manifest_named_by_several_outputs_is_read_once(tmp_path, monkeypatch):
+    from appsec_review.indexing import store as store_module
+
+    references = []
+    for name in ("first", "second"):
+        path = tmp_path / f"{name}.json"
+        write_manifest(path, run_id=tmp_path.name, target_snapshot=SNAPSHOT, target_root=tmp_path,
+                       indexes=[as_identity(_shard(tmp_path, "analysis", name, "job_target_catalog"))])
+        references.append({"path": path.name, "sha256": file_sha256(path)})
+    read = []
+    real = store_module.load_verified_manifest
+    monkeypatch.setattr(store_module, "load_verified_manifest", lambda root, path, sha: (
+        read.append(path.name), real(root, path, sha))[1])
+    first, second = references
+    outputs = {f"unit-{number}": {"index_manifest": reference}
+               for number, reference in enumerate((second, first, second, first))}
+    found = store_module.handoff_manifests(tmp_path, {"outputs": outputs})
+    assert [item["path"] for item in found] == ["second.json", "first.json"]
+    assert read == ["second.json", "first.json"]
+    # The same file under another declared digest is still checked.
+    with pytest.raises(ValueError):
+        store_module.handoff_manifests(tmp_path, {"outputs": {
+            **outputs, "bad": {"index_manifest": {**first, "sha256": "0" * 64}}}})
+
+
 def test_inventory_ignores_unadmitted_floating_owasp_pointer(tmp_path):
     run = tmp_path / "2026-11-19-5175"
     inputs, _ = _owasp_input(run)

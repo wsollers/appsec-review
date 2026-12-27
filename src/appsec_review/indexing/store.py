@@ -536,10 +536,13 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
             for child in node:
                 _collect_output_refs(child)
 
+    collected_manifests: set[str] = set()
+
     def _collect_manifest_index_refs(manifest_ref: Mapping[str, Any]) -> None:
         m_rel = manifest_ref.get("path")
-        if not isinstance(m_rel, str) or not m_rel:
+        if not isinstance(m_rel, str) or not m_rel or m_rel in collected_manifests:
             return
+        collected_manifests.add(m_rel)
         m_file = (resolved_run_root / m_rel).resolve()
         if resolved_run_root not in m_file.parents or not m_file.is_file() or m_file.is_symlink():
             return
@@ -749,10 +752,15 @@ def accepted_handoff(run_root: Path, job_id: str) -> AcceptedHandoff | None:
 def handoff_manifests(run_root: Path, handoff: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """Verified retrieval manifests published by a completed job, in deterministic order."""
     found: dict[tuple[str, str], Mapping[str, Any]] = {}
+    checked: set[tuple[str, str]] = set()
     for output in handoff.get("outputs", {}).values():
         reference = output.get("index_manifest") if isinstance(output, Mapping) else None
         if not isinstance(reference, Mapping) or not isinstance(reference.get("path"), str):
             continue
+        # Several outputs of one job usually name the same manifest.
+        if (key := (reference["path"], str(reference.get("sha256", "")))) in checked:
+            continue
+        checked.add(key)
         path = (run_root / reference["path"]).resolve()
         if run_root.resolve() not in path.parents or not path.is_file():
             raise ValueError("handoff index manifest is unavailable or outside the run")
