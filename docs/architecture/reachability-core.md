@@ -9,9 +9,11 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 # Reachability core
 
 `appsec_review.reachability` answers one question for every finding: can code that handles untrusted input reach
-the function that holds it? SAST leads and hunt findings that are scored high or critical are meant to pass this
-question before anything else reads them, and only `reachable` ones go on. It also answers whether one function can
-reach another, which attack chains use as the link between two findings.
+the function that holds it? SAST leads and hunt findings that are scored high or critical are meant to be asked this
+question before anything else reads them. `reachable` ones go on. `not_reachable` ones are set aside, listed and
+counted. An `unknown` one is neither: a model reads its best path and the source, and only a clear answer with cited
+evidence sets it aside. The core also answers whether one function can reach another, which attack chains use as the
+link between two findings.
 
 The package uses the Python standard library only and imports nothing else from this repository. No job calls it
 yet: the filter, the export that feeds it and the binary call graph are separate changes that build on this page.
