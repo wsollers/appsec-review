@@ -10,15 +10,16 @@ from pathlib import Path
 import time
 
 from .callgraph import INFERRED, INLINE
-from .ends import REMOTE, Entry, attacker_input
+from .ends import DECLARED, Entry, attacker_input, is_remote
 from .images import ImageError, debug_text, open_image
 from .linkage import COMPLETE_SYMBOLS
-from .names import qualified, short
+from .names import qualified, same_function, short
 from .packed import CODES, ROOTS
-from .reverse import Node, Program, Reverse, Walk, grade, walk
+from .reverse import BEST_FIRST, UNSURE, Node, Program, Reverse, Walk, grade, walk
 from .source_graph import SourceProgram
 
 _OTHER_NAMES = 5
+_LOOKED_AT = 200  # first callers whose way is graded, best first; only a caller with a possible way comes after them
 FOUND, INLINED, MAYBE_INLINED, ABSENT, UNKNOWN = "found", "inlined", "maybe_inlined", "absent", "unknown"
 
 
@@ -39,7 +40,10 @@ class Context:
 
 @dataclass(frozen=True, slots=True)
 class Task:
-    """One set of functions of one library copy in one binary. CVEs about the same functions share it."""
+    """One set of functions of one library copy in one binary. CVEs about the same functions share it.
+
+    ``exact``: the name comes from the code of a fix, so only this function of this library counts, never one of the same name.
+    """
     binary: str
     library: str
     root: str
@@ -49,11 +53,12 @@ class Task:
     modules: tuple[int, ...] = ()
     other_copies: tuple[int, ...] = ()
     spelling: str = ""
+    exact: bool = False
 
 
 def _spellings(name: str, task: Task) -> list[str]:
     """The name as the library writes it, and as this binary does."""
-    return sorted({name, task.spelling.format(name) or name})
+    return sorted({name, "::" not in name and task.spelling.format(name) or name})
 
 
 class _BinaryView:
@@ -90,12 +95,16 @@ class _BinaryView:
         return {"binary": self.program.ids[node[0]], "function": name, "rva": abs(node[1]),
                 **({"other_functions_at_address": others[:_OTHER_NAMES], "other_function_count": len(others)} if others else {})}
 
-    def _of_library(self, task: Task, name: str, full: str, module: int | None) -> int:
+    def _of_library(self, task: Task, name: str, full: str, module: int | None, whole: bool) -> int:
         """0 if the function is in the library's own modules, 1 if it has exactly this name, 2 for any other class member."""
-        if module is not None and module in task.modules:
+        if module is not None and module in task.modules and (not task.exact or same_function(full, name)):
             return 0
         if module is not None and module in task.other_copies:
             return 2
+        if task.exact:
+            if module is None and task.modules or not same_function(full, name):
+                return 2
+            return 1 if whole or self.context.library_names.get(short(name)) == task.library else 2
         return 1 if qualified(full) == name else 2
 
     def closest(self, number: int, name: str, task: Task) -> list[int]:
@@ -103,15 +112,22 @@ class _BinaryView:
         store = self.program.graphs[number].store
         ranks: dict[int, int] = {}
         for written in _spellings(name, task):
-            for rva, full in self.program.graphs[number].names_like(written):
+            for rva, full in self.program.graphs[number].names_like(short(written)):
                 row = store.execute("SELECT module FROM function WHERE rva=?", (rva,)).fetchone()
-                ranks[rva] = min(self._of_library(task, written, full, row[0] if row else None), ranks.get(rva, 2))
+                ranks[rva] = min(self._of_library(task, written, full, row[0] if row else None, self._whole[number]), ranks.get(rva, 2))
         best = min(ranks.values(), default=0)
-        return [rva for rva, rank in ranks.items() if rank == best] if best < 2 or not task.modules else []
+        return [rva for rva, rank in ranks.items() if rank == best] if best < 2 or not task.modules and not task.exact else []
 
     def inline_hosts(self, number: int, name: str, task: Task) -> list[int]:
-        return sorted({host for written in _spellings(name, task) for host, full, module in self.program.graphs[number].inline_hosts(written)
-                       if not task.modules or self._of_library(task, written, full, module) < 2})
+        return sorted({host for written in _spellings(name, task) for host, full, module in self.program.graphs[number].inline_hosts(short(written))
+                       if not (task.modules or task.exact) or self._in_host(task, written, full, module, self._whole[number])})
+
+    def _in_host(self, task: Task, name: str, full: str, module: int | None, whole: bool) -> bool:
+        """An exact function of a header is inlined into product modules too, so there the name has to do."""
+        if task.exact:
+            return same_function(full, name) and (whole or module in task.modules or "::" in name
+                                                  or self.context.library_names.get(short(name)) == task.library)
+        return self._of_library(task, name, full, module, whole) < 2
 
     def nodes(self, name: str) -> Iterable[Node]:
         wanted = qualified(name)
@@ -174,13 +190,17 @@ class Analyzer:
         self.source_entries: dict[Node, set[str]] = {}
         self.binary_entries: dict[Node, set[str]] = {}
         for entry in self.context.entries:
+            if entry.binary:
+                if (graph := self.binary.index.get(entry.binary)) is not None:
+                    self.binary_entries.setdefault((graph, entry.rva), set()).add(entry.tag)
+                continue
             name = entry.name
             if self.source is not None:
                 number = self.source.at(entry.path, entry.line)
                 if number is not None:
                     self.source_entries.setdefault((0, number), set()).add(entry.tag)
                     name = self.source.describe(number)["qualified"]
-            if name:
+            if name and not entry.tag.startswith(DECLARED):  # a listed function has its own entries for the binaries
                 for node in self.binary_view.nodes(name):
                     self.binary_entries.setdefault(node, set()).add(entry.tag)
         self.source_entry_callers = self._callers(self.source, self.source_entries)
@@ -189,7 +209,7 @@ class Analyzer:
     @staticmethod
     def _callers(program: Program | SourceProgram | None, entries: Mapping[Node, set[str]]) -> dict[Node, set[str]]:
         found: dict[Node, set[str]] = {}
-        remote = [node for node, tags in entries.items() if REMOTE.intersection(tags)]
+        remote = [node for node, tags in entries.items() if is_remote(tags)]
         if program is not None:
             for callee, caller, _kind in program.callers(remote):
                 found.setdefault(caller, set()).add(program.name(callee))
@@ -200,8 +220,12 @@ class Analyzer:
     def _definitions(self, task: Task, name: str) -> list[int]:
         if self.source is None:
             return []
-        rows = [(number, self.source.describe(number)["path"]) for number in self.source.named(name)]
-        return [number for number, path in rows if not task.root or path == task.root or path.startswith(task.root + "/")]
+        rows = [(number, self.source.describe(number)) for number in self.source.named(short(name))]
+        return [number for number, row in rows if self._below(task.root, row["path"]) and (not task.exact or same_function(row["qualified"], name))]
+
+    @staticmethod
+    def _below(root: str, path: str) -> bool:
+        return not root or path == root or path.startswith(root + "/")
 
     def _in_debug_names(self, binary: str, name: str) -> bool:
         if binary not in self._debug_names:
@@ -250,7 +274,7 @@ class Analyzer:
             return UNKNOWN, []
         if symbols == "pdb":
             return ABSENT, []
-        certain = bool(graph.meta["debug_names"]) and self._in_debug_names(task.binary, name)
+        certain = bool(graph.meta["debug_names"]) and self._in_debug_names(task.binary, short(name))
         hosts: list[int] = []
         seen = set(definitions)
         frontier = list(definitions)
@@ -261,10 +285,13 @@ class Analyzer:
                     continue
                 seen.add(caller[1])
                 row = self.source.describe(caller[1])
-                addresses = graph.functions_named(row["name"]) if row["kind"] == "function" else []
+                if row["kind"] != "function":
+                    continue
+                addresses = (self.binary_view.closest(number, row["qualified"], task) if task.exact and self._below(task.root, row["path"])
+                             else graph.functions_named(row["name"]))
                 if addresses:
                     hosts += addresses
-                elif row["kind"] == "function":
+                else:
                     following.append(caller[1])
             frontier = following
         if not hosts:
@@ -293,8 +320,9 @@ class Analyzer:
 
     def _trace(self, lists: Reverse, view: _BinaryView | _SourceView, seeds: Sequence[tuple[Node, str]],
                entries: Mapping[Node, set[str]], entry_callers: Mapping[Node, set[str]]) -> dict:
-        found = walk(lists, seeds)
-        answer = attacker_input(entries, entry_callers, found, lambda node: view.describe(node)["function"])
+        found = certain = walk(lists, seeds)
+        answer = attacker_input(entries, entry_callers, found, lambda node: view.describe(node)["function"],
+                                lambda node: self._grade(certain, lists.number(node)) not in UNSURE)
         inside, first = self._borders(found, view)
         shared = found.skipped and not first
         if shared:
@@ -306,6 +334,11 @@ class Analyzer:
             return weak[number], number
 
         first.sort(key=nearest)
+        best = len(BEST_FIRST)
+        for number in first[:_LOOKED_AT]:
+            best = min(best, BEST_FIRST.index(self._grade(found, number)))
+            if not best:
+                break
         inputs = [lists.number(node) for node in answer.nodes]
         ends = [number for number in found.ends if not inside[number] and not data[number]]
         roots = sorted((number for number in lists.starts if found.kind[number] and not inside[number]), key=nearest)
@@ -323,12 +356,33 @@ class Analyzer:
                 "first_callers": [{**view.describe(node), "uncertain_steps": weak[number]}
                                   for node, number in zip(nodes[:10], first, strict=False)],
                 "first_caller_count": len(first), "shared_address_only": bool(shared and first), "callers": sorted({view.short(node) for node in nodes}),
+                "best_edge": BEST_FIRST[best] if first else None, "possible_callers": self._possible_callers(found) if not first else None,
                 "program_starts": len(roots), "ends_without_caller": len(ends),
                 "reached_in": self._reached_in(found, inside) if lists is self.binary_lists else {},
                 "input": {"verdict": answer.verdict, "reason": answer.reason, "entries": answer.entries[:10], "entry_count": len(answer.entries),
-                          "returned_to": answer.returned_to[:10], "local_entries": answer.local[:10]},
+                          "returned_to": answer.returned_to[:10], "local_entries": answer.local[:10], "possible_entries": answer.possible[:10]},
                 "paths": [self._path(view, found, number, kind) for number, kind in islice(targets.items(), limit)],
                 "paths_found": total, "paths_not_written": max(0, total - limit)}
+
+    def _possible_callers(self, found: Walk) -> dict:
+        """Where a call could still come from if nobody was found: by name from outside, or through a table that no followed code loads."""
+        lists = found.lists
+        result: dict[str, list] = {"exported": [], "tables": []}
+        if lists is not self.binary_lists:
+            return result
+        by_graph: dict[int, list[int]] = {}
+        for number in found.order:
+            if not lists.data[number]:
+                graph, address = lists.node(number)
+                by_graph.setdefault(graph, []).append(address)
+        for graph, addresses in sorted(by_graph.items()):
+            result["exported"] += sorted(symbol for _rva, symbol in self.binary.graphs[graph].exports_of(addresses))
+        result["tables"] = [self.binary_view.describe(lists.node(number)) for number in found.ends if lists.data[number]]
+        return {**{name: rows[:10] for name, rows in result.items()}, "exported_count": len(result["exported"]), "table_count": len(result["tables"])}
+
+    @staticmethod
+    def _grade(found: Walk, start: int) -> str:
+        return grade(_kinds(found.path(start)))
 
     @staticmethod
     def _borders(found: Walk, view: _BinaryView | _SourceView) -> tuple[bytearray, list[int]]:
@@ -364,13 +418,9 @@ class Analyzer:
         for node, edge in items:
             steps.append({**view.describe(node), "to_next": edge, "library": view.library(node) if not view.data(node) else None,
                           **({"table": True} if view.data(node) else {})})
-        kinds = [edge for _node, edge in items[:-1]]
-        last = items[-1][1]
-        if last in (INLINE, INFERRED, "import"):
-            kinds.append(last)
         steps[-1]["to_next"] = {INLINE: "contains the vulnerable function", INFERRED: "may contain the vulnerable function",
-                                "import": "imports the vulnerable function"}.get(last)
-        return {"starts_at": kind, "weakest_edge": grade(kinds), "steps": steps}
+                                "import": "imports the vulnerable function"}.get(items[-1][1])
+        return {"starts_at": kind, "weakest_edge": grade(_kinds(items)), "steps": steps}
 
     # --- comparison ---------------------------------------------------------------------------------------
 
@@ -406,6 +456,12 @@ class Analyzer:
             if sources & seen or sources & {row[0] for row in graph.inline_hosts(callee)}:
                 return True
         return False
+
+
+def _kinds(items: Sequence[tuple[Node, str]]) -> list[str]:
+    """The kinds that a path rests on. How the vulnerable function was found at its end counts if that isn't its own symbol."""
+    last = items[-1][1]
+    return [*(edge for _node, edge in items[:-1]), *([last] if last in (INLINE, INFERRED, "import") else [])]
 
 
 _ANALYZER: Analyzer | None = None

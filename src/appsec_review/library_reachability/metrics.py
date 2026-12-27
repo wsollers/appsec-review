@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 
-from .functions import FUNCTION
+from .functions import FIX_COMMIT, FUNCTION
 from .inputs import RunFacts
 from .inventory import Copy
 from .linkage import CONTAINS, LINKED, Instance
@@ -16,7 +16,8 @@ def _counts(values: Iterable[str]) -> dict[str, int]:
 
 
 def collect(instances: Sequence[Instance], copies: Sequence[Copy], libraries: Sequence[Mapping], harvested: Mapping, rows: Sequence[Mapping],
-            traces: Mapping[str, Mapping], graphs: Mapping[str, Mapping], source: Mapping, scanner: Sequence[Mapping], facts: RunFacts) -> dict:
+            traces: Mapping[str, Mapping], graphs: Mapping[str, Mapping], source: Mapping, scanner: Sequence[Mapping], facts: RunFacts,
+            declared: Mapping[str, int]) -> dict:
     linked = [item for item in instances if item.linkage in LINKED]
     total: Counter[str] = Counter()
     for item in graphs.values():
@@ -37,6 +38,9 @@ def collect(instances: Sequence[Instance], copies: Sequence[Copy], libraries: Se
                  "undecided_range": sum(len(item["undecided"]) for item in harvested.values()),
                  "already_fixed_in_version": sum(len(item["fixed"]) for item in harvested.values()),
                  "reported_by_scanner_only": len({row["cve_id"] for row in scanner})},
+        "fix_commits": _counts({(row["library"], row["cve_id"]): row["vulnerable"]["fix"]["state"] for row in rows}.values()),
+        "rows_with_functions_from_fix_only": sum(any(item.get("basis") == FIX_COMMIT for item in row["vulnerable"]["functions"]) for row in rows),
+        "input_functions": {"known": len(facts.entries), **{f"declared_{name}": value for name, value in declared.items()}},
         "vulnerable_functions": _counts(where for found in in_binary for where in found.values()),
         "binaries": {"found": len(facts.binaries), "came_with_the_source": facts.prebuilt, "analysed": len(graphs), "with_pdb": sum(binary.pdb is not None for binary in facts.binaries),
                      "holding_a_library": len({item.binary for item in instances if item.linkage in CONTAINS}),
@@ -54,6 +58,8 @@ def collect(instances: Sequence[Instance], copies: Sequence[Copy], libraries: Se
                   "ending_without_known_caller": sum(trace["ends_without_caller"] for _side, trace in sides)},
         "statuses": {name: sum(row["status"] == name for row in rows) for name in STATUSES},
         "unknown_reasons": _counts(row["unknown_because"] for row in rows if row["status"] == PRESENT),
+        "function_unknown_reasons": _counts(row["function_unknown_because"] for row in rows if "function_unknown_because" in row),
+        "answered_by_program_store": sum((row.get("program_answer") or {}).get("result") == "reachable" for row in rows),
         "confidence": _counts(row["confidence"] for row in rows),
         "answered_share": round(answered / len(rows), 4) if rows else None,
         "gaps": _counts(item.name for item in facts.gaps),

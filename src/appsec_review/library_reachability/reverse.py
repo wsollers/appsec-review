@@ -18,6 +18,8 @@ from .callgraph import FOLDED, IMPORT, Graph
 from .packed import CODES, KINDS, LAST_STRONG, Callers
 
 _WEAKEST_FIRST = (FOLDED, "inferred", "ambiguous", "table", "name", "code_graph", IMPORT)
+BEST_FIRST = ("direct", IMPORT, "code_graph", "name", "table", "ambiguous", "inferred", FOLDED)
+UNSURE = frozenset(("ambiguous", "inferred", FOLDED))  # a way like this is possible, not shown
 _CHUNK = 500  # callees are taken in address order within groups of this size; decides which of equally good paths is shown
 Node = tuple[int, int]  # index of the binary, function address (negative: data object)
 Imported = tuple[str, int, array, bytes]  # symbol, function that exports it, its importers and their kinds

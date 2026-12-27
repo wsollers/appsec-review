@@ -8,7 +8,7 @@ import subprocess
 import pytest
 
 from appsec_review.library_reachability import fix_commits
-from appsec_review.library_reachability.fix_commit_refresh import _library, commit_ids, file_kind
+from appsec_review.library_reachability.fix_commit_refresh import _library, _osv_commits, commit_ids, file_kind
 from appsec_review.library_reachability.fix_commits import function_hash
 from appsec_review.library_reachability.inventory import load_signatures
 
@@ -81,6 +81,12 @@ def test_only_links_to_a_change_name_a_commit() -> None:
     fix = "1eb7682f845ac9e9bf9ae35bbfb3bad5dacbd91d"
     assert commit_ids([f"https://example.org/demo/commit/{fix}", f"https://example.org/demo/blob/{fix}/a.c#L4", "https://example.org/demo/compare/1.0...1.1"]) == {fix}
     assert commit_ids(["https://example.org/demo/issues/1234567"]) == set()
+
+
+@pytest.mark.parametrize(("name", "expected"), [("CURL-CVE-2030-1", {"a" * 40}), ("CVE-2030-1", set())])
+def test_a_fixed_event_is_the_fix_only_in_the_projects_own_record(name: str, expected: set[str]) -> None:
+    ranges = [{"type": "GIT", "events": [{"introduced": "0"}, {"fixed": "a" * 40}]}, {"type": "SEMVER", "events": [{"fixed": "8.0.0"}]}]
+    assert _osv_commits({"id": name, "affected": [{"ranges": ranges}]}) == expected
 
 
 @pytest.mark.parametrize(("path", "kind"), [

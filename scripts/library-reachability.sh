@@ -28,6 +28,10 @@ Options:
   --feeds-root <dir>          synced vulnerability feeds (default: <repo>/data/feeds)
   --releases <dir>            official library sources as <library>/<version>/ (default: <repo>/data/library-releases)
   --signatures <json>         file with more libraries, in the format of signatures.json
+  --declared-entry-points <toml>  functions that receive input from outside, as [[declared_entry_points.entries]]
+                              (a host's data/local-exclusions.toml has this table)
+  --fix-commits <jsonl>       other result of refresh-library-fix-commits.sh than the one in the repository
+  --program-store <sqlite>    whole-program call store; it can only add reachable results (repeatable)
   --cache-dir <dir>           reusable intermediate files (default: <repo>/data/caches/library-reachability)
   --processes <n>             worker processes at most (default: what the host allows, up to 8)
   --memory-gb <n>             memory of all workers together (default: 4)
@@ -53,7 +57,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --run) need_value "$@"; run="$2"; shift 2 ;;
     --shipped) need_value "$@"; [[ -d "$2" ]] || die "'$2' is not a directory"; passed+=("$1" "$2"); shift 2 ;;
-    --environment|--feeds-root|--releases|--signatures|--cache-dir|--processes|--memory-gb)
+    --environment|--feeds-root|--releases|--signatures|--declared-entry-points|--fix-commits|--program-store|--cache-dir|--processes|--memory-gb)
       need_value "$@"; passed+=("$1" "$2"); shift 2 ;;
     --runs-dir) need_value "$@"; runs_dir="$2"; shift 2 ;;
     --output-dir) need_value "$@"; output_dir="$2"; shift 2 ;;

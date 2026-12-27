@@ -9,10 +9,13 @@ import re
 import tarfile
 import zipfile
 
+from .fix_commits import CANDIDATES, function_hash
 from .inventory import Copy
+from .names import same_function, short
 from .source_graph import COMPILED_SUFFIXES, SOURCE_SUFFIXES, Capture, read_definitions
 
 FUNCTION, FILE, LIBRARY = "function", "file", "library"
+FIX_COMMIT = "fix_commit"
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}(?:::[A-Za-z_~][A-Za-z0-9_]*)*")
 _FILE = re.compile(r"(?<![\w/])((?:[\w.+-]+/)*[\w+-]+\.(?:c|cc|cpp|cxx|h|hpp|hh|inl))\b")
 _BEFORE = re.compile(r"(?:\bfunctions?|\bmethod|\bmacro|\broutine)[ ,:`'\"]*$", re.IGNORECASE)
@@ -23,6 +26,7 @@ _IN_WORD = re.compile(r"\b(?:in|via|by|from|within)\s+(?:the\s+)?[`'\"]*$", re.I
 _ONLY = re.compile(r"(?i)\b(?:only|affecting) (?:applications?|programs?|callers?|those) (?:that |which )?(?:call|use|invoke)s? (?:the )?`?([A-Za-z_]\w+)")
 _VIA = re.compile(r"\bvia ((?:(?:, |,? (?:and|or) )?[A-Za-z_]\w+\(\))+)")
 _RELEASES = re.compile(r"(?:^|_)(?:free|destroy|delete|release|unref|cleanup)(?:_|$)|(?<=[a-z])(?:Free|Destroy|Delete|Release)(?![a-z])")
+_THEN = re.compile(r"\b(?:goes on to|then|subsequently|later) calls? (?:the )?`?([A-Za-z_]\w+)")
 RELEASE_LIMIT = 256 * 1024 * 1024
 
 
@@ -45,12 +49,15 @@ def named_in(text: str) -> tuple[list[tuple[str, str]], list[str]]:
 
 
 def vulnerable(entry: Mapping, exists: Callable[[str], bool], file_functions: Callable[[str], list[str]],
-               reviewed: Sequence[Mapping] = ()) -> dict:
-    """The best level of detail that the advisory supports for this library.
+               reviewed: Sequence[Mapping] = (), fix: Mapping | None = None) -> dict:
+    """The best level of detail that the advisory and its fix commit support for this library.
+
+    A function that only the fix commit points at has ``basis`` ``fix_commit``. It is a candidate: the fix changed it, which
+    doesn't say that the fault was in it.
 
     ``only_if_called`` names functions that a program must also call to be affected; the call tree starts at them.
-    ``also_named`` holds functions that only release memory. A text about a use after free names them next to the faulty
-    function, and nearly every program calls them.
+    ``also_named`` holds functions that the text mentions without blaming them, such as those that only release memory or
+    that a program calls afterwards. Nearly every program calls them, so they must not stand for the faulty function.
     """
     text = entry["description"]
     words, files = named_in(text)
@@ -74,10 +81,14 @@ def vulnerable(entry: Mapping, exists: Callable[[str], bool], file_functions: Ca
             functions.setdefault(name, {"name": name, "source": "description", "confidence": "high" if how == "named as a function" else "medium"})
         elif how == "named as a function" and ("_" in word or re.search(r"[a-z][A-Z]", word)):
             unverified.append(word)
-    releasing = {name for name, row in functions.items() if row["source"] == "description" and _RELEASES.search(name)}
-    also = sorted(releasing) if len(releasing) < len(functions) else []
+    later = {match.group(1) for match in _THEN.finditer(text)}
+    harmless = {name for name, row in functions.items() if row["source"] == "description" and (name in later or _RELEASES.search(name))}
+    also = harmless if len(harmless) < len(functions) else set()
     for name in also:
         functions.pop(name)
+    functions, beside, changed = _with_fix(functions, exists, fix)
+    also = sorted(also | beside)
+    more = {"also_named": also, "also_changed_by_fix": changed, "fix": _fix_summary(fix, exists)}
     conditions = {match.group(1) for match in _ONLY.finditer(text)} | {name for match in _VIA.finditer(text) for name in re.findall(r"(\w+)\(", match.group(1))}
     required = sorted(name for name in conditions if exists(name))
     missing = sorted(conditions - set(required))
@@ -86,13 +97,86 @@ def vulnerable(entry: Mapping, exists: Callable[[str], bool], file_functions: Ca
             for name in required:
                 functions.pop(name, None)
         return {"level": FUNCTION, "functions": sorted(functions.values(), key=lambda row: row["name"]), "files": files,
-                "only_if_called": required, "only_if_called_not_found": missing, "names_not_found": sorted(set(unverified)), "also_named": also}
+                "only_if_called": required, "only_if_called_not_found": missing, "names_not_found": sorted(set(unverified)), **more}
     members = sorted({name for path in files for name in file_functions(path)})
     if members:
         return {"level": FILE, "functions": [{"name": name, "source": "description_file", "confidence": "low"} for name in members],
-                "files": files, "only_if_called": required, "only_if_called_not_found": missing, "names_not_found": sorted(set(unverified)), "also_named": also}
+                "files": files, "only_if_called": required, "only_if_called_not_found": missing, "names_not_found": sorted(set(unverified)), **more}
     return {"level": LIBRARY, "functions": [], "files": files, "only_if_called": required, "only_if_called_not_found": missing,
-            "names_not_found": sorted(set(unverified)), "also_named": also}
+            "names_not_found": sorted(set(unverified)), **more}
+
+
+def _with_fix(functions: dict[str, dict], exists: Callable[[str], bool], fix: Mapping | None) -> tuple[dict[str, dict], set[str], list[str]]:
+    """The functions after a look at the fix, those named beside them, and further functions that the fix changed.
+
+    A name that a person reviewed or that OSV gives stays. A word of the description stays if the fix changed it as well, or if
+    the text plainly calls it a function; otherwise the functions that the fix changed say more.
+    """
+    if not fix or fix["state"] != CANDIDATES:
+        return functions, set(), []
+    found_by = {f"{item['repository']}@{item['commit'][:12]}": item["found_by"] for item in fix["commits"]}
+    fixed = {}
+    for item in fix["functions"]:
+        if exists(item["name"]):
+            direct = any({"reference", "commit_message"}.intersection(found_by.get(commit, ())) for commit in item["commits"])
+            fixed[item["name"]] = {"name": item["name"], "source": FIX_COMMIT, "basis": FIX_COMMIT, "role": "candidate_vulnerable_function",
+                                   "confidence": "medium" if direct else "low", "commits": item["commits"]}
+    if not fixed or any(row["source"] != "description" for row in functions.values()):
+        return functions, set(), sorted(set(fixed) - set(functions))
+    both = {short(name): name for name in fixed if short(name) in functions}
+    if both:
+        kept = {name: {**functions[name], "source": "description and fix_commit", "confidence": "high", "commits": fixed[full]["commits"]}
+                for name, full in both.items()}
+        return kept, set(functions) - set(kept), sorted(set(fixed) - set(both.values()))
+    if any(row["confidence"] == "high" for row in functions.values()):
+        return functions, set(), sorted(fixed)
+    return fixed, set(functions), []
+
+
+def _fix_summary(fix: Mapping | None, exists: Callable[[str], bool]) -> dict:
+    if fix is None:
+        return {"state": "not_looked_up", "reason": "", "commits": [], "functions": [], "not_in_this_copy": []}
+    names = [item["name"] for item in fix["functions"]]
+    absent = [name for name in names if not exists(name)]
+    reason = fix["reason"]
+    if fix["state"] == CANDIDATES and len(absent) == len(names):
+        reason = "none of the functions that the fix changes is in this copy"
+    return {"state": fix["state"], "reason": reason, "commits": [f"{item['repository']}@{item['commit']}" for item in fix["commits"]],
+            "functions": names[:40], "not_in_this_copy": absent[:40]}
+
+
+def compare_with_fix(fix: Mapping, copy: Copy | None, capture: Capture | None, definitions: Callable[[str], list[str]]) -> dict | None:
+    """Does the compiled source hold the code from before the fix or from after it? ``None`` if hashes can't tell.
+
+    ``definitions`` gives the files of this copy that define a function. One function in its state before the fix shows that the
+    fix isn't in; for "fixed", every function that the fix changed must be there in its new state.
+    """
+    if fix["state"] != CANDIDATES or copy is None or capture is None or not copy.compiled:
+        return None
+    old, new, unknown = [], [], []
+    texts: dict[str, str] = {}
+    for item in fix["functions"]:
+        before, after = set(item["before"]) - set(item["after"]), set(item["after"]) - set(item["before"])
+        paths = definitions(item["name"])
+        missing = [path for path in paths if path not in texts]
+        texts.update((path, data.decode("utf-8", "replace")) for path, data in capture.read_many(missing))
+        now = {(path, row.line, function_hash(texts[path][row.start:row.end])) for path in paths for row in read_definitions(texts.get(path, ""))
+               if row.kind == "function" and same_function(row.qualified, item["name"])}
+        hashes = {value for *_at, value in now}
+        rows = [{"function": item["name"], "path": path, "line": line} for path, line, _value in sorted(now)]
+        if hashes & before and not hashes & after:
+            old += rows
+        elif hashes and hashes <= after:
+            new += rows
+        else:
+            unknown.append(item["name"])
+    if old and not new:
+        return {"state": "present", "reason": "the compiled source holds the function exactly as it was before the fix", "at": old,
+                "commits": sorted({commit for item in fix["functions"] for commit in item["commits"]})}
+    if new and not old and not unknown:
+        return {"state": "fixed_pattern", "reason": "every function that the fix changes is in the compiled source exactly as the fix left it", "at": new,
+                "commits": sorted({commit for item in fix["functions"] for commit in item["commits"]})}
+    return None
 
 
 def load_patterns(extra: Path | None = None) -> dict[str, list[dict]]:

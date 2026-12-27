@@ -125,7 +125,8 @@ def _analyse(unit: UnitContext, *, processes: int | None) -> dict[str, Any]:
     releases = job.repository_root / settings.releases_root
     out = unit.unit_root / "analysis"
     options = Options(_feeds(job, facts), _cache(job, settings, unit.unit_root / "cache"), memory_bytes=settings.memory_mib * MIB, processes=count,
-                      max_paths=settings.max_paths, environment=settings.environment, releases=releases if releases.is_dir() else None)
+                      max_paths=settings.max_paths, environment=settings.environment, releases=releases if releases.is_dir() else None,
+                      declared=job.config.declared_entry_points.entries if job.config.declared_entry_points else ())
     summary = run(facts, options, out, lambda event, **fields: job.events.write(event, unit_id=unit.unit_id, **fields))
     return {"enabled": True, "analysis": out.relative_to(job.run_root).as_posix(), "gaps": len(summary["gaps"]),
             "terminal_status": (ProducerStatus.COMPLETED_WITH_GAPS if summary["gaps"] else ProducerStatus.SUCCEEDED).value}

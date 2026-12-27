@@ -5,11 +5,13 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from . import fix_commits
 from .linkage import LINKED
-from .score import ATTACKER, CODE_ABSENT, FIXED, NOT_PRESENT, PRESENT, STATUSES, TRUSTED, UNPROVEN, rank
+from .score import ATTACKER, CODE_ABSENT, CONDITION, FIXED, NOT_PRESENT, PRESENT, STATUSES, TRUSTED, UNPROVEN, rank
 
 LABELS = {ATTACKER: "Reachable with attacker input", UNPROVEN: "Reachable, input not proven", TRUSTED: "Reachable, trusted input only",
-          PRESENT: "Present, reachability unknown", CODE_ABSENT: "Version matches, but the vulnerable code isn't in this copy",
+          PRESENT: "Present, reachability unknown", CONDITION: "Version matches, but this binary doesn't meet a condition of the vulnerability",
+          CODE_ABSENT: "Version matches, but the vulnerable code isn't in this copy",
           NOT_PRESENT: "Vulnerable function not in this binary", FIXED: "Fixed in this copy"}
 REASONS = {
     "in_no_checked_binary": ("The library was compiled, but no checked binary holds it", "check the binary that it was built for"),
@@ -17,11 +19,16 @@ REASONS = {
     "only_a_file_named": ("The advisory names a file, but no function", "a rule in the pattern file, or the fix commit"),
     "no_function_known": ("No vulnerable function is known, and no call into the library was found", "a rule in the pattern file, or the fix commit"),
     "no_function_known_but_library_called": ("No vulnerable function is known, but the product calls the library", "a rule in the pattern file, or the fix commit"),
+    "candidate_functions_absent": ("The functions that the fix changed aren't in the binary", "the fix commit, read by a person"),
     "caller_condition_not_found": ("Only some callers are affected, and they weren't found", "a person or model that reads the callers"),
     "no_caller_found": ("The function is there, but no caller outside the library was found", "a look at calls through pointers"),
+    "only_possible_callers": ("Only pointers or unclear names lead to the function, no real call", "the code that calls through these pointers"),
     "not_followed": ("The function is there, but calls couldn't be followed", "symbols or source of that binary"),
     "shared_address_only": ("Calls only reach an address that several functions share", "a build without identical code folding"),
 }
+FUNCTION_REASONS = {**fix_commits.REASONS, "no_data": "the pinned file of fix commits is missing or unusable",
+                    "not_in_file": "the pinned file of fix commits was made without this CVE",
+                    "fix_functions_not_in_this_copy": "the functions that the fix changed aren't in this copy under these names"}
 _MAX_ROWS = 200
 _LISTED_BINARIES = 6
 _LISTED_SCOPES = 5
@@ -88,6 +95,10 @@ def render(summary: Mapping, rows: Sequence[Mapping]) -> str:
     if reasons := metrics["unknown_reasons"]:
         lines += ["## Why reachability is unknown", "", "| Reason | Results | What would answer it |", "|---|---:|---|"]
         lines += [f"| {REASONS[name][0]} | {count} | {REASONS[name][1]} |" for name, count in sorted(reasons.items(), key=lambda item: (-item[1], item[0]))]
+        lines.append("")
+    if reasons := metrics["function_unknown_reasons"]:
+        lines += ["No vulnerable function is known because", ""]
+        lines += [f"- {FUNCTION_REASONS.get(name) or name.replace('_', ' ')}: {count}" for name, count in sorted(reasons.items(), key=lambda item: (-item[1], item[0]))]
         lines.append("")
     lines += ["## Libraries", "", "| Library | Version | Version is | Linkage | Binary | Built only when |", "|---|---|---|---|---|---|"]
     linked = [item for item in summary["instances"] if item["linkage"] in LINKED or item["gaps"]]

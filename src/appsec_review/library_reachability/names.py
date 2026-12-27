@@ -33,6 +33,12 @@ def short(name: str) -> str:
     return qualified(name).rsplit("::", 1)[-1]
 
 
+def same_function(full: str, written: str) -> bool:
+    """Whether a name in a program can be the one written in a source file, which may leave out the outer scopes."""
+    full = qualified(full)
+    return full == written or "::" in written and full.endswith("::" + written)
+
+
 def _plain(text: str) -> str:
     out: list[str] = []
     depth = 0

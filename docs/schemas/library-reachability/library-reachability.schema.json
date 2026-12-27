@@ -545,6 +545,21 @@
           }
         }
       }
+    },
+    "fix_commits_sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Content hash of the pinned file of fix commits; null when there was none."
+    },
+    "declared_input_functions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "description": "How many of the operator's input functions were found, and where. Empty without a list."
     }
   }
 }

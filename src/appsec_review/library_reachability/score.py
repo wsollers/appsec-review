@@ -6,63 +6,80 @@ import math
 import re
 
 from .analysis import ABSENT, FOUND, INLINED, MAYBE_INLINED
-from .ends import SHOWN
-from .functions import FUNCTION
+from .ends import SHOWN, TRUSTED_INPUT
+from .functions import FIX_COMMIT, FUNCTION
 from .inventory import PROVEN
 from .linkage import CONTAINS, STRING_ONLY, Instance
+from .reverse import UNSURE
 
 ATTACKER, UNPROVEN, TRUSTED = "reachable_attacker_input", "reachable_input_unproven", "reachable_trusted_input"
-PRESENT, CODE_ABSENT, NOT_PRESENT, FIXED = "present_reachability_unknown", "version_match_code_absent", "not_present", "fixed"
-STATUSES = (ATTACKER, UNPROVEN, TRUSTED, PRESENT, CODE_ABSENT, NOT_PRESENT, FIXED)
+PRESENT, CONDITION, CODE_ABSENT = "present_reachability_unknown", "condition_not_met", "version_match_code_absent"
+NOT_PRESENT, FIXED = "not_present", "fixed"
+STATUSES = (ATTACKER, UNPROVEN, TRUSTED, PRESENT, CONDITION, CODE_ABSENT, NOT_PRESENT, FIXED)
+CANDIDATES_ABSENT, POSSIBLE_CALLERS, NO_CALLER = "candidate_functions_absent", "only_possible_callers", "no_caller_found"
+_ASKABLE = frozenset((POSSIBLE_CALLERS, NO_CALLER, "shared_address_only", "not_followed"))
 NOT_IN_BINARY = "compiled_but_in_no_checked_binary"
 REACHABLE = frozenset((ATTACKER, UNPROVEN, TRUSTED))
 _LEVELS = ("low", "medium", "high")
 _BIG_ENDIAN = re.compile(r"\bbig[- ]endian\b", re.IGNORECASE)
-_UNSURE = frozenset(("inferred", "ambiguous", "folded"))
+_POSSIBLE = {"inferred": "an address of it is only passed around, or it may only be inlined there",
+             "ambiguous": "the source has several functions of that name", "folded": "the linker gave its address to several functions"}
 
 
-def _has_path(trace: Mapping | None, *, source: bool = False) -> bool:
-    if not trace or not trace["first_caller_count"] or trace["shared_address_only"]:
-        return False
-    return not source or any(path["weakest_edge"] not in _UNSURE for path in trace["paths"])
+def _has_path(trace: Mapping | None) -> bool:
+    """Whether product code calls it by real calls or through a table. A pointer that somebody holds is no call."""
+    return bool(trace and trace["first_caller_count"]) and not trace["shared_address_only"] and trace["best_edge"] not in UNSURE
 
 
 def judge(instance: Instance, details: Mapping, code: Mapping, trace: Mapping | None, *, shipping: bool = False,
-          patch: Mapping | None = None, description: str = "") -> dict:
+          patch: Mapping | None = None, description: str = "", condition: Mapping | None = None,
+          more_limits: Iterable[tuple[int, str]] = ()) -> dict:
     """One status with its reasons. Missing data never makes it better."""
-    limits: list[tuple[int, str]] = []
+    limits: list[tuple[int, str]] = list(more_limits)
     if instance.version_state != PROVEN:
         limits.append((1, f"the version is {instance.version_state}: {instance.version_reason}"))
     if code["state"] == "absent":
         return _verdict(CODE_ABSENT, code["reason"], [*limits, (1, "an absent pattern is not a proof of safety")])
     if code["state"] == "fixed_pattern":
         return _verdict(FIXED, code["reason"], limits)
+    if condition is not None:
+        return _verdict(CONDITION, f"{condition['text']}, and {condition['evidence']}", limits, condition=dict(condition))
     binary, source = (trace or {}).get("binary"), (trace or {}).get("source")
-    limits += _patch_limits(patch or {})
+    limits += _patch_limits(patch or {}, code)
     if instance.conditions and "always" not in instance.conditions:
         limits.append((1, "the build recipe links it only when: " + "; ".join(instance.conditions[:4])))
     if not instance.binary and NOT_IN_BINARY in instance.gaps:
         return _verdict(PRESENT, "it was compiled, but no binary that was checked contains it", [*limits, (0, "no binary")],
-                        library_reached=_has_path(source, source=True), unknown_because="in_no_checked_binary")
+                        library_reached=_has_path(source), unknown_because="in_no_checked_binary")
     if instance.linkage == STRING_ONLY:
         return _verdict(PRESENT, "the binary has a text of the library, but none of its functions could be found", [*limits, (0, "no function to follow")],
                         unknown_because="only_a_string")
     if details["level"] != FUNCTION:
-        reached = _has_path(binary) or _has_path(source, source=True)
+        reached = _has_path(binary) or _has_path(source)
+        fix = details["fix"]
         reason = ("the advisory names only a file" if details["level"] == "file" else "no vulnerable function is known") + (
             "; product code calls into " + ("that file" if details["level"] == "file" else "the library") if reached else "")
         return _verdict(PRESENT, reason, [*limits, (0, "no function to follow")], library_reached=reached,
+                        function_unknown_because="fix_functions_not_in_this_copy" if fix["state"] == "candidates" else fix["state"],
                         unknown_because="only_a_file_named" if details["level"] == "file" else
                         "no_function_known_but_library_called" if reached else "no_function_known")
     where = (trace or {}).get("where", {})
-    if where and all(value == ABSENT for value in where.values()) and instance.linkage in CONTAINS and not details["also_named"]:
+    candidates = any(item.get("basis") == FIX_COMMIT for item in details["functions"])
+    absent = where and all(value == ABSENT for value in where.values()) and instance.linkage in CONTAINS
+    if absent and candidates:
+        return _verdict(PRESENT, f"the fix changed {', '.join(sorted(where))}, which this binary doesn't hold; the fault may be in other code",
+                        [*limits, (0, "no function to follow")], unknown_because=CANDIDATES_ABSENT)
+    if absent and not details["also_named"]:
         return _verdict(NOT_PRESENT, f"complete symbols of this binary hold neither {', '.join(sorted(where))} nor an inlined copy", limits)
     if details["only_if_called_not_found"]:
         text = "only programs that call this are affected, and it wasn't found: " + ", ".join(details["only_if_called_not_found"])
         if not details["only_if_called"]:
             return _verdict(PRESENT, text, [*limits, (0, "no function to follow")], unknown_because="caller_condition_not_found")
         limits.append((1, text))
-    if any(item["confidence"] != "high" for item in details["functions"]):
+    if candidates:
+        limits.append((min(_LEVELS.index(item["confidence"]) for item in details["functions"]),
+                       "the function was taken from the fix commit: the fix changed it, which doesn't show that the fault is in it"))
+    elif any(item["confidence"] != "high" for item in details["functions"]):
         limits.append((1, "the function name was taken from a word in the description"))
     if where and not {FOUND, INLINED} & set(where.values()):
         limits.append((0, "the function may only be inlined" if MAYBE_INLINED in where.values() else "the binary's symbols don't show the function"))
@@ -72,20 +89,23 @@ def judge(instance: Instance, details: Mapping, code: Mapping, trace: Mapping | 
         limits.append((1, "not checked in a shipping binary"))
     if instance.gaps:
         limits.append((1, "linkage has gaps: " + ", ".join(sorted(instance.gaps))))
-    seen_binary, seen_source = _has_path(binary), _has_path(source, source=True)
+    seen_binary, seen_source = _has_path(binary), _has_path(source)
     if not (seen_binary or seen_source):
         shared = next((side for side in (binary, source) if side and side["shared_address_only"]), None)
         if shared:
             return _verdict(PRESENT, "calls only reach an address that the linker gave to several functions with the same code, so they may mean another one; "
                             "calls through unknown pointers can't be excluded", [*limits, (0, "no path")], unknown_because="shared_address_only")
+        # A binary that was followed settles which of several same-named functions the source means.
+        possible = [side for side in (binary, source) if side and side["first_caller_count"] and not (binary and side["best_edge"] == "ambiguous")]
+        if possible:
+            return _verdict(PRESENT, "product code may call it, but no real call was found: " + "; ".join(sorted({_POSSIBLE[side["best_edge"]] for side in possible})),
+                            [*limits, (0, "no path")], unknown_because=POSSIBLE_CALLERS)
+        others = (binary or {}).get("possible_callers")
         why = f"no caller of {', '.join(sorted(where)[:3])} outside the library was found" if binary or source else "neither the binary nor the source could be followed"
-        return _verdict(PRESENT, f"{why}; calls through unknown pointers can't be excluded", [*limits, (0, "no path")],
-                        unknown_because="no_caller_found" if binary or source else "not_followed")
+        return _verdict(PRESENT, f"{why}; {_open_ways(others)}", [*limits, (0, "no path")],
+                        unknown_because=NO_CALLER if binary or source else "not_followed", **({"possible_callers": others} if others else {}))
     if seen_binary:
-        weakest = _best_edge(binary)
-        if weakest in _UNSURE:
-            limits.append((0, "the path rests on an address that is only passed around"))
-        elif weakest == "table":
+        if binary["best_edge"] == "table":
             limits.append((1, "the path goes through a function table"))
     if not seen_source:
         limits.append((1, "only the binary shows the path"))
@@ -95,12 +115,46 @@ def judge(instance: Instance, details: Mapping, code: Mapping, trace: Mapping | 
     if not any(side["program_starts"] for side in sides):
         limits.append((1, "the path starts at a function whose caller isn't known, and not at a program start"))
     shown = [side for side in sides if side["input"]["verdict"] == SHOWN]
-    chosen = shown[0] if shown else sides[0]
-    return _verdict(ATTACKER if shown else UNPROVEN, chosen["input"]["reason"], limits,
-                    library_reached=True, input_shown_in=[name for name, side in (("binary", binary), ("source", source)) if side in shown])
+    trusted = [side for side in sides if side["input"]["verdict"] == TRUSTED_INPUT]
+    if shown:
+        status, chosen = ATTACKER, shown
+    elif trusted and not any(side["input"][name] for side in sides if side not in trusted for name in ("returned_to", "possible_entries", "local_entries")):
+        status, chosen = TRUSTED, trusted
+        limits.append((1, "the list of input functions may be incomplete"))
+    else:
+        status, chosen = UNPROVEN, sides[:1]
+    senders = sorted({tag for side in shown or trusted for row in side["input"]["entries"] or side["input"]["local_entries"] for tag in row["tags"]})
+    return _verdict(status, chosen[0]["input"]["reason"], limits, library_reached=True,
+                    input_shown_in=[name for name, side in (("binary", binary), ("source", source)) if side in shown], input_functions=senders)
 
 
-def _patch_limits(patch: Mapping) -> Iterable[tuple[int, str]]:
+def _open_ways(possible: Mapping | None) -> str:
+    """Where a call could still come from, as far as the binary shows it."""
+    ways = []
+    if possible and possible["exported_count"]:
+        ways.append("it can be called by its exported name")
+    if possible and possible["table_count"]:
+        ways.append("its address is in a table that no followed code reads")
+    return "; ".join([*ways, "calls through unknown pointers can't be excluded"])
+
+
+def askable(row: Mapping) -> bool:
+    """Rows for which the whole-program source analysis can add something."""
+    return row["vulnerable"]["level"] == FUNCTION and (row["status"] in (UNPROVEN, TRUSTED) or row["status"] == PRESENT and row["unknown_because"] in _ASKABLE)
+
+
+def with_program_answer(row: Mapping, answer: Mapping | None) -> dict:
+    """The row with the answer of the whole-program analysis. Only "reachable" changes the status."""
+    if answer is None or answer["result"] != "reachable":
+        return {**row, "program_answer": answer}
+    changed = {key: value for key, value in row.items() if key != "unknown_because"}
+    limits = [*row["confidence_limits"], "only the whole-program source analysis shows that untrusted input arrives"]
+    return {**changed, "status": ATTACKER, "reason": "the whole-program source analysis shows untrusted input at the function", "library_reached": True,
+            "confidence": "low" if row["confidence"] == "low" else "medium", "confidence_limits": limits,
+            "input_shown_in": ["program_store"], "program_answer": answer}
+
+
+def _patch_limits(patch: Mapping, code: Mapping) -> Iterable[tuple[int, str]]:
     """Reasons to doubt that the code is still the vulnerable release."""
     if patch.get("mentions_cve"):
         yield 0, "the compiled source mentions this CVE, so a fix may be in it"
@@ -108,13 +162,8 @@ def _patch_limits(patch: Mapping) -> Iterable[tuple[int, str]]:
         yield 0, "the file with the vulnerable function was changed against the official release"
     elif patch.get("state") == "modified":
         yield 1, "other files of this copy were changed against the official release"
-    elif patch.get("state") != "unmodified":
+    elif patch.get("state") != "unmodified" and not (code["state"] == "present" and code.get("commits")):  # the old code was seen there
         yield 1, "can't tell whether a fix was applied by hand: " + patch.get("reason", "no source of this copy")
-
-
-def _best_edge(trace: Mapping) -> str:
-    order = ("direct", "import", "code_graph", "name", "table", "ambiguous", "inferred", "folded")
-    return min((path["weakest_edge"] for path in trace["paths"]), key=order.index, default="inferred")
 
 
 def _verdict(status: str, reason: str, limits: Iterable[tuple[int, str]], **more: object) -> dict:

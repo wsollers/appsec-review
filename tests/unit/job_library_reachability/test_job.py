@@ -160,3 +160,17 @@ def test_wrong_settings_are_refused(change: dict[str, Any]) -> None:
     module.validated(good)
     with pytest.raises(ValueError, match=JOB if "environment" not in change or change["environment"] == "CR:H" else "CR:X9"):
         module.validated({**good, **change})
+
+
+def test_only_the_enabled_job_reads_the_declared_input_functions(tmp_path: Path) -> None:
+    entries = tmp_path / "local-exclusions.toml"
+    entries.write_text('[[declared_entry_points.entries]]\nfunction = "Receiver::HandleMessage"\npath = "src/Receiver.cpp"\n', encoding="utf-8")
+    text = (ROOT / "appsec-review.toml").read_text(encoding="utf-8")
+    head, tail = text.split("[jobs.job_library_reachability.settings]\nenabled = false\n")
+    switched_on = tmp_path / "appsec-review.toml"
+    switched_on.write_text(f"{head}[jobs.job_library_reachability.settings]\nenabled = true\n{tail}", encoding="utf-8")
+
+    off = load_config(ROOT / "appsec-review.toml", exclusions=entries).jobs[JOB]
+    enabled = load_config(switched_on, exclusions=entries).jobs[JOB]
+    assert off.declared_entry_points is None
+    assert [item.function for item in enabled.declared_entry_points.entries] == ["Receiver::HandleMessage"]

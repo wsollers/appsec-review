@@ -32,6 +32,7 @@ OSV = "https://api.osv.dev/v1/vulns/"
 MAX_FILES = 60
 MAX_COMMITS = 12
 MAX_BY_ISSUE = 4
+_OWN_RECORD = re.compile(r"(?:CURL|PSF|OSV)-")  # written by the project itself or by its fuzzing service
 _CVE = re.compile(r"CVE-\d{4}-\d{4,7}")
 _IN_URL = re.compile(r"(?:commit|commitdiff|changeset|rev|info|vinfo|ci|\+|h=|id=|patch|diff)[/=]?([0-9a-f]{7,64})(?![0-9a-z])|(?<![0-9a-z])([0-9a-f]{40})(?![0-9a-z])")
 _SNAPSHOT = re.compile(r"/(?:blob|tree|raw|blame|src|plain|compare|archive|releases?|tarball)/|\.\.")
@@ -67,7 +68,9 @@ def _get(url: str, cache: Path, offline: bool) -> dict | None:
             if attempt == 4:
                 raise
         time.sleep(2 ** attempt)
-    kept = {"references": [str(item.get("url")) for item in data.get("references") or ()], "commits": sorted(_osv_commits(data))} if data else {}
+    kept = {"references": [str(item.get("url")) for item in data.get("references") or ()], "commits": sorted(_osv_commits(data)),
+            "aliases": sorted(str(item) for item in data.get("aliases") or () if _OWN_RECORD.match(str(item))),
+            "program_only": (data.get("database_specific") or {}).get("affects") == "tool"} if data else {}
     cache.parent.mkdir(parents=True, exist_ok=True)
     partial = cache.with_name(f"{cache.name}.{os.getpid()}.partial")
     partial.write_text(json.dumps(kept), encoding="utf-8")
@@ -76,10 +79,17 @@ def _get(url: str, cache: Path, offline: bool) -> dict | None:
 
 
 def _osv_commits(document: Mapping) -> set[str]:
-    """Commits that OSV took from references. A ``fixed`` event made from a version number is a release, not the fix."""
+    """Commits that a record names as the fix.
+
+    In a project's own record, a ``fixed`` event is the fix. In a record made from a CVE it's often just the release, so there
+    only commits that OSV took from references count.
+    """
     found = set()
+    own = bool(_OWN_RECORD.match(str(document.get("id"))))
     for item in document.get("affected") or ():
         for span in item.get("ranges") or ():
+            if own and span.get("type") == "GIT":
+                found.update(event["fixed"] for event in span.get("events") or () if event.get("fixed"))
             for event in (span.get("database_specific") or {}).get("extracted_events") or ():
                 if event.get("source") == "REFERENCES_COMMIT":
                     found.update(part["fixed"] for part in event.get("range") or () if part.get("fixed"))
@@ -349,13 +359,21 @@ def refresh(feeds_root: Path, cache: Path, destination: Path, *, offline: bool =
     wanted = set().union(*cves.values())
     print(f"{len(wanted)} CVEs of {len(cves)} libraries", file=sys.stderr)
     links = nvd_references(feeds_root / "nvd" / "blobs", wanted)
+    program_only: set[str] = set()
     with ThreadPoolExecutor(connections) as pool:
-        for cve, record in zip(sorted(wanted), pool.map(lambda item: _get(OSV + item, cache / "osv" / f"{item}.json", offline), sorted(wanted)), strict=True):
-            if record:
+        def records(name: str) -> list[dict]:
+            found = _get(OSV + name, cache / "osv" / f"{name}.json", offline)
+            return [found, *(item for alias in found["aliases"] if (item := _get(OSV + alias, cache / "osv" / f"{alias}.json", offline)))] if found else []
+
+        for cve, found in zip(sorted(wanted), pool.map(records, sorted(wanted)), strict=True):
+            for record in found:
                 links.setdefault(cve, set()).update([*record["references"], *(f"commit/{item}" for item in record["commits"])])
+                if record["program_only"]:
+                    program_only.add(cve)
     print(f"{sum(bool(commit_ids(item)) for item in links.values())} CVEs link to a commit", file=sys.stderr)
     rows: list[dict] = []
     for name, found in _in_parallel(signatures, cves, links, cache / "repositories", offline):
+        found = [{**row, "state": "only_in_a_program"} if row["cve_id"] in program_only else row for row in found]
         rows += found
         print(f"{name}: {dict(sorted(Counter(row['state'] for row in found).items()))}", file=sys.stderr)
     counts = dict(sorted(Counter(row["state"] for row in rows).items()))

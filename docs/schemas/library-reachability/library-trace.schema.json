@@ -30,7 +30,9 @@
             "ends_without_caller",
             "first_callers",
             "paths",
-            "input"
+            "input",
+            "best_edge",
+            "possible_callers"
           ],
           "properties": {
             "functions_walked": {
@@ -70,6 +72,20 @@
             },
             "input": {
               "type": "object"
+            },
+            "best_edge": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Weakest edge of the best path from product code; null without one."
+            },
+            "possible_callers": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "description": "Without a caller: exported names and data tables that could lead to a call."
             }
           }
         }
@@ -91,7 +107,9 @@
             "ends_without_caller",
             "first_callers",
             "paths",
-            "input"
+            "input",
+            "best_edge",
+            "possible_callers"
           ],
           "properties": {
             "functions_walked": {
@@ -131,6 +149,20 @@
             },
             "input": {
               "type": "object"
+            },
+            "best_edge": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Weakest edge of the best path from product code; null without one."
+            },
+            "possible_callers": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "description": "Without a caller: exported names and data tables that could lead to a call."
             }
           }
         }

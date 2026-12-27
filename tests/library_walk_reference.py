@@ -7,7 +7,7 @@ from appsec_review.library_reachability.analysis import Analyzer
 from appsec_review.library_reachability.callgraph import INFERRED, INLINE
 from appsec_review.library_reachability.ends import attacker_input
 from appsec_review.library_reachability.packed import ROOTS
-from appsec_review.library_reachability.reverse import Program, grade
+from appsec_review.library_reachability.reverse import BEST_FIRST, UNSURE, Program, grade
 
 STRONG = frozenset(("direct", "import", "inline", "name", "code_graph"))
 
@@ -66,13 +66,16 @@ class SlowAnalyzer(Analyzer):
     def _trace(self, lists, view, seeds, entries, entry_callers):
         program = self.binary if lists is self.binary_lists else self.source
         found = walk(program, seeds)
-        answer = attacker_input(entries, entry_callers, found.step, lambda node: view.describe(node)["function"])
+        certain = found
+        answer = attacker_input(entries, entry_callers, found.step, lambda node: view.describe(node)["function"],
+                                lambda node: self._slow_grade(certain, node) not in UNSURE)
         inside, first = self._slow_borders(found, view)
         shared = bool(found.edges["folded"]) and not first
         if shared:
             found = walk(program, seeds, folded=True)
             inside, first = self._slow_borders(found, view)
         first.sort(key=lambda item: (found.weak[item], item))
+        best = min((self._slow_grade(found, node) for node in first), key=BEST_FIRST.index, default=None)
         outside = {node for node, value in inside.items() if not value}
         ends = [node for node in found.ends if node in outside and not view.data(node)]
         roots = [node for node in outside if not view.data(node) and view.short(node) in ROOTS]
@@ -89,11 +92,27 @@ class SlowAnalyzer(Analyzer):
         return {"functions_walked": sum(not view.data(node) for node in found.step), "edges": dict(sorted(found.edges.items())),
                 "first_callers": [{**view.describe(node), "uncertain_steps": found.weak[node]} for node in first[:10]],
                 "first_caller_count": len(first), "shared_address_only": bool(shared and first), "callers": sorted({view.short(node) for node in first}),
+                "best_edge": best, "possible_callers": None if first else self._slow_possible(program, view, found),
                 "program_starts": len(roots), "ends_without_caller": len(ends), "reached_in": dict(sorted(reaches.items())),
                 "input": {"verdict": answer.verdict, "reason": answer.reason, "entries": answer.entries[:10], "entry_count": len(answer.entries),
-                          "returned_to": answer.returned_to[:10], "local_entries": answer.local[:10]},
+                          "returned_to": answer.returned_to[:10], "local_entries": answer.local[:10], "possible_entries": answer.possible[:10]},
                 "paths": [self._slow_path(view, found, node, kind) for node, kind in targets[:limit]],
                 "paths_found": total, "paths_not_written": max(0, total - limit)}
+
+    def _slow_possible(self, program, view, found):
+        if program is not self.binary:
+            return {"exported": [], "tables": []}
+        exported = sorted((number, symbol) for number, graph in enumerate(program.graphs) for symbol, rva in
+                          graph.store.execute("SELECT symbol,rva FROM export") if (number, rva) in found.step)
+        tables = [node for node in found.ends if view.data(node)]
+        return {"exported": [symbol for _number, symbol in exported[:10]], "tables": [view.describe(node) for node in tables[:10]],
+                "exported_count": len(exported), "table_count": len(tables)}
+
+    @staticmethod
+    def _slow_grade(found, start):
+        items = found.path(start)
+        last = items[-1][1]
+        return grade([*(edge for _node, edge in items[:-1]), *([last] if last in (INLINE, INFERRED, "import") else [])])
 
     @staticmethod
     def _slow_borders(found, view):
@@ -118,10 +137,7 @@ class SlowAnalyzer(Analyzer):
         for node, edge in items:
             steps.append({**view.describe(node), "to_next": edge, "library": view.library(node) if not view.data(node) else None,
                           **({"table": True} if view.data(node) else {})})
-        kinds = [edge for _node, edge in items[:-1]]
         last = items[-1][1]
-        if last in (INLINE, INFERRED, "import"):
-            kinds.append(last)
         steps[-1]["to_next"] = {INLINE: "contains the vulnerable function", INFERRED: "may contain the vulnerable function",
                                 "import": "imports the vulnerable function"}.get(last)
-        return {"starts_at": kind, "weakest_edge": grade(kinds), "steps": steps}
+        return {"starts_at": kind, "weakest_edge": SlowAnalyzer._slow_grade(found, start), "steps": steps}

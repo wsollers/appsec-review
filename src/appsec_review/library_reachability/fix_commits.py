@@ -57,7 +57,7 @@ class FixCommits:
         found: dict[str, dict] = {}
         for commit in row.get("commits", ()):
             for item in commit.get("functions", ()):
-                if item.get("program"):
+                if item.get("program") or state == "only_in_a_program":
                     continue
                 kept = found.setdefault(item["name"], {"name": item["name"], "files": set(), "before": set(), "after": set(), "commits": set()})
                 kept["files"].add(item["file"])

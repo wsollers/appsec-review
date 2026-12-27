@@ -18,6 +18,12 @@ Synced vulnerability feeds (default: <repo>\data\feeds).
 Official library sources as <library>\<version>\ (default: <repo>\data\library-releases).
 .PARAMETER Signatures
 JSON file with more libraries, in the format of signatures.json.
+.PARAMETER DeclaredEntryPoints
+TOML file with [[declared_entry_points.entries]]: functions that receive input from outside.
+.PARAMETER FixCommits
+Other result of refresh-library-fix-commits.ps1 than the one in the repository.
+.PARAMETER ProgramStore
+Whole-program call store. It can only add reachable results.
 .PARAMETER CacheDir
 Reusable intermediate files (default: <repo>\data\caches\library-reachability).
 .PARAMETER Processes
@@ -47,6 +53,9 @@ param(
     [string]$FeedsRoot,
     [string]$Releases,
     [string]$Signatures,
+    [string]$DeclaredEntryPoints,
+    [string]$FixCommits,
+    [string]$ProgramStore,
     [string]$CacheDir,
     [int]$Processes = 0,
     [int]$MemoryGb = 0,
@@ -74,6 +83,9 @@ Options:
   -FeedsRoot <dir>     synced vulnerability feeds (default: <repo>\data\feeds)
   -Releases <dir>      official library sources as <library>\<version>\ (default: <repo>\data\library-releases)
   -Signatures <json>   file with more libraries, in the format of signatures.json
+  -DeclaredEntryPoints <toml>   functions that receive input from outside, as [[declared_entry_points.entries]]
+  -FixCommits <jsonl>  other result of refresh-library-fix-commits.ps1 than the one in the repository
+  -ProgramStore <sqlite>   whole-program call store; it can only add reachable results
   -CacheDir <dir>      reusable intermediate files (default: <repo>\data\caches\library-reachability)
   -Processes <n>       worker processes at most (default: what the host allows, up to 8)
   -MemoryGb <n>        memory of all workers together (default: 4)
@@ -104,7 +116,8 @@ $listed = @($Environment -split ',' | Where-Object { $_ } | ForEach-Object { '--
 if ($Processes) { $listed += @('--processes', "$Processes") }
 if ($MemoryGb) { $listed += @('--memory-gb', "$MemoryGb") }
 $options = [ordered]@{ '--shipped' = $Shipped; '--feeds-root' = $FeedsRoot; '--releases' = $Releases
-    '--signatures' = $Signatures; '--cache-dir' = $CacheDir; '--output-dir' = $OutputDir }
+    '--signatures' = $Signatures; '--declared-entry-points' = $DeclaredEntryPoints; '--fix-commits' = $FixCommits
+    '--program-store' = $ProgramStore; '--cache-dir' = $CacheDir; '--output-dir' = $OutputDir }
 
 if ($Wsl) {
     . (Join-Path (Join-Path $ScriptDir 'lib') 'common.ps1')

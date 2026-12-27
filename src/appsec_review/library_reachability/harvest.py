@@ -195,7 +195,10 @@ def _osv(feeds: Feeds, cve: str, entry: dict) -> None:
                     symbols.add((symbol, row["id"]))
             for span in item.get("ranges") or ():
                 if span.get("type") == "GIT":
-                    commits.update(f"{span.get('repo')}@{event['fixed']}" for event in span.get("events") or () if event.get("fixed"))
+                    # A "fixed" event that was made from a version number is a release, not the fix.
+                    direct = {part["fixed"] for event in (span.get("database_specific") or {}).get("extracted_events") or ()
+                              if event.get("source") == "REFERENCES_COMMIT" for part in event.get("range") or () if part.get("fixed")}
+                    commits.update(f"{span.get('repo')}@{commit}" for commit in direct)
         commits.update(ref["url"] for ref in document.get("references") or () if "/commit/" in str(ref.get("url")))
     entry["osv_symbols"] = [{"name": name, "advisory": advisory} for name, advisory in sorted(symbols)]
     entry["fix_commits"] = sorted(commits)[:16]

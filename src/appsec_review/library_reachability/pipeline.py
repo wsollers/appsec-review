@@ -20,10 +20,10 @@ except ImportError:  # Windows
 
 from appsec_review.runtime.host_sizing import READER_PROCESSES, workers
 
-from . import analysis, callgraph
+from . import analysis, callgraph, entry_points, fix_commits, program_answers
 from .analysis import ROOTS, Context, Task
 from .callgraph import Graph, graph_key, sha256_file
-from .functions import FUNCTION, LIBRARY, code_check, compare_release, load_patterns, vulnerable
+from .functions import FIX_COMMIT, FUNCTION, LIBRARY, code_check, compare_release, compare_with_fix, load_patterns, vulnerable
 from .harvest import Feeds, details, harvest, open_feeds
 from .images import ImageError, archive_symbols
 from .inputs import Gap, RunFacts
@@ -32,14 +32,16 @@ from .linkage import (
     CONTAINS, HEADERS_ONLY, LINKED, MIN_FUNCTIONS, NO_ANSWER, STRING_ONLY, Binary, Instance, Knowledge, Layout, link, provide_versions,
 )
 from .metrics import collect
+from .names import same_function, short
 from .packed import pack
+from .preconditions import load_conditions, unmet
 from .recipe import scan
-from .score import NOT_IN_BINARY, judge, rank, score
+from .score import CANDIDATES_ABSENT, NOT_IN_BINARY, REACHABLE, STATUSES, askable, judge, rank, score, with_program_answer
 from .source_graph import COMPILED_SUFFIXES, READER_VERSION, SOURCE_SUFFIXES, Capture, SourceProgram, build, source_prefix
 from .workers import start as start_worker
 
 SCHEMA = "appsec-review/library-reachability/1"
-ANALYSIS_VERSION = "library-analysis/3"
+ANALYSIS_VERSION = "library-analysis/4"
 MIB = 1024 ** 2
 _BIG_BINARY = 100 * MIB
 # A worker had at most 330 MiB of its own with 74 binaries and 3.6 million functions. This reserves about 500 MiB there.
@@ -60,6 +62,9 @@ class Options:
     signatures: Path | None = None
     patterns: Path | None = None
     releases: Path | None = None
+    fix_commits: Path | None = None  # another file of the refresh than the one in the repository
+    declared: tuple = ()  # the operator's ``DeclaredEntryPoint`` list
+    program_stores: tuple[Path, ...] = ()  # whole-program call stores of the shared reachability core
 
 
 class Steps:
@@ -99,6 +104,11 @@ class _Analysis:
         self.steps = Steps(log)
         self.signatures = load_signatures(options.signatures)
         self.patterns = load_patterns(options.patterns)
+        self.conditions = load_conditions()
+        self.fixes = fix_commits.load(options.fix_commits)
+        if self.fixes.problem:
+            facts.gap("fix_commits_missing", "functions", f"vulnerable functions come only from advisory texts: {self.fixes.problem}")
+        self.declared: dict[str, int] = {}
         self.capture: Capture | None = None
         self.copies: list[Copy] = []
         self.missing: list[dict] = []
@@ -127,6 +137,7 @@ class _Analysis:
             self._inventory()
             self._source_graph()
             self._binary_graphs()
+            self._input_functions()
             self._linkage()
             harvested, facts = self._harvest(feeds)
             rows, traces = self._assess(harvested, facts)
@@ -221,6 +232,17 @@ class _Analysis:
                 for name in graph.meta["gaps"]:
                     self.facts.gap(name, binary.identity, _BINARY_GAPS.get(name.partition(":")[0], "the call tree of this binary has holes"))
             row["items_out"] = len(self.graphs)
+
+    def _input_functions(self) -> None:
+        if not self.options.declared:
+            return
+        with self.steps.step("input_functions") as row:
+            row["items_in"] = len(self.options.declared)
+            found, self.declared = entry_points.resolve(self.options.declared, self.capture, self.source, self.graphs, self.facts.gap)
+            self.facts.entries = [*self.facts.entries, *found]
+            if found:
+                self.facts.gaps = [item for item in self.facts.gaps if item.name != "no_input_functions_recorded"]
+            row["items_out"] = len(found)
 
     def _pool(self, pool: str, function: Callable, items: Sequence, worker_bytes: int, initializer: Callable | None = None,
               arguments: tuple = (), shared_bytes: int = 0) -> Iterator[tuple]:
@@ -412,22 +434,26 @@ class _Analysis:
                     cve = match["cve_id"]
                     key = (cve, copy.identity if copy else instance.identity)
                     if key not in checked:
+                        fix = self.fixes.state(instance.library, cve)
                         named = vulnerable(known[cve], self._exists(instance, copy), self._file_functions(copy),
-                                           [item for item in self.patterns.get(cve, ()) if item["library"] == instance.library])
-                        checked[key] = named, code_check(cve, copy, self.capture, self.patterns, named)
+                                           [item for item in self.patterns.get(cve, ()) if item["library"] == instance.library], fix)
+                        code = code_check(cve, copy, self.capture, self.patterns, named)
+                        if code["state"] == "not_checked":
+                            code = compare_with_fix(fix, copy, self.capture, self._definitions(copy)) or code
+                        checked[key] = named, code
                     named, code = checked[key]
                     if instance.linkage == HEADERS_ONLY and not self._inline_code(instance, named):
                         skipped += 1
                         continue
                     row["items_out"] += named["level"] == FUNCTION
-                    drafts.append((instance, copy, match, named, code, self._task(instance, copy, named)))
+                    drafts.append((instance, copy, match, named, code, self._tasks(instance, copy, named)))
                 if skipped:
                     self.facts.gap("headers_only_not_assessed", f"{instance.library} {instance.version} in {instance.binary}",
                                    f"only headers of it were used; {skipped} CVEs whose function isn't known or isn't in this binary have no row")
-        traces = self._walks({task for *_rest, task in drafts if task is not None})
+        traces = self._walks({task for *_rest, tasks in drafts for task in tasks})
         with self.steps.step("score") as row:
             row["items_in"] = len(drafts)
-            rows = [self._row(draft, binaries, known, traces) for draft in drafts]
+            rows = self._ask_program([self._row(draft, binaries, known, traces) for draft in drafts], copies)
             rows.sort(key=rank)
             row["items_out"] = len(rows)
         return rows, {_task_id(task): trace for task, trace in traces.items()}
@@ -440,9 +466,16 @@ class _Analysis:
                 own |= symbols
         graph = self.graphs.get(instance.binary)
 
+        def member(name: str) -> bool:
+            if self.source is not None and copy is not None:
+                return bool(self._definitions(copy)(name))
+            return graph is not None and instance.linkage in CONTAINS and any(same_function(full, name) for _rva, full in graph.names_like(short(name)))
+
         def exists(name: str) -> bool:
             if name in ROOTS:
                 return False
+            if "::" in name:
+                return member(name)
             if name in own or instance.own_file and instance.linkage in CONTAINS and graph is not None and graph.plain_functions([name]):
                 return True
             if self.source is not None:
@@ -462,7 +495,19 @@ class _Analysis:
         """Whether a header left the vulnerable function in this binary."""
         names = [item["name"] for item in named["functions"]] if named["level"] == FUNCTION else []
         graph = self.graphs[instance.binary]
-        return bool(names) and bool(graph.plain_functions(names) or any(name in graph.inlined(name) for name in names))
+        return any(same_function(full, name) for name in names
+                   for full in (*(text for _rva, text in graph.names_like(short(name))), *graph.inlined(short(name))))
+
+    def _places(self, copy: Copy | None, name: str) -> list[tuple[str, int]]:
+        """Path and line of each definition of a function in one copy."""
+        if copy is None or self.source is None:
+            return []
+        rows = (self.source.describe(number) for number in self.source.named(short(name)))
+        return sorted((row["path"], row["line"]) for row in rows
+                      if row["path"].startswith(copy.root + "/") and row["kind"] == "function" and same_function(row["qualified"], name))
+
+    def _definitions(self, copy: Copy | None) -> Callable[[str], list[str]]:
+        return lambda name: sorted({path for path, _line in self._places(copy, name)})
 
     def _file_functions(self, copy: Copy | None) -> Callable[[str], list[str]]:
         def functions(path: str) -> list[str]:
@@ -472,9 +517,11 @@ class _Analysis:
             return [name for _number, name, _static, at in self.source.in_folder(copy.root) if f"/{at.casefold()}".endswith(wanted)]
         return functions
 
-    def _task(self, instance: Instance, copy: Copy | None, named: Mapping) -> Task | None:
+    def _tasks(self, instance: Instance, copy: Copy | None, named: Mapping) -> tuple[Task, ...]:
+        """What to walk back from. Each candidate of a fix commit gets its own walk, because one of them may be harmless."""
         if instance.linkage == STRING_ONLY:
-            return None
+            return ()
+        candidates = _candidates(named)
         if named["level"] != LIBRARY and named["only_if_called"]:
             functions = named["only_if_called"]
         elif named["level"] != LIBRARY:
@@ -485,10 +532,9 @@ class _Analysis:
             graph = self.graphs.get(instance.binary)
             if instance.provider and graph is not None:
                 functions += (row[0] for row in graph.store.execute("SELECT DISTINCT symbol FROM import WHERE library=? COLLATE NOCASE", (instance.provider,)))
-        if not functions:
-            return None
-        return Task(instance.binary, instance.library, copy.root if copy else "", tuple(sorted(set(functions))), instance.linkage, instance.provider,
-                    tuple(sorted(instance.modules)), self._other_copies(instance), instance.spelling)
+        groups = [(name,) for name in functions] if candidates else [tuple(sorted(set(functions)))] if functions else []
+        return tuple(Task(instance.binary, instance.library, copy.root if copy else "", group, instance.linkage, instance.provider,
+                          tuple(sorted(instance.modules)), self._other_copies(instance), instance.spelling, candidates) for group in groups)
 
     def _other_copies(self, instance: Instance) -> tuple[int, ...]:
         """Modules of the same binary that hold another copy of the library."""
@@ -508,7 +554,7 @@ class _Analysis:
                               | {binary.identity for binary in self.facts.binaries if any(item.is_plugin(binary.name) for item in self.signatures.values())})
             facts_key = _digest(ANALYSIS_VERSION, json.dumps([sorted(self.graph_keys[key] + key for key in self.graph_paths), self.source_key,
                                                            sorted(self.library_names.items()), sorted(context.roots.items()),
-                                                           [[entry.path, entry.line, entry.tag, entry.name] for entry in context.entries],
+                                                           [[entry.path, entry.line, entry.tag, entry.name, entry.binary, entry.rva] for entry in context.entries],
                                                            self.options.max_paths, sorted((key, sorted(value)) for key, value in self.modules.items()),
                                                            sorted(context.library_files)]))
             found: dict[Task, dict] = {}
@@ -545,20 +591,25 @@ class _Analysis:
         return found
 
     def _row(self, draft: tuple, binaries: Mapping[str, Binary], known: Mapping, traces: Mapping[Task, dict]) -> dict:
-        instance, copy, match, named, code, task = draft
+        instance, copy, match, named, code, tasks = draft
         cve = match["cve_id"]
-        trace = traces.get(task) if task is not None else None
         binary = binaries.get(instance.binary)
         release = self.releases.get(copy.identity) if copy else None
         patch = self._patch(cve, copy, release, named)
-        verdict = judge(instance, named, code, trace, shipping=binary is not None and binary.delivery == "delivered", patch=patch,
-                        description=known[cve]["description"])
+        context = {"shipping": binary is not None and binary.delivery == "delivered", "patch": patch, "description": known[cve]["description"],
+                   "condition": unmet(self.conditions.get((instance.library, cve), ()), instance, self.graphs.get(instance.binary))}
+        if tasks and tasks[0].exact:
+            verdict, trace, where, candidates = _best_candidate(instance, named, code, [(task, traces.get(task)) for task in tasks], context)
+        else:
+            task, trace = next(((task, traces.get(task)) for task in tasks), (None, None))
+            verdict, where, candidates = judge(instance, named, code, trace, **context), (trace or {}).get("where", {}), []
+        chosen = next((task for task in tasks if trace is not None and traces.get(task) is trace), None)
         return {"id": f"{cve}:{instance.identity}", "cve_id": cve, "instance_id": instance.identity, "library": instance.library,
                 "version": instance.version, "version_state": instance.version_state, "binary": instance.binary,
                 "binary_role": binary.role if binary else "unknown", "variant": binary.variant if binary else "", "linkage": instance.linkage,
                 **verdict, "score": score(known[cve], self.options.environment), "affected_range": match["range"], "fixed_in": match["fixed_in"],
-                "vulnerable": named, "function_in_binary": (trace or {}).get("where", {}) if named["level"] == FUNCTION else {},
-                "code": code, "patch": patch, "trace_id": _task_id(task) if trace else None,
+                "vulnerable": named, "function_in_binary": where if named["level"] == FUNCTION else {}, "candidate_functions": candidates,
+                "code": code, "patch": patch, "trace_id": _task_id(chosen) if chosen else None,
                 "example_path": _example(trace), "fix_commits": known[cve]["fix_commits"], "published": known[cve]["published"],
                 "description": known[cve]["description"][:2000]}
 
@@ -567,14 +618,28 @@ class _Analysis:
         if copy is None:
             return {"state": "unknown", "reason": "no source of this copy", "mentions_cve": False, "changed_files": []}
         changed = set(release["changed"]) if release else set()
-        touched = sorted({self.source.describe(number)["path"] for item in named["functions"] for number in self.source.named(item["name"])}
-                         & changed) if self.source is not None and changed else []
+        touched = sorted({path for item in named["functions"] for path, _line in self._places(copy, item["name"])} & changed) if changed else []
         return {"state": release["state"], "reason": release["reason"], "mentions_cve": cve in copy.cve_mentions, "changed_files": touched}
+
+    def _ask_program(self, rows: list[dict], copies: Mapping[str, Copy]) -> list[dict]:
+        """The whole-program source analysis may show untrusted input where the call trees can't. It never makes a row better."""
+        if not self.options.program_stores:
+            return rows
+        by_instance = {item.identity: copies.get(item.copy) for item in self.instances}
+        places = {row["id"]: [place for item in row["vulnerable"]["functions"] for place in self._places(by_instance[row["instance_id"]], item["name"])]
+                  for row in rows if askable(row)}
+        try:
+            answers = program_answers.ask(self.options.program_stores, (place for found in places.values() for place in found), self.out,
+                                          lambda phase, done, *_rest: self.steps.log("LIBRARY_PROGRAM_STORE", phase=phase, done=done))
+        except (ImportError, OSError, ValueError, sqlite3.Error) as error:
+            self.facts.gap("program_store_unusable", "input", f"its answers are missing ({type(error).__name__})")
+            return rows
+        return [with_program_answer(row, program_answers.best(answers.get(place) for place in places.get(row["id"], ()))) for row in rows]
 
     # --- results --------------------------------------------------------------------------------------------
 
     def _write(self, feeds: Feeds, harvested: Mapping, rows: Sequence[dict], traces: Mapping[str, dict]) -> dict:
-        used = {row["trace_id"] for row in rows}
+        used = {row["trace_id"] for row in rows} | {item["trace_id"] for row in rows for item in row["candidate_functions"]}
         _lines(self.out / "vulnerabilities.jsonl", rows)
         _lines(self.out / "traces.jsonl", ({"trace_id": key, **trace} for key, trace in sorted(traces.items()) if key in used))
         libraries = self._libraries()
@@ -582,6 +647,7 @@ class _Analysis:
         summary = {
             "schema": SCHEMA, "run_id": self.facts.run_id, "status": "completed_with_gaps" if self.facts.gaps else "completed", "analysis_version": ANALYSIS_VERSION,
             "feeds": feeds.provenance, "environment": dict(self.options.environment),
+            "fix_commits_sha256": self.fixes.header.get("content_sha256"), "declared_input_functions": self.declared,
             "libraries": libraries,
             "instances": [item.as_dict() for item in self.instances if _shown(item)],
             "binaries": [self._binary(binary) for binary in self.facts.binaries],
@@ -589,7 +655,8 @@ class _Analysis:
             "undecided_cves": {f"{library}@{version}": item["undecided"] for (library, version), item in sorted(harvested.items()) if item["undecided"]},
             "scanner_only": scanner,
             "gaps": _unique(self.facts.gaps),
-            "metrics": collect(self.instances, self.copies, libraries, harvested, rows, traces, self.graph_metrics, self.source_metrics, scanner, self.facts),
+            "metrics": collect(self.instances, self.copies, libraries, harvested, rows, traces, self.graph_metrics, self.source_metrics, scanner, self.facts,
+                               self.declared),
             "steps": self.steps.rows,
         }
         text = json.dumps(summary, indent=1, sort_keys=False) + "\n"
@@ -690,7 +757,33 @@ def _digest(*parts: str) -> str:
 
 def _task_id(task: Task) -> str:
     return "trace-" + _digest(task.binary, task.library, task.root, "\n".join(task.functions), task.linkage, task.provider,
-                               repr(task.modules), repr(task.other_copies), task.spelling)[:24]
+                               repr(task.modules), repr(task.other_copies), task.spelling, repr(task.exact))[:24]
+
+
+def _candidates(named: Mapping) -> bool:
+    """Whether the functions are only known from the fix, so that each of them has to be judged alone."""
+    return named["level"] == FUNCTION and not named["only_if_called"] and named["functions"][0].get("basis") == FIX_COMMIT
+
+
+def _best_candidate(instance: Instance, named: Mapping, code: Mapping, walked: Sequence[tuple[Task, dict | None]],
+                    context: Mapping) -> tuple[dict, dict | None, dict, list[dict]]:
+    """The verdict of the most urgent candidate, its trace, where all of them are, and one short row for each."""
+    judged = []
+    for item, (task, trace) in zip(named["functions"], walked, strict=True):
+        details = {**named, "functions": [item]}
+        judged.append((judge(instance, details, code, trace, **context), details, task, trace))
+    first = min(judged, key=lambda item: (STATUSES.index(item[0]["status"]), item[0].get("unknown_because") == CANDIDATES_ABSENT,
+                                          -("low", "medium", "high").index(item[0]["confidence"])))
+    verdict, details, _task, trace = first
+    reached = [item[1]["functions"][0]["name"] for item in judged if item[0]["status"] in REACHABLE]
+    if reached and len(reached) < len(judged):
+        limit = (0, f"the fix changed {len(judged)} functions and a path leads only to {', '.join(reached)}; the fault may be in another one")
+        verdict = judge(instance, details, code, trace, **context, more_limits=(limit,))
+    where = {name: place for *_rest, found in judged for name, place in (found or {}).get("where", {}).items()}
+    rows = [{"name": details["functions"][0]["name"], "where": (found or {}).get("where", {}).get(details["functions"][0]["name"], "unknown"),
+             "status": answer["status"], "unknown_because": answer.get("unknown_because"), "trace_id": _task_id(task) if found else None}
+            for answer, details, task, found in judged]
+    return verdict, trace, where, rows
 
 
 def _example(trace: Mapping | None) -> dict | None:
