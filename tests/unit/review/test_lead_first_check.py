@@ -575,9 +575,10 @@ class _Core:
     """Files with their symbols, and the calls to and from one function, as ``RetrievalCore`` answers them."""
 
     def __init__(self, files: dict[str, list[str]], symbols: list[tuple[str, str, int]], *, callees=(), callers=(),
-                 timeout: str | None = None, records=(), unreadable: str | None = None) -> None:
+                 timeout: str | None = None, records=(), unreadable: str | None = None,
+                 unreadable_path: str | None = None) -> None:
         self.records = [{"name": "", "location": {"path": None}, **record} for record in records]
-        self.unreadable = unreadable
+        self.unreadable, self.unreadable_path = unreadable, unreadable_path
         self.files, self.calls, self.timeout = files, {"callees": callees, "callers": callers}, timeout
         self.symbols = [{"identity": f"{path}#{line}", "name": name, "payload": {"kind": kind},
                          "location": {"path": path, "start_line": line}}
@@ -592,27 +593,31 @@ class _Core:
     def read_source_lines(self, *, identity: str):
         path = identity.split("#")[0]
         self.asked["read"] += 1
-        if self.unreadable:
-            return None, self.unreadable
+        if self.unreadable or path == self.unreadable_path:
+            return None, self.unreadable or "query execution-time budget exceeded"
         return {"location": {"path": path, "file_sha256": "b" * 64}, "lines": self.files[path]}, None
 
-    def _answer(self, name: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    def _answer(self, name: str, rows: list[dict[str, Any]], limit: int, cursor: str | None, *, about: str | None = None
+                ) -> dict[str, Any]:
+        """One page; ``timeout`` names the lookup that never answers, or with ``@`` the page it stops at."""
         self.asked[name] += 1
-        late = name == self.timeout
-        return {"status": "timeout" if late else "ok", "results": [] if late else rows,
-                "pagination": {"next_cursor": None}}
+        first = int(cursor or 0)
+        late = self.timeout in (name, f"{name}:{about}", f"{name}:{about}@{first // limit + 1}")
+        return {"status": "timeout" if late else "ok", "results": [] if late else rows[first:first + limit],
+                "pagination": {"next_cursor": str(first + limit) if not late and first + limit < len(rows) else None}}
 
     def find(self, *, limit: int, cursor: str | None, kind=None, path=None, name=None, identity=None, indexes=()):
         self.asked[f"find:{kind}"] += 1
         return self._answer("find", [row for row in (*self.symbols, *self.records)
                                      if kind in (None, row.get("kind", "symbol")) and path in (None, row["location"]["path"])
-                                     and name in (None, row["name"]) and identity in (None, row["identity"])])
+                                     and name in (None, row["name"]) and identity in (None, row["identity"])],
+                            limit, cursor, about=path or name or identity)
 
     def query_code_graph(self, *, mode: str, subject: str, limit: int, cursor: str | None):
         rows = [{"identity": f"{path}#{line}-{callee}", "location": {"path": path, "start_line": line},
                  "payload": {"result": {"callee": {"display": callee}, "caller": {"display": "caller"}}}}
                 for callee, path, line in self.calls[mode]]
-        return self._answer(mode, rows if subject == "src/a.c#1" else [])
+        return self._answer(mode, rows if subject.startswith("src/a.c#") else [], limit, cursor)
 
 
 def _second_look(core: _Core, **bounds: int) -> Look:
@@ -683,6 +688,55 @@ def test_a_caller_lookup_out_of_time_is_not_reported_as_no_callers() -> None:
     assert core.asked["callers"] == 2
     assert _second_look(_Core(files, [("copy", "src/a.c", 1)])).not_shown == (
         "call sites of the enclosing function: none in the accepted code graph",)
+
+
+@pytest.mark.parametrize("failure, notes", [
+    ({"timeout": "find:src/a.c"},
+     ("called functions and callers: lookup unanswered for the enclosing function, the lookup ran out of time",)),
+    ({"timeout": "find:step"}, ("called functions: 1 with lookup unanswered (step)",)),
+    ({"timeout": "find:Known"}, ("types: 1 with lookup unanswered (Known)",)),
+    ({"unreadable_path": "src/step.c"}, ("called functions: 1 whose source could not be read (step)",)),
+    ({"unreadable_path": "src/a.h"}, ("types: 1 whose source could not be read (Known)",)),
+    ({}, ())], ids=["function", "definition", "type", "definition-source", "type-source", "none"])
+def test_a_failed_lookup_reaches_the_model_as_unanswered_and_never_as_nothing_there(failure, notes) -> None:
+    core = _Core({"src/a.c": ["void copy(struct Known *k) {", "    step(k);", "    k->n = 9;", "}"],
+                  "src/step.c": ["void step(struct Known *k) { k->n++; }"],
+                  "src/b.c": ["int main(void) {", "    copy(0);", "}"],
+                  "src/a.h": ["struct Known {", "    int n;", "};"]},
+                 [("copy", "src/a.c", 1), ("step", "src/step.c", 1), ("Known", "src/a.h", 1)],
+                 callees=[("step", "src/a.c", 2)], callers=[("copy", "src/b.c", 2)], **failure)
+    seen: list[dict[str, Any]] = []
+    model = _Model(lambda _lead_id, stage: "needs_more_context" if stage == "first_look" else "looks_real")
+
+    def infer(request: Any, *, timeout_seconds: int) -> ModelResult:
+        seen.append(request.task_input["findings"][0])
+        return model(request, timeout_seconds=timeout_seconds)
+
+    _run([_lead("src/a.c#lead", path="src/a.c", line=3)], infer,
+         sources=AcceptedLookSources(core, settings=FirstCheckSettings(True), job_id="test"))
+
+    assert len(seen) == 2 and tuple(seen[1].get("not_shown", ())) == notes
+
+
+def test_a_function_behind_thousands_of_symbols_is_found_and_a_list_cut_short_is_named() -> None:
+    source = [f"void step{number}(void) {{ }}" for number in range(1, 2_301)]
+    files = {"src/a.c": [*source, "void copy(char *to) {", "    to[9] = 1;", "}"],
+             "src/b.c": ["int main(void) {", "    copy(0);", "}"]}
+    symbols = [*((f"step{at}", "src/a.c", at) for at in range(1, 2_301)), ("copy", "src/a.c", 2_301)]
+    lead = _lead("src/a.c#lead", path="src/a.c", line=2_302)
+
+    def look(symbols: list[tuple[str, str, int]], timeout: str | None = None) -> Look:
+        core = _Core(files, symbols, callers=[("copy", "src/b.c", 2)], timeout=timeout)
+        return AcceptedLookSources(core, settings=FirstCheckSettings(True), job_id="test").second_look(lead)
+
+    assert [(block.kind, block.path) for block in look(symbols).blocks[1:]] == [("caller", "src/b.c")]
+    assert look(symbols).not_shown == ()
+    assert look(symbols, "find:src/a.c@24").not_shown == (
+        "called functions and callers: lookup unanswered for the enclosing function, the lookup ran out of time",)
+    early = look(symbols[::-1], "find:src/a.c@2")       # found before the lookup stopped
+    assert [block.kind for block in early.blocks[1:]] == ["caller"]
+    assert early.not_shown == tuple(f"{label}: the list is incomplete, the lookup ran out of time"
+                                    for label in ("called functions", "call sites of the enclosing function"))
 
 
 def test_second_look_reaches_the_source_and_an_unreadable_one_is_unchecked_not_undecided() -> None:
