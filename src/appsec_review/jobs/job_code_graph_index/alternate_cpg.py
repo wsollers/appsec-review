@@ -52,6 +52,7 @@ from appsec_review.graph.correlate import (
     normalize_sarif_path,
 )
 from appsec_review.jobs.artifacts import TREE_SITTER_ACCEPTANCE
+from appsec_review.jobs.job_code_graph_index.build_membership import NOT_COMPILED
 from appsec_review.jobs.job_code_graph_index.cpg_spill import (
     BucketSpill,
     LoggedList,
@@ -485,6 +486,10 @@ _ENTRYPOINT_NAME_RE = re.compile(
     r"^(?:handle|on|serve|dispatch|process|route|api_|endpoint_)[A-Za-z0-9_]*|"
     r"[A-Za-z0-9_]*(?:Handler|Endpoint|Action|Controller|Route|View|Webhook)$)"
 )
+# Names a C or C++ runtime or operating system calls by itself.
+_CPP_PROGRAM_ENTRY_NAMES = frozenset({
+    "main", "wmain", "_tmain", "WinMain", "wWinMain", "_tWinMain", "DllMain", "DriverEntry",
+})
 _ENTRYPOINT_PATH_RE = re.compile(
     r"(?:^|/)(?:routes?|controllers?|handlers?|views?|endpoints?|api|cmd|web|http|rpc|server)(?:/|_|\.|$)",
     re.IGNORECASE,
@@ -942,10 +947,19 @@ def is_syntactic_entrypoint(
     qualified_name: str = "",
     path: str = "",
     decorators_or_text: str = "",
+    language: str = "",
 ) -> bool:
+    """Whether the declaration alone makes this function an entry point.
+
+    A C or C++ function name says nothing about its callers: ``OpenAction`` or ``MapView`` is as often
+    editor or UI code. There only a program entry name counts. Server handlers get the mark from the
+    entry point facts of ``syntactic_models``, which require server evidence in the source.
+    """
     simple = _simple_symbol(name)
     if not simple:
         return False
+    if canonical_cpg_language(language) == "cpp":
+        return simple in _CPP_PROGRAM_ENTRY_NAMES and "::" not in qualified_name.removeprefix("::")
     if _ENTRYPOINT_NAME_RE.search(simple):
         return True
     if qualified_name and _ENTRYPOINT_NAME_RE.search(qualified_name):
@@ -1482,7 +1496,7 @@ def synthesize_alternate_cpg(
                     existing["qualified_name"] = qname
                     if not boundary and existing_id not in fns_by_lang_qname[(lang, qname)]:
                         fns_by_lang_qname[(lang, qname)].append(existing_id)
-                if not boundary and node_kind == "function" and is_syntactic_entrypoint(simple, qname, norm_path, decorators_text):
+                if not boundary and node_kind == "function" and is_syntactic_entrypoint(simple, qname, norm_path, decorators_text, lang):
                     existing["is_entrypoint"] = True
                     if "syntactic_entrypoint" not in existing["entrypoint_sources"]:
                         existing["entrypoint_sources"] = sorted(
@@ -1516,7 +1530,7 @@ def synthesize_alternate_cpg(
         ep_flag = (
             not boundary
             and node_kind == "function"
-            and is_syntactic_entrypoint(simple, qname, norm_path, decorators_text)
+            and is_syntactic_entrypoint(simple, qname, norm_path, decorators_text, lang)
         )
         node = {
             "schema": ALTERNATE_CPG_SCHEMA,
@@ -2543,6 +2557,7 @@ def synthesize_alternate_cpg(
 
     semantic_sink_locs: dict[tuple[str, str], set[int]] = defaultdict(set)
     handled_calls: set[str] = set()
+    not_compiled_entries: set[str] = set()
     for fact in codeql_facts:
         _release()
         if not isinstance(fact, Mapping):
@@ -2570,6 +2585,11 @@ def synthesize_alternate_cpg(
         if kind == "entry_point" and fpath != "unknown":
             if not _first_party(fpath):
                 continue
+            ep_id = _cpg_digest("cpg:ep", {"path": fpath, "line": sline, "name": str(fact.get("name") or "entry")})
+            if result_blk.get("build_membership") == NOT_COMPILED:
+                not_compiled_entries.add(ep_id)
+                continue
+            ep_source = "codeql_entry_point" if fact_producer == "codeql" else "syntactic_model_entry_point"
             ep_owner = result_blk.get("enclosing_function") if isinstance(result_blk.get("enclosing_function"), Mapping) else {}
             enc_fn = external_id_to_fn.get(str(ep_owner.get("symbol") or ""))
             if enc_fn is None:
@@ -2589,10 +2609,10 @@ def synthesize_alternate_cpg(
                     evidence=fact_evidence,
                 )
             sclass_ep = str(result_blk.get("source_class") or payload.get("source_class") or "")
-            ep_id = _cpg_digest("cpg:ep", {"path": fpath, "line": sline, "name": str(fact.get("name") or "entry")})
             if ep_id in nodes_by_id:
                 ex_ep = nodes_by_id[ep_id]
                 ex_ep["producers"] = sorted({*ex_ep["producers"], fact_producer})
+                ex_ep["entrypoint_sources"] = sorted({*ex_ep["entrypoint_sources"], ep_source})
                 ex_ep["resolution_tier"] = _merge_tier(ex_ep["producers"])
                 if not ex_ep.get("location") and fact_loc_clean:
                     ex_ep["location"] = fact_loc_clean
@@ -2639,7 +2659,7 @@ def synthesize_alternate_cpg(
                     "defs": [],
                     "uses": [],
                     "is_entrypoint": True,
-                    "entrypoint_sources": ["codeql_entry_point"],
+                    "entrypoint_sources": [ep_source],
                     "sink_class": None,
                     "resolution_tier": _merge_tier([fact_producer]),
                     "producers": [fact_producer],
@@ -2649,7 +2669,7 @@ def synthesize_alternate_cpg(
             if enc_fn:
                 fn_n = nodes_by_id[enc_fn]
                 fn_n["is_entrypoint"] = True
-                fn_n["entrypoint_sources"] = sorted({*fn_n["entrypoint_sources"], "codeql_entry_point"})
+                fn_n["entrypoint_sources"] = sorted({*fn_n["entrypoint_sources"], ep_source})
                 _add_edge(
                     edge_kind="ENTRYPOINT_TO_FN",
                     source_id=ep_id,
@@ -2911,6 +2931,10 @@ def synthesize_alternate_cpg(
                     gaps.append(f"dataflow_unmapped_step: {fid}:{step.get('n')}")
                     prev_fn = None
 
+    not_compiled = sum(1 for ep_id in not_compiled_entries if ep_id not in nodes_by_id)
+    if not_compiled:
+        gaps.append(f"alternate_cpg_entry_points_not_compiled: {not_compiled} tree-sitter entry point(s) in files "
+                    "no scope's build compiled are not entry points of this graph")
     if consume_inputs and isinstance(codeql_facts, list):
         codeql_facts.clear()
 
@@ -3875,6 +3899,12 @@ class Candidates(dict[str, str]):
         return list(itertools.islice(self, count))
 
 
+def _entry_evidence_rank(node: Mapping[str, Any]) -> int:
+    """0 for an entry point CodeQL reports, 1 for other source evidence, 2 for a name match alone."""
+    sources = {*(node.get("entrypoint_sources") or ())} - {"syntactic_entrypoint"}
+    return 0 if "codeql_entry_point" in sources else 1 if sources else 2
+
+
 class _MappingCpgView:
     """What the traversals below read, over an in-memory CPG document.
 
@@ -3883,9 +3913,13 @@ class _MappingCpgView:
     every later sort is stable and leaves ties in that order.
     """
 
+    # The build's path search takes entry points with source evidence before those known by name only.
+    evidence_first = False
+
     def __init__(self, cpg: Mapping[str, Any], check_deadline: Callable[[], None] | None = None) -> None:
         self.nodes: Mapping[str, Mapping[str, Any]] = {
             str(n["node_id"]): n for n in cpg.get("nodes", ()) if isinstance(n, Mapping)}
+        self._entry_ranks = {nid: _entry_evidence_rank(n) for nid, n in self.nodes.items() if n.get("is_entrypoint")}
         self._order = sorted(self.nodes, key=lambda nid: _location_order(nid, self.nodes[nid]))
         self._rank = {nid: rank for rank, nid in enumerate(self._order)}
         self._cpg_edges = cpg.get("edges", ())
@@ -3925,6 +3959,8 @@ class _MappingCpgView:
                 node_language = str(node.get("language") or "unknown")
                 if language is None or node_language == language:
                     found[nid] = node_language
+        if entrypoint_only and self.evidence_first:
+            return Candidates(sorted(found.items(), key=lambda item: self._entry_ranks[item[0]]))
         return found
 
     def slice_seeds(self, *, criterion_node_id: str | None, path: str | None, line: int | None,
@@ -4056,9 +4092,13 @@ class _SpilledCpgView(_MappingCpgView):
 
     def __init__(self, nodes: SortedRecords, edges: SortedRecords, tiers: dict[str, int]) -> None:
         self.nodes: dict[str, _PathNode] = {}
+        self._entry_ranks = {}
         for node_id, _handle, raw in nodes.raw_items():
             if not node_id.startswith("cpg:blk:"):
-                self.nodes[node_id] = _PathNode(decode_record(raw), len(self.nodes))
+                node = decode_record(raw)
+                self.nodes[node_id] = _PathNode(node, len(self.nodes))
+                if node["is_entrypoint"]:
+                    self._entry_ranks[node_id] = _entry_evidence_rank(node)
         self._order = sorted(self.nodes, key=lambda nid: _location_order(nid, self.nodes[nid]))
         ends = array("I"), array("I")
         handles = array("Q")
@@ -4464,12 +4504,14 @@ def find_interprocedural_paths(
     """Deterministic, cycle-safe bounded inter-procedural call+dataflow path finder.
 
     ``wide`` lets a search without a source or sink that exceeded its budget continue in groups of
-    starts (:func:`widen_path_chains`). Interactive lookups keep the single budget.
+    starts (:func:`widen_path_chains`), and takes starts with source evidence before those known by
+    name only. Interactive lookups keep the single budget and location order.
     """
     if view is None:
         view = _MappingCpgView(cpg, check_deadline)
     if wide and (source, sink, sink_class, language, check_deadline) != (None,) * 5:
         raise ValueError("a wide path search covers the whole program")
+    view.evidence_first = wide
     stats = diagnostics if diagnostics is not None else {}
     chains = interprocedural_path_chains(
         view, source=source, sink=sink, sink_class=sink_class, entrypoint_only=entrypoint_only,

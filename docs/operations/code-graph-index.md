@@ -151,6 +151,21 @@ primary graph's admissibility rules (T-5098/T-5099).
   dispositions, retaining a typed summary read receipt alongside shard and CFG receipts. Missing or
   malformed acceptance metadata fails; a valid scope without CFG artifacts remains a named
   `tree_sitter_cfg_unavailable` coverage gap.
+- A function is an entry point (`is_entrypoint`) when an entry point fact, a CodeQL source or route
+  signal lies in it, or when its declaration says so. For C and C++ only the names a runtime or the
+  operating system calls count as such a declaration (`main`, `wmain`, `WinMain`, `wWinMain`,
+  `DllMain`, `DriverEntry`), outside any class or namespace. A name such as `OpenAction` or `MapView`
+  is as often editor or UI code. HTTP handlers get the mark from the tree-sitter entry point facts,
+  which require server evidence in the source. Other languages keep their framework name conventions.
+  `entrypoint_sources` names the evidence: `codeql_entry_point`, `syntactic_model_entry_point`,
+  a route signal or `syntactic_entrypoint` (name or decorator only).
+- A tree-sitter entry point in a file no build compiled (`build_membership: not_compiled`) marks
+  nothing here unless another scope's build compiled that file. The gap
+  `alternate_cpg_entry_points_not_compiled` counts them; the facts stay in the primary graph.
+- The stored path search starts at functions CodeQL reports as entry points, then at those with other
+  source evidence, then at name matches. It follows calls and flows forward from the start, so data a
+  reading function returns to its caller gives no path from the reading function. Interactive
+  `query_call_paths` lookups keep location order.
 - clangd variable symbols stay non-call symbols. `REFERENCES` stays a reference; only `CALLS`
   contributes invocation reachability, and each available occurrence keeps its producer location.
   Missing occurrences, unresolved overloads and ambiguous enclosing/guard contexts are gaps.
