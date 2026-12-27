@@ -35,6 +35,7 @@ from appsec_review.indexing.products_base import AcceptedShards
 from appsec_review.indexing.sast import (
     RULE_VERSION as CORRELATION_RULE, LeadAuditError, build_scanner_correlation,
 )
+from appsec_review.process_launch import PROCESS_LAUNCHES
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 from appsec_review.retrieval.observations import (
     RECORD_KIND_FINDING, RECORD_KIND_SUMMARY, SEVERITY_ORDER, SEVERITY_RULE, classify, normalize_reported_severity,
@@ -470,11 +471,7 @@ _FORMAT_SINK_CALLS: frozenset[str] = frozenset({
     "snscanf", "snwscanf", "_sntscanf", "err", "errx", "warn", "warnx", "verr", "verrx",
     "vwarn", "vwarnx",
 })
-_COMMAND_SINK_CALLS: frozenset[str] = frozenset({
-    "system", "_wsystem", "_tsystem", "popen", "_popen", "_wpopen", "_tpopen",
-    "execl", "execlp", "execle", "execv", "execvp", "execvpe",
-    "shellexecute", "shellexecutea", "shellexecutew", "winexec",
-})
+_COMMAND_SINK_CALLS: frozenset[str] = frozenset(name.lower() for name in PROCESS_LAUNCHES)
 _MEMORY_COPY_SINK_CALLS: frozenset[str] = frozenset({
     "memcpy", "memmove", "bcopy", "wmemcpy", "wmemmove", "copymemory", "rtlcopymemory",
     "strcpy", "strcpya", "strcpyw", "wcscpy", "_tcscpy", "_mbscpy", "strcpua",

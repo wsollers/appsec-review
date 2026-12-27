@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections.abc import Callable
 import re
 
+from appsec_review.process_launch import WINDOWS_PROCESS_LAUNCHES
+
 _SCRIPTS = frozenset({"javascript", "php", "python", "ruby"})
 _DATABASE = frozenset({
     "database", "db", "dbh", "jdbc", "mysql", "mysqli", "odbc", "oracle", "pdo", "pgsql", "postgres", "postgresql",
@@ -97,6 +99,7 @@ _CERTAIN: tuple[tuple[str, re.Pattern[str]], ...] = (
 _WITH_EVIDENCE: tuple[tuple[str, re.Pattern[str], Callable[[str, str], bool]], ...] = (
     ("command_injection", _names("system|popen|execv|execve|execvp|execvpe|execl|execle|execlp", re.IGNORECASE),
      lambda callee, language: _is_c_function(callee, language) and (language == "php" or _last(callee).islower())),
+    ("command_injection", _names("|".join(sorted(WINDOWS_PROCESS_LAUNCHES))), _is_c_function),
     ("command_injection", _names("start", re.IGNORECASE), _is_process),
     ("command_injection", _names("Command::new", re.IGNORECASE), _in("rust")),
     ("sql_injection", _names("executeQuery|executeUpdate"), _in("java")),

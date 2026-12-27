@@ -22,6 +22,8 @@ from functools import lru_cache
 import re
 from typing import Mapping, Sequence
 
+from appsec_review.process_launch import PROCESS_LAUNCHES
+
 
 LANGUAGE = "c-cpp"
 RECOGNISER_VERSION = "c-cpp-source-subjects/1"
@@ -64,10 +66,7 @@ _ENTRY_CALLS = frozenset({
     "scanf", "fscanf", "sscanf", "getchar", "fgetc", "getc", "getenv", "secure_getenv", "accept", "accept4",
     "SSL_read", "zmq_recv",
 })
-_COMMAND_CALLS = frozenset({
-    "popen", "system", "execl", "execlp", "execle", "execv", "execvp", "execvpe", "execve", "posix_spawn",
-    "posix_spawnp", "ShellExecuteA", "ShellExecuteW", "CreateProcessA", "CreateProcessW", "_popen", "_wsystem",
-})
+_COMMAND_CALLS = frozenset(PROCESS_LAUNCHES)
 # Format-string argument position of each printf-family function.
 _FORMAT_POSITION = {
     "printf": 0, "vprintf": 0, "wprintf": 0, "fprintf": 1, "vfprintf": 1, "fwprintf": 1, "dprintf": 1,

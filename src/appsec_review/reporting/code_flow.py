@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Mapping, Sequence
 
+from appsec_review.process_launch import PROCESS_LAUNCHES
 from appsec_review.reporting.model import (
     FlowDiagram,
     FlowEdge,
@@ -82,7 +83,7 @@ _GUARD_HINT_RE = re.compile(
     r"(?:<=|>=|==|!=|<|>)"
 )
 _SINK_HINT_RE = re.compile(
-    r"\b(?:popen|system|execl|execle|execlp|execv|execve|execvp|ShellExecute|CreateProcess|"
+    r"\b(?:" + "|".join(sorted(PROCESS_LAUNCHES)) + r"|"
     r"fprintf|printf|sprintf|snprintf|vprintf|vfprintf|vsprintf|vsnprintf|syslog|"
     r"memcpy|memmove|strcpy|strncpy|strcat|strncat|gets|"
     r"malloc|calloc|realloc|free|delete|"

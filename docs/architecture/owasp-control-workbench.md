@@ -177,7 +177,7 @@ parenthesis); macro bodies, K&R definitions and unbalanced braces are named scan
 | Family | Recognised in a function | Controls |
 |---|---|---|
 | `c_input_entry/1` | `recv`/`read`/`fgets`/`fread`/`getenv`/`argv[...]` and the other input calls | `V1.3.3`, `V2.2.1` |
-| `c_command_sink/1` | `popen`/`system`/`exec*`/`posix_spawn` | `V1.2.5` |
+| `c_command_sink/1` | `popen`/`system`/`exec*`/`posix_spawn` and the Windows launches (`CreateProcess`, `ShellExecute`, `WinExec`, ...) | `V1.2.5` |
 | `c_format_sink/1` | printf-family call whose format argument is not a literal | `V1.3.10` |
 | `c_copy_sink/1` | `strcpy`/`strcat`/`sprintf`/`memcpy`/`memmove`-family copies | `V1.4.1` |
 | `c_allocation_size/1` | `malloc`/`calloc`/`realloc`/`alloca`/`new[]` with a computed size | `V1.4.2` |

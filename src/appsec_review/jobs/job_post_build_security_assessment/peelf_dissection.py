@@ -77,6 +77,13 @@ DANGEROUS_SINK_IMPORTS: tuple[str, ...] = (
     "WSARecv",
     "SSL_CTX_set_cipher_list",
     "EVP_MD5",
+    "ShellExecuteExA",
+    "ShellExecuteExW",
+    "CreateProcessAsUserA",
+    "CreateProcessAsUserW",
+    "CreateProcessWithLogonW",
+    "CreateProcessWithTokenW",
+    "WinExec",
 )
 
 _SKIP_BOILERPLATE_SYMBOLS = frozenset({

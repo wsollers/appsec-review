@@ -103,8 +103,8 @@ C_PROCEDURE_FIELDS: tuple[Mapping[str, Any], ...] = (
         c.COMMAND_SINK,
         invariant="The named function's operating-system command call cannot carry client-influenced text "
                   "into command structure.",
-        subject_scope="One complete function containing popen/system/exec*-family or posix_spawn calls; not "
-                      "every process launch in the component.",
+        subject_scope="One complete function containing popen/system/exec*-family, posix_spawn or Windows "
+                      "CreateProcess/ShellExecute/WinExec calls; not every process launch in the component.",
         prerequisites=_INPUT_PREREQUISITES,
         questions=_INPUT_QUESTIONS + (
             "Is the command built from a literal and an exec*-style argument vector, or by formatting client "

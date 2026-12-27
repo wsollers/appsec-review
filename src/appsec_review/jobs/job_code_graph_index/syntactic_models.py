@@ -46,6 +46,7 @@ from appsec_review.jobs.job_code_graph_index.build_membership import (
     file_membership,
     membership_gaps,
 )
+from appsec_review.process_launch import PROCESS_LAUNCHES, launch_family
 from appsec_review.retrieval.model import (
     EntityKind,
     EntityRecord,
@@ -176,19 +177,7 @@ _CPP_MEMORY_SINKS: Mapping[str, tuple[int, str, str, tuple[int, ...]]] = {
 }
 
 _CPP_EXEC_SINKS: Mapping[str, tuple[int, str]] = {
-    "system": (0, "cpp.sink.api.system"),
-    "popen": (0, "cpp.sink.api.popen"),
-    "_popen": (0, "cpp.sink.api.popen"),
-    "execl": (0, "cpp.sink.api.execl"),
-    "execle": (0, "cpp.sink.api.execle"),
-    "execlp": (0, "cpp.sink.api.execlp"),
-    "execv": (0, "cpp.sink.api.execv"),
-    "execve": (0, "cpp.sink.api.execve"),
-    "execvp": (0, "cpp.sink.api.execvp"),
-    "execvpe": (0, "cpp.sink.api.execvpe"),
-    "fexecve": (1, "cpp.sink.api.fexecve"),
-    "posix_spawn": (1, "cpp.sink.api.posix_spawn"),
-    "posix_spawnp": (1, "cpp.sink.api.posix_spawnp"),
+    name: (position, f"cpp.sink.api.{launch_family(name)}") for name, position in PROCESS_LAUNCHES.items()
 }
 
 _CPP_32BIT_TYPE_RE = re.compile(

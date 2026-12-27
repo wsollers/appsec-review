@@ -18,6 +18,7 @@ import re
 from typing import Any, Literal, Mapping, Sequence
 
 from appsec_review.jobs.engineering_contracts import DETAILED_FINDING_REPORT_SCHEMA
+from appsec_review.process_launch import PROCESS_LAUNCHES
 from appsec_review.reporting.code_flow import (
     _SourceIndex,
     build_dossier_flow_diagram,
@@ -105,7 +106,7 @@ _INTER_EDGE_KINDS = frozenset({"CALLS", "REFERENCES", "FN_TO_SINK", "ENTRYPOINT_
 _INTRA_EDGE_KINDS = frozenset({"CFG", "FLOWS_TO", "GUARDS", "DEF_USE", "TAINT_STEP"})
 _SINK_CALLEE_HINTS = frozenset({
     "memcpy", "memmove", "strcpy", "strncpy", "strcat", "sprintf", "vsprintf",
-    "system", "popen", "execve", "execl", "execvp", "fopen", "open", "eval",
+    *(name.lower() for name in PROCESS_LAUNCHES), "fopen", "open", "eval",
     "query", "execute", "raw", "deserialize", "loads", "unmarshal", "free",
 })
 _GUARD_CALLEE_HINTS = frozenset({
