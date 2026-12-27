@@ -4,11 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import closing
+import ctypes
 import json
 import os
 from pathlib import Path
 import signal
 import stat
+import subprocess
+import sys
+import traceback
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,12 +20,14 @@ from dagster._core.events import DagsterEvent, DagsterEventType, StepFailureData
 from dagster._utils.error import SerializableErrorInfo
 import pytest
 
+import appsec_review
 from appsec_review.config import AppConfig, load_config
 from appsec_review.interchange import GAP_SCHEMA, ProducerStatus
 from appsec_review.orchestration.dagster import fail_fast
 from appsec_review.orchestration.dagster.adapter import _dagster_oom_guard_flags, _pool_for
 from appsec_review.orchestration.dagster.fail_fast import SafetyExecutor, _executor_settings
 from appsec_review.retrieval.index import INDEX_SCHEMA, MANIFEST_SCHEMA
+from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import (
     Artifact,
     Job,
@@ -49,6 +55,7 @@ from appsec_review.runtime.oom_guard import (
     REDUCED_CONCURRENCY_ENV,
     in_isolated_worker,
     quiesce_for_retry,
+    run_in_isolated_worker,
     sample_memory_telemetry,
 )
 from appsec_review.signing.core import SignatureVerificationError
@@ -208,6 +215,62 @@ def test_memory_telemetry_and_quiesce_pressure_polling(tmp_path: Path) -> None:
     assert not (cleanup_dir / ".building-links.sqlite").exists()
     assert not (cleanup_dir / "partial.json.tmp").exists()
     assert preserved_file.is_file()
+
+
+_COUNT_C_HEAPS = """
+import ctypes, os, sys, threading
+from pathlib import Path
+from appsec_review.runtime.oom_guard import retry_environment_overrides, run_in_isolated_worker
+
+folder = Path(sys.argv[1])
+
+def heaps():
+    libc = ctypes.CDLL(None)
+    libc.malloc.restype = libc.fopen.restype = ctypes.c_void_p
+    together = threading.Barrier(12)
+    def allocate():
+        together.wait()
+        libc.malloc(ctypes.c_size_t(4096))
+        together.wait()
+    threads = [threading.Thread(target=allocate) for _ in range(12)]
+    [thread.start() for thread in threads]
+    [thread.join() for thread in threads]
+    stream = ctypes.c_void_p(libc.fopen(os.fsencode(folder / "heaps.xml"), b"w"))
+    libc.malloc_info(0, stream)
+    libc.fclose(stream)
+    return (folder / "heaps.xml").read_text().count("<heap nr=")
+
+for overrides in (retry_environment_overrides(folder / "sqlite"), {}):
+    print(run_in_isolated_worker(heaps, scratch_root=folder / "scratch", env_overrides=overrides,
+                                 start_method="fork")[1])
+"""
+
+
+def test_the_retry_worker_really_gets_the_smaller_number_of_c_heaps(tmp_path: Path) -> None:
+    if not hasattr(ctypes.CDLL(None), "malloc_info"):
+        pytest.skip("needs the GNU C library")
+    environment = {key: value for key, value in os.environ.items() if key != "MALLOC_ARENA_MAX"}
+    # A fresh process, because heaps of earlier threads are inherited by a fork.
+    done = subprocess.run(
+        [sys.executable, "-c", _COUNT_C_HEAPS, str(tmp_path)], capture_output=True, text=True, timeout=60,
+        env={**environment, "PYTHONPATH": str(Path(appsec_review.__file__).parents[1])})
+    assert done.returncode == 0, done.stderr
+    retry, normal = map(int, done.stdout.split())
+    assert retry == 2 < normal
+
+
+def test_a_fail_closed_error_still_shows_where_the_worker_failed(tmp_path: Path) -> None:
+    def lane() -> None:
+        try:
+            {}["lost_key"]
+        except KeyError as exc:
+            raise IntegrityError("review execution contract failed: KeyError") from exc
+
+    with pytest.raises(IntegrityError) as caught:
+        run_in_isolated_worker(lane, scratch_root=tmp_path, start_method="fork")
+
+    shown = "".join(traceback.format_exception(caught.value))
+    assert '{}["lost_key"]' in shown and "KeyError: 'lost_key'" in shown
 
 
 def test_single_sigkill_traps_quiesces_and_retries_at_reduced_concurrency(

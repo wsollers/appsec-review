@@ -127,6 +127,7 @@ from appsec_review.review.warrants import PredicateWarrant, WARRANT_RULE_VERSION
 from appsec_review.runtime import Artifact, DispatchClass, Job, TargetAccess, Unit, UnitExecutor
 from appsec_review.runtime.artifacts import unit_step_dir
 from appsec_review.runtime.capacity import Slots, model_slots
+from appsec_review.runtime.oom_guard import in_isolated_worker, limit_malloc_arenas
 from appsec_review.runtime.units import UnitContext
 from appsec_review.runtime.work_accounting import WorkAccountingError, account, unfinished_gap
 from appsec_review.storage import atomic_json, bounded_file_lock, file_sha256
@@ -1413,6 +1414,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             )
 
         def handler(unit: UnitContext) -> Mapping[str, Any]:
+            if in_isolated_worker():
+                # A lane runs dozens of threads that each spend most of their time waiting for an answer.
+                limit_malloc_arenas(2)
             run_root = unit.job.run_root
             settings = _settings(unit)
             packages_doc = _read(run_root, unit.output(f"packages.assemble_{lane.value}_packages")["artifact"])
