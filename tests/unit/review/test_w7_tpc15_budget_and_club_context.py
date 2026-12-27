@@ -11,6 +11,8 @@ import threading
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from appsec_review.inference import ModelResult
 from appsec_review.jobs.job_independent_review_club.coordination import ClubCoordinationStore
 from appsec_review.jobs.job_independent_review_club.manager import (
@@ -1332,3 +1334,22 @@ def test_club_manager_wires_inline_doc_drift_owasp_gaps_and_steals_straggler_bat
         assert audit_sast_blind_read_view(r_in) == ()
         assert r_in.get("module_doc_drift_facts")
         assert r_in.get("module_owasp_control_gaps")
+
+
+@pytest.mark.parametrize("path_kind, start", [
+    (None, "caller"), ("calls", "caller"), ("returns_first", "path_start"), ("unproven_flow", "path_start")])
+def test_only_a_path_of_calls_names_a_caller(path_kind: str | None, start: str) -> None:
+    core = _CountingBlindTestCore()
+    hop = {"step_index": 0, "source_name": "collect", "target_name": "render", "edge_kind": "TAINT_STEP",
+           "flow_direction": "return"}
+    core.query_code_graph = lambda **_: {"status": "ok", "results": []}  # type: ignore[method-assign]
+    core.query_call_paths = lambda **_: {"status": "ok", "results": [  # type: ignore[method-assign]
+        {"source_name": "collect", "sink_name": "render", "hops": [hop], **({"path_kind": path_kind} if path_kind else {})}]}
+    _, edges = lookup_sast_blind_caller_entities(core, (core.sink_sym_a,))
+
+    found = [edge for edge in edges if isinstance(edge.get("hops"), list)]
+    assert found
+    for edge in found:
+        assert edge[start] == "collect" and ("caller" in edge) == (start == "caller")
+        assert edge["hops"][0]["flow_direction"] == "return"
+    assert any("no caller was found" in str(edge) for edge in edges) == (start != "caller")

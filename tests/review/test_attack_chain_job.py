@@ -205,6 +205,7 @@ def test_cited_stored_alternate_path_is_static_noncounted_context(tmp_path, mode
         return
     assert [s["symbol"] for s in path["steps"]] == ["receiveNote", "checkNote", "storeNote"]
     assert [s["gap_before"] for s in path["steps"]] == [False, False, True]
+    assert any("unknown or unrecorded direction" in gap for gap in path["limitations"])
     assert path["steps"][1]["incoming_edge"]["site"]["start_line"] == 1
     data = seed(tmp_path / "report")
     data["finding"].update(claim_id=relation.claim_id, adjudication_id=path["adjudication_id"], direct_evidence=[])

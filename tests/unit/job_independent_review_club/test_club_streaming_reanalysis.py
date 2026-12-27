@@ -1611,6 +1611,7 @@ def test_club_budgets_follow_the_board_and_never_shrink() -> None:
     ({"status": "ok", "results": [], "coverage_gaps": ["subject is not in the graph"]}, "not in the graph"),
     ({"status": "ok", "results": [{"identity": "x"}], "coverage_gaps": [
         "analysis/alternate-cpg: coverage alternate_cpg: partial: alternate_cpg_path_limit: 180 unexamined traversal branches",
+        "analysis/alternate-cpg: coverage alternate_cpg: partial: alternate_cpg_flow_direction_unknown: 3 of 9 steps",
     ]}, None),
     ({"status": "timeout", "results": []}, "did not finish (timeout)"),
     (None, "failed"),

@@ -259,6 +259,11 @@ def _alternate(core, shard, entity, payload, claim, row, charge):
         gaps.append("Producer did not establish the path starts at an entry point.")
     if path.get("exact") is not True:
         gaps.append("Stored alternate path is inexact or its projection was limited.")
+    if path.get("path_kind") == "returns_first":
+        gaps.append("Stored alternate path first returns to a caller; its start does not call the sink.")
+    elif path.get("path_kind") != "calls":
+        gaps.append("Stored alternate path has a data flow of unknown or unrecorded direction, or a closure; "
+                    "it may not be possible.")
     def controls(records, reference):
         for guard in records if isinstance(records, list) else ():
             if not isinstance(guard, Mapping):

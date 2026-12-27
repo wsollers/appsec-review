@@ -3346,8 +3346,10 @@ CALLER_LIST_NOTE = (
 )
 _MAX_CALLER_LIST_REASONS = 8
 # The index build counts the branches it left out of its stored source-to-sink paths. Every lookup in the shard
-# repeats that count, and it says nothing about call edges.
-_STORED_PATH_GAP_RE = re.compile(r"coverage .*alternate_cpg_\w+_limit: \d+ unexamined traversal branches")
+# repeats that count, and it says nothing about call edges. Neither do its notes on flows, starts and sinks.
+_STORED_PATH_GAP_RE = re.compile(
+    r"coverage .*alternate_cpg_(?:\w+_limit: \d+ unexamined traversal branches|paths_not_followed|"
+    r"flow_direction_unknown|declared_entry_without_path|sink_name_without_evidence)")
 
 
 def _partial_caller_list(reasons: Sequence[str]) -> dict[str, Any]:
@@ -3817,7 +3819,10 @@ def _lookup_sast_blind_caller_entities_uncached(
                         "path": h.get("path"),
                         "line": h.get("line"),
                         "resolution_tier": h.get("resolution_tier"),
+                        **{key: h[key] for key in ("edge_subtype", "flow_direction") if h.get(key)},
                     })
+            # A path back to a caller, over a flow of unknown direction or into a closure doesn't say that its start calls.
+            calls = row.get("path_kind") in {None, "calls"}
             if len(caller_edges) < max_callers:
                 edge_entry: dict[str, Any] = {
                     k: v for k, v in row.items()
@@ -3826,8 +3831,10 @@ def _lookup_sast_blind_caller_entities_uncached(
                 if resolved_src_eid:
                     edge_entry["source_id"] = resolved_src_eid
                 edge_entry.setdefault("target_id", origin_eid)
+                if not calls:
+                    edge_entry["path_kind"] = row["path_kind"]
                 if row.get("source_name") and "caller" not in edge_entry:
-                    edge_entry["caller"] = row.get("source_name")
+                    edge_entry["caller" if calls else "path_start"] = row.get("source_name")
                 if row.get("sink_name") and "callee" not in edge_entry:
                     edge_entry["callee"] = row.get("sink_name")
                 if compact_hops:
@@ -3839,7 +3846,7 @@ def _lookup_sast_blind_caller_entities_uncached(
                 partial.append(list_full)
 
     looked_up = list(dict.fromkeys(_symbol_name(q) for q in (*symbol_targets[:4], *(q for q, _ in cpg_sink_queries[:6]))))
-    if looked_up and not caller_edges:
+    if looked_up and all("path_kind" in edge for edge in caller_edges):
         partial.append(f"no caller was found for {', '.join(looked_up[:3])}; this does not show that there is none")
 
     # 2nd-order struct-field / member / state-variable writer lookup (strictly SAST-blind).
