@@ -968,4 +968,9 @@ class CapacityExecutor(PublicationThreadPoolExecutor):
         with self._state:
             while self._queued or self._live:
                 self._state.wait(timeout=_POLL_SECONDS)
+            ticker = self._ticker
+            self._state.notify_all()
+        if ticker is not None and ticker is not threading.current_thread():
+            # Code that forks only does so once no thread of a closed pool is left.
+            ticker.join()
         super().shutdown(wait=wait)

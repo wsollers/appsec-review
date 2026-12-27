@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -282,3 +283,21 @@ def test_lookup_pools_of_all_views_share_one_worker_count(monkeypatch) -> None:
         monkeypatch.setattr(dispatcher, "lookup_workers", lookup_workers)
         assert core.workers_allowed(2, 4) == 3
     assert asked == [(5, 4)]
+
+
+def test_a_closed_pool_leaves_no_thread_behind(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Forked readers are only used while the process has a single thread."""
+    monkeypatch.setattr(capacity, "_POLL_SECONDS", 0.01)
+    asking = threading.Event()
+
+    def slots(live: int, waiting: int) -> int:
+        if threading.current_thread().name == "closing-size":
+            asking.set()
+            time.sleep(0.3)
+        return 1
+
+    before = set(threading.enumerate())
+    with CapacityExecutor(slots, thread_name_prefix="closing") as pool:
+        futures = [pool.submit(asking.wait, 5) for _ in range(2)]
+        assert all(future.result() for future in futures)
+    assert set(threading.enumerate()) <= before
