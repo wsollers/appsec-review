@@ -11,6 +11,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from appsec_review.graph.catalog import LANGUAGE_ALIASES
 from appsec_review.jobs.artifacts import CODEQL_DATABASE
 from appsec_review.runtime.artifacts import resolve_artifact_inputs, sanitize_instance_slug
 
@@ -48,6 +49,20 @@ def file_membership(membership: Mapping[str, Any] | None, path: str) -> str:
     if compiled is None:
         return UNKNOWN
     return COMPILED if path in compiled else NOT_COMPILED
+
+
+def uncompiled_files(scopes: Iterable[Mapping[str, Any]]) -> frozenset[str]:
+    """Files native scopes plan and no build read. One planning scope without a usable record keeps a file out."""
+    planned: set[str] = set()
+    spared: set[str] = set()
+    for scope in scopes:
+        if LANGUAGE_ALIASES.get(str(scope.get("language") or "").strip().lower()) != "cpp":
+            continue
+        files = {str(item["path"]) for item in scope.get("files", ())}
+        planned |= files
+        compiled = (scope.get("build_membership") or {}).get("compiled")
+        spared |= files if compiled is None else set(compiled)
+    return frozenset(planned - spared)
 
 
 def membership_gaps(membership: Mapping[str, Any] | None, family: str, counts: Mapping[str, int]) -> list[str]:

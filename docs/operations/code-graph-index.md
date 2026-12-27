@@ -155,17 +155,25 @@ primary graph's admissibility rules (T-5098/T-5099).
   dispositions, retaining a typed summary read receipt alongside shard and CFG receipts. Missing or
   malformed acceptance metadata fails; a valid scope without CFG artifacts remains a named
   `tree_sitter_cfg_unavailable` coverage gap.
-- A function is an entry point (`is_entrypoint`) when an entry point fact, a CodeQL source or route
+- A function is an entry point (`is_entrypoint`) when an entry point fact, a CodeQL source or a route
   signal lies in it, or when its declaration says so. For C and C++ only the names a runtime or the
   operating system calls count as such a declaration (`main`, `wmain`, `WinMain`, `wWinMain`,
   `DllMain`, `DriverEntry`), outside any class or namespace. A name such as `OpenAction` or `MapView`
   is as often editor or UI code. HTTP handlers get the mark from the tree-sitter entry point facts,
   which require server evidence in the source. Other languages keep their framework name conventions.
   `entrypoint_sources` names the evidence: `codeql_entry_point`, `syntactic_model_entry_point`,
-  a route signal or `syntactic_entrypoint` (name or decorator only).
+  `framework_route` (route signal) or `syntactic_entrypoint` (name or decorator only).
+- The `ingress` and `public_api` signals of `job_review_prioritization` count as route signals except in
+  C and C++. There they mean a call such as `fgets` or `getenv`, or a declaration in a header, and make
+  no entry point. They stay in the priority index. An explicit route still counts.
 - A tree-sitter entry point in a file no build compiled (`build_membership: not_compiled`) marks
   nothing here unless another scope's build compiled that file. The gap
   `alternate_cpg_entry_points_not_compiled` counts them; the facts stay in the primary graph.
+- The same holds for a C or C++ function with a program entry name or a route signal. The function stays
+  in the graph, and the gap `alternate_cpg_entry_functions_not_compiled` counts those that no other
+  evidence marks. A file counts as not compiled only when every native scope that plans it has a compile
+  record without it. If one of these scopes has no usable record, for example because its database
+  failed, membership is unknown and the function is marked as before.
 - The stored path search starts at functions CodeQL reports as entry points, then at those with other
   source evidence, then at name matches. It follows calls and flows forward from the start, so data a
   reading function returns to its caller gives no path from the reading function. Interactive

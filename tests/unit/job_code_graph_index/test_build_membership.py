@@ -1,6 +1,7 @@
 """Tree-sitter entry points and sinks of a native scope belong to the build that read their file."""
 from __future__ import annotations
 
+import json
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ from appsec_review.graph.contract import Coverage, Family
 from appsec_review.graph.crosscheck import SourceFile
 from appsec_review.graph.normalize import CoverageRow
 from appsec_review.indexing.store import ShardSet
-from appsec_review.jobs.job_code_graph_index.build_membership import build_memberships
+from appsec_review.jobs.job_code_graph_index.build_membership import build_memberships, uncompiled_files
 from appsec_review.jobs.job_code_graph_index.syntactic_models import supplement_scope_graph_facts
 from tests.fixtures.graph.job.builder import (
     SNAPSHOT, SYNTHETIC, SYNTHETIC_PATH, TWIN, publish_archive, stage_run,
@@ -77,6 +78,32 @@ def test_each_of_two_builds_owns_only_the_entry_points_of_files_it_compiled_or_i
         gaps = next(item["gaps"] for item in result["outputs"]["crosscheck.scopes"]["scopes"]
                     if item["scope_id"] == scope_id)
         assert sum("syntactic_not_compiled: 2 tree-sitter entry_point fact(s)" in gap for gap in gaps) == 1
+
+
+def test_the_combined_graph_does_not_start_at_the_main_of_a_file_its_build_left_out(tmp_path: Path) -> None:
+    staged = stage_run(tmp_path, extra_sources={"src/server.cpp": _server("server")},
+                       archives={SYNTHETIC: ["scratch/workspace/src/server.cpp"]})
+    _execute_units(staged)
+    nodes, = staged.run_root.glob("jobs/job_code_graph_index/default/attempt_0001/out/alternate_cpg/**/cpg-nodes.jsonl")
+    mains: dict[str, set[str]] = {}
+    for node in map(json.loads, nodes.read_text(encoding="utf-8").splitlines()):
+        if node["node_kind"] == "function" and node["name"] == "main":
+            mains.setdefault(node["path"], set()).update(node["entrypoint_sources"])
+    # CodeQL reports argv as input of the first main. The native scope has no compile record.
+    assert mains == {SYNTHETIC_PATH: {"codeql_entry_point"}, "native/main.cpp": {"syntactic_entrypoint"}}
+
+
+def test_a_file_is_uncompiled_only_when_every_native_scope_that_plans_it_says_so() -> None:
+    def scope(language: str, paths: str, compiled: str | None) -> dict[str, Any]:
+        return {"language": language, "files": [{"path": path} for path in paths],
+                "build_membership": {"compiled": None if compiled is None else list(compiled)}}
+
+    first, second = scope("cpp", "abcd", "a"), scope("c", "abc", "b")
+    assert uncompiled_files([first, second]) == {"c", "d"}
+    assert uncompiled_files([first, second, scope("cpp", "c", None)]) == {"d"}
+    failed_export = {"language": "cpp", "files": [{"path": "d"}]}
+    assert uncompiled_files([first, second, failed_export]) == {"c"}
+    assert uncompiled_files([scope("python", "xy", "x")]) == frozenset()
 
 
 def test_an_uncompiled_file_is_counted_and_never_displaces_a_compiled_one_at_the_bound() -> None:

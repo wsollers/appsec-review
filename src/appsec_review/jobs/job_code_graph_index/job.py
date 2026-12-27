@@ -69,6 +69,7 @@ from appsec_review.storage.validation import ValidationContext, validation_scope
 from appsec_review.swift_policy import swift_enabled_from_run
 
 from . import scopes as s
+from .build_membership import uncompiled_files
 from .cpg_spill import SpillArea
 from .syntactic_models import supplement_scope_graph_facts
 from .alternate_cpg import (
@@ -634,6 +635,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                                      + (f"; {len(missing) - 10} additional shards omitted" if len(missing) > 10 else ""))
             loaded_catalog = loaded["catalog"]
             loaded_codeql_handoff = loaded["codeql_handoff"]
+            uncompiled = uncompiled_files(loaded["scopes"])
             del loaded, upstream, restored, present, consumed
             base = [IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
                     for item in upstream_indexes if (item.get("producer") or {}).get("job") != JOB_ID]
@@ -651,6 +653,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                     settings=alternate_cpg_settings(unit),
                     dispositions=dispositions,
                     spill=spill,
+                    uncompiled_files=uncompiled,
                 )
                 alt_summary, alt_shard = publish_alternate_cpg(
                     run_root,
