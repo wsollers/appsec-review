@@ -792,7 +792,7 @@ def test_subject_scoped_context_slims_multi_batch_finding_packages_and_retains_s
     )
 
 
-def test_dagster_multiprocess_cell_clamps_worker_threads_to_two(
+def test_an_explicit_worker_count_fixes_the_call_threads_of_a_dagster_cell(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from tests.unit.owasp_workbench.test_owasp_dynamic_batches_and_parallel_reviewer import (
@@ -801,15 +801,14 @@ def test_dagster_multiprocess_cell_clamps_worker_threads_to_two(
         _prepare_batches_and_context,
     )
 
-    observed_pool_sizes: list[int] = []
-    real_pool = owasp_job.PublicationThreadPoolExecutor
+    observed_limits: list[int | None] = []
+    real_pool = owasp_job._part_pool
 
-    class SpyPool(real_pool):
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            observed_pool_sizes.append(int(kwargs.get("max_workers", args[0] if args else 0)))
-            super().__init__(*args, **kwargs)
+    def spy_pool(limit: int | None, prefix: str) -> Any:
+        observed_limits.append(limit)
+        return real_pool(limit, prefix)
 
-    monkeypatch.setattr(owasp_job, "PublicationThreadPoolExecutor", SpyPool)
+    monkeypatch.setattr(owasp_job, "_part_pool", spy_pool)
     outcome_by_batch = {f"batch-{pos:02d}": "cannot_verify" for pos in range(6)}
 
     ctx, outputs, _batches, boundary = _prepare_batches_and_context(
@@ -829,4 +828,4 @@ def test_dagster_multiprocess_cell_clamps_worker_threads_to_two(
     handlers = {u.unit_id: u.handler for u in built.units}
     res = handlers["validation.cell_01"](_make_unit(ctx, "validation.cell_01", outputs))
     assert res["failed_batch_count"] == 0
-    assert observed_pool_sizes == [3]
+    assert observed_limits == [owasp_job.DEFAULT_DYNAMIC_POOL_WORKERS]

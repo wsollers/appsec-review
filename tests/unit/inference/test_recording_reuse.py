@@ -354,6 +354,18 @@ def test_another_unit_does_not_get_the_answer(tmp_path):
     assert len(provider.paid) == 2
 
 
+def test_units_that_share_a_queue_get_each_others_answers(tmp_path):
+    provider, mine, other = Provider(), "validation.cell_01", "validation.cell_02"
+    with _attempt(tmp_path, 1, unit=other):
+        _ask(provider, _request())
+    with _attempt(tmp_path, 1, unit=UNIT):
+        _ask(provider, _request("of a unit outside the queue"))
+    with _attempt(tmp_path, 2, unit=mine):
+        recording.share_answers_with((mine, other))
+        shared, outside = _ask(provider, _request(), _request("of a unit outside the queue"))
+    assert (shared.usage_source, outside.usage_source) == ("replay", "provider")
+
+
 def test_recordings_of_another_run_are_refused_once_and_visibly(tmp_path):
     provider, events = Provider(), []
     with _attempt(tmp_path, 1, run_id="2026-12-14-0009"):

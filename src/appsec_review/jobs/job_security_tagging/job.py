@@ -569,7 +569,8 @@ def build_job(*, infer=None) -> Job:
         graph_records, graph_gaps = collect_graph_facts(
             indexes, scope, vocabulary, rules, limit, enable_swift=unit.job.tools.enable_swift, selection_cards=cards)
         behavior_records, behavior_gaps = collect_behavior_facts(
-            indexes, scope, vocabulary, rules, limit, enable_swift=unit.job.tools.enable_swift, selection_cards=cards)
+            indexes, scope, vocabulary, rules, limit, enable_swift=unit.job.tools.enable_swift, selection_cards=cards,
+            scratch=unit.unit_root)
         flow_records, flow_gaps = collect_pii_flows(indexes, scope, vocabulary, rules, graph_records, limit)
         declarations, declaration_gaps = collect_privacy_declarations(
             indexes, scope, vocabulary, rules, limit,

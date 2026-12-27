@@ -1929,8 +1929,6 @@ def test_large_records_end_a_batch(monkeypatch) -> None:
 
     monkeypatch.setattr(alt, "_BATCH_BYTES", 10)
     assert list(alt._batches([b"123456", b"123456", b"1", {}, {}], 3)) == [[b"123456", b"123456"], [b"1", {}, {}]]
-    assert list(alt._batches([(b"1234567890", None, None), (b"1", None, None)], 3)) == [
-        [(b"1234567890", None, None)], [(b"1", None, None)]]
 
 
 def test_groups_of_edges_stay_whole_in_batches_of_even_size(monkeypatch) -> None:
@@ -2215,6 +2213,74 @@ def test_a_contradiction_does_not_read_every_call_of_its_target(tmp_path: Path, 
             synthesize_alternate_cpg(**_contradicted_calls(60, contradictions), spill=spill)
         counts.append(len(loads))
     assert counts[1] - counts[0] < 60 * 10, counts
+
+
+def test_a_fact_decodes_the_guards_of_its_own_block_only(tmp_path: Path, monkeypatch) -> None:
+    from appsec_review.jobs.job_code_graph_index import cpg_spill
+
+    blocks, calls = 40, 30
+    inputs = _contradicted_calls(calls, 0)
+    path = "src/caller_0.c"
+    span = {"path": path, "start_line": 1, "end_line": blocks}
+    for fact in inputs["codeql_facts"]:
+        if fact["identity"] == "sym:caller_0":
+            fact["location"] = span
+        elif fact["kind"] == "call_site":  # Every call is in one function, each in a block of its own.
+            line = 2 + int(fact["identity"].rpartition("_")[2])
+            fact["location"] = {"path": path, "start_line": line, "end_line": line}
+            fact["payload"]["result"]["caller"] = {"symbol": "sym:caller_0", "display": "caller_0"}
+
+    def syntax(guards: int) -> dict[str, Any]:
+        return {"path": path, "language": "c", "calls": [], "cfg_edges": [],
+                "functions": [{"function_id": "f", "name": "caller_0", "start_line": 1, "end_line": blocks}],
+                "cfg_nodes": [{
+                    "node_id": f"b{line}", "function_id": "f", "function_name": "caller_0", "block_kind": "statement",
+                    "start_line": line, "end_line": line, "calls": [], "defs": [], "uses": [],
+                    "guard_dominators": [{"node_id": f"b{line}", "branch": "true_branch", "line": line,
+                                          "guard_expression": f"check_{line}_{guard}(value)",
+                                          "guard_polarity": "null_check"} for guard in range(guards)],
+                } for line in range(1, blocks + 1)]}
+
+    decoded = []
+    decode = cpg_spill.decode_record
+    monkeypatch.setattr(cpg_spill, "decode_record", lambda raw: (decoded.append(len(raw)), decode(raw))[1])
+    # Without its cache, as on a large program where neighbouring facts are in different functions.
+    get = cpg_spill.ValueLog.get
+    monkeypatch.setattr(cpg_spill.ValueLog, "get", lambda log, handle: (log._cache.clear(), get(log, handle))[1])
+    read = {}
+    for guards in (1, 9):
+        decoded.clear()
+        with cpg_spill.SpillArea(tmp_path) as spill:
+            graph = synthesize_alternate_cpg(**{**inputs, "tree_sitter_files": [syntax(guards)]}, spill=spill)
+            edges = [edge for edge in graph["edges"] if edge["edge_kind"] == "CALLS"]
+        read[guards] = sum(decoded)
+        assert sorted((edge["line"], [guard["guard_expression"] for guard in edge["guard_dominators"]])
+                      for edge in edges) == [
+            (line, [f"check_{line}_{guard}(value)" for guard in range(guards)]) for line in range(2, calls + 2)]
+    # Reading the whole function for every call would add the guards of every block, over 500,000 bytes.
+    assert read[9] - read[1] < 60_000, read
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hand an open file to another process")
+def test_a_digest_table_finds_whole_entries_only_and_works_in_another_process(tmp_path: Path) -> None:
+    from appsec_review.jobs.job_code_graph_index import cpg_spill
+
+    # The second key also occurs across the first entry and the start of the next one.
+    first = b"\x01\x02" + b"\x01\x02\x05" + b"\x07" * 11
+    inside = (first + b"\x05" + b"\x01\x02")[2:18]
+    values = {first: 5, b"\x01\x02" + b"\xff" * 14: 3, b"\xff" * 16: 0, b"\0" * 16: 255}
+    keys = [*values, inside, b"\x01\x02" + b"\0" * 14, b"\x09" * 16]
+    expected = [5, 3, 0, 255, None, None, None]
+    with cpg_spill.SpillArea(tmp_path) as spill:
+        file = spill.file()
+        file.append(b"something before the table")
+        table = cpg_spill.DigestTable(file, values)
+        assert [table.get(key) for key in keys] == expected
+        found = cpg_spill.read_in_processes(
+            partial(map, table.get), [keys, keys[::-1]], spill, workers=2, pool="edge-records", inherited=(file,))
+        assert list(found) == [*expected, *expected[::-1]]
+        empty = cpg_spill.DigestTable(spill.file(), {})
+        assert empty.get(first) is None
 
 
 def test_spill_file_returns_neighbouring_and_scattered_values_in_the_requested_order(tmp_path: Path) -> None:

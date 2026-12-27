@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import replace as _dc_replace
 import difflib
+from itertools import zip_longest
 import json
 import re
 from typing import Any, Mapping
@@ -360,6 +361,36 @@ def _owasp_evidence_status(record: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+_BUILD_MEMBERSHIP_NOTE = (
+    "build_membership=not_compiled: no recorded build of this run compiled the file. Weigh it below compiled code, "
+    "but it can be built elsewhere: the label alone never shows that code is safe or a control does not apply.")
+
+
+_MAX_CODE_FACTS = 24
+_CODE_FACTS_NOTE = (
+    "code_facts list what the code graph found in a component, as kind | place | description. They show where to look "
+    "and are not evidence: never cite them, and a missing fact shows nothing.")
+
+
+def _compact_code_facts(records: Any) -> list[str]:
+    """A few one-line graph facts, one of each kind in turn, in the order the records came in."""
+    by_kind: dict[str, list[str]] = {}
+    for record in records if isinstance(records, (list, tuple)) else ():
+        if not isinstance(record, Mapping) or not record.get("kind") or not record.get("label"):
+            continue
+        location = record.get("location")
+        place = "-"
+        if isinstance(location, Mapping) and location.get("path"):
+            line = (location.get("lines") or [None])[0]
+            place = f"{location['path']}:{line}" if line else str(location["path"])
+        fact = f"{record['kind']} | {place} | {record['label']}"
+        facts = by_kind.setdefault(str(record["kind"]), [])
+        if fact not in facts:
+            facts.append(fact)
+    rounds = zip_longest(*by_kind.values())
+    return [fact for facts in rounds for fact in facts if fact is not None][:_MAX_CODE_FACTS]
+
+
 def _compact_owasp_evidence_entry(record: Mapping[str, Any]) -> dict[str, Any]:
     ref = record.get("reference") if isinstance(record.get("reference"), Mapping) else record
     loc = ref.get("locator") if isinstance(ref.get("locator"), Mapping) else {}
@@ -375,6 +406,8 @@ def _compact_owasp_evidence_entry(record: Mapping[str, Any]) -> dict[str, Any]:
         entry["subject"] = status["subject_name"]
     if status["subject_kind"]:
         entry["subject_kind"] = status["subject_kind"]
+    if record.get("build_membership"):
+        entry["build_membership"] = record["build_membership"]
     entry["complete"] = status["complete"]
     if not status["complete"] or "completeness" in record:
         entry["completeness"] = status["completeness"]
@@ -849,6 +882,8 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
             ev_status_by_id[ev_id_s] = _owasp_evidence_status(rec)
             compact_ev[alias] = _compact_owasp_evidence_entry(rec)
         ti["evidence"] = compact_ev
+        if any(entry.get("build_membership") == "not_compiled" for entry in compact_ev.values()):
+            ti["build_membership_note"] = _BUILD_MEMBERSHIP_NOTE
 
     next_ev_idx = len(codec.ev_to_alias)
     for t_idx, turn_item in enumerate(prompt.get("transcript") or ()):
@@ -875,7 +910,8 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
                         raw_ev_by_id[ev_id_s] = resp
                         ev_status_by_id[ev_id_s] = _owasp_evidence_status(resp)
 
-    # 2. Strip 211KB routing_context / graph_context / limitations / retrieval_manifest bloat!
+    # 2. Strip 211KB routing_context / graph_context / limitations / retrieval_manifest bloat; only the
+    # classifying tags and a few one-line graph facts of each component stay.
     ti.pop("retrieval_manifest", None)
     if isinstance(ti.get("components"), Mapping):
         comp_out: dict[str, Any] = {}
@@ -892,6 +928,10 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
                 "roles": cval.get("roles", []),
                 "classifying_tags": tags[:24],
             }
+            facts = _compact_code_facts(cval.get("graph_context"))
+            if facts:
+                comp_out[str(cid)]["code_facts"] = facts
+                ti["code_facts_note"] = _CODE_FACTS_NOTE
         ti["components"] = comp_out
 
     # 3. Compact packages / rows -> R1..Rn, obligations -> O1..Om, expansion_identities -> X1..Xp

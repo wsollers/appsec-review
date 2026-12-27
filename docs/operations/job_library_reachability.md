@@ -67,7 +67,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_library_reachability/test_consumers.py`<br>`tests/unit/job_library_reachability/test_job.py`<br>`tests/unit/test_library_fix_commits.py`<br>`tests/unit/test_library_reachability.py`<br>`tests/unit/test_library_reachability_evidence.py`<br>`tests/unit/test_library_reachability_rules.py`<br>`tests/unit/test_library_reachability_walk.py`<br>`tests/unit/test_library_reachability_workers.py` |
+| unit | `tests/unit/job_library_reachability/test_consumers.py`<br>`tests/unit/job_library_reachability/test_job.py`<br>`tests/unit/test_library_fix_commits.py`<br>`tests/unit/test_library_reachability.py`<br>`tests/unit/test_library_reachability_evidence.py`<br>`tests/unit/test_library_reachability_fixes.py`<br>`tests/unit/test_library_reachability_rules.py`<br>`tests/unit/test_library_reachability_walk.py`<br>`tests/unit/test_library_reachability_workers.py` |
 
 ### Dagster placement
 

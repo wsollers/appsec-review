@@ -852,6 +852,131 @@ def test_w3_owasp_multiprocess_verification_spool_steals_straggler_batches_and_p
         assert pub_out["terminal_status"] == ProducerStatus.COMPLETED_WITH_GAPS
 
 
+def _run_cells(job: Any, ctx: JobContext, outputs: dict[str, Any], step: str) -> None:
+    from appsec_review.storage.shared import publication_scope
+
+    handlers = {u.unit_id: u.handler for u in job.units}
+    with publication_scope(ctx):
+        for cell in owasp_job.CELLS:
+            uid = f"{step}.{cell}"
+            outputs[uid] = handlers[uid](_make_unit(ctx, uid, outputs))
+
+
+def test_calls_in_flight_follow_the_shared_capacity_up_and_down_without_losing_a_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, outputs, batches, boundary = _prepare_fixture(
+        monkeypatch, tmp_path / "run", batch_count=20, orchestration={"system": "dagster"}
+    )
+    monkeypatch.setattr(owasp_job, "_resolver", lambda _u, _r=boundary.resolver: _r)
+    allowed = 14
+    monkeypatch.setattr(owasp_job, "model_slots", lambda _live, _waiting: allowed)
+    lock, full = threading.Lock(), threading.Event()
+    calls: list[tuple[str, str]] = []
+    active = peak = after_shrink = 0
+
+    def infer(request: Any, **_kwargs: Any) -> ModelResult:
+        nonlocal active, peak, allowed, after_shrink
+        with lock:
+            calls.append((request.role, str(request.cell_id)))
+            shrunk = allowed == 2
+            active += 1
+            peak = max(peak, active)
+            if shrunk:
+                after_shrink = max(after_shrink, active)
+            if active == 14:
+                allowed = 2  # as after a refusal by the provider
+                full.set()
+        full.wait(timeout=2.0)
+        with lock:
+            active -= 1
+        return _turn_response(request)
+
+    job = build_job(infer=infer)
+    _run_cells(job, ctx, outputs, "validation")
+    _run_cells(job, ctx, outputs, "verification")
+    assert peak == 14
+    assert after_shrink <= 13  # nothing starts until fewer than two of the fourteen are left
+    assert len(calls) == len(set(calls))
+    assert {cell.split(":")[1] for role, cell in calls if role == "control_assessor"} == {
+        batch["batch_id"] for batch in batches
+    }
+    verified = [row for cell in owasp_job.CELLS for row in outputs[f"verification.{cell}"]["verified_results"]]
+    assert len(verified) == sum(len(batch["row_ids"]) for batch in batches)
+    assert not any(row["gaps"] for row in verified)
+
+
+def test_a_batch_is_reviewed_as_soon_as_its_own_first_pass_is_done(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, outputs, batches, boundary = _prepare_fixture(
+        monkeypatch, tmp_path / "early", batch_count=6, orchestration={"system": "dagster"}
+    )
+    monkeypatch.setattr(owasp_job, "_resolver", lambda _u, _r=boundary.resolver: _r)
+    lock, review_started = threading.Lock(), threading.Event()
+    reviewed: list[str] = []  # by a model call
+    reviews: list[str] = []
+    review_before_last_first_pass = False
+
+    def infer(request: Any, **_kwargs: Any) -> ModelResult:
+        nonlocal review_before_last_first_pass
+        batch_id = str(request.cell_id).split(":")[1]
+        if request.role == "independent_reviewer":
+            assert "control_assessor conclusion" not in json.dumps(request.task_input, default=str)
+            with lock:
+                reviewed.append(batch_id)
+            review_started.set()
+        elif batch_id == "batch-05":
+            review_before_last_first_pass = review_started.wait(timeout=2.0)
+        return _turn_response(request)
+
+    lose_first = {"batch-03"}
+    real_review = owasp_job._independent_review
+
+    def review(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        with lock:
+            reviews.append(kwargs["batch"]["batch_id"])
+        if kwargs["batch"]["batch_id"] in lose_first:
+            lose_first.clear()
+            raise RuntimeError("the early review broke")
+        return real_review(*args, **kwargs)
+
+    monkeypatch.setattr(owasp_job, "_independent_review", review)
+    job = build_job(infer=infer)
+    _run_cells(job, ctx, outputs, "validation")
+    assert review_before_last_first_pass
+    ids = {batch["batch_id"] for batch in batches}
+    assert sorted(reviewed) == sorted(ids - {"batch-03"})
+    spool = next((ctx.attempt_root / "metadata" / "verification-spool").iterdir())
+    assert not list((spool / "claims").iterdir())
+
+    # A review of another first pass is not accepted.
+    stale = spool / "batches" / "batch_000001.json"
+    document = json.loads(stale.read_text(encoding="utf-8"))
+    document["result"]["worker"]["receipts"] = ["other"]
+    stale.unlink()
+    atomic_json(stale, document)
+    reviews.clear()
+    _run_cells(job, ctx, outputs, "verification")
+    assert sorted(reviews) == ["batch-01", "batch-03"]
+    assert sorted(reviewed) == sorted(ids)  # the receipts of this attempt answer the repeated review
+
+    plain_ctx, plain_outputs, _, plain_boundary = _prepare_fixture(monkeypatch, tmp_path / "plain", batch_count=6)
+    monkeypatch.setattr(owasp_job, "_resolver", lambda _u, _r=plain_boundary.resolver: _r)
+    plain = build_job(infer=lambda request, **_kwargs: _turn_response(request), max_workers=1)
+    for step in ("validation", "verification"):
+        _run_cells(plain, plain_ctx, plain_outputs, step)
+
+    def rows(values: dict[str, Any]) -> list[Any]:
+        # The rows of the repeated review say that a receipt answered them.
+        repeated = {row_id for batch in batches if batch["batch_id"] == "batch-01" for row_id in batch["row_ids"]}
+        return [row for cell in owasp_job.CELLS for row in values[f"verification.{cell}"]["verified_results"]
+                if row["row_id"] not in repeated]
+
+    assert len(rows(outputs)) == 5
+    assert json.dumps(rows(outputs), sort_keys=True) == json.dumps(rows(plain_outputs), sort_keys=True)
+
+
 def test_w3_owasp_independent_reviewer_tightened_cap_and_halve_part_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

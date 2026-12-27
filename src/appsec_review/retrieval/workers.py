@@ -514,7 +514,7 @@ class WorkerRetrievalCore(RetrievalCore):
     def _close_current_thread_pool(self) -> None:
         """Nothing to close: the calling process has no index connections."""
 
-    def warm_shard_digests(self, *, max_workers: int = 4) -> None:
+    def warm_shard_digests(self, *, max_workers: int = 4, counts: bool = True) -> None:
         """Done by the helper before it split off the first worker."""
 
     prepare_graph_lookup = _close_current_thread_pool

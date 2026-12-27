@@ -20,6 +20,7 @@ import pytest
 import yaml
 
 import appsec_review.retrieval.index as index_mod
+from appsec_review.jobs.job_owasp_control_assessment import job as owasp_job
 from appsec_review.retrieval import (
     EntityKind,
     EntityRecord,
@@ -31,6 +32,8 @@ from appsec_review.retrieval import (
     SourceLocation,
     write_manifest,
 )
+from appsec_review.retrieval import shard_counts, syntax_contract
+from appsec_review.retrieval.core import RetrievalCore, RetrievalIntegrityError
 from appsec_review.retrieval.index import IndexSelection, load_verified_manifest
 
 from appsec_review.storage import FileLock, atomic_json, canonical_json, file_sha256, shard_receipts
@@ -1287,3 +1290,125 @@ def test_a_dead_or_hanging_check_does_not_block_the_next_one(
     with FileLock(checked.with_name(checked.name + ".lock")):
         load_verified_manifest(root, manifest, sha)
     assert full_checks == ["payload"] and len(_receipts(root, "payload")) == 1
+
+
+@pytest.fixture
+def counted(monkeypatch, full_checks: list[str]) -> list[str]:
+    """Every count of the rows of a shard."""
+    done: list[str] = []
+    count = shard_counts.count_rows
+
+    def counting(database, shard):
+        done.append(shard["name"])
+        return count(database, shard)
+
+    monkeypatch.setattr(shard_counts, "count_rows", counting)
+    return done
+
+
+def _warm(root: Path, manifest: Path, sha: str) -> tuple:
+    """The counts a new step gets when it warms up its indexes."""
+    with validation_scope(root), RetrievalCore(
+            root.parent, root.name, manifest_path=manifest, manifest_sha256=sha) as core:
+        core.warm_shard_digests()
+        (cache,) = core._shard_cache.values()
+        return cache.snapshot.kind_counts, cache.snapshot.projection_counts
+
+
+_COUNTS = ((("symbol", 20),), (("cfg_function", 0), ("syntax", 0)))
+
+_WARM_IN_A_PROCESS = """
+import sys
+from pathlib import Path
+from appsec_review.retrieval import shard_counts
+from appsec_review.retrieval.core import RetrievalCore
+from appsec_review.storage import shard_receipts
+from appsec_review.storage.validation import validation_scope
+shard_receipts.RECEIPT_MIN_BYTES = shard_receipts._SETTLED_NS = 0
+def refuse(*_):
+    raise AssertionError("counted again")
+shard_counts.count_rows = refuse
+root, manifest, sha = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+with validation_scope(root), RetrievalCore(root.parent, root.name, manifest_path=manifest, manifest_sha256=sha) as core:
+    core.warm_shard_digests()
+    (cache,) = core._shard_cache.values()
+    print((cache.snapshot.kind_counts, cache.snapshot.projection_counts))
+"""
+
+
+def test_another_process_of_the_run_does_not_count_the_rows_again(tmp_path: Path, counted: list[str]) -> None:
+    root, _, manifest, sha = _receipt_run(tmp_path)
+    assert _warm(root, manifest, sha) == _COUNTS and counted == ["analysis"]
+    done = subprocess.run([sys.executable, "-c", _WARM_IN_A_PROCESS, str(root), str(manifest), sha],
+                          capture_output=True, text=True, timeout=9)
+    assert (done.returncode, done.stdout.strip()) == (0, repr(_COUNTS)), done.stderr
+
+
+@pytest.mark.parametrize("change", [
+    "missing", "truncated", "edited", "malformed", "other-run", "other-shard", "other-code", "touched"])
+def test_rows_are_counted_again_when_their_receipt_does_not_fit(
+    tmp_path: Path, monkeypatch, counted: list[str], change: str
+) -> None:
+    root, shard, manifest, sha = _receipt_run(tmp_path)
+    assert _warm(root, manifest, sha) == _COUNTS
+    (receipt,) = _receipts(root, shard_counts.COUNTS)
+    wrong = [[["symbol", 21]], [["cfg_function", 0], ["syntax", 0]]]
+    if change == "missing":
+        receipt.unlink()
+    elif change == "truncated":
+        receipt.write_bytes(receipt.read_bytes()[:-9])
+    elif change == "edited":
+        _rewrite(receipt, resign=False, result=wrong)
+    elif change == "malformed":
+        _rewrite(receipt, resign=True, result=[[["symbol", "20"]], []])
+    elif change == "other-run":
+        _rewrite(receipt, resign=True, result=wrong, run_id="2026-12-02-0021")
+    elif change == "other-shard":
+        _rewrite(receipt, resign=True, result=wrong, sha256="0" * 64, expected_sha256="0" * 64)
+    elif change == "other-code":
+        _rewrite(receipt, resign=True, result=wrong)
+        (other := tmp_path / "syntax_contract.py").write_text("")
+        monkeypatch.setattr(syntax_contract, "__file__", str(other))
+        shard_counts._validator.cache_clear()
+        monkeypatch.setattr(shard_counts, "_validator", shard_counts._validator.__wrapped__)
+    else:
+        os.utime(shard)
+    counted.clear()
+    assert _warm(root, manifest, sha) == _COUNTS and counted == ["analysis"]
+    assert _warm(root, manifest, sha) == _COUNTS and counted == ["analysis"]
+
+
+def test_a_count_receipt_does_not_cover_changed_shard_bytes(tmp_path: Path, counted: list[str]) -> None:
+    root, shard, manifest, sha = _receipt_run(tmp_path)
+    _warm(root, manifest, sha)
+    status, good = shard.stat(), shard.read_bytes()
+    shard.chmod(0o644)
+    shard.write_bytes(good[:-1] + bytes([good[-1] ^ 1]))
+    os.utime(shard, ns=(status.st_atime_ns, status.st_mtime_ns))
+    shard.chmod(0o444)
+    with pytest.raises(RetrievalIntegrityError, match="mismatch"):
+        _warm(root, manifest, sha)
+
+
+def test_a_lookup_counts_for_itself_while_another_process_counts(tmp_path: Path, counted: list[str]) -> None:
+    root, _, manifest, sha = _receipt_run(tmp_path)
+    _warm(root, manifest, sha)
+    (receipt,) = _receipts(root, shard_counts.COUNTS)
+    receipt.unlink()
+    counted.clear()
+    with FileLock(receipt.with_name(receipt.name + ".lock")), validation_scope(root), RetrievalCore(
+            root.parent, root.name, manifest_path=manifest, manifest_sha256=sha) as core:
+        core.dataset_inventory(("analysis",))
+    assert counted == ["analysis"]
+
+
+def test_the_control_assessment_warms_up_without_counting(tmp_path: Path, counted: list[str]) -> None:
+    root, _, manifest, sha = _receipt_run(tmp_path)
+    with validation_scope(root), RetrievalCore(
+            root.parent, root.name, manifest_path=manifest, manifest_sha256=sha) as core:
+        owasp_job._warm_resolver(SimpleNamespace(core=core))
+        (cache,) = core._shard_cache.values()
+        assert cache.snapshot is not None and not counted
+        # Whoever does ask for the inventory still gets the counts.
+        core.dataset_inventory(("analysis",))
+        assert cache.snapshot.kind_counts == _COUNTS[0] and counted == ["analysis"]

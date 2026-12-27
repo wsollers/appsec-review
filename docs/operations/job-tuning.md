@@ -288,7 +288,7 @@ always runs:
 |---|---|---|---|
 | SQLite files, in threads | 256 MiB | 8 | checking index shards, reading them for the validation snapshot |
 | Hashing, in threads | 32 MiB | 8 | validation snapshot |
-| Reader processes | 512 MiB | 8 | alternate CPG shard readers, node records, edge records, edge groups |
+| Reader processes | 512 MiB | 8 | alternate CPG shard readers, node records, edge records, edge groups, security tagging shard readers |
 | Python code, in threads | 512 MiB | 4 | binary inspection |
 | Tool processes and containers | 512 MiB | 4 | Git readers, debug symbols, dossier and final report PDFs |
 
@@ -309,9 +309,14 @@ system can drop them. The publishing process itself reads an item that needs mor
 The same kind of process prepares the node and edge records of the finished graph, from 20,000 nodes and
 200,000 edges on, and joins the edges between the same two nodes into one relation, from 60,000 edges on. A
 process gets one batch at a time: up to 1,024 nodes or 8,192 edges, or fewer once their records reach 8 MiB.
-All edges of one relation stay in one batch, which can make it larger. The publishing process looks up edge
-ends and stores the results in order, so this part gains less than the number of processes suggests. The pools
-run one after the other, never together.
+All edges of one relation stay in one batch, which can make it larger. The publishing process only hands out the
+batches and stores the results in order, but it does that alone, so these pools gain less than the number of
+processes suggests. The edge record processes look up the kinds of the nodes themselves, in a table in a scratch
+file that they all map into memory. The pools run one after the other, never together.
+
+Security tagging uses the same kind of process, at most four, to read the call and sink sites of the graph and
+Tree-sitter shards (pool `tagging-shard-readers`), when these are at least two with 512 MiB in total. The result
+is put together in shard order and is the same as with one process.
 
 The decision is a `WORKERS_CHOSEN` entry in the pipeline log ([telemetry](../architecture/telemetry.md#memory-and-worker-counts)).
 A worker count changes only the time a step takes. It is not part of a job's configuration, input
@@ -334,7 +339,8 @@ A number keeps a fixed pool of that size.
 | `job_source_only_judgment` `settings.parallel_findings` | Findings judged at once. |
 | `job_lean_finding_verification` `settings.formulation_workers` | Obligation writers running at once. `settings.workers` still limits the Lean containers. |
 
-PoC writers, remediation planning and the remediation reviewers always follow the dispatcher. Their
+PoC writers, remediation planning, the remediation reviewers and both passes of `job_owasp_control_assessment`
+always follow the dispatcher. Their
 `workers` settings limit only local work: compile checks, patch application and sandbox runs.
 
 `max_candidates` of PoC generation, Lean finding verification and both remediation jobs is `"all"`. A number

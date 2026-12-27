@@ -7,6 +7,7 @@ the process however it ends, frees its space.
 """
 from __future__ import annotations
 
+import mmap
 import os
 import pickle
 import socket
@@ -16,8 +17,8 @@ import sys
 import tempfile
 from array import array
 from collections import OrderedDict, deque
-from collections.abc import Callable, Iterable, Iterator, Sequence
-from itertools import islice
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from itertools import accumulate, islice
 from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import Any
@@ -266,6 +267,15 @@ def id_bucket(key: str) -> str:
     return key[:key.rindex(":") + 3]
 
 
+def framed_records(records: Iterable[tuple[str, bytes]], bucket: Callable[[str], str]) -> dict[str, bytes]:
+    """Keys and encoded records as the bytes a :class:`BucketSpill` stores, so another process can prepare them."""
+    framed: dict[str, list[bytes]] = {}
+    for key, raw in records:
+        name = key.encode("utf-8")
+        framed.setdefault(bucket(key), []).extend((_FRAME.pack(len(name), len(raw)), name, raw))
+    return {name: b"".join(parts) for name, parts in framed.items()}
+
+
 class BucketSpill:
     """Keyed records written in any order and read back in key order, one bucket at a time.
 
@@ -290,6 +300,14 @@ class BucketSpill:
         buffer += name
         buffer += raw
         self._buffered += _FRAME.size + len(name) + len(raw)
+        if self._buffered >= _BUCKET_BUFFER_BYTES:
+            self._flush()
+
+    def add_framed(self, framed: Mapping[str, bytes]) -> None:
+        """Add what :func:`framed_records` made with the same ``bucket``, as if each record were added in order."""
+        for bucket, frames in framed.items():
+            self._buffers.setdefault(bucket, bytearray()).extend(frames)
+            self._buffered += len(frames)
         if self._buffered >= _BUCKET_BUFFER_BYTES:
             self._flush()
 
@@ -320,6 +338,46 @@ class BucketSpill:
                     ))
             entries.sort(key=lambda entry: entry[0])
             yield from entries
+
+
+class DigestTable:
+    """A small number for each 16-byte digest, in a scratch file that every process of the build maps.
+
+    The entries are sorted, and ``_ends`` holds where those with the same first two bytes end, so a lookup
+    searches a few hundred bytes. A pickled table names the open file: the process that uses it must have
+    inherited the file (``read_in_processes(..., inherited=...)``).
+    """
+
+    _ENTRY = 17
+
+    def __init__(self, file: SpillFile, values: Mapping[bytes, int]):
+        counts = [0] * 65536
+        for key in values:
+            counts[key[0] << 8 | key[1]] += self._ENTRY
+        self._ends = array("Q", accumulate(counts))
+        self._start = file.append(b"") >> _LENGTH_BITS
+        for key in sorted(values):
+            file.append(key + bytes((values[key],)))
+        file.flush()
+        self._fd = file._fd
+        self._data: mmap.mmap | None = None
+
+    def __getstate__(self) -> dict[str, Any]:
+        return {**self.__dict__, "_data": None}
+
+    def get(self, key: bytes) -> int | None:
+        prefix = key[0] << 8 | key[1]
+        first = position = self._start + (self._ends[prefix - 1] if prefix else 0)
+        end = self._start + self._ends[prefix]
+        if first == end:
+            return None
+        if self._data is None:
+            self._data = mmap.mmap(self._fd, 0, access=mmap.ACCESS_READ)
+        while (position := self._data.find(key, position, end)) >= 0:
+            if (position - first) % self._ENTRY == 0:
+                return self._data[position + 16]
+            position += 1
+        return None
 
 
 class SortedRecords(Sequence[Any]):
@@ -424,7 +482,7 @@ class _Reader:
     threads of this process hold at that moment: none of them exists in the new process.
     """
 
-    def __init__(self, task_fd: int, task: int, memory_bytes: int):
+    def __init__(self, task_fd: int, task: int, memory_bytes: int, inherited: tuple[int, ...] = ()):
         self._socket, theirs = socket.socketpair()
         self._answers = Connection(os.dup(self._socket.fileno()))
         try:
@@ -432,7 +490,7 @@ class _Reader:
                 self._process = subprocess.Popen(
                     [sys.executable, "-m", _READER_MODULE, str(theirs.fileno()), str(task_fd), str(task),
                      str(memory_bytes)],
-                    stdin=subprocess.DEVNULL, pass_fds=(theirs.fileno(), task_fd))
+                    stdin=subprocess.DEVNULL, pass_fds=(theirs.fileno(), task_fd, *inherited))
         except BaseException:
             self._socket.close()
             self._answers.close()
@@ -494,12 +552,13 @@ def no_reader_processes() -> str | None:
 
 
 def read_in_processes(read: Callable[[Any], Iterable[Any]], items: Iterable[Any], area: SpillArea,
-                      *, workers: int, pool: str) -> Iterator[Any]:
+                      *, workers: int, pool: str, inherited: Iterable[SpillFile] = ()) -> Iterator[Any]:
     """Every value of ``read(item)`` for each item, in the order a plain loop would give them.
 
     Up to ``workers`` processes read ahead, one item each, and leave their values in a private file,
     so memory does not grow with an item. An exception of ``read`` is raised here in its place.
-    ``read`` and the items are pickled: ``read`` is a module's function or a ``partial`` of one.
+    ``read`` and the items are pickled: ``read`` is a module's function or a ``partial`` of one. The processes
+    also have the ``inherited`` files open, under the same descriptors.
 
     No process can hold more memory than ``host_sizing`` planned for it, so together they stay within the
     plan. This process reads an item that needs more, as it would without the others; the record of
@@ -509,11 +568,12 @@ def read_in_processes(read: Callable[[Any], Iterable[Any]], items: Iterable[Any]
     running: deque[tuple[_Reader, SpillFile, Any]] = deque()
     readers: list[_Reader] = []
     remaining = iter(items)
+    shared = tuple(file._fd for file in inherited)
 
     def start_next(reader: _Reader | None) -> None:
         for item in remaining:
             if reader is None:
-                reader = _Reader(task_file._fd, task, memory_bytes)
+                reader = _Reader(task_file._fd, task, memory_bytes, shared)
                 readers.append(reader)
             file = area.file()
             running.append((reader, file, item))

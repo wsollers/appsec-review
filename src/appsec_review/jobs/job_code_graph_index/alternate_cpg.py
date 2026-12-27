@@ -23,6 +23,7 @@ across all 9 target languages (``cpp``, ``java``, ``javascript``, ``python``,
 from __future__ import annotations
 
 from array import array
+from bisect import bisect_right
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from contextlib import closing
@@ -58,6 +59,7 @@ from appsec_review.jobs.artifacts import TREE_SITTER_ACCEPTANCE
 from appsec_review.jobs.job_code_graph_index.build_membership import NOT_COMPILED
 from appsec_review.jobs.job_code_graph_index.cpg_spill import (
     BucketSpill,
+    DigestTable,
     LoggedList,
     RecordStore,
     SortedRecords,
@@ -66,6 +68,7 @@ from appsec_review.jobs.job_code_graph_index.cpg_spill import (
     ValueLog,
     decode_record,
     encode_record,
+    framed_records,
     no_reader_processes,
     read_in_processes,
 )
@@ -710,7 +713,8 @@ def _evidence(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _producer(row: Mapping[str, Any]) -> str:
-    value = _evidence(row).get("producer", {})
+    payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else row
+    value = payload.get("producer", {})
     name = value.get("name", "") if isinstance(value, Mapping) else str(value)
     return "codeql" if name == "codeql-export" else name or "unattributed"
 
@@ -1302,6 +1306,11 @@ class _UniqueGaps:
         return iter(self._texts)
 
 
+# Fields of one block in the flat per-function tuple of block spans: start line, end line, whether it is neither
+# the entry nor the exit block, its byte and column spans, its node ID and the handle of its guards, if any.
+_BLOCK_FIELDS = 9
+
+
 class _InlineValues:
     """In-memory stand-in for :class:`ValueLog`: a value is its own handle."""
 
@@ -1418,6 +1427,10 @@ def synthesize_alternate_cpg(
     fn_entry_block: dict[str, str] = {}
     # Line spans of the functions in fns_by_path, kept equal to their records.
     fn_lines: dict[str, tuple[int, int]] = {}
+    # Functions of a path by start line, with the greatest end line up to each; built when first needed.
+    fn_line_index: dict[str, tuple[list[int], list[int], list[str]]] = {}
+    # What never changes in a registered node: kind, name, path, language, start byte and end byte.
+    node_facts: dict[str, tuple[str, str, str, str, int | None, int | None]] = {}
     linked_ep_fns: set[str] = set()
     boundary_by_ext: dict[str, _BoundaryDecl] = {}
     boundary_by_path_name: dict[tuple[str, str], list[_BoundaryDecl]] = defaultdict(list)
@@ -1474,6 +1487,46 @@ def synthesize_alternate_cpg(
 
     uncompiled_entries: set[str] = set()
 
+    def _facts_of(node_id: str) -> tuple[str, str, str, str, int | None, int | None]:
+        """The fixed fields of a node, without reading its record back when it is a registered one."""
+        known = node_facts.get(node_id)
+        if known is None:
+            node = nodes_by_id[node_id]
+            known = (node["node_kind"], node["name"], node["path"], node["language"],
+                     *_loc_coords(node.get("location"))[:2])
+        return known
+
+    def _lines_of(node_id: str) -> tuple[int, int]:
+        if node_id in fn_lines and _facts_of(node_id)[0] == "function":
+            return fn_lines[node_id]
+        node = nodes_by_id[node_id]
+        return node["start_line"], node["end_line"]
+
+    def _set_lines(node_id: str, start_line: int, end_line: int) -> None:
+        if fn_lines.get(node_id) != (start_line, end_line):
+            fn_lines[node_id] = (start_line, end_line)
+            fn_line_index.pop(_facts_of(node_id)[2], None)
+
+    def _functions_at(path: str, line: int) -> list[str]:
+        index = fn_line_index.get(path)
+        if index is None:
+            if path not in fns_by_path:
+                return []
+            ordered = sorted(fns_by_path[path], key=lambda fid: fn_lines[fid][0])
+            index = fn_line_index[path] = (
+                [fn_lines[fid][0] for fid in ordered],
+                list(itertools.accumulate((fn_lines[fid][1] for fid in ordered), max)),
+                ordered,
+            )
+        starts, last_ends, ordered = index
+        position = bisect_right(starts, line)
+        found = []
+        while position and last_ends[position - 1] >= line:
+            position -= 1
+            if fn_lines[ordered[position]][1] >= line:
+                found.append(ordered[position])
+        return found
+
     def _register_function(
         *,
         name: str,
@@ -1521,9 +1574,11 @@ def synthesize_alternate_cpg(
             else other_by_key.get((node_kind, norm_path, simple), ())
         )
         for existing_id in candidates_for_merge:
+            same_external = external_id and external_id_to_fn.get(external_id) == existing_id
+            if not same_external and node_kind == "function" and fn_lines[existing_id] != (s_line, e_line):
+                continue
             existing = nodes_by_id[existing_id]
             ex_s, ex_e = int(existing["start_line"]), int(existing["end_line"])
-            same_external = external_id and external_id_to_fn.get(external_id) == existing_id
             same_span = (location and existing.get("location") and
                          all(location.get(key) == existing["location"].get(key)
                              for key in ("file_sha256", "start_byte", "end_byte", "start_column", "end_column")))
@@ -1548,7 +1603,7 @@ def synthesize_alternate_cpg(
                 existing["start_line"] = min(ex_s, s_line)
                 existing["end_line"] = max(ex_e, e_line)
                 if node_kind == "function":
-                    fn_lines[existing_id] = (existing["start_line"], existing["end_line"])
+                    _set_lines(existing_id, existing["start_line"], existing["end_line"])
                 if param_list and not existing["parameters"]:
                     existing["parameters"] = list(param_list)
                 if qname and existing["qualified_name"] == existing["name"] and qname != simple:
@@ -1625,8 +1680,9 @@ def synthesize_alternate_cpg(
             "evidence": [dict(evidence)] if evidence else [],
         }
         nodes_by_id[fn_id] = node
+        node_facts[fn_id] = (node_kind, simple, norm_path, lang, *_loc_coords(node["location"])[:2])
         if node_kind == "function":
-            fn_lines[fn_id] = (s_line, e_line)
+            _set_lines(fn_id, s_line, e_line)
             fns_by_path[norm_path].append(fn_id)
             fns_by_path_name[(norm_path, simple)].append(fn_id)
             if not boundary:
@@ -1661,7 +1717,7 @@ def synthesize_alternate_cpg(
                         _register_function(**values.get(decl.spec), boundary=True)
                 existing = fns_by_path_name.get((norm_p, simple), ())
                 if line is not None:
-                    exact = [fid for fid in existing if nodes_by_id[fid]["start_line"] == line]
+                    exact = [fid for fid in existing if fn_lines[fid][0] == line]
                     if len(exact) == 1:
                         return exact[0]
                 if len(existing) == 1:
@@ -1895,7 +1951,7 @@ def synthesize_alternate_cpg(
             sline_b = max(1, int(raw_n.get("start_line") or fn_obj["start_line"]))
             eline_b = max(sline_b, int(raw_n.get("end_line") or sline_b))
             fn_obj["end_line"] = max(int(fn_obj["end_line"]), eline_b)
-            fn_lines[cpg_fn_id] = (fn_obj["start_line"], fn_obj["end_line"])
+            _set_lines(cpg_fn_id, fn_obj["start_line"], fn_obj["end_line"])
             if raw_bkind == "entry" and defs_list and not fn_obj["parameters"]:
                 fn_obj["parameters"] = list(defs_list)
             blk_node = {
@@ -2054,14 +2110,14 @@ def synthesize_alternate_cpg(
 
         for cpg_fn_id, blks in blocks_by_fn.items():
             earlier = values.get(fn_blocks[cpg_fn_id]) if cpg_fn_id in fn_blocks else ()
-            fn_blocks[cpg_fn_id] = values.append([*earlier, *(
-                {
-                    "node_id": blk["node_id"], "start_line": blk["start_line"], "end_line": blk["end_line"],
-                    "block_kind": blk["block_kind"], "coords": _loc_coords(blk["location"]),
-                    "guard_dominators": blk["guard_dominators"],
-                }
-                for blk in blks
-            )])
+            # Every fact placed in the function reads its spans, but the guards of one block at most.
+            fn_blocks[cpg_fn_id] = values.append((*earlier, *(
+                field for blk in blks for field in (
+                    blk["start_line"], blk["end_line"], blk["block_kind"] not in {"entry", "exit"},
+                    *_loc_coords(blk["location"]), blk["node_id"],
+                    values.append(blk["guard_dominators"]) if blk["guard_dominators"] else None,
+                )
+            )))
 
         if not raw_nodes:
             for call_rec in ts_file.get("calls", ()):
@@ -2253,10 +2309,7 @@ def synthesize_alternate_cpg(
         column: int | None = None,
     ) -> tuple[str | None, list[dict[str, Any]], str | None]:
         norm_p = _safe_rel_path(path)
-        containing = [
-            fid for fid in fns_by_path.get(norm_p, ())
-            if fn_lines[fid][0] <= line <= fn_lines[fid][1]
-        ]
+        containing = _functions_at(norm_p, line)
         if not containing and line in route_lines_by_path.get(norm_p, ()):
             containing = [
                 fid for fid in fns_by_path.get(norm_p, ())
@@ -2269,37 +2322,25 @@ def synthesize_alternate_cpg(
             byte_containing = [
                 fid
                 for fid in containing
-                for fsb, feb, _, _ in (_loc_coords(nodes_by_id[fid].get("location")),)
+                for fsb, feb in (node_facts[fid][4:],)
                 if fsb is not None and feb is not None and feb > fsb and fsb <= start_byte and eb_probe <= feb
             ]
             if byte_containing:
                 containing = byte_containing
-        body_starts = {
-            (nodes_by_id[fid]["start_line"], nodes_by_id[fid]["name"])
-            for fid in containing
-            if nodes_by_id[fid]["end_line"] > nodes_by_id[fid]["start_line"]
-        }
-        anon_body_starts = {
-            nodes_by_id[fid]["start_line"]
-            for fid in containing
-            if nodes_by_id[fid]["end_line"] > nodes_by_id[fid]["start_line"]
-            and str(nodes_by_id[fid]["name"]).startswith("<anonymous")
-        }
-        filtered = [
-            fid for fid in containing
-            if not (
-                nodes_by_id[fid]["start_line"] == nodes_by_id[fid]["end_line"]
-                and (
-                    (nodes_by_id[fid]["start_line"], nodes_by_id[fid]["name"]) in body_starts
-                    or nodes_by_id[fid]["start_line"] in anon_body_starts
+        if len(containing) > 1:
+            body_starts = {
+                (fn_lines[fid][0], node_facts[fid][1]) for fid in containing if fn_lines[fid][1] > fn_lines[fid][0]
+            }
+            anon_body_starts = {start for start, name in body_starts if name.startswith("<anonymous")}
+            containing = [
+                fid for fid in containing
+                if not (
+                    fn_lines[fid][0] == fn_lines[fid][1]
+                    and ((fn_lines[fid][0], node_facts[fid][1]) in body_starts or fn_lines[fid][0] in anon_body_starts)
                 )
-            )
-        ] or containing
-        min_span = min(nodes_by_id[fid]["end_line"] - nodes_by_id[fid]["start_line"] for fid in filtered)
-        min_fids = [
-            fid for fid in filtered
-            if (nodes_by_id[fid]["end_line"] - nodes_by_id[fid]["start_line"]) == min_span
-        ]
+            ] or containing
+        min_span = min(fn_lines[fid][1] - fn_lines[fid][0] for fid in containing)
+        min_fids = [fid for fid in containing if fn_lines[fid][1] - fn_lines[fid][0] == min_span]
         if len(min_fids) > 1:
             if not _same_function_projections(min_fids):
                 gaps.append(f"ambiguous_enclosing_function: {norm_p}:{line}")
@@ -2315,58 +2356,50 @@ def synthesize_alternate_cpg(
             )
         else:
             best_fn = min_fids[0]
+        blocks = values.get(fn_blocks[best_fn]) if best_fn in fn_blocks else ()
+
+        def _chosen(at: int) -> tuple[str | None, list[dict[str, Any]], str | None]:
+            block_id, guards = blocks[at + 7:at + _BLOCK_FIELDS]
+            return best_fn, [] if guards is None else list(values.get(guards)), block_id
+
         candidate_blks = [
-            blk for blk in (values.get(fn_blocks[best_fn]) if best_fn in fn_blocks else ())
-            if blk["start_line"] <= line <= blk["end_line"]
+            at for at in range(0, len(blocks), _BLOCK_FIELDS) if blocks[at] <= line <= blocks[at + 1]
         ]
-        real_blks = [blk for blk in candidate_blks if blk.get("block_kind") not in {"entry", "exit"}]
-        active_blks = real_blks or candidate_blks
+        active_blks = [at for at in candidate_blks if blocks[at + 2]] or candidate_blks
         if not active_blks:
             return best_fn, [], None
         if start_byte is not None:
             eb_probe = max(start_byte, end_byte if end_byte is not None else start_byte)
-            byte_matched: list[tuple[int, dict[str, Any]]] = []
-            for blk in active_blks:
-                bsb, beb, _, _ = blk["coords"]
+            byte_matched: list[tuple[int, int]] = []
+            for at in active_blks:
+                bsb, beb = blocks[at + 3:at + 5]
                 if bsb is not None and beb is not None and beb > bsb and bsb <= start_byte and eb_probe <= beb:
-                    byte_matched.append((beb - bsb, blk))
+                    byte_matched.append((beb - bsb, at))
             if byte_matched:
                 min_bspan = min(item[0] for item in byte_matched)
                 winners = [item[1] for item in byte_matched if item[0] == min_bspan]
                 if len(winners) == 1:
-                    chosen_blk = winners[0]
-                    return best_fn, list(chosen_blk.get("guard_dominators", ())), chosen_blk["node_id"]
+                    return _chosen(winners[0])
         if column is not None and column >= 1:
-            col_matched: list[tuple[int, dict[str, Any]]] = []
-            for blk in active_blks:
-                _, _, bsc, bec = blk["coords"]
+            col_matched: list[tuple[int, int]] = []
+            for at in active_blks:
+                bsc, bec = blocks[at + 5:at + 7]
                 if (
                     bsc is not None and bec is not None and bec > bsc
-                    and blk["start_line"] == blk["end_line"] == line
+                    and blocks[at] == blocks[at + 1] == line
                     and bsc <= column <= bec
                 ):
-                    col_matched.append((bec - bsc, blk))
+                    col_matched.append((bec - bsc, at))
             if col_matched:
                 min_cspan = min(item[0] for item in col_matched)
                 winners = [item[1] for item in col_matched if item[0] == min_cspan]
                 if len(winners) == 1:
-                    chosen_blk = winners[0]
-                    return best_fn, list(chosen_blk.get("guard_dominators", ())), chosen_blk["node_id"]
-        best_blk: dict[str, Any] | None = None
-        best_blk_span = 10**9
-        tied_blocks = False
-        for blk in active_blks:
-            bspan = blk["end_line"] - blk["start_line"]
-            if bspan < best_blk_span:
-                best_blk_span = bspan
-                best_blk = blk
-                tied_blocks = False
-            elif bspan == best_blk_span:
-                tied_blocks = True
-        if best_blk is not None and not tied_blocks:
-            return best_fn, list(best_blk.get("guard_dominators", ())), best_blk["node_id"]
-        if tied_blocks:
-            gaps.append(f"ambiguous_guard_context: {norm_p}:{line}")
+                    return _chosen(winners[0])
+        min_lspan = min(blocks[at + 1] - blocks[at] for at in active_blks)
+        winners = [at for at in active_blks if blocks[at + 1] - blocks[at] == min_lspan]
+        if len(winners) == 1:
+            return _chosen(winners[0])
+        gaps.append(f"ambiguous_guard_context: {norm_p}:{line}")
         return best_fn, [], None
 
     for csym in _consume_seq(clangd_symbols):
@@ -2432,28 +2465,28 @@ def synthesize_alternate_cpg(
         src_ext = str(crel.get("source_id") or "")
         dst_ext = str(crel.get("target_id") or "")
         src_fn = external_id_to_fn.get(src_ext)
-        if not src_fn or not _first_party(nodes_by_id[src_fn]["path"]):
+        if not src_fn or not _first_party(_facts_of(src_fn)[2]):
             continue
         dst_fn = external_id_to_fn.get(dst_ext) or _materialize_boundary(external_id=dst_ext)
         if src_fn and dst_fn:
             rpayload = crel.get("payload") if isinstance(crel.get("payload"), Mapping) else {}
             base_kind = str(crel["kind"])
-            src_fn_path = str(nodes_by_id[src_fn].get("path") or "")
-            src_fn_line = int(rpayload.get("line") or nodes_by_id[src_fn].get("start_line") or 1)
+            src_fn_path = str(_facts_of(src_fn)[2] or "")
+            src_fn_line = int(rpayload.get("line") or _lines_of(src_fn)[0] or 1)
             crel_id_str = str(crel.get("relation_id") or "")
             clangd_site = (
                 f"{src_fn_path}:{src_fn_line}" + (f" ({crel_id_str})" if crel_id_str else "")
                 if src_fn_path and src_fn_path != "unknown"
                 else crel_id_str
             )
-            if base_kind == "CALLS" and any(nodes_by_id[n]["node_kind"] != "function" for n in (src_fn, dst_fn)):
+            if base_kind == "CALLS" and any(_facts_of(n)[0] != "function" for n in (src_fn, dst_fn)):
                 gaps.append(f"clangd_noncallable_target: {clangd_site}")
                 base_kind = "REFERENCES"
             if base_kind == "CALLS" and isinstance(rpayload.get("ref_kind"), int) and (int(rpayload["ref_kind"]) & 16) == 0:
                 base_kind = "REFERENCES"
             locations = list(rpayload.get("locations") or ())
             if not locations and rpayload.get("line"):
-                locations = [{"path": nodes_by_id[src_fn]["path"], "line": rpayload["line"]}]
+                locations = [{"path": _facts_of(src_fn)[2], "line": rpayload["line"]}]
             if int(rpayload.get("occurrences") or len(locations)) > len(locations) or not locations:
                 gaps.append(f"clangd_occurrences_unavailable: {clangd_site}")
             emitted_call = False
@@ -2467,7 +2500,7 @@ def synthesize_alternate_cpg(
                 ):
                     occ_kind = "REFERENCES"
                 cline = int(occurrence_loc.get("line") or 0) if occurrence_loc else None
-                cpath = str(occurrence_loc.get("path") or nodes_by_id[src_fn]["path"]) if occurrence_loc else None
+                cpath = str(occurrence_loc.get("path") or _facts_of(src_fn)[2]) if occurrence_loc else None
                 osb, oeb, osc, _ = _loc_coords(occurrence_loc)
                 occ_doms: list[dict[str, Any]] = []
                 occ_blk_id: str | None = None
@@ -2478,7 +2511,7 @@ def synthesize_alternate_cpg(
                 eid = _add_edge(
                     edge_kind=occ_kind, source_id=src_fn, target_id=dst_fn, language="cpp", producer="clangd",
                     edge_subtype="clangd_call" if occ_kind == "CALLS" else "clangd_reference",
-                    path=cpath, line=cline, callee_name=nodes_by_id[dst_fn]["name"],
+                    path=cpath, line=cline, callee_name=_facts_of(dst_fn)[1],
                     guard_dominators=occ_doms,
                     location=occurrence_loc, occurrence=f"{crel.get('relation_id')}:{index}",
                     evidence={**_evidence(crel), "exact": bool(crel.get("exact")) and bool(occurrence_loc),
@@ -2589,10 +2622,11 @@ def synthesize_alternate_cpg(
                 st_loc = dp_step.get("location") if isinstance(dp_step.get("location"), Mapping) else {}
                 st_path = _safe_rel_path(st_loc.get("path"))
                 st_end = int(st_loc.get("end_line") or st_loc.get("start_line") or 0)
-                if st_fn and st_fn in nodes_by_id and nodes_by_id[st_fn].get("path") == st_path:
-                    if st_end > int(nodes_by_id[st_fn]["end_line"]) and st_end >= int(nodes_by_id[st_fn]["start_line"]):
+                if st_fn and st_fn in nodes_by_id and _facts_of(st_fn)[2] == st_path:
+                    st_first, st_last = _lines_of(st_fn)
+                    if st_end > st_last and st_end >= st_first:
                         nodes_by_id[st_fn]["end_line"] = st_end
-                        fn_lines[st_fn] = (nodes_by_id[st_fn]["start_line"], st_end)
+                        _set_lines(st_fn, st_first, st_end)
             continue
         if fkind not in {"call_site", "entry_point", "sink_site"}:
             continue
@@ -2612,12 +2646,13 @@ def synthesize_alternate_cpg(
         owner_sym = str(owner_blk.get("symbol") or "") if isinstance(owner_blk, Mapping) else ""
         owner_fn = external_id_to_fn.get(owner_sym) if owner_sym else None
         if owner_fn and owner_fn in nodes_by_id:
-            fn_node = nodes_by_id[owner_fn]
-            if fn_node.get("node_kind") == "function" and fn_node.get("path") == fpath:
+            owner_kind, _, owner_path, *_ = _facts_of(owner_fn)
+            if owner_kind == "function" and owner_path == fpath:
                 end_ln = int(loc.get("end_line") or loc.get("start_line") or fact.get("start_line") or 0)
-                if end_ln > int(fn_node["end_line"]) and end_ln >= int(fn_node["start_line"]):
-                    fn_node["end_line"] = end_ln
-                    fn_lines[owner_fn] = (fn_node["start_line"], end_ln)
+                owner_first, owner_last = _lines_of(owner_fn)
+                if end_ln > owner_last and end_ln >= owner_first:
+                    nodes_by_id[owner_fn]["end_line"] = end_ln
+                    _set_lines(owner_fn, owner_first, end_ln)
 
     semantic_sink_locs: dict[tuple[str, str], set[int]] = defaultdict(set)
     handled_calls: set[str] = set()
@@ -2870,7 +2905,7 @@ def synthesize_alternate_cpg(
                     if not _first_party(tpath):
                         _materialize_boundary(path=tpath, name=callee_name, line=tline)
                     existing = [n for n in fns_by_path_name.get((tpath, _simple_symbol(callee_name)), ())
-                                if nodes_by_id[n]["start_line"] == tline]
+                                if fn_lines[n][0] == tline]
                     callee_fn = existing[0] if len(existing) == 1 else _register_function(
                         name=callee_name,
                         qualified_name=callee_name,
@@ -2895,7 +2930,7 @@ def synthesize_alternate_cpg(
                         )
                         gaps.append(f"ambiguous_call_target: {amb_site}")
             if caller_fn and callee_fn and all(
-                nodes_by_id[n]["node_kind"] == "function" for n in (caller_fn, callee_fn)
+                _facts_of(n)[0] == "function" for n in (caller_fn, callee_fn)
             ):
                 call_eid = _add_edge(
                     edge_kind="CALLS",
@@ -2906,7 +2941,7 @@ def synthesize_alternate_cpg(
                     edge_subtype="codeql_call",
                     path=fpath,
                     line=sline,
-                    callee_name=nodes_by_id[callee_fn]["name"],
+                    callee_name=_facts_of(callee_fn)[1],
                     guard_dominators=doms,
                     location=fact_loc_clean or (dict(loc) if isinstance(loc, Mapping) and loc else None),
                     occurrence=fid or None,
@@ -3032,22 +3067,22 @@ def synthesize_alternate_cpg(
             continue
         if rkind == "CONTAINS" and src_id in external_id_to_fn:
             caller_cpg = external_id_to_fn[src_id]
-            if _first_party(nodes_by_id[caller_cpg]["path"]):
+            if _first_party(_facts_of(caller_cpg)[2]):
                 callsite_callers[dst_id].append(caller_cpg)
         elif rkind == "CALLS":
             if src_id in external_id_to_fn:
                 s_fn = external_id_to_fn[src_id]
-                if not _first_party(nodes_by_id[s_fn]["path"]):
+                if not _first_party(_facts_of(s_fn)[2]):
                     continue
                 d_fn = external_id_to_fn.get(dst_id) or _materialize_boundary(external_id=dst_id)
                 if (
                     d_fn
                     and s_fn != d_fn
-                    and nodes_by_id.get(s_fn, {}).get("node_kind") == "function"
-                    and nodes_by_id.get(d_fn, {}).get("node_kind") == "function"
+                    and _facts_of(s_fn)[0] == "function"
+                    and _facts_of(d_fn)[0] == "function"
                 ):
-                    s_fn_path = str(nodes_by_id[s_fn].get("path") or "")
-                    s_fn_line = int(nodes_by_id[s_fn].get("start_line") or 1)
+                    s_fn_path = str(_facts_of(s_fn)[2] or "")
+                    s_fn_line = int(_lines_of(s_fn)[0] or 1)
                     rel_id_val = str(rel.get("relation_id") or "")
                     occ_site = (
                         f"{s_fn_path}:{s_fn_line}" + (f" ({rel_id_val})" if rel_id_val else "")
@@ -3059,10 +3094,10 @@ def synthesize_alternate_cpg(
                         edge_kind="CALLS",
                         source_id=s_fn,
                         target_id=d_fn,
-                        language=nodes_by_id[s_fn]["language"],
+                        language=_facts_of(s_fn)[3],
                         producer=_producer(rel),
                         edge_subtype="codeql_call",
-                        callee_name=nodes_by_id[d_fn]["name"],
+                        callee_name=_facts_of(d_fn)[1],
                         evidence={**_evidence(rel), "exact": False},
                     )
                     semantic_call_pairs.add((s_fn, d_fn))
@@ -3085,12 +3120,12 @@ def synthesize_alternate_cpg(
             continue
         cs_line = int(cs_loc.get("start_line") or 1)
         cs_sb, cs_eb, cs_sc, _ = _loc_coords(cs_loc)
-        callers = [c for c in (callsite_callers.get(cs_id) or ()) if _first_party(nodes_by_id[c]["path"])]
+        callers = [c for c in (callsite_callers.get(cs_id) or ()) if _first_party(_facts_of(c)[2])]
         if not callers and cs_path != "unknown":
             enc, _, _ = _enclosing_fn_and_guards(
                 cs_path, cs_line, start_byte=cs_sb, end_byte=cs_eb, column=cs_sc
             )
-            if enc and _first_party(nodes_by_id[enc]["path"]):
+            if enc and _first_party(_facts_of(enc)[2]):
                 callers = [enc]
         _, doms, cs_blk_id = (
             _enclosing_fn_and_guards(cs_path, cs_line, start_byte=cs_sb, end_byte=cs_eb, column=cs_sc)
@@ -3100,17 +3135,17 @@ def synthesize_alternate_cpg(
         cs_loc_clean = _node_location_or_none(cs_loc, path=cs_path, snapshot=target_snapshot)
         for c_fn in callers:
             for t_fn in targets:
-                if c_fn != t_fn and nodes_by_id.get(t_fn, {}).get("node_kind") == "function":
+                if c_fn != t_fn and _facts_of(t_fn)[0] == "function":
                     cs_eid = _add_edge(
                         edge_kind="CALLS",
                         source_id=c_fn,
                         target_id=t_fn,
-                        language=nodes_by_id[c_fn]["language"],
+                        language=_facts_of(c_fn)[3],
                         producer=_producer(cs_fact),
                         edge_subtype="codeql_call",
-                        path=cs_path if cs_path != "unknown" else nodes_by_id[c_fn]["path"],
+                        path=cs_path if cs_path != "unknown" else _facts_of(c_fn)[2],
                         line=cs_line,
-                        callee_name=nodes_by_id[t_fn]["name"],
+                        callee_name=_facts_of(t_fn)[1],
                         guard_dominators=doms,
                         location=cs_loc_clean,
                         occurrence=cs_id,
@@ -3671,7 +3706,7 @@ def synthesize_alternate_cpg(
         if not targets and (clang, simple_callee) in fns_by_lang_name:
             cands = [fid for fid in fns_by_lang_name[(clang, simple_callee)] if fid != caller_fn]
             if len(cands) <= 4:
-                targets = sorted(cands, key=lambda fid: (nodes_by_id[fid]["path"], nodes_by_id[fid]["start_line"]))
+                targets = sorted(cands, key=lambda fid: (node_facts[fid][2], fn_lines[fid][0]))
             else:
                 omitted_first_party = True
                 gaps.append(f"syntactic_call_candidates_omitted: {cpath}:{cline}: {len(cands)} candidates")
@@ -3746,7 +3781,7 @@ def synthesize_alternate_cpg(
                         edge_subtype="syntactic_call",
                         path=cpath,
                         line=cline,
-                        callee_name=nodes_by_id[tgt_fn]["name"],
+                        callee_name=_facts_of(tgt_fn)[1],
                         guard_dominators=doms,
                         location=call_loc_item,
                         occurrence=occ_key,
@@ -3767,7 +3802,7 @@ def synthesize_alternate_cpg(
                         path=cpath,
                         line=cline,
                         variable=str(callee_params[0]),
-                        callee_name=nodes_by_id[tgt_fn]["name"],
+                        callee_name=_facts_of(tgt_fn)[1],
                         guard_dominators=doms,
                         location=call_loc_item,
                         occurrence=occ_key,
@@ -3873,6 +3908,8 @@ def synthesize_alternate_cpg(
     fn_blocks.clear()
     fn_entry_block.clear()
     fn_lines.clear()
+    fn_line_index.clear()
+    node_facts.clear()
     other_by_key.clear()
     boundary_by_lang_qname.clear()
     boundary_by_lang_name.clear()
@@ -5844,6 +5881,9 @@ def _json_forms(record: Any) -> tuple[str, bytes]:
     return marked.replace("\0", ",").replace("\1", ":"), line.encode("utf-8")
 
 
+_ENTITY_KINDS = tuple(EntityKind)
+
+
 def _node_key(node_id: str) -> bytes:
     return hashlib.blake2b(node_id.encode("utf-8"), digest_size=16).digest()
 
@@ -5963,7 +6003,7 @@ def _enriched_node(
 
 def _node_batch(
     snapshot: str, shas: Mapping[str, str], cpg_settings: Mapping[str, Any], batch: Sequence[Any],
-) -> Iterator[tuple[bytes, list[tuple[bytes, EntityKind]], list[tuple[str, bytes]], list[str]]]:
+) -> Iterator[tuple[bytes, list[tuple[bytes, int]], list[tuple[str, bytes]], list[str]]]:
     """The lines, kinds, entities and gaps of some nodes. Uses nothing else, so any process can do it."""
     lines, kinds, entities = [], [], []
     gaps: list[str] = []
@@ -5971,31 +6011,33 @@ def _node_batch(
         n = _own_record(item)
         line, kind, key, record = _enriched_node(n, snapshot, shas, cpg_settings, gaps)
         lines.append(line)
-        kinds.append((_node_key(str(n["node_id"])), kind))
+        kinds.append((_node_key(str(n["node_id"])), _ENTITY_KINDS.index(kind)))
         entities.append((key, record))
     yield b"".join(lines), kinds, entities, gaps
 
 
 @lru_cache(maxsize=65536)
-def _node_identity(kind: EntityKind, snapshot: str, node_id: str) -> str:
-    return LogicalIdentity.derive(kind, snapshot, {"cpg_node_id": node_id}).value
+def _node_identity(kind: int, snapshot: str, node_id: str) -> str:
+    return LogicalIdentity.derive(_ENTITY_KINDS[kind], snapshot, {"cpg_node_id": node_id}).value
 
 
 def _edge_batch(
-    snapshot: str, batch: Sequence[tuple[Any, EntityKind | None, EntityKind | None]],
-) -> Iterator[tuple[list[bytes], list[tuple[str, bytes]]]]:
-    """The lines of some edges, and the group and record of those between two known nodes, given their kinds."""
+    snapshot: str, node_kinds: DigestTable | Mapping[bytes, int], batch: Sequence[Any],
+) -> Iterator[tuple[bytes, int, dict[str, bytes]]]:
+    """The lines of some edges, and the number and records of those between two known nodes, by group."""
     lines, grouped = [], []
-    for item, source_kind, target_kind in batch:
+    for item in batch:
         edge = _own_record(item)
         encoded, line = _json_forms(edge)
         lines.append(line)
+        source_kind = node_kinds.get(_node_key(str(edge["source_id"])))
+        target_kind = node_kinds.get(_node_key(str(edge["target_id"])))
         if source_kind is not None and target_kind is not None:
             source = _node_identity(source_kind, snapshot, str(edge["source_id"]))
             target = _node_identity(target_kind, snapshot, str(edge["target_id"]))
             rkind = _EDGE_RELATION_KIND.get(str(edge["edge_kind"]), RelationKind.FLOWS_TO)
             grouped.append((f"{rkind.value}\0{source}\0{target}", encode_record(tuple(_grouped_edge(edge, encoded)))))
-    yield lines, grouped
+    yield b"".join(lines), len(grouped), framed_records(grouped, _relation_group_bucket)
 
 
 class _GroupedEdge(NamedTuple):
@@ -6127,8 +6169,7 @@ def _batches(items: Iterable[Any], most: int) -> Iterator[list[Any]]:
     held = 0
     for item in items:
         batch.append(item)
-        raw = item[0] if isinstance(item, tuple) else item
-        held += len(raw) if isinstance(raw, bytes) else 0
+        held += len(item) if isinstance(item, bytes) else 0
         if len(batch) >= most or held >= _BATCH_BYTES:
             yield batch
             batch, held = [], 0
@@ -6138,10 +6179,11 @@ def _batches(items: Iterable[Any], most: int) -> Iterator[list[Any]]:
 
 def _in_batches(
     pool: str, work: Callable[[Any], Iterable[Any]], batches: Iterable[Any], area: SpillArea, workers: int,
+    inherited: Iterable[SpillFile] = (),
 ) -> Generator[Any, None, None]:
     """The results of ``work`` for each batch, in the order of the batches."""
     if workers > 1:
-        yield from read_in_processes(work, batches, area, workers=workers, pool=pool)
+        yield from read_in_processes(work, batches, area, workers=workers, pool=pool, inherited=inherited)
     else:
         yield from itertools.chain.from_iterable(map(work, batches))
 
@@ -6199,12 +6241,12 @@ def publish_alternate_cpg(
     # Entities, grouped edges and relations are sorted on disk: a large target has more of them than
     # fit in memory, and handing them to the shard writer in key order keeps its inserts sequential.
     scratch = SpillArea(resolved_shard_dir)
-    entity_file, group_file, relation_file = (scratch.file() for _ in range(3))
+    entity_file, group_file, relation_file, kind_file = (scratch.file() for _ in range(4))
     entities = BucketSpill(entity_file)
     edge_groups = BucketSpill(group_file, _relation_group_bucket)
     relations = BucketSpill(relation_file)
 
-    node_kinds: dict[bytes, EntityKind] = {}
+    node_kinds: dict[bytes, int] = {}
 
     nodes_list: Any = cpg.pop("nodes", []) if can_consume else cpg.get("nodes", ())
 
@@ -6237,30 +6279,30 @@ def publish_alternate_cpg(
     # Group edges by (RelationKind, src_logical, dst_logical) so RelationRecord.relation_id never collides.
     edges_list: Any = cpg.pop("edges", []) if can_consume else cpg.get("edges", ())
 
-    def _edge_items(encoded: bool) -> Iterator[tuple[Any, EntityKind | None, EntityKind | None]]:
-        for item in _raw_records(edges_list, can_consume):
-            edge = decode_record(item) if isinstance(item, bytes) else item
-            yield (item if encoded else edge, node_kinds.get(_node_key(str(edge["source_id"]))),
-                   node_kinds.get(_node_key(str(edge["target_id"]))))
-
     edges_on_disk = isinstance(edges_list, SortedRecords)
     grouped_edges = 0
 
     def _edge_lines() -> Generator[bytes, None, None]:
         nonlocal grouped_edges
         workers = _record_writers("edge-records", len(edges_list), edges_on_disk, _PARALLEL_EDGES, _EDGE_BATCH)
-        batches = _batches(_edge_items(workers > 1), _EDGE_BATCH)
-        for lines, grouped in _in_batches("edge-records", partial(_edge_batch, snapshot), batches, scratch, workers):
-            for key, record in grouped:
-                edge_groups.add_raw(key, record)
-            grouped_edges += len(grouped)
-            yield b"".join(lines)
+        batches = _batches(_raw_records(edges_list, can_consume), _EDGE_BATCH)
+        # This process only passes the edges on: decoding them here would keep the others waiting.
+        kinds: Any = node_kinds
+        if workers > 1:
+            kinds = DigestTable(kind_file, node_kinds)
+            node_kinds.clear()
+        for lines, count, grouped in _in_batches(
+                "edge-records", partial(_edge_batch, snapshot, kinds), batches, scratch, workers, (kind_file,)):
+            edge_groups.add_framed(grouped)
+            grouped_edges += count
+            yield lines
 
     with operation_phase("graph.edge_records"):
         _publish_lines(edges_path, _edge_lines())
     edges_list = None
     _node_identity.cache_clear()
     node_kinds.clear()
+    kind_file.close()
     if can_consume:
         _reclaim_heap()
 

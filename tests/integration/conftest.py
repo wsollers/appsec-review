@@ -1776,10 +1776,10 @@ def _install_owasp_treesitter_eof_patch() -> None:
 
     _orig_ce = _ev_mod.component_evidence
 
-    def _patched_component_evidence(resolver, component_id, files, settings):
+    def _patched_component_evidence(resolver, component_id, files, settings, **options):
         tok = _in_owasp.set(True)
         try:
-            return _orig_ce(resolver, component_id, files, settings)
+            return _orig_ce(resolver, component_id, files, settings, **options)
         finally:
             _in_owasp.reset(tok)
 

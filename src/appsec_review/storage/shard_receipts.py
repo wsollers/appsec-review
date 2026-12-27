@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -175,11 +175,13 @@ class ShardCheck:
 
 
 def checked_once(check: ShardCheck, perform: Callable[[], T], *,
-                 describe: Callable[[T], tuple[str, Any]], restore: Callable[[str, Any], T]) -> T:
+                 describe: Callable[[T], tuple[str, Any]], restore: Callable[[str, Any], T],
+                 wait: bool = True) -> T:
     """Return what ``perform`` returns, or what it returned to another process of this run.
 
     ``describe`` turns an outcome into its digest and a JSON result, ``restore`` turns them back. Only an
-    outcome with the expected digest gets a receipt; an exception leaves none.
+    outcome with the expected digest gets a receipt; an exception leaves none. With ``wait=False`` it does
+    not wait for another process that is doing the same check.
     """
     from appsec_review.observability.spans import count_work
     from appsec_review.runtime.scope import require_hashable_evidence
@@ -205,7 +207,7 @@ def checked_once(check: ShardCheck, perform: Callable[[], T], *,
         return known[0]
     if (check.kind != DIGEST and check.digest_stamp is None) or _READ_ONLY_RUNS[os.path.realpath(check.run_root)] > 0:
         return perform()
-    with check.turn(stamp):
+    with check.turn(stamp) if wait else nullcontext():
         if (known := earlier()) is not None:
             return known[0]
         stamp = _sealed_stamp(check.path, time.time_ns())

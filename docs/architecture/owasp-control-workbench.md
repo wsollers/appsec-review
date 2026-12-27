@@ -205,13 +205,18 @@ component, while the `copilot-prod-neon*`, `copilot-prod-hybrid` and `copilot-pr
 `max_source_lines = 800`, `max_queries = 24`, `max_evidence_per_component = 400`, and `max_subjects_per_control = 32` over
 slimmed package context and right-sized Gemini slices, execute split request parts in parallel,
 rescue timed-out Gemini batches onto `gpt-6.3-astra`, dispatch `validation` cells over a dynamic
-work-stealing `deque`, run the blinded reviewer on up to `10` parallel workers, and record
+work-stealing `deque`, review each batch as soon as its own first pass is done, and record
 assessor/reviewer dissent only when the two roles hold opposing polarities. A Copilot request that the
 model refuses goes to the [refusal fallback models](review-inference-and-guidance.md), not to the rescue model.
 The existing source-line, evidence and subject limits still bound dispatched work.
 
-`max_evidence_per_component` is shared between the files that were read, in review-priority order: one
-subject per file, then a second per file, until the cap is used. `max_subjects_per_control` is filled the
+`max_evidence_per_component` is shared between the files that were read, built code first and then in
+review-priority order: one subject per file, then a second per file, until the cap is used. Files that no
+recorded build compiled get only what the others leave. Each source record carries `build_membership`
+(`compiled`, `not_compiled` or `unknown`), read from the build plan and trace summary that
+`job_codeql_analysis` published. `not_compiled` needs a complete compiler list from every build; anything
+else is `unknown` and keeps the earlier order. The label states what was built, never that code is safe or
+that a control does not apply. `max_subjects_per_control` is filled the
 same way, so one large file cannot take the whole quota of a component. A source file belongs to every
 Visual Studio project that lists it (`jobs/project_sources.py`); other files belong to the
 components with the closest folder. A file that several components share is assessed under each of them, and
@@ -229,7 +234,7 @@ above the former hard-coded 100-reference cut. The binding and acceptance identi
 `owasp-complete-source-subjects/2` carries the subject `language`); no runtime adapter is implied. See the [design and unit record](../tasks/2026-11-13-behavior-oriented-review.md).
 
 At the transport seam, Python-local `WireCodec` (`src/appsec_review/inference/wire_codec.py`)
-strips `retrieval_manifest` and component routing bloat, exposes obligation eligibility metadata,
+strips `retrieval_manifest` and component routing bloat (it keeps short `code_facts` lines), exposes obligation eligibility metadata,
 compacts rows (`R*`), obligations (`O*`), shared/transcript evidence (`E*`), and expansion
 identities (`X*`) across both `staged` and `direct` (`copilot-prod-hybrid`) flows, and
 reconstitutes canonical IDs and typed citation envelopes before validator checks. The staged
@@ -251,8 +256,9 @@ class and facet tags from the accepted `tags` index ([collation pass](collation-
 the workbench has no classifier of its own. It retains confidence, citations (tag identities and
 assignment ids) and coverage limitations. Tag discovery reads `tag_assignment` rows of the `tags`
 index alone under `max_tag_records` (`routing_context`); priority and graph rows are a second,
-separately capped context list (`graph_context`), so a large graph shard cannot hide the class
-(run `2026-11-16-0005` lost `target:cli` that way). A component-level target or facet record the
+separately capped context list (`graph_context`, see
+[the shared context limits](#shared-limits-of-the-priority-and-graph-context)), so a large graph shard
+cannot hide the class (run `2026-11-16-0005` lost `target:cli` that way). A component-level target or facet record the
 cap drops is a **gap** ("target class not read: routing cap omitted tag records"), never a
 limitation. A control family applies only to a component whose class admits it
 (`applicability-rules/4`): ASVS fully for `target:web-api`, and for `target:network-service` (a
@@ -263,6 +269,31 @@ other class is a not-applicable ledger line, not a gap. A component whose accept
 recogniser reads (Python and C/C++ are read; T-5013) gets `unsupported_missing_evidence` with the
 reason "no supported source language for this component" on every admitted row. A component with
 no class is `cannot_determine`, not N/A, and is not dispatched.
+
+### Shared limits of the priority and graph context
+
+`graph_context` holds at most `max_evidence_per_component` records of a component, and all components together
+read at most `max(4 ? components, 33)` times that many rows. Both limits are shared
+(`_component_context` in `owasp_workbench/evidence.py`), so one large build or one frequent kind cannot use them up:
+
+- **Kinds**, in this order: `entry_point`, `sink_site`, `dataflow_path`, `flow_summary` and `priority_item` with
+  weight 4; then guard, range, review-flow, points-to, memory, tool and IR facts, every other kind together,
+  `call_site` and `symbol` with weight 1. A kind gets its weighted part of the rows still to read, and what it
+  leaves goes to the next. Each kind is read by its own index, never by passing over call sites.
+- **Index parts**: the rows of a kind are taken from every graph and priority shard in turn.
+- **Build scopes**: a component's records are taken in rounds. A round holds up to `weight` rows of each kind from
+  each build scope. When the accepted compiler lists show which builds read the component's files, the rounds of
+  the other listed builds come after theirs. A scope without a list of its own is not treated as another build.
+
+Within a kind and scope the order is that of the stable record identities, so the result is deterministic, and any
+prefix of the list keeps the mix. Limitations name what is left out: one line per component with the number of
+records omitted ("at least" when unread rows remain), and one line with the kinds that have unread rows and in how
+many index parts.
+
+A package keeps the records near its evidence. When none is near, it keeps 32 records in the same mix. For
+`copilot-sdk` profiles the wire request holds at most 24 of them per component, as `code_facts` lines
+(`kind | path:line | label`) with a note that they are orientation and never evidence to cite; the
+rest of the routing records stay off the wire. Other providers receive the records themselves.
 
 Control roles are derived, not ingested: the upstream ASVS 5.0 JSON and MASVS Markdown carry no
 component-role metadata, so the normalizer stores `component_roles: []` and the pinned
@@ -351,7 +382,16 @@ result with zero assessed target controls and an empty production control-gap pr
 ## Publication, downstream use and resumability
 
 Four configured worker cells receive deterministic batch partitions across the `owasp_validator` pool, followed
-by independent review, exactly-once join and immutable publication. Every selected control ×
+by independent review, exactly-once join and immutable publication. Under Dagster the first validation cell to
+start leads the work of all four. It keeps up to `24` batches open (`MAX_OPEN_BATCHES`; their threads only plan
+request parts and wait), and the number of parts sent at once follows the
+[shared model-call capacity](../operations/job-tuning.md#how-many-calls-and-workers-run-at-once): it grows while
+calls succeed and drops when a provider refuses, and a refused part is sent again by the dispatcher, not lost.
+The leader also starts the independent review of a batch when that batch's first pass is done, behind the first
+passes still waiting for the same model. The reviewer reads the original evidence and never the first answer, so
+the order changes nothing in its request. The verification cells pick up these reviews from the attempt's
+verification spool, accept one only for exactly the first pass they have, and do what is missing themselves.
+Results are ordered by row, never by completion. Every selected control ×
 component row must occur exactly once; a missing, duplicate or unexpected row blocks the join.
 A failed cell retains named gaps without erasing successful siblings.
 After request splitting, each model attempt records its part and row membership. Row dispatch and

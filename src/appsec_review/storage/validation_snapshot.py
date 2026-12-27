@@ -964,8 +964,8 @@ def _extract_shard_record(
     swift_enabled: bool,
 ) -> tuple[PrevalidatedShardRecord, str | None]:
     from appsec_review.retrieval._query_work import connect_shard
-    from appsec_review.retrieval.core import _projection_counts
     from appsec_review.retrieval.index import _selected_custody_rows
+    from appsec_review.retrieval.shard_counts import count_rows
 
     rel_path = str(shard["relative_path"])
     sha256 = str(shard["sha256"])
@@ -988,13 +988,7 @@ def _extract_shard_record(
                 "SELECT area, status, gap FROM coverage ORDER BY area, status, gap"
             )
         )
-        kind_counts = tuple(
-            (str(k), int(n))
-            for k, n in database.execute(
-                "SELECT kind, count(*) FROM entities GROUP BY kind ORDER BY kind"
-            )
-        )
-        proj_counts = _projection_counts(database, shard)
+        kind_counts, proj_counts = count_rows(database, shard)
         entity_count = sum(n for _, n in kind_counts)
         relation_count = int(database.execute("SELECT count(*) FROM relations").fetchone()[0])
         declared_entities = sum(json.loads(meta_dict.get("entity_kind_counts", "{}")).values())

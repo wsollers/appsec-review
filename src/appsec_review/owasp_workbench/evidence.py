@@ -1,6 +1,7 @@
 """Run-pinned evidence bundles and citation re-resolution using the shared retrieval boundary."""
 from __future__ import annotations
 
+from bisect import insort
 from contextlib import closing
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -8,19 +9,21 @@ import json
 from pathlib import Path
 import re
 import sys
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
 from appsec_review.config.owasp import OwaspSettings
 from appsec_review.jobs.project_sources import ProjectListing, project_listing
 from appsec_review.retrieval.core import RetrievalCore, retrieval_caller
-from appsec_review.retrieval.model import LogicalIdentity, normalize_relative_path
+from appsec_review.retrieval.model import EntityKind, LogicalIdentity, normalize_relative_path
 from appsec_review.retrieval.source_resolution import read_source_bytes
 from appsec_review.retrieval.source_text import decode_source_text
 from appsec_review.review.dispositions import FIRST_PARTY
 from appsec_review.review.scope import AcceptedScope, accept_manifest
 from appsec_review.review.secret_redaction import REDACTION_RULE, placeholder
+from appsec_review.storage.validation import validation_scope
 from .standards import digest
 from . import c_subjects
+from .build_files import COMPILED, NOT_COMPILED, UNKNOWN, BuildFiles, is_header
 from .subject_selection import (
     LANGUAGE_LABELS, SELECTION_RULE, SourceSubject, max_excerpt_chars, parse_gaps, parse_subjects, select_subjects,
     subject_language,
@@ -90,6 +93,15 @@ _ROUTING_INDEXES = frozenset({"tags", "priority", "graph"})
 # D1 (run 2026-11-16-0005): tag discovery reads the tags index alone; priority and graph rows are a
 # separately capped context list, so a large graph shard can no longer hide the target class.
 _CONTEXT_INDEXES = frozenset({"priority", "graph"})
+# Kinds of priority and graph records in the order they are offered as context, each with its share. Where input
+# enters, where it is used and how it gets there help an assessor most; calls and names are plentiful and come last.
+_CONTEXT_KINDS = (
+    ("entry_point", 4), ("sink_site", 4), ("dataflow_path", 4), ("flow_summary", 4), ("priority_item", 4),
+    ("guard_fact", 1), ("range_fact", 1), ("review_flow_step", 1), ("review_signal", 1), ("review_context_file", 1),
+    ("points_to_set", 1), ("indirect_call_targets", 1), ("memory_object", 1), ("tool_observation", 1),
+    ("ir_entity", 1), ("call_site", 1), ("symbol", 1),
+)
+_MAX_CONTEXT_LABEL = 200
 _CLASSIFYING_NAMESPACES = frozenset({"target", "role", "exposure", "trust", "mechanism", "asset", "state"})
 _CLASSIFYING_COMPONENT_TAGS = frozenset({"component:android-mobile", "component:ios-mobile"})
 _CLOSED_TAXONOMY_NAMESPACES = frozenset({
@@ -887,9 +899,29 @@ def _shares(sizes: Sequence[int], cap: int) -> list[int]:
     return shares
 
 
-def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any,
-                       settings: OwaspSettings) -> tuple[list[dict[str, Any]], list[str]]:
-    """Bound discovery reads per component; delivery independently re-verifies selected sources."""
+def _build_order(source: Any, membership: str, component_is_built: bool) -> int:
+    """Compiled files, then headers a build read, then files of unknown membership, then files left out.
+
+    The order says where to spend the evidence cap, not that a file is safe or a control does not apply. A
+    language without such builds keeps its place beside the compiled files, and so does every file of a
+    component that no accepted list shows as built.
+    """
+    if membership == NOT_COMPILED:
+        return 3
+    if not component_is_built or subject_language(source.path, source.language) != "c-cpp":
+        return 0
+    if membership == UNKNOWN:
+        return 2
+    return 1 if is_header(source.path) else 0
+
+
+def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any, settings: OwaspSettings,
+                       *, builds: BuildFiles | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+    """Bound discovery reads per component; delivery independently re-verifies selected sources.
+
+    With ``builds``, files a recorded build compiled come first, files known to be in no build only get what the
+    others leave, and every source sample carries its ``build_membership``.
+    """
     supported = supported_source
     gaps = []
     index = resolver.subject_index(settings.max_discovery_files * 8)
@@ -924,8 +956,12 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
     ranks, ranks_capped = resolver.file_priorities(settings.max_discovery_files * 8)
     if ranks_capped:
         gaps.append("accepted review priority scan cap reached; files beyond it are read in path order")
+    membership = {source.path: builds.membership(source.path) if builds else UNKNOWN for source in distinct}
+    built = COMPILED in membership.values()
     ordered = sorted((source for source in distinct if getattr(source, "disposition", FIRST_PARTY) == FIRST_PARTY),
-                     key=lambda source: (not supported(source), source.path not in hints,
+                     key=lambda source: (not supported(source),
+                                         _build_order(source, membership[source.path], built),
+                                         source.path not in hints,
                                          ranks.get(source.path, sys.maxsize), source.path, source.identity))
     omitted_files = max(0, len(ordered) - settings.max_discovery_files)
     if omitted_files:
@@ -994,9 +1030,18 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
         gaps.extend(f"{source.path}: {gap}" for gap in omitted)
         if selected:
             chosen.append((source, location, selected))
-    evidence, omitted_subjects, omitted_context = [], 0, 0
-    shares = _shares([len(selected) for _, _, selected in chosen], settings.max_evidence_per_component)
+    evidence, omitted_subjects, omitted_context, omitted_uncompiled = [], 0, 0, 0
+    # The files left out by every build are last in the order, so they share only what the others leave.
+    first_uncompiled = next((number for number, (source, _, _) in enumerate(chosen)
+                             if membership[source.path] == NOT_COMPILED), len(chosen))
+    sizes = [len(selected) for _, _, selected in chosen]
+    shares = _shares(sizes[:first_uncompiled], settings.max_evidence_per_component)
+    shares += _shares(sizes[first_uncompiled:], settings.max_evidence_per_component - sum(shares))
+    samples: dict[str, int] = {}
     for (source, location, selected), share in zip(chosen, shares):
+        label = membership[source.path]
+        samples[label] = samples.get(label, 0) + share
+        omitted_uncompiled += (len(selected) - share) * (label == NOT_COMPILED)
         for subject in selected[share:]:
             omitted_subjects += subject.recognized
             omitted_context += not subject.recognized
@@ -1004,7 +1049,8 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
             locators = [{"kind": "source", "path": source.path, "file_sha256": location["file_sha256"],
                          "lines": [subject.first, subject.last],
                          "source_custody": location.get("producer_location")} for subject in selected[:share]]
-            evidence.extend({"component_id": component_id, **value} for value in resolver.materialize_each(
+            labels = {"build_membership": label} if builds is not None else {}
+            evidence.extend({"component_id": component_id, **value, **labels} for value in resolver.materialize_each(
                 source.identity, component_id=component_id, locators=locators))
     if unread_files:
         noun = "file" if unread_files == 1 else "files"
@@ -1018,6 +1064,14 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
         gaps.append(f"evidence cap reached; {omitted_subjects} complete recognized subjects omitted")
     if omitted_context:
         gaps.append(f"evidence cap reached; {omitted_context} call-linked context functions omitted")
+    if omitted_uncompiled:
+        gaps.append(f"evidence cap reached; {omitted_uncompiled} of the omitted functions are in files that no "
+                    "recorded build compiled; the other files use the cap first")
+    if samples.get(COMPILED) or samples.get(NOT_COMPILED):
+        gaps.append(f"source samples by build: {samples.get(COMPILED, 0)} from files a recorded build compiled or "
+                    f"included, {samples.get(NOT_COMPILED, 0)} from files no recorded build compiled, "
+                    f"{samples.get(UNKNOWN, 0)} from files whose build membership is unknown; a file that no recorded "
+                    "build compiled may still be used elsewhere")
     extra_ids = sorted(set(records.extras))
     available = max(0, settings.max_evidence_per_component - len(evidence))
     if len(extra_ids) > available:
@@ -1051,6 +1105,106 @@ def _routing_record(row: Mapping[str, Any]) -> dict[str, Any]:
             "rank", "score", "scope", "family", "classification", "result", "source", "target",
             "guard", "sink", "entry_point", "frameworks", "language") if key in payload}),
     }
+
+
+def _context_record(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A routing record that also says what the graph or priority row is called and where it is."""
+    location = row.get("location") or {}
+    record = _routing_record(row)
+    if row.get("name"):
+        record["label"] = _redact_data(" ".join(str(row["name"]).split())[:_MAX_CONTEXT_LABEL])
+    if location.get("path"):
+        record["location"] = {"path": location["path"],
+                              "lines": [location.get("start_line"), location.get("end_line")]}
+    return record
+
+
+def _shared_rows(scope: AcceptedScope, shards: Sequence[Mapping[str, Any]], kinds: Sequence[str], budget: int,
+                 unread: dict[str, int]) -> Iterator[Mapping[str, Any]]:
+    """At most ``budget`` rows of these kinds, one from each shard in turn; ``unread`` gets how many shards hold more."""
+    readers = [iter(scope.store.entities((shard,), kinds=kinds, limit=budget + 1)) for shard in shards]
+    waiting, given, cut = readers, 0, 0
+    try:
+        while waiting:
+            still = []
+            for reader in waiting:
+                row = next(reader, None)
+                if row is None:
+                    continue
+                if given == budget:
+                    cut += 1
+                    continue
+                given += 1
+                still.append(reader)
+                yield row
+            waiting = still
+        if cut:
+            unread[kinds[0] if len(kinds) == 1 else "other kinds"] = cut
+    finally:
+        for reader in readers:
+            if hasattr(reader, "close"):
+                reader.close()
+
+
+def _component_context(
+    scope: AcceptedScope, resolver: EvidenceResolver, cap: int, files: Mapping[str, Sequence[Any]],
+    builds: BuildFiles | None,
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, int], dict[str, int], int]:
+    """Each component's priority and graph context, at most ``cap`` records, most useful first.
+
+    Both limits are shared. The scan limit is divided between the kinds by weight, and each kind's part between
+    the shards one row at a time, so neither a large build nor a frequent kind uses it all; what a kind leaves goes
+    to the next. The records of a component are then taken in rounds: a round holds up to ``weight`` rows of each
+    kind from each build scope, kinds in ``_CONTEXT_KINDS`` order. When accepted compiler lists show which builds
+    read the component's files, the rounds of the other listed builds come after theirs.
+
+    Returns the records, the number of read records left out for each component, the kinds with unread rows (and in
+    how many shards), and the number of records with ambiguous ownership.
+    """
+    shards = tuple(item for key, item in sorted(resolver.shards.items()) if key[0] in _CONTEXT_INDEXES)
+    listed = {kind for kind, _ in _CONTEXT_KINDS}
+    groups = [((kind,), weight) for kind, weight in _CONTEXT_KINDS]
+    # Any other kind is read together, before the two that name most of a program.
+    groups.insert(-2, (tuple(sorted(kind.value for kind in EntityKind if kind.value not in listed)), 1))
+    preferred = {component_id: builds.scopes_reading(source.path for source in sources) if builds else frozenset()
+                 for component_id, sources in files.items()}
+    # Sorted (place, record) pairs; a place never repeats inside a component.
+    kept: dict[str, list[tuple[tuple[Any, ...], dict[str, Any]]]] = {}
+    seen: dict[tuple[str, int, str], int] = {}
+    omitted: dict[str, int] = {}
+    unread: dict[str, int] = {}
+    ambiguous = 0
+    # At least ``cap`` rows of each kind, so a target with few components can fill its records from any one of them.
+    remaining = cap * max(4 * len(scope.components), sum(weight for _, weight in groups))
+    for number, (kinds, weight) in enumerate(groups):
+        budget = max(1, remaining * weight // sum(item for _, item in groups[number:])) if remaining else 0
+        for row in _shared_rows(scope, shards, kinds, budget, unread):
+            remaining -= 1
+            if not resolver._original(row):
+                continue
+            try:
+                owners = resolver._component_ids(row)
+            except ValueError:
+                ambiguous += 1
+                continue
+            row_scope = row["payload"].get("scope")
+            scope_id = str(row_scope.get("scope_id") or "") if isinstance(row_scope, Mapping) else ""
+            record = None
+            for owner in owners:
+                position = seen.get((owner, number, scope_id), 0)
+                seen[owner, number, scope_id] = position + 1
+                wanted = preferred.get(owner)
+                other_build = bool(wanted and builds and scope_id in builds.read_by_scope and scope_id not in wanted)
+                place = (other_build, position // weight, number, position % weight, scope_id)
+                records = kept.setdefault(owner, [])
+                if len(records) == cap:
+                    omitted[owner] = omitted.get(owner, 0) + 1
+                    if not cap or place > records[-1][0]:
+                        continue
+                    records.pop()
+                record = record or _context_record(row)
+                insort(records, (place, dict(record)), key=lambda item: item[0])
+    return {owner: [record for _, record in records] for owner, records in kept.items()}, omitted, unread, ambiguous
 
 
 def _classifying(row: Mapping[str, Any]) -> bool:
@@ -1121,7 +1275,8 @@ def _coalesce_classifying(records: list[dict[str, Any]]) -> list[dict[str, Any]]
     return [item for _, item in coalesced] + passthrough
 
 
-def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_path: Path) -> dict[str, Any]:
+def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_path: Path,
+                    builds: BuildFiles | None = None) -> dict[str, Any]:
     scope = accept_manifest(core.run_root, manifest_path=manifest_path,
                             manifest_sha256=core.manifest_sha256, dispositions=settings.source_dispositions,
                             selection=getattr(core, "selection", None))
@@ -1133,7 +1288,6 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
     limitations.extend(resolver.project_files().limitations())
     gaps: list[str] = []
     routes: dict[str, list[dict[str, Any]]] = {item.component_id: [] for item in scope.components}
-    context: dict[str, list[dict[str, Any]]] = {item.component_id: [] for item in scope.components}
     # D1: classification reads tag_assignment rows of the tags index under their own cap. A dropped
     # component-level target/facet record is a gap (the class cannot be read), never a limitation.
     tag_shards = tuple(item for key, item in resolver.shards.items() if key[0] == "tags")
@@ -1168,32 +1322,6 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
             record = {**_routing_record(row), "classifies_component": classifying_row}
             for owner in keep:
                 routes[owner].append(dict(record))
-    # Priority and graph rows are context for packages; their cap is a limitation, not a gap.
-    context_shards = tuple(item for key, item in resolver.shards.items() if key[0] in _CONTEXT_INDEXES)
-    scan_limit = settings.max_evidence_per_component * max(1, len(scope.components)) * 4
-    for number, row in enumerate(scope.store.entities(context_shards, limit=scan_limit + 1)):
-        if number == scan_limit:
-            limitations.append("routing index scan cap reached; further priority/graph context records "
-                               "may be omitted (count unknown)")
-            break
-        if not resolver._original(row):
-            continue
-        try:
-            owners = resolver._component_ids(row)
-        except ValueError:
-            ambiguous_routing += 1
-            continue
-        keep = tuple(owner for owner in owners if len(context[owner]) <= settings.max_evidence_per_component)
-        if keep:
-            record = _routing_record(row)
-            for owner in keep:
-                context[owner].append(dict(record))
-    if ambiguous_routing:
-        limitations.append(
-            "accepted routing record has ambiguous or conflicting ownership"
-            if ambiguous_routing == 1 else
-            f"accepted routing record has ambiguous or conflicting ownership ({ambiguous_routing} records)"
-        )
     project_rows = sorted(
         (row for row in scope.store.entities(tuple(resolver.shards.values()), kinds=("project",), limit=64)
          if resolver._original(row) and str(row.get("identity") or "").startswith("asr:project:")),
@@ -1232,6 +1360,22 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
         limitations.append(f"{sum(unowned.values())} accepted source files belong to no component ({detail}): no "
                            "accepted project lists them and no component folder contains them; they are unassessed")
 
+    # Priority and graph rows are context for packages; their cap is a limitation, not a gap.
+    with validation_scope(core.run_root):  # each part is opened once per kind; check its unchanged bytes once
+        context, omitted_context, unread, ambiguous_context = _component_context(
+            scope, resolver, settings.max_evidence_per_component, files_by_component, builds)
+    ambiguous_routing += ambiguous_context
+    if unread:
+        detail = ", ".join(f"{kind} in {count} index part{'s' if count > 1 else ''}" for kind, count in unread.items())
+        limitations.append("routing index scan cap reached; further priority/graph context records may be omitted "
+                           f"(count unknown): {detail}")
+    if ambiguous_routing:
+        limitations.append(
+            "accepted routing record has ambiguous or conflicting ownership"
+            if ambiguous_routing == 1 else
+            f"accepted routing record has ambiguous or conflicting ownership ({ambiguous_routing} records)"
+        )
+
     # Inventory walks are over accepted indices, never the target tree, and stop at named bounds.
     for component in sorted(scope.components, key=lambda item: item.component_id):
         raw = resolver._entity(component.identity)
@@ -1263,10 +1407,11 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
                                "file-level tag records omitted")
         if not tag_scan_complete:
             gaps.append(f"{cid}: tag index scan incomplete; target class and facet records may be unread")
-        graph_context = context[cid][:cap]
-        if len(context[cid]) > len(graph_context):
-            limitations.append(f"{cid}: routing cap reached; at least 1 priority/graph context record omitted")
-        selected, component_gaps = component_evidence(resolver, cid, files, settings)
+        graph_context = context.get(cid, [])
+        if omitted_context.get(cid):
+            limitations.append(f"{cid}: routing cap reached; {'at least ' if unread else ''}{omitted_context[cid]} "
+                               "priority/graph context records omitted")
+        selected, component_gaps = component_evidence(resolver, cid, files, settings, builds=builds)
         evidence.extend(selected)
         # Sources outside the first-party disposition are excluded coverage (a gap), not a method limitation.
         gaps.extend(item for item in component_gaps if FIRST_PARTY_EXCLUSION in item)

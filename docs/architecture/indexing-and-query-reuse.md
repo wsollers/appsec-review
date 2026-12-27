@@ -445,14 +445,16 @@ payload. A step is a new process, so on a large index each step used to repeat b
 process of a run that does such a check leaves a receipt, and later steps and jobs of that run accept
 the receipt instead (`src/appsec_review/storage/shard_receipts.py`).
 
-Receipts live in `runs/<run_id>/data/indexing/shard-validation/{sha256,payload}/`, one per file and
-kind of check, with schema `appsec-review/shard-validation-receipt/1`. A receipt records the run, the
+Receipts live in `runs/<run_id>/data/indexing/shard-validation/{sha256,payload,counts}/`, one per file
+and kind of check, with schema `appsec-review/shard-validation-receipt/1`. A receipt records the run, the
 kind of check, the version of its code, its parameters, the shard's SHA-256, the digest the caller
 expected, the check's result, and the file's device, inode, size, mtime and ctime.
 
-- **Two kinds.** A `sha256` receipt says only that the bytes had this digest. A `payload` receipt says
-  that the full payload check passed for those bytes under these parameters. The first never stands in
-  for the second.
+- **Three kinds.** A `sha256` receipt says only that the bytes had this digest. A `payload` receipt says
+  that the full payload check passed for those bytes under these parameters. A `counts` receipt holds the
+  number of rows of each entity kind and projection (`src/appsec_review/retrieval/shard_counts.py`), which
+  the dataset inventory reports. Counting reads the whole entity table and parses every syntax node. No
+  kind stands in for another.
 - **When a receipt is accepted.** Everything in it must match the file about to be read. That file must
   be a regular file, read-only, and untouched for more than two seconds before the read. A receipt that
   is missing, damaged, reached through a symlink, from another run or from another version of the check
@@ -461,14 +463,18 @@ expected, the check's result, and the file's device, inode, size, mtime and ctim
   and after it. A failed check writes nothing, so the next process checks and fails again.
 - **Checks in progress.** A process that needs a check another process is doing waits for its receipt.
   The kernel frees the lock when its holder dies. The wait for a holder that hangs ends after one minute
-  plus one second per 16 MiB of shard; the waiting process then does the check itself.
+  plus one second per 16 MiB of shard; the waiting process then does the check itself. A lookup with a
+  short deadline doesn't wait for a count: it counts for itself.
+- **Who needs the counts.** Only callers of the dataset inventory. The OWASP control assessment never asks
+  for it, so its warm-up checks the digests and counts nothing (`warm_shard_digests(counts=False)`).
 - **What the end of a job does.** The first finish of an attempt makes its outputs writable, runs the
   finalizer and seals them. A changed mode changes the ctime, so that finish leaves read-only `.sqlite`
   files of at least 4 MiB alone and their receipts stay valid. If the finish is repeated, or follows a
   failed one, everything becomes writable and those shards are checked again. A finalizer therefore must
   not write into a shard that is already sealed: its first try fails.
 - **What is still repeated.** Shards under 4 MiB have no receipts. Manifests are read and checked on
-  every load, and relations that point to another shard are resolved again.
+  every load, and relations that point to another shard are resolved again. Building the validation
+  snapshot counts the rows once more.
 - **Selected loads.** A selected load has its own `payload` receipts, because it compares row counts
   instead of closing relations. They also hold the shard's generated and binary source references, so a
   later selection doesn't read the shard for them. Whether a selection allows those sources, and whether
