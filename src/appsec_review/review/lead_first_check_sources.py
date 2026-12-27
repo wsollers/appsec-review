@@ -70,6 +70,7 @@ CANDIDATE = "unresolved_indirect_candidate"
 # Why a section has no block for a name although one may exist.
 UNANSWERED = "with lookup unanswered"
 UNREADABLE = "whose source could not be read"
+SEVERAL = "with several candidates, unclear which one applies"
 FUNCTION_KINDS = frozenset({"function", "method", "member", "instancemethod", "staticmethod", "constructor",
                             "destructor"})
 ALIAS_KINDS = frozenset({"typedef", "typealias"})
@@ -430,8 +431,8 @@ class AcceptedLookSources:
         if not extent.truncated and extent.last - extent.first < whole:
             return self._block("enclosing_function", file, extent.first, extent.last, name=extent.name,
                                redact=redact), extent
-        first, last = _window(line, window, extent.first, len(file.lines) if extent.truncated else extent.last)
-        size = (f"starts at line {extent.first} and is longer than {self.settings.max_context_lines} lines"
+        first, last = _window(line, window, extent.begins, len(file.lines) if extent.truncated else extent.last)
+        size = (f"starts at line {extent.begins} and is longer than {self.settings.max_context_lines} lines"
                 if extent.truncated else f"spans lines {extent.first}-{extent.last}")
         return self._block("window", file, first, last, name=extent.name, redact=redact,
                            partial=f"part of the enclosing function, which {size}"), extent
@@ -530,7 +531,7 @@ class AcceptedLookSources:
         rows, cut = self._rows(self.core.find, pages=None, kind="symbol", path=file.path, indexes=("graph",))
         inside = sorted((int(row["location"]["start_line"]), row["identity"]) for row in rows
                         if str((row.get("payload") or {}).get("kind")).lower() in FUNCTION_KINDS and row.get("location")
-                        and extent.first <= int(row["location"]["start_line"]) <= extent.last
+                        and extent.begins <= int(row["location"]["start_line"]) <= extent.last
                         and (not extent.name or _tail(row.get("name")) == _tail(extent.name)))
         return tuple(dict.fromkeys(identity for line, identity in inside if line == inside[0][0])), cut
 
@@ -574,7 +575,7 @@ class AcceptedLookSources:
             failed = failed or unnamed
         sites = list({(item.path, item.line): item for item in found}.values())
         if len(sites) > MAX_SITES:
-            return None, None
+            return None, SEVERAL
         blocks = []
         for item in sites:
             block, unread = self._function_block(item)
@@ -583,7 +584,7 @@ class AcceptedLookSources:
                 blocks.append(block)
         here = [block for block in blocks if block.path == path]
         block = blocks[0] if len(blocks) == 1 else here[0] if len(here) == 1 else None
-        return block, None if block is not None else failed
+        return block, None if block is not None else SEVERAL if blocks else failed
 
     def _function_block(self, symbol: "_Symbol") -> tuple[SourceBlock | None, str | None]:
         file, unread = self._related_file(symbol.path, symbol.identity)
@@ -666,7 +667,7 @@ class AcceptedLookSources:
             if pattern.match(text):
                 first, last, _cut = function_extent(file.lines, index, file.path, max_lines=4 * MAX_TYPE_LINES)
                 return self._type_lines(name, file, first, last), None
-        return None, failed
+        return None, SEVERAL if len(blocks) > 1 or len(sites) > MAX_SITES else failed
 
     def _type_lines(self, name: str, file: _File, first: int, last: int) -> SourceBlock:
         end = min(last, first + MAX_TYPE_LINES - 1)

@@ -690,6 +690,21 @@ def test_a_caller_lookup_out_of_time_is_not_reported_as_no_callers() -> None:
         "call sites of the enclosing function: none in the accepted code graph",)
 
 
+def test_a_name_with_several_candidates_is_named_as_unclear_and_not_as_missing() -> None:
+    core = _Core({"src/a.c": ["void copy(struct Known *k) {", "    step(k);", "    k->n = 9;", "}"],
+                  **{f"src/{name}.c": ["struct Known {", "    int n;", "};", "void step(struct Known *k) { k->n++; }"]
+                     for name in ("linux", "windows")}},
+                 [("copy", "src/a.c", 1), *((name, f"src/{path}.c", line) for path in ("linux", "windows")
+                                            for name, line in (("Known", 1), ("step", 4)))],
+                 callees=[("step", "src/a.c", 2)])
+    look = _second_look(core)
+    assert {block.kind for block in look.blocks} == {"enclosing_function"}
+    assert look.not_shown == (
+        "called functions: 1 with several candidates, unclear which one applies (step)",
+        "call sites of the enclosing function: none in the accepted code graph",
+        "types: 1 with several candidates, unclear which one applies (Known)")
+
+
 @pytest.mark.parametrize("failure, notes", [
     ({"timeout": "find:src/a.c"},
      ("called functions and callers: lookup unanswered for the enclosing function, the lookup ran out of time",)),

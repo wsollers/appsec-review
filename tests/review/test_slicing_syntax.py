@@ -11,19 +11,27 @@ import hashlib
 import random
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import asdict
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from appsec_review.jobs.job_tree_sitter_ast.normalize import NORMALIZER_SCHEMA as REAL_NORMALIZER_SCHEMA
 from appsec_review.jobs.job_tree_sitter_ast.projection import project
-from appsec_review.retrieval import EntityKind, LogicalIdentity
+from appsec_review.retrieval import (
+    EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, SourceLocation, index_fingerprint,
+)
 from appsec_review.retrieval.syntax_contract import SCHEMA
+from appsec_review.review.scope import AcceptedScope, SourceFile
 from appsec_review.review.slicing import registry
+from appsec_review.review.slicing.anchors import build_request
+from appsec_review.review.slicing.compose import compose
 from appsec_review.review.slicing.contract import (
-    GAP_NOT_APPLICABLE, GAP_TRUNCATED, Anchor, FunctionSpan, LineKey, Precision, Reason, SliceRequest,
+    GAP_NOT_APPLICABLE, GAP_TRUNCATED, Anchor, FunctionSpan, LineKey, Precision, Reason, SliceBudget, SliceRequest,
     SliceStrategy, StrategyState,
 )
+from appsec_review.review.slicing.sources import TREE_SITTER_JOB, AcceptedSliceSources
 from appsec_review.review.slicing.strategies import tree_sitter
 from appsec_review.review.slicing.strategies.tree_sitter import NORMALIZER_SCHEMA, TreeSitterReferences
 
@@ -320,6 +328,73 @@ def test_rows_without_node_structure_keep_interacters_only() -> None:
     assert contribution.state is StrategyState.PARTIAL
     assert _lines(contribution) == {1: {I}, 4: {I}, 6: {I}}
     assert len(contribution.gaps) == 1 and "native_id" in contribution.gaps[0]
+
+
+LONG = 300        # statements between the source and the sink of ``deep``
+
+
+def _deep_slice(run_root: Path, fillers: int) -> tuple[int, dict[str, Any]]:
+    """The row count of an accepted file holding ``fillers`` statements and then ``deep``, and the slice in it."""
+    head = [f"filler = {number}" for number in range(fillers)]
+    first = fillers + 1
+    s = Src("\n".join([*head, "def deep(request):", "    name = request", *["    tick()"] * LONG, "    path = name",
+                       "    log(path)", "    sink(path)", "    return other"]) + "\n")
+    at = first + 1 + LONG
+    rows = rows_for(
+        s, "app/deep.py",
+        *(_assign(_id(s, line, "filler"), _leaf(s, "integer", line, str(line - 1))) for line in range(1, first)),
+        _def(s, first, "deep", ("request",), _assign(_id(s, first + 1, "name"), _id(s, first + 1, "request")),
+             *(_n("expression_statement", None, _call(_id(s, line, "tick"))) for line in range(first + 2, at + 1)),
+             _assign(_id(s, at + 1, "path"), _id(s, at + 1, "name")),
+             _n("expression_statement", None, _call(_id(s, at + 2, "log"), _id(s, at + 2, "path"))),
+             _n("expression_statement", None, _call(_id(s, at + 3, "sink"), _id(s, at + 3, "path"))),
+             _n("return_statement", None, _id(s, at + 4, "other"))))
+
+    snapshot, producer = "e" * 64, {"job": TREE_SITTER_JOB}
+    fingerprint = index_fingerprint(name="analysis", target_snapshot=snapshot, producer_artifacts=[{"shard": "ts"}],
+                                    tool_identity=producer, parser_identity="fixture/1",
+                                    normalizer_identity="fixture/1", mapping_identity="fixture/1")
+    index = run_root / "data" / "indices" / "analysis" / "ts" / f"{fingerprint}.sqlite"
+    builder = IndexBuilder(index, name="analysis", fingerprint=fingerprint, target_snapshot=snapshot, shard_id="ts")
+    for row in rows:
+        where = {name: value for name, value in row["location"].items() if name != "path"}
+        builder.add_entity(EntityRecord(
+            LogicalIdentity.derive(EntityKind.AST_NODE, snapshot, {"node": row["native_id"]}), row["native_id"],
+            row["name"], row["name"], row["payload"],
+            SourceLocation(target_snapshot=snapshot, path="app/deep.py", producer_location={}, **where)))
+    shard = asdict(IndexIdentity("analysis", "appsec-review/retrieval-index/2", builder.build(), fingerprint,
+                                 index.relative_to(run_root).as_posix(), producer, (), "ts"))
+    source_id = LogicalIdentity.derive(EntityKind.SOURCE_FILE, snapshot, {"path": "app/deep.py"}).value
+    scope = AcceptedScope("fixture", run_root, run_root / "manifest.json", "0" * 64, snapshot, (shard,), (), (),
+                          (SourceFile("app/deep.py", source_id, None),), (), {}, ())
+    sources = AcceptedSliceSources(scope, read_source=lambda _identity: (
+        {"location": {"file_sha256": s.sha}, "lines": s.lines[:-1]}, None))
+    fact = {"steps": [{"role": role, "location": {"path": "app/deep.py", "file_sha256": s.sha, "start_line": line}}
+                      for role, line in (("source", first + 1), ("sink", at + 3))]}
+    request, gaps = build_request([(PATH_REF, fact)], sources, max_function_lines=160)
+    record = compose(request, registry.load_all(("tree_sitter_references", "lexical_identifiers")),
+                     SliceBudget(120, 40), inherited_gaps=gaps, paths=(PATH_REF,)).record()
+    for function in record["functions"]:
+        assert function.pop("file_sha256") == s.sha
+        function["first"] -= fillers
+        function["last"] -= fillers
+        for line in function["lines"]:
+            line["line"] -= fillers
+    return len(rows), record
+
+
+def test_a_line_300_lines_into_a_function_is_sliced_alike_in_a_small_and_a_very_large_file(tmp_path) -> None:
+    few, small = _deep_slice(tmp_path / "small", 2)
+    many, large = _deep_slice(tmp_path / "large", 5_000)
+    assert few < 2_000 and many > 20_000
+    assert large == small
+    kept = {line["line"]: set(line["reasons"]) for function in small["functions"] for line in function["lines"]}
+    sink = 1 + 1 + LONG + 3
+    assert "source" in kept[2] and "sink" in kept[sink]
+    # The value's way to the sink comes from the syntax rows of the window around the sink.
+    assert "backward_def" in kept[sink - 2] and "interacter" in kept[sink - 1]
+    assert {function["span_basis"] for function in small["functions"]} == {"tree_sitter"}
+    assert not any("slice_function_unresolved" in gap for gap in small["gaps"])
 
 
 def test_output_is_deterministic_for_reordered_rows() -> None:

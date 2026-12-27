@@ -11,14 +11,14 @@ in order, most precise first, and the first one that answers wins. The winning l
    The innermost row of a callable node type (:data:`CALLABLES`, or a function literal bound to a name)
    whose lines contain the anchor gives the extent. When the parse has no errors and the rows cover the
    anchor line, finding no callable is definitive and produces a gap. The text layers never override that
-   answer. If the parse has errors near the anchor, or the rows do not cover the line (the parser's node
-   bound cut the file), resolution falls back to the next layers and records a ``slice_function_fallback``
-   gap.
+   answer. If the parse has errors near the anchor, a row near it could not be read, or the rows do not cover
+   the line (the parser's node bound cut the file), resolution falls back to the next layers and records a
+   ``slice_function_fallback`` gap.
 2. ``graph_symbol``: the function-name lines of accepted graph symbols for the file (same hash). The
    anchor's step symbol is tried first, then the nearest preceding header. The extent comes from the
    language's text rule.
 3. ``text``: the language's header patterns (:data:`LANGUAGES`, keyed by suffix), scanning upward from the
-   anchor for at most ``max_lines`` lines. The innermost header whose extent contains the anchor wins.
+   anchor. The innermost header whose extent contains the anchor wins.
 4. Otherwise ``None`` with a reason that names the language and the layers tried. The caller records it as
    a ``slice_function_unresolved`` gap and never invents a window.
 
@@ -26,16 +26,25 @@ Extent rules: ``indent`` (Python) is the block below the header. ``brace`` (C fa
 Rust, PHP, Kotlin, Swift, Scala, Dart, Objective-C, Shell, PowerShell) runs from the first body ``{`` at
 parenthesis depth 0 to its matching ``}``, ignoring braces in that language's strings, character literals
 and comments. An expression body (``= expr``, ``=> expr``) ends at its statement's end, and a header with
-no body is a declaration, not a function. ``keyword`` (Ruby) runs from ``def`` to the matching ``end``. An
-extent longer than ``max_lines`` is cut and marked truncated.
+no body is a declaration, not a function. ``keyword`` (Ruby) runs from ``def`` to the matching ``end``.
+
+An extent longer than ``max_lines`` is cut and marked truncated. The cut keeps the anchor: when it lies deeper in
+the function than ``max_lines``, the window is centred on it and ``Extent.start`` still names the function's real
+first line. For such an anchor the graph and text layers accept a header only when its function is closed in the
+file and no other function with the same or a smaller indentation starts in between. Unbalanced braces, for
+example around ``#if`` branches, would otherwise let one function swallow the ones below it.
 """
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import cached_property, lru_cache
 from pathlib import PurePosixPath
 import re
 from typing import Any
+
+from appsec_review.review.slicing.syntax_table import FileNodes, SyntaxTable
 
 SPAN_TREE_SITTER = "tree_sitter"
 SPAN_GRAPH_SYMBOL = "graph_symbol"
@@ -53,6 +62,12 @@ class Extent:
     truncated: bool
     basis: str
     name: str | None = None
+    start: int | None = None    # the function's first line, when the cut made the extent begin below it
+
+    @property
+    def begins(self) -> int:
+        """The function's own first line, inside the extent or above it."""
+        return self.first if self.start is None else self.start
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,8 +181,12 @@ LANGUAGES: dict[str, _Language] = {
 _CONTINUATION = (",", "(", "[", "=", "=>", "->", ":", "&&", "||", "+", "-", "*", "/", ".", "?", "\\", "|", "`")
 
 
+def _suffix(path: str) -> str:
+    return PurePosixPath(path).suffix.lower()
+
+
 def language_of(path: str) -> _Language | None:
-    return LANGUAGES.get(PurePosixPath(path).suffix.lower())
+    return LANGUAGES.get(_suffix(path))
 
 
 def _indent(text: str) -> int:
@@ -319,12 +338,56 @@ def _header_name(language: _Language, text: str) -> tuple[bool, str | None]:
     return False, None
 
 
+def _has_body(kind: str) -> bool:
+    return kind in ("body", "expression")
+
+
 def _contains(lines: Sequence[str], start: int, line: int, language: _Language, max_lines: int
               ) -> tuple[int, int, bool] | None:
     first, last, truncated, kind = _extent(lines, start, language, max_lines)
-    if kind not in ("body", "expression") or not first <= line <= last:
+    if not _has_body(kind) or not first <= line <= last:
         return None
     return first, last, truncated
+
+
+class _WholeFile:
+    """Function headers and full extents of one file, for anchors deeper in a function than the line bound."""
+
+    def __init__(self, lines: tuple[str, ...], language: _Language) -> None:
+        self._lines = (*lines, "")      # one more line, so an extent that never closes is reported as cut
+        self._length = len(lines)
+        self._language = language
+        self._extents: dict[int, tuple[int, int] | None] = {}
+
+    @cached_property
+    def headers(self) -> tuple[tuple[int, ...], tuple[str | None, ...]]:
+        numbers, names = [], []
+        for number, text in enumerate(self._lines[:-1], 1):
+            if self._language.lexis is _C_LEXIS and text.lstrip().startswith("#"):
+                continue                # a macro's definition is not a function
+            matched, name = _header_name(self._language, text)
+            if matched:
+                numbers.append(number)
+                names.append(name)
+        return tuple(numbers), tuple(names)
+
+    def body(self, start: int) -> tuple[int, int] | None:
+        """``(last line or 0 when it never closes, indentation)`` of the function starting here, if it has a body."""
+        if start not in self._extents:
+            _first, last, cut, kind = _extent(self._lines, start, self._language, self._length - start + 1)
+            indent = _indent(self._lines[start - 1])
+            self._extents[start] = (0 if cut else last, indent) if _has_body(kind) else None
+        return self._extents[start]
+
+
+@lru_cache(maxsize=32)
+def _whole_file(lines: tuple[str, ...], suffix: str) -> _WholeFile:
+    return _WholeFile(lines, LANGUAGES[suffix])
+
+
+def _cut_around(start: int, last: int, line: int, max_lines: int, basis: str, name: str | None) -> Extent:
+    first = max(start, line - max_lines // 2)
+    return Extent(first, min(last, first + max_lines - 1), True, basis, name, start if first > start else None)
 
 
 def _text(lines: Sequence[str], line: int, language: _Language, max_lines: int) -> Extent | None:
@@ -338,14 +401,51 @@ def _text(lines: Sequence[str], line: int, language: _Language, max_lines: int) 
     return None
 
 
-def _graph(lines: Sequence[str], line: int, language: _Language, headers: Sequence[Header], function: str | None,
-           max_lines: int) -> Extent | None:
-    preceding = sorted((item for item in headers if 1 <= item.line <= min(line, len(lines))),
-                       key=lambda item: (item.identity != function or function is None, -item.line))
-    for header in preceding:
+def _far_text(lines: Sequence[str], line: int, path: str, max_lines: int) -> Extent | None:
+    """As ``_text``, for a header ``max_lines`` or more above the line."""
+    whole = _whole_file(tuple(lines), _suffix(path))
+    numbers, names = whole.headers
+    shallowest: int | None = None
+    for index in range(bisect_right(numbers, line) - 1, -1, -1):
+        body = whole.body(numbers[index])
+        if body is None:
+            continue
+        last, indent = body
+        if (numbers[index] <= line - max_lines and last >= line
+                and (shallowest is None or indent < shallowest)):
+            return _cut_around(numbers[index], last, line, max_lines, SPAN_TEXT, names[index])
+        shallowest = indent if shallowest is None else min(shallowest, indent)
+        if shallowest == 0:
+            return None
+    return None
+
+
+def _preceding(line: int, count: int, headers: Sequence[Header], function: str | None) -> list[Header]:
+    return sorted((item for item in headers if 1 <= item.line <= min(line, count)),
+                  key=lambda item: (item.identity != function or function is None, -item.line))
+
+
+def _graph(lines: Sequence[str], line: int, language: _Language, headers: Sequence[Header],
+           function: str | None, max_lines: int) -> Extent | None:
+    for header in _preceding(line, len(lines), headers, function):
         found = _contains(lines, header.line, line, language, max_lines)
         if found:
             return Extent(*found, SPAN_GRAPH_SYMBOL, header.name)
+    return None
+
+
+def _far_graph(lines: Sequence[str], line: int, path: str, headers: Sequence[Header], function: str | None,
+               max_lines: int) -> Extent | None:
+    """As ``_graph``, for a header ``max_lines`` or more above the line."""
+    whole = _whole_file(tuple(lines), _suffix(path))
+    preceding = _preceding(line, len(lines), headers, function)
+    for header in preceding:
+        body = whole.body(header.line) if header.line <= line - max_lines else None
+        if body is None or body[0] < line:
+            continue
+        if not any(between is not None and between[1] <= body[1] for between in
+                   (whole.body(item.line) for item in preceding if item.line > header.line)):
+            return _cut_around(header.line, body[0], line, max_lines, SPAN_GRAPH_SYMBOL, header.name)
     return None
 
 
@@ -383,163 +483,92 @@ BINDINGS = frozenset({"variable_declarator", "assignment_expression", "pair", "p
                       "field_definition", "short_var_declaration", "var_spec", "assignment_statement"})
 _PASS_THROUGH = frozenset({"parenthesized_expression", "expression_list"})
 _NAME_FIELDS = ("name", "declarator", "left", "key", "property")
+_NAME_KINDS = ("function_name", "word", "identifier", "simple_identifier")
 _FIXED_NAMES = {"secondary_constructor": "constructor", "anonymous_initializer": "init", "getter": "get",
                 "setter": "set", "destructor_declaration": "~", "operator_declaration": "operator"}
 
 
-def _ordinal(row: Mapping[str, Any]) -> tuple[int, ...] | None:
-    native = row.get("native_id")
-    if native == "root":
-        return ()
-    try:
-        return tuple(int(part) for part in str(native).split("/"))
-    except ValueError:
-        return None
-
-
-@dataclass(frozen=True, slots=True)
-class _Node:
-    ordinal: tuple[int, ...]
-    kind: str
-    field: str | None
-    first: int
-    last: int
-    flags: Mapping[str, Any]
-    written: str | None
-    location: Mapping[str, Any]
-
-
-def _nodes(rows: Sequence[Mapping[str, Any]], sha: str) -> dict[tuple[int, ...], _Node]:
-    nodes: dict[tuple[int, ...], _Node] = {}
-    for row in rows:
-        location = row.get("location") or {}
-        if location.get("file_sha256") != sha:
-            continue
-        ordinal = _ordinal(row)
-        payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
-        first, last = location.get("start_line"), location.get("end_line")
-        if ordinal is None or type(first) is not int or type(last) is not int:
-            continue
-        syntax = payload.get("syntax") if isinstance(payload.get("syntax"), Mapping) else {}
-        nodes[ordinal] = _Node(ordinal, str(payload.get("grammar_native_type") or row.get("name") or ""),
-                               payload.get("field"), first, last, payload,
-                               syntax.get("written_name") if isinstance(syntax.get("written_name"), str) else None,
-                               location)
-    return nodes
-
-
-def _row_language(rows: Sequence[Mapping[str, Any]], sha: str) -> str | None:
-    for row in rows:
-        payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
-        if (row.get("location") or {}).get("file_sha256") == sha and isinstance(payload.get("language"), str):
-            return GRAMMARS.get(payload["language"])
+def _binding(nodes: FileNodes, node: int) -> int | None:
+    above = nodes.parent[node]
+    while above >= 0:
+        if nodes.kind(above) in BINDINGS:
+            return above
+        if nodes.kind(above) not in _PASS_THROUGH:
+            return None
+        above = nodes.parent[above]
     return None
 
 
-def _binding(nodes: Mapping[tuple[int, ...], _Node], node: _Node) -> _Node | None:
-    ordinal = node.ordinal
-    while ordinal:
-        parent = nodes.get(ordinal[:-1])
-        if parent is None:
-            return None
-        if parent.kind in BINDINGS:
-            return parent
-        if parent.kind not in _PASS_THROUGH:
-            return None
-        ordinal = parent.ordinal
-    return None
-
-
-def _node_text(lines: Sequence[str], node: _Node) -> str | None:
-    location = node.location
-    start, end = location.get("start_column"), location.get("end_column")
-    if node.first != node.last or type(start) is not int or type(end) is not int or node.first > len(lines):
+def _node_text(lines: Sequence[str], nodes: FileNodes, node: int) -> str | None:
+    number, start, end = nodes.first[node], nodes.start_column[node], nodes.end_column[node]
+    if number != nodes.last[node] or start < 0 or end < 0 or number > len(lines):
         return None
-    text = lines[node.first - 1][start - 1:end - 1].strip()
-    return text or None
+    return lines[number - 1][start - 1:end - 1].strip() or None
 
 
-def _name(nodes: Mapping[tuple[int, ...], _Node], children: Mapping[tuple[int, ...], list[_Node]], node: _Node,
-          lines: Sequence[str]) -> str | None:
-    if node.kind in _FIXED_NAMES:
-        return _FIXED_NAMES[node.kind]
-    if node.written:
-        return node.written
+def _name(nodes: FileNodes, node: int, lines: Sequence[str]) -> str | None:
+    if nodes.kind(node) in _FIXED_NAMES:
+        return _FIXED_NAMES[nodes.kind(node)]
+    if nodes.written(node):
+        return nodes.written(node)
     current = node
     for _ in range(16):
-        values = children.get(current.ordinal, [])
-        found = next((child for field in _NAME_FIELDS for child in values if child.field == field), None)
-        found = found or next((child for child in values if child.kind in ("function_name", "word", "identifier",
-                                                                           "simple_identifier")), None)
+        children = nodes.children(current)
+        found = next((child for field in _NAME_FIELDS for child in children if nodes.field(child) == field), None)
+        if found is None:
+            found = next((child for child in children if nodes.kind(child) in _NAME_KINDS), None)
         if found is None:
             return None
-        if found.written or not children.get(found.ordinal):
-            return found.written or _node_text(lines, found)
+        if nodes.written(found) or nodes.is_leaf(found):
+            return nodes.written(found) or _node_text(lines, nodes, found)
         current = found
     return None
 
 
-def _syntax(rows: Sequence[Mapping[str, Any]], sha: str, line: int, lines: Sequence[str], max_lines: int
+def _syntax(rows: SyntaxTable, sha: str, line: int, lines: Sequence[str], max_lines: int
             ) -> tuple[str, Extent | str | None]:
     """``("found", Extent)``, ``("none", reason)`` (definitive) or ``("fallback", note | None)``."""
-    grammar = _row_language(rows, sha)
-    if grammar is None or grammar not in CALLABLES:
-        return "fallback", None
-    nodes = _nodes(rows, sha)
-    root = nodes.get(())
-    if root is None:
-        return "fallback", None
-    children: dict[tuple[int, ...], list[_Node]] = {}
-    for ordinal, node in nodes.items():
-        if ordinal:
-            children.setdefault(ordinal[:-1], []).append(node)
-    for values in children.values():
-        values.sort(key=lambda item: item.ordinal)
-    if not any(node.first <= line <= node.last and (node.first == line or not children.get(ordinal))
-               for ordinal, node in nodes.items() if ordinal):
-        return "fallback", (f"{GAP_FUNCTION_FALLBACK}: tree_sitter rows do not cover line {line} (the parser's node "
-                            "bound may have cut the file); the text rules resolve it")
-    best: tuple[_Node, int] | None = None
-    for node in nodes.values():
-        if not node.first <= line <= node.last:
-            continue
-        first = None
-        if node.kind in CALLABLES[grammar]:
-            first = node.first
-        elif node.kind in BOUND_LITERALS.get(grammar, ()):
+    nodes = rows.file(sha)
+    grammar = GRAMMARS.get(nodes.language or "") if nodes is not None else None
+    unread = (f"{GAP_FUNCTION_FALLBACK}: tree_sitter rows near line {line} could not be read; the graph symbol and "
+              "text rules resolve it")
+    if nodes is None or grammar not in CALLABLES or nodes.root < 0:
+        return "fallback", unread if nodes is not None and nodes.unreadable_around(line) else None
+    around = nodes.containing(line)
+    if not any(nodes.first[node] == line or nodes.is_leaf(node) for node in around if node != nodes.root):
+        return "fallback", unread if nodes.unreadable_around(line) else (
+            f"{GAP_FUNCTION_FALLBACK}: tree_sitter rows do not cover line {line} (the parser's node "
+            "bound may have cut the file); the text rules resolve it")
+    best: tuple[int, int, int] | None = None        # node, first line, the node that carries the name
+    for node in around:
+        first, named = None, node
+        if nodes.kind(node) in CALLABLES[grammar]:
+            first = nodes.first[node]
+        elif nodes.kind(node) in BOUND_LITERALS.get(grammar, ()):
             binding = _binding(nodes, node)
-            first = min(binding.first, node.first) if binding else None
-        if first is not None and (best is None or len(node.ordinal) > len(best[0].ordinal)):
-            best = (node, first)
-    damaged = bool(root.flags.get("has_error")) and any(
-        (node.flags.get("error") or node.flags.get("missing"))
-        and node.first <= (best[0].last if best else line) and node.last >= (best[1] if best else line)
-        for node in nodes.values())
-    if damaged:
+            if binding is not None:
+                first, named = min(nodes.first[binding], nodes.first[node]), binding
+        if first is not None and (best is None or nodes.depth[node] > nodes.depth[best[0]]):
+            best = node, first, named
+    begin, end = (best[1], nodes.last[best[0]]) if best else (line, line)
+    if nodes.unreadable_around(line, *((begin, end) if best else ())):
+        return "fallback", unread       # that row may be the function itself, or one inside the best known one
+    if nodes.root_has_error and nodes.faulty(begin, end):
         return "fallback", (f"{GAP_FUNCTION_FALLBACK}: tree_sitter parse errors near line {line}; the graph symbol "
                             "and text rules resolve it")
     if best is None:
         return "none", f"tree_sitter places line {line} outside every named function or method ({grammar} grammar)"
-    node, first = best
-    last = node.last
-    if node.kind in BOUND_LITERALS.get(grammar, ()):
-        binding = _binding(nodes, node)
-        target = binding if binding is not None else node
-        name = _name(nodes, children, target, lines)
-    else:
-        name = _name(nodes, children, node, lines)
-    truncated = last - first + 1 > max_lines
-    if truncated:
-        first = max(first, line - max_lines // 2)
-        last = min(last, first + max_lines - 1)
-    return "found", Extent(first, last, truncated, SPAN_TREE_SITTER, name)
+    name = _name(nodes, best[2], lines)
+    if end - begin + 1 > max_lines:
+        return "found", _cut_around(begin, end, line, max_lines, SPAN_TREE_SITTER, name)
+    return "found", Extent(begin, end, False, SPAN_TREE_SITTER, name)
 
 
 # ------------------------------------------------------------------------------------------------
 
 
 def resolve(lines: Sequence[str], line: int, path: str, file_sha256: str, *,
-            rows: Sequence[Mapping[str, Any]] | None = None, headers: Sequence[Header] = (),
+            rows: SyntaxTable | Sequence[Mapping[str, Any]] | None = None, headers: Sequence[Header] = (),
             function: str | None = None, max_lines: int = MAX_FUNCTION_LINES) -> Resolution:
     """The named function enclosing ``line`` of ``path`` (verified ``lines`` with hash ``file_sha256``)."""
     if isinstance(max_lines, bool) or not isinstance(max_lines, int) or max_lines < 1:
@@ -548,9 +577,10 @@ def resolve(lines: Sequence[str], line: int, path: str, file_sha256: str, *,
         return Resolution(None, f"line {line} is outside the file")
     notes: list[str] = []
     tried = []
-    if rows:
+    table = SyntaxTable.of(rows)
+    if table:
         tried.append(SPAN_TREE_SITTER)
-        state, value = _syntax(rows, file_sha256, line, lines, max_lines)
+        state, value = _syntax(table, file_sha256, line, lines, max_lines)
         if state == "found" and isinstance(value, Extent):
             return Resolution(value)
         if state == "none":
@@ -558,7 +588,7 @@ def resolve(lines: Sequence[str], line: int, path: str, file_sha256: str, *,
         if value:
             notes.append(str(value))
     language = language_of(path)
-    suffix = PurePosixPath(path).suffix.lower() or "files without a suffix"
+    suffix = _suffix(path) or "files without a suffix"
     if language is None:
         return Resolution(None, f"no function-span rule for {suffix} and no tree_sitter rows "
                                 f"(tried: {', '.join(tried) or 'none'})", tuple(notes))
@@ -569,10 +599,13 @@ def resolve(lines: Sequence[str], line: int, path: str, file_sha256: str, *,
             return Resolution(found, None, tuple(notes))
     tried.append(SPAN_TEXT)
     found = _text(lines, line, language, max_lines)
+    if found is None and line > max_lines:
+        found = ((_far_graph(lines, line, path, headers, function, max_lines) if headers else None)
+                 or _far_text(lines, line, path, max_lines))
     if found:
         return Resolution(found, None, tuple(notes))
-    return Resolution(None, f"no enclosing named {language.name} function found within {max_lines} lines "
-                            f"(tried: {', '.join(tried)})", tuple(notes))
+    return Resolution(None, f"no enclosing named {language.name} function found (tried: {', '.join(tried)})",
+                      tuple(notes))
 
 
 def basis_rank(basis: str) -> int:

@@ -175,8 +175,9 @@ def test_the_facade_reads_every_producer_shard(accepted) -> None:
     assert {"points_to_set", "memory_object"} <= heap
     assert sources.svf_records(GUARD, 3) == [] and sources.svf_records("native/notes.txt", 1) is None
     syntax = sources.syntax_rows(GUARD)
-    assert syntax and all(row["kind"] == "ast_node" and row["location"]["path"] == GUARD for row in syntax)
-    assert any((row["payload"].get("syntax") or {}).get("written_name") == "guarded_unrelated" for row in syntax)
+    nodes = syntax.file(SHA[GUARD], GUARD)
+    assert nodes.projected and syntax.file(SHA[GUARD], MAIN) is None
+    assert any(nodes.written(node) == "guarded_unrelated" for node in nodes.containing(13))
     lines, reason = sources.source_lines(GUARD, SHA[GUARD])
     assert reason is None and lines[12] == "void guarded_unrelated(int input) {"
     assert sources.gaps() == ()
