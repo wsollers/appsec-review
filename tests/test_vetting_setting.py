@@ -48,6 +48,25 @@ def test_a_continued_run_accepts_a_change() -> None:
         operational_changes(before, after)
 
 
+def test_reachability_can_be_switched_off_and_on_in_a_continued_run() -> None:
+    config = load_config(ROOT / "appsec-review.toml")
+    assert config.vetting.reachable_only and config.vetting.filters
+    before = json.loads(config.resolved_json)
+    after = deepcopy(before)
+    after["vetting"]["reachable_only"] = False
+    [change] = operational_changes(before, after)
+    assert (change["path"], change["category"]) == (["vetting", "reachable_only"], "coverage")
+    with pytest.raises(ValueError, match="vetting.reachable_only"):
+        parse_vetting({"reachable_only": "yes"})
+
+
+@pytest.mark.parametrize(("severities", "reachable_only", "filters"), [
+    (["critical", "high", "medium", "low", "info"], False, False), (["critical", "high", "medium", "low", "info"], True, True),
+    (["critical"], False, True)])
+def test_the_gate_is_off_only_when_nothing_can_be_set_aside(severities, reachable_only, filters) -> None:
+    assert parse_vetting({"severities": severities, "reachable_only": reachable_only}).filters is filters
+
+
 def test_the_setting_is_no_part_of_a_finished_jobs_identity() -> None:
     config = load_config(ROOT / "appsec-review.toml")
     vetting = parse_vetting({"severities": ["critical", "high", "medium"]})
@@ -59,5 +78,6 @@ def test_the_setting_is_no_part_of_a_finished_jobs_identity() -> None:
 def test_a_run_frozen_before_the_table_existed_vetted_everything() -> None:
     now = json.loads(load_config(ROOT / "appsec-review.toml").resolved_json)
     frozen = {key: value for key, value in now.items() if key != "vetting"}
-    [change] = operational_changes(frozen, now)
-    assert change["before"] == ["critical", "high", "medium", "low", "info"]
+    severities, reachable = sorted(operational_changes(frozen, now), key=lambda change: change["path"], reverse=True)
+    assert severities["before"] == ["critical", "high", "medium", "low", "info"]
+    assert (reachable["before"], reachable["after"]) == (False, True)

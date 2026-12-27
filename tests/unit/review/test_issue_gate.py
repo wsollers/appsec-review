@@ -1,0 +1,251 @@
+"""The gate between finding an issue and vetting it: severity first, then reachability, one pass for many callers."""
+from __future__ import annotations
+
+import json
+import threading
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+from appsec_review.config import VettingSettings
+from appsec_review.config.inference_review import ReachJudgmentSettings
+from appsec_review.reachability.published import PublishedStores
+from appsec_review.review.issue_gate import (
+    NO_STORE, PAUSES, SILENT_QUESTIONS, STORE_MISSING, SWITCHED_OFF, IssueGate, ScoredIssue, reach_totals,
+)
+from appsec_review.review.issue_stream import LEAD_SCOPE, Rating, merge_records, read_records
+from appsec_review.review.lead_first_check import OUTAGE_LEADS, LeadCheckOutageError
+from appsec_review.review.reach_judgments import judge_reachability, load_reach_judgment_guidance
+from appsec_review.runtime.oom_guard import is_fail_closed_exception
+from tests.reachability.test_reachability_core import build
+from tests.unit.review.test_issue_stream import _decision
+from tests.unit.review.test_lead_first_check import PROFILE
+
+ROOT = Path(__file__).parents[3]
+HIGH, LOW, UNKNOWN_RATING = Rating("high", "high"), Rating("low", "medium"), Rating()
+STORE = PublishedStores((Path("/stores/server.sqlite"),), ({"build": "server"},))
+
+
+class Judge:
+    """Decides each place by its file's name: ``reachable.c`` is reachable. Other names stay unknown."""
+
+    STATES = ("reachable", "model_judged", "unknown", "set_aside_by_model", "not_reachable")
+
+    def __init__(self, *summaries: dict) -> None:
+        self.asked: list[list[str]] = []
+        self.summaries = list(summaries)
+        self.hold: threading.Event | None = None
+        self.started = threading.Event()
+
+    def __call__(self, stores, items, output: Path) -> dict:
+        self.asked.append([item["item"] for item in items])
+        self.started.set()
+        if self.hold is not None:
+            assert self.hold.wait(10)
+        given = self.summaries.pop(0) if self.summaries else {}
+        if isinstance(given, BaseException):
+            raise given
+        unanswered = given.get("unanswered", {})
+        states: Counter[str] = Counter()
+        with output.open("w") as stream:
+            for item in items:
+                name = Path(item["path"]).stem
+                state = name if name in self.STATES else "unknown"
+                states[state] += 1
+                open_ = [{"question": "q", "status": "unanswered"}] if state == "unknown" and unanswered else []
+                stream.write(json.dumps({**_decision(state, open=open_), "item": item["item"]}) + "\n")
+        summary = {
+            "items": len(items), "states": {state: states[state] for state in self.STATES}, "items_in_no_build": 0,
+            "in_no_build_by_reason": {}, "kept_in_by_reason": {}, "calls": 1, "reused_answers": 0, "second_looks": 0,
+            "second_look_disagreements": 0, "citations_not_found": 0, "tokens": {"input": 10}, "stopped": None,
+            "seconds": 0.1, "answers": {"yes": 1} if not unanswered else {"yes": 0}, "unanswered": unanswered, **given}
+        output.with_suffix(".summary.json").write_text(json.dumps(summary))
+        return summary
+
+
+def gate(root: Path, judge=None, *, stores: PublishedStores = STORE, vetting: VettingSettings = VettingSettings(),
+         **options) -> IssueGate:
+    return IssueGate(root, vetting=vetting, stores=stores, judge=judge, pause=options.pop("pause", _never), **options)
+
+
+def _never(seconds: float) -> None:
+    raise AssertionError(f"waited {seconds} s")
+
+
+def issue(name: str, *files: str, rating: Rating = HIGH) -> ScoredIssue:
+    return ScoredIssue(name, ("CWE-787",), f"{name} writes too far",
+                       tuple({"path": f"{file}.c", "start_line": 5} for file in files), rating)
+
+
+def outcomes(records) -> dict[str, str]:
+    return {name: record.outcome for name, record in records.items()}
+
+
+def test_severity_comes_first_and_only_severe_issues_are_asked_about(tmp_path) -> None:
+    judge = Judge()
+    records = gate(tmp_path, judge).settle("hunt", "package-1", [
+        issue("low", "reachable", rating=LOW), issue("high", "reachable"), issue("dead", "not_reachable"),
+        issue("no-path", "set_aside_by_model"), issue("open", "elsewhere"), issue("unrated", "model_judged", rating=UNKNOWN_RATING),
+    ])
+    assert outcomes(records) == {"low": "below_severity", "high": "passed", "dead": "not_reachable",
+                                 "no-path": "set_aside_by_model", "open": "passed", "unrated": "passed"}
+    assert judge.asked == [["elsewhere.c:5", "model_judged.c:5", "not_reachable.c:5", "reachable.c:5", "set_aside_by_model.c:5"]]
+
+
+def test_an_issue_is_as_reachable_as_the_best_of_its_places(tmp_path) -> None:
+    records = gate(tmp_path, Judge()).settle("hunt", "p", [
+        issue("one-good", "not_reachable", "reachable"), issue("one-open", "not_reachable", "elsewhere"),
+        issue("by-model", "not_reachable", "set_aside_by_model"), issue("nowhere")])
+    assert {name: record.reachability.state for name, record in records.items()} == {
+        "one-good": "reachable", "one-open": "unknown", "by-model": "set_aside_by_model", "nowhere": "unknown"}
+    assert records["nowhere"].goes_on
+
+
+@pytest.mark.parametrize(("options", "reason"), [
+    ({"judge": None}, NO_STORE),
+    ({"judge": Judge(), "stores": PublishedStores(gaps=("reachability: no program store",))}, NO_STORE),
+    ({"judge": Judge(), "vetting": VettingSettings(reachable_only=False)}, SWITCHED_OFF),
+], ids=["no-judge", "no-store", "switched-off"])
+def test_without_a_reachability_answer_severity_alone_decides(tmp_path, options, reason) -> None:
+    records = gate(tmp_path, **options).settle("hunt", "p", [issue("dead", "not_reachable"), issue("low", "x", rating=LOW)])
+    assert outcomes(records) == {"dead": "passed", "low": "below_severity"}
+    assert records["dead"].reachability.reasons == (reason,)
+
+
+def test_a_database_without_a_store_lets_nothing_be_ruled_out(tmp_path) -> None:
+    stores = PublishedStores(STORE.paths, STORE.rows, ("reachability: no program store for the C++ database b",))
+    records = gate(tmp_path, Judge(), stores=stores).settle("hunt", "p", [
+        issue("dead", "not_reachable"), issue("no-path", "set_aside_by_model"), issue("live", "reachable")])
+    assert {name: (record.outcome, record.reachability.state, record.reachability.reasons) for name, record in records.items()} == {
+        "dead": ("passed", "unknown", (STORE_MISSING,)), "no-path": ("passed", "unknown", (STORE_MISSING,)),
+        "live": ("passed", "reachable", ())}
+
+
+def test_the_real_core_rules_out_only_what_nothing_calls(tmp_path) -> None:
+    store = build(tmp_path / "s.sqlite", [("main", "startup"), ("reader", "parse"), ("dead", "dead2")])
+
+    def judge(stores, items, output):
+        return judge_reachability(stores, items, output, settings=ReachJudgmentSettings(enabled=False), profile=PROFILE,
+                                  infer=_no_call, guidance=load_reach_judgment_guidance(ROOT), schemas=None, sources=None)
+
+    records = gate(tmp_path / "attempt", judge, stores=PublishedStores((store,), ({"build": "server"},))).settle(
+        "hunt", "p", [ScoredIssue(name, (), name, ({"path": f"{name}.cpp", "start_line": 3},), HIGH)
+                      for name in ("parse", "dead2", "absent")])
+    assert outcomes(records) == {"parse": "passed", "dead2": "not_reachable", "absent": "passed"}
+    assert reach_totals(tmp_path / "attempt")["states"] == {
+        "model_judged": 0, "not_reachable": 1, "reachable": 1, "set_aside_by_model": 0, "unknown": 1}
+
+
+def _no_call(*args, **options):
+    raise AssertionError("no model is needed")
+
+
+def test_callers_that_wait_share_the_next_pass_and_known_places_are_not_asked_again(tmp_path) -> None:
+    judge = Judge()
+    judge.hold = threading.Event()
+    shared = gate(tmp_path, judge)
+    with ThreadPoolExecutor(21) as pool:
+        first = pool.submit(shared.settle, "hunt", "package-0", [issue("a", "reachable")])
+        assert judge.started.wait(10)
+        rest = [pool.submit(shared.settle, "lead" if n % 2 else "hunt", f"package-{n}",
+                            [issue(f"i{n}", "reachable", f"file{n % 5}")]) for n in range(1, 21)]
+        while len(shared._waiting) < 20:
+            threading.Event().wait(0.01)
+        judge.hold.set()
+        results = [future.result(10) for future in (first, *rest)]
+    assert all(record.goes_on for records in results for record in records.values())
+    assert judge.asked == [["reachable.c:5"], [f"file{n}.c:5" for n in range(5)]]
+    shared.settle("club", "area", [issue("again", "file3")])
+    assert len(judge.asked) == 2
+
+
+def test_an_error_reaches_every_caller_and_the_gate_goes_on_working(tmp_path) -> None:
+    judge = Judge({}, OSError("disk full"))
+    judge.hold = threading.Event()
+    shared = gate(tmp_path, judge)
+    with ThreadPoolExecutor(4) as pool:
+        first = pool.submit(shared.settle, "hunt", "p0", [issue("a", "reachable")])
+        assert judge.started.wait(10)
+        rest = [pool.submit(shared.settle, "hunt", f"p{n}", [issue(f"i{n}", f"file{n}")]) for n in range(1, 4)]
+        while len(shared._waiting) < 3:
+            threading.Event().wait(0.01)
+        judge.hold.set()
+        assert first.result(10)["a"].goes_on
+        for future in rest:
+            with pytest.raises(OSError, match="disk full"):
+                future.result(10)
+    assert outcomes(shared.settle("hunt", "p1", [issue("i1", "not_reachable")])) == {"i1": "not_reachable"}
+
+
+GONE = {"unanswered": {"provider_unavailable": 1}}
+
+
+def test_a_pass_without_any_answer_is_tried_again_after_a_pause(tmp_path) -> None:
+    judge, waited, events = Judge(GONE, GONE), [], []
+    records = gate(tmp_path, judge, pause=waited.append, record=lambda name, **fields: events.append((name, fields))).settle(
+        "hunt", "p", [issue("a", "reachable")])
+    assert records["a"].reachability.state == "reachable" and waited == list(PAUSES)
+    assert [(name, fields["attempt"], fields["folder"]) for name, fields in events] == [
+        ("INFERENCE_REVIEW_REACHABILITY_CHECKED", attempt, "000001") for attempt in (1, 2, 3)]
+    # The repeated pass is about the same place: it counts once, its calls and tokens add up.
+    totals = reach_totals(tmp_path)
+    assert (totals["passes"], totals["items"], totals["calls"], totals["tokens"]) == (1, 1, 3, {"input": 30})
+
+
+def test_one_question_that_no_model_answers_goes_on_as_unknown_and_is_asked_again_next_time(tmp_path) -> None:
+    judge = Judge(GONE, GONE, GONE)
+    shared = gate(tmp_path, judge, pause=lambda _seconds: None)
+    records = shared.settle("hunt", "p", [issue("a", "elsewhere")])
+    assert records["a"].goes_on and records["a"].reachability.state == "unknown"
+    shared.settle("hunt", "p2", [issue("b", "elsewhere")])
+    assert judge.asked == [["elsewhere.c:5"]] * 4
+
+
+@pytest.mark.parametrize("summary", [
+    {"unanswered": {"provider_unavailable": 2}, "stopped": "provider_unavailable"},
+    {"unanswered": {"overloaded": 2}, "stopped": "overloaded"},
+    {"unanswered": {"provider_unavailable": OUTAGE_LEADS}, "answers": {"yes": OUTAGE_LEADS - 1}},
+    {"unanswered": {"provider_unavailable": SILENT_QUESTIONS + 1}},
+], ids=["stopped", "overloaded", "most-without-answer", "silent"])
+def test_an_outage_stops_the_job_instead_of_sending_everything_on(tmp_path, summary) -> None:
+    shared = gate(tmp_path, Judge(summary, summary, summary), pause=lambda _seconds: None)
+    with pytest.raises(LeadCheckOutageError, match="no model could be reached") as raised:
+        shared.settle("hunt", "p", [issue("a", "elsewhere")])
+    assert is_fail_closed_exception(raised.value)
+    assert not list((tmp_path / "issue-gate" / "rows").glob("*/*.jsonl"))
+
+
+def test_single_silent_questions_in_a_row_are_an_outage_too(tmp_path) -> None:
+    shared = gate(tmp_path, Judge(*[GONE] * 99), pause=lambda _seconds: None)
+    for number in range(SILENT_QUESTIONS):
+        shared.settle("hunt", f"p{number}", [issue("a", f"file{number}")])
+    with pytest.raises(LeadCheckOutageError):
+        shared.settle("hunt", "p", [issue("a", "one-more")])
+
+
+@pytest.mark.parametrize("cause", ["rate_limit", "refused", "invalid_output", "budget"])
+def test_refusals_and_rate_limits_are_no_outage(tmp_path, cause) -> None:
+    summary = {"unanswered": {cause: 500}, "stopped": cause if cause == "budget" else None}
+    records = gate(tmp_path, Judge(summary)).settle("hunt", "p", [issue("a", "elsewhere")])
+    assert records["a"].goes_on and records["a"].reachability.state == "unknown"
+
+
+def test_a_repeated_package_replaces_its_records_and_leads_have_a_scope_of_their_own(tmp_path) -> None:
+    attempt = tmp_path / "attempt"
+    shared = gate(attempt, Judge())
+    shared.settle("hunt", "p", [issue("first-try", "reachable"), issue("both", "reachable")])
+    shared.settle("hunt", "p", [issue("both", "not_reachable")])
+    shared.settle("lead", "", [ScoredIssue("lead-1", (), "codeql: x", ({"path": "not_reachable.c", "start_line": 5},), HIGH,
+                                           tools=("codeql",))], scope=LEAD_SCOPE)
+    summary = merge_records(attempt, tmp_path / "out", vetting=VettingSettings())
+    assert summary is not None
+    assert {(record.issue_id, record.outcome, record.is_lead) for record in read_records(tmp_path / "out" / "records.jsonl")} == {
+        ("both", "not_reachable", False), ("lead-1", "not_reachable", True)}
+
+
+def test_two_gates_of_one_attempt_never_share_a_folder(tmp_path) -> None:
+    for lane, judge in (("hunt", Judge()), ("club", Judge())):
+        gate(tmp_path, judge).settle(lane, "p", [issue("a", "reachable")])
+    assert reach_totals(tmp_path)["passes"] == 2

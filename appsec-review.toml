@@ -324,8 +324,11 @@ stage_stall_seconds = 7200       # a review stage ends when none of its work has
 # Every potential issue is found, scored and reported. Only the severities listed here go on to refutation,
 # verification, judgment, attack chains, proofs of concept, remediation and Lean. An issue whose range reaches one
 # of them goes on, and so does one without a valid score. The others stay in the report as "not vetted".
+# With reachable_only, an issue also stays there when no untrusted input leads to its code. Where that is unknown, the
+# issue goes on (docs/architecture/filtered-issue-stream.md).
 [vetting]
 severities = ["critical", "high"]
+reachable_only = true
 
 # A request that a Copilot model refuses goes unchanged to these models, one call each, in this
 # order, until one answers. The model that refused is skipped. An empty list switches this off,

@@ -177,7 +177,7 @@ class AcceptedReview:
         complete(self.attempt)
         configuration = self.run_root / "data/configuration"
         if self.has_gate and not configuration.exists():
-            atomic_json(configuration / "resolved.json", {"vetting": {"severities": list(self.vetting.severities)}})
+            atomic_json(configuration / "resolved.json", {"vetting": self.vetting.view()})
             atomic_json(configuration / "manifest.json", {"resolved_sha256": file_sha256(configuration / "resolved.json")})
         return self.run_root
 

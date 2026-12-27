@@ -662,6 +662,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting(None, ('capacity', 'memory_reserve_mb'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('inference', 'refusal_fallback_models'), category='execution', value_type='model_list'),
     OperationalSetting(None, ('vetting', 'severities'), category='coverage', value_type='vetting_severities'),
+    OperationalSetting(None, ('vetting', 'reachable_only'), category='coverage', value_type='boolean'),
     OperationalSetting(None, ('timeouts', 'quick_model_seconds'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('timeouts', 'detailed_model_seconds'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('timeouts', 'lookup_seconds'), category='execution', value_type='positive_integer'),
@@ -979,7 +980,7 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
         ("capacity",): CapacitySettings().view(),
         ("timeouts",): TimeoutSettings().view(),
         # A run frozen before the table existed vetted every issue.
-        ("vetting",): {"severities": list(SEVERITY_LEVELS)},
+        ("vetting",): {"severities": list(SEVERITY_LEVELS), "reachable_only": False},
         ("turn_limits",): {
             "min_requests_per_turn": 1,
             "max_requests_per_turn": 12,

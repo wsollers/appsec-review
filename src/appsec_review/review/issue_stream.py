@@ -249,6 +249,11 @@ class IssueRecord:
         return LABELS.get(self.outcome, "")
 
     @property
+    def goes_on(self) -> bool:
+        """Whether it is vetted."""
+        return self.outcome is Outcome.PASSED
+
+    @property
     def is_lead(self) -> bool:
         """A tool's lead without a package, not a claim."""
         return not self.package_id
@@ -569,7 +574,7 @@ def frozen_vetting(run_root: Path) -> VettingSettings:
     claim = accepted[SCORES_FILE].parents[2] / "claim.json" if SCORES_FILE in accepted else None
     revision = json.loads(claim.read_bytes()).get("resolved_config_sha256") if claim and claim.is_file() else None
     document = run_configuration(Path(run_root), revision) or {}
-    return parse_vetting(document.get("vetting", {"severities": SEVERITY_LEVELS}))
+    return parse_vetting(document.get("vetting", {"severities": SEVERITY_LEVELS, "reachable_only": False}))
 
 
 def artifact_files(source: Any, artifact: Artifact) -> dict[str, Path]:
