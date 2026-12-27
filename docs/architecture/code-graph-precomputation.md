@@ -1004,7 +1004,8 @@ shuffled input rows; a path with one line-only step is `exact=false` and `direct
 with reason `ambiguous_step_location`; an `unresolved_indirect` call is published, counted and
 makes the scope coverage `partial`; `unclassified` sink is published and ineligible; the
 `max_paths_per_sink` bound keeps the shortest paths by `(hop_count, step hash)` and records
-`omitted_paths`; `max_neighbors_per_function` truncation is deterministic by identity; a file
+`omitted_paths`; `max_neighbors_per_function` truncation is deterministic and keeps every
+call once, certain targets first, before any call's further possible targets; a file
 hash mismatch between export and accepted snapshot rejects the scope (`IntegrityError`); no
 CodeQL element id string survives into any payload (regex scan of serialized facts); range facts
 with `unknown` are present, never omitted; a `post_dominating_only` guard is never eligible for

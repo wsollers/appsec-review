@@ -68,6 +68,14 @@ def _configured_root(run_root: Path, claim: Mapping[str, Any], feed: str) -> tup
     return safe_path(repository, relative), config
 
 
+def _repository_root(run_root: Path) -> Path:
+    """The folder that holds ``runs``; a run may sit in a per-product folder below it."""
+    for parent in run_root.parents:
+        if parent.name == "runs":
+            return parent.parent
+    return run_root.parent.parent
+
+
 def _claim(owner: SharedArtifacts) -> Mapping[str, Any]:
     if "claim" in owner.actor and isinstance(owner.actor["claim"], Mapping):
         return json.loads(verify_reference(owner.run_root, owner.actor["claim"]).read_bytes())
@@ -78,7 +86,7 @@ def _claim(owner: SharedArtifacts) -> Mapping[str, Any]:
             or reference(owner.run_root, owner.run_root / "data/configuration/resolved.json")["sha256"],
         }
     return {
-        "repository_root": str(owner.run_root.parent.parent),
+        "repository_root": str(_repository_root(owner.run_root)),
         "resolved_config_sha256": reference(owner.run_root, owner.run_root / "data/configuration/resolved.json")["sha256"],
     }
 
@@ -368,7 +376,7 @@ def consume_pin(run_root: Path, pin: Mapping[str, Any], *, observe: bool = True)
         selected_claim = (
             json.loads(verify_reference(run_root, actor_claim).read_bytes())
             if isinstance(actor_claim, Mapping)
-            else {"repository_root": str(run_root.parent.parent), "resolved_config_sha256": proof["configuration"]["sha256"]}
+            else {"repository_root": str(_repository_root(run_root)), "resolved_config_sha256": proof["configuration"]["sha256"]}
         )
         selected_root, _ = _configured_root(run_root, selected_claim, proof["feed_id"])
         if Path(pin["directory"]) != selected_root / Path(proof["manifest"]["path"]).parent:

@@ -58,7 +58,7 @@ import hashlib
 import heapq
 import json
 import re
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -908,6 +908,24 @@ class _Normalizer:
             else:
                 self.left_out[family][sink.identity.value] += 1
 
+    @staticmethod
+    def call_place(item: tuple[Any, ...]) -> tuple[str, int, int]:
+        return item[1]["path"], item[1]["start_byte"], item[1]["end_byte"]
+
+    @classmethod
+    def calls_before_targets(cls, calls: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+        """Every call once, those with one certain target first, then the calls' further possible targets."""
+        def uncertain(item: tuple[Any, ...]) -> bool:
+            return item[3]["callee"]["dispatch"] in {Dispatch.VIRTUAL_RESOLVED.value, Dispatch.UNRESOLVED_INDIRECT.value}
+
+        seen: Counter[tuple[str, int, int]] = Counter()
+        ranked = []
+        for item in sorted(calls, key=lambda item: (uncertain(item), item[0])):
+            place = cls.call_place(item)
+            ranked.append((seen[place], uncertain(item), item[0], item))
+            seen[place] += 1
+        return [item for *_, item in sorted(ranked, key=lambda entry: entry[:3])]
+
     def build_calls(self) -> None:
         family = Family.CALL_SITE
         by_caller: dict[str, list[tuple[str, dict[str, Any], str, dict[str, Any], _Mapped, list[str]]]] = defaultdict(list)
@@ -948,16 +966,17 @@ class _Normalizer:
                                     "have no resolved target")
         bound = self.settings.max_neighbors_per_function
         for caller in sorted(by_caller):
-            calls = sorted(by_caller[caller], key=lambda item: item[0])
+            calls = self.calls_before_targets(by_caller[caller])
             omitted = calls[bound:]
             kept = [self.fact(family, native, name, result, mapped, exact=True, gaps=gaps)
                     for _, native, name, result, mapped, gaps in calls[:bound]]
             if omitted:
+                lost = {self.call_place(item) for item in omitted} - {self.call_place(item) for item in calls[:bound]}
                 self.counts[family]["truncated_neighbors"] += len(omitted)
                 self.family_gap(family, f"truncated_neighbors: function {caller}: {len(omitted)} call sites beyond "
-                                        f"max_neighbors_per_function={bound}")
+                                        f"max_neighbors_per_function={bound}; {len(lost)} calls are left out entirely")
                 gap = (f"truncated_neighbors: the caller has {len(calls)} call sites; "
-                       f"max_neighbors_per_function={bound} kept the first by identity")
+                       f"max_neighbors_per_function={bound} kept one target per call before further targets")
                 kept = [self.with_gap(fact, gap) for fact in kept]
             for fact in kept:
                 if self.add(fact):

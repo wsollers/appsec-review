@@ -450,6 +450,26 @@ def test_max_neighbors_per_function_truncates_deterministically_by_identity() ->
         assert result.coverage_for("call_site").counts["truncated_neighbors"] == 5
 
 
+def test_further_targets_of_one_call_never_push_out_another_call() -> None:
+    exports = _exports()
+    columns = exports["call_sites"]["columns"]
+    main = [row for row in exports["call_sites"]["rows"] if row[columns.index("caller_name")] == "main"]
+    widened = list(main[0])
+    widened[columns.index("dispatch")] = "virtual_resolved"
+    for number in range(40):
+        target = list(widened)
+        target[columns.index("callee_name")] = f"Derived{number}::run"
+        exports["call_sites"]["rows"].append(target)
+    symbol = _symbol(_normalize(), "main")
+    calls = {_at(fact) for fact in _family(_normalize(), "call_site")
+             if fact.payload["result"]["caller"]["symbol"] == symbol}
+    result = _normalize(exports, settings=c.GraphSettings(max_neighbors_per_function=len(calls) + 1))
+    kept = [fact for fact in _family(result, "call_site") if fact.payload["result"]["caller"]["symbol"] == symbol]
+    assert len(kept) == len(calls) + 1 and {_at(fact) for fact in kept} == calls
+    [gap] = [gap for gap in result.coverage_for("call_site").gaps if gap.startswith("truncated_neighbors")]
+    assert gap.endswith("; 0 calls are left out entirely")
+
+
 def test_guards_publish_one_none_fact_per_unguarded_sink_with_the_contract_identity(synthetic) -> None:
     sinks = {fact.identity.value: fact for fact in _family(synthetic, "sink_site")}
     none = [fact for fact in _family(synthetic, "guard_fact") if fact.payload["result"]["guard_state"] == "none"]
