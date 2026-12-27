@@ -196,7 +196,9 @@ def test_production_rounds_use_actual_models_and_confirmed_local_variant_seeds(p
         seeds = request.task_input["input"]["variant_seeds"]
         assert seeds and all(seed["state"] == "confirmed" for seed in seeds)
         assert {seed["claim_id"] for seed in seeds} <= {claim.claim_id for claim in result.claims}
-        assert all(seed["adjudication_id"] and seed["policy_sha256"] and seed["evidence_labels"] for seed in seeds)
+        assert all(seed["policy_sha256"] and seed["evidence_labels"] for seed in seeds)
+        assert not any({"adjudication_id", "evidence_relations"} & seed.keys() for seed in seeds)
+    assert result.seeds and all(seed["adjudication_id"] and seed["evidence_relations"] for seed in result.seeds)
     assert {request.role for request in recording.requests} == {
         "hypothesis_hunter", "blue_team_refuter", "independent_verifier", "adjudication_judge"}
     for request in recording.requests:
