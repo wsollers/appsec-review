@@ -22,6 +22,7 @@ _IN_FILE = re.compile(r"^[`'\"]*\s+(?:in|at|of)\s+(?:the\s+)?(?:file\s+)?(?:[\w.
 _IN_WORD = re.compile(r"\b(?:in|via|by|from|within)\s+(?:the\s+)?[`'\"]*$", re.IGNORECASE)
 _ONLY = re.compile(r"(?i)\b(?:only|affecting) (?:applications?|programs?|callers?|those) (?:that |which )?(?:call|use|invoke)s? (?:the )?`?([A-Za-z_]\w+)")
 _VIA = re.compile(r"\bvia ((?:(?:, |,? (?:and|or) )?[A-Za-z_]\w+\(\))+)")
+_RELEASES = re.compile(r"(?:^|_)(?:free|destroy|delete|release|unref|cleanup)(?:_|$)|(?<=[a-z])(?:Free|Destroy|Delete|Release)(?![a-z])")
 RELEASE_LIMIT = 256 * 1024 * 1024
 
 
@@ -48,6 +49,8 @@ def vulnerable(entry: Mapping, exists: Callable[[str], bool], file_functions: Ca
     """The best level of detail that the advisory supports for this library.
 
     ``only_if_called`` names functions that a program must also call to be affected; the call tree starts at them.
+    ``also_named`` holds functions that only release memory. A text about a use after free names them next to the faulty
+    function, and nearly every program calls them.
     """
     text = entry["description"]
     words, files = named_in(text)
@@ -71,6 +74,10 @@ def vulnerable(entry: Mapping, exists: Callable[[str], bool], file_functions: Ca
             functions.setdefault(name, {"name": name, "source": "description", "confidence": "high" if how == "named as a function" else "medium"})
         elif how == "named as a function" and ("_" in word or re.search(r"[a-z][A-Z]", word)):
             unverified.append(word)
+    releasing = {name for name, row in functions.items() if row["source"] == "description" and _RELEASES.search(name)}
+    also = sorted(releasing) if len(releasing) < len(functions) else []
+    for name in also:
+        functions.pop(name)
     conditions = {match.group(1) for match in _ONLY.finditer(text)} | {name for match in _VIA.finditer(text) for name in re.findall(r"(\w+)\(", match.group(1))}
     required = sorted(name for name in conditions if exists(name))
     missing = sorted(conditions - set(required))
@@ -79,13 +86,13 @@ def vulnerable(entry: Mapping, exists: Callable[[str], bool], file_functions: Ca
             for name in required:
                 functions.pop(name, None)
         return {"level": FUNCTION, "functions": sorted(functions.values(), key=lambda row: row["name"]), "files": files,
-                "only_if_called": required, "only_if_called_not_found": missing, "names_not_found": sorted(set(unverified))}
+                "only_if_called": required, "only_if_called_not_found": missing, "names_not_found": sorted(set(unverified)), "also_named": also}
     members = sorted({name for path in files for name in file_functions(path)})
     if members:
         return {"level": FILE, "functions": [{"name": name, "source": "description_file", "confidence": "low"} for name in members],
-                "files": files, "only_if_called": required, "only_if_called_not_found": missing, "names_not_found": sorted(set(unverified))}
+                "files": files, "only_if_called": required, "only_if_called_not_found": missing, "names_not_found": sorted(set(unverified)), "also_named": also}
     return {"level": LIBRARY, "functions": [], "files": files, "only_if_called": required, "only_if_called_not_found": missing,
-            "names_not_found": sorted(set(unverified))}
+            "names_not_found": sorted(set(unverified)), "also_named": also}
 
 
 def load_patterns(extra: Path | None = None) -> dict[str, list[dict]]:

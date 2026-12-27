@@ -34,6 +34,7 @@ class Context:
     entries: list[Entry] = field(default_factory=list)
     max_paths: int = 5
     modules: dict[str, frozenset[int]] = field(default_factory=dict)
+    library_files: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +63,7 @@ class _BinaryView:
         self.program, self.context = program, context
         self.short = lru_cache(maxsize=65536)(self._short)
         self._modules = [context.modules.get(name, frozenset()) for name in program.ids]
+        self._whole = [name in context.library_files for name in program.ids]
 
     def data(self, node: Node) -> bool:
         return node[1] < 0
@@ -71,6 +73,8 @@ class _BinaryView:
 
     def library(self, node: Node) -> bool:
         number, address = node
+        if self._whole[number]:  # one public function of a library's file that calls another isn't product code
+            return True
         if self._modules[number]:
             row = self.program.graphs[number].store.execute("SELECT module FROM function WHERE rva=?", (address,)).fetchone()
             if row is not None and row[0] in self._modules[number]:

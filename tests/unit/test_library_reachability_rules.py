@@ -108,6 +108,13 @@ def test_an_advisory_for_users_of_another_function_starts_there() -> None:
     assert [row["name"] for row in found["functions"]] == ["inflate"] and found["only_if_called"] == ["inflateGetHeader"]
 
 
+def test_a_function_that_only_releases_memory_is_not_the_vulnerable_one() -> None:
+    known = {"read_message", "stream_free"}
+    found = _details("Use after free in read_message() when stream_free() was called before.", known)
+    assert [row["name"] for row in found["functions"]] == ["read_message"] and found["also_named"] == ["stream_free"]
+    assert [row["name"] for row in _details("Double free in stream_free().", known)["functions"]] == ["stream_free"]
+
+
 @pytest.mark.parametrize(("code", "length"), [
     (b"\xe8\0\0\0\0", 5), (b"\xff\x15\0\0\0\0", 6), (b"\x48\x8d\x05\0\0\0\0", 7), (b"\x48\xb8" + bytes(8), 10), (b"\x66\x0f\x1f\x44\0\0", 6),
     (b"\xc5\xf8\x77", 3), (b"\xf0\x48\x0f\xb1\x0f", 5), (b"\x0f\x84\0\0\0\0", 6), (b"\x41\xf7\xc0\0\0\0\0", 7),

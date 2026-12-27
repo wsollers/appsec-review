@@ -312,7 +312,7 @@ many CVEs without a function, the advisory data is. `unknown_reasons` tells whic
 ## Adding a library
 
 `src/appsec_review/library_reachability/signatures.json` lists well-known libraries: folder names, version macros,
-strings that only this library writes, some of its functions, and the CPE names. `code_patterns.json` holds reviewed rows per CVE that
+strings that only this library writes, some of its functions, its file names, its plugins, and the CPE names. `code_patterns.json` holds reviewed rows per CVE that
 say which code the advisory describes. Both are data; no code change is needed. A library that isn't listed is still
 found by its folder and macros.
 

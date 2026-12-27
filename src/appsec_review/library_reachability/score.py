@@ -55,7 +55,7 @@ def judge(instance: Instance, details: Mapping, code: Mapping, trace: Mapping | 
                         unknown_because="only_a_file_named" if details["level"] == "file" else
                         "no_function_known_but_library_called" if reached else "no_function_known")
     where = (trace or {}).get("where", {})
-    if where and all(value == ABSENT for value in where.values()) and instance.linkage in CONTAINS:
+    if where and all(value == ABSENT for value in where.values()) and instance.linkage in CONTAINS and not details["also_named"]:
         return _verdict(NOT_PRESENT, f"complete symbols of this binary hold neither {', '.join(sorted(where))} nor an inlined copy", limits)
     if details["only_if_called_not_found"]:
         text = "only programs that call this are affected, and it wasn't found: " + ", ".join(details["only_if_called_not_found"])
@@ -92,6 +92,8 @@ def judge(instance: Instance, details: Mapping, code: Mapping, trace: Mapping | 
     elif not seen_binary:
         limits.append((0, "only the source shows the path"))
     sides = [side for side, seen in ((binary, seen_binary), (source, seen_source)) if seen]
+    if not any(side["program_starts"] for side in sides):
+        limits.append((1, "the path starts at a function whose caller isn't known, and not at a program start"))
     shown = [side for side in sides if side["input"]["verdict"] == SHOWN]
     chosen = shown[0] if shown else sides[0]
     return _verdict(ATTACKER if shown else UNPROVEN, chosen["input"]["reason"], limits,

@@ -64,6 +64,7 @@ class Instance:
     gaps: list[str] = field(default_factory=list)
     modules: frozenset[int] = frozenset()
     spelling: str = ""  # how the binary writes the library's names, such as "z_{}"
+    own_file: bool = False  # the binary is the library's own file
 
     def as_dict(self) -> dict:
         return {"instance_id": self.identity, "library": self.library, "binary": self.binary, "linkage": self.linkage,
@@ -261,7 +262,7 @@ def link(binary: Binary, graph: Graph, known: Knowledge, place: Place | None = N
     dated = [name for name, _version in (*signature.since, *signature.until)] if signature else []
     case = _Case(graph, known, place or Place(),
                  Instance(known.library, binary.identity, "", functions_expected=len(signature.functions) if signature else 0,
-                          conditions=sorted({" and ".join(row["conditions"]) or "always" for row in _linking(known.recipe)})),
+                          conditions=sorted({" and ".join(row["conditions"]) or "always" for row in _linking(known.recipe)}), own_file=bool(own_file)),
                  graph.plain_functions([*signature.functions, *dated])
                  if signature else {},
                  sorted(version for strength, version in markers if strength == "strong" and version),

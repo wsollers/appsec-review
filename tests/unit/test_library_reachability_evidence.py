@@ -88,6 +88,23 @@ def test_an_address_that_two_functions_share_makes_neither_of_them_reachable(tmp
     assert summary["metrics"]["unknown_reasons"]["shared_address_only"] >= 1
 
 
+@pytest.mark.parametrize(("caller", "imported", "status", "reason"), [
+    ("arena_client.exe", "Font_Preview", "reachable_input_unproven", None),
+    ("arena_client.exe", "Font_Other", "present_reachability_unknown", "no_caller_found"),
+    ("capi.dll", "Font_Preview", "present_reachability_unknown", "no_caller_found")])
+def test_a_library_that_calls_itself_is_not_called_by_the_product(tmp_path: Path, caller: str, imported: str, status: str, reason: str | None) -> None:
+    root = tmp_path / "2099-01-01-0023"
+    out = support.workspace_of(root)
+    library = {**{name: [] for name in LIBRARY}, "FT_Load_Glyph": [("call", "Load_SBit_Png")], "Font_Preview": [("call", "FT_Load_Glyph")], "Font_Other": []}
+    support.write_pe(out / "freetype.dll", library, exports=list(library), resource={"ProductVersion": "2.4.0"})
+    support.write_pe(out / caller, {"WinMainCRTStartup": [("import", f"freetype.dll!{imported}")]})
+    support.write_feeds(tmp_path / "feeds")
+    support.write_run(root, support.SOURCES, sorted(out.iterdir()), listed=GAME)
+    _summary, rows = analyse(root, tmp_path)
+    row = rows["CVE-2099-0001", "freetype.dll"]
+    assert (row["status"], row.get("unknown_because")) == (status, reason), row["reason"]
+
+
 def test_an_advisory_about_big_endian_machines_lowers_only_the_confidence(tmp_path: Path) -> None:
     cves = {name: (end, text + " Only big-endian machines are affected.", *rest) for name, (end, text, *rest) in support.CVES.items()}
     _summary, rows = product(tmp_path, CLIENT, cves=cves)

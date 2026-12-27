@@ -41,9 +41,14 @@ class Signature:
     until: tuple[tuple[str, str], ...] = ()
     single_file: bool = False
     letter_versions: bool = False
+    plugins: tuple[re.Pattern[str], ...] = ()
 
     def is_file(self, name: str) -> bool:
         return any(item.fullmatch(name) for item in self.files)
+
+    def is_plugin(self, name: str) -> bool:
+        """Files that belong to the library but don't hold its code, such as an engine that it loads."""
+        return any(item.fullmatch(name) for item in self.plugins)
 
 
 def signature(library: str, row: Mapping | None = None) -> Signature:
@@ -57,7 +62,8 @@ def signature(library: str, row: Mapping | None = None) -> Signature:
                      tuple(re.compile(item, re.IGNORECASE) for item in row.get("files", ())),
                      tuple((item["function"], item["version"]) for item in row.get("since", ())),
                      tuple((item["function"], item["version"]) for item in row.get("until", ())),
-                     bool(row.get("single_file")), bool(row.get("letter_versions")))
+                     bool(row.get("single_file")), bool(row.get("letter_versions")),
+                     tuple(re.compile(item, re.IGNORECASE) for item in row.get("plugins", ())))
 
 
 def load_signatures(extra: Path | None = None) -> dict[str, Signature]:

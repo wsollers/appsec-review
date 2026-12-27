@@ -131,6 +131,10 @@ that holds the library has it. Each CVE is analysed at the best level available:
 function of a named source file) or `library` (every function of the library that outside code calls). The level
 is part of the result. Only the function level can give a `reachable` status.
 
+An advisory about a use after free often names the function that releases the memory next to the faulty one. Nearly every
+program calls the first, so a path to it proves nothing. It is recorded in `also_named` and not followed, unless the advisory
+names nothing else.
+
 Some advisories affect only programs that call another function ("only applications that call X", "via X()"). The
 walk then starts at X, and the record says so.
 
@@ -193,6 +197,9 @@ source shows may be inlined, compiled out or dead.
 For each path: the first product function that calls the library, the function where the walk ends, and any function on
 the way that the security tags mark as a remote entry for untrusted data. Binaries are grouped as client, server,
 tool, test or unknown, with the reason.
+
+Everything in a library's own file belongs to the library, and so do its plugins (`plugins` in the library table). If one
+public function of the library calls another, that says nothing about the product, so only callers in other binaries count.
 
 This step answers only "was untrusted input shown to arrive". It has no answer for the opposite: functions that read
 input often return it to their caller, so a path without a receive function proves nothing. Such a path is

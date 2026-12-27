@@ -39,7 +39,7 @@ from .score import NOT_IN_BINARY, judge, rank, score
 from .source_graph import COMPILED_SUFFIXES, READER_VERSION, SOURCE_SUFFIXES, Capture, SourceProgram, build, source_prefix
 
 SCHEMA = "appsec-review/library-reachability/1"
-ANALYSIS_VERSION = "library-analysis/2"
+ANALYSIS_VERSION = "library-analysis/3"
 MIB = 1024 ** 2
 _BIG_BINARY = 100 * MIB
 # A worker had at most 330 MiB of its own with 74 binaries and 3.6 million functions. This reserves about 500 MiB there.
@@ -443,7 +443,7 @@ class _Analysis:
         def exists(name: str) -> bool:
             if name in ROOTS:
                 return False
-            if name in own:
+            if name in own or instance.own_file and instance.linkage in CONTAINS and graph is not None and graph.plain_functions([name]):
                 return True
             if self.source is not None:
                 paths = [self.source.describe(number)["path"] for number in self.source.named(name)]
@@ -503,11 +503,14 @@ class _Analysis:
                                for binary in self.facts.binaries if binary.identity in self.graphs},
                               {binary.identity: str(binary.path) for binary in self.facts.binaries if binary.identity in self.graphs},
                               str(self.source_path) if self.source_path else None, self.library_names,
-                              {copy.root: copy.library for copy in self.copies}, self.facts.entries, self.options.max_paths, self.modules)
+                              {copy.root: copy.library for copy in self.copies}, self.facts.entries, self.options.max_paths, self.modules,
+                              frozenset(item.binary for item in self.instances if item.own_file and item.linkage in CONTAINS)
+                              | {binary.identity for binary in self.facts.binaries if any(item.is_plugin(binary.name) for item in self.signatures.values())})
             facts_key = _digest(ANALYSIS_VERSION, json.dumps([sorted(self.graph_keys[key] + key for key in self.graph_paths), self.source_key,
                                                            sorted(self.library_names.items()), sorted(context.roots.items()),
                                                            [[entry.path, entry.line, entry.tag, entry.name] for entry in context.entries],
-                                                           self.options.max_paths, sorted((key, sorted(value)) for key, value in self.modules.items())]))
+                                                           self.options.max_paths, sorted((key, sorted(value)) for key, value in self.modules.items()),
+                                                           sorted(context.library_files)]))
             found: dict[Task, dict] = {}
             waiting = []
             files = {task: self.options.cache / "walks" / f"{_digest(facts_key, _task_id(task))}.json" for task in tasks}
