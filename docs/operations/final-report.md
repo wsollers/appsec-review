@@ -385,6 +385,14 @@ The verdict takes part in no decision. `final-report.json` stays an exact projec
 contain it. With the job switched off, the section is one line that says so. With the job on but without an
 accepted summary, the section names that as a gap.
 
+### Known vulnerabilities in bundled libraries
+
+When the gate certified the results of [`job_library_reachability`](job_library_reachability.md), the reports have a
+section with one row per CVE and copy of a library in a binary: status, score, version, linkage and reason, worst
+first, at most 200 rows. The rows aren't findings of the review and take part in no decision. Risk exceptions don't
+filter them. With the job on but without an accepted result, the section names that as a gap. With the job off, there
+is no section.
+
 ### Standalone OpenVEX is not a report input
 
 The user selected standalone post-gate export while preserving gate-only reporting.

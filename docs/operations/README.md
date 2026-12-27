@@ -122,6 +122,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [language_build](job_language_build.md) | target acquisition and build | current |
 | [Forked Lean finding verification](job_lean_finding_verification.md) | review inference and guidance | current |
 | [Lean formalization baseline verification](job_lean_formalization.md) | scanners and evidence collection | current |
+| [Known vulnerabilities in bundled libraries](job_library_reachability.md) | scanners and evidence collection | current |
 | [model_connectivity](job_model_connectivity.md) | review inference and guidance | current |
 | [openvex_export](job_openvex_export.md) | reporting and metrics | current |
 | [owasp_control_assessment](job_owasp_control_assessment.md) | review inference and guidance | current |

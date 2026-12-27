@@ -501,6 +501,8 @@ cpp_compiled_analysis -> post_build_security_assessment
 cpp_compiled_analysis -> cpp_symbol_index
 cpp_compiled_analysis -> cpg_analysis            # only when jobs.job_cpg_analysis.settings.enabled = true
 cpp_compiled_analysis -> svf_alias_analysis      # only when jobs.job_svf_alias_analysis.settings.enabled = true
+threat_model_generation -> library_reachability -> review_data_indexing
+                                                 # only when jobs.job_library_reachability.settings.enabled = true
 target_catalog + language_build + artifact_indexing + evidence_collection + cpp_compiled_analysis
   -> dependency_intelligence
 language_build + artifact_indexing + artifact_security_analysis + cpp_compiled_analysis

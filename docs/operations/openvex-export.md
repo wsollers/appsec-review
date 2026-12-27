@@ -53,6 +53,12 @@ Static import/call matching cannot certify complete executable-path coverage; ev
 statements are not additional adjudicated finding packages and do not change primary export
 eligibility, counts or ship-block decisions.
 
+The CVEs of bundled native libraries from [`job_library_reachability`](job_library_reachability.md) go into the same
+companion. A traced path (`reachable_*`) with more than low confidence is `affected`. Every other status, also
+`not_present` and `fixed`, is `under_investigation`, because the job looks at the binaries it was given and not at all
+that may ship. The companion exists only when a dependency-intelligence handoff was admitted, so without one these CVEs
+are only in the reports. The accounting result names the used file under `source.library_reachability`.
+
 The dependency product uses the same repository/snapshot/full-configuration identity as the
 primary product; each admitted package PURL is a subcomponent, not the top-level product.
 A producer-valid row with nullable version/ecosystem retains its supplied PURL. A row without

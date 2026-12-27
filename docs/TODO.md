@@ -520,6 +520,11 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5302 | [Read the pages of a large shard's payload check in order](#t-5302-read-the-pages-of-a-large-shards-payload-check-in-order) | graph | open |
 | T-5303 | [Fit the memory per worker and the caps of 8 to measured runs](#t-5303-fit-the-memory-per-worker-and-the-caps-of-8-to-measured-runs) | pipeline | open |
 | T-5304 | [Size the pools whose worker count comes from the configuration](#t-5304-size-the-pools-whose-worker-count-comes-from-the-configuration) | pipeline | open |
+| T-5306 | [Prove the library analysis on a large product and decide whether to switch it on](#t-5306-prove-the-library-analysis-on-a-large-product-and-decide-whether-to-switch-it-on) | testing | open |
+| T-5307 | [Use the shared reachability core for library paths](#t-5307-use-the-shared-reachability-core-for-library-paths) | graph | open |
+| T-5308 | [Read more kinds of binaries in the library analysis](#t-5308-read-more-kinds-of-binaries-in-the-library-analysis) | binary | open |
+| T-5309 | [Find the vulnerable function of more library CVEs](#t-5309-find-the-vulnerable-function-of-more-library-cves) | data | open |
+| T-5310 | [Report a library CVE once and export it without a dependency bundle](#t-5310-report-a-library-cve-once-and-export-it-without-a-dependency-bundle) | evidence | open |
 
 ## Active entries
 
@@ -6926,6 +6931,51 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Accept `workers = "auto"` for steps that run independent tool containers or SQLite readers, resolve it when the step starts, and keep the word, not the number, in the resolved configuration. Leave steps with one unit, steps whose order matters and pools of model calls as they are. Parsing in Python threads stays at 4 or less, because more threads used no more than one core.
 - **Done when:** a run configured with `"auto"` has the same job configuration hashes on two machines with different worker counts, and a run frozen before the change still restarts.
 - **Refs:** `src/appsec_review/config/loader.py`, `src/appsec_review/config/operational.py`, `src/appsec_review/runtime/oom_guard.py`, `src/appsec_review/runtime/host_sizing.py`
+
+### T-5306 — Prove the library analysis on a large product and decide whether to switch it on
+
+- **State:** open
+- **Area:** testing
+- **Why:** `job_library_reachability` and `scripts/library-reachability.sh` were tried on small fixtures and on one finished Linux run. The PDB and PE readers have only seen synthetic files. Time and memory on tens of large binaries aren't known.
+- **Scope:** Run the command on a finished review of a large Windows product with PDB files, and one new review with the job on. Record time, memory per step and `answered_share`, check ten rows by hand against source and binary, and add the job's dossier with its PDF under `docs/jobs/`.
+- **Done when:** both runs are recorded, the ten rows hold or their defects are fixed, memory stays within `memory_mib`, and the default of `enabled` is decided and documented.
+- **Refs:** `docs/operations/job_library_reachability.md`, `docs/architecture/library-reachability.md`, `src/appsec_review/library_reachability/`
+
+### T-5307 — Use the shared reachability core for library paths
+
+- **State:** open
+- **Area:** graph
+- **Why:** The library analysis walks callers back from the vulnerable function, and `ends.attacker_input` says that input arrives when the path passes a tagged input function. Input that a function returns to its caller isn't followed, so such paths stay "input unproven". The shared core sweeps forward from the inputs and can answer this.
+- **Scope:** Write the binary edges into the core's program store, ask the core in `ends.attacker_input`, and give `reachable_trusted_input` when the core shows that only trusted input arrives. Don't add a second forward sweep.
+- **Done when:** a fixture where input is returned to the caller gets `reachable_attacker_input` through the core, and a run without the core's store gives the same result as today.
+- **Refs:** `src/appsec_review/library_reachability/ends.py`, `src/appsec_review/library_reachability/reverse.py`, `docs/architecture/library-reachability.md`
+
+### T-5308 — Read more kinds of binaries in the library analysis
+
+- **State:** open
+- **Area:** binary
+- **Why:** Only x86-64 PE and ELF code is decoded. A binary for ARM64 or 32-bit x86, a stripped ELF file with its symbols in a separate file, and managed code end in a gap, so their libraries stay "reachability unknown".
+- **Scope:** Find the debug file of a stripped ELF binary by build id, add ARM64 calls and address loads, and read calls of managed assemblies into native libraries. Each stays a named gap until then.
+- **Done when:** a fixture of each kind has a call tree, or the gap names the kind that is still missing.
+- **Refs:** `src/appsec_review/library_reachability/`, `docs/architecture/library-reachability.md`
+
+### T-5309 — Find the vulnerable function of more library CVEs
+
+- **State:** open
+- **Area:** data
+- **Why:** Many advisories name no function. Those rows are analysed for the whole library, which is a weak answer. Names come from the text, OSV and a small reviewed table only.
+- **Scope:** Compare the files of a fix commit with the release before it when both are present locally, offer an optional model call through the inference layer that proposes names which must exist in source or symbols, and add reviewed rows to `code_patterns.json` and libraries to `signatures.json`.
+- **Done when:** the share of rows with a known function rises on a recorded run, every name shows where it came from, and without a model the result is as before.
+- **Refs:** `src/appsec_review/library_reachability/functions.py`, `src/appsec_review/library_reachability/code_patterns.json`, `src/appsec_review/library_reachability/signatures.json`
+
+### T-5310 — Report a library CVE once and export it without a dependency bundle
+
+- **State:** open
+- **Area:** evidence
+- **Why:** Dependency intelligence reports a native CVE from the version alone and the library analysis reports it again with its path, so the review can get two leads for one CVE. The OpenVEX companion exists only with a dependency-intelligence handoff, so without one the library CVEs are missing from it.
+- **Scope:** Join the two leads on CVE, library and version and keep the evidence of both. Let the companion be made from the library result alone.
+- **Done when:** a run with both jobs has one lead per CVE and library version, and a run with only the library job has a companion with its CVEs.
+- **Refs:** `src/appsec_review/jobs/job_library_reachability/observations.py`, `src/appsec_review/jobs/job_openvex_export/dependencies.py`
 
 ## Legacy backlog
 

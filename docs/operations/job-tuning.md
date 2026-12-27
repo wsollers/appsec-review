@@ -54,6 +54,7 @@ not override the settings or prove that worker grants, models and budgets were t
 | `job_image_pin_verification` | 0 | [image-pin-verification](image-pin-verification.md#tuning-and-whole-job-recovery-job_image_pin_verification) |
 | `job_inference_security_review` | 99 | [inference-security-review](../architecture/inference-security-review.md#tuning-and-whole-job-recovery-job_inference_security_review) |
 | `job_language_build` | 12 | [language-build](language-build.md#tuning-and-whole-job-recovery-job_language_build) |
+| `job_library_reachability` | 3 | [job_library_reachability](job_library_reachability.md#settings) |
 | `job_model_connectivity` | 1 | [jobs-and-runtime](../architecture/jobs-and-runtime.md#tuning-and-whole-job-recovery-job_model_connectivity) |
 | `job_openvex_export` | 7 | [openvex-export](../architecture/openvex-export.md#tuning-and-whole-job-recovery-job_openvex_export) |
 | `job_owasp_control_assessment` | 31 | [owasp-control-assessment](owasp-control-assessment.md#tuning-and-whole-job-recovery-job_owasp_control_assessment) |

@@ -141,7 +141,7 @@ input, output, tool, and acceptance contracts.
 
 ## Registered jobs
 
-`runtime/registry.py` registers **54** jobs, matching the 54 `[jobs.<job_id>]` tables in
+`runtime/registry.py` registers **55** jobs, matching the 55 `[jobs.<job_id>]` tables in
 `appsec-review.toml` and `ARTIFACTS_BY_JOB` in
 [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py); each Dagster
 job is named from that table's `name`. Fifty-two are `REVIEW_GRAPH` jobs, while
@@ -188,6 +188,7 @@ job is named from that table's `name`. Fifty-two are `REVIEW_GRAPH` jobs, while
 | `job_security_tagging` | Basis-qualified security tags | [security-tagging](../operations/security-tagging.md) |
 | `job_threat_model_generation` | Default-enabled deterministic generated DFD and candidate threat model from accepted evidence; artifact-only routing context | [threat-model-generation](../operations/threat-model-generation.md) |
 | `job_threat_model_report` | Standalone visual report over generated threat-model artifacts | [job_threat_model_report](../operations/job_threat_model_report.md) |
+| `job_library_reachability` | Opt-in analysis of known CVEs in bundled native libraries: version, linkage per binary, callers of the vulnerable function | [job_library_reachability](../operations/job_library_reachability.md) |
 | `job_review_data_indexing` | `Artifact` inventory (`appsec-review/dataset-inventory/1`) and publication audit (`appsec-review/dataset-audit/1`) | [review-data-indexing](../operations/review-data-indexing.md) |
 | `job_review_package_assembly` | Deterministic pre-adjudication lead and hunt packages without `max_units` / package-drop caps | [review-package-contract](review-package-contract.md) |
 | `job_document_issue_analysis` | Private document candidate ledger with verified source mappings | [document-issue-analysis](../operations/document-issue-analysis.md) |

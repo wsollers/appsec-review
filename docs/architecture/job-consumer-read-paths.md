@@ -8,7 +8,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Job consumer read-path inventory
 
-This is a navigation inventory of principal read families across all 54 registered jobs, not a
+This is a navigation inventory of principal read families across all 55 registered jobs, not a
 second runtime registry. First-class Python `Artifact` declarations in
 [`src/appsec_review/runtime/artifacts.py`](../../src/appsec_review/runtime/artifacts.py) and
 [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py) (`PRODUCES` /
@@ -61,6 +61,7 @@ own the complete serialized declarations (`appsec-review/job-contract/2`).
 | `job_owasp_control_assessment` | Declared source, build, scanner, `TAG_ASSIGNMENTS`, `CODE_GRAPH_FACTS`, and reference context; publishes `OWASP_WORKBENCH` shards. |
 | `job_threat_model_generation` | Declared catalog, `ARTIFACT_CATALOG`, `BUILD_ACTIONS`, `CODE_GRAPH_FACTS`, `TREE_SITTER_AST`, `DEPENDENCY_CONTEXT`, `TAG_ASSIGNMENTS`, `ARTIFACT_SECURITY_OBSERVATIONS`, `OWASP_DOCUMENTS`, `CI_FINDINGS`, `STATIC_TOOL_OBSERVATIONS`, and `PRIORITY_ITEMS` shards via `RetrievalCore`; `LANGUAGE_BUILD_RECEIPTS`, `CODEQL_PLAN_AND_SUMMARY`, and the file list in `CODEQL_DATABASE` source archives; no checkout. |
 | `job_threat_model_report` | `GENERATED_DFD`, `GENERATED_THREAT_MODEL`, `GENERATED_MODEL_EVIDENCE`, `GENERATED_MODEL_VIEWS`, and `THREAT_MODEL_DOCUMENTS` from `jobs/job_threat_model_generation/*/current/out/`. |
+| `job_library_reachability` | `LANGUAGE_BUILD_RECEIPTS`, `PROJECT_BUILD_DISPATCH`, `CODEQL_DATABASE` (`dir_inputs`, captured source only), `SOURCE_FILES`, `CODE_GRAPH_FACTS`, `TAG_ASSIGNMENTS`, `NATIVE_SPDX`, `ARTIFACT_SECURITY_OBSERVATIONS`, the binaries of the build workspaces the receipts name, and the synced feeds; missing inputs are named gaps. |
 | `job_review_data_indexing` | Upstream `Artifact` outputs across all review-graph producers (`ARTIFACTS_BY_JOB`), feed pins, `OWASP_WORKBENCH`, generated threat context, and `SANITIZER_BUILD_SUMMARY`; publishes `DATASET_INVENTORY` (`appsec-review/dataset-inventory/1`), `DATASET_AUDIT_REPORT` (`appsec-review/dataset-audit/1`), and `REVIEW_INDEX_MANIFEST` (`appsec-review/retrieval-manifest/2`). |
 | `job_review_package_assembly` | `REVIEW_INDEX_MANIFEST`, `DATASET_INVENTORY`, `PRECOMPUTED_PRODUCTS`, `CROSS_DOMAIN_LINKS`, plus original source and observation `Artifact` shards without `max_units` / package-drop caps. |
 | `job_document_issue_analysis` | `REVIEW_PACKAGES`, `TARGET_DOCUMENTS`, `SOURCE_FILES`, `DECLARATION_SYMBOLS`, `TREE_SITTER_AST`, and `CODE_GRAPH_FACTS`. |

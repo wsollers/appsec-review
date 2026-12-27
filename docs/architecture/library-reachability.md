@@ -3,7 +3,7 @@ title: "Known vulnerabilities in bundled libraries"
 kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
-jobs: ["job_library_reachability", "job_dependency_intelligence", "job_openvex_export"]
+jobs: ["job_dependency_intelligence", "job_library_reachability", "job_openvex_export"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Known vulnerabilities in bundled libraries
