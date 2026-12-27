@@ -392,6 +392,7 @@ class Dispatcher:
             refused = failure is not None and _is_refusal(failure)
             self._settle(ticket, seconds=max(0.0, elapsed - in_worker_queue), error=failure, refused=refused,
                          tokens=getattr(result, "output_tokens", None), role=str(getattr(request, "role", "")))
+            _release_spare_daemons()
             now = self._clock()
             if refused:
                 refused_at = now if refused_at is None else refused_at
@@ -510,6 +511,8 @@ class Dispatcher:
             if granted:
                 self._cond.notify_all()
         self._emit(events)
+        if blocked_by_memory:
+            _release_spare_daemons()
 
     def _copilot_held_locked(self) -> int:
         return sum(lane.held for lane in self._lanes.values() if _is_copilot(lane.provider))
@@ -752,6 +755,14 @@ def _live_daemons() -> int:
         return int(module.copilot_worker_pool_stats().get("live", 0))
     except Exception:
         return 0
+
+
+def _release_spare_daemons() -> None:
+    """Close idle daemons above the wanted number; while memory is short no new call starts that would do it."""
+    module = sys.modules.get("appsec_review.inference._copilot_worker")
+    if module is not None:
+        with suppress(Exception):
+            module.release_spare_copilot_workers()
 
 
 def _lookup_worker_bytes() -> int:
