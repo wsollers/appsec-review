@@ -170,7 +170,7 @@ class AcceptedIndexes:
                     for row in database.execute("SELECT area, status, gap FROM coverage ORDER BY area, status")]
 
 
-OWNERSHIP_RULES_VERSION = "appsec-review/component-ownership/2"
+OWNERSHIP_RULES_VERSION = "appsec-review/component-ownership/3"
 OWNERSHIP_STATUSES = ("owned", "shared", "ambiguous", "unowned", "not_applicable")
 
 

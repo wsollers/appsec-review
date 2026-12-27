@@ -33,6 +33,8 @@ _COMMENT = re.compile(r"<!--.*?-->", re.S)
 _SDK = re.compile(r"<(?:Project|Import)\s[^<>]*\bSdk\s*=|<Sdk\s")
 _THIS_FOLDER = re.compile(r"\$\(MSBuildThisFileDirectory\)[\\/]?", re.I)
 _PROJECT_FOLDER = re.compile(r"\$\((?:ProjectDir|MSBuildProjectDirectory|MSBuildThisFileDirectory)\)[\\/]?", re.I)
+# Built files a project copies or links. They are no source, so an unknown folder hides nothing.
+_BUILT_SUFFIXES = (".dll", ".exe", ".lib", ".pdb", ".obj", ".so", ".a", ".dylib", ".winmd")
 _MAX_IMPORTS = 64
 LISTED_BASIS = "project-source-list"
 SOLUTION_ONLY_BASIS = "solution-root-without-project"
@@ -153,7 +155,7 @@ def _parse(path: str, text: str) -> _Manifest:
         for value in filter(None, (part.strip() for part in item.get("Include", "").split(";"))):
             value = own_folder.sub("", value)
             if "$(" in value or "%(" in value or "@(" in value or ("*" in value and item.get("Exclude")):
-                unfollowed += 1
+                unfollowed += not value.lower().endswith(_BUILT_SUFFIXES)
                 continue
             target = _norm(base, value.replace("\\", "/"))
             if target is not None:

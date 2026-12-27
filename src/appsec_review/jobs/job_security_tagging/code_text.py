@@ -32,7 +32,8 @@ def _blank(match: re.Match[str]) -> str:
 
 def code_lines(lines: Iterable[str]) -> list[str]:
     """The same lines with comments and string contents replaced by spaces."""
-    return _TOKEN.sub(_blank, "\n".join(lines)).split("\n")
+    lines = list(lines)
+    return _TOKEN.sub(_blank, "\n".join(lines)).split("\n") if lines else []
 
 
 def call_pattern(names: Iterable[str]) -> re.Pattern[str]:

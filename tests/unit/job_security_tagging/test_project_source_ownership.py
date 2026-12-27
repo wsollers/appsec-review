@@ -255,3 +255,18 @@ def test_listing_survives_its_scope_document():
                            "s/x.cpp": PLAIN, "s/y.cpp": PLAIN}, {"a": "gen/a.vcxproj", "b": "gen/b.vcxproj"})
     restored = ProjectListing.from_record(scope.listing.record())
     assert (restored.owners, restored.explicit) == (scope.listing.owners, scope.listing.explicit)
+
+
+@pytest.mark.parametrize("entry, owners", [
+    ("$(ConsoleSdk)bin\\Profiler*.DLL", {"client"}),
+    ("$(ConsoleSdk)src\\hook.cpp", {"client", "server"}),
+    ("$(ExtraFiles)", {"client", "server"}),
+], ids=["built-file", "source", "unknown-type"])
+def test_a_built_file_in_an_unknown_folder_leaves_the_source_list_complete(entry, owners):
+    copied = f'<None Include="{entry}" />'
+    files = {"game/client.cpp": "int a;\n", "game/server.cpp": "int b;\n",
+             "game/client.vcxproj": msbuild("client.cpp").replace("</Project>", copied + "</Project>"),
+             "game/server.vcxproj": msbuild("server.cpp").replace("</Project>", copied + "</Project>")}
+    _, scoped, gaps = product(files, {"client": "game/client.vcxproj", "server": "game/server.vcxproj"})
+    assert set(scoped.ownership("game/client.cpp").component_ids) == owners
+    assert bool([gap for gap in gaps if "build macros" in gap]) == (len(owners) == 2)
