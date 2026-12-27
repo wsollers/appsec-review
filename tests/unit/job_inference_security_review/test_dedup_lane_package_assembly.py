@@ -36,6 +36,7 @@ from appsec_review.review.scope import accept_manifest
 from appsec_review.review.slicing.sources import AcceptedSliceSources
 from appsec_review.retrieval.core import RetrievalCore
 from appsec_review.runtime.job import JobContext
+from appsec_review.runtime.oom_guard import is_fail_closed_exception
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_json, bounded_file_lock, file_sha256
 from appsec_review.storage.shared import publication_scope
@@ -258,26 +259,27 @@ def _direct_reference_assembly(job_ctx: JobContext, settings: Any, pre_outputs: 
     return assembly, ref_manifest, reference
 
 
-@pytest.mark.parametrize("lane", ["lead", "hunt"])
-def test_failed_lane_assembly_publishes_an_empty_lane_with_its_gap(
-    _pre_assembly_template, tmp_path: Path, lane: str
-) -> None:
-    job, job_ctx, _settings, outputs = _clone_case(_pre_assembly_template, tmp_path)
-    unit_id = f"packages.assemble_{lane}_packages"
+@pytest.mark.parametrize("unit_id", [
+    "scope.accept_manifest", "scope.assemble_scope", "triage.lead_severity", "packages.plan_hunt_campaign",
+    "packages.assemble_lead_packages", "packages.assemble_hunt_packages",
+])
+def test_unit_the_reviews_need_fails_the_job_when_its_retry_fails_too(unit_id: str) -> None:
+    job = build_job(infer=ScriptedInfer({"ids": {}}), repository_root=ROOT)
     unit = next(item for item in job.units if item.unit_id == unit_id)
-    unit_root = job_ctx.attempt_root / "steps" / "packages" / "tasks" / f"assemble_{lane}_packages"
-    unit_root.mkdir(parents=True)
-    context = UnitContext(job=job_ctx, unit_id=unit_id, step_id="packages",
-                          task_id=f"assemble_{lane}_packages", unit_root=unit_root, outputs=outputs)
 
-    with publication_scope(job_ctx):
-        out = unit.handler.salvage_degraded(context, reason="disk full")
+    with pytest.raises(job_mod.PackageAssemblyError, match=f"{unit_id}.*disk full") as raised:
+        unit.handler.salvage_degraded(SimpleNamespace(unit_id=unit_id), reason="disk full")
 
-    assert out["terminal_status"] == "COMPLETED_WITH_GAPS"
-    assert "disk full" in out["gaps"][0]
-    document = _read(job_ctx.run_root, out["artifact"])
-    assert document["packages"] == []
-    assert not job_mod.package_works(job_ctx.run_root, document)
+    assert is_fail_closed_exception(raised.value)
+
+
+def test_neither_review_starts_before_both_lanes_have_their_packages() -> None:
+    job = build_job(infer=ScriptedInfer({"ids": {}}), repository_root=ROOT)
+    reviews = {unit.unit_id: set(unit.dependencies) for unit in job.units if unit.unit_id.endswith("_review.teams")}
+
+    assert set(reviews) == {"lead_review.teams", "hunt_review.teams"}
+    assert all(needs == {"packages.assemble_lead_packages", "packages.assemble_hunt_packages"}
+               for needs in reviews.values())
 
 
 def test_sequential_lane_package_assembly_calls_assemble_and_publish_once(

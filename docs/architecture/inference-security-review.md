@@ -309,6 +309,11 @@ Package assembly creates three bounded package kinds. The inference job's own as
 builds the first two; the document hunt package comes only from the separate
 `job_review_package_assembly` and is not yet consumed by this job:
 
+Both reviews wait for both lanes' packages. If accepting the scope, assessing the leads, planning the hunts or
+assembling either lane still fails after its one retry, the job fails with `PackageAssemblyError` instead of
+reviewing an empty lane: a restart is cheap at that point, a review without its hunts is not. A single
+malformed package is still skipped with its own gap.
+
 The lead-lane assembly task also publishes `excluded-leads.json` beside `lead-packages.json`
 (`review/excluded_leads.py`, `inference-review-excluded-leads/1`): every lead the manifest did not admit to
 lane A, with its scanner, rule, location, reported, assessed (with the assessment's source) and effective
