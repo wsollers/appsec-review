@@ -2841,9 +2841,12 @@ def _coverage_row(work: PackageWork, cell: _Cell) -> dict[str, Any]:
     status = cell.record.status if cell.record else CellStatus.NOT_LAUNCHED
     state = ("reviewed" if status is CellStatus.SUCCEEDED else
              "not_launched" if status is CellStatus.NOT_LAUNCHED else "gap")
+    reason = None
+    if state != "reviewed":
+        reason = next((gap.reason for gap in cell.outcome.gaps), status.value) if cell.outcome else status.value
     return {"unit_key": work.unit_key, "package_id": work.package_id, "strategy": cell.strategy,
             "round": cell.spec.round,
-            "persona": cell.spec.persona, "status": state, "cell_id": cell.cell_id, "reason": None}
+            "persona": cell.spec.persona, "status": state, "cell_id": cell.cell_id, "reason": reason}
 
 
 _UNLAUNCHED_GUIDANCE_FALLBACK: dict[str, Any] = {
