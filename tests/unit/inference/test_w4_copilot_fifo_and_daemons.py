@@ -241,8 +241,8 @@ def test_default_max_copilot_daemons_is_10_and_matches_compose_yaml() -> None:
     compose_path = REPO_ROOT / "deploy" / "dagster" / "compose.yaml"
     compose = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
     env = compose["services"]["code-location"]["environment"]
-    assert env["APPSEC_REVIEW_MAX_COPILOT_DAEMONS"] == "${APPSEC_REVIEW_MAX_COPILOT_DAEMONS:-10}"
-    assert env["APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS"] == "${APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS:-10}"
+    assert env["APPSEC_REVIEW_MAX_COPILOT_DAEMONS"] == "${APPSEC_REVIEW_MAX_COPILOT_DAEMONS:-auto}"
+    assert env["APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS"] == "${APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS:-auto}"
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX fcntl.flock required for foreign slot locks")

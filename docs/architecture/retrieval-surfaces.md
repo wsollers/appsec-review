@@ -25,7 +25,7 @@ accepted index shards (read-only, hash-verified)
         |
   retrieval core  (appsec_review.retrieval)
      |-- jobs call it directly (indexing, prioritization, package assembly, scoring, ...)
-     |-- review cells: the application runs each model "retrieve" request in-process
+     |-- review cells: the application runs each model "retrieve" request itself, in a lookup worker process
      '-- MCP adapter: stdio server for external clients
 ```
 
@@ -130,13 +130,57 @@ shards in `IndexSelection` (produced binaries and archives from `job_artifact_in
 `observations` and scanner `evidence` shards are absent from the view and scanner/tool alert
 filters cannot surface SAST findings.
 
+### Lookup worker processes
+
+The inference security review, the review club and remediation planning run many lookups at once.
+Their cores come from `open_worker_core`
+([`retrieval/workers.py`](../../src/appsec_review/retrieval/workers.py)): the same public lookup
+methods with the same answers, but each lookup runs in a process of its own. Python runs one thread
+of a process at a time and `sqlite3` hands the interpreter over at every row, so lookups in threads
+wait for each other.
+
+- **Helper.** `python -m appsec_review.retrieval.worker_process` opens the core once (selection,
+  manifest, validation snapshot, shard digests, shard routes, call sites with an unknown target), closes
+  every index connection, freezes its objects and then splits off workers for as long as the core is
+  open. It never runs a lookup and has one thread and no SQLite connection when it splits. Workers
+  share its memory and open their own connections. They still compare every index file with its pinned
+  identity at each use.
+- **Sharing.** Cores opened in one process with the same opener and options, pinned to a manifest hash,
+  share one helper until the last of them is closed. A different selection, limit or
+  `read_view_sha256` never shares: the SAST-blind club cannot reach a worker of the full view.
+- **How many.** There is no fixed worker count. When a lookup has to wait, `workers_allowed(live,
+  waiting)` says how many workers may exist. It is given to `open_worker_core`, or once for the whole
+  process to `set_lookup_defaults`. Without that callable the processors and the free memory decide,
+  using the measured private memory of the workers and keeping 4 GiB free. One worker is always
+  allowed. Workers above the allowed number end after their lookup; idle ones end after 30 seconds.
+- **Time.** A lookup's limit starts when a worker picks it up. It is the core's `timeout_ms`, or the
+  caller's own limit (debug symbol layouts); the caller waits for that limit plus a minute. Waiting for a
+  worker is recorded separately (`worker_wait_ms`) and ends early when `stopping()` says so or the core is
+  closed.
+  Opening the shared helper has 24 hours: a shard of tens of GB may be read once in full. A helper that
+  is not ready by then is ended and the job reports it.
+- **Failures.** A worker that dies is replaced and its lookup runs once more. If that one dies as well,
+  the answer has status `timeout` and the gap `lookup unanswered: ...`, never an empty `ok`. A worker that
+  overruns its limit by more than a minute is ended and its lookup counts as unanswered. A helper that dies
+  or stops answering is replaced; the new one must report the same read view. When a review cell's
+  `query_code_graph` subject has to be looked up first and that lookup has no complete answer, the request
+  ends as `tool_error` with a coverage gap, not as a denial.
+
+Code that needs a read with no public method calls `core.run_read("module:function", ...)`; the
+function gets the core first and runs in a worker. `_execute`, `_routed_read` and `_database` raise on
+the calling side. Every other user (the operator MCP server, indexing, OWASP assessment, package
+assembly, claim scoring) opens a `RetrievalCore` and looks up one after another in its own process.
+
+Lookups take no shared lock. `RetrievalCore` keeps locks only for its connection-pool list and for
+loading a shard snapshot or route table once; a worker never has to wait for them.
+
 ## Reading older documents
 
 In design documents written before this page, "MCP endpoint", "MCP tool" and "models query through
 MCP" usually mean **a typed retrieval tool that a worker can ask for**. Read them as "retrieval tool".
 Where a document says a model "infers away from the precomputed neighborhood through MCP", the model
-asks for those rows with the retrieval tools; for a review cell the request runs in-process, not over
-the MCP transport.
+asks for those rows with the retrieval tools; for a review cell the application runs the request, not the
+MCP transport.
 
 ## What is precomputed, and what a model has to ask for
 

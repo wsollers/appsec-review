@@ -9,6 +9,7 @@ import base64
 from contextvars import ContextVar, Token
 import hashlib
 import hmac
+from itertools import count
 import json
 import math
 import os
@@ -31,7 +32,7 @@ from appsec_review.fault_context import activity, fault_scope, inventory_sample
 from appsec_review.observability.inventory import inventory_call, phase, shard_done
 from appsec_review.observability.spans import count_work
 from appsec_review.retrieval import dfd_controls
-from appsec_review.retrieval._query_work import _QUERY, _QueryWork, connect_shard
+from appsec_review.retrieval._query_work import _QUERY, _QueryWork, connect_shard, read_packed
 from appsec_review.retrieval.index import (
     INDEX_NAMES, MANIFEST_SCHEMA, IndexIdentity, IndexSelection, SelectedShardFacts, load_verified_manifest, write_manifest,
 )
@@ -67,9 +68,13 @@ _RUN_ID = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{4}$")
 _WORD = re.compile(r"[\w.$:/@+-]+", re.UNICODE)
 _LOGICAL_IDENTITY_RE = re.compile(r"^asr:([a-z][a-z0-9_]*):([0-9a-f]{64})$")
 MAX_POOLED_SHARDS_PER_THREAD = 16
+OPEN_LIMIT_S = 24 * 3600.0  # For reading or hashing whole shards of tens of GB on a busy disk.
+_MAPPED_SHARD_BYTES = 0x7FFF0000  # The most SQLite maps of one file.
 _EAGER_ROUTE_CACHE_MAX_ROWS = 4_096
 _ACTIVE_MCP: ContextVar[Mapping[str, str] | None] = ContextVar("active_appsec_mcp", default=None)
 _CALLER: ContextVar[Mapping[str, Any]] = ContextVar("appsec_retrieval_caller", default=MappingProxyType({}))
+# How long the request a worker process is answering waited for that worker.
+_WORKER_WAIT_MS: ContextVar[int | None] = ContextVar("appsec_retrieval_worker_wait_ms", default=None)
 _DEFAULT_SQLITE_CONNECT = sqlite3.connect
 _ACTIVE_THREAD_CORES = threading.local()
 
@@ -184,6 +189,16 @@ _THIRD_PARTY_PATH_SEGMENTS: frozenset[str] = frozenset({
     "vendor", "vendors", "vendored", "external", "externals", "extern",
     "node_modules", "bower_components",
 })
+
+_SEARCH_PATH_TIER_SQL = (
+    "CASE WHEN json_extract(e.payload_json, '$.disposition') = 'THIRD_PARTY' THEN 1 "
+    "WHEN l.path IS NOT NULL AND ("
+    + " OR ".join(f"lower(l.path) LIKE '{segment}/%' OR lower(l.path) LIKE '%/{segment}/%'" for segment in (
+        "third_party", "third-party", "thirdparty", "3rdparty", "vendor", "vendors", "vendored", "external",
+        "externals", "extern", "node_modules", "bower_components"))
+    + ") THEN 1 ELSE 0 END"
+)
+_SEARCH_RANKED_BATCH = 200
 
 
 def _is_third_party_search_entity(entity: Mapping[str, Any]) -> bool:
@@ -1053,6 +1068,8 @@ class RetrievalCore:
         self._router = ShardRouter()
         self._query_cache = BoundedQueryCache()
         self._thread_local = threading.local()
+        self._pooled_shards = MAX_POOLED_SHARDS_PER_THREAD
+        self._map_shards = False
         self._pooled_connections_lock = RLock()
         self._pool_generation = 0
         self._pooled_connection_maps: list[
@@ -1064,8 +1081,7 @@ class RetrievalCore:
             self._pooled_connections_lock,
             self._pooled_connection_maps,
         )
-        self._inventory_cursor_lock = RLock()
-        self._inventory_cursor = 0
+        self._inventory_cursor = count()
         view_identity = f"{run_id}:{self.view_identity}"
         if shard_filter is not None:
             view_identity += ":" + hashlib.sha256(canonical_json([
@@ -1176,6 +1192,30 @@ class RetrievalCore:
             self._pooled_connection_maps,
         )
 
+    def run_read(self, name: str, /, *args: Any, limit_s: float | None = None, **kwargs: Any) -> Any:
+        """Call the function ``module:name``, which takes a core first and reads its index connections.
+
+        A lookup worker's core runs it in a worker, for at most ``limit_s`` (default: the lookup time limit),
+        and raises ``RetrievalGap`` if no worker answers.
+        """
+        from appsec_review.retrieval.worker_process import resolve
+        return resolve(name)(self, *args, **kwargs)
+
+    def renew_connection_state(self) -> None:
+        """Start without connections in a process split off from the one that opened this core.
+
+        The process answers one lookup at a time. It keeps a connection to every shard, as far as its open-file
+        limit goes, and reads them through the file cache it shares with the other processes.
+        """
+        import resource
+        self._pooled_shards = min(len(self._shard_cache), resource.getrlimit(resource.RLIMIT_NOFILE)[0] // 2)
+        self._map_shards = True
+        self._finalizer.detach()
+        self._thread_local = threading.local()
+        self._pooled_connections_lock = RLock()
+        self._pooled_connection_maps = []
+        self._pool_generation += 1
+
     def __enter__(self) -> "RetrievalCore":
         return self
 
@@ -1189,6 +1229,20 @@ class RetrievalCore:
 
         prepare_graph_lookup(self)
         prepare_cfg_lookup(self)
+
+    def prepare_routes(self) -> None:
+        """Read which shards can answer what, so that the processes split off from this one share it."""
+        from appsec_review.graph.contract import GRAPH_INDEX
+        from appsec_review.retrieval.graph import prepare_unresolved_sites
+
+        deadline = self.clock() + OPEN_LIMIT_S
+        for name in self.indexes:
+            for shard in dict.__getitem__(self.indexes, name):
+                with self._routed_read(shard, deadline) as (facts, _):
+                    profile = self._router.ensure_file_paths(shard, facts, lambda: self._database(shard, deadline))
+                    if name == GRAPH_INDEX and EntityKind.CALL_SITE.value in profile.entity_kinds:
+                        with closing(self._database(shard, deadline)) as database:
+                            prepare_unresolved_sites(self, shard, database)
 
     def warm_shard_digests(self, *, max_workers: int = 4) -> None:
         """Pre-verify shard digests and snapshot counts in an active ``validation_scope`` outside per-query deadlines."""
@@ -1223,7 +1277,7 @@ class RetrievalCore:
             if not path.is_file():
                 return
             try:
-                with self._routed_read(shard, self.clock() + 3600.0, counts=True):
+                with self._routed_read(shard, self.clock() + OPEN_LIMIT_S, counts=True):
                     pass
             finally:
                 if workers > 1:
@@ -1292,6 +1346,13 @@ class RetrievalCore:
                 raise RetrievalIntegrityError(f"index integrity mismatch: {identity['name']}")
         if self.selection is not None:
             from appsec_review.retrieval.index import open_selected_shard
+            pool = None
+            if (cache is not None and capture is None and sqlite3.connect is _DEFAULT_SQLITE_CONNECT
+                    and self._verified_in_scope(cache)):
+                pool = self._thread_connection_pool()
+                leased = self._lease_pooled(pool, key, before_stamp, deadline)
+                if leased is not None:
+                    return leased
             try:
                 with phase("selected_validation"):
                     database = open_selected_shard(
@@ -1306,9 +1367,46 @@ class RetrievalCore:
             except BaseException:
                 database.close()
                 raise
-            return database
+            return database if pool is None else self._keep_pooled(pool, key, before_stamp, database)
         with phase("sqlite"):
             return self._verified_database(identity, deadline)
+
+    def _lease_pooled(self, pool: OrderedDict[tuple[str, str, str], _PooledShardEntry], key: tuple[str, str, str],
+                      stamp: tuple[int, ...], deadline: float) -> sqlite3.Connection | None:
+        existing = pool.get(key)
+        if existing is None:
+            return None
+        if existing.stamp != stamp:
+            self._evict_pooled_shard(key)
+            raise RetrievalIntegrityError(f"index integrity mismatch: {key[0]}")
+        if existing.in_use:
+            return None
+        try:
+            existing.conn.set_progress_handler(lambda: 1 if self.clock() > deadline else 0, 10000)
+        except BaseException:
+            self._evict_pooled_shard(key)
+            raise
+        work = _QUERY.get()
+        if work is not None:
+            work.shards_opened += 1
+        pool.move_to_end(key)
+        existing.in_use = True
+        return _PooledConnectionProxy(existing)  # type: ignore[return-value]
+
+    def _keep_pooled(self, pool: OrderedDict[tuple[str, str, str], _PooledShardEntry], key: tuple[str, str, str],
+                     stamp: tuple[int, ...], database: sqlite3.Connection) -> sqlite3.Connection:
+        if key in pool:
+            return database
+        while len(pool) >= self._pooled_shards:
+            evict_key = next((k for k, v in pool.items() if not v.in_use), None)
+            if evict_key is None:
+                return database
+            _close_pooled_entry(pool.pop(evict_key))
+        if self._map_shards:
+            database.execute(f"PRAGMA mmap_size={_MAPPED_SHARD_BYTES}")
+        entry = _PooledShardEntry(stamp=stamp, conn=database, in_use=True)
+        pool[key] = entry
+        return _PooledConnectionProxy(entry)  # type: ignore[return-value]
 
     def _verified_path(self, identity: Mapping[str, Any]) -> Path:
         from appsec_review.storage.shared import safe_path
@@ -1351,25 +1449,9 @@ class RetrievalCore:
         )
         pool = self._thread_connection_pool() if can_pool else None
         if pool is not None:
-            existing = pool.get(key)
-            if existing is not None:
-                if existing.stamp != current_stamp:
-                    self._evict_pooled_shard(key)
-                    raise RetrievalIntegrityError(f"index integrity mismatch: {identity['name']}")
-                if not existing.in_use:
-                    try:
-                        existing.conn.set_progress_handler(
-                            lambda: 1 if self.clock() > deadline else 0, 10000
-                        )
-                    except BaseException:
-                        self._evict_pooled_shard(key)
-                        raise
-                    work = _QUERY.get()
-                    if work is not None:
-                        work.shards_opened += 1
-                    pool.move_to_end(key)
-                    existing.in_use = True
-                    return _PooledConnectionProxy(existing)  # type: ignore[return-value]
+            leased = self._lease_pooled(pool, key, current_stamp, deadline)
+            if leased is not None:
+                return leased
         name = identity["name"]
         uri = f"{path.as_uri()}?mode=ro&immutable=1"
         with activity("sqlite.open", path=path):
@@ -1389,19 +1471,28 @@ class RetrievalCore:
         except BaseException:
             database.close()
             raise
-        if pool is not None and key not in pool:
-            while len(pool) >= MAX_POOLED_SHARDS_PER_THREAD:
-                evict_key = next((k for k, v in pool.items() if not v.in_use), None)
-                if evict_key is None:
-                    break
-                evicted_entry = pool.pop(evict_key)
-                _close_pooled_entry(evicted_entry)
-                del evicted_entry
-            if len(pool) < MAX_POOLED_SHARDS_PER_THREAD:
-                entry = _PooledShardEntry(stamp=current_stamp, conn=database, in_use=True)
-                pool[key] = entry
-                return _PooledConnectionProxy(entry)  # type: ignore[return-value]
-        return database
+        return database if pool is None else self._keep_pooled(pool, key, current_stamp, database)
+
+    def _verified_in_scope(self, cache: _ShardCache) -> bool:
+        """Whether this shard's content, sources and policy are already verified for the current lookup.
+
+        What is left to check on each use is that the file is still the same one.
+        """
+        if self.selection is None:
+            return cache.snapshot_prevalidated
+        from appsec_review.storage.validation import current_validation
+        validation = current_validation(self.run_root)
+        facts = validation.records.get(cache.selected_record_key) if validation is not None else None
+        if facts is None:
+            return False
+        work = _QUERY.get()
+        swift_enabled = work.swift_enabled if work is not None else None
+        if swift_enabled is None:
+            from appsec_review.swift_policy import swift_enabled_from_run
+            swift_enabled = swift_enabled_from_run(self.run_root)
+            if work is not None:
+                work.swift_enabled = swift_enabled
+        return facts.swift_enabled == swift_enabled
 
     @contextmanager
     def _routed_read(self, shard: Mapping[str, Any], deadline: float, *,
@@ -1418,8 +1509,7 @@ class RetrievalCore:
             fast_snapshot is not None
             and not fast_build_counts
             and not read_rows
-            and self.selection is None
-            and cache.snapshot_prevalidated
+            and self._verified_in_scope(cache)
             and cache.raw_path_str is not None
             and cache.real_path_str is not None
         ):
@@ -1817,6 +1907,9 @@ class RetrievalCore:
         parent = _QUERY.get()
         started = self.clock()
         work = _QueryWork(tool, query_sha256 or self._request_hash(tool, parameters), started, self.indexes)
+        if (waited_ms := _WORKER_WAIT_MS.get()) is not None:
+            work.worker_wait_ms = waited_ms
+            _WORKER_WAIT_MS.set(None)
         # A bounded query can time out before it reaches the first shard in its declared index set.
         for name in indexes:
             work.consider(name)
@@ -1861,6 +1954,7 @@ class RetrievalCore:
         self.log.write(event, run_id=self.run_id, job_id=caller.get("job_id", "retrieval"), trigger="mcp",
                        orchestrator="retrieval", details={
                             **caller, **work.metrics(), **(work.diagnostics or {}), "status": response.get("status", "ok"),
+                            **({} if work.worker_wait_ms is None else {"worker_wait_ms": work.worker_wait_ms}),
                             "mcp_tool": work.tool, "manifest_sha256": self.manifest_sha256,
                             "query_sha256": work.request_hash, "filters": filters,
                             "result_count": len(response.get("results", ())) if result_count is None else result_count,
@@ -2071,7 +2165,7 @@ class RetrievalCore:
         offset = self._offset(cursor, request_hash)
 
         def operation(deadline: float):
-            found: list[tuple[int, float, str, str, dict[str, Any]]] = []
+            found: list[tuple[int, float, str, str, str, sqlite3.Row]] = []
             gaps: list[str] = ["accepted index set is empty"] if not names else []
             for name in names:
                 self._check_deadline(deadline)
@@ -2095,40 +2189,10 @@ class RetrievalCore:
                             ):
                                 continue
                     with closing(self._database(shard, deadline)) as database:
-                        sql = """SELECT e.*, l.*, bm25(search_fts) AS rank,
-                                 CASE
-                                     WHEN json_extract(e.payload_json, '$.disposition') = 'THIRD_PARTY' THEN 1
-                                     WHEN l.path IS NOT NULL AND (
-                                         lower(l.path) LIKE 'third_party/%' OR lower(l.path) LIKE '%/third_party/%'
-                                         OR lower(l.path) LIKE 'third-party/%' OR lower(l.path) LIKE '%/third-party/%'
-                                         OR lower(l.path) LIKE 'thirdparty/%' OR lower(l.path) LIKE '%/thirdparty/%'
-                                         OR lower(l.path) LIKE '3rdparty/%' OR lower(l.path) LIKE '%/3rdparty/%'
-                                         OR lower(l.path) LIKE 'vendor/%' OR lower(l.path) LIKE '%/vendor/%'
-                                         OR lower(l.path) LIKE 'vendors/%' OR lower(l.path) LIKE '%/vendors/%'
-                                         OR lower(l.path) LIKE 'vendored/%' OR lower(l.path) LIKE '%/vendored/%'
-                                         OR lower(l.path) LIKE 'external/%' OR lower(l.path) LIKE '%/external/%'
-                                         OR lower(l.path) LIKE 'externals/%' OR lower(l.path) LIKE '%/externals/%'
-                                         OR lower(l.path) LIKE 'extern/%' OR lower(l.path) LIKE '%/extern/%'
-                                         OR lower(l.path) LIKE 'node_modules/%' OR lower(l.path) LIKE '%/node_modules/%'
-                                         OR lower(l.path) LIKE 'bower_components/%' OR lower(l.path) LIKE '%/bower_components/%'
-                                     ) THEN 1
-                                     ELSE 0
-                                 END AS path_tier
-                                 FROM search_fts
-                                 JOIN entities e ON e.identity=search_fts.identity
-                                 LEFT JOIN locations l ON l.entity_id=e.identity
-                                 WHERE search_fts MATCH ?"""
-                        values: list[Any] = [expression]
-                        if kind_values:
-                            sql += " AND e.kind IN (" + ",".join("?" for _ in kind_values) + ")"
-                            values.extend(kind_values)
-                        sql += " ORDER BY path_tier, rank, e.identity LIMIT ?"
-                        values.append(offset + limit + 1)
-                        for row in database.execute(sql, values):
-                            value = self._entity(row, name)
-                            value["shard_id"] = shard_id_val
-                            tier = 1 if (int(row["path_tier"]) or _is_third_party_search_entity(value)) else 0
-                            found.append((tier, float(row["rank"]), row["identity"], shard_id_val, value))
+                        found.extend(
+                            (tier, rank, row["identity"], shard_id_val, name, row) for tier, rank, row in
+                            self._search_rows(database, expression, kind_values, offset + limit + 1)
+                        )
                         if not use_router:
                             gaps.extend(f"{name}/{shard_id_val}: {item['gap']}"
                                         for item in database.execute(
@@ -2136,10 +2200,57 @@ class RetrievalCore:
                     if not use_router:
                         gaps.extend(f"{name}/{shard_id_val}: {gap}"
                                     for gap in shard.get("gaps", ()))
-            found.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
-            page = [item[4] for item in found[offset:offset + limit]]
-            return page, gaps, len(found) > offset + limit, offset
+            found.sort(key=lambda item: item[:4])
+            ordered: list[dict[str, Any]] = []
+            third_party: list[tuple[float, str, str, Any]] = []
+            # An entity can turn out to be third-party code by its name as well. Only entities up to the end of
+            # the page are built.
+            for tier, rank, identity, shard_id, index_name, row in found:
+                if len(ordered) >= offset + limit:
+                    break
+                if tier:
+                    third_party.append((rank, identity, shard_id, (row, index_name)))
+                    continue
+                value = {**self._entity(row, index_name), "shard_id": shard_id}
+                if _is_third_party_search_entity(value):
+                    third_party.append((rank, identity, shard_id, value))
+                else:
+                    ordered.append(value)
+            third_party.sort(key=lambda item: item[:3])
+            for _rank, _identity, shard_id, value in third_party[:max(0, offset + limit - len(ordered))]:
+                ordered.append(value if isinstance(value, dict)
+                               else {**self._entity(*value), "shard_id": shard_id})
+            return ordered[offset:], gaps, len(found) > offset + limit, offset
         return self._execute("search", parameters, operation)
+
+    @staticmethod
+    def _search_rows(database: sqlite3.Connection, expression: str, kinds: Sequence[str],
+                     wanted: int) -> list[tuple[int, float, sqlite3.Row]]:
+        """The first ``wanted`` matches of one shard by third-party path, rank and identity."""
+        # The rank needs the full-text index alone. The matches are then looked at from the best one on, until
+        # enough of them are outside third-party code: a common word has over a million matches.
+        ranked = database.execute(
+            "SELECT identity, bm25(search_fts) AS rank FROM search_fts WHERE search_fts MATCH ? "
+            "ORDER BY rank, identity", (expression,))
+        kind_filter = f" AND e.kind IN ({','.join('?' for _ in kinds)})" if kinds else ""
+        tiers: tuple[list[tuple[str, float]], list[tuple[str, float]]] = ([], [])
+        while len(tiers[0]) < wanted and (batch := ranked.fetchmany(_SEARCH_RANKED_BATCH)):
+            tier_of = {identity: tier for identity, tier in database.execute(
+                f"SELECT e.identity, {_SEARCH_PATH_TIER_SQL} FROM entities e "
+                "LEFT JOIN locations l ON l.entity_id=e.identity "
+                f"WHERE e.identity IN ({','.join('?' for _ in batch)}){kind_filter}",
+                [*(identity for identity, _rank in batch), *kinds])}
+            for identity, rank in batch:
+                if identity in tier_of:
+                    tiers[tier_of[identity]].append((identity, rank))
+        chosen = [(tier, rank, identity) for tier in (0, 1) for identity, rank in tiers[tier]][:wanted]
+        rows: dict[str, sqlite3.Row] = {}
+        for start in range(0, len(chosen), _SEARCH_RANKED_BATCH):
+            batch = [identity for _tier, _rank, identity in chosen[start:start + _SEARCH_RANKED_BATCH]]
+            rows.update((row["identity"], row) for row in database.execute(
+                "SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity "
+                f"WHERE e.identity IN ({','.join('?' for _ in batch)})", batch))
+        return [(tier, float(rank), rows[identity]) for tier, rank, identity in chosen]
 
     def _exact_rows(self, identities: frozenset[str], names: tuple[str, ...], deadline: float, *,
                     kind=None, name=None, path=None, auto_scope: bool = False, offset: int = 0):
@@ -2573,9 +2684,7 @@ class RetrievalCore:
         )
         offset = 0
         if has_cold and len(ordered_shards) > 1:
-            with self._inventory_cursor_lock:
-                slot = self._inventory_cursor
-                self._inventory_cursor += 1
+            slot = next(self._inventory_cursor)
             if slot > 0:
                 offset = (slot * max(1, len(ordered_shards) // 8)) % len(ordered_shards)
         read_order = ordered_shards[offset:] + ordered_shards[:offset] if offset else ordered_shards
@@ -2669,14 +2778,12 @@ class RetrievalCore:
                     # Continue after the last returned row: an offset would read every earlier row again.
                     clauses.append(order_col + ">=?")
                     values.append(position[0])
-                sql = (
-                    f"SELECT e.*, l.* FROM entities e {join_kind} locations l "
-                    "ON l.entity_id=e.identity WHERE " + " AND ".join(clauses)
-                )
-                sql += f" ORDER BY {order_col} LIMIT ?"
+                matching = (f"(SELECT e.identity FROM entities e {join_kind} locations l "
+                            f"ON l.entity_id=e.identity WHERE {' AND '.join(clauses)} "
+                            f"ORDER BY {order_col} LIMIT ?)")
                 values.append(limit + 2)  # the last returned identity may be read again
                 use_router = self._can_use_router_cache()
-                for shard in self.indexes[index_name]:
+                for number, shard in enumerate(self.indexes[index_name]):
                     shard_id_val = str(shard.get("shard_id", "default"))
                     if use_router:
                         with self._routed_read(shard, deadline, read_rows=False) as (facts, _):
@@ -2698,10 +2805,8 @@ class RetrievalCore:
                                 if prof.file_paths is not None and path not in prof.file_paths:
                                     continue
                     with closing(self._database(shard, deadline)) as database:
-                        for row in database.execute(sql, values):
-                            item = self._entity(row, index_name)
-                            item["shard_id"] = shard_id_val
-                            found.append(item)
+                        found.extend((entity, index_name, shard_id_val, number)
+                                     for (entity,) in read_packed(database, "identity", matching, values))
                         if not use_router:
                             gaps.extend(f"{index_name}/{shard_id_val}: {item['gap']}"
                                         for item in database.execute(
@@ -2709,17 +2814,26 @@ class RetrievalCore:
                     if not use_router:
                         gaps.extend(f"{index_name}/{shard_id_val}: {gap}"
                                     for gap in shard.get("gaps", ()))
-            def place(item: Mapping[str, Any]) -> list[str]:
-                return [item["identity"], item["index"], item["shard_id"]]
-
             if position is not None:
-                found = [item for item in found if place(item) > position]
-            found.sort(key=place)
+                found = [item for item in found if list(item[:3]) > position]
+            found.sort()
             page = found[:limit]
+            # Only the rows of this page are read in full: a file can have thousands of them.
+            of_shard: dict[tuple[str, str, int], list[str]] = {}
+            for entity, *shard_key in page:
+                of_shard.setdefault(tuple(shard_key), []).append(entity)
+            items = {}
+            for (index_name, shard_id, number), entities in of_shard.items():
+                with closing(self._database(self.indexes[index_name][number], deadline)) as database:
+                    for row in database.execute(
+                            "SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity "
+                            f"WHERE e.identity IN ({','.join('?' for _ in entities)})", entities):
+                        items[row["identity"], index_name, shard_id, number] = {
+                            **self._entity(row, index_name), "shard_id": shard_id}
             page_cursors = [self._cursor(offset, request_hash, position=position)]
-            page_cursors.extend(self._cursor(offset + ordinal, request_hash, position=place(item))
+            page_cursors.extend(self._cursor(offset + ordinal, request_hash, position=list(item[:3]))
                                 for ordinal, item in enumerate(page, 1))
-            return page, gaps, len(found) > limit, offset, False, page_cursors
+            return [items[key] for key in page], gaps, len(found) > limit, offset, False, page_cursors
         return self._execute("find", parameters, operation)
 
     @staticmethod
@@ -2835,6 +2949,7 @@ class RetrievalCore:
         (``source_text``), and byte bound. Generated paths never fall back to the target tree. Review-package
         spans are therefore always read through an accepted, resolving entity.
         """
+        from .source_resolution import source_lines
         parsed = LogicalIdentity.parse(identity)
         found = self._find_for_excerpt(identity, parsed)
         if found["status"] == "timeout":
@@ -2852,7 +2967,7 @@ class RetrievalCore:
         except (OSError, ValueError) as exc:
             return None, str(exc)
         try:
-            lines = decode_source_text(data).text.splitlines()
+            lines = source_lines(data)
         except SourceEncodingError:
             return None, "source excerpt is not decodable text"
         return {"location": dict(location), "lines": lines}, None

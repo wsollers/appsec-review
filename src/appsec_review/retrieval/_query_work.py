@@ -27,6 +27,8 @@ class _QueryWork:
     snapshot_cache_hits: int = 0
     snapshot_cache_misses: int = 0
     diagnostics: dict[str, Any] | None = None
+    worker_wait_ms: int | None = None  # Set on the outermost lookup of a request to a worker process.
+    swift_enabled: bool | None = None  # The run's setting, checked once per lookup.
 
     def complete(self, response: Mapping[str, Any], *, duration_ms: int | None = None,
                  result_count: int | None = None) -> None:

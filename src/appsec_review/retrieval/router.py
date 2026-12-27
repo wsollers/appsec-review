@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from contextlib import suppress
 from dataclasses import dataclass, replace
 import json
 import re
 import sqlite3
-from threading import RLock
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 DEFAULT_QUERY_CACHE_MAX_ENTRIES = 2_048
@@ -198,7 +198,11 @@ class CachedBatchResolveEntry:
 
 
 class BoundedQueryCache:
-    """Thread-safe LRU cache bounded by both entry count (``2,048``) and total bytes (``<=32 MiB``)."""
+    """LRU cache bounded by both entry count (``2,048``) and total bytes (``<=32 MiB``).
+
+    Threads may share it without a lock: every step is one dictionary operation, and an entry another thread
+    has just evicted is looked up again. Only the hit counts can miss one.
+    """
 
     def __init__(
         self,
@@ -208,11 +212,9 @@ class BoundedQueryCache:
     ) -> None:
         if max_entries < 0 or max_bytes < 0:
             raise ValueError("cache bounds must be non-negative")
-        self._lock = RLock()
         self._entries: OrderedDict[tuple[Any, ...], CachedQueryEntry | CachedBatchResolveEntry] = OrderedDict()
         self._max_entries = max_entries
         self._max_bytes = max_bytes
-        self._total_bytes = 0
         self.hits = 0
         self.misses = 0
         self.evictions = 0
@@ -227,57 +229,47 @@ class BoundedQueryCache:
 
     @property
     def total_bytes(self) -> int:
-        with self._lock:
-            return self._total_bytes
+        return sum(max(64, int(entry.size_bytes)) for entry in tuple(self._entries.values()))
 
     def __len__(self) -> int:
-        with self._lock:
-            return len(self._entries)
+        return len(self._entries)
 
     def clear(self) -> None:
-        with self._lock:
-            self._entries.clear()
-            self._total_bytes = 0
+        self._entries.clear()
 
     def stats(self) -> dict[str, int]:
-        with self._lock:
-            return {
-                "entries": len(self._entries),
-                "total_bytes": self._total_bytes,
-                "max_entries": self._max_entries,
-                "max_bytes": self._max_bytes,
-                "hits": self.hits,
-                "misses": self.misses,
-                "evictions": self.evictions,
-            }
+        return {
+            "entries": len(self._entries),
+            "total_bytes": self.total_bytes,
+            "max_entries": self._max_entries,
+            "max_bytes": self._max_bytes,
+            "hits": self.hits,
+            "misses": self.misses,
+            "evictions": self.evictions,
+        }
 
     def get(self, key: tuple[Any, ...]) -> CachedQueryEntry | CachedBatchResolveEntry | None:
-        with self._lock:
-            entry = self._entries.get(key)
-            if entry is None:
-                self.misses += 1
-                return None
+        entry = self._entries.get(key)
+        if entry is None:
+            self.misses += 1
+            return None
+        with suppress(KeyError):
             self._entries.move_to_end(key)
-            self.hits += 1
-            return entry
+        self.hits += 1
+        return entry
 
     def put(self, key: tuple[Any, ...], entry: CachedQueryEntry | CachedBatchResolveEntry) -> None:
         size = max(64, int(entry.size_bytes))
         if self._max_entries <= 0 or size > self._max_bytes:
             return
-        with self._lock:
-            prior = self._entries.pop(key, None)
-            if prior is not None:
-                self._total_bytes -= prior.size_bytes
-            while self._entries and (
-                len(self._entries) >= self._max_entries
-                or self._total_bytes + size > self._max_bytes
-            ):
+        self._entries.pop(key, None)
+        total = self.total_bytes
+        while self._entries and (len(self._entries) >= self._max_entries or total + size > self._max_bytes):
+            with suppress(KeyError):
                 _, evicted = self._entries.popitem(last=False)
-                self._total_bytes -= evicted.size_bytes
+                total -= max(64, int(evicted.size_bytes))
                 self.evictions += 1
-            self._entries[key] = entry
-            self._total_bytes += size
+        self._entries[key] = entry
 
 
 def make_cached_query_entry(
@@ -359,10 +351,13 @@ def _path_prefixes_for(paths: Iterable[str]) -> frozenset[str]:
 
 
 class ShardRouter:
-    """Thread-safe lazy in-memory shard routing directory attached to ``RetrievalCore``."""
+    """Lazy in-memory shard routing directory attached to ``RetrievalCore``.
+
+    Threads may share it without a lock: what it keeps is computed from immutable shards, so a value another
+    thread has just replaced or dropped is computed again with the same result.
+    """
 
     def __init__(self) -> None:
-        self._lock = RLock()
         self._profiles: dict[tuple[tuple[str, str, str], tuple[int, ...]], ShardRouteProfile] = {}
         self._shard_gaps: dict[tuple[tuple[str, str, str], tuple[int, ...], bool], tuple[str, ...]] = {}
         self._build_security_cache: dict[
@@ -379,21 +374,19 @@ class ShardRouter:
         ] = OrderedDict()
 
     def invalidate_shard(self, shard_key: tuple[str, str, str]) -> None:
-        with self._lock:
-            for k in [k for k in self._profiles if k[0] == shard_key]:
-                self._profiles.pop(k, None)
-            for k in [k for k in self._shard_gaps if k[0] == shard_key]:
-                self._shard_gaps.pop(k, None)
-            for k in [k for k in self._build_security_cache if k[0] == shard_key]:
-                self._build_security_cache.pop(k, None)
-            if shard_key[0] == "precomputed":
-                self._lead_states_cache.clear()
-            if shard_key[0] == "graph":
-                self._graph_subject_scopes.clear()
+        for k in [k for k in tuple(self._profiles) if k[0] == shard_key]:
+            self._profiles.pop(k, None)
+        for k in [k for k in tuple(self._shard_gaps) if k[0] == shard_key]:
+            self._shard_gaps.pop(k, None)
+        for k in [k for k in tuple(self._build_security_cache) if k[0] == shard_key]:
+            self._build_security_cache.pop(k, None)
+        if shard_key[0] == "precomputed":
+            self._lead_states_cache.clear()
+        if shard_key[0] == "graph":
+            self._graph_subject_scopes.clear()
 
     def profile_count(self) -> int:
-        with self._lock:
-            return len(self._profiles)
+        return len(self._profiles)
 
     def get_profile(
         self,
@@ -467,8 +460,7 @@ class ShardRouter:
             path_prefixes=frozenset() if not final_ek else None,
             relation_endpoint_kinds=frozenset() if not final_rk else None,
         )
-        with self._lock:
-            return self._profiles.setdefault(pkey, entry)
+        return self._profiles.setdefault(pkey, entry)
 
     def ensure_file_paths(
         self,
@@ -482,26 +474,24 @@ class ShardRouter:
         pkey = (prof.shard_key, snapshot.stamp)
         conn = open_db()
         try:
-            # O(distinct_paths * log N) B-tree skip-scan over covering index locations_path_entity
-            found_paths: set[str] = set()
-            row = conn.execute("SELECT path FROM locations ORDER BY path LIMIT 1").fetchone()
-            while row is not None and row[0] is not None:
-                p_val = str(row[0])
-                found_paths.add(p_val)
-                row = conn.execute(
-                    "SELECT path FROM locations WHERE path > ? ORDER BY path LIMIT 1",
-                    (p_val,),
-                ).fetchone()
-            paths = frozenset(found_paths)
+            # A skip-scan over the covering index locations_path_entity, in one statement: sqlite3 hands the
+            # interpreter to other threads at every statement and row.
+            packed = conn.execute("""
+                WITH RECURSIVE paths(path) AS (
+                    SELECT min(path) FROM locations
+                    UNION ALL
+                    SELECT (SELECT min(path) FROM locations WHERE path > paths.path) FROM paths
+                    WHERE paths.path IS NOT NULL)
+                SELECT json_group_array(path) FROM paths WHERE path IS NOT NULL""").fetchone()[0]
+            paths = frozenset(json.loads(packed))
         finally:
             conn.close()
         prefixes = _path_prefixes_for(paths)
-        with self._lock:
-            cur = self._profiles.get(pkey, prof)
-            if cur.file_paths is None:
-                cur = replace(cur, file_paths=paths, path_prefixes=prefixes)
-                self._profiles[pkey] = cur
-            return cur
+        cur = self._profiles.get(pkey, prof)
+        if cur.file_paths is None:
+            cur = replace(cur, file_paths=paths, path_prefixes=prefixes)
+            self._profiles[pkey] = cur
+        return cur
 
     def ensure_relation_endpoint_kinds(
         self,
@@ -535,12 +525,11 @@ class ShardRouter:
             ep_kinds = frozenset(found_ep)
         finally:
             conn.close()
-        with self._lock:
-            cur = self._profiles.get(pkey, prof)
-            if cur.relation_endpoint_kinds is None:
-                cur = replace(cur, relation_endpoint_kinds=ep_kinds)
-                self._profiles[pkey] = cur
-            return cur
+        cur = self._profiles.get(pkey, prof)
+        if cur.relation_endpoint_kinds is None:
+            cur = replace(cur, relation_endpoint_kinds=ep_kinds)
+            self._profiles[pkey] = cur
+        return cur
 
     def ensure_debug_artifacts(
         self,
@@ -563,12 +552,11 @@ class ShardRouter:
         finally:
             conn.close()
         frozen_arts = frozenset(arts)
-        with self._lock:
-            cur = self._profiles.get(pkey, prof)
-            if cur.debug_artifacts is None:
-                cur = replace(cur, debug_artifacts=frozen_arts)
-                self._profiles[pkey] = cur
-            return cur
+        cur = self._profiles.get(pkey, prof)
+        if cur.debug_artifacts is None:
+            cur = replace(cur, debug_artifacts=frozen_arts)
+            self._profiles[pkey] = cur
+        return cur
 
     def shard_gaps(
         self,
@@ -591,8 +579,7 @@ class ShardRouter:
             *(str(g) for g in shard.get("gaps", ()) if g is not None),
         ]
         summarized = summarize_shard_coverage_gaps(raw)
-        with self._lock:
-            return self._shard_gaps.setdefault(gkey, summarized)
+        return self._shard_gaps.setdefault(gkey, summarized)
 
     def get_build_security_index(
         self,
@@ -607,19 +594,17 @@ class ShardRouter:
         stamp: tuple[int, ...],
         idx: BuildSecurityShardIndex,
     ) -> BuildSecurityShardIndex:
-        with self._lock:
-            return self._build_security_cache.setdefault((shard_key, stamp), idx)
+        return self._build_security_cache.setdefault((shard_key, stamp), idx)
 
     def get_lead_states(
         self,
         stamps_key: tuple[tuple[tuple[str, str, str], tuple[int, ...]], ...],
         candidate_bound: int,
     ) -> tuple[dict[str, dict[str, Any]], tuple[str, ...]] | None:
-        with self._lock:
-            cached = self._lead_states_cache.get((stamps_key, candidate_bound))
-            if cached is None:
-                return None
-            return ({k: dict(v) for k, v in cached[0].items()}, cached[1])
+        cached = self._lead_states_cache.get((stamps_key, candidate_bound))
+        if cached is None:
+            return None
+        return ({k: dict(v) for k, v in cached[0].items()}, cached[1])
 
     def put_lead_states(
         self,
@@ -629,10 +614,9 @@ class ShardRouter:
         gaps: Sequence[str],
     ) -> None:
         stored = ({k: dict(v) for k, v in states.items()}, tuple(gaps))
-        with self._lock:
-            if len(self._lead_states_cache) >= 8:
-                self._lead_states_cache.clear()
-            self._lead_states_cache[(stamps_key, candidate_bound)] = stored
+        if len(self._lead_states_cache) >= 8:
+            self._lead_states_cache.clear()
+        self._lead_states_cache[(stamps_key, candidate_bound)] = stored
 
     def get_graph_subject_scopes(
         self,
@@ -640,11 +624,11 @@ class ShardRouter:
         subject: str,
     ) -> tuple[str, ...] | None:
         key = (stamps_key, subject)
-        with self._lock:
-            val = self._graph_subject_scopes.get(key)
-            if val is not None:
+        val = self._graph_subject_scopes.get(key)
+        if val is not None:
+            with suppress(KeyError):
                 self._graph_subject_scopes.move_to_end(key)
-            return val
+        return val
 
     def put_graph_subject_scopes(
         self,
@@ -654,11 +638,11 @@ class ShardRouter:
     ) -> None:
         key = (stamps_key, subject)
         val = tuple(scopes)
-        with self._lock:
-            self._graph_subject_scopes.pop(key, None)
-            while len(self._graph_subject_scopes) >= 4_096:
+        self._graph_subject_scopes.pop(key, None)
+        while len(self._graph_subject_scopes) >= 4_096:
+            with suppress(KeyError):
                 self._graph_subject_scopes.popitem(last=False)
-            self._graph_subject_scopes[key] = val
+        self._graph_subject_scopes[key] = val
 
 
 __all__ = [

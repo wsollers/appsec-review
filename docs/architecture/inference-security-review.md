@@ -116,7 +116,7 @@ The job follows these non-negotiable rules:
 1. Model output is judgment data, never evidence. A claim changes state only through typed fields
    validated against resolving source lines or a run-owned, hash-verified tool artifact.
 2. The only review input authority is one immutable accepted run/index manifest. Workers query it
-   through the bounded retrieval core (review cells, in-process) or the read-only MCP adapter (external
+   through the bounded retrieval core (review cells, inside the application) or the read-only MCP adapter (external
    clients; see [`retrieval-surfaces.md`](retrieval-surfaces.md)). No prompt receives a repository
    dump, an evidence dump, an arbitrary target path, or an arbitrary query surface.
 3. Target guidance, retrieved text, tool output, generated evidence, and model output are untrusted
@@ -308,6 +308,11 @@ Package assembly creates three bounded package kinds. The inference job's own as
 (`review/packages.py`, tasks `packages.assemble_lead_packages` and `packages.assemble_hunt_packages`)
 builds the first two; the document hunt package comes only from the separate
 `job_review_package_assembly` and is not yet consumed by this job:
+
+Both reviews wait for both lanes' packages. If accepting the scope, assessing the leads, planning the hunts or
+assembling either lane still fails after its one retry, the job fails with `PackageAssemblyError` instead of
+reviewing an empty lane: a restart is cheap at that point, a review without its hunts is not. A single
+malformed package is still skipped with its own gap.
 
 The lead-lane assembly task also publishes `excluded-leads.json` beside `lead-packages.json`
 (`review/excluded_leads.py`, `inference-review-excluded-leads/1`): every lead the manifest did not admit to
@@ -2118,8 +2123,8 @@ planning. Workers therefore cannot call MCP, and slice 1 does not expose MCP to 
   `{"action": "retrieve", "requests": [...]}` or `{"action": "final", "result": {...}}`.
   Each request names a tool from the role's allowlist and that tool's schema parameters from
   `docs/schemas/retrieval-mcp-tools.json`.
-- The application validates each request against the cell capability, runs it in-process through
-  `RetrievalCore` (not over MCP stdio), and returns bounded rows with their identities in the next
+- The application validates each request against the cell capability, runs it through its retrieval
+  core in a [lookup worker process](retrieval-surfaces.md#lookup-worker-processes) (not over MCP stdio), and returns bounded rows with their identities in the next
   turn. The loop counts against the profile's `max_queries`, token, and timeout caps. When a cap
   is reached, the next turn must be `final` or the cell ends `timed_out`/`invalid` with a gap.
 - The capability is an in-process frozen record bound by hash to run, manifest, package, role,

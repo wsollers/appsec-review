@@ -8,6 +8,7 @@ started daemon sampler tallies the span thread's scheduler state and periodicall
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -271,6 +272,20 @@ class OperationSpan:
             entry[0] += 1
             entry[1] += max(0, wall_ns)
             entry[2] += max(0, cpu_ns)
+
+    def merge(self, counters: Mapping[str, int], phases: Mapping[str, Sequence[int]]) -> None:
+        """Add the work another process did for this operation."""
+        with self.lock:
+            for name, value in counters.items():
+                self.counters[name] = self.counters.get(name, 0) + value
+            for name, values in phases.items():
+                entry = self.phases.get(name)
+                if entry is None:
+                    if len(self.phases) >= MAX_SPAN_PHASES:
+                        continue
+                    entry = self.phases[name] = [0, 0, 0]
+                for position, value in enumerate(values):
+                    entry[position] += value
 
     def tally(self, state: str, wait_channel: str | None) -> None:
         with self.lock:

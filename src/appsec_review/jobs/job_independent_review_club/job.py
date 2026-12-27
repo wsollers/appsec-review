@@ -110,6 +110,7 @@ from appsec_review.retrieval.core import (
     resolve_context_manifest,
 )
 from appsec_review.retrieval.index import IndexSelection
+from appsec_review.retrieval.workers import open_worker_core
 from appsec_review.review.independent_club import (
     JOB_ID,
     JOB_NAME,
@@ -345,13 +346,20 @@ def open_club_retrieval_core(
         return core
 
 
+def open_club_worker_core(run_root: Path, **options: Any) -> RetrievalCore:
+    """``open_club_retrieval_core`` with its lookups in worker processes."""
+    return open_worker_core(run_root, opener=f"{__name__}:{open_club_retrieval_core.__name__}", **options)
+
+
 def _open_club_retrieval_core(
     unit: UnitContext,
     scope: DissectionBoardScope,
     *,
     log: Any | None = None,
+    lookup_workers: Mapping[str, Any] | None = None,
 ) -> RetrievalCore:
-    return open_club_retrieval_core(
+    """``lookup_workers``: ``workers_allowed``, ``on_lookup`` and ``stopping`` for ``open_worker_core``."""
+    return open_club_worker_core(
         unit.job.run_root,
         manifest_path=scope.manifest_path,
         manifest_sha256=scope.manifest_sha256,
@@ -360,6 +368,7 @@ def _open_club_retrieval_core(
         run_id=unit.job.run_id,
         limits=_CLUB_RETRIEVAL_LIMITS,
         log=log,
+        **(lookup_workers or {}),
     )
 
 

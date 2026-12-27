@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import PurePosixPath
 import re
+import time
 from typing import TYPE_CHECKING, Any
 
 from appsec_review.storage import canonical_json
@@ -390,8 +391,7 @@ def review_population(core: Any, indexes: Sequence[str], *, job_id: str = "guida
     if ("precomputed" in admitted
             and populations.get("control_evidence", {}).get("known_row_count", 0) == 0
             and hasattr(core, "_load_sealed_owasp_control_gaps")):
-        import time as _time
-        sealed = core._load_sealed_owasp_control_gaps(_time.monotonic() + 5.0)
+        sealed = core.run_read(f"{__name__}:_sealed_control_gaps")
         if sealed is not None:
             sealed_rows, sealed_gaps = sealed
             if sealed_rows:
@@ -403,6 +403,10 @@ def review_population(core: Any, indexes: Sequence[str], *, job_id: str = "guida
                 ce["gap"] = "producer_coverage_gap" if sealed_gaps else None
                 ce["producer"] = "job_owasp_control_assessment"
     return populations
+
+
+def _sealed_control_gaps(core: Any) -> Any:
+    return core._load_sealed_owasp_control_gaps(time.monotonic() + 5.0)
 
 
 def populated_review_tools(candidates: Sequence[str], indexes: Sequence[str], population: Mapping[str, Any]

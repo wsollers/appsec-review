@@ -104,6 +104,34 @@ retry booleans are coverage, not authority. Layer changes are compatible only wh
 changed layer leaves and the full effective configuration remain operational. Raw
 profile/overlay bytes, digests and the original snapshot are preserved.
 
+### How many calls and workers run at once
+
+Every process that runs a job has one dispatcher (`runtime/capacity.py`). It decides when the next model
+call, thread or lookup worker process may start. There is no fixed pool size: it starts at
+`capacity.start_model_calls` per model and then follows what it measures.
+
+| Measured | Effect |
+|---|---|
+| Free memory of the container and the machine | New calls wait when it falls below `capacity.host_memory_floor_mb` plus `capacity.memory_reserve_mb`. One call always runs. |
+| Processor load | No growth below one free processor; lookup workers take at most half of the free ones at a time. |
+| Rate-limit and overload answers | The call is sent again after a pause of 2 to 60 seconds, and the model's limit drops by 30 %. After 15 minutes without any answer the error is returned. |
+| Response time | Compared with earlier answers of the same role and length. No growth from 1.5 times as long, a cut of 30 % from 2.5 times. |
+
+A model's limit grows by a twelfth at a time while it is full and everything above is healthy. After a
+retry because of a memory fault the job starts with 4 to 8 calls and grows back the same way. When memory
+can't be measured, nothing grows. Processes of one container see each other's new starts through files
+in `/tmp/appsec-review-capacity-<uid>/`, without a lock.
+
+Every change is a `CAPACITY_CHANGED` entry in the pipeline log with its reason and the measured values.
+
+| Setting | Default | Change it when |
+|---|---|---|
+| `capacity.start_model_calls` | 12 | The provider is known to refuse earlier, or a large account should start higher. |
+| `capacity.host_memory_floor_mb` | 4096 (at least 3584) | Other programs on the machine need more memory. It must stay above the limit of an outside memory guard. |
+| `capacity.memory_reserve_mb` | 1024 | Calls or workers grow a lot after they start. |
+
+All three are execution settings, so they can change on a continued run.
+
 ## Remaining material boundaries
 
 * CodeQL step/task workers remain fixed at one; use `settings.concurrency`. Structural

@@ -598,6 +598,7 @@ def _safe_effectiveness_funnel(
                 "missing_usage_calls": 0,
                 "by_model": [],
                 "by_job": [],
+                "inference_lanes": [],
             },
             "scanner_matrix": [],
             "stages": dict.fromkeys(FUNNEL_STAGE_ORDER, None),
@@ -822,6 +823,15 @@ def render_report(report: Mapping[str, Any]) -> str:
             f"per-confirmed {cpf_txt}) | critical path {crit_txt}"
             + (" | truncations/skips active" if f_trunc.get("has_truncations_or_skips") else "")
         )
+        if lanes := f_costs.get("inference_lanes"):
+            def dollars(rows: Sequence[Mapping[str, Any]]) -> str:
+                partial = any(row["missing_usage_calls"] or row["unpriced_models"] for row in rows)
+                return f"${sum(row['estimated_usd_cost'] for row in rows):.2f}" + ("+" if partial else "")
+
+            lines.append(
+                f"Inference review cost so far, rate-card est, all attempts: {dollars(lanes)} = "
+                + ", ".join(f"{row['lane']} {dollars([row])} ({row['dispatched_calls']} calls)" for row in lanes)
+            )
     lines.append("Delta: " + json.dumps(report["delta"], sort_keys=True))
     gaps = sorted(set(list(report["gaps"]) + list(state["gaps"]) + list(report["models"]["gaps"])
                       + state["attempts"]["reuse_gaps"] + state["epoch_attempts"]["reuse_gaps"]))
