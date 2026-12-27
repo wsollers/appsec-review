@@ -132,6 +132,78 @@ def test_symbol_fanout_applies_relation_not_row_bound(tmp_path):
     assert derived.relations[0].source_id == min(node.identity.value for node in nodes)
 
 
+def _syntax_link_shards(run):
+    def at(path, line, start, end, sha="a"):
+        return SourceLocation(SNAPSHOT, path, sha * 64, start, end, line, line, start + 1, end + 1, {}, "exact", 1.0)
+
+    def node(key, location, named=True):
+        return _entity(EntityKind.AST_NODE, key, {"named": named, "text": "\u00e9"}, location=location)
+
+    shared = "src/caf\u00e9 \"q\".c"
+    paths = [shared, "src/b.c", "src/c.c"]
+    syntax = [_shard(run, "analysis", f"syntax-{number}", "job_tree_sitter_ast", [
+        node(f"{number}-wide", at(path, 1, 0, 20)), node(f"{number}-tie", at(path, 1, 0, 20)),
+        node(f"{number}-token", at(path, 1, 0, 20), named=False), node(f"{number}-other", at(path, 9, 0, 20)),
+        node(f"{number}-span", at(path, 5, 40, 60)), node(f"{number}-stale", at(path, 1, 0, 90, "b")),
+        node(f"{number}-shared", at(shared, 1, 0, 20)), node(f"{number}-nowhere", None),
+    ]) for number, path in enumerate(paths)]
+    signals = [_entity(EntityKind.HISTORY_SIGNAL, f"h-{path}-{start}", native=f"symbol:{path}", location=at(
+        path, 1, start, start + 20)) for path in paths for start in (0, 40, 70)]
+    return [
+        _shard(run, "analysis", "symbols", "job_target_catalog",
+               [_entity(EntityKind.SYMBOL, f"s-{path}-{line}", location=at(path, line, 0, 4))
+                for path in (*paths, "src/none.c") for line in (1, 5, 7)]),
+        _shard(run, "history", "history", "job_source_history_analysis", signals), *syntax,
+        _shard(run, "analysis", "syntax-unrelated", "job_tree_sitter_ast", [node("far", at("src/far.c", 1, 0, 20))]),
+    ]
+
+
+def test_symbol_and_history_links_share_one_read_of_each_syntax_shard(tmp_path, monkeypatch):
+    from appsec_review.indexing import store as store_module
+
+    store = ShardSet(tmp_path, _syntax_link_shards(tmp_path))
+    opened = []
+    real_open = ShardSet._open_shard
+    monkeypatch.setattr(ShardSet, "_open_shard", lambda self, shard: (
+        opened.append(shard["shard_id"]), real_open(self, shard))[1])
+    # A page smaller than one shard's matches must lose and repeat nothing.
+    monkeypatch.setattr(store_module, "_SYNTAX_NODES_PAGE", 2)
+
+    def build(context, family):
+        rule = links.link_rule(family)
+        return rule.build(context, rule.select(store))
+
+    context = links.LinkContext(SNAPSHOT, store, 1000)
+    symbols, history = build(context, "symbol_syntax"), build(context, "history_code")
+    assert sorted(name for name in opened if name.startswith("syntax-")) == [
+        "syntax-0", "syntax-1", "syntax-2", "syntax-unrelated"]
+
+    # Reused symbol links leave the history rule to read the shards itself, with the same outcome.
+    assert build(links.LinkContext(SNAPSHOT, store, 1000), "history_code") == history
+
+    nodes = [row for row in store.entities(store.select(index="analysis", job="job_tree_sitter_ast"),
+                                           kinds=("ast_node",)) if row["location"]]
+    lines = {(path, line) for path in ("src/b.c", "src/caf\u00e9 \"q\".c") for line in (1, 5)}
+    spans = {("src/b.c", 0, 20), ("src/b.c", 40, 60), ("src/c.c", 0, 90), ("src/c.c", 1, 20)}
+    by_line, by_span = links.syntax_nodes(store, lines, spans)
+
+    def keys(found):
+        return {key: [node["identity"] for node in value] for key, value in found.items()}
+
+    def expected(wanted, key_of):
+        found = {}
+        for row in nodes:
+            if (key := key_of(row)) in wanted:
+                found.setdefault(key, []).append(row["identity"])
+        return found
+
+    assert keys(by_line) == expected(lines, lambda row: (
+        row["location"]["path"], row["location"]["start_line"]) if row["payload"]["named"] else None)
+    assert keys(by_span) == expected(spans, lambda row: tuple(
+        row["location"][key] for key in ("path", "start_byte", "end_byte")))
+    assert len(symbols.relations) == 12 and len(history.relations) == 18
+
+
 @pytest.mark.parametrize("family", ["representation", "history_code", "finding_source"])
 def test_other_link_rules_conserve_emitted_and_omitted_edges(tmp_path, family):
     location = SourceLocation(SNAPSHOT, "src/app.c", "a" * 64, 0, 10, 1, 1, 1, 11, {}, "exact", 1.0)
@@ -448,6 +520,31 @@ def _owasp_input(run, *, corruption=None):
         (run / member["path"]).unlink()
     return InventoryInputs(run, run.name, SNAPSHOT, {OWASP: sorted({d.step for d in OWASP_PRODUCES})},
                            {OWASP: OWASP_PRODUCES}, {}, {OWASP: accepted}, {}, [], artifacts={}), handoff_path
+
+
+def test_manifest_named_by_several_outputs_is_read_once(tmp_path, monkeypatch):
+    from appsec_review.indexing import store as store_module
+
+    references = []
+    for name in ("first", "second"):
+        path = tmp_path / f"{name}.json"
+        write_manifest(path, run_id=tmp_path.name, target_snapshot=SNAPSHOT, target_root=tmp_path,
+                       indexes=[as_identity(_shard(tmp_path, "analysis", name, "job_target_catalog"))])
+        references.append({"path": path.name, "sha256": file_sha256(path)})
+    read = []
+    real = store_module.load_verified_manifest
+    monkeypatch.setattr(store_module, "load_verified_manifest", lambda root, path, sha: (
+        read.append(path.name), real(root, path, sha))[1])
+    first, second = references
+    outputs = {f"unit-{number}": {"index_manifest": reference}
+               for number, reference in enumerate((second, first, second, first))}
+    found = store_module.handoff_manifests(tmp_path, {"outputs": outputs})
+    assert [item["path"] for item in found] == ["second.json", "first.json"]
+    assert read == ["second.json", "first.json"]
+    # The same file under another declared digest is still checked.
+    with pytest.raises(ValueError):
+        store_module.handoff_manifests(tmp_path, {"outputs": {
+            **outputs, "bad": {"index_manifest": {**first, "sha256": "0" * 64}}}})
 
 
 def test_inventory_ignores_unadmitted_floating_owasp_pointer(tmp_path):

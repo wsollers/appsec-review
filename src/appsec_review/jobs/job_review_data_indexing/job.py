@@ -631,8 +631,12 @@ def _resolve_owasp_control_gaps_artifact(
     return None
 
 
-def owasp_status(run_root: Path) -> dict[str, Any]:
-    accepted = accepted_handoff(run_root, "job_owasp_control_assessment")
+# The load step reports on these handoffs after it has reconciled them, so it keeps them until then.
+_REPORTED_HANDOFFS = ("job_owasp_control_assessment", "job_threat_model_generation", "job_sanitizer_build")
+
+
+def owasp_status(run_root: Path, accepted: AcceptedHandoff | None = None) -> dict[str, Any]:
+    accepted = accepted or accepted_handoff(run_root, "job_owasp_control_assessment")
     owasp_doc = dict(accepted_owasp_publication(run_root, accepted))
     gaps_artifact = _resolve_owasp_control_gaps_artifact(run_root, accepted)
     if gaps_artifact is not None:
@@ -670,9 +674,9 @@ def _threat_model_shortfall(
     return list(dict.fromkeys(units)), list(dict.fromkeys(missing))
 
 
-def threat_model_status(run_root: Path) -> dict[str, Any]:
+def threat_model_status(run_root: Path, accepted: AcceptedHandoff | None = None) -> dict[str, Any]:
     """Load and hash-verify accepted job_threat_model_generation artifacts when present."""
-    accepted = accepted_handoff(run_root, "job_threat_model_generation")
+    accepted = accepted or accepted_handoff(run_root, "job_threat_model_generation")
     if accepted is None:
         return {"status": "unavailable", "reason": "job_threat_model_generation has no accepted handoff in this run"}
     outputs = accepted.handoff.get("outputs") or {}
@@ -753,7 +757,8 @@ def _select_sanitizer_summary_reference(handoff: Mapping[str, Any]) -> Mapping[s
     return ranked[0][2]
 
 
-def sanitizer_status(run_root: Path, snapshot: str, *, disabled: bool = False) -> dict[str, Any]:
+def sanitizer_status(run_root: Path, snapshot: str, *, disabled: bool = False,
+                     accepted: AcceptedHandoff | None = None) -> dict[str, Any]:
     """Read only the admitted summary, never the protected build tree or a floating handoff."""
     from appsec_review.jobs.engineering_contracts import SANITIZER_BUILD_HANDOFF_SCHEMA
     from appsec_review.runtime.artifacts import completed_instances
@@ -762,7 +767,7 @@ def sanitizer_status(run_root: Path, snapshot: str, *, disabled: bool = False) -
     job_id = "job_sanitizer_build"
     if disabled:
         return {"status": "disabled", "reason": "sanitizer build is disabled in this run"}
-    accepted = accepted_handoff(run_root, job_id)
+    accepted = accepted or accepted_handoff(run_root, job_id)
     if accepted is None:
         return {"status": "unavailable", "reason": "no admitted sanitizer build handoff"}
     handoff = accepted.handoff
@@ -1227,6 +1232,7 @@ def build_job(*, providers: Providers = registry_providers,
         upstream_job_ids = [job_id for job_id in job_ids if job_id != JOB_ID]
         handoff_summaries: dict[str, dict[str, Any] | None] = {jid: None for jid in upstream_job_ids}
         unit_statuses_map: dict[str, dict[str, str]] = {}
+        reported: dict[str, AcceptedHandoff | None] = {}
         collection = {}
         try:
             if resolved_doc.get("collection_only") is True:
@@ -1273,6 +1279,7 @@ def build_job(*, providers: Providers = registry_providers,
                             "completion_status": value.handoff.get("completion_status"),
                         }
                         unit_statuses_map[job_id] = _unit_statuses(run_root, value)
+                reported = {job_id: handoffs.get(job_id) for job_id in _REPORTED_HANDOFFS}
                 del handoffs
             else:
                 by_key = {shard_key(item): item for item in manifest["indexes"]}
@@ -1290,6 +1297,8 @@ def build_job(*, providers: Providers = registry_providers,
                     }
                     unit_statuses_map[job_id] = _unit_statuses(run_root, handoff)
                     _reconcile_job_handoff(run_root, job_id, handoff, by_key, restored_by_key, raw_conflicts)
+                    if job_id in _REPORTED_HANDOFFS:
+                        reported[job_id] = handoff
                     del handoff
                 accepted = [dict(item) for item in manifest["indexes"]]
                 restored = [restored_by_key[key] for key in sorted(restored_by_key)]
@@ -1315,7 +1324,7 @@ def build_job(*, providers: Providers = registry_providers,
             resolved_source_dispositions = SourceDispositions.from_mapping(raw_dispositions)
             mismatch = sorted(set(job_ids) ^ set(job_steps))
             owasp_doc = (
-                owasp_status(run_root)
+                owasp_status(run_root, reported.pop("job_owasp_control_assessment", None))
                 if "job_owasp_control_assessment" in active
                 else {
                     "status": "unavailable",
@@ -1348,9 +1357,11 @@ def build_job(*, providers: Providers = registry_providers,
                 },
                 "consumes": {job_id: list(values) for job_id, values in consumes.items()},
                 "handoffs": handoff_summaries,
-                "feeds": feeds, "owasp": owasp_doc, "threat_model": threat_model_status(run_root),
+                "feeds": feeds, "owasp": owasp_doc, "threat_model": threat_model_status(
+                    run_root, reported.pop("job_threat_model_generation", None)),
                 "sanitizer": sanitizer_status(run_root, manifest["target_snapshot"],
-                                               disabled="job_sanitizer_build" in disabled),
+                                              disabled="job_sanitizer_build" in disabled,
+                                              accepted=reported.pop("job_sanitizer_build", None)),
                 "unit_statuses": unit_statuses_ordered,
                 "source_dispositions": (
                     resolved_source_dispositions.record() if resolved_source_dispositions.configured else None

@@ -928,6 +928,35 @@ def test_sixteen_units_execute_end_to_end_via_unit_executor_with_restored_shard(
     assert ("history", "git-history") in shard_names
 
 
+def test_load_builds_a_reported_handoff_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import appsec_review.jobs.job_review_data_indexing.job as job_mod
+
+    ctx, (job_ids, decls, consumes), fts_exec = _seed_unit_run(tmp_path)
+    model = "job_threat_model_generation"
+    providers = ((*job_ids, model), {**decls, model: ()}, {**consumes, model: ()})
+    document = _resolved_document(ctx.run_root)
+    document["jobs"][model] = {"settings": {"enabled": True}, "steps": {"publication": {}}}
+    _write_resolved_config(ctx.run_root, document)
+    built = []
+
+    def accepted(run_root: Path, job_id: str) -> AcceptedHandoff | None:
+        built.append(job_id)
+        if job_id == model:
+            return AcceptedHandoff(model, {"outputs": {}, "artifacts": []}, "c" * 64, "status.json")
+        return real(run_root, job_id)
+
+    real = job_mod.accepted_handoff
+    monkeypatch.setattr(job_mod, "accepted_handoff", accepted)
+    unit = UnitContext(ctx, "load.accepted_inputs", "load", "accepted_inputs",
+                       ctx.attempt_root / "steps/load/tasks/accepted_inputs", {})
+    unit.unit_root.mkdir(parents=True, exist_ok=True)
+    loaded = build_job(providers=lambda: providers, executor_factory=lambda _u: fts_exec).units[0].handler(unit)
+
+    inputs = json.loads((ctx.run_root / loaded["artifact"]["path"]).read_text(encoding="utf-8"))
+    assert inputs["handoffs"][model]["sha256"] == inputs["threat_model"]["handoff_sha256"] == "c" * 64
+    assert built.count(model) == 1
+
+
 def test_load_rejects_snapshot_mismatch_and_corrupted_restored_shard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
