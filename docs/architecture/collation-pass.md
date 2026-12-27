@@ -285,8 +285,9 @@ hunt plan, the review units, the packages and the scoring all use this answer.
 - A run whose tagging documents have no source lists uses folders only. Lists that do not match the accepted target,
   catalog or ownership rules are not used, and the gap `security_tagging:project_sources` (`stale`) says why.
 
-The independent review club, target analysis planning, prioritization, change context and source history still use folders
-only.
+Target analysis planning, prioritization, change context and source history still use folders only. The independent review
+club also uses folders. It reads the project files itself, and only for files whose folder does not decide the owner
+([Files without a single owner](independent-review-club.md#files-without-a-single-owner)).
 
 Every facet tag on a first-party file of component `C` is also assigned to `C` (`derived`, citing
 the file assignments, one record per tag). The target-class rules of section 2 then run over the

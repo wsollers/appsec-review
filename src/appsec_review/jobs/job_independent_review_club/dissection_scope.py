@@ -39,6 +39,7 @@ from appsec_review.jobs.job_independent_review_club.area_slices import (
     is_data_table,
     slice_area,
 )
+from appsec_review.jobs.project_sources import ProjectListing, ProjectUnreadable, project_listing
 from appsec_review.retrieval.index import INDEX_NAMES, IndexSelection, load_verified_manifest
 from appsec_review.retrieval.source_resolution import read_source_bytes, source_lines, source_native
 from appsec_review.review.capability import (
@@ -405,6 +406,26 @@ def _fallback_partition_key(rel_path: str) -> tuple[str, str, str]:
         return f"partition:{sub}", sub, sub
     top = parts[0]
     return f"partition:{top}", top, top
+
+
+# How an area names the components that could own its files. This is no exposure, so it does not rank an area.
+_UNRESOLVED_OWNER = "ownership-unresolved:"
+_LISTED_BY = "listed-by:"
+_MAX_UNRESOLVED_OWNERS = 16
+
+
+def _unresolved_partition(
+    listed: Sequence[str], shared_root: str, names: Mapping[str, str],
+) -> tuple[str, str, str]:
+    """``(component_id, display_name, root)`` of the area for a file whose folder names no single owner.
+
+    The one project that lists the file names the area, otherwise the folder that the candidates share does. These
+    areas never take the key of another area, so the areas of all other files stay as they are.
+    """
+    if len(listed) == 1:
+        return f"partition:listed-by:{listed[0]}", f"{names[listed[0]]} (by project list)", shared_root
+    label = "root" if shared_root == "." else shared_root
+    return f"partition:ownership-unresolved:{shared_root}", f"{label} (ownership unresolved)", shared_root
 
 
 def _part_label(part: AreaSlice) -> str:
@@ -1266,6 +1287,37 @@ def _read_source_lines(
         return None
 
 
+def _project_lists(
+    run_root: Path,
+    target_root: Path | None,
+    target_snapshot: str,
+    components: Iterable[Mapping[str, Any]],
+    locations: Mapping[str, tuple[str, str]],
+) -> ProjectListing:
+    """The source lists of the accepted project files, read as target source.
+
+    Tagging saves the same lists, but its documents also hold classes derived from scanner results, so the club does
+    not open them.
+    """
+    def read(path: str, _sha256: str | None) -> bytes:
+        if target_root is None or path not in locations:
+            raise ProjectUnreadable(path)
+        sha256, native = locations[path]
+        try:
+            return read_source_bytes(
+                run_root, target_root, target_snapshot=target_snapshot, path=path, sha256=sha256,
+                native=json.loads(native),
+            )
+        except (OSError, ValueError) as exc:
+            raise ProjectUnreadable(path) from exc
+
+    return project_listing(
+        sorted({(item["component_id"], item["manifest"], locations.get(item["manifest"], ("",))[0])
+                for item in components if item["manifest"]}),
+        locations, read,
+    )
+
+
 def _paths_with_direct_facts(
     run_root: Path, shards: Iterable[Mapping[str, Any]], paths: Iterable[str],
 ) -> set[str]:
@@ -1306,7 +1358,8 @@ def _review_order(item: ComponentBoardItem, direct_facts: int) -> tuple[Any, ...
     exposed ones. SAST results may not decide it: the club works without them. Boundaries count last because their
     number mostly shows how finely a folder was split into areas.
     """
-    signals = (direct_facts, len(item.behavior_tags), len(item.pii_metadata), len(item.shared_boundaries))
+    boundaries = sum(not name.startswith((_UNRESOLVED_OWNER, _LISTED_BY)) for name in item.shared_boundaries)
+    signals = (direct_facts, len(item.behavior_tags), len(item.pii_metadata), boundaries)
     return (-sum(map(bool, signals)), *(-count for count in signals), item.component_id, item.area_id)
 
 
@@ -1510,6 +1563,7 @@ def _assemble_dissection_board_impl(
     file_dispositions_by_comp: dict[str, set[str]] = defaultdict(set)
     root_owned_fp_by_comp: dict[str, list[tuple[str, str]]] = defaultdict(list)
     root_shared_peers: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    ambiguous_files: dict[str, tuple[str, ...]] = {}
 
     for shard in shards_by_name.get("source", ()):
         with closing(_open_readonly_shard(resolved_run_root, shard)) as db:
@@ -1624,11 +1678,7 @@ def _assemble_dissection_board_impl(
                 file_dispositions_by_comp[part_cid].add(FIRST_PARTY)
                 area_ids_by_path[norm_path] = (part_cid,)
             elif decision.status == "ambiguous":
-                withheld[f"unknown:ambiguous:{norm_path}"] = _withheld_board_item(
-                    f"ambiguous:{norm_path}", norm_path, "ambiguous",
-                    SelectionProvenance.UNKNOWN_WITHHELD,
-                    source_paths=(norm_path,),
-                )
+                ambiguous_files[norm_path] = decision.candidates
             else:
                 part_cid, part_name, part_root = _fallback_partition_key(norm_path)
                 acc = areas.get(part_cid)
@@ -1786,6 +1836,49 @@ def _assemble_dissection_board_impl(
             areas[cid].ownership = sorted(disps)[0]
             non_fp_comp_ids.add(cid)
 
+    # A file whose folder belongs to several components alike is reviewed once, in an area of its own.
+    target_root = Path(target_root_raw) if target_root_raw else None
+    owner_marks: dict[str, tuple[str, ...]] = {}
+    if ambiguous_files:
+        # A manifest is already part of the area of its component.
+        held = {path for acc in areas.values() if acc.ownership == FIRST_PARTY for path in acc.source_paths}
+        listing = _project_lists(
+            resolved_run_root, target_root, target_snapshot, catalog_components, file_location_by_path)
+        for unread in listing.unread_manifests:
+            gaps.append(producer_gap(
+                GapCode.INPUT_UNAVAILABLE,
+                f"{unread} could not be read, so files that only it lists are reviewed by folder",
+                unit_id=BOARD_UNIT_ID,
+                scope_id=unread,
+                retryable=False,
+            ))
+        roots_by_comp: dict[str, set[str]] = defaultdict(set)
+        for item in catalog_components:
+            roots_by_comp[item["component_id"]].add(item["root"])
+        names = {cid: re.sub(r"\s+", " ", str(meta["name"]))[:80] for cid, meta in comp_meta_by_id.items()}
+        for path, candidates in sorted(ambiguous_files.items()):
+            if path in held:
+                continue
+            shared_root = max(
+                (root for cid in candidates for root in roots_by_comp[cid]
+                 if root == "." or path.startswith(f"{root}/")),
+                key=lambda root: (root != ".", len(root)),
+            )
+            listed = listing.owners.get(path, ())
+            part_cid, part_name, part_root = _unresolved_partition(listed, shared_root, names)
+            acc = areas.get(part_cid)
+            if acc is None:
+                acc = areas[part_cid] = _AreaAccumulator(
+                    component_id=part_cid, name=part_name, ownership=FIRST_PARTY, root=part_root,
+                )
+            acc.source_paths.add(path)
+            acc.entity_ids.add(file_id_by_path[path])
+            area_ids_by_path[path] = (part_cid,)
+            owner_marks[path] = tuple(
+                f"{_LISTED_BY if listed == (cid,) else _UNRESOLVED_OWNER}{cid} ({names[cid]})"
+                for cid in sorted({*listed, *candidates})
+            )
+
     fact_paths = _paths_with_direct_facts(resolved_run_root, admitted_shards, (
         path for acc in areas.values() if acc.ownership == FIRST_PARTY for path in acc.source_paths
         if _is_non_executable_scaffolding_path(path) or path.lower().endswith(".json")
@@ -1927,6 +2020,29 @@ def _assemble_dissection_board_impl(
                         expanded.append(sc)
                 root_subareas_by_comp[parent_root_cid] = tuple(expanded)
 
+    # The areas of files without a single owner get their evidence next to the other areas, never instead of them:
+    # the content of every other area, and with it a recorded answer about it, does not depend on them.
+    unresolved_by_path = {
+        path: cids for path in owner_marks if (cids := area_ids_by_path.pop(path, ()))
+    }
+    unresolved_cids = {cid for cids in unresolved_by_path.values() for cid in cids}
+    unresolved_build_cids = tuple(sorted(
+        cid for cid in unresolved_cids if _area_accepts_unanchored_build_action(areas[cid].source_paths)
+    ))
+    unresolved_placed: dict[str, tuple[str, ...]] = {}
+
+    def _unresolved_areas(path_hint: Any) -> tuple[str, ...]:
+        if not unresolved_by_path or not isinstance(path_hint, str):
+            return ()
+        if path_hint not in unresolved_placed:
+            unresolved_placed[path_hint] = unresolved_by_path.get(_normalize_rel_path(path_hint) or "", ())
+        return unresolved_placed[path_hint]
+
+    def _only_settled_area() -> tuple[str, ...]:
+        if len(areas) - len(unresolved_cids) != 1:
+            return ()
+        return tuple(cid for cid in areas if cid not in unresolved_cids)
+
     # Millions of rows name the same few files, so each file is placed once.
     placed: dict[tuple[str | None, str | None], tuple[str, ...]] = {}
 
@@ -2007,10 +2123,14 @@ def _assemble_dissection_board_impl(
         area_functions[cid][(item.path, item.start_line, name if item.start_line else eid)].append(item)
     cids_by_source_eid: dict[str, list[str]] = defaultdict(list)
     for _cid_k, _acc_v in sorted(areas.items()):
-        if _acc_v.ownership == FIRST_PARTY:
+        if _acc_v.ownership == FIRST_PARTY and _cid_k not in unresolved_cids:
             for _eid_v in _acc_v.entity_ids:
                 if _eid_v.startswith("asr:source_file:"):
                     cids_by_source_eid[_eid_v].append(_cid_k)
+
+    unresolved_by_source_eid = {
+        file_id_by_path[path]: cids for path, cids in unresolved_by_path.items() if path in file_id_by_path
+    }
 
     # A shard can hold tens of gigabytes. Its rows are read once, in the order they are stored, and never sorted;
     # only what an item can name is kept of them.
@@ -2060,8 +2180,7 @@ def _assemble_dissection_board_impl(
                     scope_id = scope_obj.get("scope_id") or gpayload.get("scope_id") or producer.get("scope_id")
                     comp_hint = scope_obj.get("component_id") or gpayload.get("component_id") or producer.get("component_id")
                     targets = _resolve_target_components(comp_hint, grow["path"])
-                    if not targets and len(areas) == 1:
-                        targets = tuple(areas.keys())
+                    targets = (*(targets or _only_settled_area()), *_unresolved_areas(grow["path"]))
                     adm_block = gpayload.get("admissibility") if isinstance(gpayload.get("admissibility"), Mapping) else {}
                     is_direct_graph = adm_block.get("direct_eligible") is True
                     gkind = str(grow["kind"] or "")
@@ -2111,8 +2230,8 @@ def _assemble_dissection_board_impl(
                             areas[bin_cid] = acc
                             placed.clear()
                         targets = (bin_cid,)
-                    elif not targets and len(areas) == 1:
-                        targets = tuple(areas.keys())
+                    else:
+                        targets = (*(targets or _only_settled_area()), *_unresolved_areas(brow["path"]))
                     passed_over = False
                     for cid in targets:
                         if len(areas[cid].entity_ids) < MAX_AREA_ARTIFACTS:
@@ -2140,7 +2259,7 @@ def _assemble_dissection_board_impl(
                         apayload.get("component_id") or apayload.get("component")
                         if isinstance(apayload, Mapping) else None
                     )
-                    targets = _resolve_target_components(comp_hint, arow["path"])
+                    targets = (*_resolve_target_components(comp_hint, arow["path"]), *_unresolved_areas(arow["path"]))
                     passed_over = False
                     for cid in targets:
                         if len(areas[cid].entity_ids) < MAX_AREA_ARTIFACTS:
@@ -2171,9 +2290,11 @@ def _assemble_dissection_board_impl(
                     if isinstance(res.get("source_paths"), (list, tuple)):
                         candidate_paths.extend(res["source_paths"])
                     touched_cids: set[str] = set()
+                    touched_unresolved: set[str] = set()
                     for cp in candidate_paths:
                         touched_cids.update(_resolve_target_components(res.get("component_id"), cp))
-                    for cid in touched_cids:
+                        touched_unresolved.update(_unresolved_areas(cp))
+                    for cid in touched_cids | touched_unresolved:
                         areas[cid].local_sources.add("dfd_flows")
                         if isinstance(boundary_id, str) and boundary_id.strip() and len(boundary_id) <= 128:
                             areas[cid].shared_boundaries.add(boundary_id.strip())
@@ -2182,6 +2303,9 @@ def _assemble_dissection_board_impl(
                             for peer in touched_cids:
                                 if peer != cid:
                                     areas[cid].shared_boundaries.add(f"dfd:{peer}")
+                    for cid in touched_unresolved:
+                        areas[cid].shared_boundaries.update(
+                            f"dfd:{peer}" for peer in touched_cids | touched_unresolved if peer != cid)
 
             elif name == "analysis":
                 if int(kind_counts.get("entry_point", 0)) + int(kind_counts.get("sink_site", 0)) > 0:
@@ -2196,7 +2320,7 @@ def _assemble_dissection_board_impl(
                             continue
                         fact = _construct(acid, acrow, direct_fact=True)
                         place = (str(acrow["kind"]), str(acrow["name"] or ""), fact.path, fact.start_line)
-                        for cid in _resolve_target_components(None, acrow["path"]):
+                        for cid in (*_resolve_target_components(None, acrow["path"]), *_unresolved_areas(acrow["path"])):
                             repeated_facts.append((cid, place, fact))
                 if int(kind_counts.get("symbol", 0)) > 0:
                     s_rows = db.execute(
@@ -2214,7 +2338,7 @@ def _assemble_dissection_board_impl(
                             spayload = {}
                         tier = _classify_symbol_tier(srow["name"], srow["text"], spayload if isinstance(spayload, Mapping) else None)
                         comp_hint = spayload.get("component_id") if isinstance(spayload, Mapping) else None
-                        for cid in _resolve_target_components(comp_hint, srow["path"]):
+                        for cid in (*_resolve_target_components(comp_hint, srow["path"]), *_unresolved_areas(srow["path"])):
                             _add_symbol(cid, tier, srow, sid)
                 if int(kind_counts.get("ast_node", 0)) > 0:
                     ast_ph = ",".join("?" for _ in _CALLABLE_AST_NODE_TYPES)
@@ -2227,7 +2351,7 @@ def _assemble_dissection_board_impl(
                         aid = _safe_logical_id(ast_row["identity"])
                         if aid is None:
                             continue
-                        for cid in _resolve_target_components(None, ast_row["path"]):
+                        for cid in (*_resolve_target_components(None, ast_row["path"]), *_unresolved_areas(ast_row["path"])):
                             area_callable_ast[cid].setdefault(aid, _construct(aid, ast_row))
 
             elif name in {"build", "build_security"} and "build_receipts" in shard_families:
@@ -2247,9 +2371,11 @@ def _assemble_dissection_board_impl(
                     comp_hint = bfpayload.get("component_id") if isinstance(bfpayload, Mapping) else None
                     fact_path = _normalize_rel_path(bfrow["path"]) or ""
                     targets = _resolve_target_components(comp_hint, bfrow["path"])
+                    unresolved = dict.fromkeys(_unresolved_areas(bfrow["path"]))
                     if not targets and isinstance(bfpayload, Mapping):
                         resolved_from_payload: list[str] = []
                         for cand_bp in _extract_build_action_candidate_paths(bfpayload):
+                            unresolved.update(dict.fromkeys(_unresolved_areas(cand_bp)))
                             for resolved_cid in _resolve_target_components(comp_hint, cand_bp):
                                 if resolved_cid not in resolved_from_payload:
                                     resolved_from_payload.append(resolved_cid)
@@ -2257,11 +2383,16 @@ def _assemble_dissection_board_impl(
                             targets = tuple(resolved_from_payload)
                     shared = not targets and bfrow["kind"] == "build_action"
                     if shared:
-                        fp_all = tuple(c for c, a in areas.items() if a.ownership == FIRST_PARTY)
+                        fp_all = tuple(
+                            c for c, a in areas.items() if a.ownership == FIRST_PARTY and c not in unresolved_cids)
                         fp_build = tuple(
                             c for c in fp_all if _area_accepts_unanchored_build_action(areas[c].source_paths)
                         )
                         targets = fp_build if fp_build else fp_all
+                        if not unresolved:
+                            targets = (*targets, *unresolved_build_cids)
+                    for cid in unresolved:
+                        area_constructs[cid].setdefault(bfid, Construct(bfid, fact_path))
                     passed_over = False
                     for cid in targets:
                         if not shared:
@@ -2275,6 +2406,7 @@ def _assemble_dissection_board_impl(
 
             elif name == "debug_symbols" and "debug_symbols" in shard_families:
                 cu_cids: dict[tuple[str, str], set[str]] = defaultdict(set)
+                cu_unresolved: dict[tuple[str, str], set[str]] = defaultdict(set)
 
                 def _resolve_dbg_targets(
                     comp_hint: Any,
@@ -2299,7 +2431,15 @@ def _assemble_dissection_board_impl(
                         return _resolve_target_components(comp_hint, None)
                     return ()
 
-                def _debug_records() -> Iterable[tuple[str, str, str, str, str, str, tuple[str, ...]]]:
+                def _unresolved_dbg_areas(raw_path: Any, src_id: str | None) -> tuple[str, ...]:
+                    if not isinstance(raw_path, str) or not raw_path.strip():
+                        return unresolved_by_source_eid.get(src_id or "", ())
+                    return _unresolved_areas(raw_path) or _unresolved_areas(
+                        (_normalize_rel_path(raw_path) or "").removeprefix("source/"))
+
+                def _debug_records() -> Iterable[
+                    tuple[str, str, str, str, str, str, tuple[str, ...], tuple[str, ...]]
+                ]:
                     for drow in db.execute(
                         "SELECT e.identity, e.kind, e.name, e.payload_json, l.path "
                         "FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
@@ -2330,28 +2470,34 @@ def _assemble_dissection_board_impl(
                             continue
                         comp_hint = dpayload.get("component_id")
                         targets = _resolve_dbg_targets(comp_hint, eff_dpath, src_eid)
+                        unresolved = _unresolved_dbg_areas(eff_dpath, src_eid)
                         art_id = _safe_logical_id(dpayload.get("artifact_identity")) or ""
                         dkind = str(drow["kind"] or "")
                         rkind = str(dpayload.get("record_kind") or "")
                         nkey = str(dpayload.get("native_key") or "")
                         pkey = str(dpayload.get("parent_key") or "")
-                        yield did, dkind, rkind, art_id, nkey, pkey, targets
+                        yield did, dkind, rkind, art_id, nkey, pkey, targets, unresolved
 
-                for _did, dkind, rkind, art_id, nkey, pkey, targets in _debug_records():
-                    if targets and art_id:
+                for _did, dkind, rkind, art_id, nkey, pkey, targets, unresolved in _debug_records():
+                    for units, cids in ((cu_cids, targets), (cu_unresolved, unresolved)):
+                        if not cids or not art_id:
+                            continue
                         if dkind == "compile_unit" or rkind == "compilation_unit":
                             if nkey:
-                                cu_cids[(art_id, nkey)].update(targets)
+                                units[(art_id, nkey)].update(cids)
                         elif pkey and rkind == "symbol":
-                            cu_cids[(art_id, pkey)].update(targets)
+                            units[(art_id, pkey)].update(cids)
 
                 # A record can belong to an area only through its compile unit, and that can be stored after it.
                 rkind_rank = {"type_layout": 0, "inline_frame": 1, "symbol": 2, "compilation_unit": 3}
                 images: dict[str, dict[str, tuple[int, str]]] = defaultdict(dict)
                 records: dict[str, _FirstInOrder] = defaultdict(lambda: _FirstInOrder(MAX_AREA_DEBUG_SYMBOLS))
-                for did, dkind, rkind, art_id, _nkey, pkey, targets in _debug_records():
+                for did, dkind, rkind, art_id, _nkey, pkey, targets, unresolved in _debug_records():
                     if not targets and art_id:
                         targets = tuple(sorted(cu_cids.get((art_id, pkey), ()))) if pkey else ()
+                    if not unresolved and art_id and pkey:
+                        unresolved = tuple(sorted(cu_unresolved.get((art_id, pkey), ())))
+                    targets = (*targets, *unresolved)
                     place = (rkind_rank.get(rkind, 4), did)
                     is_record = False
                     for cid in targets:
@@ -2441,6 +2587,7 @@ def _assemble_dissection_board_impl(
 
     # Pre-resolve per-assignment target subareas and non-first-party exclusions across ``derived_from`` edges.
     assignment_targets: dict[str, set[str]] = defaultdict(set)
+    assignment_unresolved: dict[str, set[str]] = defaultdict(set)
     non_fp_assignment_ids: set[str] = set()
     for _row_id, assignment_id, tpayload, loc_path in raw_tag_rows:
         if assignment_id in sast_assignment_ids:
@@ -2454,6 +2601,8 @@ def _assemble_dissection_board_impl(
                 non_fp_assignment_ids.add(assignment_id)
             else:
                 assignment_targets[assignment_id].update(_resolve_target_components(comp_hint, norm_p))
+                if unresolved := _unresolved_areas(norm_p):
+                    assignment_unresolved[assignment_id].update(unresolved)
         else:
             ev_list = tpayload.get("evidence")
             if isinstance(ev_list, (list, tuple)) and ev_list:
@@ -2467,6 +2616,8 @@ def _assemble_dissection_board_impl(
                         saw_ev_path = True
                         if not _is_excluded_target_path(ev_p) and ev_p not in non_first_party_paths and dispositions.classify(ev_p) == FIRST_PARTY:
                             ev_fp_targets.update(_resolve_target_components(comp_hint, ev_p))
+                            if unresolved := _unresolved_areas(ev_p):
+                                assignment_unresolved[assignment_id].update(unresolved)
                 if ev_fp_targets:
                     assignment_targets[assignment_id].update(ev_fp_targets)
                 elif saw_ev_path:
@@ -2492,6 +2643,22 @@ def _assemble_dissection_board_impl(
             for pid in parent_ids:
                 assignment_targets[assignment_id].update(assignment_targets.get(pid, ()))
             if len(assignment_targets[assignment_id]) > before_len:
+                prop_changed = True
+
+    prop_changed = bool(assignment_unresolved)
+    while prop_changed:
+        prop_changed = False
+        for _row_id, assignment_id, tpayload, _loc_path in raw_tag_rows:
+            derived = tpayload.get("derived_from")
+            if (
+                assignment_id in sast_assignment_ids
+                or not isinstance(derived, (list, tuple))
+                or str(tpayload.get("crosswalk_rule") or "") == "collation:component-rollup"
+            ):
+                continue
+            inherited = {cid for pid in derived for cid in assignment_unresolved.get(str(pid), ())}
+            if not inherited <= assignment_unresolved.get(assignment_id, set()):
+                assignment_unresolved[assignment_id].update(inherited)
                 prop_changed = True
 
     sast_nominated_unmatched: dict[str, str] = {}
@@ -2520,12 +2687,15 @@ def _assemble_dissection_board_impl(
                     and norm_p not in non_first_party_paths
                     and dispositions.classify(norm_p) == FIRST_PARTY
                     and not _resolve_target_components(None, norm_p)
+                    and not _unresolved_areas(norm_p)
                 ):
                     part_cid, part_name, _ = _fallback_partition_key(norm_p)
                     sast_nominated_unmatched.setdefault(part_cid, part_name)
             continue
 
-        if assignment_id in non_fp_assignment_ids:
+        unresolved = tuple(sorted(assignment_unresolved.get(assignment_id, ())))
+        settled = assignment_id not in non_fp_assignment_ids
+        if not settled and not unresolved:
             continue
 
         crosswalk_rule = str(tpayload.get("crosswalk_rule") or "")
@@ -2537,20 +2707,23 @@ def _assemble_dissection_board_impl(
             continue
 
         tag = str(tpayload.get("tag") or "").strip()
-        if assignment_targets.get(assignment_id):
+        if not settled:
+            targets = ()
+        elif assignment_targets.get(assignment_id):
             targets = tuple(sorted(c for c in assignment_targets[assignment_id] if c in areas))
         else:
             targets = _resolve_target_components(comp_hint, path_hint)
+        targets = (*targets, *unresolved)
 
         pii_ref = _extract_pii_metadata(row_id, tag, tpayload, file_id_by_path)
         if pii_ref is not None:
-            clean_tag_seen = True
+            clean_tag_seen = clean_tag_seen or settled
             for cid in targets:
                 key = (pii_ref.entity_id, pii_ref.classification_kind, pii_ref.category, pii_ref.resolving_source_id)
                 areas[cid].pii_metadata[key] = pii_ref
 
         if tag and _SAFE_TAG_RE.fullmatch(tag) and not tag.lower().startswith(_SAST_TAG_PREFIXES):
-            clean_tag_seen = True
+            clean_tag_seen = clean_tag_seen or settled
             tag_cloud_counts[tag] += 1
             for cid in targets:
                 areas[cid].behavior_tags.add(tag)
@@ -2583,9 +2756,9 @@ def _assemble_dissection_board_impl(
     # An area whose source does not fit a turn becomes several items, each with its own part of the source.
     sized_items: list[tuple[ComponentBoardItem, int]] = []
     unreadable: list[str] = []
-    target_root = Path(target_root_raw) if target_root_raw else None
     first_party_areas = {cid: acc for cid, acc in areas.items() if acc.ownership == FIRST_PARTY}
-    has_scoped_graph = any(acc.graph_scopes for acc in first_party_areas.values())
+    has_scoped_graph = any(acc.graph_scopes for cid, acc in first_party_areas.items() if cid not in unresolved_cids)
+    has_scoped_unresolved = has_scoped_graph or any(areas[cid].graph_scopes for cid in unresolved_cids)
 
     parent_of = {child: parent for parent, children in split_children_by_parent.items() for child in children}
     groups: dict[str, list[_AreaAccumulator]] = defaultdict(list)
@@ -2662,6 +2835,7 @@ def _assemble_dissection_board_impl(
             file_ids,
         )
 
+        scoped_graph = has_scoped_unresolved if members[0].component_id in unresolved_cids else has_scoped_graph
         part_cids = [group_cid] if len(parts) == 1 else [f"{group_cid}:m{n:02d}" for n in range(1, len(parts) + 1)]
         base_name = split_parent_names.get(group_cid, members[0].name)
         for index, (part_cid, part) in enumerate(zip(part_cids, parts)):
@@ -2687,7 +2861,7 @@ def _assemble_dissection_board_impl(
             for src in EXPECTED_DISSECTION_SOURCES:
                 if src not in run_available_families:
                     item_missing.append(src)
-                elif src == "code_graph" and has_scoped_graph and not graph_scopes and "code_graph" not in local_sources:
+                elif src == "code_graph" and scoped_graph and not graph_scopes and "code_graph" not in local_sources:
                     item_missing.append(src)
                 else:
                     item_available.append(src)
@@ -2704,6 +2878,10 @@ def _assemble_dissection_board_impl(
             unnamed["constant, type or field"] += sum(
                 eid not in named for rows in examples.values() for _tier, _line, eid in rows
             )
+            marks = sorted({mark for path in part.paths for mark in owner_marks.get(path, ())})
+            boundaries.update(marks[:_MAX_UNRESOLVED_OWNERS])
+            if len(marks) > _MAX_UNRESOLVED_OWNERS:
+                boundaries.add(f"{_UNRESOLVED_OWNER}{len(marks) - _MAX_UNRESOLVED_OWNERS} more")
             boundaries.update(
                 f"module-peer:{part_cids[n]}" for n in (index - 1, index + 1) if 0 <= n < len(part_cids)
             )
