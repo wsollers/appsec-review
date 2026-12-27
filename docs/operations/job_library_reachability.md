@@ -29,8 +29,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L173) |
-| `analyse` | `analyse.libraries` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L215) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L174) |
+| `analyse` | `analyse.libraries` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L216) |
 
 ### Accepted input declarations
 
@@ -67,7 +67,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_library_reachability/test_consumers.py`<br>`tests/unit/job_library_reachability/test_job.py`<br>`tests/unit/test_library_reachability.py`<br>`tests/unit/test_library_reachability_evidence.py`<br>`tests/unit/test_library_reachability_rules.py`<br>`tests/unit/test_library_reachability_walk.py` |
+| unit | `tests/unit/job_library_reachability/test_consumers.py`<br>`tests/unit/job_library_reachability/test_job.py`<br>`tests/unit/test_library_fix_commits.py`<br>`tests/unit/test_library_reachability.py`<br>`tests/unit/test_library_reachability_evidence.py`<br>`tests/unit/test_library_reachability_rules.py`<br>`tests/unit/test_library_reachability_walk.py`<br>`tests/unit/test_library_reachability_workers.py` |
 
 ### Dagster placement
 
