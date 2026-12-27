@@ -56,7 +56,7 @@ from tests.config_support import toml_document
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCHEMAS = SchemaSet(REPO_ROOT / SCHEMA_DIRECTORY)
 EXPECTED_PRE_520A924_SEMANTIC_SHA256 = "46f8c5035a2837d307402d9319a884153a2157d8c534dda7e594a43e05378f7a"
-EXPECTED_CHECKED_IN_SEMANTIC_SHA256 = "f76ddce545d7ff21fbf310a6b6ff5000eebccda36e766506c90d84c0017a3129"
+EXPECTED_CHECKED_IN_SEMANTIC_SHA256 = "aa473bd0f3978def69742f569def99c6ee0e0824dca3e6300e50a2a59cedbe79"
 
 
 def _raw_inference_settings() -> dict:
