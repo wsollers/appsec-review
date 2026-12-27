@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import threading
-import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Mapping
@@ -70,6 +69,7 @@ from appsec_review.review.scope import AcceptedScope, SourceFile
 from appsec_review.review.teams import ReviewTeamSemaphore
 from appsec_review.runtime.artifacts import flip_current_symlink, write_instance_status
 from appsec_review.storage import atomic_json, file_sha256
+from tests.config_support import toml_document
 
 ROOT = Path(__file__).resolve().parents[3]
 TAXONOMY_DIR = ROOT / "data" / "reference" / "taxonomy"
@@ -244,7 +244,7 @@ def _build_retrieval_fixture(tmp_path: Path, *, include_peelf: bool) -> tuple[Pa
 def _make_review_ctx(run_root: Path, core: RetrievalCore, taxonomy) -> ReviewContext:
     vocabulary, crosswalk = taxonomy
     registry = load_registry(ROOT)
-    raw_toml = tomllib.loads((ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw_toml = toml_document(ROOT / "appsec-review.toml")
     settings = parse_inference_review_settings(raw_toml["jobs"]["job_inference_security_review"]["settings"])
     settings = parse_inference_review_settings(
         {
@@ -646,7 +646,7 @@ def test_independent_club_bridge_attaches_binary_evidence_when_peelf_dissection_
         freshness={},
         gaps=(),
     )
-    raw_toml = tomllib.loads((ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw_toml = toml_document(ROOT / "appsec-review.toml")
     settings = parse_inference_review_settings(raw_toml["jobs"]["job_inference_security_review"]["settings"])
     schemas = SchemaSet(ROOT / SCHEMA_DIRECTORY)
     projection = Projection(head="d" * 64, claims={}, relations={}, gaps=(), cells={})

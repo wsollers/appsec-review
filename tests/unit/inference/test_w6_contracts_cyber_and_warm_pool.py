@@ -19,7 +19,6 @@ from typing import Any
 import jsonschema
 import pytest
 
-import tomllib
 
 from appsec_review.config import PlanningFeedbackSettings
 from appsec_review.guidance import pin_bundle, render_prompt, verify_bundle
@@ -76,6 +75,7 @@ from appsec_review.jobs.job_target_analysis_plan.planning import (
     bounded_feedback,
 )
 from appsec_review.observability.events import PipelineLog
+from tests.config_support import toml_document
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -345,7 +345,7 @@ def test_poc_writer_soft_prose_refusal_skips_json_remediation_and_fails_over_to_
         )
 
     _install_fake_copilot_sdk(monkeypatch, content_fn=scripted_content)
-    raw_toml = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw_toml = toml_document(REPO_ROOT / "appsec-review.toml")
     raw_poc = dict(raw_toml["jobs"]["job_poc_generation"]["settings"])
     raw_poc["models"] = {
         "default": {

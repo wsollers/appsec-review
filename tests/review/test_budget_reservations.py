@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
 import hashlib
 import json
 import multiprocessing
@@ -433,7 +432,7 @@ def test_timing_modes_cannot_change_and_clock_regression_fails(tmp_path: Path) -
 
 def test_legacy_document_preserves_wall_clock_counters_and_unknown_history(tmp_path: Path) -> None:
     limits = _limits(timeout_seconds=30)
-    legacy = {"schema": BUDGET_SCHEMA_V1, "limits": asdict(limits), "started_at": 1000.0,
+    legacy = {"schema": BUDGET_SCHEMA_V1, "limits": limits.recorded(), "started_at": 1000.0,
               "team_packages": {"lead": 2, "hunt": 1}, "model_turns": 2, "input_tokens": 10,
               "output_tokens": 3, "retrieval_queries": 4, "exhausted": None}
     path = tmp_path / "budget.json"
@@ -541,7 +540,7 @@ def _legacy_attempt(root: Path, number: int = 1, *, limits: BudgetSettings | Non
     (attempt / "status.json").write_text(json.dumps(terminal), encoding="utf-8")
     path = attempt / "budget" / "budget.json"
     path.write_text(json.dumps({
-        "schema": BUDGET_SCHEMA_V1, "limits": asdict(limits), "started_at": started_at,
+        "schema": BUDGET_SCHEMA_V1, "limits": limits.recorded(), "started_at": started_at,
         "team_packages": {"lead": number, "hunt": 0}, "exhausted": None,
         "model_turns": 2, "input_tokens": 100, "output_tokens": 10, "retrieval_queries": 1, **usage,
     }), encoding="utf-8")

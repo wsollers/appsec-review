@@ -10,7 +10,6 @@ from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
-import tomllib
 from typing import Any
 
 import pytest
@@ -29,6 +28,7 @@ from appsec_review.jobs.job_openvex_export import contracts as c, inputs
 from appsec_review.jobs.job_openvex_export.settings import OpenVexExportSettings
 from appsec_review.retrieval.model import canonical_json as index_canonical_json
 from appsec_review.review.ship_block import policy_sha256
+from tests.config_support import toml_document
 
 from tests.openvex_support import ROOT, enabled_settings, make_verified_inputs
 from tests.handoff_fixture import write_fixture_handoff
@@ -43,7 +43,7 @@ class AcceptedInputDisk:
         self.root = root / "run-openvex-inputs"
         self.root.mkdir()
         self.settings = settings or enabled_settings()
-        config = tomllib.loads((ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+        config = toml_document(ROOT / "appsec-review.toml")
         review_settings = config["jobs"][inputs.REVIEW_JOB]["settings"]
         self.resolved = {
             "jobs": {inputs.REVIEW_JOB: {"settings": review_settings},

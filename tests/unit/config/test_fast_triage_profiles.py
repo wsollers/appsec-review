@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import tomllib
 
 import pytest
 
@@ -21,13 +20,14 @@ from appsec_review.review.independence import ActorRecord, model_distinct
 from appsec_review.review.models import ClaimState, Role
 from appsec_review.review.ship_block import ShipBlockInputs, ShipBlockStatus, decide
 from appsec_review.runtime.selection import active_job_ids, job_is_enabled
+from tests.config_support import toml_document
 from tests.unit.review.test_team_contracts import EXPECTED_DEFAULT_SEMANTIC_SHA256
 
 ROOT = Path(__file__).resolve().parents[3]
 
 
 def test_default_semantic_settings_sha256_preserved() -> None:
-    raw = tomllib.loads((ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw = toml_document(ROOT / "appsec-review.toml")
     settings = parse_inference_review_settings(raw["jobs"]["job_inference_security_review"]["settings"])
     assert semantic_settings_sha256(settings) == EXPECTED_DEFAULT_SEMANTIC_SHA256
 
@@ -105,7 +105,7 @@ def test_fast_triage_profiles_load_cleanly_disable_club_and_enforce_45m_1500t_50
     expected_verifier_model: str,
 ) -> None:
     assert profile_name in PROFILES
-    raw_doc = tomllib.loads((ROOT / "profiles" / f"{profile_name}.toml").read_text(encoding="utf-8"))
+    raw_doc = toml_document(ROOT / "profiles" / f"{profile_name}.toml")
     override_keys = profile_override_keys(raw_doc)
     assert "jobs.job_independent_review_club.settings.enabled" in override_keys
 

@@ -125,6 +125,8 @@ class IndependentClubSettings:
     role_models: Mapping[Role, str]
     budgets: IndependentClubBudgetSettings
     max_reanalysis_bounces: int = 0
+    # The club ends when nothing has finished for this long; 0 leaves only the total cap.
+    stage_stall_seconds: int = 0
 
     def __post_init__(self) -> None:
         if type(self.max_reanalysis_bounces) is not int or not 0 <= self.max_reanalysis_bounces <= 4:
@@ -157,6 +159,7 @@ class IndependentClubSettings:
             },
             "deadlines": {
                 "club_deadline_seconds": self.club_deadline_seconds,
+                **({"stage_stall_seconds": self.stage_stall_seconds} if self.stage_stall_seconds else {}),
                 "worker_assignment_timeout_seconds": self.worker_assignment_timeout_seconds,
             },
             "concurrency": {
@@ -207,7 +210,7 @@ def _parse_model(name: str, raw: Mapping[str, Any], default: IndependentClubMode
         max_turns=_int(table.get("max_turns", default.max_turns if default else None),
                        f"{field}.max_turns", 1, 64),
         timeout_seconds=_int(table.get("timeout_seconds", default.timeout_seconds if default else None),
-                             f"{field}.timeout_seconds", 1, 3600),
+                             f"{field}.timeout_seconds", 1, 14_400),
         thinking_min_output_tokens=_int(
             table.get("thinking_min_output_tokens", default.thinking_min_output_tokens if default else 4096),
             f"{field}.thinking_min_output_tokens", 0, 262_144),
@@ -241,16 +244,25 @@ def parse_independent_club_settings(raw: Mapping[str, Any]) -> IndependentClubSe
         table["deadlines"],
         f"{_PREFIX}.deadlines",
         {"club_deadline_seconds", "worker_assignment_timeout_seconds"},
+        {"stage_stall_seconds"},
     )
-    club_deadline = _int(deadlines["club_deadline_seconds"], f"{_PREFIX}.deadlines.club_deadline_seconds", 60, 86_400)
+    club_deadline = _int(deadlines["club_deadline_seconds"], f"{_PREFIX}.deadlines.club_deadline_seconds", 0, 86_400)
+    if 0 < club_deadline < 60:
+        raise ValueError(f"{_PREFIX}.deadlines.club_deadline_seconds must be 0 (no total cap) or at least 60")
+    stage_stall = _int(deadlines.get("stage_stall_seconds", 0), f"{_PREFIX}.deadlines.stage_stall_seconds",
+                       0, 604_800)
+    if not club_deadline and not stage_stall:
+        raise ValueError(f"{_PREFIX}.deadlines needs a club_deadline_seconds or a stage_stall_seconds above 0")
     worker_timeout = _int(
         deadlines["worker_assignment_timeout_seconds"],
         f"{_PREFIX}.deadlines.worker_assignment_timeout_seconds",
         10,
-        3600,
+        14_400,
     )
-    if worker_timeout > club_deadline:
+    if club_deadline and worker_timeout > club_deadline:
         raise ValueError("worker_assignment_timeout_seconds cannot exceed club_deadline_seconds")
+    if stage_stall and worker_timeout >= stage_stall:
+        raise ValueError("worker_assignment_timeout_seconds must be shorter than stage_stall_seconds")
 
     conc = _table(table["concurrency"], f"{_PREFIX}.concurrency", {"max_concurrent_inflight_calls"})
     max_inflight = _int(conc["max_concurrent_inflight_calls"],
@@ -348,6 +360,7 @@ def parse_independent_club_settings(raw: Mapping[str, Any]) -> IndependentClubSe
         role_models=MappingProxyType(role_models),
         budgets=budgets,
         max_reanalysis_bounces=max_reanalysis_bounces,
+        stage_stall_seconds=stage_stall,
     )
 
 

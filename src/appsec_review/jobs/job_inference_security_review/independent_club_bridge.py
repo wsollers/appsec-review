@@ -23,6 +23,7 @@ import threading
 from typing import TYPE_CHECKING, Any
 
 from appsec_review.config.inference_review import InferenceSecurityReviewSettings
+from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.graph.bounds import compiled_function_has_no_guard
 from appsec_review.guidance.compose import compose_bundle, load_registry, pin_bundle, render_prompt
 from appsec_review.inference import ModelResult, ReviewModelRequest
@@ -797,7 +798,7 @@ VERIFIER_TASK = "blind_verifier"
 VERIFIER_OUTPUT_SCHEMA = "appsec-review/verifier-compact/1"
 BRIDGE_VALIDATOR_VERSION = "independent-club-verifier-bridge/1"
 _TAXONOMY = Path("data") / "reference" / "taxonomy"
-_RETRIEVAL_LIMITS = RetrievalLimits(timeout_ms=60_000)
+_RETRIEVAL_LIMITS = retrieval_limits(None)
 MAX_RESULT_BYTES: int = (
     _TEAMS_MAX_RESULT_BYTES
     if isinstance(_TEAMS_MAX_RESULT_BYTES, int)
@@ -2506,7 +2507,7 @@ def preverify_independent_club_propositions(
         selection=selection,
         read_view_sha256=expected_read_view,
         run_id=unit.job.run_id,
-        limits=_RETRIEVAL_LIMITS,
+        limits=retrieval_limits(unit.job),
         **(lookup_workers or {}),
     )
     try:

@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import replace
 import hashlib
 import json
-import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +36,7 @@ from appsec_review.retrieval import (
 from appsec_review.review.independent_club import FailureLayer, ReadingDirection
 from appsec_review.review.labels import LabelTable
 from appsec_review.storage import canonical_json, file_sha256
+from tests.config_support import toml_document
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SNAPSHOT = "a" * 64
@@ -317,7 +317,7 @@ def test_club_manager_recovers_from_transient_provider_and_schema_hiccups(tmp_pa
         raw = json.dumps({"schema": req.schema, "action": "final", "result": payload})
         return ModelResult(proposal=json.loads(raw), input_tokens=50, output_tokens=30, cache_tokens=0, raw_response=raw)
 
-    settings = replace(parse_independent_club_settings(tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))["jobs"]["job_independent_review_club"]["settings"]), teams=1, max_concurrent_inflight_calls=2)
+    settings = replace(parse_independent_club_settings(toml_document(REPO_ROOT / "appsec-review.toml")["jobs"]["job_independent_review_club"]["settings"]), teams=1, max_concurrent_inflight_calls=2)
     mgr = ClubManager(
         run_root=run_root,
         attempt_root=attempt_root,
@@ -376,7 +376,7 @@ def test_club_manager_marks_content_filter_gaps_non_retryable(tmp_path: Path, mo
         raw = json.dumps({"schema": req.schema, "action": "final", "result": payload})
         return ModelResult(proposal=json.loads(raw), input_tokens=50, output_tokens=30, cache_tokens=0, raw_response=raw)
 
-    settings = replace(parse_independent_club_settings(tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))["jobs"]["job_independent_review_club"]["settings"]), teams=1, max_concurrent_inflight_calls=2)
+    settings = replace(parse_independent_club_settings(toml_document(REPO_ROOT / "appsec-review.toml")["jobs"]["job_independent_review_club"]["settings"]), teams=1, max_concurrent_inflight_calls=2)
     mgr = ClubManager(
         run_root=run_root,
         attempt_root=attempt_root,
@@ -412,8 +412,8 @@ def test_copilot_prod_opus_and_astra_profiles_bind_strong_models_and_8h_club_dea
         club_settings = parse_independent_club_settings(
             cfg.jobs["job_independent_review_club"].settings
         )
-        assert club_settings.club_deadline_seconds == 28800
-        assert club_settings.worker_assignment_timeout_seconds == 900
+        assert (club_settings.club_deadline_seconds, club_settings.stage_stall_seconds) == (0, 7200)
+        assert club_settings.worker_assignment_timeout_seconds == 1200
         assert club_settings.models["default"].model == expected_model
         assert club_settings.models["default"].reasoning == "high"
 
@@ -432,7 +432,7 @@ def test_club_deadline_expired_timeout_does_not_spawn_dead_retry_attempt(
     calls = {"outside_in": 0}
 
     base_settings = parse_independent_club_settings(
-        tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))[
+        toml_document(REPO_ROOT / "appsec-review.toml")[
             "jobs"
         ]["job_independent_review_club"]["settings"]
     )
@@ -453,7 +453,7 @@ def test_club_deadline_expired_timeout_does_not_spawn_dead_retry_attempt(
             }
         elif req.role == "club_outside_in_reviewer":
             calls["outside_in"] += 1
-            now_ns[0] += (settings.club_deadline_seconds + 5) * 1_000_000_000
+            now_ns[0] += (settings.stage_stall_seconds + 5) * 1_000_000_000
             raise TimeoutError("clipped by club deadline")
         else:
             payload = {
@@ -549,7 +549,7 @@ def test_select_and_frame_area_not_selected_refusal_rejected_and_deterministic_f
         return ModelResult(proposal=json.loads(raw), input_tokens=40, output_tokens=25, cache_tokens=0, raw_response=raw)
 
     base_settings = parse_independent_club_settings(
-        tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))["jobs"]["job_independent_review_club"]["settings"]
+        toml_document(REPO_ROOT / "appsec-review.toml")["jobs"]["job_independent_review_club"]["settings"]
     )
     settings = replace(base_settings, teams=1, max_concurrent_inflight_calls=2)
     mgr = ClubManager(

@@ -140,7 +140,7 @@ For reusable uniform-model development comparisons choose `--profile copilot-dev
 `--profile copilot-dev-gemini` or `--profile copilot-dev-opus-5.5`; PowerShell accepts the same exact
 names with `-Profile`. There is no interactive model prompt in unattended jobs or the CLI.
 These profiles and legacy `copilot-dev` have the approved 4× aggregate AI budgets, but retain the
-8h deadline, per-call limits and development host capacity. Same-model ship-blocking findings
+per-call limits and development host capacity. Same-model ship-blocking findings
 remain pending distinct verification; selecting a comparison profile does not weaken assurance.
 
 All three production profiles use the `"all"` package budget rather than the dev
