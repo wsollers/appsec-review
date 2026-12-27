@@ -116,7 +116,8 @@ def test_every_module_in_the_folder_of_a_prebuilt_library_belongs_to_it(tmp_path
 @pytest.mark.parametrize(("needs", "status"), [
     ({"endian": "big"}, "condition_not_met"), ({"pointer_bits": 32}, "condition_not_met"), ({"os": ["linux"]}, "condition_not_met"),
     ({"functions": ["ft_png_expand"]}, "condition_not_met"), ({"functions": ["FT_Load_Glyph", "ft_png_expand"]}, "reachable_attacker_input"),
-    ({"machine": ["x64"]}, "reachable_attacker_input")])
+    ({"machine": ["x64"]}, "reachable_attacker_input"), ({"called": ["FT_Open_Face"]}, "condition_not_met"),
+    ({"called": ["FT_Open_Face", "FT_Load_Glyph"]}, "reachable_attacker_input"), ({"called": ["tt_glyph_load"]}, "reachable_attacker_input")])
 def test_a_condition_counts_only_when_the_binary_disproves_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, needs: dict, status: str) -> None:
     condition = {"needs": needs, "text": "the fault needs it", "source": "the advisory"}
     monkeypatch.setattr(pipeline, "load_conditions", lambda *_: {("freetype", "CVE-2099-0001"): [condition]})

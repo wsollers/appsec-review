@@ -4,7 +4,8 @@ Only reviewed rows of ``preconditions.json`` are used, and only what the binary 
 complete symbols without a function that the vulnerable code needs. Anything else leaves the answer open.
 
 ``functions`` lists functions of the library part that holds the fault, over all releases, of which at least one must be there for
-the fault to exist. A mode that a program has to ask for at run time can't be decided this way and has no row.
+the fault to exist. ``called`` lists functions that switch on what the fault needs, over all releases, of which at least one must
+be called by code outside the library. Whether a call passes a certain value can't be decided this way and has no row.
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from .linkage import CONTAINS, Instance
 from .names import qualified, short
 
 SCHEMA = "appsec-review/library-preconditions/1"
-NEEDS = frozenset(("machine", "endian", "os", "pointer_bits", "functions"))
+NEEDS = frozenset(("machine", "endian", "os", "pointer_bits", "functions", "called"))
 _BITS = {"x64": 64, "x86": 32}  # both little-endian; other machines aren't judged
 
 
@@ -73,14 +74,46 @@ def _os(wanted: Sequence[str], _instance: Instance, graph: Graph) -> str:
 
 def _functions(wanted: Sequence[str], instance: Instance, graph: Graph) -> str:
     """At least one of these is needed. Only a PDB lists every function, inlined ones included, and only of code built with debug information."""
-    if instance.linkage not in CONTAINS or graph.meta["symbols"] != "pdb" or not graph.lists_static(instance.modules):
+    if not _complete(instance, graph) or _holding(wanted, instance, graph):
         return ""
-    for name in wanted:
-        for written in {name, instance.spelling.format(name) or name}:
-            full = [text for _rva, text in graph.names_like(short(written))]
-            if any(qualified(text) == written for text in (*full, *graph.inlined(short(written)))):
-                return ""
     return f"the binary's PDB has none of the functions that the vulnerable code needs: {', '.join(wanted)}"
 
 
-_CHECKS = {"machine": _machine, "endian": _endian, "os": _os, "pointer_bits": _pointer_bits, "functions": _functions}
+def _called(wanted: Sequence[str], instance: Instance, graph: Graph) -> str:
+    """At least one of these must be called. A pointer to it, a shared address or an export could be a call and leaves the answer open."""
+    if not _complete(instance, graph):
+        return ""
+    found = _holding(wanted, instance, graph)
+    if not found:
+        return f"the binary's PDB has none of the functions that switch it on: {', '.join(wanted)}"
+    todo = sorted(set().union(*found.values()))
+    seen = set(todo)
+    while todo:
+        if any(True for _item in graph.exports_of(todo)) or any(node > 0 and graph.module_of(node) not in instance.modules for node in todo):
+            return ""
+        edges = list(graph.callers(todo))
+        if {node for node in todo if node < 0} - {target for target, _source, _kind in edges}:
+            return ""  # a table that nobody is seen to read can still be read
+        todo = sorted({source for _target, source, _kind in edges} - seen)
+        seen.update(todo)
+    return f"in the binary's code, nothing outside the library calls {' or '.join(sorted(found))}, or passes its address on"
+
+
+def _complete(instance: Instance, graph: Graph) -> bool:
+    return instance.linkage in CONTAINS and graph.meta["symbols"] == "pdb" and graph.lists_static(instance.modules)
+
+
+def _holding(wanted: Sequence[str], instance: Instance, graph: Graph) -> dict[str, set[int]]:
+    """Addresses of these functions by name, and of the functions that hold an inlined copy."""
+    found: dict[str, set[int]] = {}
+    for name in wanted:
+        for written in {name, instance.spelling.format(name) or name}:
+            places = {rva for rva, text in graph.names_like(short(written)) if qualified(text) == written}
+            places |= {host for host, text, _module in graph.inline_hosts(short(written)) if qualified(text) == written}
+            if places:
+                found[written] = places
+    return found
+
+
+_CHECKS = {"machine": _machine, "endian": _endian, "os": _os, "pointer_bits": _pointer_bits, "functions": _functions,
+           "called": _called}

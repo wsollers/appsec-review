@@ -168,11 +168,12 @@ the pattern, the files searched and their hashes. That isn't `affected`, and it 
 **Does the fault need something that this build lacks?** Some faults exist only on a big-endian processor, on another
 system, or in a part of the library that can be left out. `preconditions.json` holds reviewed rows with the text of the
 advisory. A row counts only if the binary itself disproves the condition: its header names the processor and the format, or
-its PDB describes the library's code and has none of the functions of that part. The status is then `condition_not_met`,
+its PDB describes the library's code and has none of the functions of that part, or shows that nothing outside the library
+calls the function that switches the part on. A pointer to that function, a shared address or an export could be such a call,
+so each of them leaves the row undecided. The status is then `condition_not_met`,
 with the condition and the evidence. It holds for this binary only, and OpenVEX still says `under_investigation`.
 
-A mode that a program must ask for at run time is decided only if the functions for it are missing. Whether a call passes a
-certain value isn't checked.
+Whether a call passes a certain value isn't checked, so a mode that is chosen by an argument stays open.
 
 **Was it patched?** The copy's files are compared with the official release, if the operator has put that release
 under `data/library-releases/<library>/<version>/`. Line endings are normalised first. Result: `unmodified`,
@@ -220,7 +221,8 @@ Only x86-64 is decoded. Other machines, managed code and files without function 
 Library functions and calls are read from the captured source. Product calls come from the code graph and, where
 it has none, from the captured source too. Calls are matched by name, so a source edge is weaker evidence than a direct
 binary edge. The join marks every edge and path `both`, `binary_only` or `source_only`. A call that only the
-source shows may be inlined, compiled out or dead.
+source shows may be inlined, compiled out or dead. If the binary was followed and nobody calls the function there, the
+callers in the source belong to other binaries, and the row stays unknown (`no_caller_found`).
 
 **Pointers.** A function whose address the product only keeps, for example in a callback, has no known caller. A path
 through such a step stays unknown (`only_possible_callers`), and the row names the step in `open_steps`, because a person

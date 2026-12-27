@@ -355,7 +355,8 @@ Each CVE has a state: `candidates`, `many_functions`, `no_commit_known`, `commit
 `src/appsec_review/library_reachability/signatures.json` lists well-known libraries: folder names, version macros,
 strings that only this library writes, some of its functions, its file names, its plugins, and the CPE names. `code_patterns.json` holds reviewed rows per CVE that
 say which code the advisory describes. `preconditions.json` holds reviewed conditions per CVE: `machine`, `endian`, `os`,
-`pointer_bits`, or `functions`, of which at least one must be there for the fault to exist. List the function names of all
+`pointer_bits`, `functions`, of which at least one must be there for the fault to exist, or `called`, of which code outside the
+library must call at least one. List the function names of all
 releases, or a renamed function looks like a missing part. All are data; no code change is needed. A library that isn't listed is still
 found by its folder and macros.
 

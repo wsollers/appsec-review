@@ -646,6 +646,10 @@ class Graph:
         row = self.store.execute(f"SELECT name FROM {table} WHERE rva=?", (key,)).fetchone()
         return row[0] if row and row[0] else f"{'data' if node < 0 else 'sub'}_{abs(node):x}"
 
+    def module_of(self, address: int) -> int | None:
+        row = self.store.execute("SELECT module FROM function WHERE rva=?", (address,)).fetchone()
+        return row[0] if row else None
+
     def shared_names(self, address: int) -> list[str]:
         """All functions at an address that several of them share."""
         return [row[0] for row in self.store.execute("SELECT name FROM shared WHERE rva=? ORDER BY name", (address,))]

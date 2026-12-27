@@ -59,6 +59,9 @@
     {"library": "libarchive", "cve_id": "CVE-2013-0211", "needs": {"pointer_bits": 64}, "text": "the fault needs a 64-bit build", "source": "NVD description: names 64-bit platforms as the ones affected"},
     {"library": "libarchive", "cve_id": "CVE-2026-5121", "needs": {"pointer_bits": 32}, "text": "the fault needs a 32-bit build", "source": "NVD description: names 32-bit platforms as the ones affected"},
     {"library": "libpng", "cve_id": "CVE-2014-9495", "needs": {"pointer_bits": 64}, "text": "the fault needs a 64-bit build", "source": "NVD description: names 64-bit platforms as the ones affected"},
+    {"library": "libpng", "cve_id": "CVE-2025-64505", "needs": {"called": ["png_set_quantize", "png_set_dither"]}, "text": "the fault is in reducing the number of colours, which a program has to ask for", "source": "NVD description: the fault is in png_do_quantize; upstream pngrtran.c runs it only after png_set_quantize (png_set_dither before 1.5)"},
+    {"library": "libpng", "cve_id": "CVE-2025-64720", "needs": {"called": ["png_set_alpha_mode", "png_set_alpha_mode_fixed", "png_image_finish_read"]}, "text": "the fault needs the optimized alpha mode, which a program has to ask for", "source": "NVD description: \"with PNG_FLAG_OPTIMIZE_ALPHA enabled\"; upstream pngrtran.c sets that flag only in png_set_alpha_mode_fixed"},
+    {"library": "libpng", "cve_id": "CVE-2025-66293", "needs": {"called": ["png_image_finish_read"]}, "text": "the fault is in the simplified read functions", "source": "NVD description: \"in libpng's simplified API\"; upstream pngread.c reaches png_image_read_composite only from png_image_finish_read"},
     {"library": "libpng", "cve_id": "CVE-2026-33636", "needs": {"machine": ["arm64", "arm"]}, "text": "the fault is in code for ARM", "source": "NVD description: names ARM as the affected processor"},
     {"library": "libssh", "cve_id": "CVE-2025-14821", "needs": {"os": ["windows"]}, "text": "the fault is only in builds for Windows", "source": "NVD description: names Windows as the affected system"},
     {"library": "libssh", "cve_id": "CVE-2025-5449", "needs": {"pointer_bits": 32}, "text": "the fault needs a 32-bit build", "source": "NVD description: names 32-bit platforms as the ones affected"},
@@ -100,6 +103,8 @@
     {"library": "wolfssl", "cve_id": "CVE-2026-3503", "needs": {"machine": ["arm64", "arm"]}, "text": "the fault is in code for ARM", "source": "NVD description: names ARM as the affected processor"},
     {"library": "wolfssl", "cve_id": "CVE-2026-3579", "needs": {"machine": ["riscv32", "riscv64"]}, "text": "the fault is in code for RISC-V", "source": "NVD description: names RISC-V as the affected processor"},
     {"library": "wolfssl", "cve_id": "CVE-2026-6330", "needs": {"machine": ["arm64", "arm"]}, "text": "the fault is in code for ARM", "source": "NVD description: names ARM as the affected processor"},
-    {"library": "zlib", "cve_id": "CVE-2016-9843", "needs": {"endian": "big"}, "text": "the fault is in the big-endian CRC calculation", "source": "NVD description: \"related to big-endian CRC calculation\""}
+    {"library": "zlib", "cve_id": "CVE-2016-9843", "needs": {"endian": "big"}, "text": "the fault is in the big-endian CRC calculation", "source": "NVD description: \"related to big-endian CRC calculation\""},
+    {"library": "zlib", "cve_id": "CVE-2022-37434", "needs": {"called": ["inflateGetHeader"]}, "text": "the fault needs a program that asks for the gzip header", "source": "NVD description: \"only applications that call inflateGetHeader are affected\""},
+    {"library": "zlib", "cve_id": "CVE-2026-22184", "needs": {"functions": ["TGZfname", "TGZnotfound"]}, "text": "the fault is in the untgz program, which is no part of the library", "source": "NVD description: \"limited to the standalone demonstration utility\"; both functions are in contrib/untgz/untgz.c of every release from 1.0.7 to 1.3.1.2"}
   ]
 }

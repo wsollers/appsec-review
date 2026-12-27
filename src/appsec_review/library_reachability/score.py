@@ -45,6 +45,9 @@ def judge(instance: Instance, details: Mapping, code: Mapping, trace: Mapping | 
     if condition is not None:
         return _verdict(CONDITION, f"{condition['text']}, and {condition['evidence']}", limits, condition=dict(condition))
     binary, source = (trace or {}).get("binary"), (trace or {}).get("source")
+    elsewhere = bool(binary and source and source["first_caller_count"] and not binary["first_caller_count"])
+    if elsewhere:  # this binary was followed and nobody calls it there: the callers in the source are part of other binaries
+        source = None
     limits += _patch_limits(patch or {}, code)
     if instance.conditions and "always" not in instance.conditions:
         limits.append((1, "the build recipe links it only when: " + "; ".join(instance.conditions[:4])))
@@ -106,6 +109,8 @@ def judge(instance: Instance, details: Mapping, code: Mapping, trace: Mapping | 
                             [*limits, (0, "no path")], unknown_because=POSSIBLE_CALLERS, open_steps=steps)
         others = (binary or {}).get("possible_callers")
         why = f"no caller of {', '.join(sorted(where)[:3])} outside the library was found" if binary or source else "neither the binary nor the source could be followed"
+        if elsewhere:
+            why += " in this binary; the source has callers, but none of their calls is in it"
         return _verdict(PRESENT, f"{why}; {_open_ways(others)}", [*limits, (0, "no path")],
                         unknown_because=NO_CALLER if binary or source else "not_followed", **({"possible_callers": others} if others else {}))
     if seen_binary:
@@ -118,6 +123,9 @@ def judge(instance: Instance, details: Mapping, code: Mapping, trace: Mapping | 
     sides = [side for side, seen in ((binary, seen_binary), (source, seen_source)) if seen]
     if not any(side["program_starts"] for side in sides):
         limits.append((1, "the path starts at a function whose caller isn't known, and not at a program start"))
+    ways = [path for side in sides for path in side["paths"]]
+    if ways and all(path["weakest_edge"] in UNSURE for path in ways):
+        limits.append((1, "the product calls the library, but each way written here from a program start to that call has a step that isn't proven"))
     shown = [side for side in sides if side["input"]["verdict"] == SHOWN]
     trusted = [side for side in sides if side["input"]["verdict"] == TRUSTED_INPUT]
     if shown:

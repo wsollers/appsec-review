@@ -116,6 +116,14 @@ def test_a_library_that_calls_itself_is_not_called_by_the_product(tmp_path: Path
     assert (row["status"], row.get("unknown_because")) == (status, reason), row["reason"]
 
 
+def test_a_call_that_only_another_binary_makes_does_not_count_for_this_one(tmp_path: Path) -> None:
+    calls_only_in_the_source = {name: [step for step in steps if step[1] not in LIBRARY] if name not in LIBRARY else steps for name, steps in CLIENT.items()}
+    _summary, rows = product(tmp_path, calls_only_in_the_source)
+    row = rows["CVE-2099-0001", "arena_client.exe"]
+    assert (row["status"], row["unknown_because"]) == ("present_reachability_unknown", "no_caller_found"), row["reason"]
+    assert "none of their calls is in it" in row["reason"]
+
+
 def test_an_advisory_about_big_endian_machines_lowers_only_the_confidence(tmp_path: Path) -> None:
     cves = {name: (end, text + " Only big-endian machines are affected.", *rest) for name, (end, text, *rest) in support.CVES.items()}
     _summary, rows = product(tmp_path, CLIENT, cves=cves)
