@@ -191,7 +191,8 @@ in [`svf-alias-producer.md`](svf-alias-producer.md) section 7.
   `code_graph_callers`:
   - `ambiguous` when any match was by name;
   - `truncated` beyond `max_callers`;
-  - `unavailable` when no accepted fact names the enclosing function.
+  - `unavailable` when no accepted fact names the enclosing function, or when no accepted call site
+    reaches it; the second names each such function and does not mean that nothing calls it.
 
 The three bounds are tunables of the review job, set in `appsec-review.toml` under
 `[jobs.job_inference_security_review.settings.packages]` and validated at load. They are required

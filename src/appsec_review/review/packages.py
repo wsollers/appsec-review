@@ -2203,6 +2203,14 @@ class GraphContext:
         return ([context_entry(call.identity, CALLER_ROLE, call.shard_sha256) for _level, call, _named in found[:limit]],
                 max(0, len(found) - limit), any(named for _level, _call, named in found))
 
+    def uncalled(self, functions: Iterable[tuple[str | None, str]]) -> list[str]:
+        """The names among ``functions`` that no accepted call site reaches."""
+        called: dict[str, bool] = {}
+        for symbol, name in functions:
+            if name:
+                called[name] = called.get(name, False) or bool(self._matching_calls([(symbol, name)], callers=True))
+        return sorted(name for name, found in called.items() if not found)
+
     def unit_context(self, paths: Iterable[str], budget: int) -> tuple[list[ContextEntry], list[ContextEntry]]:
         """Sink and entry-point identities in ``paths``, round-robin by (role, class): the first ``budget``, the rest."""
         members = set(paths)
@@ -3923,6 +3931,12 @@ class _Assembler:
                                              f"shown (max_callers={self.settings.max_callers}), those from functions "
                                              "an attacker drives directly first; the others are available through "
                                              "query_code_graph mode=callers"))
+            if self.graph.available and (uncalled := self.graph.uncalled(functions)):
+                context_gaps.append(ScopeGap(CALLER_PRODUCER, partition_key, "unavailable",
+                                             "no accepted call site reaches " + ", ".join(uncalled) + "; a call "
+                                             "through a pointer, a virtual method or a macro, or from code the graph "
+                                             "does not cover, may be missing, so this does not show that nothing "
+                                             "calls it"))
             if inferred:
                 context_gaps.append(ScopeGap(CALLER_PRODUCER, partition_key, "ambiguous",
                                              "no accepted fact names the function enclosing the lead's line; the "

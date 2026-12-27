@@ -186,6 +186,17 @@ def test_callers_follow_the_enclosing_function_to_the_configured_depth(memory_fi
                for gap in _gaps(document, "code_graph_callers"))
 
 
+def test_a_function_no_call_site_reaches_is_a_named_gap(memory_fixture) -> None:
+    fixture, _ids = memory_fixture
+    assembly = assemble_packages(accept_manifest(fixture.run_root), ALONE)
+    document = _lead(assembly, fixture, "codeql_high")       # parse.c:5 is in q(), which nothing in the graph calls
+    assert "caller" not in _roles(document, {"caller"})
+    [gap] = [item for item in _gaps(document, "code_graph_callers") if item["state"] == "unavailable"]
+    assert gap["reason"].startswith("no accepted call site reaches q;")
+    called = _lead(assembly, fixture, "sast_critical")       # parse.c:3 is in p(), which r() calls
+    assert not [item for item in _gaps(called, "code_graph_callers") if item["state"] == "unavailable"]
+
+
 def test_a_line_without_pointer_sites_and_non_c_leads_are_handled_honestly(memory_fixture) -> None:
     fixture, _ids = memory_fixture
     assembly = assemble_packages(accept_manifest(fixture.run_root), ALONE)
