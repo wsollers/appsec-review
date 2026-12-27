@@ -460,6 +460,11 @@ expected, the check's result, and the file's device, inode, size, mtime and ctim
 - **Checks in progress.** A process that needs a check another process is doing waits for its receipt.
   The kernel frees the lock when its holder dies. The wait for a holder that hangs ends after one minute
   plus one second per 16 MiB of shard; the waiting process then does the check itself.
+- **What the end of a job does.** The first finish of an attempt makes its outputs writable, runs the
+  finalizer and seals them. A changed mode changes the ctime, so that finish leaves read-only `.sqlite`
+  files of at least 4 MiB alone and their receipts stay valid. If the finish is repeated, or follows a
+  failed one, everything becomes writable and those shards are checked again. A finalizer therefore must
+  not write into a shard that is already sealed: its first try fails.
 - **What is still repeated.** Shards under 4 MiB have no receipts. Manifests are read and checked on
   every load, and relations that point to another shard are resolved again.
 - **Selected loads.** A selected load has its own `payload` receipts, because it compares row counts
