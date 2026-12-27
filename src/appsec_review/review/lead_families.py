@@ -40,7 +40,9 @@ from appsec_review.retrieval.observations import (
     RECORD_KIND_FINDING, RECORD_KIND_SUMMARY, SEVERITY_ORDER, SEVERITY_RULE, classify, normalize_reported_severity,
     rule_of, scanner_of,
 )
+from appsec_review.retrieval.rule_tags import cert_rules, cert_severity_tag, property_cwes
 from appsec_review.review import advisories as advisory_reference
+from appsec_review.review.cert_weaknesses import cwes_for_cert
 from appsec_review.review.dispositions import EXCLUDED_DISPOSITIONS, FIRST_PARTY
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_filters import STYLISTIC, LeadFilters, StylisticRuleClass
@@ -265,7 +267,10 @@ class LeadTriage:
 
 
 # The outcome of the first check (review.lead_first_check) for one in-scope lead; every such lead has exactly one.
-FIRST_CHECK_ADMITTED = "admitted_without_check"     # admission took the lead, so no model looked at it here
+FIRST_CHECK_ADMITTED = "admitted_without_check"     # admission took the lead, and every severity is vetted
+FIRST_CHECK_RATED = "admitted_rated"                # admission took the lead, and its rating does not speak against it
+FIRST_CHECK_UNRATED = "admitted_unrated"            # admission took the lead, and it has no usable rating
+FIRST_CHECK_RATED_BELOW = "rated_below_vetting"     # rated below what job.vetting reviews; not a verdict on its truth
 FIRST_CHECK_LOOKS_REAL = "looks_real"
 FIRST_CHECK_HARMLESS = "true_but_harmless"          # the remark is right, without an effect on security or stability
 FIRST_CHECK_HARMLESS_SET_ASIDE = "true_but_harmless_not_admitted"   # the same, and admit_true_but_harmless is off
@@ -275,7 +280,8 @@ FIRST_CHECK_UNDECIDED = "undecided"                 # looked at twice, or no fur
 FIRST_CHECK_NO_SOURCE = "no_source"                 # undecided, and the lead points at no source text at all
 FIRST_CHECK_SET_ASIDE = "undecided_not_admitted"    # undecided with its code shown whole, and admit_undecided is off
 FIRST_CHECK_UNCHECKED = "unchecked"                 # no valid answer or no readable source; never a rejection
-FIRST_CHECK_STATES = (FIRST_CHECK_ADMITTED, FIRST_CHECK_LOOKS_REAL, FIRST_CHECK_HARMLESS,
+FIRST_CHECK_STATES = (FIRST_CHECK_ADMITTED, FIRST_CHECK_RATED, FIRST_CHECK_UNRATED, FIRST_CHECK_RATED_BELOW,
+                      FIRST_CHECK_LOOKS_REAL, FIRST_CHECK_HARMLESS,
                       FIRST_CHECK_HARMLESS_SET_ASIDE, FIRST_CHECK_REJECTED, FIRST_CHECK_REJECTED_ADMITTED,
                       FIRST_CHECK_UNDECIDED, FIRST_CHECK_NO_SOURCE, FIRST_CHECK_SET_ASIDE, FIRST_CHECK_UNCHECKED)
 # Why the first check admits a lead: the report holds, nobody could tell, or the settings want the rejected ones too.
@@ -285,8 +291,9 @@ FIRST_CHECK_REASONS = {FIRST_CHECK_LOOKS_REAL: "first_check_looks_real",
                        FIRST_CHECK_UNDECIDED: "first_check_undecided",
                        FIRST_CHECK_NO_SOURCE: "first_check_no_source",
                        FIRST_CHECK_UNCHECKED: "first_check_unchecked"}
-# Residual coverage of a checked lead that admission did not take (package manifest ``admission[]``).
-FIRST_CHECK_RESIDUALS = {FIRST_CHECK_HARMLESS_SET_ASIDE: "first_check_true_but_harmless",
+# Residual coverage of a checked lead that gets no package (package manifest ``admission[]``).
+FIRST_CHECK_RESIDUALS = {FIRST_CHECK_RATED_BELOW: "first_check_rated_below_vetting",
+                         FIRST_CHECK_HARMLESS_SET_ASIDE: "first_check_true_but_harmless",
                          FIRST_CHECK_REJECTED: "first_check_does_not_look_real",
                          FIRST_CHECK_SET_ASIDE: "first_check_undecided"}
 
@@ -331,6 +338,11 @@ class Lead:
     build_unit_hint: str | None = None
     package_hint: str | None = field(default=None, compare=False, hash=False)
     first_check: str | None = None      # one of FIRST_CHECK_STATES; None when no first check ran
+    # The members of ``rule_cwe`` the scanner did not state: the reference map gives them for its CERT rule.
+    mapped_cwe: tuple[str, ...] = ()
+    # high, medium or low as the CERT rule's author tagged the rule. It rates the rule, not this finding, so it is
+    # never the reported severity and takes no part in admission or ranking.
+    rule_author_severity_tag: str | None = None
 
     @property
     def effective_severity(self) -> str:
@@ -412,6 +424,8 @@ class LeadCollection:
     non_lead_counts: Mapping[str, int] = field(default_factory=dict)
     # Leads outside the review scope (disposition or stylistic), in lead-identity order.
     excluded: tuple[ExcludedLead, ...] = ()
+    # CERT rule -> leads that name it and have no CWE: neither the scanner nor the reference map gives one.
+    cert_rules_without_cwe: Mapping[str, int] = field(default_factory=dict)
 
     def exclusion_counts(self) -> dict[str, int]:
         found = Counter(item.reason for item in self.excluded)
@@ -765,7 +779,8 @@ def _message(payload: Mapping[str, Any]) -> str | None:
 
 
 def _cwes(payload: Mapping[str, Any]) -> tuple[str, ...]:
-    found: set[str] = set()
+    """The CWEs the scanner states: in a CWE field, in ``rule_mapping`` or in the SARIF tags (CodeQL)."""
+    found: set[str] = {f"CWE-{item[4:]}" for item in property_cwes(payload)}
 
     def visit(value: Any, depth: int = 0) -> None:
         if depth > 4:
@@ -1019,6 +1034,7 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
     states, audit, correlation_shards = _correlation_leads(scope, gaps) if (
         available["source_sast"] or available["codeql"]) else ({}, None, ())
     sast_classified: dict[str, str] = {}
+    cert_named: dict[str, tuple[str, ...]] = {}   # leads whose scanner names a CERT rule and no CWE
     for shard in observation_shards:
         for row in scope.store.entities((shard,), kinds=("tool_observation",)):
             if classify(row["payload"]) == "source_sast":
@@ -1037,7 +1053,11 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
             reported, native, basis = severity_for(family, payload, context)
             path, line, exact = _location(row)
             rule_id, message, rule_cwe = rule_of(payload), _message(payload), _cwes(payload)
+            mapped_cwe: tuple[str, ...] = ()
             if family in {"source_sast", "codeql"}:
+                if not rule_cwe and (named := cert_rules(payload, rule_id)):
+                    cert_named[row["identity"]] = named
+                    rule_cwe = mapped_cwe = cwes_for_cert(named)
                 rule_cwe = infer_dangerous_sink_cwes(
                     scanner_of(payload),
                     rule_id,
@@ -1069,7 +1089,8 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                 suppression_status=str(state.get("suppression_status") or "unknown"),
                 duplicate_of=state.get("duplicate_of") if isinstance(state.get("duplicate_of"), str) else None,
                 flow_ids=tuple(sorted(str(item) for item in state.get("flow_ids") or ())),
-                related=related, advisory=context,
+                related=related, advisory=context, mapped_cwe=mapped_cwe,
+                rule_author_severity_tag=cert_severity_tag(payload),
                 coverage_gaps=tuple(ScopeGap(scanner_of(payload), row["identity"], "partial", gap)
                                     for gap in payload.get("gaps", ()) if isinstance(gap, str) and gap),
                 package_hint=(
@@ -1207,8 +1228,11 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
     if first_check is not None:
         ordered = tuple(replace(lead, first_check=first_check.get(lead.observation_id, FIRST_CHECK_UNCHECKED))
                         for lead in ordered)
+    without_cwe = Counter(rule for lead in ordered if not lead.rule_cwe
+                          for rule in cert_named.get(lead.observation_id, ()))
     return LeadCollection(ordered, sorted_gaps(gaps), available, audit, correlation_shards,
-                          dict(sorted(non_lead.items())), excluded)
+                          dict(sorted(non_lead.items())), excluded,
+                          cert_rules_without_cwe=dict(sorted(without_cwe.items())))
 
 
 BUILTIN_STYLISTIC_CLASSES: tuple[StylisticRuleClass, ...] = (

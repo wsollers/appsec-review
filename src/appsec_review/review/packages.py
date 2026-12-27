@@ -84,8 +84,8 @@ from appsec_review.review.dispositions import DISPOSITION_RULE, FIRST_PARTY
 from appsec_review.review.fact_summary import SUMMARY_RULE, summarize_fact
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_families import (
-    FAMILIES, FAMILY_RULES, FIRST_CHECK_REASONS, FIRST_CHECK_RESIDUALS, Lead, LeadCollection, collect_leads,
-    lead_manifest_group_key,
+    FAMILIES, FAMILY_RULES, FIRST_CHECK_RATED_BELOW, FIRST_CHECK_REASONS, FIRST_CHECK_RESIDUALS, Lead, LeadCollection,
+    collect_leads, lead_manifest_group_key,
 )
 from appsec_review.review.memory_context import C_FAMILY_SUFFIXES, MEMORY_CONTEXT_RULE, MemoryContext
 from appsec_review.review.models import (
@@ -598,10 +598,12 @@ def severity_admission(lead: Lead, settings: PackageSettings) -> list[str]:
 
 def admission_reasons(lead: Lead, settings: PackageSettings) -> list[str]:
     """Why lane A admits ``lead``: reported and/or assessed severity, a KEV listing, the first check, or nothing."""
+    if lead.first_check == FIRST_CHECK_RATED_BELOW:     # the first check keeps what another reason admits
+        return []
     reasons = severity_admission(lead, settings)
     if settings.admit_kev and lead.kev_listed is True:
         reasons.append("kev_listed")
-    if lead.first_check in FIRST_CHECK_REASONS:         # only leads the rules above leave out are checked
+    if lead.first_check in FIRST_CHECK_REASONS:         # only leads the rules above leave out have such a state
         reasons.append(FIRST_CHECK_REASONS[lead.first_check])
     if not reasons and settings.exploration_enabled and lead.effective_severity in {"medium", "low"}:
         reasons.append("exploration_reserve")
@@ -3592,8 +3594,10 @@ class _Assembler:
         return gaps
 
     def weaknesses(self, lead: Lead) -> list[dict[str, Any]]:
-        """Weakness blocks for the lead's rule CWEs and its advisories' NVD CWEs (bounded)."""
-        origins: dict[str, str] = {cwe: "rule" for cwe in lead.rule_cwe}
+        """Weakness blocks for the lead's rule CWEs and its advisories' NVD CWEs (bounded).
+
+        ``cert_rule`` marks a CWE the scanner did not state: the reference map gives it for the rule's CERT id."""
+        origins: dict[str, str] = {cwe: "cert_rule" if cwe in lead.mapped_cwe else "rule" for cwe in lead.rule_cwe}
         for cwe in advisory_reference.nvd_cwes(lead.advisory):
             origins.setdefault(cwe, "nvd")
         if not origins and lead.family == "dependency_advisory" and (
@@ -5001,7 +5005,8 @@ def sorted_collection(collection: LeadCollection) -> LeadCollection:
     return LeadCollection(tuple(sorted(collection.leads, key=lambda lead: lead.observation_id)),
                           collection.gaps, collection.available, collection.correlation_audit,
                           collection.correlation_shards, collection.non_lead_counts,
-                          tuple(sorted(collection.excluded, key=lambda item: item.lead.observation_id)))
+                          tuple(sorted(collection.excluded, key=lambda item: item.lead.observation_id)),
+                          cert_rules_without_cwe=collection.cert_rules_without_cwe)
 
 
 def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = None, *,
@@ -5173,6 +5178,8 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
         "cwe_reference": cwe_reference.record() if cwe_reference is not None else None,
         "counts": {"leads": collection.counts(), "admitted": admitted_counts, "kev_admitted": kev_admitted,
                    "non_lead_observations": dict(collection.non_lead_counts),
+                   **({"cert_rules_without_cwe": dict(collection.cert_rules_without_cwe)}
+                      if collection.cert_rules_without_cwe else {}),
                    "dispositions": {"rule": DISPOSITION_RULE, "files": scope.disposition_counts(),
                                     "leads": {FIRST_PARTY: len(collection.leads),
                                               **collection.exclusion_counts()}},

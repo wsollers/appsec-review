@@ -55,6 +55,8 @@ CITATIONS = {
     "review": "Use cell-local labels such as S1/K1, or already admitted asr:<kind>:<sha256> identities. "
               "Never invent a label, path citation, or another cell's reference.",
     "allowed_evidence_ref": "evidence_refs contains exact strings from allowed_evidence_refs.",
+    "candidate_issue": "Answer for exactly the issue_id values of the request; name code only by the source labels and "
+                       "line numbers it shows.",
     "comparison_span": "Cite only exact evidence_id, span index, line and quote from the supplied excerpts.",
     "brief_id": "Reference files, functions and entry points only by the F, N and E ids of the supplied brief; "
                 "an id the brief does not list is refused. A plan orders hunting and establishes nothing.",
@@ -624,7 +626,8 @@ def request_card(request: Any) -> dict[str, Any]:
                 raise GuidanceError("bounded comparator requires one final-only source comparison")
             citation = "comparison_span"
             rows = [dataset("approved_source_excerpts", available=bool(task["evidence"]), authority="direct")]
-        elif request.role in REVIEW_DISPATCHED and request.role not in {"lead_triager", "hunt_planner"}:
+        elif request.role in REVIEW_DISPATCHED and request.role not in {
+                "lead_triager", "hunt_planner", "pre_vetting_scorer"}:
             from appsec_review.review.capability import IN_PROCESS_TOOLS
             granted = set(capability.get("tools", ()))
             page = admission.get("lookup_page_size") if "reviewer_directory" in admission else None
@@ -702,6 +705,10 @@ def request_card(request: Any) -> dict[str, Any]:
             citation = "lead_fact"
             scope_ids("lead_ids", [row.get("lead_id") for row in task.get("findings", ())])
             rows = [dataset("lead_excerpts", available=bool(task.get("findings")), authority="provisional")]
+        elif request.role == "pre_vetting_scorer":
+            citation = "candidate_issue"
+            scope_ids("issue_ids", [row.get("issue_id") for row in task.get("issues", ())])
+            rows = [dataset("package_excerpts", available=bool(task.get("sources")), authority="provisional")]
         elif request.role in WORKBENCH_DISPATCHED:
             citation = "owasp_typed_reference"
             # The assembled request (owasp_workbench/batching.py) carries each evidence record once under

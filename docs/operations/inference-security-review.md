@@ -231,8 +231,8 @@ cross-lane team slot reclamation and pre-fanout claim deduplication while
 dual-gated conflict tie-breaking on `roles.adjudication_judge`
 (`when = "conflict"` and `r3_tiebreak_enabled = true` under `r3-verifier-judge-tiebreak/1`).
 Lead triage (`triage.lead_severity`) runs in parallel, combining `binary-hardening-rules/1`
-and structural YAML/HCL/Dockerfile/JSON manifest excerpts, then gives every lead that admission would leave out a
-[first check](lead-severity-triage.md#first-check-of-the-leads-left-out), feeding deduplicated consolidated Lead
+and structural YAML/HCL/Dockerfile/JSON manifest excerpts, then gives every lead in scope a
+[first check](lead-severity-triage.md#first-check-of-every-lead), feeding deduplicated consolidated Lead
 packages (`max_leads_per_package = 16`) and Hunt packages (`max_operations_per_hunt_package = 10`
 across unclamped multi-wave `hunt_plan` areas, `gpt-6.3-astra` `planner` in `copilot-prod-hybrid`)
 evaluated under `obligation-rules/2` (`access_control`, `concurrency`, `resource_consumption`,
@@ -662,6 +662,7 @@ The following assignments apply to the initial and subsequent rounds, including 
 | `adjudicate_claim` / `adjudication_judge` | `default` (development), `strong` (all production profiles), high | `generalist` and package stack, with blinded A/B sides | `conflict-resolution` |
 | Upstream `triage.lead_severity` / `lead_triager` | `triage`, medium (high for Carbon) | Lean governing-rule/role/task bundle; no routed persona or stack | None |
 | Upstream `triage.lead_severity` / `lead_triager`, first check | `first_check`, medium; a cheap model in every profile: Haiku, in `copilot-dev` `gemini-4-hydrogen` with Haiku as its outage model | Lean governing-rule/role/task bundle; no routed persona or stack | None |
+| [Score before vetting](../architecture/inference-security-review.md#score-before-vetting) / `lead_triager` | the profile named by `pre_vetting.model_profile`, by default `first_check` | Lean governing-rule/role/task bundle; no routed persona or stack | None |
 
 For dev, `default` and `triage` use `claude-haiku-5-5`, while `verifier` uses `claude-sonnet-5-5`.
 For `prod`, `default`, `triage` and `strong` all use `claude-fable-5-2` through `claude-cli`.

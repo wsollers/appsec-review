@@ -64,7 +64,8 @@ SCANNER_JOBS: tuple[str, ...] = (
 )
 
 # How the accounting (reason) and the package manifest (residual coverage) name a lead the severity policy left out.
-_FIRST_CHECK_OUTCOMES = ("first_check_true_but_harmless", "first_check_does_not_look_real", "first_check_undecided")
+_FIRST_CHECK_OUTCOMES = ("first_check_true_but_harmless", "first_check_does_not_look_real", "first_check_undecided",
+                         "first_check_rated_below_vetting")
 SEVERITY_POLICY_REASONS = ("severity_policy", "exploration_cutoff", *_FIRST_CHECK_OUTCOMES)
 SEVERITY_POLICY_RESIDUALS = ("outside_admission_policy", "exploration_reserve_cutoff", "exploration_cutoff",
                              *_FIRST_CHECK_OUTCOMES)

@@ -24,7 +24,10 @@
           "lead_id",
           "answer",
           "evidence",
-          "reason"
+          "lines",
+          "reason",
+          "severity",
+          "ceiling"
         ],
         "properties": {
           "lead_id": {
@@ -39,7 +42,7 @@
               "does_not_look_real",
               "needs_more_context"
             ],
-            "description": "looks_real: the report holds and plausibly affects security or stability, so the lead goes to a full review. true_but_harmless: the report holds without such an effect. needs_more_context gets one second look with more source; a lead that stays undecided goes to a full review."
+            "description": "looks_real: the report holds and plausibly affects security or stability. true_but_harmless: the report holds without such an effect. needs_more_context gets one second look with more source; a lead that stays undecided goes to a full review."
           },
           "evidence": {
             "type": "array",
@@ -52,10 +55,40 @@
             },
             "description": "The labels of the supplied evidence the answer rests on: the scanner observation O1, the artifact context A1, the evidence record R1, or the finding's own source blocks S<n>."
           },
+          "lines": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "string",
+              "pattern": "^S[1-9][0-9]{0,3}:[1-9][0-9]{0,6}$"
+            },
+            "description": "The shown source lines the rating rests on, as source label and line number. Empty only for a lead without sources or with needs_more_context."
+          },
           "reason": {
             "type": "string",
             "minLength": 1,
             "maxLength": 1000
+          },
+          "severity": {
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "info",
+              null
+            ],
+            "description": "How bad the report is if it is true, whatever the answer. The lower end when ceiling is set. Null only with needs_more_context."
+          },
+          "ceiling": {
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              null
+            ],
+            "description": "The higher level the issue could reach when one fact that is not shown decides. Null for a single rating."
           }
         }
       }

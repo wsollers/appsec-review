@@ -1374,13 +1374,15 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
               response_remediation_attempts: int | None = None,
               run_root: Path | None = None, schema: str = RESULT_SCHEMA, role: str = ROLE,
               rebuild: Callable[..., Any] | None = None,
-              validate: Callable[[Any], tuple[list[Any] | None, list[str]]] | None = None
+              validate: Callable[[Any], tuple[list[Any] | None, list[str]]] | None = None,
+              call_labels: Mapping[str, str] | None = None
               ) -> tuple[list[Any] | None, list[dict[str, Any]], str | None, int]:
     """One model turn, then bounded response-remediation or timeout/provider failover turns.
 
     ``rebuild`` and ``validate`` let the first check (``review.lead_first_check``) hold the same conversation with
     its own request and reply; the defaults are the severity turn's. A validator may accept a reply in part: the
-    items it returns are the answer, and its errors are only recorded.
+    items it returns are the answer, and its errors are only recorded. ``call_labels`` say in the run's events which
+    step and package the calls belong to; they are not part of the request.
 
     A rate limit or an overloaded provider says nothing about the request, so it is no try. The job's dispatcher
     (``runtime.capacity``) already sends such a call again until its patience ends; what still arrives here is final.
@@ -1400,7 +1402,8 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
         on_invalid_output=True,
     )
     base_context = CallContext.current()
-    call_context = replace(base_context, batch_id=batch_id) if base_context is not None else None
+    call_context = (replace(base_context, batch_id=batch_id, **(call_labels or {}))
+                    if base_context is not None else None)
     eff_run_root = call_context.run_root if call_context is not None else run_root
     if safety.active():
         eff_remediation = 0

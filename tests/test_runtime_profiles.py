@@ -361,6 +361,9 @@ BAD = [
     (f"[jobs.{JOB}.settings.first_check]\nadmit_everything = true\n", "first_check.*admit_everything"),
     (f"[jobs.{JOB}.settings.first_check]\nadmit_not_real = 'yes'\n", "first_check.*admit_not_real"),
     (f"[jobs.{JOB}.settings.first_check]\noutage_fallback_model = 'two words'\n", "first_check.*outage_fallback_model"),
+    (f"[jobs.{JOB}.settings.pre_vetting]\nbatch_size = 0\n", "pre_vetting.*batch_size"),
+    (f"[jobs.{JOB}.settings.pre_vetting]\nmodel_profile = 'no_such_profile'\n", "pre_vetting.*model_profile"),
+    (f"[jobs.{JOB}.settings.pre_vetting]\nmax_issues = 5\n", "pre_vetting.*max_issues"),
     (f"[jobs.{JOB}.settings.budgets]\n", "non-empty table"),
     ("", "non-empty table"),
 ]
@@ -431,14 +434,14 @@ def test_profile_team_capacity_is_overridable_without_changing_claim_policy(tmp_
 def test_a_profile_sets_what_the_first_check_admits_and_its_second_model(tmp_path) -> None:
     from appsec_review.config import semantic_settings_sha256, semantic_settings_view
 
-    path = _checkout(tmp_path, profile_text=f"[jobs.{JOB}.settings.first_check]\nadmit_true_but_harmless = false\n"
+    path = _checkout(tmp_path, profile_text=f"[jobs.{JOB}.settings.first_check]\nadmit_true_but_harmless = true\n"
                                             "admit_not_real = true\noutage_fallback_model = 'model-b'\n")
     dev, changed = _review(load_config(path, profile="dev")), _review(load_config(path, profile="prod"))
 
     assert (dev.first_check.admit_true_but_harmless, dev.first_check.admit_not_real,
-            dev.first_check.outage_fallback_model) == (True, False, "")
+            dev.first_check.outage_fallback_model) == (False, False, "")
     assert changed == replace(dev, first_check=replace(
-        dev.first_check, admit_true_but_harmless=False, admit_not_real=True, outage_fallback_model="model-b"))
+        dev.first_check, admit_true_but_harmless=True, admit_not_real=True, outage_fallback_model="model-b"))
     # The defaults leave the hash of the settings as it was before these existed.
     assert not {"admit_not_real", "outage_fallback_model"} & set(semantic_settings_view(dev)["settings"]["first_check"])
     assert semantic_settings_sha256(dev) != semantic_settings_sha256(changed)
@@ -446,6 +449,20 @@ def test_a_profile_sets_what_the_first_check_admits_and_its_second_model(tmp_pat
     copilot = _review(load_config(ROOT / "appsec-review.toml", profile="copilot-dev"))
     assert (copilot.models["first_check"].model, copilot.first_check.outage_fallback_model) == (
         "gemini-4-hydrogen", "claude-haiku-5.5")
+
+
+def test_a_profile_sets_the_batches_and_the_model_of_the_score_before_vetting(tmp_path) -> None:
+    from appsec_review.config import semantic_settings_sha256, semantic_settings_view
+
+    path = _checkout(tmp_path, profile_text=f"[jobs.{JOB}.settings.pre_vetting]\nbatch_size = 5\n"
+                                            "model_profile = 'planner'\n")
+    dev, changed = _review(load_config(path, profile="dev")), _review(load_config(path, profile="prod"))
+
+    assert (dev.pre_vetting.batch_size, dev.pre_vetting.model_profile) == (20, "first_check")
+    assert changed == replace(dev, pre_vetting=replace(dev.pre_vetting, batch_size=5, model_profile="planner"))
+    # The defaults leave the hash of the settings as it was before the score existed.
+    assert "pre_vetting" not in semantic_settings_view(dev)["settings"]
+    assert semantic_settings_sha256(dev) != semantic_settings_sha256(changed)
 
 
 @pytest.mark.parametrize("value,expected", [('"all"', "all"), ("1", 1), ("599", 599)])

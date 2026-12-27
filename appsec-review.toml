@@ -3824,24 +3824,28 @@ max_functions = 400
 max_files = 120
 max_leads = 60
 
-# First check (docs/operations/lead-severity-triage.md, review/lead_first_check.py). Every in-scope lead that
-# lead_admission, the KEV rule and the exploration reserve leave out gets one cheap look before it is set aside:
-# looks_real (admitted with the reason first_check_looks_real), true_but_harmless (admitted with the reason
-# first_check_true_but_harmless), does_not_look_real (stays out), or needs_more_context, which gets one second look
-# at more accepted source. A lead that stays undecided is admitted
+# First check (docs/operations/lead-severity-triage.md, review/lead_first_check.py). Every in-scope lead gets one cheap
+# look before the packages are built: does the report hold, and how bad is it if it is true. A lead rated below
+# job.vetting gets no package and keeps a row with its rating; a lead without a usable rating stays in. That goes for the
+# leads that lead_admission takes by severity too, but not for those of the KEV rule and the exploration reserve.
+# Among the leads they all leave out, looks_real is admitted with the reason first_check_looks_real, true_but_harmless
+# stays out unless it is rated at a vetted level or has no rating, does_not_look_real stays out, and needs_more_context
+# gets one second look at more accepted source. A lead that stays undecided is admitted
 # with the reason first_check_undecided, or first_check_no_source when it points at no source text. A failed or
 # missing answer is asked again in smaller batches and then recorded as unchecked, never as rejected. There is no
 # lead limit: the queue (KEV-listed, then severity) is worked through in batches until it is empty. The line bounds
 # limit one lead's evidence; a shortened excerpt is a named gap. The model is the profile "first_check".
-# admit_true_but_harmless = false keeps the harmless leads out, with that reason on record.
+# admit_true_but_harmless decides only where job.vetting holds every severity: true admits the harmless leads with the
+# reason first_check_true_but_harmless, false keeps them out with that reason on record.
 # admit_undecided = false keeps out the undecided leads whose own code was shown whole; undecided leads without
-# source, or with only a part of it, are always admitted. admit_not_real = true admits the does_not_look_real leads
-# too, with the reason first_check_does_not_look_real. enabled = false leaves all those leads out unseen, as before.
+# source, or with only a part of it, are always admitted. admit_not_real = true treats the does_not_look_real leads
+# like the others, with the reason first_check_does_not_look_real. enabled = false: no look and no rating, so
+# lead_admission alone decides.
 # outage_fallback_model answers the remaining leads when the profile's model cannot be reached any more; a refusal or
 # a rate limit is no outage. "" = none: the job stops, and a restart asks only for the leads without an answer.
 [jobs.job_inference_security_review.settings.first_check]
 enabled = true
-admit_true_but_harmless = true
+admit_true_but_harmless = false
 admit_undecided = true
 admit_not_real = false
 outage_fallback_model = ""
@@ -3850,6 +3854,14 @@ model_profile = "first_check"
 max_function_lines = 160
 max_excerpt_lines = 80
 max_context_lines = 400
+
+# Rating before vetting (review/pre_vetting.py). Every candidate issue of a review package gets one quick rating of how
+# bad it is if it is true, before refutation, verification and judgment. [vetting] severities decides which ratings are
+# vetted; an issue without a valid rating is vetted. One request holds up to batch_size issues of one package. The model
+# is the profile named here, and first_check.outage_fallback_model stands in when it cannot be reached.
+[jobs.job_inference_security_review.settings.pre_vetting]
+model_profile = "first_check"
+batch_size = 20
 
 [jobs.job_inference_security_review.settings.triage]
 enabled = true

@@ -487,6 +487,25 @@
       ],
       "tools": []
     },
+    "pre_vetting_scorer": {
+      "responsibility": "Rate how bad each candidate issue would be if it is true, before refutation, verification and judgment.",
+      "path": "pipeline/prompt-fragments/roles/pre_vetting_scorer.md",
+      "lens": "skeptical",
+      "output_schema": "pre-vetting-score-result",
+      "outputs": [],
+      "prohibited": [
+        "accept_claim",
+        "execute_code",
+        "override_score",
+        "propose_claim",
+        "read_target_guidance",
+        "refute_claim",
+        "request_unlisted_tool",
+        "set_claim_state",
+        "widen_scope"
+      ],
+      "tools": []
+    },
     "bounded_comparator": {
       "responsibility": "Compare one approved property and countercase against only the supplied source excerpts.",
       "path": "pipeline/prompt-fragments/roles/bounded_comparator.md",
@@ -918,6 +937,9 @@
       },
       "lead_first_check": {
         "path": "pipeline/guidance/tasks/inference-security-review/lead_first_check.md"
+      },
+      "pre_vetting_score": {
+        "path": "pipeline/guidance/tasks/inference-security-review/pre_vetting_score.md"
       },
       "compare_approved_question": {
         "path": "pipeline/guidance/tasks/inference-security-review/compare_approved_question.md"

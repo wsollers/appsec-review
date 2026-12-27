@@ -170,16 +170,20 @@ class TriageSettings:
 class FirstCheckSettings:
     """``settings.first_check``. Absent from a configuration means the first check is off.
 
-    There is deliberately no lead limit: the batches run until every left-out lead has an answer or a named cause
-    why it has none. The line bounds limit one lead's evidence, and a shortened excerpt is recorded.
+    There is deliberately no lead limit: the batches run until every lead has an answer or a named cause why it has
+    none. The line bounds limit one lead's evidence, and a shortened excerpt is recorded.
+
+    Where ``job.vetting`` leaves severities out, a lead's rating decides whether it gets the full review: at a vetted
+    level, or without a usable rating, it does. The three switches concern the answer to whether the report holds:
 
     ``admit_true_but_harmless`` sends the leads whose report holds without a visible effect to the full review. Off, they
-    stay out with that reason on record.
+    stay out with that reason on record. It decides only where every severity is vetted.
 
     ``admit_undecided`` concerns only the leads whose own code was shown whole and that the model still could not
     decide. Undecided leads without source text, or with only a part of it, are admitted in any case.
 
-    ``admit_not_real`` sends the leads whose evidence speaks against the report to the full review as well.
+    ``admit_not_real`` sends the leads whose evidence speaks against the report to the full review as well, by the same
+    rule for their rating.
 
     ``outage_fallback_model`` answers the remaining leads when the profile's model cannot be reached any more, with the
     profile's other values. Empty means none: the job stops then.
@@ -192,7 +196,7 @@ class FirstCheckSettings:
     max_excerpt_lines: int = 80    # window around the cited line when no function of that size is known
     max_context_lines: int = 400   # second look: lines of the function, and again for callees, callers and types
     admit_undecided: bool = True
-    admit_true_but_harmless: bool = True
+    admit_true_but_harmless: bool = False
     admit_not_real: bool = False
     outage_fallback_model: str = ""
 
@@ -229,5 +233,36 @@ class FirstCheckSettings:
             raise ValueError(f"{field}: {exc}") from exc
 
 
-__all__ = ["ASSESSABLE", "FirstCheckSettings", "MAX_REASON", "RULE_BASES", "RULE_TABLE_VERSION", "TriageRule",
+@dataclass(frozen=True, slots=True)
+class PreVettingSettings:
+    """``settings.pre_vetting``: the quick questions about a candidate before it is vetted (``review.pre_vetting``).
+
+    ``first_check.outage_fallback_model`` also stands in for this profile's model when it cannot be reached.
+    """
+
+    model_profile: str = "first_check"
+    batch_size: int = 20           # issues of one package in one request
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.model_profile, str) or not _PROFILE.fullmatch(self.model_profile):
+            raise ValueError("pre_vetting.model_profile is invalid")
+        if type(self.batch_size) is not int or not 1 <= self.batch_size <= 100:
+            raise ValueError("pre_vetting.batch_size must be an integer between 1 and 100")
+
+    @classmethod
+    def from_mapping(cls, value: object, field: str) -> "PreVettingSettings":
+        if value is None:
+            return cls()
+        if not isinstance(value, Mapping):
+            raise ValueError(f"{field} must be a table")
+        unknown = sorted(str(key) for key in set(value) - {item.name for item in fields(cls)})
+        if unknown:
+            raise ValueError(f"{field} has unknown settings: {', '.join(unknown)}")
+        try:
+            return cls(**value)
+        except ValueError as exc:
+            raise ValueError(f"{field}: {exc}") from exc
+
+
+__all__ = ["ASSESSABLE", "FirstCheckSettings", "MAX_REASON", "PreVettingSettings", "RULE_BASES", "RULE_TABLE_VERSION", "TriageRule",
            "TriageSettings", "scanner_key", "table_sha256"]

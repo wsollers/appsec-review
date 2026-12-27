@@ -683,11 +683,11 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
 
     # triage -------------------------------------------------------------------------------------
     def triage_leads(unit: UnitContext) -> Mapping[str, Any]:
-        """Audited severity for leads the scanner left unknown (``review/lead_triage.py``), then the first check of
-        every lead that admission would leave out (``review/lead_first_check.py``).
+        """Audited severity for leads the scanner left unknown (``review/lead_triage.py``), then the first check and
+        rating of every lead before it can get a package (``review/lead_first_check.py``).
 
-        An undecided lead stays unknown, a lead without an answer is recorded as unchecked and still reviewed, each
-        with a named gap. Only a first-check model that cannot be reached fails the job (``LeadCheckOutageError``),
+        An undecided lead stays unknown, a lead without an answer is recorded as such and still reviewed, each with a
+        named gap. Only a first-check model that cannot be reached fails the job (``LeadCheckOutageError``),
         before the reviews are paid for. ``lead_slots`` says how many reads and model calls either part may have in
         flight.
         """
@@ -734,7 +734,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 checked = first_check(unit, collection, document, core, turn)
                 document["first_check"] = checked.document
                 gaps.extend(checked.gaps)
-                unit.job.events.write("INFERENCE_REVIEW_LEADS_FIRST_CHECKED", **checked.document["counts"])
+                unit.job.events.write(
+                    "INFERENCE_REVIEW_LEADS_FIRST_CHECKED", **checked.document["counts"],
+                    critical_types_set_aside=checked.document["critical_types_set_aside"])
         finally:
             core.close()
         document.update(run_id=unit.job.run_id, manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"])
@@ -745,7 +747,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
 
     def first_check(unit: UnitContext, collection, document: Mapping[str, Any], core: RetrievalCore,
                     turn: Mapping[str, Any]):
-        """The first check over the leads that the package step's own admission would leave out."""
+        """The first check over all leads, with what the package step's own admission makes of them."""
         settings = _settings(unit)
         if document["enabled"]:
             assessed = assessments_from_document(document)
@@ -760,7 +762,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             secret_paths=secret_paths((*collection.leads, *(item.lead for item in collection.excluded))))
         return run_first_check(collection.leads, admitted, settings=settings.first_check,
                                profile=settings.models[settings.first_check.model_profile], sources=sources,
-                               guidance=guidance, **turn)
+                               guidance=guidance, vetting=unit.job.config.vetting,
+                               on_estimate=lambda estimate: unit.job.events.write(
+                                   "INFERENCE_REVIEW_FIRST_CHECK_ESTIMATED", **estimate), **turn)
 
     def triaged_collection(unit: UnitContext, scope: AcceptedScope):
         """The lead collection with the triage step's assessed severities (the scanner's own when triage is off) and

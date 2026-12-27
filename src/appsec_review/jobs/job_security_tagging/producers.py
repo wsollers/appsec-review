@@ -28,6 +28,7 @@ from appsec_review.retrieval import EntityKind, LogicalIdentity, SourceLocation
 from appsec_review.retrieval.core import resolve_accepted_manifest
 from appsec_review.retrieval.index import load_verified_manifest
 from appsec_review.retrieval.model import LOCATION_SCHEMA, normalize_relative_path
+from appsec_review.retrieval.rule_tags import cert_rules, cwe_candidates, property_cwes
 from appsec_review.retrieval.source_resolution import read_source_bytes, source_native
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.storage import canonical_json, file_sha256
@@ -36,7 +37,7 @@ from appsec_review.swift_policy import SWIFT_KNOWN_GAP, is_swift_language, is_sw
 from .behavior import SelectionCards
 from .privacy_accessors import ReadSite, _classified_pii_read, read_assignments, servlet_call
 from .taxonomy import (
-    CapabilityRules, TaxonomyError, Vocabulary, assignment, merge_assignments, normalize_cert, normalize_cwe, segment,
+    CapabilityRules, TaxonomyError, Vocabulary, assignment, merge_assignments, segment,
 )
 
 
@@ -745,78 +746,17 @@ def _producer_matches(patterns: tuple[str, ...], key: str) -> bool:
                for pattern in patterns)
 
 
-def _parse_cwe_candidate(value: Any, *, allow_bare_int: bool = False) -> list[str]:
-    if isinstance(value, bool) or value is None:
-        return []
-    if isinstance(value, int):
-        tag = normalize_cwe(f"CWE-{value}") if value > 0 else None
-        return [tag] if tag else []
-    if isinstance(value, Mapping):
-        return _parse_cwe_candidate(value.get("id") or value.get("cwe_id") or value.get("cwe"), allow_bare_int=True)
-    if isinstance(value, (list, tuple, set)):
-        found: list[str] = []
-        for item in value:
-            found.extend(_parse_cwe_candidate(item, allow_bare_int=allow_bare_int))
-        return found
-    if not isinstance(value, str):
-        return []
-    text = value.strip()
-    if not text:
-        return []
-    if allow_bare_int and text.isdigit() and int(text) > 0:
-        tag = normalize_cwe(f"CWE-{int(text)}")
-        return [tag] if tag else []
-    lowered = text.lower()
-    if lowered.startswith(("external/cwe/", "cwe")):
-        direct = normalize_cwe(text)
-        if direct is not None:
-            return [direct]
-        if re.match(r"(?i)^cwe-\d+\s*:", text):
-            prefixed = normalize_cwe(text.split(":", 1)[0])
-            if prefixed is not None:
-                return [prefixed]
-    return []
-
-
 def _sarif_cwe_tags(payload: Mapping[str, Any]) -> list[str]:
-    tags: list[str] = []
-    for container in (payload.get("rule"), payload):
-        properties = container.get("properties") if isinstance(container, Mapping) else None
-        if isinstance(properties, Mapping):
-            tags.extend(_parse_cwe_candidate(properties.get("tags")))
-            tags.extend(_parse_cwe_candidate(properties.get("cwe"), allow_bare_int=True))
+    tags = list(property_cwes(payload))
     rule_mapping = payload.get("rule_mapping")
     if isinstance(rule_mapping, Mapping):
-        tags.extend(_parse_cwe_candidate(rule_mapping.get("cwe"), allow_bare_int=True))
-    tags.extend(_parse_cwe_candidate(payload.get("cwe_family"), allow_bare_int=True))
+        tags.extend(cwe_candidates(rule_mapping.get("cwe"), allow_bare_int=True))
+    tags.extend(cwe_candidates(payload.get("cwe_family"), allow_bare_int=True))
     for key in ("cwe", "cwe_id", "cwe_ids", "cwes"):
-        tags.extend(_parse_cwe_candidate(payload.get(key), allow_bare_int=True))
+        tags.extend(cwe_candidates(payload.get(key), allow_bare_int=True))
     advisory = payload.get("advisory")
     if isinstance(advisory, Mapping):
-        tags.extend(_parse_cwe_candidate(advisory.get("cwes") or advisory.get("cwe"), allow_bare_int=True))
-    return sorted(set(tags))
-
-
-def _cert_tags(row: Row, rule_id: str) -> list[str]:
-    tags: list[str] = []
-    direct = normalize_cert(rule_id)
-    if direct is not None:
-        tags.append(direct)
-    if "cert" in rule_id.lower():
-        for part in re.split(r"[./:]+", rule_id):
-            candidate = normalize_cert(part)
-            if candidate is not None:
-                tags.append(candidate)
-    rule_mapping = row.payload.get("rule_mapping")
-    if isinstance(rule_mapping, Mapping):
-        for field_name in ("cert", "cert_also"):
-            raw = rule_mapping.get(field_name)
-            items = raw if isinstance(raw, (list, tuple, set)) else ([raw] if raw is not None else [])
-            for item in items:
-                if isinstance(item, str):
-                    candidate = normalize_cert(item)
-                    if candidate is not None:
-                        tags.append(candidate)
+        tags.extend(cwe_candidates(advisory.get("cwes") or advisory.get("cwe"), allow_bare_int=True))
     return sorted(set(tags))
 
 
@@ -850,7 +790,7 @@ def _extract(kind: str, row: Row, rule_id: str, rules: CapabilityRules,
     if kind == "sarif-rule-cwe-tags":
         return [(tag, "reported", kind) for tag in _sarif_cwe_tags(row.payload)]
     if kind == "cert-rule-id":
-        return [(tag, "reported", kind) for tag in _cert_tags(row, rule_id)]
+        return [(tag, "reported", kind) for tag in cert_rules(row.payload, rule_id)]
     if kind == "advisory-severity":
         return [(f"vuln:severity:{_advisory_severity(row.payload)}", "reported", kind)]
     if kind == "advisory-metadata":

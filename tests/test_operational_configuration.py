@@ -377,9 +377,10 @@ def test_a_run_frozen_without_the_first_check_continues_with_it_and_can_switch_i
     assert {(item["job_id"], item["category"]) for item in changes} == {("job_inference_security_review", "coverage")}
     assert any("first_check" in item["path"] and "enabled" in item["path"] for item in changes)
 
-    # A run frozen before these existed behaves like their defaults; only another value is a change.
-    for name, value in (("admit_true_but_harmless", False), ("admit_not_real", True),
-                        ("outage_fallback_model", "claude-haiku-5.5")):
+    # A run frozen before these existed behaves like their first defaults; only another value is a change.
+    for name, first, value in (("admit_true_but_harmless", True, False), ("admit_not_real", False, True),
+                               ("outage_fallback_model", "", "claude-haiku-5.5")):
+        after["jobs"]["job_inference_security_review"]["settings"]["first_check"][name] = first
         earlier, changed = deepcopy(after), deepcopy(after)
         del earlier["jobs"]["job_inference_security_review"]["settings"]["first_check"][name]
         assert operational_changes(earlier, after) == []
@@ -393,6 +394,22 @@ def test_a_run_frozen_without_the_first_check_continues_with_it_and_can_switch_i
     model = switched["jobs"]["job_inference_security_review"]["settings"]["models"]["first_check"]
     model["model"] = "gemini-4-hydrogen"
     assert [item["category"] for item in operational_changes(after, switched)] == ["coverage"]
+
+
+def test_a_run_frozen_without_the_score_before_vetting_continues_and_can_change_it():
+    from pathlib import Path
+
+    after = json.loads(load_config(Path(__file__).resolve().parents[1] / "appsec-review.toml").resolved_json)
+    before = deepcopy(after)
+    assert before["jobs"]["job_inference_security_review"]["settings"].pop("pre_vetting")
+    assert operational_changes(before, after) == []
+
+    for name, value in (("batch_size", 10), ("model_profile", "planner")):
+        changed = deepcopy(after)
+        changed["jobs"]["job_inference_security_review"]["settings"]["pre_vetting"][name] = value
+        for frozen in (before, after):
+            assert ("coverage", name) in {
+                (item["category"], item["path"][-1]) for item in operational_changes(frozen, changed)}
 
 
 def test_all_other_new_job_tunables_load_and_validate_ranges():

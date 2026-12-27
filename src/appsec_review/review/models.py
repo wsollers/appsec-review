@@ -31,6 +31,7 @@ class Role(StrEnum):
     COMPLETENESS_REVIEWER = "completeness_reviewer"
     LEAD_TRIAGER = "lead_triager"                # review.lead_triage: assigns a lead's priority severity only
     LEAD_FIRST_CHECKER = "lead_first_checker"    # guidance only: review.lead_first_check calls as LEAD_TRIAGER
+    PRE_VETTING_SCORER = "pre_vetting_scorer"    # review.pre_vetting: how bad a candidate is if it is true
     ADJUDICATION_JUDGE = "adjudication_judge"   # decides which side of a claim is correct; never sets a state
     HUNT_PLANNER = "hunt_planner"               # review.hunt_plan: partitions the attack surface into hunt areas
     BOUNDED_COMPARATOR = "bounded_comparator"   # fixed-question comparison, never claim or verifier credit

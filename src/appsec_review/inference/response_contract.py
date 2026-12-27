@@ -730,7 +730,7 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
 
-    # 3b. First check of left-out leads
+    # 3b. First check of scanner leads
     if schema == "appsec-review/lead-first-check-result/1":
         enums = _load_schema_enums("inference-security-review/lead-first-check-result.schema.json")
         expected_format = {
@@ -742,7 +742,10 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
                     "lead_id": "L1",
                     "answer": "looks_real",
                     "evidence": ["O1", "S1"],
+                    "lines": ["S1:41"],
                     "reason": "<one plain sentence>",
+                    "severity": "medium",
+                    "ceiling": None,
                 }],
             },
         }
@@ -751,6 +754,34 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
             "`evidence` MUST hold at least one label, and only labels of that same finding: `O1`, the labels in its `sources`, `A1` when it has an `artifact_context`, or `R1` when it has an `evidence_record`.",
             "`looks_real` needs a plausible effect on security or stability; a true remark without one is `true_but_harmless`.",
             "An open question is `needs_more_context`, never `does_not_look_real`.",
+            "`severity` says how bad the report is if it is true, whatever the answer; it is `null` only for `needs_more_context`.",
+            "`lines` names shown lines of that finding's own `sources`; it is empty only for a finding without `sources` or for `needs_more_context`.",
+        )
+        return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
+
+    # 3c. Quick rating of candidate issues before they are vetted
+    if schema == "appsec-review/pre-vetting-score-result/1":
+        enums = _load_schema_enums("inference-security-review/pre-vetting-score-result.schema.json")
+        expected_format = {
+            "required": ["schema", "items"],
+            "additionalProperties": False,
+            "skeleton": {
+                "schema": schema,
+                "items": [{
+                    "issue_id": "I1",
+                    "lines": ["S1:41"],
+                    "reason": "<one plain sentence: what the attacker gets>",
+                    "severity": "medium",
+                    "ceiling": None,
+                    "depends_on": None,
+                }],
+            },
+        }
+        invariants = (
+            "Exact `issue_id` bijection: `items` MUST contain one entry per supplied `issue_id` in `issues`, with no duplicates and no missing issues.",
+            "`lines` names shown lines of that issue's own `sources`; it is empty only for an issue without `sources`.",
+            "`severity` says how bad the issue is if it is true; a doubt about its truth never lowers it.",
+            "`ceiling` and `depends_on` are both `null` for a single rating, or both set: `ceiling` above `severity`, and `depends_on` the unshown fact that decides.",
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
 

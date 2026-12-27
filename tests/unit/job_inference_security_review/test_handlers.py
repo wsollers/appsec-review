@@ -464,6 +464,7 @@ def test_first_check_admits_what_looks_real_and_records_the_rest(_index_template
         asked.extend(request.task_input["findings"])
         return ModelResult({"schema": FIRST_CHECK_RESULT, "items": [
             {"lead_id": finding["lead_id"], "evidence": ["O1"], "reason": "Judged from the observation.",
+             "severity": "high", "ceiling": None, "lines": [],
              "answer": "looks_real" if finding["lead_id"] == ids["sast_medium"] else "does_not_look_real"}
             for finding in request.task_input["findings"] if finding["lead_id"] != ids["sast_unknown"]]})
 
@@ -482,8 +483,10 @@ def test_first_check_admits_what_looks_real_and_records_the_rest(_index_template
 
     assert ids["sast_low"] in excluded and set(rows) == set(admission) - excluded
     assert not {finding["lead_id"] for finding in asked} & excluded
-    assert {finding["lead_id"] for finding in asked} == {
-        lead_id for lead_id, row in rows.items() if row["state"] != "admitted_without_check"}
+    # Admitted leads are asked about, too, unless a published CVSS score rates them.
+    by_cvss = {lead_id for lead_id, row in rows.items()
+               if row["state"] == "admitted_rated" and row["score"]["basis"] == "cvss"}
+    assert by_cvss and {finding["lead_id"] for finding in asked} == set(rows) - by_cvss
     # The scanner's medium keeps its severity and gets a package for the check's reason alone.
     medium = admission[ids["sast_medium"]]
     assert (medium["status"], medium["reasons"], medium["reported_severity"], medium["assessed_severity"]) == (

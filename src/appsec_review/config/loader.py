@@ -1236,14 +1236,19 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
         settings = table(
             job["settings"],
             f"{field}.settings",
-            {"models", "roles", "budgets", "lanes", "teams", "rounds", "first_check", "red_output", "retry",
-             "verification"},
+            {"models", "roles", "budgets", "lanes", "teams", "rounds", "first_check", "pre_vetting", "red_output",
+             "retry", "verification"},
         )
         if "first_check" in settings:
             from appsec_review.review.lead_triage_settings import FirstCheckSettings
             section = table(settings["first_check"], f"{field}.settings.first_check")
             FirstCheckSettings.from_mapping({"enabled": True, **section}, f"configuration profile {field}.settings.first_check")
             keys += [f"{field}.settings.first_check.{key}" for key in section]
+        if "pre_vetting" in settings:
+            from appsec_review.review.lead_triage_settings import PreVettingSettings
+            section = table(settings["pre_vetting"], f"{field}.settings.pre_vetting")
+            PreVettingSettings.from_mapping(section, f"configuration profile {field}.settings.pre_vetting")
+            keys += [f"{field}.settings.pre_vetting.{key}" for key in section]
         if "retry" in settings:
             keys += typed(
                 settings["retry"],
@@ -1401,7 +1406,7 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
                 roles.setdefault(name, {}).update(values)
             continue
         review = ("jobs", job_id, "settings")
-        for section in ("lanes", "teams", "rounds", "first_check", "red_output", "retry", "verification"):
+        for section in ("lanes", "teams", "rounds", "first_check", "pre_vetting", "red_output", "retry", "verification"):
             if section in settings:
                 base_table((*review, section)).update(settings[section])
         for name, values in settings.get("models", {}).items():
