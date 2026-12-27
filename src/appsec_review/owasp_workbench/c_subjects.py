@@ -305,6 +305,12 @@ def scan(text: str) -> CScan:
     return CScan(tuple(functions), tuple(dict.fromkeys(gaps)))
 
 
+@lru_cache(maxsize=1024)
+def scan_excerpt(text: str) -> CScan:
+    """``scan`` for a bounded excerpt: every control row of a component reads the same excerpts."""
+    return scan(text)
+
+
 def _scan_region(text: str, blanked: str, start: int, end: int, out: list[CFunction], gaps: list[str],
                  *, nested: bool, owner: str = "") -> None:
     head_start = start

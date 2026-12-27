@@ -492,6 +492,12 @@ max_sinks_per_package = 1000
 max_guards_per_package = 2000
 max_findings_per_package = 2000
 max_dependencies_per_package = 2000
+
+[jobs.job_owasp_control_assessment.settings]
+max_discovery_bytes = 67108864
+max_discovery_files = 200000
+max_evidence_per_component = 240
+max_tag_records = 1000000
 """
 
 
@@ -507,6 +513,7 @@ def test_local_exclusions_raise_late_job_limits_as_a_same_run_change(tmp_path: P
 
     for job_id, body in (("job_threat_model_generation", "enabled = false"),
                          ("job_review_package_assembly", "max_sinks_per_package = 0"),
+                         ("job_owasp_control_assessment", "max_turns = 2"),
                          ("job_review_data_indexing", "fts_max_records = true")):
         layer.write_text(f"[jobs.{job_id}.settings]\n{body}\n", encoding="utf-8")
         with pytest.raises(ValueError, match=job_id):
