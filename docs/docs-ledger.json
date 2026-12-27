@@ -828,6 +828,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "architecture",
+      "path": "docs/architecture/reachability-core.md",
+      "reason": "Contract of the reachability core: answers, edge kinds, program store and gaps, checked against the code by its tests.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "architecture",
       "path": "docs/architecture/red-discovery-output.md",
       "reason": "Retain the source-reconciled current documentation at the docs/docs-sync.json boundary; historical decisions and validation limits remain unchanged.",
       "subsystem": "review inference and guidance"
