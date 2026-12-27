@@ -8,7 +8,7 @@ import pytest
 from appsec_review.graph import contract as c
 from appsec_review.graph.crosscheck import (
     METHOD_AST_NAME, METHOD_CLANGD_SPAN, METHOD_IR_NAME, METHOD_TREE_SITTER_NAME, METHOD_TREE_SITTER_SPAN,
-    CrossCheckInputs, SecondaryShard, SourceFile, cross_check, link_symbols, read_secondary,
+    CrossCheckInputs, SecondaryShard, SharedSyntaxCalls, SourceFile, cross_check, link_symbols, read_secondary,
 )
 from appsec_review.indexing.store import ShardSet
 from appsec_review.retrieval import EntityKind, EntityRecord, IndexBuilder, LogicalIdentity
@@ -496,3 +496,51 @@ def test_syntax_shards_are_not_read_when_no_call_has_an_exact_span(tmp_path, mon
     assert result.summary["gaps"] == []
     assert {_producer(fact, "tree-sitter")["detail"] for fact in result.facts} <= {"the fact has no exact call span"}
     assert {fact.payload["cross_check"]["state"] for fact in result.facts} <= {"not_covered"}
+
+
+def test_scopes_sharing_a_syntax_shard_read_its_calls_once_and_get_the_results_of_a_direct_read(
+        tmp_path, monkeypatch) -> None:
+    fixture = build_secondary(tmp_path)
+    fixture.sources["src/\u00e4.c"] = fixture.sources["src/io.c"]
+    builder = IndexBuilder(tmp_path / "mixed.sqlite", name="analysis", fingerprint="f" * 64,
+                           target_snapshot=SNAPSHOT, shard_id="mixed")
+    spans = [("src/net.c", "helper(b)", "helper"), ("src/net.c", "helper(n)", "h\u00e9lper"),
+             ("src/net.c", "other(a)", None), ("src/\u00e4.c", "read(0, buf, sizeof buf)", "read"),
+             ("src/io.c", "read(0, buf, sizeof buf)", "read")]
+    for ordinal, (path, needle, written) in enumerate(spans):
+        syntax = {"category": "call_expression", "written_name": written, "enclosing_definition": None}
+        builder.add_entity(EntityRecord(
+            LogicalIdentity.derive(EntityKind.AST_NODE, SNAPSHOT, {"ordinal": ordinal}), str(ordinal),
+            "call_expression", "", {"syntax": syntax, "note": ordinal}, fixture.location(path, needle)))
+    builder.build()
+    shard = {"name": "analysis", "shard_id": "mixed", "sha256": "e" * 64, "relative_path": "mixed.sqlite"}
+    shard_set = ShardSet(tmp_path, [shard])
+    # Two databases of one source tree: the second one also holds a file the first one does not.
+    scopes = [({**SCOPE, "scope_id": "codeql-a"}, ("src/net.c",)),
+              ({**SCOPE, "scope_id": "codeql-b"}, ("src/net.c", "src/\u00e4.c"))]
+    facts = [*_facts(fixture).values(), fixture.call("memcpy", "process", "memcpy(out, buf, k)", path="src/\u00e4.c",
+                                                     dispatch="external_undefined", callee_symbol=None)]
+
+    def run(shared=None):
+        return [cross_check([fact for fact in facts if fact.location.path in paths], CrossCheckInputs(tree_sitter=(
+            read_secondary(shard_set, shard, c.Producer.TREE_SITTER, shared=shared),)), target_snapshot=SNAPSHOT,
+            scope=scope, sources={path: fixture.sources[path] for path in paths}) for scope, paths in scopes]
+
+    direct = run()
+    opened = []
+    monkeypatch.setattr(ShardSet, "_open_shard", lambda self, item, _open=ShardSet._open_shard: (
+        opened.append(item["shard_id"]), _open(self, item))[1])
+    with SharedSyntaxCalls(tmp_path, {path for _, paths in scopes for path in paths}) as shared:
+        assert run(shared) == direct
+        # One read of the calls for both scopes, and one look at the located paths for each.
+        assert opened == ["mixed"] * 3
+        with pytest.raises(ValueError, match="outside the files"):
+            list(shared.rows(read_secondary(shard_set, shard, c.Producer.TREE_SITTER).entities, {"src/io.c"}))
+    assert not list(tmp_path.glob("syntax-calls-*"))
+
+    # The same missing call is one fact per scope, under its own identity, and no relation crosses the scopes.
+    only = [{fact.identity.value for fact in result.facts} - {fact.identity.value for fact in facts}
+            for result in direct]
+    assert [len(item) for item in only] == [1, 2] and not only[0] & only[1]
+    ends = [{end for r in result.relations for end in (r.source_id, r.target_id)} for result in direct]
+    assert not ends[0] & only[1] and not ends[1] & only[0]
