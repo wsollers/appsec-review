@@ -215,19 +215,28 @@ class _SetAside:
 
 
 def _set_aside(gate: Iterable[IssueRecord], claims: Mapping[str, Any],
-               ) -> tuple[dict[str, _SetAside], dict[str, _SetAside]]:
-    """What was set aside by lead and by lead package; a lead with an issue that goes on isn't set aside."""
+               ) -> tuple[dict[str, _SetAside], dict[str, _SetAside], dict[str, set[str]]]:
+    """What was set aside by lead and by lead package; a lead with an issue that goes on isn't set aside.
+
+    Two packages can propose the same claim. If one set it aside and the other vetted it, the last dictionary links
+    the first package to it.
+    """
     by_lead, by_package, going_on = dict[str, _SetAside](), dict[str, _SetAside](), set[str]()
+    vetted_elsewhere: dict[str, set[str]] = {}
     for record in gate:
         leads = (record.issue_id,) if record.is_lead else record.leads
+        packages = {item["package_id"] for item in record.proposals
+                    if item["lane"] == "lead" and item["outcome"] != Outcome.PASSED} - {""}
         if record.outcome is Outcome.PASSED or record.issue_id in claims:
             going_on.update(leads)
+            for package in packages:
+                vetted_elsewhere.setdefault(package, set()).add(record.issue_id)
             continue
         for lead in leads:
             by_lead.setdefault(lead, _SetAside()).add(record)
-        for package in {item["package_id"] for item in record.proposals if item["lane"] == "lead"} - {""}:
+        for package in packages:
             by_package.setdefault(package, _SetAside()).add(record)
-    return {lead: item for lead, item in by_lead.items() if lead not in going_on}, by_package
+    return {lead: item for lead, item in by_lead.items() if lead not in going_on}, by_package, vetted_elsewhere
 
 
 def build_sast_alert_accounting(
@@ -495,7 +504,7 @@ def build_sast_alert_accounting(
     claims_map = proj_info[0] if proj_info is not None else {}
     cell_packages = proj_info[1] if proj_info is not None else {}
     claims_by_pkg = _claims_by_package(lane_doc, claims_map, cell_packages)
-    set_aside_leads, set_aside_packages = _set_aside(gate, claims_map)
+    set_aside_leads, set_aside_packages, vetted_elsewhere = _set_aside(gate, claims_map)
 
     manifest_lane_a_passed = (
         lane_doc is None
@@ -600,7 +609,8 @@ def build_sast_alert_accounting(
         raw_linked: set[str] = set()
         if set_aside is None and outcome == "proposal":
             package_set_aside = set_aside_packages.get(pkg_id, _SetAside())
-            raw_linked = claims_by_pkg.get(pkg_id, set()) - package_set_aside.claim_ids
+            raw_linked = (claims_by_pkg.get(pkg_id, set()) | vetted_elsewhere.get(pkg_id, set())
+                          ) - package_set_aside.claim_ids
             if not raw_linked and package_set_aside.claim_ids:
                 set_aside = package_set_aside
         if set_aside:

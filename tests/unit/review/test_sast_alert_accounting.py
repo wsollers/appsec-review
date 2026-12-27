@@ -570,6 +570,30 @@ def test_an_alert_that_the_issue_gate_set_aside_is_neither_complete_nor_lost(tmp
     assert (doc["eligible_total"], doc["complete_total"], doc["set_aside_total"], doc["incomplete_total"]) == (5, 1, 3, 1)
 
 
+def test_an_alert_whose_claim_another_package_vetted_is_linked_to_that_claim(tmp_path: Path) -> None:
+    """Two packages propose the same claim, but only one of them has it rated high enough."""
+    low, vetting = _pkg_id(1), _pkg_id(2)
+    IssueGateWriter(tmp_path, "lead").add(gate_record("shared", package_id=low, rating=lead_record("x").rating))
+    IssueGateWriter(tmp_path, "hunt").add(gate_record("shared", lane="hunt", package_id=vetting))
+    merge_records(tmp_path, tmp_path / "out", vetting=HIGH_AND_ABOVE)
+
+    def alert(state: str) -> dict[str, Any]:
+        doc = build_sast_alert_accounting(
+            manifest={"admission": [{"lead_id": lead_id("low"), "scanner": "semgrep", "rule_id": "rule.sec",
+                                     "status": "admitted", "lead_family": "source_sast"}]},
+            lane_doc={"lead_accounting": {low: {lead_id("low"): "proposal"}}, "proposals": {}},
+            projection_doc={"claims": [{"claim_id": claim_id("shared"), "lane": "hunt", "package_id": vetting,
+                                        "state": state, "duplicate_of": None, "origin_cell_ids": []}], "cells": {}},
+            gate=read_records(tmp_path / "out" / RECORDS_FILE))
+        assert doc["unaccounted_total"] == 0
+        return doc["alerts"][0]
+
+    confirmed, contradicted = alert("confirmed"), alert("contradicted")
+    assert confirmed["disposition"] == contradicted["disposition"] == "claim"
+    assert confirmed["claim_ids"] == [claim_id("shared")] and confirmed["final_claim_states"] == ["confirmed"]
+    assert contradicted["suppression_or_rationale"] == "dismissed:contradicted"
+
+
 def test_triage_reduction_metrics_populates_sast_alert_summary(tmp_path: Path) -> None:
     unavail = unavailable_section(["review_handoff_unavailable"])
     assert unavail["sast_alert_summary"] is None
