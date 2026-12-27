@@ -157,6 +157,8 @@ wait for each other.
   caller's own limit (debug symbol layouts); the caller waits for that limit plus a minute. Waiting for a
   worker is recorded separately (`worker_wait_ms`) and ends early when `stopping()` says so or the core is
   closed.
+  Opening the shared helper has 24 hours: a shard of tens of GB may be read once in full. A helper that
+  is not ready by then is ended and the job reports it.
 - **Failures.** A worker that dies is replaced and its lookup runs once more. If that one dies as well,
   the answer has status `timeout` and the gap `lookup unanswered: ...`, never an empty `ok`. A worker that
   overruns its limit by more than a minute is ended and its lookup counts as unanswered. A helper that dies

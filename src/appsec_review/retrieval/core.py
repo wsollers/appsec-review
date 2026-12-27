@@ -68,6 +68,7 @@ _RUN_ID = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{4}$")
 _WORD = re.compile(r"[\w.$:/@+-]+", re.UNICODE)
 _LOGICAL_IDENTITY_RE = re.compile(r"^asr:([a-z][a-z0-9_]*):([0-9a-f]{64})$")
 MAX_POOLED_SHARDS_PER_THREAD = 16
+OPEN_LIMIT_S = 24 * 3600.0  # For reading or hashing whole shards of tens of GB on a busy disk.
 _MAPPED_SHARD_BYTES = 0x7FFF0000  # The most SQLite maps of one file.
 _EAGER_ROUTE_CACHE_MAX_ROWS = 4_096
 _ACTIVE_MCP: ContextVar[Mapping[str, str] | None] = ContextVar("active_appsec_mcp", default=None)
@@ -1234,7 +1235,7 @@ class RetrievalCore:
         from appsec_review.graph.contract import GRAPH_INDEX
         from appsec_review.retrieval.graph import prepare_unresolved_sites
 
-        deadline = self.clock() + 24 * 3600.0
+        deadline = self.clock() + OPEN_LIMIT_S
         for name in self.indexes:
             for shard in dict.__getitem__(self.indexes, name):
                 with self._routed_read(shard, deadline) as (facts, _):
@@ -1276,7 +1277,7 @@ class RetrievalCore:
             if not path.is_file():
                 return
             try:
-                with self._routed_read(shard, self.clock() + 3600.0, counts=True):
+                with self._routed_read(shard, self.clock() + OPEN_LIMIT_S, counts=True):
                     pass
             finally:
                 if workers > 1:

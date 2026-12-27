@@ -20,7 +20,7 @@ from appsec_review.retrieval import RetrievalCore, RetrievalLimits, workers
 from appsec_review.retrieval.core import RetrievalGap, resolve_accepted_manifest
 from appsec_review.retrieval.workers import LookupUnanswered, WorkerRetrievalCore, open_worker_core
 from tests.lookup_worker_fakes import (
-    broken_core, connected_core, debug_core, dying_core, restless_core, threaded_core,
+    broken_core, connected_core, debug_core, dying_core, restless_core, stuck_core, threaded_core,
 )
 from tests.test_retrieval_code_graph import RUN_ID, build_graph_run
 
@@ -233,6 +233,15 @@ def _answering_in_time(pool: workers.LookupWorkers, monkeypatch: pytest.MonkeyPa
         return start()
 
     return start_helper
+
+
+def test_a_helper_that_never_finishes_opening_is_ended(run, monkeypatch):
+    monkeypatch.setattr(workers, "OPEN_LIMIT_S", 0.2)
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="not ready after 0 s"):
+        with opened(run, stuck_core):
+            pass
+    assert time.monotonic() - started < 8
 
 
 def test_equal_views_share_the_helper_until_the_last_core_is_closed(run):
