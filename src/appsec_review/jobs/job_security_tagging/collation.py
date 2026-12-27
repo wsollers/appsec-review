@@ -31,7 +31,7 @@ from appsec_review.storage import canonical_json
 from .producers import AcceptedIndexes, Row, Scope, _evidence
 from .taxonomy import (
     COLLATION_NAMESPACES, FACET_NAMESPACES, TARGET_NAMESPACE, CapabilityRules, Vocabulary, assignment,
-    merge_assignments, split_tag,
+    merge_assignments, split_tag, subject_components,
 )
 
 
@@ -184,13 +184,17 @@ class _Collector:
                     self.skipped[disposition] += 1
                     continue
                 subjects = self.scope.subjects("source_file", row.identity, path)
-                components = tuple(sorted(subject["component_id"] for subject in subjects
-                                          if subject.get("component_id")))
-                if components and any(per_component[cid] >= self.settings.max_files_per_component
-                                      for cid in components):
+                owners = self.scope.ownership(path).component_ids
+                components = tuple(cid for cid in owners
+                                   if per_component[cid] < self.settings.max_files_per_component)
+                if components != owners:
+                    # A full component drops the file only for itself, never for its other owners.
                     self.gaps.append(f"collation:file_bound: {path}: max_files_per_component "
                                      f"{self.settings.max_files_per_component} reached")
-                    continue
+                    if not components:
+                        continue
+                    subjects = [subject for subject in subjects
+                                if subject.get("component_id") is None or subject["component_id"] in components]
                 for cid in components:
                     per_component[cid] += 1
                 language = row.payload.get("language")
@@ -220,10 +224,11 @@ class _Collector:
             elif kind == "component" and cid in eligible:
                 if subject.get("logical_id") == self.scope.component_subject(cid)["logical_id"]:
                     self.component_inputs[cid].append(record)
-            elif kind == "tool_observation" and record.get("basis") == "declared" and cid in eligible:
+            elif kind == "tool_observation" and record.get("basis") == "declared" and isinstance(path, str):
                 # A package capability (declared through a manifest or SBOM entry) is a component fact.
-                if isinstance(path, str) and cid in self.scope.ownership(path).component_ids:
-                    self.component_inputs[cid].append(record)
+                for owner in subject_components(subject):
+                    if owner in eligible and owner in self.scope.ownership(path).component_ids:
+                        self.component_inputs[owner].append(record)
 
     # Lexical and path facts -----------------------------------------------------------------------
     def _language_tag(self, file: _File) -> str | None:

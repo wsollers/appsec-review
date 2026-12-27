@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from dataclasses import asdict, replace
 import hashlib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
 from appsec_review.graph.contract import AUTHORITY, GRAPH_FACT_SCHEMA, admissibility, fact_identity
+from appsec_review.jobs.cataloging import LANGUAGES, manifest_ecosystem
 from appsec_review.jobs.job_security_tagging.job import _taxonomy
-from appsec_review.jobs.job_security_tagging.producers import Row, Scope
+from appsec_review.jobs.job_security_tagging.producers import Row, Scope, read_project_sources
 from appsec_review.retrieval import EntityKind, LogicalIdentity, SourceLocation
 from appsec_review.runtime import UnitContext
 from appsec_review.storage import file_sha256
@@ -106,6 +107,55 @@ class CannedIndexes:
         if isinstance(self.data, dict):
             return self.data[location["path"]]
         return self.data
+
+
+def msbuild(*items):
+    """One project file that compiles ``items``."""
+    return "<Project>" + "".join(f'<ClCompile Include="{item}" />' for item in items) + "</Project>"
+
+
+def product(files, manifests, *, unreadable=(), extra=(), **scope_fields):
+    """Accepted sources and cataloged components, with ownership read by the real project-list reader.
+
+    ``files`` maps path to text; ``manifests`` maps component id to its manifest path.
+    """
+    data = {path: text.encode() if isinstance(text, str) else text for path, text in files.items()}
+    sources = []
+    for path, raw in data.items():
+        sha = hashlib.sha256(raw).hexdigest()
+        sources.append(Row(LogicalIdentity.derive(EntityKind.SOURCE_FILE, SNAPSHOT, {"path": path}).value,
+                           "source_file", path, PurePosixPath(path).name,
+                           {"language": LANGUAGES.get(PurePosixPath(path).suffix.lower()), "path": path}, {
+                               "path": path, "file_sha256": sha, "start_byte": 0, "end_byte": len(raw),
+                               "start_line": 1, "end_line": max(1, raw.count(b"\n")), "start_column": 1,
+                               "end_column": 1, "target_snapshot": SNAPSHOT, "mapping_method": "fixture-exact",
+                               "confidence": 1.0}))
+    components, rows = [], []
+    for name, manifest in manifests.items():
+        logical = LogicalIdentity.derive(EntityKind.COMPONENT, SNAPSHOT, {"component": name}).value
+        root = PurePosixPath(manifest).parent.as_posix()
+        components.append({"component_id": name, "logical_id": logical, "root": root, "manifest": manifest,
+                           "ecosystem": manifest_ecosystem(manifest)})
+        rows.append(Row(logical, "component", name, name, {
+            "component_id": name, "root": root, "manifest": manifest,
+            "manifest_sha256": hashlib.sha256(data[manifest]).hexdigest()}, None))
+    for path in unreadable:
+        data[path] = OSError("no such file")
+    indexes = ProductIndexes(groups=[(shard("components", "default", "e"), rows),
+                                     (shard("source", "default", "b"), sources), *extra], data=data)
+    folders = replace(scope(components), **scope_fields)
+    listing, gaps = read_project_sources(indexes, folders, 1000)
+    return indexes, replace(folders, listing=listing), gaps
+
+
+class ProductIndexes(CannedIndexes):
+    def source_bytes(self, location):
+        data = super().source_bytes(location)
+        if isinstance(data, Exception):
+            raise data
+        if hashlib.sha256(data).hexdigest() != location["file_sha256"]:
+            raise ValueError("target source changed after indexing")
+        return data
 
 
 def unit_context(root, unit_id, outputs=None, *, run_root=None, produces=None, job_id="job_security_tagging"):

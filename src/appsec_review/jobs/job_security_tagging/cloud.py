@@ -6,7 +6,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from .taxonomy import BASIS_RANK, Vocabulary
+from .taxonomy import BASIS_RANK, Vocabulary, subject_components
 from appsec_review.identifiable_data import CATEGORY_PREFIXES, category_state
 
 
@@ -29,12 +29,9 @@ def _lens(record: Mapping[str, Any]) -> set[str]:
     return lenses
 
 
-def _component_bucket(subject: Mapping[str, Any]) -> str:
-    """Bucket by component, or by ownership status so not-applicable, ambiguous, and unowned differ."""
-    component_id = subject.get("component_id")
-    if component_id:
-        return str(component_id)
-    return f"ownership:{subject.get('component_ownership') or 'unrecorded'}"
+def _component_buckets(subject: Mapping[str, Any]) -> tuple[str, ...]:
+    """Bucket by owning components, or by ownership status so not-applicable, ambiguous, and unowned differ."""
+    return subject_components(subject) or (f"ownership:{subject.get('component_ownership') or 'unrecorded'}",)
 
 
 def build_cloud(vocabulary: Vocabulary, records: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
@@ -66,12 +63,11 @@ def build_cloud(vocabulary: Vocabulary, records: Iterable[Mapping[str, Any]]) ->
             node["strongest_basis"] = record["basis"]
         node["derived_only"] = node["derived_only"] and record["basis"] == "derived"
         subjects[node_id].add(record["subject"]["logical_id"])
-        components[node_id].add(_component_bucket(record["subject"]))
+        components[node_id].update(_component_buckets(record["subject"]))
         subject = record["subject"]
         if state := category_state(record["tag"], record["basis"]):
             states[node_id][state].add(subject["logical_id"])
-        if cid := subject.get("component_id"):
-            owned[node_id].add(cid)
+        owned[node_id].update(subject_components(subject))
         if record["family"] == "gap":
             gaps[node_id].add((record["tag"], subject["logical_id"]))
         elif subject["kind"] == "tool_observation" and record["basis"] == "reported":

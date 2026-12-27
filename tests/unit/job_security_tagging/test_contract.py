@@ -124,7 +124,7 @@ def test_unit_executor_drives_all_twelve_units_and_reuses_existing_shards(tmp_pa
     scope_doc = json.loads((run_root / outputs["scope.resolve_inputs"]["artifact"]["path"]).read_text(encoding="utf-8"))
     assert scope_doc["schema"] == job_module.SCOPE_SCHEMA
     assert scope_doc["component_topology_sha256"] == component_topology_sha256(
-        scope_doc["components"], ownership_rules()
+        scope_doc["components"], ownership_rules(), scope_doc["project_sources"]
     )
 
     manifest_info = outputs["publication.publish_index"]["index_manifest"]

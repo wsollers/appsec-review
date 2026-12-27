@@ -11,7 +11,7 @@ from typing import Any
 from appsec_review.storage import canonical_json
 
 from .taxonomy import (
-    BASIS_RANK, FLOW_ROLES, TaxonomyError, Vocabulary, _read_pinned, assignment, split_tag,
+    BASIS_RANK, FLOW_ROLES, TaxonomyError, Vocabulary, _read_pinned, assignment, split_tag, subject_components,
 )
 
 
@@ -122,15 +122,21 @@ def _condition(condition: Mapping[str, Any], group: list[Mapping[str, Any]]) -> 
     return sorted({record["assignment_id"] for leaf in leaves for record in group if _leaf_matches(leaf, record)})
 
 
+def scope_keys(scope: str, record: Mapping[str, Any]) -> tuple[str, ...]:
+    """Every group the record joins; shared evidence joins the group of each component that owns it."""
+    if scope == "component":
+        # Ambiguous or unowned evidence has no component and never joins a component group.
+        return subject_components(record["subject"])
+    key = scope_key(scope, record)
+    return () if key is None else (key,)
+
+
 def scope_key(scope: str, record: Mapping[str, Any]) -> str | None:
     subject = record["subject"]
     if scope == "same_subject":
         # The whole subject is the key: per-component records of one shared logical subject stay in
         # separate groups, so no group ever has to pick one of several subjects.
         return canonical_json(dict(subject)).decode()
-    if scope == "component":
-        # Ambiguous or unowned evidence has no component and never joins a component group.
-        return subject.get("component_id")
     if scope == "project":
         return subject.get("project_id")
     if scope == "ci_job":
@@ -153,8 +159,7 @@ def evaluate(crosswalk: Crosswalk, vocabulary: Vocabulary, records: Iterable[Map
     for rule in sorted(crosswalk.rules, key=lambda item: item["id"]):
         groups: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
         for record in observed:
-            key = scope_key(rule["scope"], record)
-            if key is not None:
+            for key in scope_keys(rule["scope"], record):
                 groups[key].append(record)
         for key in sorted(groups):
             group = groups[key]

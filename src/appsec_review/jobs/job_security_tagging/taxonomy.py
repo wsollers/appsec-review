@@ -551,6 +551,14 @@ def validate_assignment(vocabulary: Vocabulary, record: Mapping[str, Any]) -> No
     _require(rebuilt == dict(record), f"assignment record does not match its content identity: {record.get('tag')}")
 
 
+def subject_components(subject: Mapping[str, Any]) -> tuple[str, ...]:
+    """The components a record counts for: its own, or all that project source lists share the file between."""
+    component_id = subject.get("component_id")
+    if component_id:
+        return (str(component_id),)
+    return tuple(subject.get("component_candidates", ())) if subject.get("component_ownership") == "shared" else ()
+
+
 def merge_assignments(records: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Deduplicate by content identity and return a deterministic order."""
     merged: dict[str, dict[str, Any]] = {}

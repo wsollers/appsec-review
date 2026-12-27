@@ -446,7 +446,7 @@ The [handler](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py) 
    (`max_discovery_files = 100000`, `max_tag_records = 500000`, `max_components = 10000`,
    `max_batches = 10000`). Record discovery, ownership, language, byte, subject and excerpt
    omissions without converting missing evidence into N/A.
-3. Bind each source file to components (`owasp_workbench/project_files.py`, `EvidenceResolver.path_owners`):
+3. Bind each source file to components (`jobs/project_sources.py`, `EvidenceResolver.path_owners`):
    - The accepted `.vcxproj`, `.vcproj`, `.csproj`, `.vbproj` and `.fsproj` manifests are read once and checked
      against their accepted hash; a changed manifest fails the job. Their source lists, including wildcards and
      imported `.vcxitems`, match accepted paths exactly, or without case when only one file fits.

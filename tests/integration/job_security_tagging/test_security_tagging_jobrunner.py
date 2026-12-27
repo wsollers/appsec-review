@@ -59,7 +59,8 @@ def test_job_tags_accepted_indexes_and_publishes_queryable_shards(tmp_path: Path
     scope = json.loads((run_root / outcome["result"]["outputs"]["scope.resolve_inputs"]["artifact"]["path"])
                        .read_text(encoding="utf-8"))
     assert scope["schema"] == SCOPE_SCHEMA and scope["ownership_rules"] == ownership_rules()
-    assert scope["component_topology_sha256"] == component_topology_sha256(scope["components"], ownership_rules())
+    assert scope["component_topology_sha256"] == component_topology_sha256(
+        scope["components"], ownership_rules(), scope["project_sources"])
     assert {record["subject"]["component_ownership"] for record in records} >= {"owned", "not_applicable"}
 
     pointer = json.loads((run_root / "data" / "indices" / "accepted.json").read_text(encoding="utf-8"))

@@ -251,6 +251,27 @@ collation; its confidence is `medium`. No other rule rests on absence.
 
 ### 3.5 Component roll-up and target class
 
+**Which files belong to a component.** The job uses two facts: the folder of each component, and the source
+list of each Visual Studio project (`.vcxproj`, `.vcproj`, `.csproj`, `.vbproj`, `.fsproj`). The lists are read by
+`jobs/project_sources.py`, the same code the OWASP job uses, so both jobs agree.
+
+- A file that no project lists belongs to the component with the closest folder, as before.
+- A file that one project lists belongs to that project, wherever the project file is stored.
+- A file that several projects list belongs to each of them. Shared code compiled into a client and a server
+  gives its facets to both. The file record is `shared` and names every owner in `component_candidates`.
+- The component with the closest folder also keeps a listed file when its own project does not state all its sources.
+- When several projects are in one folder, their lists decide. Only a file that no list settles stays `ambiguous`.
+- A solution (`.sln`) lists projects, not sources. It never owns a listed file and never makes a file ambiguous. A
+  file that only several solutions share, and no project lists, is `unowned`, with the basis
+  `solution-root-without-project`. One solution alone in the closest folder still owns the unlisted files there.
+
+Each project file is read once, in `scope.resolve_inputs`, and checked against its accepted hash. The result is saved
+in the scope document, so a restarted step uses the same lists. These cases are named gaps with the project path: a
+project that cannot be read, is not valid XML, lists no source file, or lists files outside the target.
+
+The job does not read source lists from CMake, Make, Meson or `compile_commands.json`. Components of those builds use the
+folder rule only.
+
 Every facet tag on a first-party file of component `C` is also assigned to `C` (`derived`, citing
 the file assignments, one record per tag). The target-class rules of section 2 then run over the
 component's tags and its build points, producing `target:*` assignments that cite the facet
