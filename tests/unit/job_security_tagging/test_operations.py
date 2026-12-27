@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from dataclasses import asdict, replace
 import hashlib
+import json
+import sqlite3
 
 import pytest
 
@@ -14,6 +16,7 @@ from appsec_review.jobs.job_security_tagging.taxonomy import (
 from appsec_review.jobs.job_tree_sitter_ast import GrammarLock, Scope as AstScope
 from appsec_review.jobs.job_tree_sitter_ast.normalize import normalize_scope
 from appsec_review.retrieval import EntityKind, LogicalIdentity
+from appsec_review.retrieval.index import _SHARD_TABLES, _SYNTAX_LOOKUP
 
 from .helpers import CannedIndexes, SNAPSHOT, fact, scope, shard, taxonomy
 
@@ -192,3 +195,35 @@ def test_no_compile_candidates_use_the_projected_callable_not_declarations_comme
     target_file.write_bytes(data.replace(b"free(p)", b"fork(p)"))
     changed, gaps = collect(indexes, limit=1)
     assert not changed and any("unresolved_site" in gap for gap in gaps)
+
+@pytest.mark.parametrize("limit", [100, 4])
+def test_written_calls_found_through_the_index_match_a_read_of_every_node(limit):
+    def lookup(indexed):
+        database = sqlite3.connect(":memory:")
+        database.row_factory = sqlite3.Row
+        for table in _SHARD_TABLES[1:3]:
+            database.execute(table)
+        for number in range(240):
+            syntax = {"category": ("call_expression", "identifier")[number % 2],
+                      "written_name": ("free", "malloc", "other")[number % 3]}
+            if number % 5:
+                syntax["source_identity"] = f"source-{number % 5}"
+            identity = hashlib.sha256(str(number).encode()).hexdigest()
+            database.execute("INSERT INTO entities VALUES(?, ?, ?, 'n', '', ?)",
+                             (identity, "symbol" if number % 7 == 0 else "ast_node", str(number),
+                              json.dumps({"syntax": syntax})))
+        if indexed:
+            database.execute(_SYNTAX_LOOKUP)
+        statements = []
+        database.set_trace_callback(statements.append)
+        indexes = object.__new__(AcceptedIndexes)
+        indexes._open = lambda identity: database
+        found = indexes.written_calls({"name": "tree_sitter_ast"}, ("free", "malloc"), limit)
+        plan = [row["detail"] for row in database.execute(f"EXPLAIN QUERY PLAN {statements[-1]}")]
+        return found, plan
+
+    found, plan = lookup(indexed=True)
+    assert found == lookup(indexed=False)[0]
+    assert len(found[0]) == min(limit, 68) and found[1] == (limit < 68)
+    assert limit < 68 or any("source_identity" not in row.payload["syntax"] for row in found[0])
+    assert not any(step.startswith("SCAN e") for step in plan)
