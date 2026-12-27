@@ -461,6 +461,13 @@ The [handler](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py) 
    rank, path. Files left unread at `max_discovery_bytes` (per component) are counted in one limitation. An index
    location that ends after its hash-verified source is omitted and counted; one that names other source bytes
    fails the job, because it means mixed or altered publications.
+   - `max_evidence_per_component` is shared between the files that were read: one subject per file in that
+     order, then a second per file, until the cap is used. Omitted subjects are counted exactly.
+   - `instantiate` keeps at most `max_subjects_per_control` of the subjects its recognizer finds for a control,
+     also one per file first, in the same file order.
+   - A host with very large components can raise `max_discovery_bytes`, `max_discovery_files`,
+     `max_evidence_per_component` and `max_tag_records` in its untracked `APPSEC_REVIEW_EXCLUSIONS_FILE`, also
+     for a run that already started. Raise the first and third together: more bytes alone mostly add omissions.
 5. In `characterization.classify_components`, derive roles from accepted metadata and eligible
    routing tags. Retain ambiguity when unresolved. The handler does not pass the helper's optional
    inference callback; component classification is deterministic here.

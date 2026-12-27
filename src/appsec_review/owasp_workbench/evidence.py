@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import re
 import sys
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from appsec_review.config.owasp import OwaspSettings
 from appsec_review.retrieval.core import RetrievalCore, retrieval_caller
@@ -294,6 +294,35 @@ class _PathOwners:
     """Components that own a path, and the closest-folder components that declarations may name."""
     owners: tuple[str, ...] = ()
     folder: tuple[str, ...] = ()
+
+
+@dataclass(slots=True)
+class _OpenSource:
+    """One hash-verified read of an accepted source, shared by every excerpt taken from it."""
+    data: bytes
+    lines: list[str]
+    key_markers: tuple[tuple[int, bool], ...]
+    subjects: dict[tuple[int, int], list[SourceSubject]] | None = None
+
+    @classmethod
+    def of(cls, data: bytes, *, source_file: bool) -> _OpenSource:
+        lines = decode_source_text(data).text.splitlines() or ([""] if len(data) == 0 and source_file else [])
+        markers = []
+        for number, line in enumerate(lines, 1):
+            if "PRIVATE KEY-----" in line:
+                if "-----END " in line:
+                    markers.append((number, False))
+                elif "-----BEGIN " in line:
+                    markers.append((number, True))
+        return cls(data, lines, tuple(markers))
+
+    def inside_private_key(self, start: int) -> bool:
+        private = False
+        for number, begins in self.key_markers:
+            if number >= start:
+                break
+            private = begins
+        return private
 
 
 class EvidenceResolver:
@@ -648,12 +677,27 @@ class EvidenceResolver:
 
     def materialize(self, identity: str, *, component_id: str,
                     locator: Mapping[str, Any] | None = None, max_lines: int | None = None) -> dict[str, Any]:
+        return self.materialize_each(identity, component_id=component_id, locators=(locator,),
+                                     max_lines=max_lines)[0]
+
+    def materialize_each(self, identity: str, *, component_id: str,
+                         locators: Sequence[Mapping[str, Any] | None],
+                         max_lines: int | None = None) -> list[dict[str, Any]]:
+        """Materialize several spans of one record after a single custody check of its source bytes."""
         max_lines = self.max_source_lines if max_lines is None else max_lines
         if type(max_lines) is not int or not 1 <= max_lines <= self.max_source_lines:
             raise ValueError("citation source line bound exceeds configured cap")
         entity = self._entity(identity)
         if self._component(entity, component_id) != component_id:
             raise ValueError("citation concerns a different or unresolved component")
+        opened = (_OpenSource.of(self._source(entity), source_file=entity.get("kind") == "source_file")
+                  if entity.get("location") is not None else None)
+        return [self._excerpt(entity, opened, component_id=component_id, locator=locator, max_lines=max_lines)
+                for locator in locators]
+
+    def _excerpt(self, entity: Mapping[str, Any], opened: _OpenSource | None, *, component_id: str,
+                 locator: Mapping[str, Any] | None, max_lines: int) -> dict[str, Any]:
+        identity = entity["identity"]
         shard = self.shards[(entity["index"], entity["shard_id"])]
         location = entity.get("location")
         payload = entity.get("payload", {})
@@ -661,8 +705,7 @@ class EvidenceResolver:
         if shard.get("gaps"):
             gaps.extend(redact(str(item))[0] for item in shard["gaps"])
         if location is not None:
-            data = self._source(entity)
-            lines = decode_source_text(data).text.splitlines() or ([""] if len(data) == 0 and entity.get("kind") == "source_file" else [])
+            lines = opened.lines
             first, last = (1, len(lines)) if entity["kind"] == "source_file" else (
                 location["start_line"], location["end_line"])
             start, end = first, min(last, first + max_lines - 1)
@@ -685,21 +728,19 @@ class EvidenceResolver:
             raw = "\n".join(lines[start - 1:end])
             language = subject_language(location["path"])
             if language is not None and entity["kind"] in _SOURCE_KINDS:
-                try:
-                    complete = [item for item in self._subjects(data, location["file_sha256"], language)
-                                if (item.first, item.last) == (start, end)]
-                except (SyntaxError, ValueError, RecursionError):
-                    complete = []
+                if opened.subjects is None:
+                    opened.subjects = {}
+                    try:
+                        for item in self._subjects(opened.data, location["file_sha256"], language):
+                            opened.subjects.setdefault((item.first, item.last), []).append(item)
+                    except (SyntaxError, ValueError, RecursionError):
+                        pass
+                complete = opened.subjects.get((start, end))
                 if complete:
                     subject = min(complete, key=lambda item: (item.kind != "module", item.name))
                     source_subject = {**subject.record(), "complete": True,
                                       "outside_lines": len(lines) - (end - start + 1)}
-            private = False
-            for line in lines[:start - 1]:
-                if "-----BEGIN " in line and "PRIVATE KEY-----" in line:
-                    private = True
-                if "-----END " in line and "PRIVATE KEY-----" in line:
-                    private = False
+            private = opened.inside_private_key(start)
             excerpt, was_redacted = redact(("-----BEGIN PRIVATE KEY-----\n" if private else "") + raw)
             if private:
                 excerpt = excerpt.split("\n", 1)[1]
@@ -792,7 +833,7 @@ def prerequisite_binding(primary: Mapping[str, Any], context: Mapping[str, Any])
         name = source.get("name")
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
             raise ValueError("qualified source subjects require a semantic prerequisite adapter")
-        scan = c_subjects.scan(record["excerpt"])
+        scan = c_subjects.scan_excerpt(record["excerpt"])
         if (scan.gaps or len(scan.functions) != 1 or scan.functions[0].kind != "function"
                 or scan.functions[0].name != name):
             raise ValueError("prerequisite context has ambiguous or unresolved source definitions")
@@ -834,6 +875,16 @@ def prerequisite_binding(primary: Mapping[str, Any], context: Mapping[str, Any])
 def supported_source(source: Any) -> bool:
     """A recogniser reads Python and C/C++ sources (T-5013); every other language is a named gap."""
     return subject_language(source.path, source.language) is not None
+
+
+def _shares(sizes: Sequence[int], cap: int) -> list[int]:
+    """Give each file one place per round, in file order, until ``cap`` places are used."""
+    shares, waiting = [0] * len(sizes), range(len(sizes))
+    while cap and (waiting := [file for file in waiting if shares[file] < sizes[file]][:cap]):
+        for file in waiting:
+            shares[file] += 1
+        cap -= len(waiting)
+    return shares
 
 
 def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any,
@@ -880,7 +931,9 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
     if omitted_files:
         gaps.append(f"max_discovery_files reached; {omitted_files} accepted files omitted (subject count unknown)")
     remaining = settings.max_discovery_bytes
-    evidence, omitted_subjects, unread_files, displaced_hints = [], 0, 0, 0
+    # Subjects are chosen before any excerpt is built, so one large file cannot use the whole evidence cap.
+    chosen: list[tuple[Any, Mapping[str, Any], list[SourceSubject]]] = []
+    unread_files, displaced_hints = 0, 0
     for source in ordered[:settings.max_discovery_files]:
         entity = resolver._entity(source.identity)
         location = entity.get("location")
@@ -939,16 +992,20 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
         selected, omitted = select_subjects(parsed, text, max_lines=settings.max_source_lines,
                                            hints=verified_hints, language=language)
         gaps.extend(f"{source.path}: {gap}" for gap in omitted)
-        for subject in selected:
-            if len(evidence) >= settings.max_evidence_per_component:
-                if subject.recognized:
-                    omitted_subjects += 1
-                continue
-            locator = {"kind": "source", "path": source.path, "file_sha256": location["file_sha256"],
-                       "lines": [subject.first, subject.last],
-                       "source_custody": location.get("producer_location")}
-            value = resolver.materialize(source.identity, component_id=component_id, locator=locator)
-            evidence.append({"component_id": component_id, **value})
+        if selected:
+            chosen.append((source, location, selected))
+    evidence, omitted_subjects, omitted_context = [], 0, 0
+    shares = _shares([len(selected) for _, _, selected in chosen], settings.max_evidence_per_component)
+    for (source, location, selected), share in zip(chosen, shares):
+        for subject in selected[share:]:
+            omitted_subjects += subject.recognized
+            omitted_context += not subject.recognized
+        if share:
+            locators = [{"kind": "source", "path": source.path, "file_sha256": location["file_sha256"],
+                         "lines": [subject.first, subject.last],
+                         "source_custody": location.get("producer_location")} for subject in selected[:share]]
+            evidence.extend({"component_id": component_id, **value} for value in resolver.materialize_each(
+                source.identity, component_id=component_id, locators=locators))
     if unread_files:
         noun = "file" if unread_files == 1 else "files"
         order = "review-priority order" if ranks else "path order because no accepted review priority ranks them"
@@ -959,6 +1016,8 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
         gaps.append(f"accepted subject location ends after its verified source; {displaced_hints} {noun} omitted")
     if omitted_subjects:
         gaps.append(f"evidence cap reached; {omitted_subjects} complete recognized subjects omitted")
+    if omitted_context:
+        gaps.append(f"evidence cap reached; {omitted_context} call-linked context functions omitted")
     extra_ids = sorted(set(records.extras))
     available = max(0, settings.max_evidence_per_component - len(evidence))
     if len(extra_ids) > available:
@@ -1245,8 +1304,7 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
             "tag_scan_complete": tag_scan_complete,
             "gaps": [item for item in gaps if item.startswith(cid + ":")],
             "evidence_fingerprint": digest({
-                "evidence": [_evidence_content(item) for item in evidence
-                             if item["component_id"] == component.component_id],
+                "evidence": [_evidence_content(item) for item in selected],
                 "routing_context": routing, "graph_context": graph_context, "tag_cloud": tag_cloud,
                 "source_support": source_support,
                 "discovery_inventory": sorted((source.path, source.identity) for source in files),

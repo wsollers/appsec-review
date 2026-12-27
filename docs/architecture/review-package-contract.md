@@ -564,8 +564,8 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 A host reviewing a very large target can raise `max_sinks_per_package`, `max_guards_per_package`,
 `max_findings_per_package` and `max_dependencies_per_package` in its untracked
 `APPSEC_REVIEW_EXCLUSIONS_FILE`, also for a run that already started. The same file takes the element,
-threat and bundle limits of `job_threat_model_generation` and the fact and search limits of
-`job_review_data_indexing`. This is a stopgap until these jobs process their input in batches.
+threat and bundle limits of `job_threat_model_generation`, the fact and search limits of
+`job_review_data_indexing` and the discovery, evidence and tag limits of `job_owasp_control_assessment`. This is a stopgap until these jobs process their input in batches.
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_review_package_assembly/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

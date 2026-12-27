@@ -471,7 +471,7 @@ def _c_sites(rule: Procedure, evidence: Mapping[str, Any], ref: Mapping[str, Any
     lines inside it, in absolute file coordinates. Identity binds the procedure, the run/component scope,
     the definition's span and the exact bytes of the definition.
     """
-    scan = c_subjects.scan(excerpt)
+    scan = c_subjects.scan_excerpt(excerpt)
     original_lines = excerpt.splitlines()
     result = []
     for item in scan.functions:
@@ -570,8 +570,15 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
     ordered = sorted(candidates.values(), key=lambda value: (
         value[0]["locator"]["path"], *value[0]["locator"]["lines"],
         *value[0]["locator"]["columns"], value[0]["subject_id"]))
+    # Past the bound, take one site per file in evidence order (review priority) before a file's second.
+    ranked, turns = [], {}
+    for identity, (site, _) in candidates.items():
+        file, taken = turns.get(site["locator"]["path"], (len(turns), 0))
+        turns[site["locator"]["path"]] = (file, taken + 1)
+        ranked.append((taken, file, identity))
+    kept = {identity for _, _, identity in sorted(ranked)[:max_subjects]}
     obligations = []
-    for site, evidence_ids in ordered[:max_subjects]:
+    for site, evidence_ids in (value for value in ordered if value[0]["subject_id"] in kept):
         obligations.append({
             **common, "obligation_id": f"{row['row_id']}:{site['subject_id']}",
             "subject_id": site["subject_id"], "subject": site, "supported": True, "material": True,
@@ -580,7 +587,7 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
             "insufficient": "Recognition does not decide the outcome. Apply all versioned criteria "
                             "and resolve effective controls and material alternate paths.",
         })
-    omitted = ordered[max_subjects:]
+    omitted = [value for value in ordered if value[0]["subject_id"] not in kept]
     if omitted:
         gaps.append(f"{len(omitted)} subjects omitted by max_subjects_per_control")
     if not ordered:

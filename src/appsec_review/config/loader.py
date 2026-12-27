@@ -1660,6 +1660,9 @@ _LATE_JOB_LIMIT_KEYS = {
         "max_threats", "max_threats_per_piece", "max_tm7_threats", "max_declaration_records", "max_core_bundle_kb",
     }),
     "job_review_data_indexing": frozenset({"max_facts_per_product", "fts_max_records", "fts_max_input_bytes"}),
+    "job_owasp_control_assessment": frozenset({
+        "max_discovery_bytes", "max_discovery_files", "max_evidence_per_component", "max_tag_records",
+    }),
     "job_review_package_assembly": frozenset({
         "max_sinks_per_package", "max_guards_per_package", "max_findings_per_package", "max_dependencies_per_package",
     }),
