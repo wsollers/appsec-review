@@ -168,6 +168,28 @@ def _reviewer_protocol(protocol: dict[str, Any], card: Mapping[str, Any], capabi
                                 "illustrates one request, not a required route. Respect this turn's batch bounds.")
 
 
+# A granted entity a worker can address without having seen a row of it: the unit's files and its component.
+_LISTED_ENTITY_KINDS = ("source_file", "component")
+
+
+def _prompt_grant(grant: Mapping[str, Any]) -> dict[str, Any]:
+    """The capability as the worker reads it: ids of files and the component, the other ids as a count per kind.
+
+    A unit can grant over 16,000 entities, and an id costs about 54 tokens in every turn. An id is a digest, so a
+    list of them says nothing about the rows: a worker takes an id from the package or from a returned row.
+    """
+    listed, others = [], {}
+    for identity in grant["entities"]:
+        kind = identity.split(":")[1]
+        if kind in _LISTED_ENTITY_KINDS:
+            listed.append(identity)
+        else:
+            others[kind] = others.get(kind, 0) + 1
+    return {**grant, "entities": listed, "entities_not_listed": {
+        "granted_by_kind": others,
+        "use": "Also granted. Take the identity from the package or from a returned row."}}
+
+
 def review_prompt(request: ReviewModelRequest, *, include_guidance: bool) -> dict[str, Any]:
     """The review-turn message every transport sends: task input, transcript, and limits.
 
@@ -205,6 +227,8 @@ def review_prompt(request: ReviewModelRequest, *, include_guidance: bool) -> dic
         else:
             protocol["catalog_format"] = "full_schemas"
         task["turn_protocol"] = protocol
+    if "entities" in prompt["task_input"].get("capability", {}):
+        prompt["task_input"]["capability"] = _prompt_grant(prompt["task_input"]["capability"])
     if include_guidance:
         prompt["guidance"] = request.guidance_text
     if request.repair_errors or request.rejected_output is not None:

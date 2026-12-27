@@ -255,6 +255,29 @@ def test_review_turn_catalog_is_standalone_and_resets_on_schema_change(tmp_path)
     assert protocol(replace(second, transcript=()))["catalog_format"] == "full_schemas"
 
 
+def test_review_prompt_lists_file_and_component_ids_and_counts_the_other_granted_ids(tmp_path):
+    from tests.review.test_cells import ScriptedInfer, SPAN, capability, final, retrieve, run
+
+    files = [f"asr:source_file:{n:064x}" for n in range(3)]
+    component = f"asr:component:{7:064x}"
+    tags = [f"asr:tag_assignment:{n:064x}" for n in range(500)]
+    unseen = tags[-1]
+    cap = capability(entities=(SPAN, component, *files, *tags))
+    infer = ScriptedInfer(retrieve({"tool": "read_excerpt", "parameters": {"identity": unseen}}), final(SPAN))
+    outcome = run(tmp_path, infer, cap=cap)
+
+    first, second = infer.requests
+    for request in (first, second):
+        prompt = review_prompt(request, include_guidance=False)
+        grant = prompt["task_input"]["capability"]
+        assert sorted(grant["entities"]) == sorted([component, *files])
+        assert grant["entities_not_listed"]["granted_by_kind"] == {"tag_assignment": 500, SPAN.split(":")[1]: 1}
+        assert request.task_input["capability"]["entities"] == cap.public_view()["entities"]
+        assert prompt["capability_artifact_card"]["scope"]["entities_count"] == 505
+    assert tags[0] not in json.dumps(review_prompt(second, include_guidance=False))
+    assert outcome.counts["queries"] == 1
+
+
 def test_review_guidance_is_pinned_by_usable_structural_source(tmp_path, repo, taxonomy):
     from threading import Lock
     from types import SimpleNamespace

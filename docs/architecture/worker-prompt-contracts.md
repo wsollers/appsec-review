@@ -113,6 +113,11 @@ outputs and opposing-role reasoning are not card fields. Cards cannot authorize 
 OWASP's direct workbench tool remains MCP-only, not a cell grant; accepted `control_evidence`
 projections remain available through their existing admitted retrieval surface.
 
+The prompt lists the granted ids of source files and the component only. `entities_not_listed` counts
+the other granted entities by kind; a worker takes their ids from the package or from returned rows.
+The request object, the card's `entities_count` and `entities_sha256`, and authorization keep every
+granted id. A large unit grants over 16,000, which as a list took more tokens per turn than the model accepts.
+
 The common catalog renderer preserves cell parameter schemas, including locator and `expand`
 forms. Existing `remaining_queries`, `remaining_turns`, and `final_required` are copied only from
 application turns, not recalculated from a second counter or accepted from worker prose.
