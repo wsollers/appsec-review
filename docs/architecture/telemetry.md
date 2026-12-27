@@ -213,9 +213,10 @@ File cache is given back when memory runs short, so size a tool from `anonymous_
 sampled every 0.25 to 5 seconds, so a shorter peak is missed. No `MEMORY_PEAK_MEASURED` record means "not
 measured", never zero; Windows containers have none. No `WORKERS_CHOSEN` record means the pool had fewer items
 than workers allowed. The pools `shard-readers`, `node-records`, `edge-records` and `edge-groups` always have
-a record: when the step does the work in one process without asking for more, `limited_by` is `caller` and
-`reason` says why. They have a second one when the step itself does an item that needs more memory than one
-process may use. `scripts/collect-step-resources.py` puts all of this in one row per step.
+a record, and `tagging-shard-readers` has one when there are at least two shards to read: when the step does the
+work in one process without asking for more, `limited_by` is `caller` and `reason` says why. The first four have
+a second one when the step itself does an item that needs more memory than one process may use.
+`scripts/collect-step-resources.py` puts all of this in one row per step.
 
 ### Sampling configuration
 

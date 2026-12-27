@@ -100,6 +100,12 @@ class CannedIndexes:
         rows.sort(key=lambda row: row.identity)
         return rows[:limit], len(rows) > limit
 
+    def each_row(self, identity, kinds, limit):
+        rows, capped = self.rows(identity, kinds, limit)
+        yield from rows
+        if capped:
+            yield None
+
     def source_bytes(self, location):
         self.source_reads.append(dict(location))
         if isinstance(self.data, Exception):

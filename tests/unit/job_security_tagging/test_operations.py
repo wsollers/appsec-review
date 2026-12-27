@@ -3,7 +3,9 @@ from __future__ import annotations
 from dataclasses import asdict, replace
 import hashlib
 import json
+from pathlib import Path
 import sqlite3
+import sys
 
 import pytest
 
@@ -15,7 +17,9 @@ from appsec_review.jobs.job_security_tagging.taxonomy import (
 )
 from appsec_review.jobs.job_tree_sitter_ast import GrammarLock, Scope as AstScope
 from appsec_review.jobs.job_tree_sitter_ast.normalize import normalize_scope
-from appsec_review.retrieval import EntityKind, LogicalIdentity
+from appsec_review.retrieval import (
+    INDEX_SCHEMA, EntityKind, EntityRecord, IndexBuilder, LogicalIdentity, SourceLocation,
+)
 from appsec_review.retrieval.index import _SHARD_TABLES, _SYNTAX_LOOKUP
 
 from .helpers import CannedIndexes, SNAPSHOT, fact, scope, shard, taxonomy
@@ -218,12 +222,110 @@ def test_written_calls_found_through_the_index_match_a_read_of_every_node(limit)
         database.set_trace_callback(statements.append)
         indexes = object.__new__(AcceptedIndexes)
         indexes._open = lambda identity: database
-        found = indexes.written_calls({"name": "tree_sitter_ast"}, ("free", "malloc"), limit)
+        found = list(indexes.each_written_call({"name": "tree_sitter_ast"}, ("free", "malloc"), limit))
         plan = [row["detail"] for row in database.execute(f"EXPLAIN QUERY PLAN {statements[-1]}")]
         return found, plan
 
     found, plan = lookup(indexed=True)
     assert found == lookup(indexed=False)[0]
-    assert len(found[0]) == min(limit, 68) and found[1] == (limit < 68)
-    assert limit < 68 or any("source_identity" not in row.payload["syntax"] for row in found[0])
+    assert len(found) == min(limit, 68) + (limit < 68) and (found[-1] is None) == (limit < 68)
+    assert limit < 68 or any("source_identity" not in row.payload["syntax"] for row in found)
     assert not any(step.startswith("SCAN e") for step in plan)
+
+
+def _graph_shards(root: Path) -> AcceptedIndexes:
+    """Three written graph shards. The last call of each is also the first one of the next, with other facts."""
+    line, path = b"free(p);\n", "src/example.cpp"
+    data = line * 25
+    target = root / "target" / path
+    target.parent.mkdir(parents=True)
+    target.write_bytes(data)
+    base, _ = call("free", "stdlib.h")
+    caller = base.payload["result"]["caller"]["symbol"]
+    identities = []
+    for number in range(3):
+        name = f"scope-{number}"
+        file = root / f"{name}.sqlite"
+        builder = IndexBuilder(file, name="graph", fingerprint="d" * 64, target_snapshot=SNAPSHOT, shard_id=name)
+        for position in range(number * 8, number * 8 + 9):
+            start = position * len(line)
+            payload = {**base.payload, "result": {**base.payload["result"], "argument_count": 1 + number}}
+            if position % 8 == 3:  # This site is not in the shard's own scope: a gap.
+                payload["scope"] = {**payload["scope"], "scope_id": "other"}
+            payload["admissibility"] = admissibility(payload)
+            identity = fact_identity("call_site", SNAPSHOT, {
+                "scope_id": payload["scope"]["scope_id"], "caller_symbol": caller, "path": path,
+                "start_byte": start, "end_byte": start + 7, "callee_name": "free"})
+            builder.add_entity(EntityRecord(identity, identity.value, "example -> free", "call", payload, SourceLocation(
+                SNAPSHOT, path, hashlib.sha256(data).hexdigest(), start, start + 7, position + 1, position + 1, 1, 8,
+                {}, "codeql-exact", 1.0)))
+        identities.append({**shard(shard_id=name), "schema": INDEX_SCHEMA, "sha256": builder.build(),
+                           "fingerprint": "d" * 64, "relative_path": file.name, "gaps": []})
+    indexes = object.__new__(AcceptedIndexes)
+    indexes.run_root, indexes.target_snapshot, indexes.identities = root, SNAPSHOT, identities
+    indexes.manifest = {"target_root": str(root / "target")}
+    return indexes
+
+
+@pytest.fixture
+def shard_readers(monkeypatch) -> set[int]:
+    """The process ids of the readers; two of them start for any size of shards."""
+    from appsec_review.jobs.job_code_graph_index import cpg_spill
+    from appsec_review.jobs.job_security_tagging import operations
+
+    started: set[int] = set()
+    start = cpg_spill._Reader.start
+
+    def recorded(reader, item, file):
+        started.add(reader._process.pid)
+        start(reader, item, file)
+
+    monkeypatch.setattr(cpg_spill._Reader, "start", recorded)
+    monkeypatch.setattr(operations.host_sizing, "workers", lambda pool, kind, count, *, fixed: 2)
+    monkeypatch.setattr(operations, "_PARALLEL_READ_BYTES", 0)
+    return started
+
+
+def _collected(indexes: AcceptedIndexes, limit: int, scratch: Path | None):
+    vocabulary, pinned, _ = taxonomy()
+    return collect_behavior_facts(indexes, scope(), vocabulary, pinned, limit, scratch=scratch)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hand an open file to another process")
+@pytest.mark.parametrize("limit", [100, 5])
+def test_shards_read_by_several_processes_give_the_serial_result(tmp_path, shard_readers, limit):
+    indexes = _graph_shards(tmp_path)
+    serial = _collected(indexes, limit, None)
+    assert not shard_readers
+    records, gaps = serial
+    assert records and sum(gap.startswith("behavior:invalid_site") for gap in gaps)
+    if limit == 100:
+        assert sum(gap.startswith("behavior:conflicting_site") for gap in gaps) == 2
+    else:
+        assert [gap for gap in gaps if "entity_bound" in gap] == [
+            f"behavior:entity_bound: graph/scope-{number}: 5" for number in range(3)]
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    assert json.dumps(_collected(indexes, limit, scratch)) == json.dumps(serial)
+    assert len(shard_readers) == 2 and not list(scratch.iterdir())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hand an open file to another process")
+def test_a_changed_shard_fails_the_step_from_a_reader_process(tmp_path, shard_readers):
+    indexes = _graph_shards(tmp_path)
+    changed = tmp_path / indexes.identities[1]["relative_path"]
+    changed.chmod(0o600)
+    changed.write_bytes(changed.read_bytes() + b"x")
+    for scratch in (None, tmp_path):
+        with pytest.raises(ValueError, match="index integrity mismatch: graph/scope-1"):
+            _collected(indexes, 100, scratch)
+    assert shard_readers
+
+
+def test_small_shards_are_read_without_starting_processes(tmp_path, monkeypatch, shard_readers):
+    from appsec_review.jobs.job_security_tagging import operations
+
+    monkeypatch.setattr(operations, "_PARALLEL_READ_BYTES", 1 << 30)
+    indexes = _graph_shards(tmp_path)
+    assert _collected(indexes, 100, tmp_path) == _collected(indexes, 100, None)
+    assert not shard_readers
