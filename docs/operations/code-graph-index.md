@@ -240,7 +240,7 @@ primary graph's admissibility rules (T-5098/T-5099).
   `work_limit`, `hop_limit` and `alternate_cpg_paths_not_followed` count what was left out. Interactive
   `query_call_paths` lookups keep location order and their own limits.
 - Every class of sinks, which is a language with a `sink_class`, gets a stored path before the classes that have
-  one get more, if any start reaches it within the hop limit. The job finds the nearest start of each sink in one
+  one get more, if any start reaches it within the hop limit (14 calls, setting `alternate_cpg.max_hops`). The job finds the nearest start of each sink in one
   search from all starts, without a work limit, so common sinks can't hide a rare class. Paths of known steps come
   first, and tools and tests only stand for a class that no other start reaches. A class then gets up to its share, a
   quarter of the room divided by the number of classes, from different starts and to different functions where

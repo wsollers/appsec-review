@@ -15,7 +15,7 @@ across all 9 target languages (``cpp``, ``java``, ``javascript``, ``python``,
    directly from Tree-sitter CFGs and symbol declarations, tagging every edge and
    path with ``resolution_tier``.
 3. **Inter-procedural reachability & slicing**: provides deterministic cycle-safe
-   path search (default ``max_hops = 10``, configurable 1..16) preserving
+   path search (default ``max_hops = 14`` for the stored paths, configurable 1..16) preserving
    intermediate ``guard_dominators`` along every hop, plus bounded backward and
    forward CPG program slicing.
 """
@@ -150,6 +150,8 @@ from appsec_review.retrieval.source_resolution import read_source_bytes, source_
 from appsec_review.storage import atomic_json, file_sha256
 
 ALTERNATE_CPG_SCHEMA = "appsec-review/alternate-cpg/1"
+# Calls on a stored path. A server's way from a message to its database can take a dozen.
+DEFAULT_MAX_HOPS = 14
 MAX_PATH_STATES = 1024
 MAX_PATH_FRONTIER = 1024
 MAX_NAMED_WITHOUT_PATH_BYTES = 900   # All gaps of the graph together have room for 3,800.
@@ -486,7 +488,7 @@ _ENTRYPOINT_PATH_RE = re.compile(
 @dataclass(frozen=True, slots=True)
 class AlternateCpgSettings:
     enabled: bool = True
-    max_hops: int = 10
+    max_hops: int = DEFAULT_MAX_HOPS
     max_precomputed_paths: int = DEFAULT_STORED_PATHS
     max_slice_depth: int = 8
 
@@ -506,7 +508,7 @@ class AlternateCpgSettings:
         enabled = raw.get("enabled", True)
         if not isinstance(enabled, bool):
             raise ValueError("alternate_cpg.enabled must be a boolean")
-        max_hops = raw.get("max_hops", 10)
+        max_hops = raw.get("max_hops", DEFAULT_MAX_HOPS)
         if isinstance(max_hops, bool) or not isinstance(max_hops, int) or not 1 <= max_hops <= 16:
             raise ValueError("alternate_cpg.max_hops must be an integer between 1 and 16")
         max_paths = raw.get("max_precomputed_paths", DEFAULT_STORED_PATHS)
