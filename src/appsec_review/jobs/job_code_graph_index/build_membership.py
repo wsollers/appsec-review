@@ -65,6 +65,23 @@ def uncompiled_files(scopes: Iterable[Mapping[str, Any]]) -> frozenset[str]:
     return frozenset(planned - spared)
 
 
+def builds_of_files(scopes: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    """Per C or C++ file the builds that read it, one bit each. A file is left out if a build may have read it."""
+    builds: dict[str, int] = {}
+    unknown: set[str] = set()
+    native = (scope for scope in scopes
+              if LANGUAGE_ALIASES.get(str(scope.get("language") or "").strip().lower()) == "cpp")
+    for number, scope in enumerate(native):
+        compiled = (scope.get("build_membership") or {}).get("compiled")
+        for item in scope.get("files", ()):
+            builds.setdefault(str(item["path"]), 0)
+            if compiled is None:
+                unknown.add(str(item["path"]))
+        for path in compiled or ():
+            builds[path] = builds.get(path, 0) | 1 << number
+    return {path: found for path, found in builds.items() if path not in unknown}
+
+
 def membership_gaps(membership: Mapping[str, Any] | None, family: str, counts: Mapping[str, int]) -> list[str]:
     gaps = []
     if counts.get(NOT_COMPILED):
