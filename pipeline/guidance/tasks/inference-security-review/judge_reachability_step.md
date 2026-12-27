@@ -1,9 +1,9 @@
 ---
 id: judge_reachability_step
-version: 1
+version: 2
 roles: ["reach_judge"]
 requests_tools: []
-max_tokens: 1700
+max_tokens: 2100
 ---
 ## Question
 A static analysis followed untrusted input through a program and met steps it could not prove. Each
@@ -20,9 +20,15 @@ The finding's `question` says what is asked:
 - `call`: can the step from `caller` to `target` happen, so that `target` runs? `step` says what the
   analysis saw, `line` where; other places in `caller` count too. `address_taken_at` lists where the
   target's address is stored or passed on.
+- `gap`: can the code at one of `places` call one of `functions` with untrusted input, or while it handles
+  such input? The analysis saw the name there but couldn't tell what is called; `reason` says why. A
+  comment, a declaration, or another function that has the same name is no call.
 - `item`: can untrusted input get to `function`: as an argument, through a member or global it reads,
   or from a function it calls? `path` is the best path the analysis has. `callers` and `input_from` are
-  shown in `sources`. Network data, files, command lines and data from another process are untrusted
+  shown in `sources`. `callers_may_be_missing_at` lists places as in a `gap` question.
+  `library_may_call_it`: code that isn't part of the program can call it as well, so a `no` must hold for
+  any arguments a library passes. `pointer_calls`: functions with input that call through a pointer nobody
+  resolved; a `no` must hold if that pointer can be `function`. Network data, files, command lines and data from another process are untrusted
   input; constants, and values the program computes from constants, are not.
 
 Answers:
@@ -50,3 +56,5 @@ Worked examples (shortened):
    `{"lead_id":"L2","answer":"no","through":null,"evidence":[{"source":"S2","line":31},{"source":"S2","line":38}],"reason":"The bytes stay in the local buffer aData; only the result of the comparison is returned."}`
 3. `call`, line 52 calls `m_pfnHandler(pMsg)`, and nothing shown sets `m_pfnHandler`:
    `{"lead_id":"L3","answer":"cannot_tell","through":null,"evidence":[],"reason":"Which function m_pfnHandler holds at line 52 is not shown."}`
+4. `gap`, the function is `CFile::Close(int Mode)`, and the only place, line 77, is `pDoor->Close();`:
+   `{"lead_id":"L4","answer":"no","through":null,"evidence":[{"source":"S4","line":77}],"reason":"Line 77 calls Close without arguments on a door, not CFile::Close(int)."}`

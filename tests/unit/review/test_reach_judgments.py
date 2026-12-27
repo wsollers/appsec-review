@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 import weakref
@@ -13,7 +14,8 @@ from appsec_review.inference import ModelResult
 from appsec_review.inference.errors import ProviderError
 from appsec_review.inference.response_contract import compile_request_response_contract
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
-from appsec_review.reachability import Builder, Edge, Function, Gap, Root
+from appsec_review.reachability import Builder, Edge, Function, Gap, Root, Unresolved
+from appsec_review.reachability.store import content_hash
 from appsec_review.review import lead_first_check, reach_judgment_estimate
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.lead_first_check_sources import SourceBlock
@@ -34,11 +36,12 @@ CALLS = [("main", "serve", "direct_call"), ("serve", "reader", "direct_call"),
          *(("serve", f"parse{number}", "direct_call") for number in range(3))]
 
 
-def build(path, edges=CALLS, *, roots=(MAIN, READER), gaps=(), name="server", complete=True):
+def build(path, edges=CALLS, *, roots=(MAIN, READER), gaps=(), name="server", complete=True, virtual=(), bodyless=(), unresolved=()):
     """Every function has a file of its own with nine lines."""
     names = sorted({end for edge in edges for end in edge[:2]})
     with Builder(path, build=name, producer="test") as builder:
-        builder.add_functions([Function(key, key, f"{key}.cpp", 1, 9, True, False) for key in names])
+        builder.add_functions([Function(key, key, f"{key}.cpp", 1, 9, key not in bodyless, key in virtual) for key in names])
+        builder.add_unresolved(unresolved)
         builder.add_edges([Edge(*edge, path=f"{edge[0]}.cpp", line=5) for edge in edges])
         builder.add_roots(roots)
         builder.add_gaps(gaps)
@@ -58,7 +61,10 @@ class Sources:
         return SourceBlock("code", path, first, lines, name, "shortened" if self.length > limit else None)
 
     def lines(self, path, line, context):
-        return SourceBlock("code", path, line, (f"{line}| place {line}",))
+        if path in self.missing:
+            return None
+        first = max(1, line - context)
+        return SourceBlock("code", path, first, tuple(f"{at}| place {at}" for at in range(first, line + context + 1)))
 
 
 class Model:
@@ -73,7 +79,7 @@ class Model:
         self.requests.append(request)
         items = []
         for finding in request.task_input["findings"]:
-            function = (finding.get("function") or finding.get("target"))["name"]
+            function = (finding.get("function") or finding.get("target") or finding["functions"][0])["name"]
             question = finding["question"], function
             answer = self.rule(question, self.asked.count(question) + 1)
             self.asked.append(question)
@@ -174,16 +180,152 @@ def test_nothing_is_asked_about_an_item_that_a_gap_keeps_in(tmp_path, gaps, comp
     assert summary["estimate"]["items_kept_in_by_gaps"] == 1 and summary["estimate"]["level_1_calls"] == 0
 
 
-def test_a_step_is_asked_about_for_the_items_without_a_gap(tmp_path):
-    edges = [*CALLS, ("odd", "parse2", "direct_call"), ("parse2", "deeper", "pointer_call")]
-    store = build(tmp_path / "a.sqlite", edges, gaps=[Gap("callers_not_recorded", function="odd")])
+def test_a_step_is_asked_about_for_the_items_that_an_answer_can_settle(tmp_path):
+    # A file with a compile error: what calls the functions in it isn't known, and there is nothing to show.
+    store = build(tmp_path / "a.sqlite", gaps=[Gap("callers_not_recorded", name="somewhere", path="parse2.cpp", line=3)])
     model = Model(lambda *_: "no")
-    decisions, summary = judge(store, model, "parse0", "parse2", "deeper")
-    assert states(decisions) == {"parse0": ASIDE, "parse2": KEPT, "deeper": KEPT}
+    decisions, summary = judge(store, model, "parse0", "parse2")
+    assert states(decisions) == {"parse0": ASIDE, "parse2": KEPT}
     assert model.asked == [("hand_back", "reader")] * 2 + [("item", "parse0")] * 2
     assert set(decisions["parse2"]["judgments"]) < set(decisions["parse0"]["judgments"]) and decisions["parse2"]["judgments"]
+    assert summary["kept_in_by_reason"] == {"callers_not_recorded": 1}
     rows = [json.loads(line) for line in (tmp_path / "decisions.judgments.jsonl").read_text().splitlines()]
     assert [(row["kind"], row["items"]) for row in rows] == [("hand_back", 1), ("item", 1)]
+
+
+HIDDEN = [("hidden", "helper", "direct_call"), *(("helper", f"late{number}", "direct_call") for number in range(3)),
+          ("main", "reader", "direct_call")]
+LATE = ("late0", "late1", "late2")
+
+
+def test_one_place_where_a_caller_may_be_missing_settles_every_item_behind_it(tmp_path):
+    gaps = [Gap("callers_not_recorded", name="Door::hidden", path="macro.cpp", line=40, detail="in a file that doesn't compile")]
+    store = build(tmp_path / "a.sqlite", HIDDEN, gaps=gaps)
+    model = Model(lambda *_: "no", line=40)
+    decisions, summary = judge(store, model, *LATE)
+    assert states(decisions) == dict.fromkeys(LATE, ASIDE) and model.asked == [("gap", "hidden")] * 2
+    assert summary["questions"]["gap"] == {"all": 1} and summary["items_settled"] == 3
+    assert summary["estimate"]["gap_questions_at_most"] == 1 and summary["estimate"]["item_questions_at_most"] == 3
+    assert all(len(line["judgments"]) == 1 for line in decisions.values())
+    finding = model.requests[0].task_input["findings"][0]
+    assert finding["places"] == [{"path": "macro.cpp", "line": 40, "reason": "callers_not_recorded",
+                                  "detail": "in a file that doesn't compile"}]
+    assert "40| place 40" in str(model.requests[0].task_input["sources"])
+
+
+@pytest.mark.parametrize("answers", [("yes",), ("cannot_tell",), ("no", "yes"), ("no", "cannot_tell")])
+def test_only_two_noes_close_a_gap_and_the_item_is_asked_about_otherwise(tmp_path, answers):
+    store = build(tmp_path / "a.sqlite", HIDDEN, gaps=[Gap("callers_not_recorded", "hidden", "macro.cpp", line=5)])
+
+    def rule(question, look):
+        return answers[look - 1] if question[0] == "gap" else "cannot_tell"
+
+    model = Model(rule)
+    decisions, _ = judge(store, model, *LATE)
+    assert states(decisions) == dict.fromkeys(LATE, KEPT)
+    assert model.asked[:len(answers)] == [("gap", "hidden")] * len(answers)
+    assert sorted(model.asked[len(answers):]) == [("item", item) for item in LATE]
+
+
+def test_a_gap_whose_place_cannot_be_shown_is_not_asked_about(tmp_path):
+    for name, gap, missing in (("line", Gap("callers_not_recorded", "hidden", "macro.cpp"), ()),
+                               ("file", Gap("callers_not_recorded", "hidden", "macro.cpp", line=5), ("macro.cpp",))):
+        model = Model(lambda *_: "no")
+        decisions, _ = judge(build(tmp_path / f"{name}.sqlite", HIDDEN, gaps=[gap]), model, "hidden", *LATE, sources=Sources(missing))
+        # The items behind it are judged by their callers, which are all shown. The function itself can't be.
+        assert states(decisions) == {"hidden": KEPT, **dict.fromkeys(LATE, ASIDE)}
+        assert {kind for kind, _ in model.asked} == {"item"}
+
+
+def test_a_store_without_the_newer_columns_still_works(tmp_path):
+    path = build(tmp_path / "a.sqlite", HIDDEN, gaps=[Gap("callers_not_recorded", "hidden", "macro.cpp", line=5)],
+                 unresolved=[Unresolved("reader", "(*p)", "reader.cpp", 4)])
+    path.chmod(0o600)
+    with sqlite3.connect(path) as store:
+        for table, column in (("functions", "parameters"), ("functions", "variadic"), ("unresolved", "kind"),
+                              ("unresolved", "arguments"), ("gaps", "line")):
+            store.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+        meta = {key: json.loads(value) for key, value in store.execute("SELECT key,value FROM meta WHERE key<>'content_sha256'")}
+        store.execute("UPDATE meta SET value=? WHERE key='content_sha256'", (json.dumps(content_hash(store, meta)),))
+    store.close()
+    model = Model(lambda *_: "no")
+    decisions, _ = judge(path, model, *LATE)
+    assert states(decisions) == dict.fromkeys(LATE, ASIDE) and {kind for kind, _ in model.asked} == {"item"}
+
+
+def test_more_gaps_than_items_go_into_the_question_about_the_item(tmp_path):
+    edges = [("main", "reader", "direct_call"), ("one", "late", "direct_call"), ("two", "late", "direct_call")]
+    gaps = [Gap("callers_not_recorded", key, "macro.cpp", line=line) for key, line in (("one", 5), ("two", 9), ("late", 7))]
+    model = Model(lambda *_: "no")
+    decisions, summary = judge(build(tmp_path / "a.sqlite", edges, gaps=gaps), model, "late")
+    assert states(decisions)["late"] == ASIDE and model.asked == [("item", "late")] * 2
+    finding = model.requests[0].task_input["findings"][0]
+    assert [place["line"] for place in finding["callers_may_be_missing_at"]] == [7]
+    assert {caller["name"] for caller in finding["callers"]} == {"one", "two"}
+    assert summary["estimate"]["gap_questions_at_most"] == 1
+
+
+def test_an_override_that_a_library_may_call_is_asked_about_and_told_so(tmp_path):
+    edges = [("main", "reader", "direct_call"), ("override", "below", "direct_call")]
+    store = build(tmp_path / "a.sqlite", edges, virtual=("override",), unresolved=[Unresolved("reader", "(*p)", "reader.cpp", 4)])
+    model = Model(lambda *_: "yes")
+    decisions, _ = judge(store, model, "override", "below")
+    assert states(decisions) == {"override": JUDGED, "below": JUDGED} and {kind for kind, _ in model.asked} == {"item"}
+    told = {finding["function"]["name"]: finding for request in model.requests for finding in request.task_input["findings"]}
+    assert told["override"]["library_may_call_it"] and "library_may_call_it" not in told["below"]
+    decisions, _ = judge(store, Model(lambda *_: "no"), "override", "below")
+    assert states(decisions) == {"override": ASIDE, "below": ASIDE}
+
+
+def test_calls_through_unknown_pointers_are_shown_with_the_item(tmp_path):
+    edges = [("main", "reader", "direct_call"), ("main", "handler", "address_taken")]
+    store = build(tmp_path / "a.sqlite", edges, unresolved=[Unresolved("reader", "(*p)", "reader.cpp", 4, "pointer", 1)])
+    model = Model(lambda *_: "no")
+    judge(store, model, "handler")
+    finding = model.requests[-1].task_input["findings"][0]
+    assert model.asked[-1] == ("item", "handler")
+    assert [(call["name"], call["call_line"]) for call in finding["pointer_calls"]] == [("reader", 4)]
+
+
+def test_an_unresolved_call_by_name_is_a_step_that_can_be_judged(tmp_path):
+    edges = [("main", "reader", "direct_call"), ("other", "draw", "direct_call")]
+    store = build(tmp_path / "a.sqlite", edges, virtual=("draw",), unresolved=[
+        Unresolved("reader", "shape->draw", "reader.cpp", 4, "virtual")])
+    model = Model(lambda *_: "yes")
+    decisions, _ = judge(store, model, "draw")
+    assert model.asked == [("call", "draw")] and states(decisions)["draw"] == JUDGED
+    assert model.requests[0].task_input["findings"][0]["line"] == 4
+
+
+def test_items_in_no_build_are_counted_apart_and_never_called_safe(tmp_path):
+    edges = [*CALLS, ("main", "outside", "direct_call"), ("dead", "library", "direct_call")]
+    store = build(tmp_path / "a.sqlite", edges, bodyless=("library",), gaps=[Gap("source_file_not_compiled", path="other.cpp")])
+    other = build(tmp_path / "b.sqlite", edges, name="client")
+    items = [{"item": "file", "path": "other.cpp", "line": 4}, {"item": "library", "function": "library"}, {"item": "parse0", "function": "parse0"}]
+
+    def run(stores):
+        model = Model(lambda *_: "no")
+        summary = judge_reachability(stores, items, tmp_path / "out.jsonl", settings=ReachJudgmentSettings(enabled=True), profile=PROFILE,
+                                     infer=model, guidance=GUIDANCE, schemas=SCHEMAS, sources=Sources(), slots=lambda *_: 1)
+        return {line["item"]: line for line in map(json.loads, (tmp_path / "out.jsonl").read_text().splitlines())}, summary, model
+
+    decisions, summary, model = run([store])
+    assert states(decisions) == {"file": KEPT, "library": KEPT, "parse0": ASIDE}
+    assert [decisions[item]["in_no_build"] for item in ("file", "library", "parse0")] == [True, True, False]
+    assert decisions["file"]["reasons"] == ["source_file_not_compiled"] and "safe" in decisions["file"]["answer"]["meaning"]
+    assert summary["items_in_no_build"] == summary["estimate"]["items_in_no_build"] == 2
+    assert summary["in_no_build_by_reason"] == {"function_without_body": 1, "source_file_not_compiled": 1}
+    assert summary["estimate"]["items_kept_in_by_gaps"] == 0 and {name for _, name in model.asked} == {"reader", "parse0"}
+
+    decisions, summary, _ = run([store, other])     # the other build has the library, and nothing leads to it there
+    assert states(decisions)["library"] == ("set_aside", "not_reachable", None) and summary["items_in_no_build"] == 1
+
+
+def test_without_a_program_root_nothing_is_ruled_out_unasked(tmp_path):
+    store = build(tmp_path / "a.sqlite", [*CALLS, ("dead", "unused", "direct_call")], roots=(READER,))
+    model = Model(lambda *_: "cannot_tell")
+    decisions, _ = judge(store, model, "unused")
+    assert states(decisions)["unused"] == KEPT and model.asked == [("item", "unused")]
 
 
 def test_a_no_about_source_that_was_not_shown_whole_does_not_count(tmp_path):
@@ -419,7 +561,9 @@ class Core:
     def __init__(self, files):
         self.files = files
 
-    def find(self, *, path=None, name=None, limit, cursor, **_):
+    def find(self, *, path=None, name=None, limit, cursor, kind, **_):
+        if (kind == "source_file") != (path == "src/macro.cpp"):
+            return {"status": "ok", "results": [], "pagination": {"next_cursor": None}}
         rows = [{"identity": f"symbol:{at}", "name": "run", "payload": {"kind": "function"},
                  "location": {"path": at, "start_line": 1}} for at in self.files if path in (None, at)]
         return {"status": "ok", "results": rows, "pagination": {"next_cursor": None}}
@@ -439,6 +583,10 @@ def test_source_is_found_by_a_windows_path_only_when_one_file_fits():
     assert sources.block("src/Net/run.cpp", 1, 3, name="run", limit=2, around=2).partial
     assert sources.block("src/Net/run.cpp", 1, 40, name="run", limit=100) is None       # another version of the file
     assert sources.block("src/net/gone.cpp", 1, 3, name="run", limit=100) is None
+    assert sources.lines("src/macro.cpp", 2, 1) is None
+
+    outside = AcceptedFunctionSources(Core({"src/macro.cpp": body}), job_id="job")      # the code graph doesn't have it
+    assert outside.lines("src/macro.cpp", 2, 1).first_line == 1
 
     both = AcceptedFunctionSources(Core({"src/Net/run.cpp": body, "src/net/Run.cpp": body}), job_id="job")
     assert both.block("SRC/net/run.cpp", 1, 3, name="run", limit=100) is None
