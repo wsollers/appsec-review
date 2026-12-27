@@ -3349,7 +3349,8 @@ _MAX_CALLER_LIST_REASONS = 8
 # repeats that count, and it says nothing about call edges. Neither do its notes on flows, starts and sinks.
 _STORED_PATH_GAP_RE = re.compile(
     r"coverage .*alternate_cpg_(?:\w+_limit: \d+ unexamined traversal branches|paths_not_followed|"
-    r"flow_direction_unknown|declared_entry_without_path|sink_name_without_evidence)")
+    r"flow_direction_unknown|declared_entry_without_path|sink_class_without_path|sink_class_weak_paths_only|"
+    r"sink_name_without_evidence)")
 
 
 def _partial_caller_list(reasons: Sequence[str]) -> dict[str, Any]:

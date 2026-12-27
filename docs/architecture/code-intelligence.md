@@ -272,11 +272,14 @@ without a result, fails the build. The node, edge and relation records of a larg
 way, in batches that are stored in order. These processes are new Python processes, not copies of the
 publishing process, because its telemetry thread could hold a lock that a copy would wait on forever.
 
-A path search has a budget of 1,024 states. When the precomputed search exceeds it, the job searches each
-affected language again in groups of 16 entry functions spread over the program. Each group gets the same
-budget, up to 262,144 states in total, and the groups give their paths in turn. Unexamined branches stay
-listed as `alternate_cpg_*_limit` gaps, and `alternate_cpg_paths_not_followed` names a language where no
-entry function has an outgoing call or flow edge. The interactive path tool keeps the single budget.
+A path search has a budget of 1,024 states. When the precomputed search exceeds it, the job shares the stored
+paths between the entry functions, in rounds, and gives each function its own part of a larger budget. Each class
+of sinks that an entry function reaches within the call limit also gets a path. These paths come from a search
+from all entry functions at once that has no budget, so a common kind of sink can't hide a rare one. Unexamined
+branches stay listed as `alternate_cpg_*_limit` gaps, `alternate_cpg_paths_not_followed` names a language where no
+entry function has an outgoing call or flow edge, and `alternate_cpg_sink_class_without_path` names the classes
+of sinks without a stored path and why. The interactive path tool keeps the single budget. See
+[the operating contract](../operations/code-graph-index.md#alternate-graph-context) for the order.
 
 ## Dataflow
 
