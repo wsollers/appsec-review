@@ -66,7 +66,7 @@ REASONS = {
     "callers_not_recorded": "the producer says that calls to this function may be missing",
     "calls_cut_by_limit": "the producer cut calls that may lead here",
     "calls_incomplete": "the producer didn't state that the store is complete",
-    "no_program_roots": "the store has no root besides untrusted input, so unused code can't be told apart",
+    "no_program_roots": "no `main`, entry point or export of this build is known, so unused code can't be told apart",
     "producer_gap": "another gap that the producer reported",
     "source_file_not_compiled": "the file isn't part of this build",
     "ruled_out_by_model": "a model ruled out every step that leads here from untrusted input, and nothing else leads here",
@@ -92,7 +92,7 @@ CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, folded TEX
 CREATE TABLE vias(id INTEGER PRIMARY KEY, text TEXT NOT NULL);
 CREATE TABLE functions(id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, name TEXT NOT NULL, short TEXT NOT NULL,
   file INTEGER NOT NULL, start_line INTEGER NOT NULL, end_line INTEGER NOT NULL, has_body INTEGER NOT NULL,
-  is_virtual INTEGER NOT NULL, parameters INTEGER NOT NULL, variadic INTEGER NOT NULL);
+  is_virtual INTEGER NOT NULL, parameters INTEGER NOT NULL, variadic INTEGER NOT NULL, generated INTEGER NOT NULL);
 CREATE TABLE calls(source INTEGER PRIMARY KEY, certain INTEGER NOT NULL, targets BLOB NOT NULL, kinds BLOB NOT NULL,
   sites BLOB NOT NULL);
 CREATE TABLE unresolved(function INTEGER NOT NULL, short TEXT NOT NULL, target TEXT NOT NULL, file INTEGER NOT NULL,
@@ -111,7 +111,7 @@ CREATE INDEX roots_function ON roots(function);
 """
 _STAGE = """
 CREATE TABLE functions(key TEXT PRIMARY KEY, id INTEGER, rank INTEGER, path TEXT, start_line INTEGER, end_line INTEGER,
-  name TEXT, is_virtual INTEGER, parameters INTEGER, variadic INTEGER) WITHOUT ROWID;
+  name TEXT, is_virtual INTEGER, parameters INTEGER, variadic INTEGER, generated INTEGER) WITHOUT ROWID;
 CREATE TABLE unresolved(key TEXT, target TEXT, path TEXT, line INTEGER, kind TEXT, arguments INTEGER,
   PRIMARY KEY(key, target, path, line, kind, arguments)) WITHOUT ROWID;
 CREATE TABLE roots(key TEXT, kind TEXT, basis TEXT, source TEXT, detail TEXT, path TEXT, line INTEGER,
@@ -127,7 +127,10 @@ class StoreError(ValueError):
 
 
 class Function(NamedTuple):
-    """``parameters`` counts the declared ones, without the object itself. -1: not known, or not the count of every caller."""
+    """``parameters`` counts the declared ones, without the object itself. -1: not known, or not the count of every caller.
+
+    ``generated``: the compiler wrote it. None: not known.
+    """
 
     key: str
     name: str
@@ -138,6 +141,7 @@ class Function(NamedTuple):
     is_virtual: bool | None = None
     parameters: int = -1
     variadic: bool = False
+    generated: bool | None = None
 
 
 class Edge(NamedTuple):
@@ -312,7 +316,7 @@ class Builder:
             number = self._ids[digest] = len(self._ids)
             self._degree.append(0)
             if not declared:
-                self._new.append((key, number, 2, "", 0, 0, "", -1, -1, 0))
+                self._new.append((key, number, 2, "", 0, 0, "", -1, -1, 0, -1))
         return number
 
     def _file(self, path: str) -> int:
@@ -330,19 +334,22 @@ class Builder:
         # The best row of a key wins, whatever the order: a body, then a declaration, then a mere mention.
         self._new.sort()
         self._stage.executemany(
-            "INSERT INTO functions VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET rank=excluded.rank,"
+            "INSERT INTO functions VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET rank=excluded.rank,"
             "path=excluded.path,start_line=excluded.start_line,end_line=excluded.end_line,name=excluded.name,"
-            "is_virtual=excluded.is_virtual,parameters=excluded.parameters,variadic=excluded.variadic "
+            "is_virtual=excluded.is_virtual,parameters=excluded.parameters,variadic=excluded.variadic,generated=excluded.generated "
             "WHERE (excluded.rank,excluded.path,excluded.start_line,excluded.end_line,excluded.name,-excluded.is_virtual,"
-            "excluded.parameters,-excluded.variadic)<(rank,path,start_line,end_line,name,-is_virtual,parameters,-variadic)",
+            "excluded.parameters,-excluded.variadic,excluded.generated)"
+            "<(rank,path,start_line,end_line,name,-is_virtual,parameters,-variadic,generated)",
             self._new)
         self._new.clear()
 
     def add_functions(self, rows: Iterable[tuple[Any, ...]]) -> None:
         for batch in _batches(rows):
-            for key, name, path, start, end, has_body, is_virtual, parameters, variadic in (Function(*row) for row in batch):
+            for key, name, path, start, end, has_body, is_virtual, parameters, variadic, generated in (
+                    Function(*row) for row in batch):
                 self._new.append((key, self._id(key, True), 0 if has_body else 1, self._path(path), int(start), int(end), name,
-                                  -1 if is_virtual is None else int(is_virtual), int(parameters), int(variadic)))
+                                  -1 if is_virtual is None else int(is_virtual), int(parameters), int(variadic),
+                                  -1 if generated is None else int(generated)))
             self._flush()
             self._meter.report("add_functions", len(self._ids))
 
@@ -442,7 +449,7 @@ class Builder:
                 name = name or key
                 yield number, key, name, short_name(name), files[self._files[path]], start, end, rank == 0, *facts
 
-        store.executemany("INSERT INTO functions VALUES(?,?,?,?,?,?,?,?,?,?,?)", rows())
+        store.executemany("INSERT INTO functions VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", rows())
         return ids, {"files": len(self._files) - 1, "functions": len(ids), "functions_with_body": bodies}
 
     def _write_edges(self, store: sqlite3.Connection, ids: array[int], files: array[int], vias: array[int]) -> Counter[int]:

@@ -245,6 +245,15 @@ def test_unused_member_that_the_compiler_wrote_says_nothing_about_its_type(tmp_p
     assert member["result"] == ("not_reachable" if body else "unknown")
 
 
+def test_member_on_one_line_that_was_written_by_hand_is_a_function_like_any_other(tmp_path):
+    store = build(tmp_path / "s", [("dead", "dead2")], functions=[
+        Function("theirs", "a::Box::Box", "box.h", 5, 5, True, False, generated=True),
+        Function("ours", "a::Box::~Box", "box.h", 6, 6, True, False, generated=False)])
+    theirs, ours = ask(store, *({"item": line, "path": "box.h", "line": line} for line in (5, 6)))
+    assert result(theirs) == ("unknown", None, ["line_not_in_a_function"])
+    assert ours["result"] == "not_reachable"
+
+
 @pytest.mark.parametrize(("gap", "hidden"), [
     (Gap("callers_not_recorded", "dead", path="calls.cpp", line=4), ["dead"]),
     (Gap("callers_not_recorded", name="dead", path="calls.cpp", line=4), ["dead"]),

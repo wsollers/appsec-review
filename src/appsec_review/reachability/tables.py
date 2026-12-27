@@ -245,7 +245,8 @@ def _functions(tables: _Tables, has_shapes: bool) -> None:
                 if linkage:
                     tables.linked.setdefault(short, set()).add(key)
             tables.write(stream, "functions", key, row["name"], row["path"], int(row["start_line"] or 0),
-                         int(row["end_line"] or 0), has_body, row["is_virtual"] == "true", parameters, variadic, signature)
+                         int(row["end_line"] or 0), has_body, row["is_virtual"] == "true", parameters, variadic, signature,
+                         row["kind"] == "compiler_generated")
 
 
 def _roots(tables: _Tables, roots: list[tuple[str, str, str, int]], exports: list[tuple[str, Export]]) -> None:

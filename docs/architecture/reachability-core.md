@@ -110,7 +110,7 @@ One SQLite file describes one build. Write it with the builder, not with SQL:
 from appsec_review.reachability import Builder
 
 with Builder(path, build="server-linux", producer="codeql-program/1", origin=database_sha256) as builder:
-    builder.add_functions(rows)   # (key, name, path, start_line, end_line, has_body, is_virtual, parameters, variadic)
+    builder.add_functions(rows)   # (key, name, path, start_line, end_line, has_body, is_virtual, parameters, variadic, generated)
     builder.add_edges(rows)       # (source_key, target_key, kind, path, line, via)
     builder.add_unresolved(rows)  # (caller_key, target_text, path, line, kind, arguments)
     builder.add_outputs(rows)     # (function_key, via, source, path, line)
@@ -238,14 +238,14 @@ Ids are the rank of the key, or of the path, so the same facts give the same fil
 | `meta` | `key`, `value` (JSON): `format`, `build`, `producer`, `origin`, `windows_paths`, `complete`, `counts`, `content_sha256` |
 | `files` | `id`, `path`, `folded` (lower case) |
 | `vias` | `id`, `text` |
-| `functions` | `id`, `key`, `name`, `short` (name without scope and arguments), `file`, `start_line`, `end_line`, `has_body`, `is_virtual` (-1 for not known), `parameters` (-1 for not known), `variadic` |
+| `functions` | `id`, `key`, `name`, `short` (name without scope and arguments), `file`, `start_line`, `end_line`, `has_body`, `is_virtual` (-1 for not known), `parameters` (-1 for not known), `variadic`, `generated` (the compiler wrote it; -1 for not known) |
 | `calls` | `source`, `certain` (how many of the targets are certain), `targets`, `kinds`, `sites` |
 | `unresolved` | `function`, `short` (empty for `pointer` and `thread`), `target`, `file`, `line`, `kind` (`pointer`, `virtual`, `thread`, `template`; NULL for not known), `arguments` (-1 for not known) |
 | `roots` | `function`, `kind`, `basis`, `source`, `detail`, `file`, `line` |
 | `gaps` | `kind`, `function` (-1 for none), `file` (0 for none), `name`, `detail`, `line` (0 for not known) |
 
-A store that was made before `parameters`, `variadic`, `kind`, `arguments` and `line` existed still works: they count as not
-known.
+A store that was made before `parameters`, `variadic`, `generated`, `kind`, `arguments` and `line` existed still works: they
+count as not known.
 
 `calls` has one row per source. `targets` is a list of little-endian 32-bit ids, `kinds` one byte per target (the position
 in the table of edge kinds, from 0), `sites` a file id, a line and a `via` id per target. Targets are sorted by kind, then
@@ -298,7 +298,7 @@ and becomes a gap. A row is an object with the names below, or a list in this or
 
 | File | Columns | Becomes |
 |---|---|---|
-| `functions.jsonl` | `key`, `name`, `path`, `start_line`, `end_line`, `has_body`; optional `is_virtual`, `parameters`, `variadic`, `signature` | functions |
+| `functions.jsonl` | `key`, `name`, `path`, `start_line`, `end_line`, `has_body`; optional `is_virtual`, `parameters`, `variadic`, `signature`, `generated` | functions |
 | `calls.jsonl` | `caller`, `callee`, `kind`, `path`, `line`, `target_text`; optional `arguments` | `direct`: `direct_call`; `virtual`: `virtual_call_by_site`; `function_pointer`: `pointer_call`; `lambda`, `address_taken`: `address_taken`; `thread_start`: `thread_start`; `callback`: `callback`; `unresolved_pointer`, `_virtual`, `_thread`, `_template`: unresolved call of that kind; `unresolved` or an empty callee: unresolved call |
 | `roots.jsonl` | `function`, `kind`, `path`, `line` | roots; `winmain` is `main`, `dllmain` is `entry_point`, `static_initializer` is `static_initialiser` |
 | `inputs.jsonl` | `function`, `source`, `api`, `argument`, `path`, `line` | `untrusted_input` with `call_path` for network, pipe or IPC, and file; `local_input` for command line and environment. `untrusted_sources` changes that. |
@@ -401,8 +401,8 @@ per item, in the order of the input. No item is ever left out.
   answer is `unknown` with `line_not_in_a_function`, and `meaning` says that this doesn't make the place safe either.
 - **The line of a type**: the compiler writes constructors, destructors and assignments that carry the line of their class.
   An unused copy constructor says nothing about a finding on the class. So a line that holds nothing but one-line members of
-  this kind also gets `line_not_in_a_function`. This includes the ones written by hand, because the store doesn't tell them
-  apart. An item that names such a function by its key gets that function's answer.
+  this kind also gets `line_not_in_a_function`, unless the store says that one of them was written by hand (`generated`). An
+  item that names such a function by its key gets that function's answer.
 - **Path and line**: the innermost function that holds the line. Template instances of one function count as that
   function, and the best answer is given. If different functions are there, for example from a macro, and their answers differ,
   the answer is `unknown` with `several_functions_match`. `matched` counts them.
@@ -522,7 +522,7 @@ This list is closed and stable. A name keeps its meaning; a new cause gets a new
 | `callers_not_recorded` | the producer says that calls to this function may be missing |
 | `calls_cut_by_limit` | the producer cut calls that may lead here |
 | `calls_incomplete` | the producer didn't state that the store is complete |
-| `no_program_roots` | the store has no root besides untrusted input, so unused code can't be told apart |
+| `no_program_roots` | no `main`, entry point or export of this build is known, so unused code can't be told apart |
 | `producer_gap` | another gap that the producer reported |
 | `source_file_not_compiled` | the file isn't part of this build |
 | `ruled_out_by_model` | a model ruled out every step that leads here from untrusted input, and nothing else leads here |

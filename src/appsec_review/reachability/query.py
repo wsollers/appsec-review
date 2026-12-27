@@ -12,7 +12,7 @@ from typing import Any
 
 from .store import CORE_VERSION, Meter, Program, Progress, publish, short_name
 from .sweep import (CERTAIN, CLOSED, DATA, GAP, HANDED_BACK, HOLDS, JUDGED, NOTHING, OUTSIDE, POINTED, POSSIBLE, PROGRAM,
-                    UNCOVERED, Graph, Judgments, Pass, Sweep, sweep)
+                    UNCOVERED, Graph, Judgments, Pass, Sweep, known, sweep)
 
 ANSWER, PAIR = "appsec-review/reachability-answer/1", "appsec-review/reachability-pair/1"
 RESULTS = ("reachable", "unknown", "not_reachable")
@@ -187,16 +187,18 @@ class View:
 
 
 def _of_a_type(program: Program, number: int) -> bool:
-    """Whether this is a constructor, destructor or assignment on a single line.
+    """Whether this is a constructor, destructor or assignment on a single line that the compiler may have written.
 
-    The compiler writes such members for a type, and they carry the line of the type. The store doesn't tell them from
-    those written by hand, and what calls them says nothing about the type.
+    The compiler writes such members for a type, and they carry the line of the type. What calls them says nothing about
+    the type.
     """
     function = program.function(number)
     owner, separator, _ = function["name"].rpartition("::")
     short = short_name(function["name"])
     return function["start_line"] == function["end_line"] and bool(separator) and (
-        short.startswith("~") or function["name"].endswith("::operator=") or short == short_name(owner))
+        short.startswith("~") or function["name"].endswith("::operator=") or short == short_name(owner)) and (
+        not program.store.execute(f"SELECT {known(program.store, 'functions', 'generated', '-1')}=0 FROM functions WHERE id=?",
+                                  (number,)).fetchone()[0])
 
 
 def locate(program: Program, place: Item) -> Located:

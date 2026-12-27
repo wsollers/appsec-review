@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 COLUMNS = {
     "functions": ("key", "name", "path", "start_line", "end_line", "has_body", "is_virtual", "parameters",
-                  "variadic", "signature"),
+                  "variadic", "signature", "generated"),
     "calls": ("caller", "callee", "kind", "path", "line", "target_text", "arguments"),
     "roots": ("function", "kind", "path", "line"),
     "inputs": ("function", "source", "api", "argument", "path", "line"),
@@ -62,7 +62,7 @@ def load_export(directory: Path | str, store: Path | str, *, build: str, windows
                  windows_paths=windows_paths, progress=progress) as builder:
         builder.add_functions(Function(row["key"], row["name"], row["path"], row["start_line"] or 0, row["end_line"] or 0,
                                        row["has_body"], row["is_virtual"], -1 if row["parameters"] is None else row["parameters"],
-                                       bool(row["variadic"])) for row in rows("functions"))
+                                       bool(row["variadic"]), row["generated"]) for row in rows("functions"))
         present = [table for table in OPTIONAL if (folder / f"{table}.jsonl").exists()]
         returned = _Returned(root, rows("input_returned") if "input_returned" in present else ())
         builder.add_edges(edge for row in rows("calls") if not _is_unresolved(row)

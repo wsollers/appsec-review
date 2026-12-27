@@ -242,8 +242,8 @@ def test_a_store_without_the_newer_columns_still_works(tmp_path):
                  unresolved=[Unresolved("reader", "(*p)", "reader.cpp", 4)])
     path.chmod(0o600)
     with sqlite3.connect(path) as store:
-        for table, column in (("functions", "parameters"), ("functions", "variadic"), ("unresolved", "kind"),
-                              ("unresolved", "arguments"), ("gaps", "line")):
+        for table, column in (("functions", "parameters"), ("functions", "variadic"), ("functions", "generated"),
+                              ("unresolved", "kind"), ("unresolved", "arguments"), ("gaps", "line")):
             store.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
         meta = {key: json.loads(value) for key, value in store.execute("SELECT key,value FROM meta WHERE key<>'content_sha256'")}
         store.execute("UPDATE meta SET value=? WHERE key='content_sha256'", (json.dumps(content_hash(store, meta)),))
