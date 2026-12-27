@@ -959,6 +959,7 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float] = {
     ('jobs', 'job_threat_model_generation', 'settings', 'max_tm7_threats'): 4000,
     ('jobs', 'job_threat_model_generation', 'settings', 'max_core_bundle_kb'): 6144,
     ('turn_limits', 'response_remediation_attempts'): 3,
+    ('vetting', 'reachable_only'): False,
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'admit_true_but_harmless'): True,
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'admit_not_real'): False,
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'outage_fallback_model'): "",

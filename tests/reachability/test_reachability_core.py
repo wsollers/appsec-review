@@ -337,6 +337,13 @@ def test_unresolved_call_by_name_leads_only_to_functions_with_that_name(tmp_path
     assert result(free) == ("not_reachable", None, [])
 
 
+def test_the_line_shown_for_a_call_by_name_is_not_the_one_of_a_pointer_with_that_name(tmp_path):
+    [draw] = ask(build(tmp_path / "s", functions=[virtual("draw", "Shape::draw")], unresolved=[
+        Unresolved("reader", "table->draw", "reader.cpp", 2, "pointer"), Unresolved("reader", "shape->draw", "reader.cpp", 8, "virtual")]), "draw")
+    step = draw["builds"][0]["path"][-1]
+    assert (step["edge"], step["call_line"]) == ("call_by_name", 8)
+
+
 def test_unresolved_destructor_call_leads_to_the_destructors_below_it(tmp_path):
     functions = [virtual("base", "Base::~Base"), virtual("derived", "Derived::~Derived"), virtual("lowest", "Lowest::~Lowest"),
                  virtual("apart", "Apart::~Apart"), virtual("unclear", "Unclear::~Unclear"),

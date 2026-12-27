@@ -566,7 +566,7 @@ def _range(rating: Any, assessment: Any, model: str) -> Rating:
 
 
 def frozen_vetting(run_root: Path) -> VettingSettings:
-    """The setting that the accepted review of a run used. A run from before the setting vetted every issue."""
+    """The setting that the accepted review of a run used. A run from before a setting filtered nothing by it."""
     from appsec_review.graph.settings import run_configuration
     from appsec_review.jobs.artifacts import SCORES_AND_FINDINGS
 
@@ -574,7 +574,7 @@ def frozen_vetting(run_root: Path) -> VettingSettings:
     claim = accepted[SCORES_FILE].parents[2] / "claim.json" if SCORES_FILE in accepted else None
     revision = json.loads(claim.read_bytes()).get("resolved_config_sha256") if claim and claim.is_file() else None
     document = run_configuration(Path(run_root), revision) or {}
-    return parse_vetting(document.get("vetting", {"severities": SEVERITY_LEVELS, "reachable_only": False}))
+    return parse_vetting({"severities": SEVERITY_LEVELS, "reachable_only": False, **document.get("vetting", {})})
 
 
 def artifact_files(source: Any, artifact: Artifact) -> dict[str, Path]:

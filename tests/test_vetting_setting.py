@@ -81,3 +81,10 @@ def test_a_run_frozen_before_the_table_existed_vetted_everything() -> None:
     severities, reachable = sorted(operational_changes(frozen, now), key=lambda change: change["path"], reverse=True)
     assert severities["before"] == ["critical", "high", "medium", "low", "info"]
     assert (reachable["before"], reachable["after"]) == (False, True)
+
+
+def test_a_run_frozen_before_reachability_was_part_of_the_table_was_not_filtered_by_it() -> None:
+    now = json.loads(load_config(ROOT / "appsec-review.toml").resolved_json)
+    frozen = {**now, "vetting": {"severities": now["vetting"]["severities"]}}
+    [change] = operational_changes(frozen, now)
+    assert (change["path"], change["before"], change["after"]) == (["vetting", "reachable_only"], False, True)
