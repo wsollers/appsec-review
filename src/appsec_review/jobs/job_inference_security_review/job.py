@@ -537,6 +537,20 @@ def review_context(*, run_root: Path, run_id: str, attempt_root: Path, repositor
     return ctx
 
 
+class PackageAssemblyError(RuntimeError):
+    """The reviews have no reliable packages to read, so the job ends before it pays for them."""
+
+
+def _required(handler: Callable[[UnitContext], Mapping[str, Any]]) -> Callable[[UnitContext], Mapping[str, Any]]:
+    """Fail the job when this unit's retry fails too; a degraded receipt would let the reviews run on an empty lane."""
+    def fail(unit: UnitContext, *, reason: str = "", gap_record: Mapping[str, Any] | None = None) -> Mapping[str, Any]:
+        del gap_record
+        raise PackageAssemblyError(f"{unit.unit_id} failed twice and the reviews need it: {reason}")
+
+    handler.salvage_degraded = fail  # type: ignore[attr-defined]
+    return handler
+
+
 def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path | None = None) -> Job:
     """Build the job; ``infer`` and ``repository_root`` are injectable for acceptance tests."""
 
@@ -1074,59 +1088,6 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 )
             return result
 
-        def salvage_degraded(
-            unit: UnitContext,
-            *,
-            reason: str = "retry_fault_exhausted",
-            gap_record: Mapping[str, Any] | None = None,
-        ) -> Mapping[str, Any]:
-            del gap_record
-            manifest_ref = unit.output("scope.accept_manifest")
-            manifest_path = unit.job.run_root / manifest_ref["manifest_path"]
-            manifest_doc = _read(unit.job.run_root, _artifact(unit.job.run_root, manifest_path))
-            gap_msg = f"{lane.value}: degraded lane package assembly ({reason[:160]})"
-            document = {
-                "schema": "appsec-review/inference-review-lane-packages/1",
-                "lane": lane.value,
-                "package_manifest": _artifact(unit.job.run_root, manifest_path),
-                "package_manifest_content_sha256": manifest_doc["content_sha256"],
-                "lane_counts": {item.value: 0 for item in Lane},
-                "packages": [],
-                "admission": manifest_doc.get("admission", []),
-                "accepted_cwe_ids": [],
-                "cwe_reference": load_cwe_reference(unit.job.run_root).record(),
-                "rule_predicates": {},
-                "units": [
-                    {
-                        "unit_key": row["unit_key"],
-                        "position": row["position"],
-                        "hunted": False if lane is Lane.HUNT else row["hunted"],
-                        "source_ids": row["source_ids"],
-                        "coverage_scope": row["coverage_scope"],
-                        "hunt_area": row.get("hunt_area"),
-                        "hunt_gap": f"assembly_degraded:{reason[:80]}" if lane is Lane.HUNT else row.get("hunt_gap"),
-                    }
-                    for row in manifest_doc.get("units", ())
-                ],
-                "hunt_plan": {"status": "degraded", "reason": reason[:160]},
-            }
-            out: dict[str, Any] = {
-                "artifact": _write(unit, f"{lane.value}-packages.json", document, artifact=INFERENCE_REVIEW_PACKAGES),
-                "package_count": 0,
-                "gaps": [gap_msg],
-                "terminal_status": _status([gap_msg]),
-            }
-            if lane is Lane.LEAD:
-                excluded_doc = {
-                    "schema": "appsec-review/excluded-leads/1",
-                    "run_id": unit.job.run_id,
-                    "manifest_sha256": manifest_ref["manifest_sha256"],
-                    "excluded": [],
-                }
-                out["excluded_leads"] = _write(unit, "excluded-leads.json", excluded_doc, artifact=INFERENCE_REVIEW_PACKAGES)
-            return out
-
-        handler.salvage_degraded = salvage_degraded  # type: ignore[attr-defined]
         return handler
 
     # lanes --------------------------------------------------------------------------------------
@@ -1940,15 +1901,17 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         )
         return preverify_out
 
+    # Neither review starts paying before both lanes have their packages.
+    assembled = ("packages.assemble_lead_packages", "packages.assemble_hunt_packages")
     units = (
-        Unit("scope.accept_manifest", accept),
-        Unit("scope.assemble_scope", assemble_scope, ("scope.accept_manifest",)),
-        Unit("triage.lead_severity", triage_leads, ("scope.assemble_scope",)),
-        Unit("packages.plan_hunt_campaign", plan_hunt_campaign, ("triage.lead_severity",)),
-        Unit("packages.assemble_lead_packages", assemble(Lane.LEAD), ("packages.plan_hunt_campaign",)),
-        Unit("packages.assemble_hunt_packages", assemble(Lane.HUNT), ("packages.plan_hunt_campaign",)),
-        Unit("lead_review.teams", review(Lane.LEAD), ("packages.assemble_lead_packages",)),
-        Unit("hunt_review.teams", review(Lane.HUNT), ("packages.assemble_hunt_packages",)),
+        Unit("scope.accept_manifest", _required(accept)),
+        Unit("scope.assemble_scope", _required(assemble_scope), ("scope.accept_manifest",)),
+        Unit("triage.lead_severity", _required(triage_leads), ("scope.assemble_scope",)),
+        Unit("packages.plan_hunt_campaign", _required(plan_hunt_campaign), ("triage.lead_severity",)),
+        Unit("packages.assemble_lead_packages", _required(assemble(Lane.LEAD)), ("packages.plan_hunt_campaign",)),
+        Unit("packages.assemble_hunt_packages", _required(assemble(Lane.HUNT)), ("packages.plan_hunt_campaign",)),
+        Unit("lead_review.teams", review(Lane.LEAD), assembled),
+        Unit("hunt_review.teams", review(Lane.HUNT), assembled),
         Unit("club_verification.verify_propositions", verify_club_propositions, ("scope.accept_manifest",)),
         Unit("merge.claims", merge, ("lead_review.teams", "hunt_review.teams")),
         Unit("adjudicate.apply_policy", adjudicate_unit, ("merge.claims",)),
