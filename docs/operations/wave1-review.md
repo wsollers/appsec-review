@@ -47,7 +47,8 @@ tagging; `third_party_data_sync` runs separately (`appsec-review
 run job_third_party_data_sync`). Both surfaces run change-context analysis after Tree-sitter AST
 production, review prioritization after CodeQL, review-package assembly after data indexing, and
 document issue analysis after package assembly. Dagster's
-`wave1_review` runs the independent branches concurrently; the CLI runs them in one topological order.
+`wave1_review` runs the independent branches concurrently. The CLI does too: it starts every job whose
+inputs are ready, up to four at a time by default.
 The report and enabled standalone OpenVEX export are post-gate graph peers; the report consumes
 the gate, not the export. The gate and report are described in
 [`final-report.md`](final-report.md). At integration `b702eb7`, enabled completion producers all
@@ -58,7 +59,8 @@ PoC/planning/validation/dossiers depend on their enabled producers before the ga
 running a second gate or creating a gate-to-PoC cycle. Its dependency graph is assembled from the registered,
 configured jobs and is summarized in [`../../deploy/dagster/README.md`](../../deploy/dagster/README.md).
 
-**Acceptance boundary:** final `dd9c9ad` aligns review `/3`, pre-gate PoC/gate/report `/2`,
+**Acceptance boundary:** final `dd9c9ad` aligned review `/3`, pre-gate PoC/gate/report `/2` (the
+report is `/4` now),
 immutable protected outputs, exact capability/snapshot binding and chain/base completeness isolation.
 The owner-verified [seeded PDF sample](dossier-publication.md#verified-seeded-sample) is retained;
 the historical owner `039b24e4` all-lane check separately passes with offline
@@ -91,9 +93,9 @@ enabled and reject either when disabled. Set `jobs.job_owasp_control_assessment.
 before freezing a run to opt out. Shared chain ordering does not add standalone third-party sync to
 the direct graph.
 
-The direct sequence includes the engineering-signal producers and the code-graph normalizer. It is
-linear for deterministic resume semantics: adjacency does not widen a job's declared `Job.consumes`
-`Artifact` inputs (`src/appsec_review/jobs/artifacts.py`). In particular, coverage and profile
+The direct graph includes the engineering-signal producers and the code-graph normalizer. Its
+topological order is fixed, so resume plans are the same each time; running next to another job does
+not widen a job's declared `Job.consumes` `Artifact` inputs (`src/appsec_review/jobs/artifacts.py`). In particular, coverage and profile
 ingestion consume declared catalog/build/artifact outputs; Clang consumes declared C/C++ build and
 scope outputs; dependency intelligence consumes declared catalog, build, artifact, and evidence
 outputs; and code-graph indexing consumes `CODEQL_GRAPH_EXPORT` plus its declared cross-check

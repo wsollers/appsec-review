@@ -525,8 +525,10 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
 
 ### `verification`
 
-1. In `verification.independent_review`, start a fresh reviewer context with original evidence
-   and obligations, not the worker's answer or transcript.
+1. In `verification.cell_01` to `verification.cell_04`, and then in `verification.independent_review`,
+   start a fresh reviewer context with original evidence and obligations, not the worker's answer or
+   transcript. Each verification cell takes the batches of the validation cell with the same number,
+   and only those that need an independent review.
 2. Resolve and validate both sets of proof obligations. A satisfied proposal requires agreeing
    independent assessment; otherwise downgrade it to `cannot_verify`.
 3. Preserve disagreements and adverse hypotheses separately. Observation state is provisional/
@@ -572,7 +574,8 @@ flowchart LR
   app --> partition["batching.partition_work"]
   partition --> packages["batching.build_packages"]
   packages --> cells["validation.cell_01 / validation.cell_02 / validation.cell_03 / validation.cell_04"]
-  cells --> verify["verification.independent_review"]
+  cells --> verifycells["verification.cell_01 / cell_02 / cell_03 / cell_04"]
+  verifycells --> verify["verification.independent_review"]
   verify --> join["join.deterministic_join"]
   join --> indexes["publication.publish_indexes"]
   indexes --> pub["publication.publish_handoff"]
@@ -641,9 +644,12 @@ does not close it.
 Each execution runs as an atomic whole-job attempt inside a fresh
 `jobs/job_owasp_control_assessment/default/attempt_<NNNN>/` directory without salvaging partial
 batches or unit checkpoints from prior attempts. Within-attempt receipts bind mode, per-component
-semantic packages, guidance hash, model policy, result-rule/parser versions (`"2"`/`"5"`) and typed
+semantic packages, guidance hash, model policy, result-rule and parser versions and typed
 limits, revalidating every cited reference before sealing `attempt_<NNNN>` read-only (`chmod a-w`)
-and atomically flipping `current -> attempt_<NNNN>`.
+and atomically flipping `current -> attempt_<NNNN>`. The six values in the `parser_versions` table
+must equal the versions the code has, or the job stops. Model answers recorded earlier can be used
+again when that is switched on; see
+[reusing paid answers](recovery-repair.md#reusing-paid-answers-after-a-restart).
 
 Running `--restart-from-job` on `job_owasp_control_assessment` or any upstream producer invokes
 `prepare_topological_restart`, unlinking `current` on `job_owasp_control_assessment` and its

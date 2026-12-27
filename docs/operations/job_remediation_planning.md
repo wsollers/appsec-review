@@ -702,7 +702,7 @@ See the [handler](../../src/appsec_review/jobs/job_remediation_planning/job.py),
 ### `load`
 
 1. In `load.verify_inputs`, resolve declared `Job.consumes` `Artifact`s (`SCORES_AND_FINDINGS`,
-   `ATTACK_CHAINS`, `REVIEW_PACKAGES`, and optional `BUILD_WORKSPACES` `kind="dir"` clumps from
+   `ATTACK_CHAINS`, `INFERENCE_REVIEW_PACKAGES`, and optional `BUILD_WORKSPACES` `kind="dir"` clumps from
    `job_language_build`) via `ctx.inputs(...)`, `ctx.read_json_inputs(...)`,
    `ctx.sqlite_inputs(...)`, and `ctx.dir_inputs(...)` under `jobs/<upstream>/*/current/out/<artifact>/`.
 2. Select exactly the confirmed partition and reject state/partition disagreement. Rank before
@@ -729,8 +729,11 @@ of `0.0` for accepted projections, **not** a measured zero-risk score. Unknown s
 
 ### `assess`
 
-1. In `assess.propose`, account for every confirmed candidate, including rows beyond the candidate
-   bound as `capped`. Resolve its direct evidence relations from the accepted projection.
+1. In `assess.propose`, account for every confirmed candidate. With the shipped
+   `max_candidates = "all"` every one is worked on; a numeric bound records the rows beyond it as
+   `capped`. The shared dispatcher decides
+   [how many run at once](job-tuning.md#how-many-calls-and-workers-run-at-once). Resolve each
+   candidate's direct evidence relations from the accepted projection.
 2. For usable evidence, map accepted locations to sealed `BUILD_WORKSPACES` (`kind="dir"`) source
    files. Require index and build hashes to agree, enforce relation/file/byte bounds and retain
    source omissions.
@@ -819,6 +822,9 @@ No separate proposal semantic cache or sub-job unit salvage is implemented. Each
 confirmed findings inside a fresh `jobs/job_remediation_planning/default/attempt_<NNNN>/`
 directory, binding settings, source context, guidance and writer receipt hashes before sealing
 `attempt_<NNNN>` read-only (`chmod a-w`) and atomically flipping `current -> attempt_<NNNN>`.
+When the operator switches it on, a restarted attempt can take a
+[recorded model answer](recovery-repair.md#reusing-paid-answers-after-a-restart) for an identical
+writer request; validation and publication still run in full.
 
 Running `--restart-from-job` on `job_remediation_planning` or an upstream producer invokes
 `prepare_topological_restart`, unlinking `current` on `job_remediation_planning` and transitive

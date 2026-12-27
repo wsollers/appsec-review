@@ -428,7 +428,7 @@ shipment policy or PoC eligibility. Successful execution, recorded evidence use 
 finding remain different facts; judge dissent and counterevidence never become supporting proof.
 
 See the [design and implementation boundary](../architecture/triage-verifier-enhancement.md)
-and T-150 in the [registry](../TODO.md#t-150-publish-complete-protected-review-decision-products).
+and T-150 in the [registry](../TODO.md#t-150--publish-complete-protected-review-decision-products).
 
 ## 10. Inspect Independent Review Club findings and sanitized timeline
 
@@ -452,7 +452,7 @@ The reader verifies the accepted handoff, manifest/snapshot bindings, and SHA-25
 `{"available": false, "reason": "not_published"}` when absent, or `2` on integrity failure).
 
 When `--timeline` is selected, `appsec-review/independent-club-timeline/1` surfaces sanitized
-`TimelineEvent` phases in monotonic `sequence` order?never raw source bodies, secrets, or free-text
+`TimelineEvent` phases in monotonic `sequence` order, never raw source bodies, secrets, or free-text
 search queries:
 
 | Phase | Meaning |

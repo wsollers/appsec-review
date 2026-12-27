@@ -69,7 +69,7 @@ this check.
 The assessed value controls lead ordering and admission only. It does not feed scoring, claim state,
 or ship-block policy. Lane A admission (`lanes.lead_admission`) weighs the two severities under
 `lanes.lead_admission_basis` through
-[`review.packages.severity_admission`](../../src/appsec_review/review/packages.py#L469):
+[`review.packages.severity_admission`](../../src/appsec_review/review/packages.py#L569):
 
 - `either` (default): the lead is admitted when its reported **or** its assessed severity is in the
   policy; the `admission_reasons` name the severity that admitted (`reported_severity`,

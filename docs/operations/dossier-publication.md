@@ -149,6 +149,13 @@ Integrity failures stop publication. The image pin is source-verified here; the 
 image and retained the real seeded sample below. Template fix `e9a8333a` checksum-checks `.toc`
 changes so LaTeX reruns even when `LastPage` is unchanged; it does not change the image pin.
 
+How many PDFs are rendered at once follows the host's memory and processors, like other tool containers.
+
+A dossier of a finding that [`job_lean_finding_verification`](job_lean_finding_verification.md) checked
+also has a "Lean 4 Formal Verification" section. It checks the modelled property only; it isn't a runtime
+test and changes no state. [Risk exceptions](risk-exceptions.md) don't remove a finding's dossier, only its
+place in the reports.
+
 ### Private format custody
 
 The public dossier map stays exactly `json`, `latex`, `pdf`, `receipt`. The `/2` receipt keeps

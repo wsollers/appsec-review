@@ -55,8 +55,7 @@ plus line-numbered context to `remediation_reviewer`.
 It never falls back to the user target. `job_remediation_planning` is decoupled from
 `job_poc_generation` (`PoC || Remediation` directly after `job_inference_security_review`, consuming
 no PoC context and recording `poc_handoff: null`), and both `assess.propose` and `assess.validate`
-execute up to `4` candidate workers in parallel via `PublicationThreadPoolExecutor` while publishing
-canonically ordered summaries. Missing native custody is
+work on several candidates at once, as described above, while publishing canonically ordered summaries. Missing native custody is
 an explicit gap; architectural work beyond static/syntax verification retains a manual-design or
 insufficient-evidence outcome rather than inventing a validated native patch.
 
@@ -142,10 +141,10 @@ as worker guidance. These are provenance records, not dossier raw-prompt payload
 | Settings | Current defaults |
 | --- | --- |
 | Both `.settings.enabled` | `true` for new configurations; never retroactively changes frozen runs. |
-| Shared `.bounds` | 256 candidates, 100000 packages, 8 source files / 262144 source bytes, 4 patch files / 64000 patch bytes, 262144 bytes/file, 32 edits/list items, 4000 text chars, 100000 workspace files / 1073741824 bytes. |
-| Planning `.writer` | 64000 input / 32000 output tokens, 6 turns, 4 queries, 600 seconds. |
-| Validation `.reviewer` | 64000 input / 8000 output tokens, 2 turns, 0 queries, 600 seconds. |
-| Validation adapters / execution bounds | `["native_syntax"]` (or `[]` for selected static checks only), 120 seconds/command, 65536 retained diagnostic bytes. |
+| Shared `.bounds` | `max_candidates = "all"` (every confirmed finding), 100000 packages, 8 source files / 262144 source bytes, 4 patch files / 64000 patch bytes, 262144 bytes/file, 32 edits/list items, 4000 text chars, 100000 workspace files / 1073741824 bytes. |
+| Planning `.writer` | 64000 input / 32000 output tokens, 6 turns, 4 queries, `"quick_model"` (900 seconds). |
+| Validation `.reviewer` | 64000 input / 8000 output tokens, 2 turns, 0 queries, `"quick_model"` (900 seconds). |
+| Validation adapters / execution bounds | `["native_syntax"]` (or `[]` for selected static checks only), `"quick_tool"` (300 seconds) per command, 65536 retained diagnostic bytes. |
 
 The registered target-independent `run <job> --run-id <id> --upstream-from-run` surface resolves
 accepted upstream `jobs/<upstream>/*/current/out/` publications (`appsec-review/immutable-directory/1`).
@@ -235,9 +234,13 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `[global] turn_limits.max_window_lines` | `240` | coverage | 10..2000 |
 | `[global] turn_limits.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.bounds.max_candidates` | `"all"` | coverage | positive integer or `"all"`; exact parser/cross-field bounds† |
+| `settings.bounds.max_edits` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_file_bytes` | `262144` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_id_items` | `128` | coverage | 1..1000; exact parser/cross-field bounds† |
 | `settings.bounds.max_list_items` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_packages` | `100000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_patch_bytes` | `64000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.bounds.max_patch_files` | `4` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_requests_per_turn` | `8` | coverage | 1..100; >=min_requests_per_turn |
 | `settings.bounds.max_source_bytes` | `262144` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_source_files` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
@@ -247,10 +250,6 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.bounds.max_workspace_files` | `100000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.command_timeout_seconds` | `"quick_tool"` (300) | execution | a [shared timeout](job-tuning.md#shared-timeouts) or a positive integer; exact parser/cross-field bounds† |
-| `settings.max_checks` | `16` | coverage | 1..256; exact parser/cross-field bounds† |
-| `settings.max_command_tokens` | `64` | coverage | 1..512; exact parser/cross-field bounds† |
-| `settings.max_diff_preview_bytes` | `4000` | coverage | 256..262144; exact parser/cross-field bounds† |
-| `settings.max_evidence_chars` | `2000` | coverage | 128..65536; exact parser/cross-field bounds† |
 | `settings.output_bytes` | `65536` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.reviewer.max_input_tokens` | `64000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.reviewer.max_output_tokens` | `8000` | coverage | positive integer; exact parser/cross-field bounds† |
@@ -272,7 +271,7 @@ Execution changes affect only new attempts. Coverage changes preserve accepted r
 | `settings.reviewer.model` | Model/provider/reasoning or minimum thinking contract changes the reasoning method, not its execution ceiling. |
 | `settings.reviewer.reasoning` | Model/provider/reasoning or minimum thinking contract changes the reasoning method, not its execution ceiling. |
 | `steps.load.workers` | Structural plan metadata, not a job-local pool control; use the listed pool/scheduler settings. |
-| `steps.assess.workers` | Structural plan metadata, not a job-local pool control; use the listed pool/scheduler settings. |
+| `steps.assess.workers` | Sizes the local slots for patch work in this job, but is not a declared operational setting, so a change to it is material. |
 | `steps.acceptance.workers` | Structural plan metadata, not a job-local pool control; use the listed pool/scheduler settings. |
 
 Source/rule/tool/schema identities, model/provider/reasoning, input selection and signing/authorization remain material even when not numeric.

@@ -71,7 +71,8 @@ gate-derived JSON/SARIF and checks the Markdown and HTML renderings before accep
 SARIF source locations come only from gate-certified dossiers, never a target scan or the
 run-owned finding-package filename. Records missing a usable severity or location are omitted
 with explicit export gaps while valid siblings remain. Inspect `sarif-export-result.json`
-for missing records and required-data gaps even when the gate permits publication. Optional
+for missing records and required-data gaps even when the gate permits publication. A finding whose
+severity is still open uses its severity floor. Optional
 codeflow/fix limitations are separate: `findings.sarif` retains them under
 `runs[0].properties.optional_capability_limitations`, keyed by finding and capability with
 the explicit omission reason. Missing ordered traces, unavailable/unqualified exact fixes
@@ -187,6 +188,7 @@ disabled-by-policy capability and never change either. `compile_only_nonexecutio
 | `findings_without_scores` | gap | A package has no score package. |
 | `withheld_packages` | gap | The `withheld` bucket is not empty. |
 | `possible_duplicates` | gap | The handoff nominates possible-duplicate claim pairs, which are not merged. |
+| `repeated_patterns` | gap | Further sites of a repeated scanner pattern were reviewed only through their group's representatives. The count is those further sites. |
 | `reference_feed_unavailable`, `reference_feed_stale` | gap | The review data index recorded an OSV, NVD, KEV, EPSS or MITRE feed as unavailable or stale. The statement names each feed, the details that are missing or may be out of date, and how many dependency advisory facts are affected. The count is feeds. |
 | `remediation_planning_not_run`, `remediation_validation_not_run`, `attack_chain_composition_not_run`, `poc_lane_not_run`, `dossiers_not_run` | not_run | Corresponding capability is `SKIPPED_POLICY`; not unconditional absence text. |
 | `poc_generation_gap`, `attack_chains_gap`, `remediation_planning_gap`, `remediation_validation_gap`, `dossiers_gap` | gap | Corresponding capability is `GAP`, with omitted/gap counts. |
@@ -350,7 +352,7 @@ receipt names), and publishes the handoff. The handoff's `artifact` is `final-re
 executive PDF's outcome from the receipt (`state` `rendered` with `file` and `sha256`, `render_failed`,
 or `not_rendered` by policy, always with a `reason`, the `latex` and the `receipt` references). All are
 hash-pinned by the accepted job handoff and are run-owned
-(`data/jobs/job_final_report_publication/attempts/<attempt>/steps/...`). The job is
+(`jobs/job_final_report_publication/default/current/`). The job is
 `COMPLETED_WITH_GAPS` whenever a `gap` limitation exists, SARIF records a required export gap or the PDF
 unit recorded a named gap. Gate limitations reach publication through SARIF's scoped
 `producer-gap/1` records, without a second string copy. PDF-unit records also keep their identity
@@ -384,6 +386,12 @@ marked. A finding without a verdict shows why there is none.
 The verdict takes part in no decision. `final-report.json` stays an exact projection of the gate and doesn't
 contain it. With the job switched off, the section is one line that says so. With the job on but without an
 accepted summary, the section names that as a gap.
+
+### Results left out by a risk exception
+
+A host can name rules or findings it already knows about. The reports leave them out and list them in
+`risk-exceptions.json` and `risk-exceptions.md`. The gate document and the dossiers stay complete. See
+[risk exceptions](risk-exceptions.md).
 
 ### Standalone OpenVEX is not a report input
 
@@ -594,7 +602,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.max_packages` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_packages` | `100000` | coverage | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_final_publication_gate/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 
@@ -625,7 +633,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `[global] reporting.telemetry_report.timeout_seconds` | `600` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.markdown_evidence_ids` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.markdown_gap_ids` | `16` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_pdf_bytes` | `16777216` | coverage | 1..67108864; cross-field checks apply |
+| `settings.max_pdf_bytes` | `67108864` | coverage | 1..67108864; cross-field checks apply |
 | `settings.render_timeout_seconds` | `"long_tool"` (1800) | execution | a [shared timeout](job-tuning.md#shared-timeouts) or 1..28800; cross-field checks apply |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_final_report_publication/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.

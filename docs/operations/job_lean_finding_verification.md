@@ -728,16 +728,22 @@ flowchart LR
    (`ctx.read_json_inputs(...)`, `ctx.iter_jsonl_inputs(...)`, `ctx.dir_inputs(...)`).
 2. When upstream formalization is `not_applicable`, short-circuit candidate dispatch so `acceptance`
    publishes a schema-valid `not_applicable` summary (`ProducerStatus.NOT_APPLICABLE`) with zero
-   model or container calls. Otherwise, select the findings (`max_candidates`, `"all"` by default) deterministically
+   model or container calls. `enabled = false` does the same. When the formalization summary is
+   missing, the kernel check is skipped with a gap and the findings are `inconclusive`. Otherwise,
+   select the findings (`max_candidates`, `"all"` by default) deterministically
    and intersect their resolved source paths and line spans against `lean_formalization_coverage`,
    partitioning out-of-scope items (`Excluded`, `Unsupported`, or unmodeled spans) immediately as
-   `unmodeled_scope` (`proof_strength = "NONE"`, `correspondence_status = "UNMODELED"`).
+   `unmodeled_scope` (`proof_strength = "NONE"`, `correspondence_status = "UNMODELED"`). Findings
+   promoted by the independent club and eligible claims of the ledger are included. Modeled findings
+   come first, then those whose spans overlap the modeled lines most closely, then confirmed before
+   other findings, then by claim ID. When a numeric `max_candidates` leaves some out, a gap says how many.
 
 ### `formulate`
 
 1. In `formulate.lean_obligations`, iterate over `Partial` modeled candidates selected by `load`
    (or record deterministic fallback state when `enable_model_formulation = false`).
-2. Dispatch `lean_obligation_writer` (bounded to `max_excerpt_lines = 120` and
+   With `enable_model_formulation = false`, modeled findings end as `inconclusive` with a gap.
+2. Dispatch `lean_obligation_writer` (bounded to `max_excerpt_lines = 240` and
    `max_lean_module_bytes = 65536`) under the global `appsec-review/llm-response-contract/1` and
    3-attempt response remediation loop, recording transcripts, validated proposals
    (`appsec-review/lean-obligation-proposal/1`), and candidate `.lean` modules under
@@ -747,8 +753,9 @@ flowchart LR
 
 1. In `check.kernel_verify`, validate each formulated `.lean` obligation deterministically before
    execution: enforce module byte caps, restrict imports to declared target/Mathlib modules, and
-   scan safety theorems against `FORBIDDEN_SAFETY_PROOF_TACTICS` (`native_decide`, `bv_decide`,
-   `sorry`, `admit`, `axiom `).
+   refuse every obligation whose text contains `sorry`, `admit`, `axiom`, `native_decide`,
+   `bv_decide`, `#eval`, `#reduce`, `#print`, `#check`, `IO.`, `System.`, `run_cmd`, `run_elab` or
+   its own `import` line (imports belong in `lean_imports`).
 2. Execute `lake env lean -DwarningAsError=true -M 3072 -T 200000` inside offline `tool-lean`
    (`--network none`, `--read-only`, `--cpus 2`, `LEAN_NUM_THREADS=2`, `--memory 4g`,
    `--memory-swap 4g`, `command_timeout_seconds = "quick_tool"`, 300 s) mounting the sealed `lean_build_cache`
@@ -818,7 +825,7 @@ kills stream `appsec-review/producer-gap/1` records to `gaps.jsonl` and produce
   `EXCERPT_MISMATCH` so downstream consumers never treat an abstract projection proof as source
   refutation.
 - **Unverified or timed-out obligations (`inconclusive`):** Failed tactic elaboration, `sorryAx` or
-  forbidden native-decide axioms, 180s container timeouts, 4 GiB OOM kills, or 3-retry response
+  forbidden native-decide axioms, a container timeout (`command_timeout_seconds`), 4 GiB OOM kills, or 3-retry response
   remediation exhaustion yield `verdict = "inconclusive"` (`proof_strength = "NONE"`) with retained
   cell and container receipts under `out/lean_verification_cells/`.
 
@@ -846,7 +853,8 @@ kills stream `appsec-review/producer-gap/1` records to `gaps.jsonl` and produce
 
 Each execution evaluates all selected candidates in a fresh
 `jobs/job_lean_finding_verification/default/attempt_<NNNN>/` directory without salvaging individual
-cells across attempts, seals `out/` read-only (`chmod a-w`), and atomically flips
+cells across attempts (identical requests can
+[reuse paid answers](recovery-repair.md#reusing-paid-answers-after-a-restart)), seals `out/` read-only (`chmod a-w`), and atomically flips
 `current -> attempt_<NNNN>`. `ResumePlanner` reuses `current` when `status.json`,
 `source_fingerprint`, `job_config_sha256`, and upstream `job_inference_security_review` +
 `job_lean_formalization` `current` attempt bindings match. Running

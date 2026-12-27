@@ -16,7 +16,7 @@ sealed independent observations, peer reconciliations, advisory Embedded Blue ch
 follow-up ledgers, and neutral predicate propositions (`verifier_handoffs`) for downstream blind
 confirmation in `job_inference_security_review` ([T-5275](../TODO.md)).
 
-`settings.sast_blind = true` is a hard architectural invariant (`ClubSastLeakageError`): the job
+`settings.sast_blind = true` is a hard architectural invariant (any other value is refused): the job
 refuses inputs from `SAST_PRODUCER_JOBS` (`job_evidence_collection`, `job_codeql_analysis`,
 `job_clang_static_analysis`, `job_cbmc_analysis`, `job_artifact_security_analysis`), rejects
 `observations` shards, strips SAST-derived priority scores, tags, and precomputed query sets, and
@@ -655,15 +655,16 @@ Source: [job handler](../../src/appsec_review/jobs/job_independent_review_club/j
 
 ### `board`
 
-1. Enforce `sast_blind = true` (`enforce_sast_blind_inputs`) and reject evaluator-root corpora
-   (`reject_evaluator_roots`) before reading any upstream payload. Resolve non-SAST `Artifact`s
+1. Enforce `sast_blind = true` and reject evaluator-root corpora (`_check_evaluator_isolation`)
+   before reading any upstream payload. Resolve non-SAST `Artifact`s
    declared in `Job.consumes` (`ctx.inputs(...)`, `ctx.read_json_inputs(...)`,
    `ctx.sqlite_inputs(...)`) from `jobs/<upstream>/*/current/out/<artifact>/`, refusing any
    `SAST_PRODUCER_JOBS` (`job_evidence_collection`, `job_codeql_analysis`,
    `job_clang_static_analysis`, `job_cbmc_analysis`, `job_artifact_security_analysis`),
    `observations` SQLite shards, SAST-derived priority scores, or scanner query projections.
-2. Open the shared SAST-blind `RetrievalCore` via `open_club_retrieval_core`, its lookups in worker processes
-   (`is_club_retrieval_shard_admissible`) over `job_review_data_indexing`, `job_target_catalog`
+2. Open the shared SAST-blind `RetrievalCore` via `open_club_retrieval_core`, which loads only the shards
+   that `is_club_retrieval_shard_admissible` allows and runs its lookups in worker processes, over
+   `job_review_data_indexing`, `job_target_catalog`
    (`source_files`, `declaration_symbols`, `components`, `target_documents`, `build_units`,
    `catalog_documents`), `job_target_analysis_plan` (`analysis_plan`), `job_code_graph_index`
    (`code_graph_facts`), and optional structural/context shards from `job_cpp_symbol_index`,
@@ -689,39 +690,40 @@ Source: [job handler](../../src/appsec_review/jobs/job_independent_review_club/j
      A file with a function or a direct graph fact is never skipped. Code and build files that the source
      policy leaves out (vendored, test, generated and other sources that aren't first party) are listed
      with their `disposition`, and one gap per disposition states how many they are.
-4. Write `dissection-board.json` (`appsec-review/independent-club-board/1`) under
-   `out/club_board_and_coverage/` with scope IDs, file manifests, source SHA-256 digests, and
-   coverage dispositions. Zero eligible first-party areas yields `NOT_APPLICABLE`.
+4. Write the board (`appsec-review/independent-club-board/1`) with scope IDs, file manifests, source
+   SHA-256 digests, and coverage dispositions. The step keeps it as `dissection-board-scope.json`;
+   publication writes it as `out/club_board_and_coverage/board.json`. A board without areas makes no
+   model calls. The job never ends `NOT_APPLICABLE`: it ends `COMPLETED_WITH_GAPS` when there is a gap
+   and `SUCCEEDED` otherwise.
 
 ### `club`
 
 1. Initialize the deterministic Python `ClubManager` (`manager.py`) and `ClubCoordinationStore`
-   (`coordination.py`, backed by `out/club_coordination_store/coordination.sqlite3` in WAL mode) to
-   schedule `teams` (`2`) independent teams (`team_alpha`, `team_beta`) under an
+   (`coordination.py`, backed by `coordination/club_board.sqlite3` in the attempt, in WAL mode) to
+   schedule `teams` (`2`) independent teams with opaque ids (`tm_<hex>`) under a
    semaphore enforcing `max_concurrent_inflight_calls` (`4`; none with `"auto"`, where the shared
    dispatcher decides) and global call/token
-   budgets.
+   budgets. Publication copies the database to `out/club_coordination_store/club_board.sqlite`.
 2. Have each [`club_team_lead`](../generated/guidance.md#roles-club_team_lead) frame the assigned
    `DissectionBoardScope`, then execute [`club_outside_in_reviewer`](../generated/guidance.md#roles-club_outside_in_reviewer)
    (external entrypoints, trust boundaries, parsers, and request/protocol handlers) and
    [`club_inside_out_reviewer`](../generated/guidance.md#roles-club_inside_out_reviewer)
    (sensitive sinks, state transitions, authorization checks, and memory/resource lifetimes) in
-   strict isolation over `open_club_retrieval_core` tools (`search_entities`, `get_entity`,
-   `neighbors`, `find_paths`, `read_source_slice`). Persist sealed observation envelopes
-   (`submit_club_observation` with `sealed = true`, `appsec-review/independent-club-observation/1`)
-   under `out/sealed_observations/` before unlocking peer exchange; reading peer observations
-   early raises `PeerVisibilityViolationError`.
-3. Record `peer_exchange_opened` in `ClubCoordinationStore` once required lens observations are
-   sealed, run [`club_team_lead`](../generated/guidance.md#roles-club_team_lead) reconciliation,
+   strict isolation over the SAST-blind retrieval tools of `DISSECTION_TOOLS` (`dissection_scope.py`:
+   `find`, `search`, `expand`, `trace`, `read_excerpt`, `query_call_paths` and others). The answer is a
+   `appsec-review/club-reviewer-observation/1` document. The manager seals it in the coordination
+   store (`appsec-review/independent-club-observation/1`, `seal_sha256`) before peer exchange; a
+   request to read the peer observations before both are sealed raises an `IntegrityError`.
+3. Once both readings of an area are sealed, run
+   [`club_team_lead`](../generated/guidance.md#roles-club_team_lead) reconciliation,
    and execute bounded autonomous follow-ups and cross-team questions
-   (`followups.max_autonomous_depth = 1`, `max_followups_per_area = 4`,
-   `max_cross_team_questions_per_area = 2`, `appsec-review/independent-club-followup-ledger/1`
-   under `out/autonomous_followup_ledger/`), raising `FollowupDepthExceededError` on any depth > 1
-   attempt.
+   (`coordination.max_followup_depth = 1`, `max_autonomous_followups_per_team = 1`,
+   `max_cross_team_questions_per_team = 2`, `appsec-review/independent-club-followup-ledger/1`
+   under `out/autonomous_followup_ledger/`). A follow-up below the allowed depth is not run; the
+   ledger records it as `denied_depth_limit`.
 4. Run [`club_blue_challenger`](../generated/guidance.md#roles-club_blue_challenger)
-   (`challenges.blue_enabled = true`, `blue_advisory_only = true`,
-   `max_challenge_rounds_per_candidate = 1`) via `submit_blue_challenge`
-   (`appsec-review/independent-club-challenge/1` under `out/embedded_blue_challenges/`) to test
+   (`team_composition.blue_per_team = 1`; answer schema `appsec-review/club-blue-challenge/1`,
+   published as `appsec-review/independent-club-challenge/1` under `out/embedded_blue_challenges/`) to test
    candidate claims against concrete code guards, caller preconditions, and type invariants without
    veto authority (`BlueChallengeDisposition`), then assemble neutral predicate propositions
    (`NeutralVerifierProposition`, `appsec-review/independent-club-verifier-handoff/1`) under
@@ -732,10 +734,10 @@ Source: [job handler](../../src/appsec_review/jobs/job_independent_review_club/j
 
 1. Verify referential integrity across `club_board_and_coverage`, `sealed_observations`,
    `embedded_blue_challenges`, `autonomous_followup_ledger`, `verifier_handoffs`, and
-   `club_coordination_store` in `publication.publish_ledger_and_timeline`: confirm sealed
-   timestamps precede `peer_exchange_opened`, follow-up depths never exceed `1`, and every
-   proposition cites verified first-party source hashes and line ranges.
-2. Write `timeline.jsonl` (`appsec-review/independent-club-timeline/1`) under
+   `club_coordination_store` in `publication.publish_ledger_and_timeline`: every sealed observation
+   must match its `seal_sha256`, every document must carry its expected schema, and no
+   `asr:tool_observation:` identity may appear in any of them.
+2. Write `timeline.json` (`appsec-review/independent-club-timeline/1`) under
    `out/club_operator_timeline/` and write `accounting.json`
    (`appsec-review/independent-club-accounting/1`) plus `independent-review-club-handoff.json`
    under `out/club_accounting_and_metrics/` in `publication.publish_handoff`.
@@ -760,24 +762,26 @@ flowchart LR
   board -. "area/file bounds or missing optional indices" .-> gaps["streaming gaps.jsonl (producer-gap/1)"]
   reconcile -. "budget / timeout / unverified citation" .-> gaps
   gaps --> current
-  inputs -. "SAST input or evaluator root" .-> stop["ClubSastLeakageError"]
+  inputs -. "SAST input or evaluator root" .-> stop["attempt fails"]
 ```
 
 ## Model usage
 
-Four specialized worker roles execute through `ModelGateway` under the
+Four specialized worker roles execute under the
 [`independent-club-workflow`](../generated/guidance.md#runtime_skills-independent-club-workflow)
 runtime skill:
 
-- [`club_team_lead`](../generated/guidance.md#roles-club_team_lead) (`reasoning` role): frames per-area hypotheses, reconciles sealed reviewer observations after peer-exchange unlock, dispatches depth-1 follow-ups, and formulates neutral `ClubProposition` handoffs.
+- [`club_team_lead`](../generated/guidance.md#roles-club_team_lead) (`reasoning` role): frames per-area hypotheses, reconciles sealed reviewer observations after peer-exchange unlock, dispatches depth-1 follow-ups, and formulates neutral `NeutralVerifierProposition` handoffs.
 - [`club_outside_in_reviewer`](../generated/guidance.md#roles-club_outside_in_reviewer) (`reasoning` role): traces attacker-controlled inputs from external entrypoints and trust boundaries inward, submitting sealed observations before peer exchange.
 - [`club_inside_out_reviewer`](../generated/guidance.md#roles-club_inside_out_reviewer) (`reasoning` role): audits security-sensitive sinks, invariants, and state/memory primitives outward toward callers, submitting sealed observations before peer exchange.
-- [`club_blue_challenger`](../generated/guidance.md#roles-club_blue_challenger) (`reasoning` role): attempts concrete code-cited falsification of reconciled candidates (`advisory_support`, `advisory_dispute`, `advisory_narrowed`, `inconclusive`) without vetoing handoff publication.
+- [`club_blue_challenger`](../generated/guidance.md#roles-club_blue_challenger) (`reasoning` role): attempts concrete code-cited falsification of reconciled candidates (`contradicts`, `narrows`, `unresolved`) without vetoing handoff publication.
 
-Python `ClubManager` owns scheduling, phase gates, tool-schema validation (`tools.py`), concurrency
-(`max_concurrent_inflight_calls = 4`), call budgets (`max_total_model_calls = 128`,
-`max_turns_per_worker_call = 10`, `max_tool_calls_per_worker_call = 16`,
-`worker_timeout_seconds = 300`), and SQLite coordination state; model prose never mutates phase
+Python `ClubManager` owns scheduling, phase gates, answer-schema validation (`ClubSchemaSet`), concurrency
+(`max_concurrent_inflight_calls = 4`), whole-job budgets (`budgets.max_model_turns = 20000`,
+`max_input_tokens`, `max_output_tokens`, `max_retrieval_queries = 80000`), limits per call
+(`models.default.max_turns = 6`, `max_queries = 40`), deadlines
+(`worker_assignment_timeout_seconds = 1200`, `stage_stall_seconds = "stage_stall"`, no total
+deadline by default), and SQLite coordination state; model prose never mutates phase
 state directly or overrides downstream `independent_verifier` confirmation.
 
 ## Gaps
@@ -804,19 +808,18 @@ in `O(1)` memory:
   envelopes, or candidate propositions whose file hashes or line spans fail first-party source
   verification (recorded in `accounting.json` and `gaps.jsonl`, excluded from verified
   propositions).
-- Invariant violations: SAST producer leakage (`ClubSastLeakageError`), evaluator-root access,
-  premature peer observation reads (`PeerVisibilityViolationError`), or follow-up depth > 1
-  (`FollowupDepthExceededError`) fail the attempt immediately rather than publishing degraded
+- Invariant violations: SAST producer leakage, evaluator-root access or a premature read of peer
+  observations fail the attempt (`IntegrityError` or `ValueError`) rather than publishing degraded
   club outputs.
 
 ## Acceptance
 
 1. **A. Inputs:** Verify consumed `current` attempt bindings come exclusively from declared
    non-SAST producers, `open_club_retrieval_core` loaded zero `observations` or SAST-priority
-   shards, and `dissection-board.json` source hashes match `job_target_catalog`'s `source_manifest`.
-2. **B. Independent comparison:** Inspect `coordination.sqlite3` and `timeline.jsonl` to confirm
-   every `sealed_observations` timestamp precedes `peer_exchange_opened` for its scope/team,
-   follow-up depth never exceeds `1`, Blue challenges carry `advisory_only` dispositions without
+   shards, and `board.json` source hashes match `job_target_catalog`'s `source_manifest`.
+2. **B. Independent comparison:** Inspect `club_board.sqlite` and `timeline.json` to confirm
+   both observations of an area were sealed before its reconciliation,
+   no follow-up was dispatched below depth `1`, Blue challenges keep their dispositions without
    dropping disputed candidates, and `verifier_handoffs` `verifier_view()` payloads strip club
    rhetoric while citing exact first-party spans.
 3. **C. Gaps:** Reconcile `gaps.jsonl` (`appsec-review/producer-gap/1`) and `accounting.json`
@@ -837,8 +840,8 @@ bindings), `input_identity`, and upstream `current` attempt bindings match.
 Topological `--restart-from-job job_independent_review_club` (`prepare_topological_restart`)
 unlinks `current` on `job_independent_review_club` and all transitive descendants
 (`job_inference_security_review`, finding reports, dossiers, and publication gates) in DAG order
-while preserving historical `attempt_<NNNN>` directories (including `coordination.sqlite3` and
-`timeline.jsonl`) for forensic inspection and keeping valid upstream `*/current` symlinks intact.
+while preserving historical `attempt_<NNNN>` directories (including the coordination database and
+`timeline.json`) for forensic inspection and keeping valid upstream `*/current` symlinks intact.
 A rerun executes in a fresh `attempt_<NNNN>/` directory, seals `out/` read-only (`chmod a-w`), and
 atomically flips `current -> attempt_<NNNN>`. See [jobs and runtime](../architecture/jobs-and-runtime.md)
 and [job-local operational tuning](job-tuning.md).

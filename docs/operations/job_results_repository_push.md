@@ -113,3 +113,38 @@ branch = "main"
 destination_prefix = "runs"
 token_env = "APPSEC_XBOX_PUSH_TOKEN"
 ```
+
+The token must be in the environment variable that `token_env` names. Without it the job fails.
+
+## Process
+
+The job has one step, `publish.push_results`, and runs after the publication gate and every report job.
+
+1. Collect the declared outputs of the publication gate and the final report. The job fails when they
+   are missing. Outputs of the detailed finding report, dossiers, OpenVEX and threat model report are
+   added when they exist, and so are the configuration manifest and the monitor snapshot of the run.
+   Symbolic links are refused.
+2. Check the limits, before anything is uploaded:
+
+   | Setting | Default | When exceeded |
+   | --- | --- | --- |
+   | `max_files` | `10000` | The job fails |
+   | `max_total_bytes` | `536870912` | The job fails |
+   | `max_single_file_bytes` | `99614720` | The file is stored as `.gz`, or left out if that is still too large. Both are gaps (`oversize_file_compressed_gzip`, `oversize_file_omitted`) |
+
+3. Upload through the GitHub API to `<destination_prefix>/<product>/<run_id>/`, as one commit and
+   never with a force update. The product part is left out when the product isn't known. A missing
+   branch is created. `export-manifest.json` lists the path, size and SHA-256 of every file.
+4. Write `out/results_repository_push_receipt/results-repository-push.json` with the commit and the
+   files, and the event `RESULTS_REPOSITORY_PUSHED`.
+
+`timeout_seconds` (600) applies to each request. Rate limits and passing server errors are retried, and
+so is a branch that moved in the meantime. Tokens are removed from error messages.
+
+When the job is switched off, it uploads nothing and ends as `NOT_APPLICABLE`.
+
+## Resume and invalidation
+
+A new attempt uploads again. If the content is unchanged, no new commit is made. A failed push doesn't
+change the gate, the reports or any finding; restart this job alone, see
+[recovery and repair](recovery-repair.md).

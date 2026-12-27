@@ -1073,8 +1073,7 @@ See the [handler](../../src/appsec_review/jobs/job_review_data_indexing/job.py),
    producers, retaining any conflicting shard identities for `audit.inventory` rather than choosing
    an arbitrary winner.
 3. Write `out/accepted_input_summary/accepted-inputs.json` recording resolved `Artifact`
-   declarations, unit statuses, feed pin/freshness identities, and accepted OWASP status at AAA
-   repository scale (`max_run_files = 500000`).
+   declarations, unit statuses, feed pin/freshness identities, and accepted OWASP status.
 4. Read `SANITIZER_BUILD_SUMMARY` (`sanitizer_build_summary`) from
    `jobs/job_sanitizer_build/*/current/out/sanitizer_build_summary/` when published, verifying
    source/run identities, payload digest, and `job_language_build` lineage. Disabled or absent
@@ -1084,9 +1083,12 @@ See the [handler](../../src/appsec_review/jobs/job_review_data_indexing/job.py),
 
 1. In `links.cross_domain`, select only the read-only upstream SQLite shards each explicit link
    rule declares.
-2. Derive relationships up to `max_links_per_rule = 200000`, retaining exact versus ambiguous joins
+2. Derive relationships up to `max_links_per_rule = 500000`, retaining exact versus ambiguous joins
    and source provenance, and write one immutable fingerprinted SQLite shard per rule into
    `out/cross_domain_links/` with its checkpoint receipt in `out/derived_checkpoints/`.
+3. The symbol rule and the history rule both need Tree-sitter nodes. They share one pass over the
+   syntax shards, which reads several shards at a time and keeps only the requested lines and spans.
+   A rule whose link shard is reused does not build, so the other rule then reads the shards itself.
 
 ### `precompute`
 
@@ -1096,7 +1098,7 @@ See the [handler](../../src/appsec_review/jobs/job_review_data_indexing/job.py),
    `precompute.symbol_links`, `precompute.document_context` and `precompute.threat_boundaries`.
 2. For each product, select its declared upstream SQLite shards, `CROSS_DOMAIN_LINKS` shards, feed
    pins and optional OWASP manifest; bind the rule version and AAA-scale fact ceiling
-   (`max_facts_per_product = 200000`). Preserve unavailable/partial source status.
+   (`max_facts_per_product = 500000`). Preserve unavailable/partial source status.
 3. Add source-matched scanner menu accounting, history metric vectors or safe build/capture facts
    only in their respective product handlers. Bind their extra inputs and bounds to reuse.
 4. Write each immutable derived SQLite shard into `out/precomputed_products/` and its checkpoint
@@ -1149,11 +1151,13 @@ selectors instead of inferring that the target handles no such data.
 ### `audit`
 
 1. In `audit.inventory`, compare sealed `jobs/<producer>/*/current/out/<artifact>/` files, SQLite
-   shard owners, registered `Artifact` declarations (`ARTIFACTS_BY_JOB`), configured steps and
-   `Job.consumes` relationships across up to `max_run_files = 500000` files.
+   shard owners, registered `Artifact` declarations (`ARTIFACTS_BY_JOB`), registered versus
+   configured jobs and `Job.consumes` relationships. The audit reads declared artifact directories
+   only; it does not walk the whole run tree. The setting `max_run_files` (1000000) limits nothing
+   today, because no code reads it.
 2. Write `out/dataset_audit_report/inventory.json` (`DATASET_AUDIT_REPORT`) before deciding
-   acceptance. Registry/configuration mismatch, undeclared output ownership and other audit
-   violations raise an error and prevent flipping `current`.
+   acceptance. Registry/configuration mismatch, a missing required output, an unregistered shard
+   producer and other audit violations raise an error and prevent flipping `current`.
 3. Return only a passed audit with its warnings as coverage gaps; do not reclassify a failed
    inventory as partial success.
 
@@ -1236,17 +1240,19 @@ product/link/audit/FTS receipt rather than treating strings as standalone gap co
 | `links/<rule>`: `uncertain_package_identity`, `unavailable_language_or_scope`, no accepted Tree-sitter shards, history shards unavailable, source-to-build mapping unavailable outside C/C++ | Limited identity/language/capture support; inspect link basis rather than inferring reachability. |
 | `no <query_set> fact was derivable`, unavailable input statements, inherited index/shard coverage and `truncated` bounds | Empty or bounded products are not complete coverage. |
 | Build/artifact `missing_capture`, `ambiguous_producing_action`, `missing_source_map`, no catalogued produced artifact, exec-event/per-action command bounds and unbound protected capture | Provenance gaps; exact argv/environment remain protected rather than being exposed as safe facts. |
-| Dependency/reference `unresolved_dependency_identity`, `feed_unavailable`, `stale_feed`, `identity_mismatch`, `uncertain_package_identity`, `applicability_unverified`, `no_cve_identity` | Package/advisory matches are qualified; inspect OSV version-decision reasons and feed-specific prefixes. |
+| Dependency/reference `unresolved_dependency_identity`, `feed_unavailable` and `stale_feed` (each says how many advisory facts are affected), `identity_mismatch`, `uncertain_package_identity`, `applicability_unverified`, `no_cve_identity` | Package/advisory matches are qualified; inspect OSV version-decision reasons and feed-specific prefixes. |
 | `nvd_rejected_cve`, CVE alias/pair bounds, missing CAPEC/ATT&CK normalization and discarded weakness identifiers | Pinned reference intelligence has missing or rejected dimensions, not a clean dependency conclusion. |
 | Scanner coverage, unlocated observations, `conflicting_locations` and menu/fact bounds | Lead correlation does not establish a source path or vulnerability by proximity. |
 | CI-to-build mapping unavailable; history signals/change-context unavailable, missing/ambiguous source binding | No inferred deployment or history evidence beyond the accepted mapping. |
+| `history_unavailable:<reason>`, `history_scope_unmatched`, "priority item(s) belong to a source without history" | The first means the item's source has no history at all, for the named reason. The second means the source has history but nothing for that path or span. Neither is zero churn. |
+| "the generated threat model is incomplete: job_threat_model_generation ended degraded" | The degraded model is still used, and this gap comes first on every row it feeds. |
 | OWASP `assessment_unavailable`, `validator_gap` | Qualification-only, empty or nonresolving control evidence cannot become assessed target proof. |
 | Symbol no-linked-syntax/ambiguous/unavailable-link reasons and unresolved overload/template/indirect-dispatch limitation | Symbol context is not a resolved call graph. |
 | No accepted OpenAPI declaration/DFD boundary; document relation/fact bounds | Target-document context is incomplete and is never behavioral proof. |
 | `threat_boundaries`: unavailable documents, unresolved admitted citations or bounded details | Preserve generated-versus-target-document origin and missing context; boundaries are not deployed trust guarantees. |
 | FTS disabled, no published shard, export skipped, capability probe unready, unavailable/invalid/unreadable report | Inspect the FTS receipt. Skipped export includes sensitive key/value text, nonlogical paths, conflicting identity and text/record/stream bounds. |
 | FTS record-count/input-hash mismatch or probe term returning different identities | Image cross-check did not verify; `required` mode fails. |
-| `unreferenced_index_files`, `attempt_provenance_unavailable`, `upstream_not_run` | Actual inventory warning codes in `DATASET_AUDIT_REPORT`; audit violations instead fail the attempt. |
+| `upstream_not_run` | The inventory warning code in `DATASET_AUDIT_REPORT`; audit violations instead fail the attempt. |
 | Input-source matrix discrepancies | Declared/available/consumed dimensions disagree and require investigation. |
 | `<query_set>: partial` or `<query_set>: unavailable` | Summary dispositions of product coverage, not additional independent failures. |
 

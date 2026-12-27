@@ -22,8 +22,15 @@ Start it over stdio:
 appsec-review-mcp --runs-dir runs --run-id <application-run-id>
 ```
 
-For a stricter deployment pin, copy the `manifest_sha256` from
-`runs/<run-id>/data/indices/accepted.json` and add:
+For a stricter deployment pin, take the SHA-256 (`sha256sum`) of the index manifest the gateway will
+select and add it. The gateway takes the first of these that exists:
+
+1. `runs/<run-id>/jobs/job_document_issue_analysis/<instance>/current/out/document_navigation/retrieval-manifest.json`
+2. `runs/<run-id>/jobs/job_review_data_indexing/<instance>/current/out/index_manifest/index-manifest.json`
+3. for old runs only, the manifest that `runs/<run-id>/data/indices/accepted.json` names (no job
+   writes that file any more)
+
+The selected manifest changes once document issue analysis completes, so take the pin after that job.
 
 ```text
 --manifest-sha256 <64-lowercase-hex-digest>
@@ -31,9 +38,9 @@ For a stricter deployment pin, copy the `manifest_sha256` from
 
 An application ID has the form `YYYY-MM-DD-NNNN`; a Dagster dispatch is a separate UUID.
 There is no `latest` selection. Startup rejects invalid selection or endpoint configuration.
-`inspect_run` distinguishes missing runs, unaccepted index state, unsupported pointer versions and
-verified acceptance. Evidence calls fail when the accepted pointer/handoff is absent, the handoff
-is not accepted, the pin differs, a path escapes the run, or a manifest/index hash or embedded
+`inspect_run` distinguishes missing runs, a run without an index manifest, unsupported old pointer
+versions and verified acceptance. Evidence calls fail when no completed attempt has an index
+manifest, the pin differs, a path escapes the run, or a manifest/index hash or embedded
 identity differs. The first verified manifest binds the session when no explicit pin was supplied;
 later calls cannot silently switch to another accepted manifest. Those failures require repairing
 or rerunning the producer; operators must not edit generated run material.
@@ -283,7 +290,7 @@ shard manifest. It scopes by shard `family` (`standards`, `component-classificat
 control, component, project, evidence mode, validator, batch, disposition, or shard and returns
 explicit pagination, truncation, ambiguity, and coverage gaps. A run without an accepted workbench manifest returns an availability gap, not an
 empty-coverage claim. Complete pinned catalogs are not full assessment coverage: only four narrow
-Python static procedures are implemented; qualification/unsupported/unresolved rows remain
+Python and nineteen C/C++ static procedures are implemented; qualification/unsupported/unresolved rows remain
 explicit. The MCP-only query is not a review-cell tool. Review cells instead receive the accepted
 PRECOMPUTED `control_evidence` projection in provisional lead/hunt packages, then retrieve original
 evidence through scoped in-process tools. Every PRECOMPUTED interpretation is indirect for every
@@ -323,7 +330,7 @@ intelligence, documents and review packages; the complete list and product contr
 [`indexing-and-query-reuse.md`](../architecture/indexing-and-query-reuse.md).
 `job_review_data_indexing` publishes the stage-1 sets (`build_provenance`, `artifact_inventory`,
 `dependency_advisories`, `scanner_correlation`, `ci_trust`, `history_context`, `control_evidence`,
-`reference_intelligence`, `symbol_links`, `document_context`); the unpublished sets
+`reference_intelligence`, `symbol_links`, `document_context`, `threat_boundaries`); the unpublished sets
 (`hotspot_context`, `review_package`, `redacted_secret_exposure`, `contract_enforcement`,
 `deployment_exposure`, `test_intent`; `QUERY_SETS` in `retrieval/precomputed.py`) return an
 unavailable gap until they are built. The former graph sets

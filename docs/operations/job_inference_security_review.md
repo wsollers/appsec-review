@@ -24,8 +24,8 @@ without running another review. Neither this projection nor its receipt links ch
 
 An optional owner-supplied `settings.bounded_club` register adds fixed-question comparisons
 after the discovery/claim ledger is sealed. Separately, when `job_independent_review_club`
-publishes neutral propositions (`independent_club_propositions`, `independent_club_handoff`,
-`independent_club_cohort_accounting`) via `Job.consumes`,
+publishes neutral propositions (`verifier_handoffs`, `club_board_and_coverage`,
+`club_accounting_and_metrics`) via `Job.consumes`,
 [`independent_club_bridge.py`](../../src/appsec_review/jobs/job_inference_security_review/independent_club_bridge.py)
 evaluates every `NeutralVerifierProposition` (including those disputed by Embedded Blue) in
 parallel fresh blinded `independent_verifier` sessions (`independent-club-verifier-bridge/1`) using
@@ -1267,8 +1267,8 @@ See the [job handler](../../src/appsec_review/jobs/job_inference_security_review
 ### `scope`
 
 1. In `scope.accept_manifest`, resolve upstream SQLite index shards and optional
-   `job_independent_review_club` neutral propositions (`independent_club_propositions`,
-   `independent_club_handoff`, `independent_club_cohort_accounting`) via `Job.consumes`
+   `job_independent_review_club` neutral propositions (`verifier_handoffs`,
+   `club_board_and_coverage`, `club_accounting_and_metrics`) via `Job.consumes`
    (`ctx.inputs(...)`, `ctx.sqlite_inputs(...)`, `ctx.read_json_inputs(...)`) from
    `jobs/<upstream>/*/current/out/`. Reject evaluator-root input, remove target-owned
    agent-guidance identities from cell scope, and classify each accepted source file's
@@ -1398,17 +1398,25 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
    providers using re-resolved evidence factors and accepted tags.
 2. Keep unknown factors, provider gaps and pinned CWE-class impact/reference limitations.
    Advisory CVSS/KEV context is not a target-specific exploit assessment; EPSS is not a scoring input.
-3. Retain score packages and ledger events. A score does not alter claim state or fill missing
+3. With `scoring.assume_real = true` (the checked-in value) the technical severity rates the claimed
+   problem as if it is real: verification counts as confirmed, and a missing factor takes its
+   fixed low value instead of leaving the severity unrated
+   ([details](inference-security-review.md#rating-a-finding-as-if-it-is-real)).
+4. Retain score packages and ledger events. A score does not alter claim state or fill missing
    evidence; final ship-block policy is evaluated separately.
 
 ### `attack_chains`
 
-1. The stable `attack_chains.compose_candidates` unit checks only existing, adjudicated findings'
+1. The stable `attack_chains.compose_candidates` unit first checks existing, adjudicated findings'
    cited `dataflow_path` facts. It re-resolves the original content hash and reads ordered steps
-   from the pinned graph shard. It does not expand pairs, use seed hints, or launch a composer.
-2. The `refute_edges` / `verify_weakest_links` unit IDs remain for the existing job contract. The
-   deterministic checker records a contradictory endpoint only for an explicit recorded sink
-   mismatch; absent anchors and conflicting evidence are limitations, not proof of refutation.
+   from the pinned graph shard. The checker records a contradictory endpoint only for an explicit
+   recorded sink mismatch; absent anchors and conflicting evidence are limitations, not proof of
+   refutation. It then pairs findings. A pair is considered only when a seed names it or its
+   predicates plausibly chain, and a continuity source covers it. With at least two supported or
+   confirmed findings and at least one such pair, composer cells (model calls) propose chains;
+   otherwise no composer runs.
+2. `refute_edges` and `verify_weakest_links` run their challenge cells on the proposed chains. With
+   no candidate they make no model call and publish an empty manifest.
 3. Publish the bounded static assessments in `finding_paths` on the protected chain manifest.
    Do not change claim state, severity or ship-block policy. Historical chain items are still
    verifiable under their original receipt and ledger contracts.
@@ -1475,7 +1483,7 @@ flowchart LR
   merge --> policy["adjudicate.apply_policy"]
   policy --> score["scoring.score_claims"]
   score --> fpaths["attack_chains: deterministic finding_paths static path verification"]
-  fpaths --> chains["attack_chains: model-free chain manifest publication"]
+  fpaths --> chains["attack_chains: composer and challenge cells when a pair is eligible; chain manifest"]
   chains --> complete["completeness.audit"]
   complete --> ledger["publication.publish_claim_ledger"]
   bridge --> publish
@@ -1488,7 +1496,7 @@ flowchart LR
   lead -. "cell / evidence / budget gaps" .-> gaps["ledger gaps + streaming gaps.jsonl"]
   hunt -. "coverage / routing gaps" .-> gaps
   fpaths -. "unresolved / sink-mismatch path limitations" .-> gaps
-  chains -. "historical ledger replay only; no active LLM chain cells" .-> complete
+  chains -. "no eligible pair: no chain cells" .-> complete
   gaps --> complete
   publish -. "integrity / accounting failure" .-> reject["reject publication"]
 ```
@@ -1514,7 +1522,7 @@ retains detailed cell/claim/predicate coverage.
 | `score_gap` | Missing provider/factor evidence; do not map unrated to low severity. |
 | `chain_gap` | Chain proposal/challenge/weakest-link coverage is qualified or incomplete. |
 | `lead_triage`, `cwe_reference`, lane gap counts, `review_incomplete`, accounting violations, non-`COMPLETE` status | Handler summaries of unresolved severity/reference/lane/completeness facts; resolve to underlying receipts, not duplicate gap counts. |
-| `decision_audit_capacity_exceeded`, `decision_audit_input_unavailable` | Protected trace projection is unavailable; the handler retains a descriptor and reports the limitation without changing existing finding decisions. |
+| `decision_audit_<reason>: protected audit unavailable`, for example `decision_audit_max_records` or `decision_audit_max_input_bytes` | Protected trace projection is unavailable; the handler retains a descriptor and reports the limitation without changing existing finding decisions. |
 
 The taxonomy also contains PoC-policy/execution and blocking integrity/publication classes; their
 existence does not mean this job ran PoCs. Integrity errors block publication rather than being
@@ -1563,16 +1571,17 @@ remain separate operation/evidence/coverage and stage-loss work.
 Topological `--restart-from-job` unlinks `current` on `job_inference_security_review` and
 transitive descendants while keeping valid upstream `*/current` symlinks and historical
 `attempt_<NNNN>` directories intact; any rerun executes all triage, hunting, package adjudication,
-blinded club verification (`independent_club_bridge.py`), deterministic `finding_paths`,
+blinded club verification (`independent_club_bridge.py`), `finding_paths`,
 `attack_chains`, and audit publication steps inside a fresh
 `jobs/job_inference_security_review/default/attempt_<NNNN>/` directory without salvaging individual
 failed or prior-attempt model cells, seals `out/` read-only (`chmod a-w`), and atomically flips
-`current -> attempt_<NNNN>`. Within an attempt, cell provenance binds semantic package content,
+`current -> attempt_<NNNN>`. With answer reuse switched on (off by default), a new attempt of the
+same run can take a recorded model answer for an exactly identical request; the answer is
+validated again and no cell output is carried over
+([recovery runbook](recovery-repair.md)). Within an attempt, cell provenance binds semantic package content,
 dependency shards, lane, claim, role/persona/stack/strategy, task input, round/delta, readable
 evidence, guidance, model, capabilities, budgets, output schema and validator versions; bounded
-within-attempt blue-cell memoization never shares prior answers with blind verifiers or judges, and
-`attack_chains` runs deterministically without model cells (replaying historical chain cells only
-when auditing legacy ledgers).
+within-attempt blue-cell memoization never shares prior answers with blind verifiers or judges.
 
 Audit settings retain their own frozen policy identity within the resolved configuration; the
 sidecar binds the original inner summary and source references while the published artifacts pin
@@ -1597,11 +1606,12 @@ and reachability. [independent_verifier](../generated/guidance.md#roles-independ
 uses a fresh blind context; model distinctness is measured separately.
 [adjudication_judge](../generated/guidance.md#roles-adjudication_judge) uses the generalist
 viewpoint to assess anonymized positions, without state authority.
-Active `attack_chains` execution runs model-free deterministic `finding_paths` static path
-verification on the `application` pool without `max_challenge_cells`, `max_queries`, or `max_turns`
-settings; [attack_chain_analyst](../generated/guidance.md#roles-attack_chain_analyst) and the chain
-refuter/verifier tasks remain registered only for historical ledger/receipt verification, alongside
-deterministic adjudication, scoring and completeness.
+`attack_chains` runs the deterministic `finding_paths` check without a model, on the
+`inference_teams` pool. [attack_chain_analyst](../generated/guidance.md#roles-attack_chain_analyst)
+proposes chains only when an eligible pair exists, and the chain refuter and weakest-link verifier
+challenge what it proposed. The chain settings have no `max_challenge_cells`, `max_queries` or
+`max_turns`; the cells use the limits of their role's model profile. Adjudication, scoring and
+completeness are deterministic.
 
 Exact personas and strategies are recorded in routing/cell receipts and selected through
 [guidance procedures](../architecture/guidance-procedures.md#selection-and-provenance).

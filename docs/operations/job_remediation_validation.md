@@ -214,8 +214,12 @@ See the [handler](../../src/appsec_review/jobs/job_remediation_validation/job.py
 
 ### `assess`
 
-1. In `assess.validate`, emit one outcome for every planning item. Candidate overflow and missing
-   proposals remain `manual_validation_required` with explicit reasons.
+1. In `assess.validate`, emit one outcome for every planning item. Missing proposals, and rows beyond
+   a numeric `max_candidates` (shipped as `"all"`), remain `manual_validation_required` with explicit
+   reasons. The shared dispatcher decides
+   [how many items run at once](job-tuning.md#how-many-calls-and-workers-run-at-once).
+   `steps.assess.workers` (10) limits only the local work: copying, patching, compiling and the
+   optional sandbox. An item gives its slot to another one while its reviewer runs.
 2. Verify each plan, adjudication, evidence relations and source context against the accepted
    finding. Parse the exact patch; reject changed baseline hashes, fuzzy edits or invalid scope.
 3. Re-admit the complete source context against validation's own `max_source_files`,
@@ -342,6 +346,9 @@ No standalone validation semantic cache or sub-job unit salvage is implemented. 
 in a fresh `jobs/job_remediation_validation/default/attempt_<NNNN>/` directory with clean scratch
 trees, reloads upstream `*/current/out/` `Artifact`s at publication, seals `attempt_<NNNN>`
 read-only (`chmod a-w`), and atomically flips `current -> attempt_<NNNN>`.
+When the operator switches it on, a restarted attempt can take a
+[recorded model answer](recovery-repair.md#reusing-paid-answers-after-a-restart) for an identical
+reviewer request; copies, checks and publication still run in full.
 
 Running `--restart-from-job` on `job_remediation_validation` or an upstream dependency invokes
 `prepare_topological_restart`, unlinking `current` on `job_remediation_validation` and transitive

@@ -112,6 +112,8 @@ The [handler](../../src/appsec_review/jobs/job_final_report_publication/job.py) 
 2. Verify its document and all certified bindings against the gate/review schemas. Retain gate
    artifact/document references, review status, package counts and binding count.
 3. Fail on missing or changed accepted material; do not discover substitute attachments.
+4. Estimate the cost of the model calls logged so far, once, so that every later unit shows the same
+   figures. This is the only report content the gate doesn't bind.
 
 ### `report`
 
@@ -128,7 +130,17 @@ The [handler](../../src/appsec_review/jobs/job_final_report_publication/job.py) 
    Require repeat rendering to produce identical text.
 4. In `report.render_pdf`, render the executive LaTeX source with gate-bound dossiers and, when
    configured, invoke the pinned PDF tool. Unknown metrics remain N/A in the source; the receipt
-   distinguishes rendered, disabled and failed outcomes.
+   distinguishes rendered, disabled and failed outcomes. How many PDFs are rendered at once follows the
+   host's memory and processors.
+
+When the host's exclusions file has [risk exceptions](risk-exceptions.md), the findings they name are left
+out of every format, SARIF and the issue trackers, and the counts are those of what is left. The job then
+also writes `risk-exceptions.json` and `risk-exceptions.md`, which list what was left out and why. The gate
+document itself stays complete.
+
+When the gate bound them, the reports show the [Lean results](job_lean_finding_verification.md) and the
+[judgment from the source code alone](final-report.md#judgment-from-the-source-code-alone). Neither
+changes a state, score or bucket.
 
 Executive HTML/PDF use the [technical report presentation](final-report.md#the-executive-pdf):
 compact summary, technical finding narratives, per-finding attack-path evidence/unknowns, separate

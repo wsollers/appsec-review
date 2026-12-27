@@ -745,7 +745,8 @@ The [handler](../../src/appsec_review/jobs/job_poc_generation/job.py) uses the t
 ### `load`
 
 1. In `load.verify_inputs`, resolve declared `Job.consumes` `Artifact`s (`SCORES_AND_FINDINGS`,
-   `REVIEW_PACKAGES`, `ACCEPTED_SCOPE`, and related `job_inference_security_review` outputs, plus
+   `INFERENCE_REVIEW_PACKAGES`, `REVIEW_ACCEPTED_SCOPE`, and related `job_inference_security_review`
+   outputs, the results and witnesses of `job_lean_finding_verification`, plus
    optional `BUILD_WORKSPACES` `kind="dir"` clumps from `job_language_build` and retrieval shards)
    via `ctx.inputs(...)`, `ctx.read_json_inputs(...)`, `ctx.sqlite_inputs(...)`, and
    `ctx.dir_inputs(...)` from `jobs/<upstream>/*/current/out/<artifact>/`. Missing required
@@ -764,10 +765,15 @@ The [handler](../../src/appsec_review/jobs/job_poc_generation/job.py) uses the t
    `insufficient_evidence`.
 3. Build a bounded source/declaration/compile-context brief under `out/poc_writer_cells/briefs/`.
    If no basis entry/path identity resolves in the package view, do not commission a writer.
+4. When Lean corroborated the finding with a counterexample, add its bindings and the expected
+   violation as `lean_counterexample`. They are shortened or left out when the brief would exceed
+   `max_brief_bytes`.
 
 ### `write`
 
-1. In `write.poc_writer`, commission only nonterminal plans under the bounded worker pool.
+1. In `write.poc_writer`, commission only nonterminal plans. The
+   [shared dispatcher](job-tuning.md#how-many-calls-and-workers-run-at-once) decides how many writers
+   run; `settings.workers` sizes the validations and compile checks.
 2. Load the job's pinned writer guidance and use in-process retrieval from the accepted workspace/
    header/declaration view. The writer returns two functions or an allowed decline, not tools.
 3. Validate response shape and retain receipt (`out/poc_writer_cells/receipts/`), guidance
@@ -793,6 +799,8 @@ The [handler](../../src/appsec_review/jobs/job_poc_generation/job.py) uses the t
    functions or run generated code.
 3. Retain actual command/result diagnostics and object/symbol identities. Tool/workspace
    unavailability limits assurance to generated artifacts; clean scratch afterward.
+4. Compiler options that load or run something the build supplied are not repeated. They are listed
+   under `dropped_compiler_options`; if one could carry macros or include paths, that is also a gap.
 
 ### `package`
 
@@ -889,7 +897,8 @@ to run these generated functions; this job's compile-only policy is unchanged.
 
 ## Resume and invalidation
 
-There is no standalone PoC result cache or sub-job unit salvage. Each execution runs all planned
+There is no standalone PoC result cache or sub-job unit salvage; identical requests can
+[reuse paid answers](recovery-repair.md#reusing-paid-answers-after-a-restart). Each execution runs all planned
 candidates inside a fresh `jobs/job_poc_generation/default/attempt_<NNNN>/` directory with clean
 scratch stages, binding basis, package, brief, source, settings, guidance and image identities
 before sealing `attempt_<NNNN>` read-only (`chmod a-w`) and atomically flipping
