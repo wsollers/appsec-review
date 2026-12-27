@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import SimpleNamespace
+import weakref
 
 import pytest
 
@@ -87,8 +88,8 @@ def judge(stores, model, *items, folder=None, sources=None, **options):
     settings = options.pop("settings", ReachJudgmentSettings(enabled=True))
     summary = judge_reachability(
         stores, ({"item": item, "function": item} for item in items), output, settings=settings, profile=PROFILE,
-        infer=model, guidance=GUIDANCE, schemas=SCHEMAS, sources=sources or Sources(), slots=lambda _live, _waiting: 1,
-        **options)
+        infer=model, guidance=GUIDANCE, schemas=SCHEMAS, sources=sources or Sources(),
+        **{"slots": lambda _live, _waiting: 1, **options})
     return {line["item"]: line for line in map(json.loads, output.read_text().splitlines())}, summary
 
 
@@ -282,6 +283,52 @@ def test_a_restart_pays_only_for_what_was_not_answered(tmp_path, monkeypatch):
         third = Model(lambda *_: "no")
         repeated, summary = judge(store, third, *PARSERS, shared=shared)
     assert not third.asked and summary["calls"] == 0 and repeated == decisions
+
+
+class Tracked(SourceBlock):
+    """A block that can tell when it is gone."""
+
+
+class Counted(Sources):
+    def __init__(self):
+        super().__init__()
+        self.alive, self.most = set(), 0
+
+    def block(self, path, first, last, **shown):
+        plain = super().block(path, first, last, **shown)
+        block = Tracked(plain.kind, plain.path, plain.first_line, plain.lines, plain.name, plain.partial)
+        number = self.read
+        self.alive.add(number)
+        weakref.finalize(block, self.alive.discard, number)
+        self.most = max(self.most, len(self.alive))
+        return block
+
+
+@pytest.mark.parametrize("slots, batch", [(1, 1), (3, 1), (2, 4)])
+def test_the_source_in_memory_depends_on_the_slots_and_not_on_the_items(tmp_path, slots, batch):
+    users = [f"user{number}" for number in range(150)]
+    edges = [("main", "serve", "direct_call"), ("serve", "reader", "direct_call"),
+             *(("serve", user, "direct_call") for user in users), *((user, f"parse_{user}", "direct_call") for user in users)]
+    items = [f"parse_{user}" for user in users]
+    sources, model = Counted(), Model(lambda *_: "no")
+    decisions, summary = judge(build(tmp_path / "a.sqlite", edges), model, *items, sources=sources,
+                               settings=ReachJudgmentSettings(enabled=True, batch_size=batch), slots=lambda _live, _waiting: slots)
+    assert states(decisions) == dict.fromkeys(items, ASIDE) and summary["questions"]["item"] == {"all": 150}
+    shown = max(len(finding["sources"]) for request in model.requests for finding in request.task_input["findings"])
+    assert sources.most <= (slots * batch + 2) * (shown + 1) < 150
+    assert not sources.alive
+
+
+def test_a_question_whose_source_changed_since_it_was_planned_is_not_asked(tmp_path):
+    class Changing(Sources):
+        def block(self, path, first, last, **shown):
+            block = super().block(path, first, last, **shown)
+            return SourceBlock("code", path, first, (*block.lines[:-1], f"9| read {self.read}"), block.name)
+
+    model = Model(lambda *_: "no")
+    decisions, summary = judge(build(tmp_path / "a.sqlite"), model, "parse0", sources=Changing())
+    assert states(decisions)["parse0"] == KEPT and model.asked == []
+    assert summary["unanswered"] == {"source_unreadable": 2}
 
 
 def test_invalid_answers_and_an_outage_from_the_start_keep_every_item(tmp_path, monkeypatch):

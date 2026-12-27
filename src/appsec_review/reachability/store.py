@@ -558,14 +558,15 @@ def content_hash(store: sqlite3.Connection, meta: dict[str, Any]) -> str:
 
 
 class Program:
-    """A published store, opened read-only."""
+    """A published store, opened read-only. Several threads may use it, one at a time."""
 
     def __init__(self, path: Path | str):
         self.path = Path(path)
         self.text = lru_cache(10_000)(self._text)
         if not self.path.is_file():
             raise StoreError(f"no program store at {self.path}")
-        self.store = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)
+        self.store = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True,
+                                     check_same_thread=False)
         try:
             self.meta = {key: json.loads(value) for key, value in self.store.execute("SELECT key,value FROM meta")}
             if self.meta["format"] != FORMAT:

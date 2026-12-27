@@ -329,6 +329,11 @@ source was shown whole and a second request, which doesn't mention the first one
 reached, the budget is spent or an answer is invalid, the items that wait stay `unknown` and in scope; the summary counts
 them in `unanswered`. Answers are stored by the content of the question, so a restart doesn't pay for them again.
 
+A question's text is made once to plan it (id, hashes, token count) and dropped. It is made again when a model slot is
+free, and dropped with the answer, which goes to a temporary file beside the output. So at most slots × `batch_size`
+questions are in memory with their text, however many items wait. If the source changed in between, the question isn't
+asked (`source_unreadable`) and its items stay in scope.
+
 | `state` | `decision` | Meaning |
 |---|---|---|
 | `reachable` | `goes_on` | shown by the code |
