@@ -4409,10 +4409,19 @@ class RetrievalCore:
                                 clauses.append(f"json_extract(e.payload_json, '$.result.{key}') = ?")
                                 values.append(parameters[key])
                         if parameters.get("path") is not None:
+                            # source_paths is a bounded sample of a boundary's files. The modeled_module rows
+                            # of this shard name every source file of a process, so they find the rest.
                             clauses.append(
                                 "(json_extract(e.payload_json, '$.subject_path') = ? OR EXISTS "
-                                "(SELECT 1 FROM json_each(e.payload_json, '$.result.source_paths') WHERE value = ?))")
-                            values.extend((parameters["path"], parameters["path"]))
+                                "(SELECT 1 FROM json_each(e.payload_json, '$.result.source_paths') WHERE value = ?) "
+                                "OR EXISTS (SELECT 1 FROM json_each(e.payload_json, '$.result.element_ids') "
+                                "WHERE value IN (SELECT json_extract(m.payload_json, '$.result.process_id') "
+                                "FROM entities m WHERE m.name = ? "
+                                "AND json_extract(m.payload_json, '$.fact_type') = 'modeled_module' "
+                                "AND json_extract(m.payload_json, '$.subject_path') = ?)))")
+                            # The name is indexed, so the module rows needn't be scanned; fact() cuts it at 512.
+                            module_name = f"module {parameters['path']}"[:512]
+                            values.extend((parameters["path"], parameters["path"], module_name, parameters["path"]))
                     rows = iter(database.execute(
                         "SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity WHERE "
                         + " AND ".join(clauses) + " ORDER BY e.identity LIMIT ?",
@@ -4474,18 +4483,7 @@ class RetrievalCore:
 
         norm_path = normalize_relative_path(path) if path is not None else None
         params = {"subject": subject, "path": norm_path, "boundary_id": boundary_id, "trust_level": trust_level}
-        if norm_path is not None:
-            # Threat boundaries store source_paths array in result as well as subject_path
-            def path_pred(payload: Mapping[str, Any], res: Mapping[str, Any]) -> bool:
-                if not pred(payload, res):
-                    return False
-                src_paths = res.get("source_paths") or ()
-                return payload.get("subject_path") == norm_path or norm_path in src_paths
-
-            return self._query_precomputed_filtered(
-                "query_threat_boundaries", "threat_boundaries", params, path_pred,
-                subject=subject, path=None, limit=limit, cursor=cursor,
-            )
+        # The shared query applies the path itself: a boundary row alone doesn't name all its files.
         return self._query_precomputed_filtered(
             "query_threat_boundaries", "threat_boundaries", params, pred,
             subject=subject, path=None, limit=limit, cursor=cursor,

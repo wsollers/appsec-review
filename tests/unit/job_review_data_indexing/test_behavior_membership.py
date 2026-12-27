@@ -263,3 +263,53 @@ def test_summary_counts_distinct_sites_functions_paths_and_owned_components_not_
     assert {(s["evidence_origin"], s["selection_origin"]): s["site_count"] for s in summary["site_provenance"]} == {
         ("scanner_independent", "scanner_independent"): 1, ("scanner_independent", "scanner_derived"): 2,
         ("scanner_derived", "scanner_derived"): 1}
+
+
+def _boundary_lookup(tmp_path):
+    """Two programs with more source files than a boundary row lists, and one file built into both."""
+    run = tmp_path / "2026-11-19-5174"
+    shared = "src/shared/net.c"
+    modules = {"proc-server": [*(f"src/server/{i:02}.c" for i in range(20)), shared],
+               "proc-client": [*(f"src/client/{i:02}.c" for i in range(20)), shared]}
+    dfd = {"elements": [{"id": pid, "kind": "process", "name": pid, "attributes": {"source_modules": files}}
+                        for pid, files in modules.items()],
+           "boundaries": [{"id": "server-file", "inside": ["proc-server"], "trust_level": "local"},
+                          {"id": "server-network", "inside": ["proc-server"], "trust_level": "remote"},
+                          {"id": "client-network", "inside": ["proc-client"], "trust_level": "remote"}]}
+    shards, _, _, _ = _observations(run)
+    mcp = _operator(tmp_path, run, _build(run, shards, {
+        "status": "accepted", "handoff_sha256": "a" * 64, "dfd": dfd}, maximum=200), shards)
+
+    def lookup(**params):
+        return mcp.call("query_threat_boundaries", params)
+
+    return lookup, shared
+
+
+def _ids(response):
+    return sorted(row["payload"]["result"]["boundary_id"] for row in response["results"])
+
+
+def test_boundary_lookup_finds_every_source_file_of_a_process(tmp_path):
+    lookup, shared = _boundary_lookup(tmp_path)
+    listed = {path for row in lookup()["results"] for path in row["payload"]["result"]["source_paths"]}
+    assert "src/server/00.c" in listed and not {"src/server/19.c", shared} & listed
+
+    for path in ("src/server/00.c", "src/server/19.c"):
+        assert _ids(lookup(path=path)) == ["server-file", "server-network"]
+    assert _ids(lookup(path="src/client/19.c")) == ["client-network"]
+    assert _ids(lookup(path=shared)) == ["client-network", "server-file", "server-network"]
+    assert _ids(lookup(path="src/member.c")) == _ids(lookup(path="src/server/19.h")) == []
+
+
+def test_boundary_lookup_through_a_process_keeps_filters_and_pages(tmp_path):
+    lookup, shared = _boundary_lookup(tmp_path)
+    assert _ids(lookup(path=shared, trust_level="remote")) == ["client-network", "server-network"]
+    assert _ids(lookup(path="src/server/19.c", boundary_id="client-network")) == []
+
+    pages, cursor = [], None
+    while not pages or cursor:
+        page = lookup(path=shared, limit=1, **({"cursor": cursor} if cursor else {}))
+        pages.append(_ids(page))
+        cursor = page["pagination"]["next_cursor"]
+    assert sorted(pages) == [["client-network"], ["server-file"], ["server-network"]]
