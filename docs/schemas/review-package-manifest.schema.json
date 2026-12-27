@@ -600,6 +600,13 @@
             "$ref": "#/$defs/count"
           }
         },
+        "cert_rules_without_cwe": {
+          "description": "Leads in scope without a CWE per CERT rule: the scanner states none and the reference map has none for the rule. Absent when there is none.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/count"
+          }
+        },
         "dispositions": {
           "description": "Accepted source files per disposition, and leads kept in scope (first_party) or excluded per reason (a disposition or stylistic).",
           "type": "object",

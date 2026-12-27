@@ -375,6 +375,18 @@ def test_codeql_leads_with_different_weaknesses_on_one_line_are_not_grouped(tagg
     assert sorted(len(group) for group in grouped) == [1, 1]
 
 
+def test_a_package_says_which_weaknesses_came_from_the_cert_rule(tagged_run) -> None:
+    scope, collection, ids = tagged_run
+    assembly = assemble_packages(scope, PackageSettings(), collection=collection)
+    menu = {lead["observation_id"]: lead for package in assembly.packages if package.kind == "finding_lead"
+            for lead in json.loads(package.body)["lead_menu"]}
+    origins = {key: {block["cwe_id"]: block["origin"] for block in menu[ids[key]]["weaknesses"]} for key in ids}
+    assert origins == {"overflow": {"CWE-190": "rule"}, "freed": {"CWE-415": "cert_rule", "CWE-416": "cert_rule"},
+                       "both": {"CWE-457": "rule"}, "no-guideline": {}}
+    assert menu[ids["overflow"]]["rule_cwe"] == ["CWE-190"]
+    assert assembly.manifest["counts"]["cert_rules_without_cwe"] == {"cert-cpp:str53-cpp": 1}
+
+
 def test_the_cert_map_repeats_the_reviewed_sei_mapping_and_refuses_changed_bytes(tmp_path, monkeypatch) -> None:
     from appsec_review.review import cert_weaknesses
     from appsec_review.review.models import IntegrityError
