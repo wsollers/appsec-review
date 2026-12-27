@@ -55,9 +55,10 @@ Output is sorted by identity and byte-identical across runs and shuffled input r
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -126,6 +127,8 @@ RANGE_ANALYSIS_METHODS: Mapping[str, str] = {
 }
 SELECTION = "shortest-k"
 MAX_ENUMERATED_PATHS_PER_FLOW = 4096
+# Partial paths one flow may open. Loops make their number exponential while few of them ever end.
+MAX_PATH_SEARCH_STATES_PER_FLOW = 262_144
 
 FAMILY_QUERIES: Mapping[Family, tuple[str, ...]] = {
     Family.CALL_SITE: ("call_sites",),
@@ -457,6 +460,8 @@ class _Normalizer:
         self.sinks: dict[Key6, GraphFact] = {}
         self.entries: dict[Key5, GraphFact] = {}
         self.guards_by_sink: dict[str, list[str]] = defaultdict(list)
+        self.sink_operands: dict[Key6, set[Key5]] = {}
+        self.upstream_items: dict[Family, list[dict[str, str]]] = {}
         self.left_out: dict[Family, dict[str, int]] = defaultdict(lambda: defaultdict(int))
 
     # -- helpers ------------------------------------------------------------------------------
@@ -469,6 +474,11 @@ class _Normalizer:
             self.partial[family] = True
 
     def upstream(self, family: Family) -> list[dict[str, str]]:
+        if family not in self.upstream_items:
+            self.upstream_items[family] = self.upstream_of(family)
+        return [dict(item) for item in self.upstream_items[family]]
+
+    def upstream_of(self, family: Family) -> list[dict[str, str]]:
         values = {canonical_json(item): item for item in self.extra_upstream}
         for query_id in FAMILY_QUERIES[family]:
             document = self.exports.get(query_id)
@@ -898,9 +908,27 @@ class _Normalizer:
             else:
                 self.left_out[family][sink.identity.value] += 1
 
+    @staticmethod
+    def call_place(item: tuple[Any, ...]) -> tuple[str, int, int]:
+        return item[1]["path"], item[1]["start_byte"], item[1]["end_byte"]
+
+    @classmethod
+    def calls_before_targets(cls, calls: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+        """Every call once, those with one certain target first, then the calls' further possible targets."""
+        def uncertain(item: tuple[Any, ...]) -> bool:
+            return item[3]["callee"]["dispatch"] in {Dispatch.VIRTUAL_RESOLVED.value, Dispatch.UNRESOLVED_INDIRECT.value}
+
+        seen: Counter[tuple[str, int, int]] = Counter()
+        ranked = []
+        for item in sorted(calls, key=lambda item: (uncertain(item), item[0])):
+            place = cls.call_place(item)
+            ranked.append((seen[place], uncertain(item), item[0], item))
+            seen[place] += 1
+        return [item for *_, item in sorted(ranked, key=lambda entry: entry[:3])]
+
     def build_calls(self) -> None:
         family = Family.CALL_SITE
-        by_caller: dict[str, list[GraphFact]] = defaultdict(list)
+        by_caller: dict[str, list[tuple[str, dict[str, Any], str, dict[str, Any], _Mapped, list[str]]]] = defaultdict(list)
         for row in self.rows["call_sites"]:
             key = self.key5(row, "call")
             mapped = self.locator.span(key)
@@ -931,22 +959,24 @@ class _Normalizer:
                            "declared_in": row["callee_declared_in"] or None},
                 "argument_count": int(row["argument_count"]), "in_loop": _bool(row["in_loop"]),
             }
-            fact = self.fact(family, native, f"{row['caller_name']} -> {row['callee_name']}", result, mapped,
-                             exact=True, gaps=gaps)
-            by_caller[caller].append(fact)
+            by_caller[caller].append((fact_identity(family, self.snapshot, native).value, native,
+                                      f"{row['caller_name']} -> {row['callee_name']}", result, mapped, gaps))
         if self.counts[family]["unresolved_indirect"]:
             self.family_gap(family, f"unresolved_indirect: {self.counts[family]['unresolved_indirect']} call sites "
                                     "have no resolved target")
         bound = self.settings.max_neighbors_per_function
         for caller in sorted(by_caller):
-            facts = sorted(by_caller[caller], key=lambda item: item.identity.value)
-            kept, omitted = facts[:bound], facts[bound:]
+            calls = self.calls_before_targets(by_caller[caller])
+            omitted = calls[bound:]
+            kept = [self.fact(family, native, name, result, mapped, exact=True, gaps=gaps)
+                    for _, native, name, result, mapped, gaps in calls[:bound]]
             if omitted:
+                lost = {self.call_place(item) for item in omitted} - {self.call_place(item) for item in calls[:bound]}
                 self.counts[family]["truncated_neighbors"] += len(omitted)
                 self.family_gap(family, f"truncated_neighbors: function {caller}: {len(omitted)} call sites beyond "
-                                        f"max_neighbors_per_function={bound}")
-                gap = (f"truncated_neighbors: the caller has {len(facts)} call sites; "
-                       f"max_neighbors_per_function={bound} kept the first by identity")
+                                        f"max_neighbors_per_function={bound}; {len(lost)} calls are left out entirely")
+                gap = (f"truncated_neighbors: the caller has {len(calls)} call sites; "
+                       f"max_neighbors_per_function={bound} kept one target per call before further targets")
                 kept = [self.with_gap(fact, gap) for fact in kept]
             for fact in kept:
                 if self.add(fact):
@@ -1011,6 +1041,9 @@ class _Normalizer:
             sanitizer_rows[flow_key(row)].append(row)
         if "path_sanitizers" not in self.exports:
             self.family_gap(family, "export_unavailable: path_sanitizers; sanitizers on paths are unknown")
+        self.sink_operands = defaultdict(set)
+        for row in self.rows.get("ranges", ()):
+            self.sink_operands[self.key6(row)].add(self.key5(row, "operand"))
         candidates: dict[str, list[tuple[tuple[int, str], dict[str, Any]]]] = defaultdict(list)
         for row in self.rows["path_flows"]:
             key = flow_key(row)
@@ -1042,39 +1075,58 @@ class _Normalizer:
                               path_ids=flows_to[source])
 
     def enumerate(self, key: tuple, rows: Sequence[Mapping[str, Any]], sink: GraphFact) -> list[dict[str, Any]]:
-        """Every simple source→terminal node sequence of one flow, bounded."""
+        """The simple source-to-end node sequences of one flow, shortest first and bounded.
+
+        An end is a node with no successor but itself: one source location can stand for several dataflow nodes,
+        so the sink may have an edge to its own location. When every node has a successor the sink lies on a
+        loop, and its operand location says where the path ends.
+        """
         family = Family.DATAFLOW_PATH
-        graph: dict[Key5, list[tuple[Key5, str]]] = defaultdict(list)
+        edges: dict[Key5, set[tuple[Key5, str]]] = defaultdict(set)
         nodes: dict[Key5, tuple[str, str]] = {}
         for row in rows:
             start, end = self.key5(row, "from"), self.key5(row, "to")
-            graph[start].append((end, str(row["edge_kind"])))
+            if start != end:
+                edges[start].add((end, str(row["edge_kind"])))
             nodes.setdefault(start, (str(row["from_display"]), str(row["from_function"])))
             nodes.setdefault(end, (str(row["to_display"]), str(row["to_function"])))
         source: Key5 = tuple(key[:5])  # type: ignore[assignment]
-        for start, successors in list(graph.items()):
-            graph[start] = sorted(set(successors))
+        flow = f"flow from {source[0]}:{source[1]} to sink {sink.name}"
+        graph = {start: sorted(successors) for start, successors in edges.items()}
         if source not in graph:
-            self.family_gap(family, f"flow_without_edges: flow from {source[0]}:{source[1]} to sink {sink.name} "
-                                    "has no path edges and was not published")
+            self.family_gap(family, f"flow_without_edges: {flow} has no path edges and was not published")
+            return []
+        ends = {node for node in nodes if node not in graph} or (self.sink_operands.get(key[5:], set()) & set(nodes))
+        ends.discard(source)
+        remaining = self.hops_to(ends, graph)
+        if source not in remaining:
+            self.family_gap(family, f"flow_without_end: {flow} only returns to where it started, so it has no "
+                                    "source-to-sink path and was not published")
             return []
         found: list[list[tuple[Key5, str]]] = []
-        stack: list[tuple[Key5, list[tuple[Key5, str]]]] = [(source, [(source, "source")])]
-        exhausted = False
-        while stack:
-            node, trail = stack.pop()
-            successors = [item for item in graph.get(node, ()) if all(item[0] != step[0] for step in trail)]
-            if not graph.get(node):
+        # (hops of the shortest completion, -hops so far, order opened, (node, edge kind, previous state))
+        queue: list[tuple[int, int, int, tuple]] = [(remaining[source], 0, 0, (source, "source", None))]
+        opened, bound = 0, ""
+        while queue and not bound:
+            _, depth, _, state = heapq.heappop(queue)
+            if state[0] in ends:
+                trail = self.trail(state)
                 found.append(trail)
-                if len(found) >= MAX_ENUMERATED_PATHS_PER_FLOW:
-                    exhausted = bool(stack)
-                    break
+                if len(found) >= MAX_ENUMERATED_PATHS_PER_FLOW and queue:
+                    bound = f"more than {MAX_ENUMERATED_PATHS_PER_FLOW} simple paths"
                 continue
-            for successor in reversed(successors):
-                stack.append((successor[0], [*trail, successor]))
-        if exhausted:
-            self.family_gap(family, f"path_enumeration_bound: flow to sink {sink.name} has more than "
-                                    f"{MAX_ENUMERATED_PATHS_PER_FLOW} simple paths; the rest were not considered")
+            visited = {step[0] for step in self.trail(state)}
+            for node, edge_kind in graph[state[0]]:
+                if node in visited or node not in remaining:
+                    continue
+                opened += 1
+                hops = 1 - depth
+                heapq.heappush(queue, (hops + remaining[node], -hops, opened, (node, edge_kind, state)))
+            if opened > MAX_PATH_SEARCH_STATES_PER_FLOW and queue:
+                bound = f"too many loops to list every path within {MAX_PATH_SEARCH_STATES_PER_FLOW} partial paths"
+        if bound:
+            self.family_gap(family, f"path_enumeration_bound: {flow} has {bound}; the {len(found)} shortest were "
+                                    "considered")
         out = []
         for trail in found:
             steps = []
@@ -1088,6 +1140,31 @@ class _Normalizer:
             out.append({"source_key": source, "sink": sink, "steps": steps, "hop_count": len(steps) - 1,
                         "step_hash": step_hash, "flow_key": key})
         return out
+
+    @staticmethod
+    def trail(state: tuple | None) -> list[tuple[Key5, str]]:
+        steps = []
+        while state is not None:
+            steps.append((state[0], state[1]))
+            state = state[2]
+        return steps[::-1]
+
+    @staticmethod
+    def hops_to(ends: set[Key5], graph: Mapping[Key5, Sequence[tuple[Key5, str]]]) -> dict[Key5, int]:
+        """Fewest hops from each node to an end; a node that reaches none is absent."""
+        incoming: dict[Key5, list[Key5]] = defaultdict(list)
+        for start, successors in graph.items():
+            for node, _ in successors:
+                incoming[node].append(start)
+        hops = dict.fromkeys(ends, 0)
+        pending = deque(ends)
+        while pending:
+            node = pending.popleft()
+            for start in incoming[node]:
+                if start not in hops:
+                    hops[start] = hops[node] + 1
+                    pending.append(start)
+        return hops
 
     def path_fact(self, candidate: Mapping[str, Any], rank: int, omitted: int,
                   sanitizer_rows: Mapping[tuple, Sequence[Mapping[str, Any]]]) -> GraphFact:

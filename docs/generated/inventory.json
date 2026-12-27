@@ -48814,7 +48814,7 @@
     "src/appsec_review/graph/contract.py": "3bf6e5a18933704e71962a201be650ced84e6c7f6a3d1479fee4ba7f9c6712a0",
     "src/appsec_review/graph/correlate.py": "ab4e0ab243661e3fc9794d123092d4e5bd60120d653f17c1c01e69daa5b25884",
     "src/appsec_review/graph/crosscheck.py": "ebe560a3cd021a713e26fffaf258b111960f913f43e1bf6cae073e978c5d96a6",
-    "src/appsec_review/graph/normalize.py": "ac3377b99d38af52e44c4a879ce84acf4b92410e7e8234fbf79695b65f92752f",
+    "src/appsec_review/graph/normalize.py": "7d4524cc765297680eff62059bf988059511b9ec44f7fd4e6505b988ae90d151",
     "src/appsec_review/graph/scorecard.py": "7362e3d38371f7e267e6e82d9460dc4954430a3f809cb7103d31dc140022d4af",
     "src/appsec_review/graph/settings.py": "956196e29545e472b79adaef16acb99b7a479c4c648254e86be820f14b450dfc",
     "src/appsec_review/graph/svf_crosscheck.py": "7df745a37071db87d1a0875a2dde93c116c2fcb58e46172fadc2dd3b8cc1f71d",

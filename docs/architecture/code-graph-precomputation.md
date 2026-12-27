@@ -439,7 +439,10 @@ the scope's coverage row.
   truncated_steps: bool, selection: "shortest-k"}`. Each step location is a full
   `SourceLocation`.
 - **Soundness gaps.** Paths beyond the per-sink bound are counted in `omitted_paths` on the sink's
-  coverage row ("other paths exist" is reported, their shape is not); a path with any ambiguous
+  coverage row ("other paths exist" is reported, their shape is not); the search for one flow's
+  paths goes shortest first and stops at a fixed number of paths or partial paths, named
+  `path_enumeration_bound`; a flow that only loops back to its own source has no path and is named
+  `flow_without_end`; a path with any ambiguous
   step location is `exact=false`; CodeQL's own `--max-paths`-style limits are superseded by the
   export's explicit bounds; unmodeled external calls on the path are listed as
   `opaque_steps`.
@@ -1001,7 +1004,8 @@ shuffled input rows; a path with one line-only step is `exact=false` and `direct
 with reason `ambiguous_step_location`; an `unresolved_indirect` call is published, counted and
 makes the scope coverage `partial`; `unclassified` sink is published and ineligible; the
 `max_paths_per_sink` bound keeps the shortest paths by `(hop_count, step hash)` and records
-`omitted_paths`; `max_neighbors_per_function` truncation is deterministic by identity; a file
+`omitted_paths`; `max_neighbors_per_function` truncation is deterministic and keeps every
+call once, certain targets first, before any call's further possible targets; a file
 hash mismatch between export and accepted snapshot rejects the scope (`IntegrityError`); no
 CodeQL element id string survives into any payload (regex scan of serialized facts); range facts
 with `unknown` are present, never omitted; a `post_dominating_only` guard is never eligible for
