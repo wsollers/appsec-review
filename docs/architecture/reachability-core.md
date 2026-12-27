@@ -320,7 +320,9 @@ rounds:
    about; `steps_only_for_items_with_gaps` counts these steps.
 2. Give the answers to the core as judgments and sweep again. A yes about a function makes its callers the next step.
 3. Stop when a round changes no judgment. There is no limit on rounds or questions.
-4. An item that is still unknown, and that no gap keeps in, gets one question about its own function.
+4. An item that is still unknown, and that no gap keeps in, gets one question about its own function. It shows every
+   caller. If they don't all fit into one request, a no couldn't count: the item isn't asked about and stays in scope with
+   the status `evidence_shortened`.
 
 A `yes` or `no` must cite a line that was shown and isn't empty, or it counts as `cannot_tell`. A `no` counts only if the
 source was shown whole and a second request, which doesn't mention the first one, also says `no`. If the model can't be

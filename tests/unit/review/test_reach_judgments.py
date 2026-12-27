@@ -46,13 +46,14 @@ def build(path, edges=CALLS, *, roots=(MAIN, READER), gaps=(), name="server", co
 
 
 class Sources:
-    def __init__(self, missing=(), length=9):
-        self.missing, self.length = missing, length
+    def __init__(self, missing=(), length=9, padding=""):
+        self.missing, self.length, self.padding, self.read = missing, length, padding, 0
 
     def block(self, path, first, last, *, name, limit, around=None):
+        self.read += 1
         if path in self.missing:
             return None
-        lines = tuple(f"{line}| code of {name} {line}" if line != 9 else "9| }" for line in range(first, last + 1))[:limit]
+        lines = tuple(f"{line}| code of {name} {line}{self.padding}" if line != 9 else "9| }" for line in range(first, last + 1))[:limit]
         return SourceBlock("code", path, first, lines, name, "shortened" if self.length > limit else None)
 
     def lines(self, path, line, context):
@@ -194,6 +195,22 @@ def test_a_no_about_source_that_was_not_shown_whole_does_not_count(tmp_path):
     model = Model(lambda *_: "no")
     decisions, _ = judge(store, model, "parse0", sources=Sources(missing=("reader.cpp", "serve.cpp")))
     assert states(decisions)["parse0"] == KEPT and model.asked == []
+
+
+@pytest.mark.parametrize(("callers", "padding", "fits"), [(40, "", True), (40, " " * 1_000, False), (4_000, "", False)])
+def test_every_caller_is_shown_or_a_no_does_not_count(tmp_path, callers, padding, fits):
+    users = [f"user{number}" for number in range(callers)]
+    edges = [*CALLS, *(("main", user, "direct_call") for user in users), *((user, "parse0", "direct_call") for user in users)]
+    model, sources = Model(lambda *_: "no"), Sources(padding=padding)
+    decisions, summary = judge(build(tmp_path / "a.sqlite", edges), model, "parse0", sources=sources)
+    if fits:
+        assert states(decisions)["parse0"] == ASIDE and model.asked[-1] == ("item", "parse0")
+        assert {caller["name"] for caller in model.requests[-1].task_input["findings"][0]["callers"]} == {"serve", *users}
+        assert len(model.requests[-1].task_input["sources"]) >= callers
+    else:
+        assert states(decisions)["parse0"] == KEPT and ("item", "parse0") not in model.asked
+        assert {row["status"] for row in decisions["parse0"]["open"]} == {"evidence_shortened"}
+        assert summary["effects"]["evidence_shortened"] == 1 and sources.read < 50
 
 
 def test_a_possible_call_is_asked_about_with_its_target(tmp_path):

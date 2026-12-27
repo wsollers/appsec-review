@@ -57,7 +57,7 @@ STATES = ("reachable", "model_judged", "unknown", "set_aside_by_model", "not_rea
 ASKED_REASON_CHARS = 240
 
 # What one question shows. A no about evidence with something left out doesn't count.
-READERS, SIGNATURE_LINES, PLACES, PLACES_LOOKED_AT, CALLERS = 8, 8, 6, 200, 6
+READERS, SIGNATURE_LINES, PLACES, PLACES_LOOKED_AT = 8, 8, 6, 200
 PATH_SOURCES, PATH_SOURCE_LINES, PATH_STEPS = 6, 80, 40
 
 RELATION = {
@@ -409,7 +409,7 @@ class _Step:
                 if not blocks:
                     question.status = "source_unavailable"
                 elif subject[1] == ITEM and not whole:
-                    question.status = "evidence_shortened"      # a no couldn't count, so it isn't asked
+                    question.status, question.blocks = "evidence_shortened", ()     # a no couldn't count: not asked
                 self.questions[name] = fresh[name] = question
             self.by_subject[subject] = question
             question.subjects.append(subject)
@@ -425,17 +425,31 @@ class _Step:
         main = shown.main() if shown.main is not None else None
         if main is None:
             return (), False
-        needed = [main, *(read() for read in shown.needed)]
         signatures = [read() for read in shown.signatures]
-        whole = shown.whole and None not in signatures and all(block is not None and not block.partial for block in needed)
-        found = list(dict.fromkeys(block for block in (*needed, *signatures) if block is not None))
-        room = self.check.profile.max_input_tokens - self.base - _tokens(shown.content, found)
+        found = list(dict.fromkeys(block for block in (main, *signatures) if block is not None))
+        whole = shown.whole and None not in signatures and not main.partial
+        room = self._room() - _tokens(shown.content, found)
+        for read in shown.needed:
+            if not whole and shown.content["question"] == ITEM:
+                return tuple(found), False                  # it won't be asked
+            block = read()
+            whole = whole and block is not None and not block.partial
+            if block is not None and block not in found:
+                if (size := _tokens({}, [block])) > room:
+                    whole = False
+                else:
+                    found.append(block)
+                    room -= size
         for read in shown.extra:
             block = read()
             if block is not None and block not in found and (size := _tokens({}, [block])) < room:
                 found.append(block)
                 room -= size
         return tuple(found), whole
+
+    def _room(self) -> int:
+        """The tokens that one request has for questions."""
+        return self.check.profile.max_input_tokens - self.base
 
     def _function(self, at: int, number: int, around: int | None = None, limit: int | None = None) -> Read | None:
         """Reads the function's source, if the build has its body."""
@@ -551,11 +565,18 @@ class _Step:
         if root["kind"] not in ("coverage_gap", "untrusted_input"):
             content["starts_as"] = {name: root[name] for name in ("kind", "source", "detail", "path", "line") if root[name]}
         callers = self._callers(at, number)
-        shown = _Evidence(content, self._function(at, number), whole=len(callers) <= CALLERS)
+        shown = _Evidence(content, self._function(at, number))
         content["callers"] = []
-        for caller in callers[:CALLERS]:
+        room = self._room() - _tokens(content, ())
+        for caller in callers:                              # all of them, or a no couldn't count
             edge = program.edge(caller, number, True) or {"edge": "", "call_line": None}
-            content["callers"].append(self._named(at, caller, call_line=edge["call_line"], step=RELATION.get(edge["edge"])))
+            named = self._named(at, caller, call_line=edge["call_line"], step=RELATION.get(edge["edge"]))
+            room -= len(json.dumps(named, ensure_ascii=False)) // 4 + 1
+            if room < 0:
+                content["callers"].append("there are more callers")
+                shown.whole = False
+                return shown
+            content["callers"].append(named)
             shown.needed.append(self._function(at, caller, edge["call_line"]) or _no_source)
         chain = view.chain(number)
         path = [self._named(at, chain[0])]
@@ -566,7 +587,7 @@ class _Step:
             path.insert(1, {"name": f"{len(chain) - PATH_STEPS} steps left out"})
         content["path"] = path
         nearby = dict.fromkeys([*others, *chain[-2:-2 - PATH_SOURCES:-1]])
-        shown.extra = [read for other in nearby if other not in callers[:CALLERS]
+        shown.extra = [read for other in nearby if other not in callers
                        and (read := self._function(at, other, limit=PATH_SOURCE_LINES)) is not None][:PATH_SOURCES]
         return shown
 
@@ -604,7 +625,7 @@ class _Step:
             entry = _Entry(SimpleNamespace(observation_id=question.id), Look(blocks=question.blocks),  # type: ignore[arg-type]
                            question.content, {}, evidence, self.check._fingerprint(evidence, self.check.profile),
                            _tokens(question.content, question.blocks))
-            if entry.tokens > self.check.profile.max_input_tokens - self.base:
+            if entry.tokens > self._room():
                 entry.cause = "request_too_large"
             entries.append(entry)
         if entries:
@@ -624,7 +645,7 @@ class _Step:
     def _estimate(self, questions: Sequence[_Question]) -> None:
         asked = [question for question in questions if question.status is None]
         tokens = [_tokens(question.content, question.blocks) for question in asked]
-        room = self.check.profile.max_input_tokens - self.base
+        room = self._room()
         calls = size = used = 0
         for count in tokens:
             if not size or size >= self.settings.batch_size or used + count > room:
