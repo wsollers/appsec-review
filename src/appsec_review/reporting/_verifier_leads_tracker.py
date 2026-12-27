@@ -10,6 +10,7 @@ import re
 from typing import Any
 
 from appsec_review.review.claims import normalize_cwe
+from appsec_review.review.risk_exceptions import keep_rows
 
 from ._tracker_common import (
     STATUS_LABELS,
@@ -625,6 +626,8 @@ def build_verifier_leads_tracker(
             "rationale": normalize_redacted_text(rationale),
             "gaps": [clean_tracker_str(g) for g in gaps if g],
         })
+
+    lead_rows = keep_rows(downstream.risk_exceptions, lead_rows, "topic")
 
     # Sort identically to reference-87-verifier-leads.html: topic (A-Z), then numeric CWE (unassigned last), then lead_number
     lead_rows.sort(

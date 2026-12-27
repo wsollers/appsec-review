@@ -202,6 +202,8 @@ Developer outcomes file (`fingerprint` is the finding's `fingerprint.exact` from
 ```
 
 `accepted_risk` requires `expires_on`. `--as-of` is the evaluation date; the clock is never read.
+This label only affects the metrics. To keep an accepted finding out of the review and its reports, use a
+[risk exception](risk-exceptions.md).
 
 ## 3. Ingest crash reports
 

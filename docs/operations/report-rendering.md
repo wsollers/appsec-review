@@ -156,6 +156,9 @@ the policy memory/CPU/PID limits and a `/tmp` tmpfs. The template (`/template`) 
 (`/input`) are read-only mounts; `/scratch` is the one writable mount, a throw-away host directory
 (like the builder's own scratch mounts) from which the PDF is copied out and which is then removed.
 
+To make a finished run's reports again without some rules or findings, see
+[risk exceptions](risk-exceptions.md#make-a-finished-runs-reports-again).
+
 ## Determinism
 
 The same run gives byte-identical `.html` and `report.tex`: no clock, locale, network or randomness;

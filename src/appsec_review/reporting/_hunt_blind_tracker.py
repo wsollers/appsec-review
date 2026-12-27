@@ -12,6 +12,7 @@ from typing import Any
 
 from appsec_review.review.claims import normalize_claim, normalize_cwe
 from appsec_review.review.models import Lane
+from appsec_review.review.risk_exceptions import keep_rows
 
 from ._critical_sast_tracker import (
     FALLBACK_RULE_CWES,
@@ -1728,6 +1729,7 @@ def build_hunt_blind_tracker(
         include_inflight=include_inflight,
         source_digests=source_digests,
     )
+    isr_rows = keep_rows(downstream.risk_exceptions, isr_rows, "topic")
 
     has_club = isinstance(verifier_doc, Mapping) and isinstance(verifier_doc.get("leads"), list)
     if not has_club and not isr_stats["available"]:

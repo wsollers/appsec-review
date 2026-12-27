@@ -105,6 +105,9 @@ from appsec_review.review.packages import (
 from appsec_review.review.packages import GraphContext, admitted_leads, rank_hunt_candidates, sorted_collection
 from appsec_review.review.references import load_cwe_reference
 from appsec_review.review.result_cache import cache_from_settings
+from appsec_review.review.risk_exceptions import (
+    RECORD_NAME, TrackerExceptions, job_policy, review_exceptions_record, review_tracker_exceptions,
+)
 from appsec_review.review.scoring.cwe_impact import ImpactCatalog
 from appsec_review.review.scope import AcceptedScope, ScopeGap, accept_manifest
 from appsec_review.review.slicing.sources import AcceptedSliceSources
@@ -677,7 +680,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             return {"artifact": _write(unit, "lead-triage.json", document, artifact=LEAD_TRIAGE), "enabled": False,
                     "counts": document["counts"], "gaps": [], "terminal_status": "SUCCEEDED"}
         scope = _scope(unit)
-        collection = collect_leads(scope, filters=settings.lead_filters)
+        collection = collect_leads(scope, filters=settings.lead_filters, exceptions=job_policy(unit))
         reference = load_cwe_reference(unit.job.run_root)
         guidance = load_triage_guidance(repo(unit))
         pin_bundle(unit.job.run_root, guidance.bundle, files={"prompt.md": guidance.text})
@@ -717,7 +720,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         """The lead collection with the triage step's assessed severities (the scanner's own when triage is off)."""
         document = _read(unit.job.run_root, unit.output("triage.lead_severity")["artifact"])
         return collect_leads(scope, assessments_from_document(document) if document.get("enabled") else None,
-                             filters=_settings(unit).lead_filters)
+                             filters=_settings(unit).lead_filters, exceptions=job_policy(unit))
 
     # hunting campaign plan ----------------------------------------------------------------------
     def plan_hunt_campaign(unit: UnitContext) -> Mapping[str, Any]:
@@ -1093,6 +1096,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                     unit.job.run_root,
                     repository_root=repo(unit),
                     stage_hint="isr.assemble_lead_packages",
+                    risk_exceptions=TrackerExceptions.during_review(job_policy(unit), excluded_doc),
                 )
             return result
 
@@ -1196,6 +1200,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             run_root,
             repository_root=repo(unit),
             stage_hint=f"isr.{lane.value}_review",
+            risk_exceptions=review_tracker_exceptions(unit),
         )
         return lane_out
 
@@ -1622,6 +1627,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             unit.job.run_root,
             repository_root=repo(unit),
             stage_hint="isr.publish_claim_ledger",
+            risk_exceptions=review_tracker_exceptions(unit),
         )
         return ledger_out
 
@@ -1745,9 +1751,10 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             if lead_unit_out.get("excluded_leads") is not None
             else None
         )
+        collection = triaged_collection(unit, scope)
         sast_terminal_doc = build_sast_alert_accounting(
             manifest=_read(unit.job.run_root, lead_packages["package_manifest"]),
-            collection=triaged_collection(unit, scope),
+            collection=collection,
             lead_packages_doc=lead_packages,
             lane_doc=lanes_docs[0],
             projection_doc=projection.to_json(),
@@ -1756,6 +1763,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         sast_terminal_ref = _write(
             unit, "sast-alert-accounting.json", sast_terminal_doc, artifact=SCORES_AND_FINDINGS
         )
+        exceptions_record = review_exceptions_record(unit, scope, collection)
+        if exceptions_record is not None:
+            _write(unit, RECORD_NAME, exceptions_record, artifact=SCORES_AND_FINDINGS)
         hunt_scope_ref = unit.output("hunt_review.teams").get("hunt_scope_accounting")
         blue_summary_ref = unit.output("adjudicate.apply_policy").get("blue_adjudication_summary")
         club_ref = None
@@ -1867,6 +1877,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             unit.job.run_root,
             repository_root=repo(unit),
             stage_hint="isr.publish_handoff",
+            risk_exceptions=TrackerExceptions.of(job_policy(unit), exceptions_record, findings_decided=False),
         )
         return {"schema": SCHEMA, "artifact": artifact, "status": handoff["status"],
                 "review_incomplete": accounting.review_incomplete, "ledger_head_sha256": projection.head,
@@ -1910,6 +1921,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             unit.job.run_root,
             repository_root=repo(unit),
             stage_hint="isr.club_verification",
+            risk_exceptions=review_tracker_exceptions(unit),
         )
         return preverify_out
 

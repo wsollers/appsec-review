@@ -461,8 +461,11 @@ expected, the check's result, and the file's device, inode, size, mtime and ctim
   The kernel frees the lock when its holder dies. The wait for a holder that hangs ends after one minute
   plus one second per 16 MiB of shard; the waiting process then does the check itself.
 - **What is still repeated.** Shards under 4 MiB have no receipts. Manifests are read and checked on
-  every load, relations that point to another shard are resolved again, and a selected load runs its
-  own SQL checks.
+  every load, and relations that point to another shard are resolved again.
+- **Selected loads.** A selected load has its own `payload` receipts, because it compares row counts
+  instead of closing relations. They also hold the shard's generated and binary source references, so a
+  later selection doesn't read the shard for them. Whether a selection allows those sources, and whether
+  their bytes still match, is checked on every load.
 
 Receipts are not a setting, a job input or an output, and they change no reuse decision. A run that has
 none works as before. Deleting `data/indexing/shard-validation/` while no job is running is safe and

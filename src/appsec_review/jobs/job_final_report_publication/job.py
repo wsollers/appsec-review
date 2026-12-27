@@ -54,12 +54,13 @@ from appsec_review.reporting.executive_candidates import (
 from appsec_review.reporting.executive_report import render_executive_html, with_attached_records
 from appsec_review.reporting.sarif_contracts import SARIF_DOCUMENT_NAME, SARIF_RESULT_NAME
 from appsec_review.review.models import IntegrityError
-from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.review.risk_exceptions import pruned, pruned_lean, shown_chains, shown_gate, write_record
+from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor, host_sizing
 from appsec_review.runtime.artifacts import Artifact
+from appsec_review.runtime.capacity import CapacityExecutor
 from appsec_review.runtime.configuration import configuration_snapshot
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_bytes, atomic_json
-from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from .contracts import FINAL_REPORT_SCHEMA_SHA256
 from .pdf import (
@@ -765,12 +766,13 @@ def build_job(*, repository_root: Path | None = None,
         started = time.monotonic()
         loaded = unit.output("load.accepted_gate")
         gate = read_bound_json(unit.job.run_root, loaded["gate_document"])
+        shown, exceptions = shown_gate(unit, gate)
         report = build_report(
-            gate,
+            shown,
             gate_handoff=loaded["gate_handoff"],
             gate_document=loaded["gate_document"],
             configuration_profile=_configuration_profile(unit.job.run_root, unit.job.resolved_config_sha256),
-            chain_manifest_items=chain_manifest_items(unit.job.run_root, gate),
+            chain_manifest_items=shown_chains(exceptions, chain_manifest_items(unit.job.run_root, gate)),
             run_funnel=_funnel_context(unit, gate, loaded),
         )
         _check(_schemas(unit), report_schema_name(report), report)
@@ -783,6 +785,8 @@ def build_job(*, repository_root: Path | None = None,
         sarif_result_path = unit.job.output_dir(FINAL_REPORT_SARIF_ACCOUNTING) / SARIF_RESULT_NAME
         atomic_bytes(sarif_path, sarif.sarif_bytes)
         atomic_json(sarif_result_path, sarif.result)
+        record_refs = {} if exceptions is None else {"risk_exceptions": dict(zip(("artifact", "markdown"), (
+            artifact_ref(unit.job.run_root, item) for item in write_record(pub_dir, exceptions.record))))}
         tracker = report.get("radar_tracker") or {}
         radar_conf = tracker.get("coverage_confidence") or {}
         r_tel = radar_telemetry(tracker)
@@ -793,13 +797,13 @@ def build_job(*, repository_root: Path | None = None,
             publishable_count=len(report["findings"]),
             backlog_count=len(report["verification_backlog"]),
             withheld_count=len(report["withheld"]),
-            attachment_count=sum(len(rows) for rows in gate["attachments"].values()),
+            attachment_count=sum(len(rows) for rows in shown["attachments"].values()),
             gap_count=sum(item["kind"] == "gap" for item in report["limitations"]),
             duration_ms=max(0, round((time.monotonic() - started) * 1000)),
             verification_backlog=len(report["verification_backlog"]),
             limitation_count=len(report["limitations"]),
-            certified_outcome_counts={name: len(gate["attachments"][name])
-                                       for name in sorted(gate["attachments"])},
+            certified_outcome_counts={name: len(shown["attachments"][name])
+                                       for name in sorted(shown["attachments"])},
             radar_verified_axes=int(radar_conf.get("verified_axes", 0)),
             radar_gap_axes=int(radar_conf.get("gap_axes", 0)),
             coverage_confidence_score=radar_conf.get("confidence_score"),
@@ -818,7 +822,7 @@ def build_job(*, repository_root: Path | None = None,
         )
         return {"artifact": artifact_ref(unit.job.run_root, path),
                 "sarif": artifact_ref(unit.job.run_root, sarif_path),
-                "sarif_result": artifact_ref(unit.job.run_root, sarif_result_path),
+                "sarif_result": artifact_ref(unit.job.run_root, sarif_result_path), **record_refs,
                 "gaps": list(sarif.gaps), "terminal_status": sarif.result["terminal_status"]}
 
     def render(unit: UnitContext) -> Mapping[str, Any]:
@@ -827,11 +831,13 @@ def build_job(*, repository_root: Path | None = None,
         pub_dir = unit.job.output_dir(FINAL_REPORT_PUBLICATIONS)
         report = read_bound_json(root, unit.output("report.assemble")["artifact"])
         gate = read_bound_json(root, unit.output("load.accepted_gate")["gate_document"])
+        _, exceptions = shown_gate(unit, gate)
         dossiers = bind_dossiers(root, report, gate["bindings"])
         poc_meta, rem_meta = _bind_workbench_metadata(root, report, gate["bindings"])
         claim_meta, club_doc = bind_gate_render_context(root, gate, report, rem_meta)
-        lean_ctx = _gate_bound_lean_context(root, gate)
-        source_only = _source_only_context(unit, gate)
+        club_doc = pruned(exceptions, club_doc)
+        lean_ctx = pruned_lean(exceptions, _gate_bound_lean_context(root, gate))
+        source_only = pruned(exceptions, _source_only_context(unit, gate))
         formats = {row.dossier_id: row.additional_formats for row in dossiers}
         text = render_markdown(report, evidence_ids=settings.markdown_evidence_ids, gap_ids=settings.markdown_gap_ids,
                                dossier_formats=formats, lean_context=lean_ctx, source_only=source_only)
@@ -909,6 +915,7 @@ def build_job(*, repository_root: Path | None = None,
             stage_hint="final_report_published",
             final_report_doc=report,
             final_report_ref=assembled_ref,
+            risk_exceptions=None if exceptions is None else exceptions.trackers,
         )
         try:
             resolved_run = Path(root).resolve()
@@ -947,16 +954,19 @@ def build_job(*, repository_root: Path | None = None,
         pub_dir = unit.job.output_dir(FINAL_REPORT_PUBLICATIONS)
         loaded, assembled = unit.output("load.accepted_gate"), unit.output("report.assemble")
         gate = read_bound_json(run_root, loaded["gate_document"])
+        _, exceptions = shown_gate(unit, gate)
         report = read_bound_json(run_root, assembled["artifact"])
         dossiers = bind_dossiers(run_root, report, gate["bindings"])
         _, rem_meta_pdf = _bind_workbench_metadata(run_root, report, gate["bindings"])
         claim_meta_pdf, club_doc_pdf = bind_gate_render_context(run_root, gate, report, rem_meta_pdf)
+        club_doc_pdf = pruned(exceptions, club_doc_pdf)
         report_for_tex: Mapping[str, Any] = (
             ChainMap({"independent_club_verification": club_doc_pdf}, report)
             if club_doc_pdf is not None and "independent_club_verification" not in report
             else report
         )
-        report_for_tex = with_attached_records(report_for_tex, source_only_judgment=_source_only_context(unit, gate))
+        report_for_tex = with_attached_records(
+            report_for_tex, source_only_judgment=pruned(exceptions, _source_only_context(unit, gate)))
         from appsec_review.reporting.executive_candidates import render_executive_candidate_latex
 
         cand_tex_by_id: dict[str, bytes] = {}
@@ -1020,8 +1030,9 @@ def build_job(*, repository_root: Path | None = None,
                 _check(schemas, PDF_RECEIPT, read_bound_json(run_root, cand_res["files"]["receipt"]))
                 candidate_pdfs[cid] = cand_res
         else:
-            worker_count = min(effective_pdf_workers, 1 + len(CANDIDATE_IDS))
-            with PublicationThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="final-report-pdf") as pool:
+            size = host_sizing.slots("report-pdf", host_sizing.TOOL_CONTAINERS, fixed=effective_pdf_workers,
+                                     ceiling=effective_pdf_workers)
+            with CapacityExecutor(size, thread_name_prefix="final-report-pdf") as pool:
                 primary_future = pool.submit(_render_primary)
                 cand_futures = [(cid, pool.submit(_render_candidate, cid)) for cid in CANDIDATE_IDS]
                 result = primary_future.result()
@@ -1062,20 +1073,25 @@ def build_job(*, repository_root: Path | None = None,
             "load.accepted_gate", "report.assemble", "report.render", "report.render_pdf"))
         gate = read_bound_json(run_root, loaded["gate_document"])
         _verify_bindings(run_root, gate)
+        shown, exceptions = shown_gate(unit, gate)
         report = read_bound_json(run_root, assembled["artifact"])
         _check(schemas, report_schema_name(report), report)
         if report["provenance"]["gate_handoff"] != loaded["gate_handoff"]:
             raise IntegrityError("final report is not bound to the accepted gate handoff")
         expected_report = build_report(
-            gate,
+            shown,
             gate_handoff=loaded["gate_handoff"],
             gate_document=loaded["gate_document"],
             configuration_profile=_configuration_profile(run_root, unit.job.resolved_config_sha256),
-            chain_manifest_items=chain_manifest_items(run_root, gate),
+            chain_manifest_items=shown_chains(exceptions, chain_manifest_items(run_root, gate)),
             run_funnel=_funnel_context(unit, gate, loaded),
         )
         if report != expected_report:
             raise IntegrityError("final-report.json is not the projection of the accepted gate")
+        record_ref = assembled.get("risk_exceptions")
+        if (exceptions is None) != (record_ref is None) or (
+                exceptions is not None and read_bound_json(run_root, record_ref["artifact"]) != exceptions.record):
+            raise IntegrityError("the risk exceptions record does not match the exceptions applied to the report")
         sarif = gate_sarif(run_root, gate, report)
         _check(schemas, "sarif-export-result", sarif.result)
         if (read_bound(run_root, assembled["sarif"]) != sarif.sarif_bytes
@@ -1084,8 +1100,9 @@ def build_job(*, repository_root: Path | None = None,
         dossiers = bind_dossiers(run_root, report, gate["bindings"])
         poc_meta, rem_meta = _bind_workbench_metadata(run_root, report, gate["bindings"])
         claim_meta, club_doc = bind_gate_render_context(run_root, gate, report, rem_meta)
-        source_only = _source_only_context(unit, gate)
-        lean_ctx = _gate_bound_lean_context(run_root, gate)
+        club_doc = pruned(exceptions, club_doc)
+        source_only = pruned(exceptions, _source_only_context(unit, gate))
+        lean_ctx = pruned_lean(exceptions, _gate_bound_lean_context(run_root, gate))
         report_for_tex_pub: Mapping[str, Any] = (
             ChainMap({"independent_club_verification": club_doc}, report)
             if club_doc is not None and "independent_club_verification" not in report
@@ -1188,6 +1205,7 @@ def build_job(*, repository_root: Path | None = None,
             stage_hint="final_report_published",
             final_report_doc=report,
             final_report_ref=assembled["artifact"],
+            risk_exceptions=None if exceptions is None else exceptions.trackers,
         )["files"]
         rendered_trackers = rendered.get("issue_trackers") or {}
         if not isinstance(rendered_trackers, Mapping) or set(rendered_trackers) != set(expected_trackers):
@@ -1220,6 +1238,7 @@ def build_job(*, repository_root: Path | None = None,
             **({"issue_trackers": dict(rendered_trackers)} if rendered_trackers else {}),
             "sarif": assembled["sarif"],
             "sarif_result": assembled["sarif_result"],
+            **({} if record_ref is None else {"risk_exceptions": record_ref}),
             "gate_handoff": loaded["gate_handoff"],
             "status": report["status"],
             "package_counts": counts,

@@ -1,4 +1,4 @@
-"""Command line: ``python -m appsec_review.reporting render|telemetry|efficacy|model-comparison|suite|palette``.
+"""Command line: ``python -m appsec_review.reporting render|telemetry|efficacy|model-comparison|suite|exceptions|palette``.
 
 ``render`` writes ``report.html`` (format ``html``) or ``report.tex`` plus ``source-date-epoch``
 (format ``tex``, the input of the ``tool-report-latex`` image) into ``--out``. It never writes into
@@ -14,6 +14,10 @@ run-over-run trajectory, model & lane effectiveness, performance/parallelization
 developer action & remediation workbench, and Lean 4 formalization & finding verification
 scorecard) plus ``suite-summary.json``. With ``--out``, writes
 strictly to ``--out`` and leaves the run directory untouched.
+
+``exceptions`` rewrites a finished run's reports under a private list of accepted risks, as of a given
+date, into ``--out``. It starts no job, model or container and never writes into the run directory. Exit
+status: 0 on success, 2 on a usage or input error.
 """
 from __future__ import annotations
 
@@ -155,6 +159,26 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="include in-progress peer runs alongside completed peer runs when auto-discovering cohorts",
     )
+    exceptions = commands.add_parser(
+        "exceptions",
+        help="make a finished run's reports again without the rules and findings you list",
+        description="Makes the final report, the detailed report and the issue trackers of a finished run again "
+                    "without what you list, plus risk-exceptions.json/.md naming what was left out, in --out. No "
+                    "review job or model runs and the run directory is only read "
+                    "(docs/operations/risk-exceptions.md). Give at least one of --exceptions, --suppress-rule and "
+                    "--suppress-finding.",
+    )
+    exceptions.add_argument("--run", required=True, help="run id (under --runs-dir) or a run directory")
+    exceptions.add_argument("--runs-dir", default="runs", help="directory holding run directories (default: runs)")
+    exceptions.add_argument("--exceptions", help="TOML file with a [risk_exceptions] table")
+    exceptions.add_argument("--suppress-rule", action="append", default=[], metavar="RULE",
+                            help="leave out everything this rule reports, e.g. pe.guard_cf (repeatable)")
+    exceptions.add_argument("--suppress-finding", action="append", default=[], metavar="ID",
+                            help="leave out one finding, by the id shown in a report or tracker (repeatable)")
+    exceptions.add_argument("--as-of", help="date (YYYY-MM-DD) on which expiry is decided, for a list with "
+                                            "expiry dates (default: the list's evaluation_date, else the run's date)")
+    exceptions.add_argument("--out", "--output-dir", dest="out", required=True,
+                            help="output directory outside the run (created; must be empty)")
     return root
 
 
@@ -549,6 +573,24 @@ def _suite(args: argparse.Namespace) -> int:
     return 0
 
 
+def _exceptions(args: argparse.Namespace) -> int:
+    from .risk_exceptions_filter import filter_run_reports
+
+    run_dir = _resolve_run(args.run, args.runs_dir)
+    if not (run_dir / "data").is_dir():
+        print(f"error: {run_dir} is not a run directory (no data/ subdirectory)", file=sys.stderr)
+        return 2
+    try:
+        summary = filter_run_reports(
+            run_dir, Path(args.out), exceptions_file=Path(args.exceptions) if args.exceptions else None,
+            suppress_rules=args.suppress_rule, suppress_findings=args.suppress_finding, as_of=args.as_of)
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(summary, sort_keys=True))
+    return 0
+
+
 def main(argv: Sequence[str] | None = None, *, telemetry_renderer=None, efficacy_renderer=None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
@@ -564,6 +606,8 @@ def main(argv: Sequence[str] | None = None, *, telemetry_renderer=None, efficacy
         return _findings_summary(args)
     if args.command == "suite":
         return _suite(args)
+    if args.command == "exceptions":
+        return _exceptions(args)
     if args.command == "palette":
         directory = Path(args.template_dir) if args.template_dir else default_template_dir()
         if args.write:

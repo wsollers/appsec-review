@@ -10,6 +10,7 @@ import re
 from typing import Any
 
 from appsec_review.review.claims import normalize_cwe
+from appsec_review.review.risk_exceptions import keep_dependencies, keep_hits
 
 from ._tracker_common import (
     SEVERITY_RANK,
@@ -1759,6 +1760,9 @@ def build_critical_sast_tracker(
         else:
             corroborating_low_hits.append(hit)
 
+    primary_code_hits = keep_hits(downstream.risk_exceptions, primary_code_hits)
+    corroborating_low_hits = keep_hits(downstream.risk_exceptions, corroborating_low_hits)
+
     # 2. Deduplicate primary code & IaC SAST hits by (path, overlapping/adjacent line ±2, vuln family)
     primary_code_hits.sort(
         key=lambda h: (
@@ -1894,6 +1898,8 @@ def build_critical_sast_tracker(
             "message": desc,
             "observation_ids": [h.observation_id for h in obs_list],
         })
+
+    sca_clusters = keep_dependencies(downstream.risk_exceptions, sca_clusters)
 
     # 4. Assemble unified FindingRows with live 3-state status resolution
     finding_rows: list[dict[str, Any]] = []

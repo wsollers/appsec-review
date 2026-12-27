@@ -63,6 +63,7 @@ Run them from any directory; they find the checkout themselves.
 Platform: the review host runs Linux Docker in WSL. The stack and review twins take `-Wsl` (and
 `-Distro`) to re-run the bash script inside WSL; without it they run `ops.py` with a local Python.
 `compile-codeql-queries.ps1` always delegates to WSL on Windows. `render-report.ps1` runs natively.
+`apply-risk-exceptions.ps1` runs natively, and with `-Wsl` for a run made by the Linux stack.
 
 ## Dagster stack
 
@@ -92,6 +93,7 @@ Logic: `deploy/dagster/bin/ops.py` and `review_run.py`. Details:
 | `review-stop-id.sh` / `.ps1` | End one review by Dagster run id or application run id. |
 | `review-recover.sh` / `.ps1` | Recover one failed application run: the existing steps in order (dispatches terminal, reconcile the submission, verify worker stop, `plan-repair`, one confirmation, `admit-repair`, resume), stopping at the first refusal. Adds no authority; `--dry-run` prints the commands and runs none. |
 | `review-restart.sh` / `.ps1` | Restart the same application run after a fix, keeping its finished jobs: stop, wait for the error-state run, optional `--update`, reload, reconcile, checked launch from the jobs that must run again, wait until started. `--dry-run` prints the plan and changes nothing, also while the run is active. |
+| `apply-risk-exceptions.sh` / `.ps1` | Write a finished run's reports without the findings an active risk exception covers, on a given date (`--run`, `--exceptions`, `--as-of`); the run is only read. Details: [`docs/operations/risk-exceptions.md`](../docs/operations/risk-exceptions.md). |
 | `render-report.sh` / `.ps1` | Render a finished run's review report to PDF or single-page HTML (`--format pdf\|html`), or with `--kind telemetry` (`-Kind telemetry`) its end-of-run telemetry report (`--format pdf\|tex`; a PDF goes to `runs/<id>/data/telemetry/report/`); other output goes to `runs/reports/` by default. Details: [`docs/operations/report-rendering.md`](../docs/operations/report-rendering.md), [`docs/operations/telemetry-report.md`](../docs/operations/telemetry-report.md). |
 
 `scripts/smoke-score.py --run runs/<run-id> [--answer-key <path>] [--pdf|--no-pdf] [--compare <run>]`
@@ -122,11 +124,18 @@ never the target (T-5028).
 
 `scripts/live-run-report.py --run-id <run-id> [--runs-root <dir>] [--host 127.0.0.1] [--port 8765] [--top-n 10] [--refresh-seconds 300] [--export-html <path>]` serves a read-only nested dossier-style HTML web page for an active or completed review run over stdlib HTTP with an automatic 5-minute (`300` s) browser refresh, or writes a single HTML snapshot with `--export-html`. It displays dispatch status, nested wave and job progress, summary stats (`# findings` and wall/model performance metrics), and the top `N` ranked findings, rendering a slanted diagonal `N/A` watermark when `# findings` is `0`. It reads run artifacts strictly read-only and refuses `--export-html` paths inside the run directory.
 
+`scripts/collect-step-resources.py <run>... --label <machine> --out <file> [--dagster-url <url>]` writes one
+JSON row per step, tool, container and pool of the given runs: time, processor seconds, bytes read, memory
+and worker count. It only reads the runs, and refuses an output file inside the repository or a run. Use a
+neutral machine name; the rows name neither the product nor the run. They are the basis of the numbers in
+[`runtime/host_sizing.py`](../docs/operations/job-tuning.md#pools-for-tools-sqlite-files-and-containers).
+
 ## CodeQL
 
 | Script | Purpose |
 | --- | --- |
 | `run-readiness.sh` / `.ps1` | Operator host preparation (T-057 Phase 0): check daemon/checkout/environment, prepare operator key and committed public anchor, validate/build/smoke/report images, write ignored host bindings without a pin commit, sign pinned images and compile CodeQL packs. Stops at the first failure; `--from STEP` / `--only STEP` select work; `--dry-run` prints commands. Never pushes. On Windows it delegates to WSL. Details: [`operator-scripts.md`](../docs/operations/operator-scripts.md#run-readiness). |
+| `host-limits.sh` / `.ps1` | Print the memory limits for `deploy/dagster/.env` and the CodeQL threads, memory and concurrency that fit this machine, next to the current values and with the reason. Changes nothing and shows no other line of `.env`. Details: [`operator-scripts.md`](../docs/operations/operator-scripts.md#host-limits). |
 | `compile-codeql-queries.sh` / `.ps1` | Compile, one pack at a time, the CodeQL packs that are not precompiled (the graph-export packs registered with `warm = true` in `rules/registry.toml`) into the shared compile-cache volume review runs mount. Skips the image's standard query packs and the CERT pack, which ship precompiled `.qlx`. Options: `--language`, `--ram` (default 7000 MB), `--threads` (default 8), `--dry-run`, `--allow-concurrent`. Run it after a CodeQL image/release change or any graph-export QL change, before review runs. Wraps `containers/build.py query-packs --warm`. Details: [`docs/operations/codeql-analysis.md`](../docs/operations/codeql-analysis.md#compiling-codeql-queries). |
 
 ## Development

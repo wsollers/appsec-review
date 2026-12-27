@@ -229,6 +229,14 @@ def _accepted_final_report(run_root: Path, schema_root: Path | None) -> tuple[di
             or any(provenance[key] != gate["review"][key] for key in (
                 "accepted_manifest_sha256", "configuration_sha256", "ledger_head_sha256", "ship_block_policy_sha256"))):
         raise IntegrityError("report provenance is not the currently accepted review and gate")
+    if report_output.get("risk_exceptions"):
+        # The report leaves out what the operator's list accepted: judge it by the same view of the gate.
+        from appsec_review.review.risk_exceptions import ExceptionPolicy, gate_view
+        record = read_bound_json(run_root, report_output["risk_exceptions"]["artifact"])
+        view = gate_view(run_root, gate, ExceptionPolicy.from_view(record["policy"]))
+        if view.record != record:
+            raise IntegrityError("report risk exceptions record differs from its accepted gate")
+        gate = view.gate
     for name, bucket in (("findings", "publishable"), ("verification_backlog", "verification_backlog"),
                          ("withheld", "withheld")):
         expected = [item for item in gate["packages"] if item["bucket"] == bucket]

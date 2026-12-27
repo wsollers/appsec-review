@@ -85,6 +85,7 @@ from appsec_review.reporting.dossier_render import TOOL_ID
 from appsec_review.reporting.executive_latex import template_identity
 from appsec_review.reporting.executive_report import RENDERER as RECEIPT_RENDERER
 from appsec_review.review.models import IntegrityError
+from appsec_review.review.risk_exceptions import shown_gate
 from appsec_review.review.secret_redaction import redact_message
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
@@ -1171,6 +1172,7 @@ def build_job(
 
             gate = read_bound_json(run_root, loaded["gate_document"])
             _verify_bindings(run_root, gate)
+            gate, _ = shown_gate(unit, gate)
             bound_dossiers = _bind_gate_dossiers(run_root, gate)
 
             nodes_path = resolve_bound(run_root, loaded["cpg_nodes_ref"]) if loaded["cpg_nodes_ref"] else None
@@ -1269,6 +1271,7 @@ def build_job(
             _check_detailed_schema(_root(unit), "detailed-finding-report.schema.json", report)
             gate = read_bound_json(run_root, loaded["gate_document"])
             _verify_bindings(run_root, gate)
+            gate, _ = shown_gate(unit, gate)
             bound_dossiers = _bind_gate_dossiers(run_root, gate)
             dossiers_by_pkg = collect_report_dossiers(
                 gate,
@@ -1330,7 +1333,7 @@ def build_job(
             loaded = unit.output("load.accepted_inputs")
             assembled = unit.output("report.assemble")
 
-            gate = read_bound_json(run_root, loaded["gate_document"])
+            gate, _ = shown_gate(unit, read_bound_json(run_root, loaded["gate_document"]))
             bound_dossiers = _bind_gate_dossiers(run_root, gate)
             report = read_bound_json(run_root, assembled["artifact"])
 
@@ -1423,9 +1426,10 @@ def build_job(
                 raise IntegrityError("detailed-finding-report.md does not match detailed-finding-report.json")
             assert_no_redaction_markers(expected_md.decode("utf-8"), artifact_name=REPORT_MARKDOWN)
 
+            shown, exceptions = shown_gate(unit, reverified["gate"])
             pub_dossiers_by_pkg = collect_report_dossiers(
-                reverified["gate"],
-                reverified["bound_dossiers"],
+                shown,
+                reverified["bound_dossiers"] if exceptions is None else _bind_gate_dossiers(run_root, shown),
                 include_backlog=bool(report["status"]["include_backlog"]),
                 run_root=run_root,
             )

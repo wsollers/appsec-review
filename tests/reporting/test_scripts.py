@@ -14,6 +14,7 @@ from .fixture import RUN_ID, build_fixture
 ROOT = Path(__file__).resolve().parents[2]
 BASH_SCRIPT = ROOT / "scripts" / "render-report.sh"
 PS_SCRIPT = ROOT / "scripts" / "render-report.ps1"
+EXCEPTIONS_SCRIPT = ROOT / "scripts" / "apply-risk-exceptions.sh"
 bash = shutil.which("bash")
 pwsh = shutil.which("pwsh")
 needs_bash = pytest.mark.skipif(bash is None or os.name == "nt", reason="needs a POSIX bash")
@@ -133,3 +134,27 @@ def test_powershell_script_parses_and_prints_help() -> None:
     assert parse.returncode == 0, parse.stdout + parse.stderr
     helped = subprocess.run([pwsh, "-NoProfile", "-File", str(PS_SCRIPT), "-Help"], capture_output=True, text=True, timeout=120)
     assert helped.returncode == 0 and "-Format pdf|html" in helped.stdout
+
+
+@needs_bash
+@pytest.mark.parametrize("args, code, message", [
+    (["--help"], 0, "--as-of <YYYY-MM-DD>"),
+    (["--run", "x"], 2, "nothing to leave out"),
+    (["--run", "x", "--exceptions", "/nonexistent.toml"], 2, "is not a file"),
+    (["--run", "x", "--exceptions", __file__, "--as-of", "today"], 2, "--as-of must be a date"),
+    (["--run", "no-such-run", "--exceptions", __file__, "--as-of=2026-01-31"], 2, "not found"),
+    (["--bogus"], 2, "unknown argument"),
+], ids=["help", "no-list", "missing-list", "bad-date", "no-run", "unknown"])
+def test_the_risk_exception_wrapper_checks_its_arguments(args: list[str], code: int, message: str) -> None:
+    done = subprocess.run([bash, str(EXCEPTIONS_SCRIPT), *args], capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "APPSEC_PYTHON": sys.executable})
+    assert (done.returncode, message in done.stdout + done.stderr) == (code, True), done.stderr
+
+
+@pytest.mark.skipif(pwsh is None, reason="needs pwsh")
+def test_the_risk_exception_powershell_wrapper_checks_its_arguments() -> None:
+    script = str(EXCEPTIONS_SCRIPT.with_suffix(".ps1"))
+    help_text = subprocess.run([pwsh, "-NoProfile", "-File", script, "-Help"], capture_output=True, text=True, timeout=60)
+    assert help_text.returncode == 0 and "-AsOf <YYYY-MM-DD>" in help_text.stdout
+    done = subprocess.run([pwsh, "-NoProfile", "-File", script, "-Run", "x"], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 2 and "nothing to leave out" in done.stderr

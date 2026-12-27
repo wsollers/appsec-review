@@ -103,6 +103,20 @@ def _io() -> dict[str, int] | None:
     return result
 
 
+def _process_memory() -> dict[str, int | None]:
+    """The process's peak since it started, and what it holds now that is not a mapped file."""
+    try:
+        lines = (_PROC_ROOT / "status").read_text(encoding="ascii", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    values = {name: rest.split() for name, _, rest in (line.partition(":") for line in lines)}
+    result: dict[str, int | None] = {}
+    for field_name, proc_name in (("process_peak_memory_bytes", "VmHWM"), ("process_anonymous_bytes", "RssAnon")):
+        amount = values.get(proc_name)
+        result[field_name] = int(amount[0]) * 1024 if amount and amount[0].isdigit() else None
+    return result
+
+
 def _rusage_thread() -> tuple[dict[str, int] | None, str | None]:
     if _resource is None or not hasattr(_resource, "RUSAGE_THREAD"):
         return None, "rusage_thread_unavailable"
@@ -178,6 +192,7 @@ def _resources(start: _Usage, end: _Usage, source: str, *, thread_reason: str | 
         "child_cpu_unavailable_reason": "children_accounted_by_executor_not_parent_span",
         "peak_rss_bytes": None,
         "peak_rss_unavailable_reason": "process_high_water_mark_not_attributable_to_span",
+        **_process_memory(),
         "logical_read_bytes": None, "logical_write_bytes": None,
         "physical_read_bytes": None, "physical_write_bytes": None,
         "io_unavailable_reason": None,

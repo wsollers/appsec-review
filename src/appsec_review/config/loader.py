@@ -31,6 +31,7 @@ from .exclusions import (
 )
 from .build_outputs import BUILD_OUTPUT_JOBS, BuildOutputPolicy, parse_build_outputs, reject_misplaced
 from .build_workspaces import BuildWorkspacePolicy, parse_build_workspaces
+from .risk_exceptions import RiskExceptions, parse_risk_exceptions
 from .assurance import ResourceBudget, ReviewPolicy, parse_review_policy
 from .compiler_target import CompilerTarget, compiler_target as parse_compiler_target
 from .signing import SigningConfig, parse_signing
@@ -793,6 +794,8 @@ class JobConfig:
     build_outputs: BuildOutputPolicy | None = None
     # Development-profile-only input overrides (config/development.py); None in every other profile.
     development: JobDevelopment | None = None
+    # The host's accepted risks (config/risk_exceptions.py); set only on RISK_EXCEPTION_JOBS.
+    risk_exceptions: RiskExceptions | None = None
     # The run's shared limits, for calls that have no setting of their own (config/timeouts.py).
     timeouts: TimeoutSettings = TimeoutSettings()
 
@@ -1663,6 +1666,11 @@ _RESULTS_REPO_PUSH_KEYS = frozenset(
     }
 )
 _RESULTS_REPO_ALLOWLIST_RE = re.compile(r"^william-sollers_xbox/[A-Za-z0-9._-]+$")
+# Jobs that apply the host's accepted risks. Each is after job_code_graph_index, so a changed list
+# leaves collection, scanning, indexing and prioritization accepted. The review gets no finding ids, so
+# listing a finding changes only the reports (docs/operations/risk-exceptions.md).
+RISK_EXCEPTION_JOBS = ("job_inference_security_review", "job_final_report_publication",
+                       "job_detailed_finding_report")
 _LOCAL_EXCLUSIONS_SETTINGS_JOBS = frozenset(
     {
         "job_inference_security_review",
@@ -1766,15 +1774,19 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
 
     if not isinstance(document, Mapping) or not document:
         raise ValueError("local exclusions document must be a non-empty table")
-    unknown_top = set(document) - {"exclusions", "jobs", "timeouts"}
+    unknown_top = set(document) - {"exclusions", "jobs", "risk_exceptions", "timeouts"}
     if unknown_top:
         raise ValueError(
-            "local exclusions may only set [exclusions], [timeouts], supported [jobs.<job>.exclusions], "
+            "local exclusions may only set [exclusions], [risk_exceptions], [timeouts], "
+            "supported [jobs.<job>.exclusions], "
             "[jobs.job_inference_security_review.settings.source_dispositions], and "
             "[jobs.job_source_history_analysis.settings.filters]; rejected: "
             + ", ".join(sorted(str(k) for k in unknown_top))
         )
     keys: set[str] = set()
+    if "risk_exceptions" in document:
+        parse_risk_exceptions(document["risk_exceptions"])
+        keys.add("risk_exceptions")
     if "exclusions" in document:
         exc = document["exclusions"]
         if not isinstance(exc, Mapping) or not exc:
@@ -1958,6 +1970,8 @@ def _append_unique_strings(existing: list[str], additions: list[str]) -> list[st
 
 
 def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[str, Any]) -> None:
+    if "risk_exceptions" in exclusions_doc:
+        document["risk_exceptions"] = copy.deepcopy(dict(exclusions_doc["risk_exceptions"]))
     if "exclusions" in exclusions_doc:
         base_exc = document.setdefault("exclusions", {})
         if not isinstance(base_exc, dict):
@@ -2146,6 +2160,8 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         raise ValueError("cbmc_override selection is determined at launch, not by a base configuration setting")
     if "product" in document:
         raise ValueError("product selection is determined at launch, not by a base configuration setting")
+    if "risk_exceptions" in document:
+        raise ValueError("risk_exceptions belong in the host's local exclusions file, not in the base configuration")
     if _snapshot is None:
         effective_product = resolve_product_slug(
             product if product is not None else os.environ.get(PRODUCT_ENVIRONMENT)
@@ -2928,6 +2944,15 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         for prerequisite in ("job_final_publication_gate", "job_final_report_publication"):
             if prerequisite not in jobs or jobs[prerequisite].settings.get("enabled", True) is not True:
                 raise ValueError(f"enabled job_results_repository_push requires enabled {prerequisite}")
+    if "risk_exceptions" in document:
+        from dataclasses import replace as _replace_excepted
+        accepted_risks = parse_risk_exceptions(document["risk_exceptions"], product=effective_product)
+        for excepted_job_id in RISK_EXCEPTION_JOBS:
+            if excepted_job_id in jobs:
+                jobs[excepted_job_id] = _replace_excepted(
+                    jobs[excepted_job_id],
+                    risk_exceptions=(accepted_risks.review_part() if excepted_job_id == "job_inference_security_review"
+                                     else accepted_risks))
     openvex_job = jobs.get("job_openvex_export")
     if openvex_job is not None and openvex_job.settings["enabled"]:
         for prerequisite in ("job_final_publication_gate", "job_inference_security_review"):

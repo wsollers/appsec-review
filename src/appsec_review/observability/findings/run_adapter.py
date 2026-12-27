@@ -113,6 +113,13 @@ def _remediation_actionability(report: Mapping[str, Any], row: Mapping[str, Any]
     return present, False
 
 
+def bounded_locations(locations: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The locations as a finding records them, and so as its fingerprint sees them."""
+    if len(locations) > MAX_LOCATIONS:
+        locations = sorted(locations, key=lambda item: (item["path"], item["start_line"]))[:MAX_LOCATIONS]
+    return [{**item, "code": (item.get("code") or None) and item["code"][:MAX_CODE_CHARS]} for item in locations]
+
+
 def findings_from_documents(documents: RunDocuments) -> tuple[list[dict[str, Any]], list[str]]:
     """Finding records of every package in the report's three buckets, and the named gaps.
 
@@ -142,9 +149,7 @@ def findings_from_documents(documents: RunDocuments) -> tuple[list[dict[str, Any
             if not locations:
                 unlocated += 1
                 continue
-            if len(locations) > MAX_LOCATIONS:
-                truncated += 1
-                locations = sorted(locations, key=lambda item: (item["path"], item["start_line"]))[:MAX_LOCATIONS]
+            truncated += len(locations) > MAX_LOCATIONS
             claim = claims.get(row["claim_id"])
             if claim is None:
                 missing_claims += 1
@@ -164,8 +169,7 @@ def findings_from_documents(documents: RunDocuments) -> tuple[list[dict[str, Any
                 "bucket": bucket, "weakness_cwe": claim.get("weakness_cwe") if claim else None,
                 "security_predicate": claim.get("security_predicate") if claim else None,
                 "severity": block.get("technical_severity"), "ship_block_status": block.get("status"),
-                "locations": [{**location, "code": (location.get("code") or None)
-                               and location["code"][:MAX_CODE_CHARS]} for location in locations],
+                "locations": bounded_locations(locations),
                 "scanner_backed": scanner_backed,
                 "duplicates_collapsed": duplicates.get(row["claim_id"], 0),
                 "actionability": {
@@ -223,6 +227,34 @@ def run_identities(run_root: Path) -> dict[str, str | None]:
     return identities
 
 
+def locate_evidence(core: Any, row: Mapping[str, Any], claim_relations: Iterable[Mapping[str, Any]],
+                    ) -> tuple[list[dict[str, Any]], int]:
+    """The source locations of a package's direct evidence, and how many citations did not resolve."""
+    relations = {item["relation_id"]: item for item in claim_relations}
+    locations, unresolved = [], 0
+    for identity in row["direct_evidence"]:
+        relation = relations.get(identity)
+        if relation is None or relation.get("kind") != "supports" or not relation.get("complete"):
+            unresolved += 1
+            continue
+        rows = [item for item in core.find(identity=relation["entity_id"], limit=20)["results"]
+                if f"{item['index']}/{item['shard_id']}" == relation["shard_id"]]
+        if len(rows) != 1:
+            unresolved += 1
+            continue
+        location = rows[0].get("location")
+        if location is None:
+            continue                       # resolved, but not source-located evidence
+        excerpts = core.read_excerpt(identity=relation["entity_id"], context_lines=0)["results"]
+        if not excerpts:
+            unresolved += 1
+            continue
+        locations.append({"path": location["path"], "start_line": location["start_line"],
+                          "end_line": location["end_line"], "function": None,
+                          "code": str(excerpts[0]["excerpt"])})
+    return locations, unresolved
+
+
 def load_run(run_root: Path, *, schema_root: Path | None = None) -> RunDocuments:
     """Read one run through its verified readers. Raises what those readers raise: an unverifiable
     current report is an integrity error for the caller to name, not an empty finding set."""
@@ -237,28 +269,7 @@ def load_run(run_root: Path, *, schema_root: Path | None = None) -> RunDocuments
         located: dict[str, dict[str, Any]] = {}
         for bucket in BUCKETS:
             for row in report[bucket]:
-                relations = {item["relation_id"]: item for item in relations_by_claim.get(row["claim_id"], ())}
-                locations, unresolved = [], 0
-                for identity in row["direct_evidence"]:
-                    relation = relations.get(identity)
-                    if relation is None or relation.get("kind") != "supports" or not relation.get("complete"):
-                        unresolved += 1
-                        continue
-                    rows = [item for item in core.find(identity=relation["entity_id"], limit=20)["results"]
-                            if f"{item['index']}/{item['shard_id']}" == relation["shard_id"]]
-                    if len(rows) != 1:
-                        unresolved += 1
-                        continue
-                    location = rows[0].get("location")
-                    if location is None:
-                        continue                       # resolved, but not source-located evidence
-                    excerpts = core.read_excerpt(identity=relation["entity_id"], context_lines=0)["results"]
-                    if not excerpts:
-                        unresolved += 1
-                        continue
-                    locations.append({"path": location["path"], "start_line": location["start_line"],
-                                      "end_line": location["end_line"], "function": None,
-                                      "code": str(excerpts[0]["excerpt"])})
+                locations, unresolved = locate_evidence(core, row, relations_by_claim.get(row["claim_id"], ()))
                 located[row["finding_package_id"]] = {
                     "locations": locations,
                     "citations": {"total": len(row["direct_evidence"]), "unresolved": unresolved}}

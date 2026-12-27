@@ -179,6 +179,8 @@ one completion and at most one progress record per progress interval.
 | `voluntary_context_switches`, `involuntary_context_switches` | `getrusage(RUSAGE_THREAD)` `ru_nvcsw`/`ru_nivcsw` | thread |
 | `block_input_ops`, `block_output_ops` | `ru_inblock`/`ru_oublock` | thread |
 | `major_page_faults` | `ru_majflt` | thread |
+| `process_peak_memory_bytes` | `/proc/self/status` `VmHWM` | process, since it started |
+| `process_anonymous_bytes` | `/proc/self/status` `RssAnon` | process, at the end of the span |
 
 `measurement_scope` remains `process_inclusive_not_additive` and `measurement_source` is
 `os.times/proc-self-io/getrusage-thread/thread_time`. `rusage_scope` is `"thread"`, or null with
@@ -191,6 +193,25 @@ is null with a reason, never zero. Process-inclusive values include concurrent t
 be added across overlapping spans. Thread-scoped values exclude work the span hands to other
 threads or child processes, so they are not additive with process-inclusive values. Voluntary
 context switches and thread off-CPU time are the cheap, always-on blocked-time signal.
+
+### Memory and worker counts
+
+`process_peak_memory_bytes` is the highest memory the step's process has held so far, not what one span
+added: compare it between spans of one process. It includes files mapped into memory;
+`process_anonymous_bytes` does not. A forked child can start with its parent's pages counted.
+
+Two more records hold what is needed to size worker pools
+([job tuning](../operations/job-tuning.md#pools-for-tools-sqlite-files-and-containers)):
+
+| Event | Content |
+| --- | --- |
+| `MEMORY_PEAK_MEASURED` | The peaks of one tool container: `anonymous_bytes` (what the program holds), `file_cache_bytes`, both together in `memory_peak_bytes`, and `limit_bytes` and `samples`. |
+| `WORKERS_CHOSEN` | A pool's worker count, the limit that decided it, the reason, and the processors and memory that were read. |
+
+File cache is given back when memory runs short, so size a tool from `anonymous_bytes`. The container is
+sampled every 0.25 to 5 seconds, so a shorter peak is missed. No `MEMORY_PEAK_MEASURED` record means "not
+measured", never zero; Windows containers have none. No `WORKERS_CHOSEN` record means the pool had fewer
+items than workers allowed. `scripts/collect-step-resources.py` puts all of this in one row per step.
 
 ### Sampling configuration
 
