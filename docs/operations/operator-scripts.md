@@ -797,6 +797,33 @@ scripts/run-readiness.sh --only host --capacity large-native # memory limits for
 scripts/run-readiness.sh --from pin                          # after disabling a failed image and rebuilding
 ```
 
+## host-limits
+
+`host-limits` prints what fits this machine: the four memory limits of `deploy/dagster/.env`
+(`APPSEC_REVIEW_CODE_LOCATION_MEMORY` and the three slices), the review's resource budget, and the CodeQL
+threads, memory and containers at once. Each line has the current value and the reason. It changes
+nothing, and it reads only these keys and the names of the local configuration files from `.env`. Logic:
+`deploy/dagster/bin/ops_host_limits.py` and `host_limits` in `runtime/host_sizing.py`.
+
+```bash
+scripts/host-limits.sh
+scripts/host-limits.sh --physical-memory-gb 64   # the whole computer, for CodeQL in Windows containers
+```
+
+```powershell
+.\scripts\host-limits.ps1 -Wsl                    # fills in the computer's memory itself
+```
+
+| Machine | Slice / services / tools / code location | CodeQL |
+| --- | --- | --- |
+| 8 processors, Linux sees 8 GiB | 7 / 6 / 4 / 3 GiB | 1 container, 8 threads, 2048 MB |
+| 24 processors, 19.5 GiB | 17 / 13 / 10 / 7 GiB | 1 container, 8 threads, 8192 MB |
+| 16 processors, 47 GiB (64 GiB computer) | 42 / 32 / 21 / 26 GiB | 2 containers, 8 threads, 8192 MB; on Windows 12288 MB |
+
+The last row equals the values that large native reviews have run with. The other rows are calculated and
+have not been tried. Steps on large targets ran out of memory with 14 GiB for the code location, so the
+command warns below that.
+
 ## Testing the scripts
 
 `tests/test_operator_scripts.py` runs every script against fakes: a `docker` first on `PATH`, a

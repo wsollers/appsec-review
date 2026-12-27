@@ -1249,7 +1249,11 @@ def _index_target_source_files(
 
     items = sorted(source_entries.items())
     if len(items) >= 64:
-        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4), thread_name_prefix="val-snap") as pool:
+        from appsec_review.runtime import host_sizing
+
+        workers = host_sizing.workers("source-hashing", host_sizing.HASH_THREADS, len(items),
+                                      fixed=min(8, os.cpu_count() or 4))
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="val-snap") as pool:
             results = list(pool.map(_probe_one, items))
     else:
         results = [_probe_one(item) for item in items]

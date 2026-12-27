@@ -67,6 +67,7 @@ from appsec_review.jobs.job_code_graph_index.cpg_spill import (
 )
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.review.models import IntegrityError
+from appsec_review.runtime import host_sizing
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.storage.atomic import timed_fsync
 from appsec_review.storage.shared import safe_path
@@ -5166,10 +5167,13 @@ def _extract_tree_sitter_files(
             return _tree_sitter_ast_rows(run_root, shard, target_snapshot=target_snapshot,
                                          dispositions=dispositions, encoded=spill is not None)
 
-        workers = min(_SHARD_READERS, os.cpu_count() or 1, len(shard_set.shards))
         rows: Iterator[str | tuple[str, bool, Any]]
-        if (spill is not None and workers > 1 and can_read_in_processes()
+        workers = 1
+        if (spill is not None and len(shard_set.shards) > 1 and can_read_in_processes()
                 and sum(_shard_bytes(run_root, shard) for shard in shard_set.shards) >= _PARALLEL_READ_BYTES):
+            workers = host_sizing.workers("shard-readers", host_sizing.READER_PROCESSES, len(shard_set.shards),
+                                          fixed=min(_SHARD_READERS, os.cpu_count() or 1))
+        if spill is not None and workers > 1:
             rows = read_in_processes(read, shard_set.shards, spill, workers=workers)
         else:
             rows = itertools.chain.from_iterable(map(read, shard_set.shards))

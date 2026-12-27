@@ -52,7 +52,7 @@ import review_run  # noqa: E402
 SCRIPTS = REPOSITORY / "scripts"
 NAMES = ("stack-start", "stack-stop", "stack-restart", "stack-rebuild", "stack-status", "stack-logs", "review-start",
          "review-watch", "review-status", "review-stop", "review-stop-id", "review-recover", "review-restart", "clean-temp",
-         "run-tests", "run-readiness")
+         "run-tests", "run-readiness", "host-limits")
 APP_ID = "2026-10-21-0007"
 UUID_ONE = "11111111-1111-4111-8111-111111111111"
 UUID_TWO = "22222222-2222-4222-8222-222222222222"
@@ -2346,3 +2346,32 @@ def test_stack_bringup_and_reload_start_persisted_stopped_error_sensors(
     started = [call["sensorSelector"]["sensorName"] for call in box.dagster.calls("OpsStartSensor")]
     assert reset == ["wave1_canceled_state", "wave1_failure_state"]
     assert started == ["wave1_canceled_state", "wave1_failure_state"]
+
+
+# -- host-limits ----------------------------------------------------------------------------------
+def test_host_limits_shows_the_named_values_and_nothing_else_of_the_local_files(tmp_path):
+    import ops_host_limits
+
+    (tmp_path / "deploy" / "dagster").mkdir(parents=True)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "appsec-review.toml").write_text(
+        "[review_policy.resources]\ncpu = 12\nmemory_mb = 16384\n"
+        "[jobs.job_codeql_analysis.settings]\nthreads = 4\nram_mb = 8192\nconcurrency = 4\n", encoding="utf-8")
+    (tmp_path / "data" / "local.toml").write_text(
+        "[jobs.job_codeql_analysis.settings]\nthreads = 6\n"
+        "[jobs.job_codeql_analysis.settings.windows_analysis]\nenabled = true\nconcurrency = 3\nimage = 'private-name'\n",
+        encoding="utf-8")
+    env = tmp_path / "deploy" / "dagster" / ".env"
+    env.write_text("SOME_TOKEN=do-not-show\nAPPSEC_REVIEW_SLICE_MEMORY=40G\n"
+                   "APPSEC_REVIEW_EXCLUSIONS_FILE=data/local.toml\n", encoding="utf-8")
+    before = env.read_bytes()
+
+    text = ops_host_limits.report(tmp_path, cpus=16, memory_bytes=48174 * 1024 ** 2, physical_bytes=64 * 1024 ** 3)
+
+    rows = {line.split("  ")[0]: line.split() for line in text.splitlines()}
+    assert rows["APPSEC_REVIEW_SLICE_MEMORY"][1:3] == ["42G", "40G"]
+    assert rows["APPSEC_REVIEW_CODE_LOCATION_MEMORY"][1:4] == ["26g", "14g", "(default)"]
+    assert rows["CodeQL threads"][2:4] == ["8", "6"]
+    assert rows["CodeQL windows_analysis.concurrency"][2:4] == ["2", "3"]
+    assert "do-not-show" not in text and "private-name" not in text and "SOME_TOKEN" not in text
+    assert env.read_bytes() == before

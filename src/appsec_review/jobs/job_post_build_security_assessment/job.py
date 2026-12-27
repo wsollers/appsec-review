@@ -61,8 +61,9 @@ from appsec_review.retrieval import (
     RelationRecord, SourceLocation, index_fingerprint, write_manifest,
 )
 from appsec_review.retrieval.index import load_verified_manifest
-from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor, host_sizing
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
+from appsec_review.runtime.capacity import CapacityExecutor
 from appsec_review.runtime.contracts import TargetAccess
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
@@ -1649,10 +1650,9 @@ def build_job(
             if len(raw_artifacts) <= 1 or binary_workers <= 1:
                 inspected = [_inspect_one(item) for item in raw_artifacts]
             else:
-                with PublicationThreadPoolExecutor(
-                    max_workers=min(binary_workers, len(raw_artifacts)),
-                    thread_name_prefix="postbuild-bin",
-                ) as pool:
+                size = host_sizing.slots("binary-inspection", host_sizing.PYTHON_THREADS,
+                                         fixed=binary_workers, ceiling=binary_workers)
+                with CapacityExecutor(size, thread_name_prefix="postbuild-bin") as pool:
                     inspected = _await_ordered_futures([pool.submit(_inspect_one, item) for item in raw_artifacts])
 
             accepted_items: list[tuple[int, Mapping[str, Any], Path, dict[str, Any]]] = []

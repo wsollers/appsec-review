@@ -55,12 +55,12 @@ from appsec_review.reporting.executive_report import render_executive_html, with
 from appsec_review.reporting.sarif_contracts import SARIF_DOCUMENT_NAME, SARIF_RESULT_NAME
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.risk_exceptions import pruned, pruned_lean, shown_chains, shown_gate, write_record
-from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor, host_sizing
 from appsec_review.runtime.artifacts import Artifact
+from appsec_review.runtime.capacity import CapacityExecutor
 from appsec_review.runtime.configuration import configuration_snapshot
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_bytes, atomic_json
-from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from .contracts import FINAL_REPORT_SCHEMA_SHA256
 from .pdf import (
@@ -1030,8 +1030,9 @@ def build_job(*, repository_root: Path | None = None,
                 _check(schemas, PDF_RECEIPT, read_bound_json(run_root, cand_res["files"]["receipt"]))
                 candidate_pdfs[cid] = cand_res
         else:
-            worker_count = min(effective_pdf_workers, 1 + len(CANDIDATE_IDS))
-            with PublicationThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="final-report-pdf") as pool:
+            size = host_sizing.slots("report-pdf", host_sizing.TOOL_CONTAINERS, fixed=effective_pdf_workers,
+                                     ceiling=effective_pdf_workers)
+            with CapacityExecutor(size, thread_name_prefix="final-report-pdf") as pool:
                 primary_future = pool.submit(_render_primary)
                 cand_futures = [(cid, pool.submit(_render_candidate, cid)) for cid in CANDIDATE_IDS]
                 result = primary_future.result()

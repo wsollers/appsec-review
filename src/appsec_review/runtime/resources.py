@@ -273,8 +273,11 @@ def bounded_execution(*, cpu: str, memory: str, action: str):
 def tracked_container(name: str, runner, *, label: str):
     track_container(name)
     try:
+        from appsec_review.runtime import container_memory
+
         safety.check_running()
-        yield
+        with container_memory.measured(name, label):
+            yield
     finally:
         with safety.cleanup_scope():
             _remove_tracked_container(name, runner, label=label)

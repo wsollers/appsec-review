@@ -124,11 +124,18 @@ never the target (T-5028).
 
 `scripts/live-run-report.py --run-id <run-id> [--runs-root <dir>] [--host 127.0.0.1] [--port 8765] [--top-n 10] [--refresh-seconds 300] [--export-html <path>]` serves a read-only nested dossier-style HTML web page for an active or completed review run over stdlib HTTP with an automatic 5-minute (`300` s) browser refresh, or writes a single HTML snapshot with `--export-html`. It displays dispatch status, nested wave and job progress, summary stats (`# findings` and wall/model performance metrics), and the top `N` ranked findings, rendering a slanted diagonal `N/A` watermark when `# findings` is `0`. It reads run artifacts strictly read-only and refuses `--export-html` paths inside the run directory.
 
+`scripts/collect-step-resources.py <run>... --label <machine> --out <file> [--dagster-url <url>]` writes one
+JSON row per step, tool, container and pool of the given runs: time, processor seconds, bytes read, memory
+and worker count. It only reads the runs, and refuses an output file inside the repository or a run. Use a
+neutral machine name; the rows name neither the product nor the run. They are the basis of the numbers in
+[`runtime/host_sizing.py`](../docs/operations/job-tuning.md#pools-for-tools-sqlite-files-and-containers).
+
 ## CodeQL
 
 | Script | Purpose |
 | --- | --- |
 | `run-readiness.sh` / `.ps1` | Operator host preparation (T-057 Phase 0): check daemon/checkout/environment, prepare operator key and committed public anchor, validate/build/smoke/report images, write ignored host bindings without a pin commit, sign pinned images and compile CodeQL packs. Stops at the first failure; `--from STEP` / `--only STEP` select work; `--dry-run` prints commands. Never pushes. On Windows it delegates to WSL. Details: [`operator-scripts.md`](../docs/operations/operator-scripts.md#run-readiness). |
+| `host-limits.sh` / `.ps1` | Print the memory limits for `deploy/dagster/.env` and the CodeQL threads, memory and concurrency that fit this machine, next to the current values and with the reason. Changes nothing and shows no other line of `.env`. Details: [`operator-scripts.md`](../docs/operations/operator-scripts.md#host-limits). |
 | `compile-codeql-queries.sh` / `.ps1` | Compile, one pack at a time, the CodeQL packs that are not precompiled (the graph-export packs registered with `warm = true` in `rules/registry.toml`) into the shared compile-cache volume review runs mount. Skips the image's standard query packs and the CERT pack, which ship precompiled `.qlx`. Options: `--language`, `--ram` (default 7000 MB), `--threads` (default 8), `--dry-run`, `--allow-concurrent`. Run it after a CodeQL image/release change or any graph-export QL change, before review runs. Wraps `containers/build.py query-packs --warm`. Details: [`docs/operations/codeql-analysis.md`](../docs/operations/codeql-analysis.md#compiling-codeql-queries). |
 
 ## Development
