@@ -48,6 +48,9 @@ TABLE = "engine/src/table_data.cpp"
 SMALL = "engine/src/small.cpp"
 NOTES = "engine/docs/notes.txt"
 RULES = "engine/docs/rules.txt"
+BUNDLED = "engine/src/external/zlib/inflate.c"
+UNIT_TEST = "engine/src/test/small_test.cpp"
+BUNDLED_NOTES = "engine/src/external/zlib/notes.txt"
 
 
 def _location(path: str, raw: bytes, start: int, end: int) -> SourceLocation:
@@ -113,7 +116,11 @@ def target(tmp_path: Path) -> _Target:
         NOTES: ["Some notes."],
         RULES: ["allow *"],
         "engine/CMakeLists.txt": ["project(engine)"],
+        BUNDLED: ["int inflate(void) { return 0; }"],
+        BUNDLED_NOTES: ["Some notes."],
+        UNIT_TEST: ["int SmallTest(void) { return 0; }"],
     }
+    kinds = {BUNDLED: "vendored", BUNDLED_NOTES: "vendored", UNIT_TEST: "test"}
     texts = {path: ("\n".join(rows) + "\n").encode("latin-1" if path == SMALL else "utf-8")
              for path, rows in lines.items()}
     target_root = tmp_path / "target"
@@ -145,7 +152,8 @@ def target(tmp_path: Path) -> _Target:
     sources = [
         EntityRecord(
             LogicalIdentity.derive(EntityKind.SOURCE_FILE, SNAPSHOT, {"path": path}), path, path,
-            text[:2_000].decode("latin-1"), {"path": path}, _location(path, text, 1, len(lines[path])),
+            text[:2_000].decode("latin-1"), {"path": path, "disposition": kinds.get(path, "first_party")},
+            _location(path, text, 1, len(lines[path])),
         )
         for path, text in texts.items()
     ]
@@ -243,6 +251,19 @@ def test_documentation_is_skipped_with_a_record_unless_it_holds_a_direct_fact(ta
     skipped = {row["path"] for row in target.scope.to_dict()["skipped_sources"]}
     assert NOTES in skipped and NOTES not in on_board
     assert RULES in on_board and RULES not in skipped
+
+
+def test_code_left_out_by_policy_is_recorded_with_its_disposition(target: _Target) -> None:
+    document = target.scope.to_dict()
+    on_board = {path for area in target.scope.board_items for path in area.source_paths}
+    skipped = {row["path"]: row.get("disposition") for row in document["skipped_sources"]}
+    assert skipped[BUNDLED] == "vendored" and skipped[UNIT_TEST] == "test"
+    assert BUNDLED_NOTES not in skipped
+    code = {path for path in target.lines if path.endswith((".c", ".cpp", "CMakeLists.txt"))}
+    assert code <= on_board | set(skipped) and not on_board & set(skipped)
+    scopes = [gap["scope_id"] for gap in target.scope.producer_gaps]
+    assert {"skipped_sources:vendored", "skipped_sources:test"} <= set(scopes)
+    assert not {BUNDLED, UNIT_TEST} & set(scopes)
 
 
 def test_text_in_another_encoding_is_shown(target: _Target) -> None:

@@ -449,6 +449,8 @@ _MAX_SLICE_SOURCE_BYTES = 32_768
 
 _SKIP_NO_CODE = "documentation or static text without code"
 _SKIP_DATA_TABLE = "pure data table without a function"
+_SKIP_BY_POLICY = "left out by source policy: "
+_REVIEW_GUIDANCE = "review_guidance"
 
 _EXECUTABLE_CODE_EXTS: frozenset[str] = frozenset({
     ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp",
@@ -892,6 +894,18 @@ def _payload_is_sast_only(payload: Mapping[str, Any]) -> bool:
         if all(isinstance(r, str) and r.startswith(TOOL_OBSERVATION_PREFIX) for r in refs):
             return True
     return False
+
+
+def _is_code_or_build_file(path: str) -> bool:
+    return (
+        PurePosixPath(path).suffix.lower() in _EXECUTABLE_CODE_EXTS or _is_deployable_or_build_config_path(path)
+    )
+
+
+def _policy_skip(path: str, disposition: str) -> dict[str, Any]:
+    return {
+        "path": path, "lines": None, "reason": f"{_SKIP_BY_POLICY}{disposition}", "disposition": disposition,
+    }
 
 
 def _file_disposition(path: str, payload: Mapping[str, Any], dispositions: SourceDispositions) -> str:
@@ -1498,6 +1512,8 @@ def _assemble_dissection_board_impl(
             raw_path = row["path"] if row["path"] is not None else row["native_id"]
             norm_path = _normalize_rel_path(raw_path)
             if _is_excluded_target_path(norm_path):
+                if norm_path is not None and _is_code_or_build_file(norm_path):
+                    skipped_sources[norm_path] = _policy_skip(norm_path, _REVIEW_GUIDANCE)
                 continue
             try:
                 payload = json.loads(row["payload_json"]) if row["payload_json"] else {}
@@ -1544,6 +1560,8 @@ def _assemble_dissection_board_impl(
 
             if disp != FIRST_PARTY:
                 non_first_party_paths.add(norm_path)
+                if _is_code_or_build_file(norm_path):
+                    skipped_sources[norm_path] = _policy_skip(norm_path, disp)
                 for cid in decision.component_ids:
                     file_dispositions_by_comp[cid].add(disp)
                 continue
@@ -2688,7 +2706,19 @@ def _assemble_dissection_board_impl(
 
     covered_paths = {path for item in assembled_items for path in item.source_paths}
     skipped = tuple(row for path, row in sorted(skipped_sources.items()) if path not in covered_paths)
+    by_policy = Counter(row["disposition"] for row in skipped if "disposition" in row)
+    for disposition, count in sorted(by_policy.items()):
+        gaps.append(producer_gap(
+            GapCode.PRODUCER_REPORTED_GAP,
+            f"{count} code or build file(s) are not reviewed by the club ({_SKIP_BY_POLICY}{disposition}); "
+            "skipped_sources names them",
+            unit_id=BOARD_UNIT_ID,
+            scope_id=f"skipped_sources:{disposition}",
+            retryable=False,
+        ))
     for row in skipped:
+        if "disposition" in row:
+            continue
         size = f" ({row['lines']} lines)" if row["lines"] is not None else ""
         gaps.append(producer_gap(
             GapCode.PRODUCER_REPORTED_GAP,
