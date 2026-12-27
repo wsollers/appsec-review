@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_cbmc_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_cbmc_analysis — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 3 steps / 3 tasks (max workers: `1`) |
 | **Accepted Inputs** | 6 artifacts (5 required, 1 optional) from 5 upstream producer(s) |
 | **Published Datasets** | 5 datasets (2 indexed, 3 artifact-only) |
-| **Downstream Consumers** | 8 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 9 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `observations` / `coverage`, `find`, `query_dataset_inventory`, `search` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -72,6 +72,7 @@ flowchart LR
     DN5["job_remediation_planning<br/>5 artifact(s)"]:::down
     DN6["job_review_data_indexing<br/>5 artifact(s)"]:::down
     DN7["job_review_package_assembly<br/>5 artifact(s)"]:::down
+    DN8["job_source_only_judgment<br/>5 artifact(s)"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -86,6 +87,7 @@ flowchart LR
   SEAL --> DN5
   SEAL --> DN6
   SEAL --> DN7
+  SEAL --> DN8
 ```
 
 ---

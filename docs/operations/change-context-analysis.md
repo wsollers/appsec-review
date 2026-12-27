@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_change_context_analysis", "job_source_history_analysis", "job_tree_sitter_ast"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Change-context analysis operations
 
@@ -50,12 +50,12 @@ Everything lives under `[jobs.job_change_context_analysis.settings]` in `appsec-
 | `scope_sprawl.min_group_entropy` | 0.5 | churn must be spread across groups (0–1) |
 | `scope_sprawl.related_component_min_support` | 3 | other co-changes that relate two components |
 | `repeated_repairs.window_days`, `min_fix_changes` | 60, 4 | "more than three fixes in any rolling 60 days" |
-| `repeated_repairs.fix_on_fix_max_checks` | 100 | fix/path pairs checked for exact same-line fix-on-fix; 0 disables |
+| `repeated_repairs.fix_on_fix_max_checks` | 5000 | fix/path pairs checked for exact same-line fix-on-fix; 0 disables |
 | `test_association.enabled` | true | test-to-code churn |
 | `test_association.production_extensions`, `test_patterns`, `contract_patterns` | see TOML | explicit path-role rules (`**`-aware globs, `{a,b}` alternatives) |
 | `test_association.min_production_churn_lines` | 50 | churn needing associated tests |
 | `ownership.dominant_owner_share`, `bus_factor_share` | 0.5, 0.5 | dominant-owner and bus-factor thresholds |
-| `ownership.line_attribution_max_files`, `_max_file_bytes` | 50, 1 MiB | blame bound for function attribution |
+| `ownership.line_attribution_max_files`, `_max_file_bytes` | 20000, 1 MiB | blame bound for function attribution |
 | `organization.enabled`, `export_path`, `export_sha256` | off | organization membership export |
 | `priority_weights` | see TOML | non-negative weights per signal; at least one positive |
 
@@ -156,11 +156,11 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
 | `settings.ownership.line_attribution_max_file_bytes` | `1048576` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.ownership.line_attribution_max_files` | `50` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.ownership.line_attribution_max_files` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.ranking_top_components` | `100` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.ranking_top_files` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.ranking_top_functions` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.repeated_repairs.fix_on_fix_max_checks` | `100` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.repeated_repairs.fix_on_fix_max_checks` | `5000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.supporting_change_limit` | `20` | coverage | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_change_context_analysis/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.

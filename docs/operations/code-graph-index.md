@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_review_data_indexing", "job_review_prioritization", "job_security_tagging", "job_tree_sitter_ast"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Code-graph index
 
@@ -21,7 +21,7 @@ accepted CodeQL plan names, each verified against its accepted SHA-256.
 | Input | Where it comes from | How it is verified |
 |---|---|---|
 | Per-scope export records | `outputs["execution.scopes"].graph_export_artifact` in the accepted `job_codeql_analysis` result (`appsec-review/codeql-graph-exports/1`), not the compact handoff output projection | The artifact, the result and the plan must be bound to the accepted handoff by path and SHA-256 |
-| Raw exports | `data/codeql/scopes/<scope>/exports/` | `export-manifest.json` must equal the manifest identity bound to the accepted handoff, then `codeql.runtime.load_graph_exports` checks every file. The CodeQL job's own `export-checkpoint.json` is never read |
+| Raw exports | `out/codeql_graph_export/<scope>/` of the accepted `job_codeql_analysis` attempt | `export-manifest.json` must equal the manifest identity bound to the accepted handoff, then `codeql.runtime.load_graph_exports` checks every file. The CodeQL job's own `export-checkpoint.json` is never read |
 | Scope files | The accepted CodeQL plan (`plan.inventory`) | Bytes are read from the target root and must match the planned SHA-256 |
 | clangd, LLVM IR, Clang AST and tree-sitter shards | `analysis` shards of `job_cpp_symbol_index` (`clangd-*`), `job_cpp_compiled_analysis` (`branch` `ir` and `ast`) and `job_tree_sitter_ast` (one per component, build unit and language; the `tree-sitter-coverage-*` shard is not a producer), from the accepted manifest or, when the `job_codeql_analysis` manifest rewrite dropped them, from those jobs' own accepted handoffs (`restored_secondary` in the load output) | Accepted manifest verification; a restored shard's handoff manifest is re-verified and the shard must be produced by that handoff's job |
 | Source dispositions | `settings.source_dispositions`, the review's T-165 table frozen into this job by the loader (`config/first_party.py`) | A table that differs from `jobs.job_inference_security_review.settings.source_dispositions` fails loading |
@@ -146,7 +146,7 @@ primary graph's admissibility rules (T-5098/T-5099).
 - Source hashes come only from accepted source locations/catalog rows. Original bytes, coordinates
   and backing metadata are retained. Line-only projections are ambiguous; absent identities
   publish no fabricated source location and carry `source_identity_unavailable`.
-- Alternate JSONL files live under `data/code-graph/alternate-cpg/<content-fingerprint>/`; the
+- Alternate JSONL files live under `out/alternate_cpg/<content-fingerprint>/` of the attempt; the
   SQLite name also uses a content fingerprint covering graph content, source identities and
   synthesis settings. Publication never unlinks a previously named SQLite shard.
 - Indexed records retain the legacy JSON-string representation when it fits the index's existing
@@ -156,7 +156,9 @@ primary graph's admissibility rules (T-5098/T-5099).
   portable JSONL artifact remains available. Readers accept both representations under the same
   declared schema version.
 - Path traversal bounds are 1,024 visited states, 1,024 frontier states and 16,384 edge inspections,
-  independent of configured path/hop limits. Slice seeds obey the node bound; reaching depth,
+  independent of configured path/hop limits. When the precomputed path search exceeds them, it searches
+  each affected language again in groups of 16 entry functions, each group with that budget, up to
+  262,144 states and 4,194,304 edge inspections in total. Lookups keep the single budget. Slice seeds obey the node bound; reaching depth,
   node, path or work bounds records cut metadata and named gaps. Counts describe unexamined
   branches, not a claimed count of all omitted complete paths.
 - Slice admission follows breadth distance, path, source line and node identity before applying
@@ -182,7 +184,7 @@ as exactness.
 | `correlate.scopes` | `graph.correlate.correlate` with the scope's observations and the prioritization shard. Every broken flow becomes a named `dataflow_path` gap. The unit then publishes the shards and the scope checkpoint |
 | `acceptance.publish_handoff` | Composes the graph shards and any restored secondary shards onto the current accepted manifest and replaces only this job's earlier shards. It fails if a shard the graph was built from has left the accepted set |
 
-Intermediate fact sets pass between units as `data/code-graph/scopes/<scope>/work/*.json`.
+Intermediate fact sets pass between units as `out/code_graph_stages/<scope>-<stage>.json`.
 
 `crosscheck.scopes` maps up to 2 GiB of each secondary shard into memory instead of reading it through
 SQLite's small page cache, which read the same pages many times. Mapped pages appear in the process's
@@ -243,7 +245,7 @@ C runtime's `corecrt_io.h` declares it. The catalog hash recorded per language i
 
 ## Resume and invalidation
 
-A scope's checkpoint (`data/code-graph/scopes/<scope>/checkpoint.json`) binds:
+A scope's checkpoint (`out/code_graph_checkpoints/<scope>-checkpoint.json`) binds:
 
 - the scope's identity, root, build unit, database identity and export status
 - the export-manifest hash and the export pack
@@ -256,11 +258,12 @@ A scope's checkpoint (`data/code-graph/scopes/<scope>/checkpoint.json`) binds:
   index is missing when one is
 - the declared graph normalizer release
 
-A rerun with unchanged eligible identities reuses its scope without normalizing again. Missing
+A rerun with unchanged eligible identities reuses its scope without normalizing again. It looks in its own
+attempt first, then in earlier completed attempts of the same run, newest first. Missing
 required releases disables scope reuse. A changed catalog declaration requires a new frozen run;
 do not infer arbitrary cross-run database/export reuse from the local graph key. CodeQL's
 explicit predecessor admission is a separate boundary. If a local output checkpoint
-matches but its shards no longer verify, the job deletes it and rebuilds the scope.
+matches but its shards no longer verify, the job rebuilds the scope.
 
 ## Configuration
 
@@ -292,7 +295,7 @@ neither an empty aggregate gap list nor an unavailable secondary is a negative g
 
 ## Verification
 
-Offline: `tests/test_code_graph_index_job.py` (staged accepted run) and
+Offline: `tests/unit/job_code_graph_index/` (staged accepted run) and
 `tests/integration/test_code_graph_end_to_end.py` (the real CodeQL job with an injected executor,
 this job, indexing and the inference review). Both use recordings
 (`tests/fixtures/graph/codeql_export/`); the C/C++ native recording is copied from a live export.

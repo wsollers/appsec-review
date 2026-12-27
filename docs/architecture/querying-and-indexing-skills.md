@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_artifact_indexing", "job_binary_evidence_indexing", "job_ci_configuration_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_document_issue_analysis", "job_evidence_collection", "job_inference_security_review", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_prioritization", "job_source_history_analysis", "job_threat_model_generation", "job_tree_sitter_ast"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Hosted querying and indexing skills architecture
 
@@ -150,6 +150,5 @@ the querying guidance describes this investigation pattern, subject to each work
    reports a degraded build or missing shard, record the exact scope limitation rather than
    concluding that an unverified sink is unreachable.
 
-`query_cpg_slice` currently accepts only `backward` and `forward` in the core, although the
-transport schema also lists `both`; do not describe that advertised value as usable. Transport
-bounds can also be lower than core bounds. [T-5271](../TODO.md) tracks this contract mismatch.
+`query_cpg_slice` accepts only the directions `backward` and `forward`, in the core and in the
+transport schema ([T-5271](../TODO.md), done). Transport bounds can be lower than core bounds.

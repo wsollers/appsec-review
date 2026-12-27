@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "runtime interchange"
 status: "current"
 jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_build_iteration", "job_cbmc_analysis", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_detailed_finding_report", "job_document_issue_analysis", "job_dossier_publication", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_security_tagging", "job_source_history_analysis", "job_source_only_judgment", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_tree_sitter_ast"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Jobs and runtime
 
@@ -62,13 +62,46 @@ The graph holds a kernel-backed per-run claim lock across planning and execution
 processes cannot claim the same run concurrently. Each `(job_id, instance)` is an atomic recovery
 boundary: failed or invalidated instances re-execute inside a fresh `attempt_<NNNN>/` directory
 without salvaging partial unit checkpoints (`runtime/checkpoints.py` and `runtime/failure_replay.py`
-are deleted). In explicitly selected `-dev` profiles only (refused in base `appsec-review.toml`,
-overlays, and non-`-dev` profiles), per-job `development.input_overrides` snapshots override inputs
-into `<attempt>/inputs/development/`, stamps `development_tainted: true` on `status.json`, and
-propagates `development_tainted` across downstream consumers until `job_final_publication_gate`,
-`job_dossier_publication`, and `job_openvex_export` (which refuse tainted inputs); removing the
-override and running a clean restart recomputes untainted attempts and clears all
-`development_tainted` flags.
+are deleted). Per-job `development.input_overrides` is accepted only from an explicitly selected
+development profile (refused in base `appsec-review.toml`, overlays, and every other profile) and is
+part of the job configuration hash. Its replacement files are not used by a review at present; see
+[job input contracts](job-input-contracts.md#jobcontext-consumer-helpers).
+
+**Restarting work in the same run.** The planner decides `RUN` or `REUSE` per job instance. It
+reuses an attempt when its status is reusable and its target fingerprint (for jobs that read the
+checkout), job configuration hash, input identity and upstream attempts still match; a job whose
+parent will run also runs. A targeted restart unlinks `current` for the named job and everything
+downstream of it, and also for any other job whose recorded status cannot be reused.
+`scripts/review-restart.sh` stops a run, repairs from a named job and starts it again; see the
+[recovery runbook](../operations/recovery-repair.md).
+
+**Recorded model answers.** A job that runs again can take answers that were already paid for. With
+`scripts/stack-restart.sh --recording reuse`, [`inference/recording.py`](../../src/appsec_review/inference/recording.py)
+keeps each model answer under the run's `data/inference-recordings/<job>/`, and an identical request
+from the same run, job and unit gets the earlier answer instead of a new call. An answer that failed
+validation is replayed only as a step of its conversation and is validated again; refusals, timeouts
+and provider failures always go back to the provider. Recording must be on before the attempt it
+should protect starts, and the switch is off by default. See
+[reusing paid answers](../operations/recovery-repair.md#reusing-paid-answers-after-a-restart).
+
+**Shared time limits.** `[timeouts]` holds seven limits (`quick_model`, `detailed_model`, `lookup`,
+`quick_tool`, `long_tool`, `network`, `stage_stall`). In the twelve late jobs listed as
+`SHARED_TIMEOUT_JOBS` in [`config/timeouts.py`](../../src/appsec_review/config/timeouts.py), a
+timeout setting can name one of them instead of a number, and the loader puts the seconds in. A long
+stage has no total limit there: a stall clock ([`stall.py`](../../src/appsec_review/stall.py)) ends it
+only when nothing has finished for `stage_stall` seconds, and the clock pauses while the provider
+refuses calls. See [shared timeouts](../operations/job-tuning.md#shared-timeouts).
+
+**How much runs at once.** [`runtime/capacity.py`](../../src/appsec_review/runtime/capacity.py)
+decides in each process whether one more model call or lookup worker may start, from free memory in
+the container and on the host, processor use, the provider's rate-limit answers and response times.
+`[capacity]` sets the first number of model calls and the memory to keep free. A number of model
+calls, review teams or finding workers set to `auto` is left to this decision. Pools for tools,
+SQLite files and containers are sized for the host by
+[`runtime/host_sizing.py`](../../src/appsec_review/runtime/host_sizing.py).
+The events `CAPACITY_CHANGED` and `WORKERS_CHOSEN` record what was chosen. The numbers change only
+speed: a pool size is not part of the job configuration hash. See
+[how many calls and workers run at once](../operations/job-tuning.md#how-many-calls-and-workers-run-at-once).
 
 The direct CLI (`GraphRunner`, `src/appsec_review/runtime/graph.py`, `max_workers = 4` parallel
 ready-DAG dispatch under a single run lock) runs the same enabled jobs as Dagster's `wave1_review`,
@@ -86,7 +119,8 @@ PoC (`job_poc_generation`) and `4x` parallel remediation (`job_remediation_plann
 `job_remediation_validation`) followed by `4x` parallel dossier publication between inference review
 (plus SAST-blind `job_independent_review_club` where enabled) and the single final gate, followed by
 `4x` parallel report PDF publication, default-enabled `1x` `job_openvex_export`, and default-enabled
-`job_detailed_finding_report`. Both surfaces use the same `Artifact` registry and immutable
+`job_detailed_finding_report`. When it is enabled, `job_results_repository_push` runs after all of
+these. Both surfaces use the same `Artifact` registry and immutable
 directory protocol. The operator-visible execution distinction is documented in
 [`../operations/wave1-review.md`](../operations/wave1-review.md).
 
@@ -141,12 +175,14 @@ input, output, tool, and acceptance contracts.
 
 ## Registered jobs
 
-`runtime/registry.py` registers **54** jobs, matching the 54 `[jobs.<job_id>]` tables in
+`runtime/registry.py` registers **55** jobs, matching the 55 `[jobs.<job_id>]` tables in
 `appsec-review.toml` and `ARTIFACTS_BY_JOB` in
 [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py); each Dagster
-job is named from that table's `name`. Fifty-two are `REVIEW_GRAPH` jobs, while
-`job_build_iteration` (`BUILD_CONTROLLER_CHILD`) and `job_third_party_data_sync`
-(`OPERATOR_STANDALONE`) execute outside the unconditional review graph.
+job is named from that table's `name`. Fifty-three are `REVIEW_GRAPH` jobs, while
+`job_build_iteration` (`INTERNAL_TRANSACTION`) and `job_third_party_data_sync`
+(`MAINTENANCE`) execute outside the unconditional review graph. The checked-in recipe turns four
+review-graph jobs off: `job_cbmc_analysis`, `job_cpg_analysis`, `job_svf_alias_analysis` and
+`job_results_repository_push`.
 
 | Job | Purpose | Operations |
 | --- | --- | --- |
@@ -172,7 +208,7 @@ job is named from that table's `name`. Fifty-two are `REVIEW_GRAPH` jobs, while
 | `job_artifact_security_analysis` | Produced-artifact security analysis | [artifact-security-analysis](../operations/artifact-security-analysis.md) |
 | `job_cpp_compiled_analysis` | C/C++ compiled analysis publishing zero-copy `CPP_CASE_MATERIAL` (`kind="dir"`) | [cpp-compiled-analysis](../operations/cpp-compiled-analysis.md) |
 | `job_clang_static_analysis` | Clang-Tidy and Clang Static Analyzer over accepted compile scopes | [clang-static-analysis](../operations/clang-static-analysis.md) |
-| `job_cbmc_analysis` | Default-enabled bounded function-entry analysis of exact accepted C/C++ scanner seeds; conditional judgments, not security verdicts | [CBMC bounded analysis](../operations/job_cbmc_analysis.md) |
+| `job_cbmc_analysis` | Bounded function-entry analysis of exact accepted C/C++ scanner seeds, off in the checked-in recipe; conditional judgments, not security verdicts | [CBMC bounded analysis](../operations/job_cbmc_analysis.md) |
 | `job_svf_alias_analysis` | Opt-in SVF points-to cross-check producer over linked `-O0` bitcode | [svf-alias-analysis](../operations/svf-alias-analysis.md) |
 | `job_sanitizer_build` | ASan/UBSan rebuild of accepted native units in a separate zero-copy `SANITIZER_BUILD_WORKSPACES` (`kind="dir"`) clump; proves instrumentation from the ELF, never executes them | [sanitizer-build](../operations/sanitizer-build.md) |
 | `job_cpp_symbol_index` | clangd symbol index | [cpp-index-jobs](../operations/cpp-index-jobs.md) |
@@ -194,6 +230,8 @@ job is named from that table's `name`. Fifty-two are `REVIEW_GRAPH` jobs, while
 | `job_independent_review_club` | SAST-blind multi-agent architectural and logic vulnerability discovery over `FIRST_PARTY` code | [job_independent_review_club](../operations/job_independent_review_club.md) |
 | `job_inference_security_review` | Two-lane evidence-bound inference review over `FIRST_PARTY` packages (claim ledger, adjudication, scoring, decision audit) | [inference-security-review](inference-security-review.md) |
 | `job_source_only_judgment` | One blind verdict per finding (real, not real, can't tell) from its text and the target source alone; recorded for the report and the metrics, read by no other agent and by no decision | [job_source_only_judgment](../operations/job_source_only_judgment.md) |
+| `job_lean_formalization` | Finds Lean 4 projects in the target, builds them in a network-isolated container and records theorem coverage; not applicable when there are none | [job_lean_formalization](../operations/job_lean_formalization.md) |
+| `job_lean_finding_verification` | Tries to state each selected finding as a Lean 4 proof obligation, checks the proof in a container and records the outcome and any counterexample as evidence | [job_lean_finding_verification](../operations/job_lean_finding_verification.md) |
 | `job_final_publication_gate` | Deterministic, model-free gate: verifies completed review and engineering artifacts and classifies every finding package as publishable, verification backlog or withheld, with named limitations | [final-report](../operations/final-report.md) |
 | `job_poc_generation` | Default enabled for new configurations; reads completed review directly, writes immutable protected compile-only test/control functions and `/2` outcome/provenance before the gate | [poc-generation](../operations/poc-generation.md) |
 | `job_remediation_planning` | Confirmed-only inert exact patches, separate regression specifications and accounted manual/insufficient/capped outcomes | [remediation](../operations/remediation.md) |
@@ -202,6 +240,7 @@ job is named from that table's `name`. Fifty-two are `REVIEW_GRAPH` jobs, while
 | `job_final_report_publication` | Model-free report artifacts from the certified gate, including JSON/Markdown/HTML/PDF, compact visual `Candidate A`/`B`/`C` executive reports, and independently recorded PDF/SARIF export outcomes | [final-report](../operations/final-report.md) |
 | `job_openvex_export` | Default-enabled conservative OpenVEX statement export from the same immutable certified gate snapshot; no report fan-in or external publication | [openvex-export](openvex-export.md) |
 | `job_detailed_finding_report` | Default-enabled model-free per-defect visual report pairing each gate-publishable confirmed finding with deterministic `3a` (source taint flow), `3b` (call-fanout slice), and `3c` (function CFG) diagrams across JSON/Markdown/HTML/LaTeX/PDF | [job_detailed_finding_report](../operations/job_detailed_finding_report.md) |
+| `job_results_repository_push` | Off by default; pushes the selected reports of a finished run to a configured results repository, after every other report job | [job_results_repository_push](../operations/job_results_repository_push.md) |
 
 Each orchestrated graph launch also publishes an immutable run-level orchestration receipt. This
 keeps the current Dagster run linked to the application run even when every job is reused and the
@@ -306,7 +345,7 @@ its override table accepts only the configured language-build families: `native`
 CodeQL `execution_mode` defaults to `auto`; each of the fixed CodeQL language entries can override
 it with `build`, `source`, `auto`, or `disabled`. The checked-in configuration preserves verified
 behavior explicitly: C/C++, Go, Java/Kotlin, and C# use `build`, while JavaScript/TypeScript,
-Python, Rust, and Actions use `source`. The old per-language spellings normalize only at load time:
+Python, Ruby, Rust, and Actions use `source`. The old per-language spellings normalize only at load time:
 `manual` becomes `build` and `none` becomes `source`. The typed object and resolved configuration
 never retain the legacy spelling. A legacy `enabled` Boolean that conflicts with `disabled` is
 rejected rather than guessed.
@@ -415,16 +454,33 @@ code, build logic or packed content (archives, `.svg`, `.xpm`, `.xml`, `.json`, 
 files, `.obj`) are refused at load. Whether an excluded file is referenced as a build input is
 not checked here.
 
+### Settings of one host
+
+`data/local-exclusions.toml` on the review host is a small settings layer that is never committed.
+The stack passes its path in `APPSEC_REVIEW_EXCLUSIONS_FILE`, and each run records its hash among the
+configuration layers. It may set only `[exclusions]` and the job-level exclusion tables above,
+`[risk_exceptions]`, `[timeouts]`, and a fixed list of settings that depend on the host: the
+Windows build script, imported CodeQL databases, CodeQL time, memory and thread limits, code graph
+export limits, limits of some late jobs, the results repository, and the source folders the review
+skips. `local_exclusions_keys` in
+[`config/loader.py`](../../src/appsec_review/config/loader.py) is the authority; anything else is
+refused when the configuration is loaded. `scripts/host-limits.sh` is a separate tool: it proposes
+the container limits of the stack itself.
+
+`[risk_exceptions]` lists rules and findings the owner has accepted, optionally limited to paths and
+with an owner, reason and expiry date. The review skips leads of a listed rule, and the final and
+detailed reports leave listed findings out. See [risk exceptions](../operations/risk-exceptions.md).
+
 ### The inventory file bound
 
 ```toml
 [inventory]
-max_file_bytes = 12582912
+max_file_bytes = 67108864
 ```
 
 Intake and the catalog read a target file into the inventory only up to this size; a larger file
-is a named `file_too_large` gap and no later job sees it. The bound was a hard-coded 2 MiB until
-2026-11-11; 12 MiB admits large translation catalogues and changelogs. Without the table the
+is a named `file_too_large` gap and no later job sees it. The checked-in 64 MiB admits large
+translation catalogues, changelogs and generated sources. Without the table the
 bound is 2 MiB. Jobs that parse files keep their own, smaller per-file bounds (tree-sitter,
 prioritization, source-history line and symbol analysis), so a large admitted file can still be
 a named gap of those jobs.
@@ -507,11 +563,12 @@ integration and acceptance tests use the Dagster DAG.
 
 `appsec_review.inference.infer` is the only path from the application to a language model. A job
 builds a `ModelRequest` naming its configured provider and model and calls `infer`; the inference
-package resolves the provider to one transport function (`anthropic-api` or `claude-cli`). Jobs
+package resolves the provider to one transport function (`anthropic-api`, `claude-cli` or
+`copilot-sdk`). Jobs
 receive `infer` as a parameter from the registry and never import a provider module, an SDK, or a
 provider endpoint. A test fails if any module outside the inference package does.
 
-The two transports grant the model no tools:
+The three transports grant the model no tools:
 
 - `claude-cli` runs the operator-authenticated `claude` binary as `claude -p --output-format json
   --no-session-persistence --permission-mode bypassPermissions --model <model> --effort <reasoning>
@@ -521,6 +578,8 @@ The two transports grant the model no tools:
   enables extended thinking. The configured `reasoning` maps to a thinking budget of 1024 (`low`),
   2048 (`medium`, also the fallback), 4096 (`high`), or 6144 (`xhigh`) tokens, capped at
   `max_output_tokens - 1024` and never below 1024.
+- `copilot-sdk` uses a GitHub Copilot subscription through a dedicated operator login, in reused
+  worker processes.
 
 Every review graph starts with `job_model_connectivity`. Unlike semantic review jobs, the gate is
 always executed for each graph dispatch: an accepted handoff from an earlier attempt cannot satisfy
@@ -637,8 +696,13 @@ accepted dispatch, probe receipt, recipe, dependency files, source snapshot, and
 image before executing accepted argv in a fresh run-owned workspace. Native builds, Rust/Cargo, JVM Java/Kotlin
 projects, Go modules and
 workspaces, manifest-declared Node/JavaScript/TypeScript projects, and Linux-capable .NET SDK projects
-are implemented; Windows-only and .NET Framework units publish
-explicit platform gaps. Families without an executor publish a named unsupported gap. Build dependencies form topological layers, while unrelated units share the configured
+are implemented; a Windows-only or .NET Framework unit publishes an explicit platform gap, unless
+the host configures a build for it. Such a build runs in a native Windows container: either one
+`.vcxproj` through `windows_msvc`, or operator-written scripts for C/C++ and C# through
+`windows_build_script`, which `job_project_build` runs together with the CodeQL capture and
+language-build then accepts. The Windows engine is a second Docker daemon; a named Docker context
+must be a local socket or pipe, SSH, or TCP with certificates checked on both sides. See
+[Windows builds](../operations/windows-msvc-build.md) and [project build](../operations/project-build.md). Families without an executor publish a named unsupported gap. Build dependencies form topological layers, while unrelated units share the configured
 worker pool. Receipts bind command, compile-database, link, artifact, workspace-manifest, image,
 and checkpoint identities. The Go capture derives actual compiler/assembler/linker/cgo/package
 invocations from the toolchain trace and catalogs package relationships and build IDs.
@@ -696,7 +760,7 @@ sibling producers' shards, and CodeQL composes both.
 
 `job_codeql_analysis` is a separate cross-language consumer of the completed catalog,
 `BUILD_WORKSPACES`, `LANGUAGE_BUILD_RECEIPTS`, `ARTIFACT_CATALOG`, and C++ `Artifact` outputs. It
-owns C/C++, Go, Java/Kotlin, C#, JavaScript/TypeScript, Python, Rust, and GitHub Actions
+owns C/C++, Go, Java/Kotlin, C#, JavaScript/TypeScript, Python, Ruby, Rust, and GitHub Actions
 database/query/SARIF/graph-export production, publishes zero-copy `CODEQL_DATABASE` (`kind="dir"`,
 `appsec-review/codeql-database-dir/1`) clumps without `shutil.copytree` or
 `database_file_limit` / `database_bytes_limit`, and mounts `CODEQL_DATABASE` read-only
@@ -710,7 +774,7 @@ consumes ([`../operations/sanitizer-build.md`](../operations/sanitizer-build.md)
 
 `job_poc_generation` is now ordered before the single gate alongside the remediation/dossier
 producers, and remains transparent when disabled. It reads no target tree (the source copy is the run's accepted native build
-workspace, so it is not in `launch.TARGET_JOBS`), calls one model under the no-tools in-process loop, and compiles
+workspace, so it is registered with `TargetAccess.ACCEPTED_EVIDENCE`), calls one model under the no-tools in-process loop, and compiles
 but never links or runs what the model wrote. A direct dispatch of this one job is allowed while it is disabled
 (`cli.MANUAL_JOB_IDS`) ([`../operations/poc-generation.md`](../operations/poc-generation.md)).
 
@@ -789,7 +853,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `[global] binary_decompilation.output_file_bytes` | `2147483648` | coverage | positive integer; exact parser/cross-field bounds† |
 | `[global] binary_decompilation.pids_limit` | `1024` | execution | positive integer; exact parser/cross-field bounds† |
 | `[global] binary_decompilation.timeout_seconds` | `7200` | coverage | positive integer; exact parser/cross-field bounds† |
-| `[global] inventory.max_file_bytes` | `12582912` | coverage | positive integer; exact parser/cross-field bounds† |
+| `[global] inventory.max_file_bytes` | `67108864` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.model_preflight.timeout_seconds` | `120` | execution | 1..600 seconds |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_review_intake/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_review_package_assembly"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # review_package_assembly
@@ -639,15 +639,22 @@ The [handler](../../src/appsec_review/jobs/job_review_package_assembly/job.py) c
    assembling anything; unresolved identities or malformed membership fail rather than becoming
    fabricated empty packages.
 3. Emit one `finding_lead` package per admitted scanner lead and chunked `hunt` packages across
-   continuation partitions (`max_page_size = 100` in `appsec-review.toml`) so arbitrarily large
+   continuation partitions (`max_page_size = 20` in `appsec-review.toml`, accepted 1 to 100) so arbitrarily large
    first-party symbol and priority populations are partitioned cleanly rather than truncated.
+   For lead packages only functions in files that hold a lead are read, so memory does not grow with
+   the whole target. A route source file over 2 MiB, or one that is neither UTF-8 nor Windows-1252,
+   is skipped.
    Preserve high/critical and unknown-severity accounting, continuation links, original observations
    and source locations, attaching only matching metrics, build facts, safe commands, tags and
-   compiled-function context.
+   compiled-function context. When a package has more context records than its bound, the first
+   records are kept, `truncation.omitted_context` counts the rest and a `truncated` gap names the
+   numbers; the job goes on. More leads in one package than `max_findings_per_package`, more scopes
+   than `max_scopes` or more units in one scope than `max_units_per_scope` still fail the job.
 4. Emit one `document_hunt` package per accepted document-context fact. Keep its anchor and at
-   most 99 additional document records, with an explicit omission count and implementation-mapping
-   obligation. Document statements remain hypotheses.
-5. Validate package membership and schema (`appsec-review/review-package/7`) and write canonical
+   most `max_entry_points_per_package - 1` additional document records (199 as shipped), with an
+   explicit omission count and implementation-mapping obligation. Document statements remain hypotheses.
+5. Validate package membership and schema (`appsec-review/review-package/3`; the manifest is
+   `appsec-review/review-package-manifest/2`) and write canonical
    package JSON files plus `manifest.json` directly into
    `jobs/job_review_package_assembly/default/attempt_<NNNN>/out/review_packages/`
    (`ASSEMBLED_REVIEW_PACKAGES`).
@@ -694,6 +701,9 @@ directly into a typed `appsec-review/producer-gap/1` record (`producer_reported_
 | `security_tagging`: no accepted matching tag assignment | Routing context absent, not absence of security behavior. |
 | `compiled_analysis`: no accepted matching Clang function declaration | Native function context unavailable. |
 | `document_context`: inherited reasons, document grant bound, or route/boundary not mapped to a unique implementation component | Document evidence remains bounded and unmapped; not behavioral proof. |
+| `history_context`, `build_provenance`, `security_tagging`, `compiled_analysis`: `N of M context records exceeded the package bound` (state `truncated`) | The package holds the first records only: 10,000 metrics, `max_dependencies_per_package` commands, environments and artifacts, `max_guards_per_package` tags (a lead's own tags before its file's tags), `max_sinks_per_package` compiled functions. |
+
+Gaps that belong only to leads in code the source dispositions mark as not first-party are left out.
 
 These are coverage costs to reconcile with walk terms. Invalid manifest membership, altered files
 or unaccepted document anchors fail the attempt before `current` is updated instead of producing

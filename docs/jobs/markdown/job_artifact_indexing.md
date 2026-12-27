@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_artifact_indexing"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_artifact_indexing — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 3 steps / 5 tasks (max workers: `8`) |
 | **Accepted Inputs** | 7 artifacts (6 required, 1 optional) from 2 upstream producer(s) |
 | **Published Datasets** | 4 datasets (3 indexed, 1 artifact-only) |
-| **Downstream Consumers** | 18 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 19 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `artifacts` / `coverage`, `query_artifacts`, `query_dataset_inventory`, `query_precomputed`, `trace` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -72,7 +72,7 @@ flowchart LR
     DN9["job_owasp_control_assessment<br/>3 artifact(s)"]:::down
     DN10["job_poc_generation<br/>4 artifact(s)"]:::down
     DN11["job_profile_data<br/>4 artifact(s)"]:::down
-    DN_MORE["+6 more downstream jobs"]:::down
+    DN_MORE["+7 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -178,6 +178,8 @@ flowchart LR
    artifact's canonical workspace path, bytes, size and membership, including shared objects.
    A [Windows MSVC receipt](../../operations/windows-msvc-build.md) instead binds the exact verified x64 PE/PDB
    pair, private binlog, request and image; this is product evidence, not compiler-command evidence.
+   A Windows build-script receipt may publish artifacts only when it is `SUCCEEDED`; a receipt that
+   matches that contract only in part is an integrity failure.
    A partial Linux native receipt additionally needs exactly one proven, dispatch-bound enforcement
    record: every admitted native product's path/hash/role must occur in its closure manifest
    without a rejection. Rejected products cannot be republished as admitted artifacts.
@@ -190,7 +192,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.accepted_builds` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L1400`](../../../src/appsec_review/jobs/job_artifact_indexing/job.py#L1400) |
+| W0 | `load.accepted_builds` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L1408`](../../../src/appsec_review/jobs/job_artifact_indexing/job.py#L1408) |
 
 ### Step 2: `index` (3 tasks)
 
@@ -219,9 +221,9 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `index.catalogs` | **INDEX** | `1` / `application` | `load.accepted_builds` | In-process / undeclared (`T-147`) · [`job.py#L906`](../../../src/appsec_review/jobs/job_artifact_indexing/job.py#L906) |
-| W1 | `index.members` | **INDEX** | `1` / `application` | `load.accepted_builds` | In-process / undeclared (`T-147`) · [`job.py#L1155`](../../../src/appsec_review/jobs/job_artifact_indexing/job.py#L1155) |
-| W1 | `index.relationships` | **INDEX** | `1` / `application` | `load.accepted_builds` | In-process / undeclared (`T-147`) · [`job.py#L1293`](../../../src/appsec_review/jobs/job_artifact_indexing/job.py#L1293) |
+| W1 | `index.catalogs` | **INDEX** | `1` / `application` | `load.accepted_builds` | In-process / undeclared (`T-147`) · [`job.py#L914`](../../../src/appsec_review/jobs/job_artifact_indexing/job.py#L914) |
+| W1 | `index.members` | **INDEX** | `1` / `application` | `load.accepted_builds` | In-process / undeclared (`T-147`) · [`job.py#L1163`](../../../src/appsec_review/jobs/job_artifact_indexing/job.py#L1163) |
+| W1 | `index.relationships` | **INDEX** | `1` / `application` | `load.accepted_builds` | In-process / undeclared (`T-147`) · [`job.py#L1301`](../../../src/appsec_review/jobs/job_artifact_indexing/job.py#L1301) |
 
 ### Step 3: `acceptance` (1 task)
 
@@ -236,7 +238,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `index.catalogs`, `index.members`, `index.relationships` | In-process / undeclared (`T-147`) · [`job.py#L1466`](../../../src/appsec_review/jobs/job_artifact_indexing/job.py#L1466) |
+| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `index.catalogs`, `index.members`, `index.relationships` | In-process / undeclared (`T-147`) · [`job.py#L1474`](../../../src/appsec_review/jobs/job_artifact_indexing/job.py#L1474) |
 
 ---
 
@@ -273,7 +275,7 @@ flowchart LR
 | --- | --- |
 | `catalog_parser_identity` | `appsec-review/produced-artifact-catalog/1` |
 | `mapping_identity` | `appsec-review/receipt-workspace-mapping/1` |
-| `max_artifact_bytes` | `536870912` |
+| `max_artifact_bytes` | `4294967296` |
 | `max_artifacts` | `100000` |
 | `max_strings_per_artifact` | `8000` |
 | `max_symbols_per_artifact` | `20000` |

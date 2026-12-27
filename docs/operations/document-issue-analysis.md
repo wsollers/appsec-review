@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_document_issue_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Document issue analysis
 
@@ -13,13 +13,11 @@ and the Dagster `wave1_review` graph. Its single `analysis.map_and_adjudicate` u
 accepted package handoff and complete package set, then maps literal declared routes to
 hash-checked source registrations. Bounds are typed in `appsec-review.toml`.
 
-Read its accepted handoff at
-`runs/<run-id>/data/jobs/job_document_issue_analysis/latest.json`; follow the verified handoff
-artifact reference to `data/shared/objects/<exact-byte-sha256>`. The pointer is navigation, not
-evidence: verify the handoff and its pinned artifacts. New attempts record computation or reuse
-in `attempts/<attempt>/shared/document-issues/<computation-fingerprint>.json`, preserving the
-original producer and the consuming invocation separately. Legacy
-`data/document-issues/<content-sha256>/ledger.json` artifacts remain readable in place.
+Read its accepted output under
+`runs/<run-id>/jobs/job_document_issue_analysis/default/current/out/`: `document_issue_ledger/ledger.json`,
+`document_drift_issues/drift-issues.json` and `document_navigation/`. A later attempt with the same
+package set, settings and releases reuses the computed ledger after it checks the sources and the
+package set again; the `CHECKPOINT_REUSED` or `CHECKPOINT_MISSED` event says which happened.
 The ledger's internal `content_sha256` covers its JSON body without that field and is distinct
 from the object store's exact-byte SHA-256. The ledger keeps
 document evidence, source mapping, proof obligations, mapping ambiguity, and coverage gaps.
@@ -32,7 +30,7 @@ than creating a clean result.
 
 ## API declaration drift
 
-The same unit recomputes `data/document-issues/<attempt-id>/drift-issues.json` on every
+The same unit recomputes `document_drift_issues/drift-issues.json` on every
 attempt, including ledger-cache hits. This separate `appsec-review/document-drift-issue/1`
 artifact contains provisional navigation leads, not findings. Its receipt records
 `specs_parsed`, `handlers_scanned`, mismatch counts and named coverage gaps.
@@ -48,6 +46,7 @@ identities. Conflicting accepted hashes or changed bytes stop analysis.
 reads, including failed reads; document-only inputs cannot bypass it.
 `max_source_file_bytes` bounds each read. Parsing reuses the catalog's bounded
 composition/tokenization (64 nesting levels, 200,000 events/tokens per specification).
+Files are read as UTF-8, or as Windows-1252 when they are not UTF-8.
 Missing, oversized, undecodable, unsafe and truncated inputs, upstream catalog gaps,
 parse failures and unresolved references remain named gaps. References are never
 fetched and target code is never executed. A parse failure does not increment
@@ -77,11 +76,11 @@ The ledger and drift payloads remain artifact-only. A separate `document_navigat
 projects provisional mapping summaries and drift records into `precomputed/document-issues`,
 queryable through `query_doc_drift` and `query_precomputed(query_set="document_context")`.
 The producer publishes the shard, checkpoint and
-`data/document-issues/<attempt-id>/retrieval-manifest.json` with exact hashes. The manifest
+`document_navigation/retrieval-manifest.json` with exact hashes. The manifest
 inherits the analyzed input set; the existing attempt-manifest merger supplies it to inference
 after document analysis, without a new indexing/package-assembly dependency.
 
-`max_source_files` also bounds projected records; the existing fact contract bounds each
+`max_issue_records` bounds projected records; the existing fact contract bounds each
 record's evidence references to 32. Truncation is named, not clean coverage. Records retain
 source/document identities, source-shard/file hashes, original payload hashes and analyzed
 manifest identity. Consumers retain actual admitted-shard read receipts. A changed shard or
@@ -101,13 +100,13 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.max_documents` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_excerpt_chars` | `280` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_findings_per_document` | `40` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_links_per_document` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_paragraph_chars` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_comment_bytes` | `32768` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_comments_per_file` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_issue_records` | `500000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_prose_bytes` | `32768` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_prose_records` | `500000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_source_file_bytes` | `1048576` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_source_files` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_source_files` | `500000` | coverage | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_document_issue_analysis/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_build_environment_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_build_environment_analysis — Visual Architecture & Dataflow Dossier
@@ -143,8 +143,8 @@ flowchart LR
    It resolves declared `catalog_documents` `Artifact` paths from
    `jobs/job_target_catalog/*/current/out/catalog_documents/` (`ctx.inputs(...)` /
    `ctx.read_json_inputs(...)`) and validates catalog/child hashes, path containment, schemas and
-   source agreement. Catalog and partition ceilings remain 32 MiB; other child documents remain
-   16 MiB. This is bounded `Artifact` reader verification, not a grant to read target artifact payloads.
+   source agreement. The reader accepts up to 512 MiB for the catalog and for each of its child
+   documents. This is bounded `Artifact` reader verification, not a grant to read target artifact payloads.
 3. Traverse only bounded literal source references to accepted script paths: shell `source`/`.`
    are case-sensitive; batch `call`/`@call` are case-insensitive. Unsupported cross-dialect
    commands produce statement gaps, not source edges. Enforce

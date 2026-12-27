@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_evidence_collection"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # evidence_collection
@@ -94,9 +94,10 @@ the totals or become evidence of complete coverage.
 
 The runner's compact `<16 KB` `status.json` (`appsec-review/instance-status/1`) deliberately omits
 domain fields such as corroboration, telemetry and scanner dispositions. Prioritization and
-review-data indexing resolve the published `evidence_collection_summary` and corroboration
-`Artifact`s directly via `Job.consumes` from `jobs/job_evidence_collection/*/current/out/`. Its
-domain document points to the hash-pinned corroboration payload, whose source spans are under
+review-data indexing resolve the published `static_tool_evidence` and `corroborated_sast_evidence`
+`Artifact`s directly via `Job.consumes` from `jobs/job_evidence_collection/*/current/out/`. The
+domain document `static_tool_evidence/handoff.json` (`appsec-review/evidence-collection-handoff/1`)
+points to the hash-pinned corroboration payload, whose source spans are under
 `cluster.location`; changed, foreign-target or unbound artifacts fail closed.
 
 Prioritization preserves ordinary observation-shard fallback when corroboration is absent. Scanner
@@ -416,7 +417,9 @@ Shared consumption and provenance rules live in
 1. Select accepted catalog binary inputs for blint. This is not the post-build artifact-scanning
    lane and does not infer a binary from source-only availability.
 2. Run blint, assemble its bounded report and retain supported native `findings.json` selectors.
-   Missing report, assembly failure, byte limits and truncation prevent complete evidence.
+   Missing report, assembly failure, byte limits and truncation prevent complete evidence. When the
+   metadata report of one binary is over the size limit, only that binary loses its hardening
+   properties: a gap names it and its size, and the results of the other binaries are kept.
 3. Normalize reported checks and publish their scanner provenance, not a source-level or
    exploitability claim.
 
@@ -426,8 +429,9 @@ Shared consumption and provenance rules live in
    and skipped-input accounting inside `jobs/job_evidence_collection/default/attempt_<NNNN>/out/`.
 2. Independently compare catalog languages with declared source-analyzer support; publish bounded
    unsupported-path detail and full unsupported counts.
-3. Write `evidence-collection-summary.json` (`out/evidence_collection_summary/`) and
-   `sast_corroboration` (`out/sast_corroboration/`), stream canonical `appsec-review/producer-gap/1`
+3. Write `handoff.json` and the combined index manifest (`out/static_tool_evidence/`) and
+   `corroborated-sast-evidence.json` (`out/corroborated_sast_evidence/`), stream canonical
+   `appsec-review/producer-gap/1`
    records to `gaps.jsonl`, write `<16 KB` `status.json` (`appsec-review/instance-status/1`) with
    tool dispositions, reasons and an empty security-findings list (item count is normalized records
    across tools, not confirmed findings), seal `attempt_<NNNN>/` read-only (`chmod a-w`), and
@@ -449,8 +453,8 @@ flowchart LR
   syft --> envelope
   matching --> envelope
   osv --> envelope
-  envelope --> shards["normalize verification + out/<tool>_observations/ shards"]
-  shards --> publish["evidence_publication -> out/{evidence_collection_summary,sast_corroboration}/"]
+  envelope --> shards["normalize verification + out/static_tool_observations/ shards"]
+  shards --> publish["evidence_publication -> out/{static_tool_evidence,corroborated_sast_evidence}/"]
   publish --> current["chmod a-w + atomic current -> attempt_<NNNN>"]
   select -. "unselected / unsupported / disabled" .-> gaps["dispositions + streaming gaps.jsonl"]
   scans -. "failed / malformed / truncated" .-> gaps

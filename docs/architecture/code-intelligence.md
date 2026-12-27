@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_binary_evidence_indexing", "job_cbmc_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_svf_alias_analysis", "job_tree_sitter_ast"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Code intelligence
 
@@ -75,7 +75,11 @@ into vendored code resolve, while query results in non-`first_party` files are c
 `excluded_results` instead of published. Failed-query SARIF can be retained as
 incomplete diagnostic evidence without producing successful observations; zero observations is
 explicitly not a clean classification. Manual database creation uses admitted replay/environment
-identities rather than inventing a build command.
+identities rather than inventing a build command. Captured and buildless scopes run in the Linux
+CodeQL image, or in a Windows container that the operator configures in
+`[jobs.job_codeql_analysis.settings.windows_analysis]`. When `job_project_build` runs a declared
+Windows build script, the same execution also produces the captured database that this job analyses
+(see [build execution](build-environments-and-execution-capture.md#windows-build-scripts-and-container-hosts)).
 
 The [graph producer](../../src/appsec_review/jobs/job_code_graph_index/job.py) reads accepted exports,
 normalizes them with the graph catalog (`appsec-review/graph-catalog/1` revision 4, classifying
@@ -103,8 +107,9 @@ Disagreement can remove direct eligibility; incomplete sources do not refute an 
 fact. Seeded mode records seeds, unresolved selections, depth/frontier bounds and omitted extent.
 No-seed execution is not whole-program fallback, and a seeded neighborhood is not complete coverage.
 
-[`job_cbmc_analysis`](cbmc-bounded-analysis.md) runs after the accepted native/scanner producers
-and before review indexing. It compiles original accepted source to GOTO, maps seeds to the
+[`job_cbmc_analysis`](cbmc-bounded-analysis.md) is off in the checked-in recipe
+(`settings.enabled = false`). When an operator turns it on, it runs after the accepted
+native/scanner producers and before review indexing. It compiles original accepted source to GOTO, maps seeds to the
 engine's function identifiers, and applies explicit safety/unwinding checks within central budgets.
 Its `review_signal` records are indirect context, not another scanner lead or a commissioned
 semantic proof. Review packages join by exact seed identities and source hashes; raw solver output

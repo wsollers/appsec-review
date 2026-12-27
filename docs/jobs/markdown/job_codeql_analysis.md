@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_codeql_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_codeql_analysis — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 3 steps / 3 tasks (max workers: `2`) |
 | **Accepted Inputs** | 50 artifacts (26 required, 24 optional) from 10 upstream producer(s) |
 | **Published Datasets** | 6 datasets (1 indexed, 5 artifact-only) |
-| **Downstream Consumers** | 16 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 17 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `observations` / `coverage`, `query_codeql`, `query_dataset_inventory`, `query_hotspots` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -35,8 +35,9 @@ configured query profiles, retain native SARIF observations and optionally expor
 facts. Scanner results are review inputs, not confirmed vulnerabilities. Zero observations,
 unavailable extractors and disabled or seed-limited exports do not establish clean or complete
 target coverage.
-An accepted [Windows MSVC build](../../operations/windows-msvc-build.md) is not a commissioned Windows
-CodeQL extractor. The planner records the gap instead of attempting Linux replay.
+A CodeQL database that a [Windows build script](../../operations/job_project_build.md#windows-build-script-declarations-and-imported-codeql-runs)
+captured is imported and analyzed like any other. An accepted [Windows MSVC build](../../operations/windows-msvc-build.md)
+without such a database is not: the planner records the gap instead of attempting Linux replay.
 
 ---
 
@@ -83,7 +84,7 @@ flowchart LR
     DN9["job_poc_generation<br/>4 artifact(s)"]:::down
     DN10["job_remediation_planning<br/>4 artifact(s)"]:::down
     DN11["job_review_data_indexing<br/>6 artifact(s)"]:::down
-    DN_MORE["+4 more downstream jobs"]:::down
+    DN_MORE["+5 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -195,9 +196,12 @@ flowchart LR
    approved image builder produces an empty inventory with a reason; any other runtime failure, or
    an invalid capability/asset identity, fails the job.
 3. Build scopes from accepted source, materialized build environments (`SUCCEEDED` or
-   `COMPLETED_WITH_GAPS` build receipts carrying a `build_workspaces` or `windows_msvc_replay`
-   clump and replayable command set, propagating build gaps into the planned scope) and exact
-   replayable commands according to language processing modes. Preserve failed or non-applicable
+   `COMPLETED_WITH_GAPS` build receipts with a replayable command set, propagating build gaps into the
+   planned scope) and exact replayable commands according to language processing modes. Add one
+   `imported` scope for each finished database: those captured by accepted Windows build scripts, and
+   those the operator lists in `settings.external_databases` (which win when both use the same `id`).
+   A Windows build that such a database covers is not applicable; one without gives the gap
+   `Windows MSVC CodeQL extraction is not commissioned`. Preserve failed or non-applicable
    sibling builds, unsupported inputs, missing prerequisites/extractors and policy-disabled
    languages as decisions or reasons. Do not silently substitute autobuild for a missing manual
    replay contract.
@@ -208,7 +212,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `plan.inventory` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L2165`](../../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2165) |
+| W0 | `plan.inventory` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L2919`](../../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2919) |
 
 ### Step 2: `execution` (1 task)
 
@@ -216,6 +220,10 @@ flowchart LR
    import (`out/codeql_predecessor_import/`) before local execution. Reserve bounded
    CPU/memory/staging resources per action. The ready scheduler can advance one scope's
    queries/normalization/export without waiting for every other database.
+   Up to `settings.concurrency` actions run at once. With
+   [`settings.windows_analysis`](../../operations/codeql-analysis.md#windows-analysis-container) enabled, imported
+   databases and scopes without a build run in a Windows container; replayed Linux builds stay on the
+   Linux image.
 2. For each database (`scope_instance = sanitize_instance_slug(scope.scope_id)`), resolve the scope
    runtime and materialize the finalized database directly as the zero-copy `CODEQL_DATABASE`
    directory clump (`codeql_database`, `kind="dir"`) under
@@ -223,17 +231,17 @@ flowchart LR
    ([T-5275](../../TODO.md)). Arbitrary `database_file_limit` and `database_bytes_limit` caps and full
    per-file SHA-256 walks over internal database files are retired so multi-gigabyte AAA C++, C#,
    and Java databases are never rejected for size or hashed file-by-file. Timeout/nonzero exit
-   yields failed database evidence.
+   yields failed database evidence. Creating a database clears that scope's folder first. The files in
+   the finished database are then compared with the files the scope should hold (`source_coverage`):
+   some missing is a gap, all missing fails the scope.
 3. For each query profile, skip with a named reason if database creation failed. Otherwise mount
    the finalized `CODEQL_DATABASE` directory clump (`db_dir`) read-only into the per-action
    scratch container via `database_source=db_dir` (`database_storage="readonly-clump-bind"`, zero
-   `shutil.copytree` duplication), select the exact pack/suite, and retain execution plus bounded
-   SARIF. Only rules at or above `minimum_codeql_query_level` (`HIGH` when the key is absent) and not on
-   the curated list run; `query_selection` names the others as a policy, not a gap
-   ([CodeQL rule triage](../../operations/codeql-rule-triage.md)).
-   SARIF over the size or result limit is reduced by an equal share per rule, with exact
-   dropped counts in `sarif_reduction` and a `sarif_reduced` gap; CodeQL's own file is kept. A set
-   stopped by a stuck query keeps its finished queries, with a `queries_unfinished` gap naming the rest.
+   `shutil.copytree` duplication), select the exact pack/suite, narrow it to the rules rated at or above
+   `minimum_codeql_query_level` (`HIGH`; recorded as `query_selection`), and retain execution plus bounded
+   SARIF. A set that stalls or nears its time limit keeps the finished queries and names the rest in a
+   `queries_unfinished` gap. SARIF over the size or result limit is reduced by an equal share per rule, with exact
+   dropped counts in `sarif_reduction` and a `sarif_reduced` gap; CodeQL's own file is kept.
    Invalid/missing SARIF is failure; failed bounded SARIF may be retained as incomplete native
    output, never successful observations.
 4. Normalize successful SARIF into observations, exact native-result selectors, source entities and
@@ -253,16 +261,14 @@ flowchart LR
    staged export pack and seeds, initialize the shared compile-cache volume under a per-volume lock
    (`out/codeql_cache_initialization/`, `codeql_cache_initialization`,
    `appsec-review/codeql-cache-initialization/1`), compile the custom pack through the bounded path
-   and execute exports with row/byte bounds. A seeded neighborhood over 25,000 functions is exported
-   at a smaller depth with a `seed_depth_reduced` gap. If one step is still too large, seed
-   lines that match over 100 functions are left out with a `broad_seeds_left_out` gap.
+   and execute exports with row/byte bounds.
 6. Require export schema/columns/source identities and seeded reports; retain truncation and
    unresolved seeds. Failed compile/export/output validation yields failed export coverage.
    Publish `graph-exports.json` and exported tables under `out/codeql_graph_export/`.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `execution.scopes` | **DET** | `1` / `application` | `plan.inventory` | In-process / undeclared (`T-147`) · [`job.py#L2255`](../../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2255) |
+| W1 | `execution.scopes` | **DET** | `1` / `application` | `plan.inventory` | In-process / undeclared (`T-147`) · [`job.py#L3048`](../../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3048) |
 
 ### Step 3: `acceptance` (1 task)
 
@@ -279,7 +285,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `execution.scopes` | In-process / undeclared (`T-147`) · [`job.py#L2428`](../../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2428) |
+| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `execution.scopes` | In-process / undeclared (`T-147`) · [`job.py#L3228`](../../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3228) |
 
 ---
 
@@ -363,7 +369,7 @@ flowchart LR
 | `cli_sha256` | `5c905275695b4efcaa02ea380f6e60b01310fa3dff0fa8c442bf0638bb46055a` |
 | `commit` | `b47b3e59262c95aff4eeb84ac72d09e25a9c37e9` |
 | `concurrency` | `4` |
-| `database_timeout_seconds` | `1800` |
+| `database_timeout_seconds` | `7200` |
 | `enabled` | `true` |
 | `execution_mode` | `auto` |
 | `export_queries` | `{11 keys}` |
@@ -373,14 +379,14 @@ flowchart LR
 | `max_paths` | `4` |
 | `output_bytes` | `8388608` |
 | `preinstalled_undeclared` | `derive` |
-| `query_timeout_seconds` | `1800` |
-| `ram_mb` | `4096` |
+| `query_timeout_seconds` | `14400` |
+| `ram_mb` | `8192` |
 | `result_limit` | `100000` |
 | `retention` | `run-owned` |
 | `runtime_user` | `10001:10001` |
 | `sarif_bytes_limit` | `268435456` |
 | `source_image_tag` | `audit-codeql:custom-2.27.0` |
-| `threads` | `2` |
+| `threads` | `4` |
 | `version` | `2.27.0` |
 
 ### Epistemic Gaps & Fail Gates
@@ -393,13 +399,14 @@ normally non-retryable, not advisory classification.
   exact replay command set, Rust manifest/lock prerequisites, missing extractor, unsupported source
   languages and Swift policy/coverage limitations. Processing reason codes are not canonical
   producer-gap codes.
-- Tooling failure: runtime/image preparation, admission timeout, database/query/export operational
+- Tooling failure: no approved image builder, admission timeout, database/query/export operational
   exception or timeout/nonzero exit, custom-pack compilation failure and invalid bounded
   SARIF/export output. Query/export skips retain the failed database cause. Arbitrary
   `database_file_limit` and `database_bytes_limit` caps are retired under [T-5275](../../TODO.md).
 - Coverage missing: zero observations, missing verified query execution receipt, unresolved source
-  locations/flow spans, `sarif_reduced` results, SARIF normalization bounds, export row/byte truncation and unresolved or
-  bounded seeds. Disabled/no-pack export has a reason but no source gap array; downstream graph
+  locations/flow spans, source files missing from a database or from a query's results,
+  `queries_unfinished`, `sarif_reduced` results, SARIF normalization bounds, export row/byte truncation
+  and unresolved or bounded seeds. Disabled/no-pack export has a reason but no source gap array; downstream graph
   indexing still treats it as unavailable.
 - Accepted snapshot, asset lock, or exact replay/workspace hash mismatch raises
   `FrameworkIntegrityError`. Execution-safety can stop before fallback publication. Never turn

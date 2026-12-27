@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_target_analysis_plan"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # target_analysis_plan
@@ -214,8 +214,10 @@ the [topology architecture](../architecture/build-topology-and-iterations.md) ow
    (`summary_max_items = 10000`, `summary_max_bytes = 4194304`, `summary_sample_per_prefix = 100`).
 4. Write `catalog-summary.json` under `ANALYSIS_PLAN_DOCUMENTS` (`out/analysis_plan_documents/`)
    and record a truncation reason if the summary was bounded. The summary is model context, not a
-   replacement for full catalog descriptor authority. Trim illustrative context before descriptor
-   documents; never drop required build-unit identities to fit.
+   replacement for full catalog descriptor authority. To meet the byte limit, trim build-unit detail
+   first (embedded unit copies, the largest descriptor documents, build-point lists), then
+   illustrative records. The item limit trims illustrative records. Never drop required build-unit
+   identities to fit.
 
 ### `analysis_decisions`
 
@@ -231,7 +233,8 @@ the [topology architecture](../architecture/build-topology-and-iterations.md) ow
 4. Otherwise partition non-Unity units by family, build system, and required image profile;
    enforce AAA-scale scope/unit bounds (`feedback.max_scopes = 20000`,
    `feedback.units_per_scope = 2048`) and recursively bisect oversized multi-unit requests. An
-   oversized singleton gets a bounded-feedback gap, not a larger allowance.
+   oversized singleton first sheds detail from the model's copy; if it still does not fit it gets a
+   bounded-feedback gap, not a larger allowance.
 5. Assemble hash-pinned guidance and closed allowlists. Run `bounded_feedback` with one shared
    per-scope call/deadline/byte budget for initial responses, repairs, and evidence rounds.
    `need_evidence` may request only allowed inventory paths and exact raw hashes: selected
@@ -245,8 +248,10 @@ the [topology architecture](../architecture/build-topology-and-iterations.md) ow
    consume bounded repair opportunities rather than escaping as incidental Python type errors.
 7. Persist validated proposals to `PLANNING_FEEDBACK_CACHE` (`out/planning_feedback_cache/`,
    `appsec-review/target-analysis-proposal/3`) only when complete without abstentions. Recognized
-   response/provider/timeout failures consume the finite budget and yield named exhaustion;
-   unexpected application/integrity errors propagate.
+   response/provider/timeout failures consume the finite budget and yield named exhaustion. A group
+   whose model call fails outright yields `planning_group_failed`, and other groups' accepted recipes
+   are kept. A Copilot routing error, an active cancellation and unexpected application/integrity
+   errors propagate.
 
 ### `plan_acceptance`
 
@@ -288,14 +293,14 @@ Unit gap strings are streamed as `appsec-review/producer-gap/1` records to `gaps
 
 | Where | Causes retained in the plan or unit |
 | --- | --- |
-| Summary/deterministic rules | Summary truncation, inherited catalog omissions, disabled Swift, unavailable/stale history context, missing recognized build systems or compile databases, and the distinction between descriptor targets and compiled link outputs. |
+| Summary/deterministic rules | Summary truncation, inherited catalog omissions, disabled Swift, unavailable/stale history context, partial history coverage (`source history: …`), missing recognized build systems or compile databases, and the distinction between descriptor targets and compiled link outputs. |
 | Environment/topology compilation | Partial/unavailable environment context; compiler-produced graph reasons for unsupported/unresolved ownership/products, cycles, dynamic declarations, and incomplete dependency discovery. |
-| Ambiguity resolution | Disabled/unavailable model, omitted bounded scopes, explicit model abstentions, and bounded-feedback exhaustion. |
-| `bounded_feedback` | Internal deadline, request/response byte bounds, call/evidence-round exhaustion, timeout/provider/output/schema errors, sensitive output rejection, invalid/out-of-scope/hash-mismatched evidence requests, repeated requests, document/additive byte bounds, unsupported encoding, and sensitive evidence withheld. |
+| Ambiguity resolution | Disabled/unavailable model, omitted bounded scopes, explicit model abstentions, bounded-feedback exhaustion, and a group whose model call failed (`planning_group_failed`). |
+| `bounded_feedback` | Internal deadline, request/response byte bounds, a prompt still too long after three reductions (`model_token_cap`), call/evidence-round exhaustion, timeout/provider/output/schema errors, sensitive output rejection, invalid/out-of-scope/hash-mismatched evidence requests, repeated requests, document/additive byte bounds, unsupported encoding, and sensitive evidence withheld. |
 
 Malformed cache data, changed upstream evidence, escaped paths, invalid mandatory coverage, or a
 graph that fails reproduction raises before `current` moves instead of becoming a safe fallback.
-Unexpected provider/application errors and external cancellation are not a successful bounded
+Unexpected errors other than a failed group call, and external cancellation, are not a successful bounded
 exhaustion. A walk must establish every cause against source and its approved expected-gaps list;
 deterministic unknowns still have a review cost. See
 [job interchange](../architecture/job-interchange.md).

@@ -4,7 +4,7 @@ kind: "task"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_change_context_analysis", "job_inference_security_review", "job_profile_data", "job_review_data_indexing", "job_review_prioritization", "job_source_history_analysis", "job_test_coverage"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Task plan T-171: Rewire change context test coverage and profile data into review prioritization
 

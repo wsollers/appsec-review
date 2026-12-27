@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_independent_review_club"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Independent Review Club operations
 
@@ -22,11 +22,11 @@ complete telemetry and metrics catalog.
 setting with closed table schemas and explicit integer/enum bounds. Team counts and budgets are
 explicit configuration fields, never inferred from model names.
 
-| Setting path under `[jobs.job_independent_review_club.settings]` | Type / units | Parser bounds | Base / `prod` / `wsollers1-dev` | All nine `copilot-*` profiles | Notes |
+| Setting path under `[jobs.job_independent_review_club.settings]` | Type / units | Parser bounds | Base / `prod` / `wsollers1-dev` | `copilot-*` profiles | Notes |
 | --- | --- | --- | --- | --- | --- |
 | `enabled` | `bool` | `true` / `false` | `true` (`false` in `fast-triage`) | `true` (`false` in `copilot-fast-triage`) | Controls scheduling in `wave1_review` and direct `start` / `resume` |
 | `sast_blind` | `bool` | must be `true` | `true` | `true` | Fails closed (`ValueError`) if set to `false` |
-| `teams` | `"auto"` or `int` (teams) | `"auto"`, `1..16` | `2` (`9` logical participants) | `6` (`25` participants) in `copilot-prod-neon` & `copilot-prod-hybrid`; `4` (`17` participants) in the eight single-family/legacy `copilot-*` profiles | `logical_participants = managers_per_club + teams * (leads_per_team + reviewers_per_team + blue_per_team)` |
+| `teams` | `"auto"` or `int` (teams) | `"auto"`, `1..16` | `2` (`9` logical participants) | `6` (`25` participants) in `copilot-prod-neon`, `copilot-prod-neon-hydrogen`, `copilot-prod-neon-no-build`, `copilot-prod-hybrid` and `copilot-prod-opus-5.6`; `"auto"` in `copilot-dev`; `4` (`17` participants) in the others | `logical_participants = managers_per_club + teams * (leads_per_team + reviewers_per_team + blue_per_team)` |
 | `team_composition.leads_per_team` | `int` | `1..1` | `1` | `1` | Fixed 1 `club_team_lead` per team (Turn-0 `select_and_frame_area` routes to `models.astra` when configured) |
 | `team_composition.reviewers_per_team` | `int` | `2..2` | `2` | `2` | Fixed 1 `club_outside_in_reviewer` + 1 `club_inside_out_reviewer` |
 | `team_composition.blue_per_team` | `int` | `1..1` | `1` | `1` | Fixed 1 `club_blue_challenger` per team (no veto) |
@@ -93,7 +93,8 @@ Configuring a profile, registering a CLI command, or enabling `job_independent_r
 delivered evidence to a worker. Always verify
 `runs/<run-id>/jobs/job_independent_review_club/default/current/status.json`
 (`appsec-review/instance-status/1`), `current/gaps.jsonl`, and `current/out/` artifacts
-(`club_handoff`, `cohort_accounting`, `club_metrics`, and `club_timeline`).
+(`club_accounting_and_metrics/` with `independent-review-club-handoff.json`, `accounting.json` and
+`metrics.json`, and `club_operator_timeline/timeline.json`).
 
 ### 1. Full-graph execution (Dagster `wave1_review` and direct CLI)
 

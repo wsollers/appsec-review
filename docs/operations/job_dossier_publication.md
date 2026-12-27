@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_dossier_publication"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # dossier_publication
@@ -770,14 +770,18 @@ The [handler](../../src/appsec_review/jobs/job_dossier_publication/job.py),
    and projection, requiring exact claim, finding-package and content-hash identities.
 2. Explicitly opt into the decision-audit reader over the consumed decision-audit artifact. Verify
    its complete bundle and original scanner/control source permissions, retaining actual read pins
-   in the snapshot. `when_output_declared` admits historical declaration absence, not undeclared
-   reads or present schema/authority mismatches.
+   in the snapshot. A review from before the audit existed is read as `legacy_unrecorded`; undeclared
+   reads and present schema/authority mismatches still fail.
 3. Load optional consumed `job_poc_generation`, `job_remediation_planning` and
    `job_remediation_validation` summaries from `jobs/<upstream>/*/current/out/`. Verify their
    review binding, item/gap counts, nested references and nonexecution assurance; validation must
    name the planning summary. Require remediation attachments to concern confirmed findings. Read
    the bounded, hash-bound exact-edit `patch` reference when present and validate its existing
    schema. Do not look for nonexistent `proposed_patch` or `unified_diff` plan fields.
+   Load the consumed [`job_lean_finding_verification`](job_lean_finding_verification.md) results the
+   same way. A result is used only when its claim and finding package (id and hash) are the dossier's
+   own. It adds one Lean section with the verdict, proof strength, source correspondence, axioms and any
+   counterexample. It never changes the finding's state or score.
 4. Bind the review's source manifest and attack-chain manifest. Write the attempt-owned input
    snapshot inside `jobs/job_dossier_publication/default/attempt_<NNNN>/`; malformed or changed
    accepted evidence fails the unit.

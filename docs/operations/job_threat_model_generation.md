@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_threat_model_generation"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # threat_model_generation
@@ -322,7 +322,7 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
 ### `load`
 
 1. In `load.accepted_inputs`, verify the four reference-data catalogs (`interaction-catalog.json`,
-   `threat-templates.json`, `crosswalk.json`, `piece-taxonomy.json`) and require an authenticated
+   `threat-templates.json`, `threat-crosswalk.json`, `functional-pieces.json`) and require an authenticated
    evidence target snapshot. Record run/attempt/snapshot/reference/settings hashes in `origin`.
    Then check that every upstream relation points at a record some input holds. A missing target
    fails the step here, naming it, instead of failing publication at the end. This is why
@@ -384,7 +384,7 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
 3. Apply deterministic identity/merge and bound rules, retaining stronger evidence first and
    recording truncated populations instead of claiming a complete DFD.
 4. In `assembly.pieces`, partition the assembled model into bounded functional subsystem pieces
-   (such as authentication, API ingress, persistence, or build/CI) using `piece-taxonomy.json`,
+   (such as authentication, API ingress, persistence, or build/CI) using `functional-pieces.json`,
    component/tag signals, and `max_pieces = 64` / `min_piece_elements = 1` when
    `emit_piece_models = true`.
 
@@ -415,9 +415,9 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
 ### `publication`
 
 1. In `publication.render`, render overall and per-piece Markdown, Mermaid, Graphviz DOT,
-   deterministic SVG diagrams (`emit_svg`), Microsoft Threat Modeling Tool `.tm7` XML (`emit_tm7`),
-   Open Threat Model `otm.json` (`emit_otm`), and SARIF (`emit_sarif`) from validated records and
-   joined prior gaps. If a rendering or export bound is reached, record its `truncated` gap and
+   deterministic SVG diagrams (`emit_svg`, off by default), Microsoft Threat Modeling Tool `.tm7` XML
+   (`emit_tm7`), Open Threat Model `otm.json` (`emit_otm`), and SARIF (`emit_sarif`) from validated
+   records and joined prior gaps. The three exports cover the whole system, not single pieces. If a rendering or export bound is reached, record its `truncated` gap and
    rerender so views name it.
 2. In `publication.publish_handoff`, write `GENERATED_DFD` (`out/generated_dfd/`,
    `appsec-review/generated-dfd/1`), `GENERATED_THREAT_MODEL` (`out/generated_threat_model/`,

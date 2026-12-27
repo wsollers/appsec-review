@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "images and deployment"
 status: "current"
 jobs: ["job_cpp_compiled_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # native-cpp tool image
 
@@ -72,12 +72,12 @@ indexing the units that did replay.
 
 ## Build
 
-`native.py` is image-baked by `COPY native.py /opt/appsec/native.py`, not supplied by the
-Dagster application source mount. Its compiled-reuse repairs (T-5094/T-5095/T-5096) require an
-operator rebuild and the normal verified image identity/pin/release rollout before deployment.
-The source repair alone does not update an existing `1.0.0` image. No catalog/recipe version,
-asset hash or host pin was changed by that repair; the asset closure is unchanged. Rebuilding,
-pinning and live validation remain outstanding operator work, not results of offline unit tests.
+The image contains a copy of `native.py` (`COPY native.py /opt/appsec/native.py`), but
+`job_cpp_compiled_analysis` does not normally run it: the job copies `containers/tools/native-cpp/native.py`
+from the mounted checkout into the scratch directory and runs that copy with `/usr/bin/python3`. A change to
+`native.py` therefore reaches the job without an image rebuild, and it is part of the identity that decides
+whether earlier compiled results can be reused. The image's copy is used only when the checkout has no such
+file. A change to the Dockerfile or its packages still needs a rebuild and a refreshed host pin.
 
 Replay now uses each accepted normalized command's working directory. Whole-program AST replay
 does not guess a declaration filter from the source text; seeded filters remain explicit

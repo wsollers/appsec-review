@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_inference_security_review"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Telemetry and derived metrics
 
@@ -62,7 +62,7 @@ do not authorize recovery, mark work complete, or replace accepted outputs or in
 Lifecycle families are:
 
 - `RUN_*`, `GRAPH_*`, `JOB_*`, `STEP_*`, and `TASK_*` start and terminal events, including duration,
-  reuse, `REVALIDATED` (dispatch-time equivalent-upstream reuse), disposition, and
+  reuse, disposition, and
   `COMPLETED_WITH_GAPS` where applicable.
 - `TOOL_INVOCATION_STARTED/COMPLETED` for scanners and external tools, with immutable tool identity,
   retry, duration, result/gap counts, truncation, disposition, and error class.
@@ -74,8 +74,8 @@ Lifecycle families are:
   with
   provider/model/reasoning identities, guidance and request hashes, token/cache counts, duration,
   retry, status, and error class.
-  Registered model settings alone do not prove a call: project-build image repair retains a
-  dormant helper but the current job units do not invoke it. See
+  Registered model settings alone do not prove a call: project-build image repair runs only after a
+  failed first build of an isolated native unit. See
   [worker dispatch](worker-prompt-contracts.md#dispatch-inventory).
 - `MODEL_CYBER_FILTER_REJECTED` when any model provider rejects a dispatch under cybersecurity or
   content-policy filtering (`content_filter`, `policy_blocked`, or safety `refusal`). The central
@@ -108,8 +108,9 @@ Lifecycle families are:
 
 ## Interchange instrumentation
 
-The [interchange upgrade](job-interchange.md) adds `HANDOFF_VALIDATED` and `HANDOFF_REJECTED`
-alongside `HANDOFF_ACCEPTED`. Each event binds `handoff_reference`
+`HANDOFF_ACCEPTED`, `HANDOFF_VALIDATED` and `HANDOFF_REJECTED` come from the handoff files that jobs wrote
+before the [current interchange](job-interchange.md). The metrics still read them for older runs, but no job
+writes them any more, so a new run has no `handoffs` counts. Each event binds `handoff_reference`
 (`path`, `sha256`, `size_bytes`), `duration_ms`, `execution_status`, `admission_status`,
 `coverage_disposition`, `unit_count`, `gap_count`, and `retry_required`.
 A rejection may use a null handoff reference only when a safe diagnostic publication is unavailable.

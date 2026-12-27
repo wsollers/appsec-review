@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Testing architecture
 
@@ -48,16 +48,14 @@ line or exception reason is not evidence that the user authorized a heavier vali
 | Scratch and caches stay in `test/tmp/`; skips and slow cases are visible. | [scratch validation, timings and summary](../../tests/conftest.py), [fixed report](../../deploy/dagster/bin/ops_tests.py) | Path bounds and reporting are implemented. A named skip is a coverage gap, not a pass; reporting an over-10-second legacy case alone does not make it fail. The prohibition on hiding failures with `xfail` is procedural, **stated, not enforced as a blanket collection rejection** ([T-158](../TODO.md)). |
 | Accept each job only with inputs, independent comparison, canonical gaps and a saved baseline. | [walk charter, section 5](../processes/walk-charter.md#5-accepting-a-job-the-four-checks), [stepwise operator](../../deploy/dagster/bin/stepwise.py) | The operator supports framework checks and baseline custody, but does not independently establish the human/source comparison or the user's expected-gap decision. Automatic proof of all four checks is **stated, not enforced** ([T-158](../TODO.md)); the user-owned procedure remains mandatory. |
 
-`tests/test_time_budgets.py` still contains expectations that omit the unit budget key at this
-source boundary. The implementation and configured values above establish the current behavior;
-that test file is not cited here as a passing verification record. Its reconciliation is included
-in [T-158](../TODO.md). No integration, acceptance or live validation is implied by this document.
+`tests/test_time_budgets.py` checks the three configured defaults, including the unit budget. No
+integration, acceptance or live validation is implied by this document.
 
 ## Tiers
 
 | Tier | Location | Collected by bare `pytest` | Who runs it | May use |
 | --- | --- | --- | --- | --- |
-| Unit | `tests/unit/<job_id>/`, `tests/unit/<package>/`; helpers in `tests/shared/` | yes | anyone, on every change, smallest relevant selection | the job's own code and canned fixtures only: no real Docker, tools, models, network or Dagster; selected boundary guards in `tests/unit/conftest.py`, with the enforcement limits above; 10 s per test |
+| Unit | `tests/unit/<job_id>/`, `tests/unit/<package>/`; helpers in `tests/*_support.py` | yes | anyone, on every change, smallest relevant selection | the job's own code and canned fixtures only: no real Docker, tools, models, network or Dagster; selected boundary guards in `tests/unit/conftest.py`, with the enforcement limits above; 10 s per test |
 | Pre-walk legacy paths | `tests/test_*.py` and `tests/<area>/` outside the tier directories | yes, until T-113 moves each job | inspect and select narrowly; the path is not a unit-safety guarantee | inherited behavior may violate the forward contract; unit guards and the unit path budget do not apply automatically |
 | Integration | `tests/integration/<job_id>/` (older files directly under `tests/integration/`) | no; only when named explicitly with `--allow-heavy` | the user, on explicit request | Docker, tool images, target checkouts and models against fixtures; 300 s per test |
 | Acceptance | `tests/acceptance/<job_id>/`, driven by `scripts/run-tests.* --acceptance <profile>`; the former live tier (`tests/live/`, `tests/test_live_*.py`) folds in here as the walk reaches each job | no | the user, on explicit request | the Dagster stack, Docker, real models and targets: one job at a time, validated per job (the stepwise process); 1800 s per test for the former live files |
@@ -117,7 +115,7 @@ of its behavior, not exemptions from the forward contract.
 ### The `tests/unit/` tier
 
 `tests/unit/<job_id>/` holds the code-level tests of one job (`tests/unit/<package>/` for shared
-code, `tests/shared/` for helpers every tier may use). Everything under `tests/unit/` runs under
+code; helpers that every tier may use are the `tests/*_support.py` files). Everything under `tests/unit/` runs under
 `tests/unit/conftest.py`, which enforces these selected boundaries:
 
 - the `unit` time budget (`unit_time_budget_seconds`, 10 s for setup, call and teardown together)
@@ -218,8 +216,9 @@ These tiers are slower and depend on the host, but the same principles apply:
   declaration is a reviewed change. Module-scoped fixtures charge their setup to the module's first
   test, which is why the whole-review live modules declare 14400 s (not yet calibrated from the
   timing table). The check runs after each phase ends: it reports overruns, while a hung test is
-  stopped by its own internal timeouts. A cap is never raised to make a slow case pass. Unit tests
-  have no hard budget; their 10 s limit is enforced by the end-of-run slow-test list.
+  stopped by its own internal timeouts. A cap is never raised to make a slow case pass. Tests under
+  `tests/unit/` have the 10 s budget described above. Unit tests in the older paths directly under `tests/` have
+  no hard budget; the slow-test list at the end of the run shows those over 10 s.
 - **Deterministic selection and ids,** as for unit tests.
 - **Opt-in, named prerequisites.** A test that needs Docker, images, targets, models or a run id
   gates on an `APPSEC_*` variable or a probe and skips naming what is missing. A skip is reported as
@@ -241,7 +240,7 @@ content check -> explicit acceptance**.
 Record the owning checkout, exact commit, integration owner and authorized test/live scope.
 A session on a Windows host works in the WSL checkout over SSH, not through `wsl -e bash -c`:
 its first step is the connectivity check in [`ssh.md`](../operations/ssh.md#4-verify-before-a-session-relies-on-it)
-(`ssh wsl-<hostname> "cd <checkout> && git rev-parse --short HEAD"`). If it fails, stop and ask
+(`ssh wsl-ubuntu "cd <checkout> && git rev-parse --short HEAD"` on the main development host). If it fails, stop and ask
 the user to complete that page's setup; do not drive WSL through the Windows shell instead.
 Use that checkout's own environment; verify
 `.venv/bin/python -c "import appsec_review; print(appsec_review.__file__)"` resolves inside it.
@@ -371,15 +370,14 @@ Use the detailed [recovery and repair runbook](../operations/recovery-repair.md)
 
 | What changed | Correct next action |
 | --- | --- |
-| Compatible implementation only, same frozen inputs/contracts | Verify all workers stopped, integrate/reload, inspect a fresh repair plan, explicitly admit it, recover/rewind that exact plan, and replay the affected path with preserved-key comparisons |
+| Compatible implementation only, same frozen inputs/contracts | Verify all workers stopped, integrate/reload, read the plan (`appsec-review plan-resume` gives `RUN` or `REUSE` and the reasons for each job), then [restart the same run](../operations/recovery-repair.md#minimal-rerun-workflow) |
 | Target scope/fingerprint, frozen configuration or incompatible output contract | Preserve the old run and start a newly authorized fresh run; never patch frozen files to make repair admit |
 | Operator-only check/report code outside measured runtime inputs | Prove release identity unchanged, run focused operator tests and recheck the existing attempt; do not redispatch or reload merely to reevaluate evidence |
 | Missing deployment capability or uncertain worker/cleanup ownership | Keep acceptance blocked and obtain the required decision/proof; do not fabricate success, delete leases or weaken guards |
 
 `stepwise.py recover --app-run RUN` verifies stops; it does not cancel, admit or launch.
-After separate plan inspection/admission, `recover --app-run RUN --plan FILE` applies the admitted
-rewind. A stale plan cannot be reused after another measured source change. Required always-execute
-gate replays and dependency invalidation are recorded as policy decisions, not invented new faults.
+Its `--plan FILE` option and `stepwise.py rewind` need a plan from the older `admit-repair` command, which no
+longer exists. Jobs that always run, and jobs after a restarted one, run again by policy; that is not a new fault.
 The [job-pass checklist](../processes/job-pass-checklist.md) can require a fresh run even when a
 generic same-input repair would otherwise be possible.
 

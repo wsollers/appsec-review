@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_document_issue_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # document_issue_analysis
@@ -696,7 +696,9 @@ no custom retryability classification.
 | --- | --- |
 | `UNADJUDICATED_GAP` statement in the handler | Entire ledger, including an empty one: finding publication is not implemented in this path. This is a coverage cost, not a clean result. |
 | `accepted source index is unavailable` | No implementation mapping source. |
-| `source mapping truncated`, `source mapping skipped oversized file`, `source mapping skipped undecodable file` | Accepted source inventory or named path omitted by a bound/encoding limit. |
+| `source mapping truncated`, `source mapping skipped oversized file`, `source mapping skipped undecodable file` | Accepted source inventory or named path omitted by a bound/encoding limit. Files are read as UTF-8, or as Windows-1252 when they are not UTF-8. |
+| `document navigation projection truncated: N records beyond M` | The navigation shard holds at most `max_issue_records` records. The ledger and the drift file stay complete. |
+| `document issue gaps summarized: N additional unique gap(s) recorded in ledger and drift artifacts` | More than 2,000 unique gaps. The rest are in the ledger and drift files. |
 | `implementation mapping ambiguous; no behavior conclusion`, `implementation mapping unmapped; no behavior conclusion` | Document subject has multiple or no matching source routes. |
 | Inherited package `coverage_gaps` | Preserve their producer, scope, state and reason; only the unique-match premapping gap is superseded. |
 

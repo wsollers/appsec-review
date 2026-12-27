@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "code intelligence"
 status: "historical"
 jobs: ["job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_evidence_collection", "job_inference_security_review", "job_review_data_indexing", "job_review_prioritization", "job_security_tagging", "job_svf_alias_analysis", "job_tree_sitter_ast"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Code-graph precomputation for direct review evidence
 
@@ -1510,12 +1510,13 @@ falls back to call depth and carries a named gap. See
 
 - Measured seeded versus whole-program wall time on a 20k-100k LOC project (calibration database
   only so far).
-- One batched `run-queries` over all seven queries instead of serial runs.
+- Done: the export runs all its queries in one batch and falls back to single queries when the batch
+  fails (`src/appsec_review/jobs/job_codeql_analysis/batch_export.py`).
 - Running `query-packs --warm` automatically from image rebuild. The compile itself is already a
   separate cached `compile` action, and `containers/build.py query-packs --warm` precompiles it
   into the payload-keyed cache volume.
-- Java/Kotlin, JavaScript/TypeScript and Python packs would reuse the same two external
-  predicates.
+- Done: the Java/Kotlin, JavaScript/TypeScript and Python packs of section 8 use the same two
+  external predicates.
 - Seeded Clang producers: container-level measurements, source-level `clang::CFG`, a bounded CPG
   export and the remaining workflow consumers (`docs/TODO.md`, "Measure and extend seeded Clang
   neighborhoods").

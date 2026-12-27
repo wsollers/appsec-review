@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_security_tagging"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # security_tagging
@@ -793,7 +793,7 @@ See the [handler](../../src/appsec_review/jobs/job_security_tagging/job.py),
 ### `collection`
 
 1. In `collection.source_facts`, stream catalog language/path facts and eligible graph entry/sink
-   facts in bounded shard chunks (`max_entities_per_shard = 50000`) across the AAA-scale corpus.
+   facts in bounded shard chunks (`max_entities_per_shard = 500000`) across the AAA-scale corpus.
    For invoked tags, verify graph schema, admissibility, mapped class, exact source span, and
    component ownership; reject or qualify nonresolving facts with named reasons. The
    [behavior leaves](../architecture/security-tag-taxonomy.md#behavior-leaves-what-the-code-does)
@@ -804,7 +804,7 @@ See the [handler](../../src/appsec_review/jobs/job_security_tagging/job.py),
    do not turn a scanner assertion into independent confirmation.
 3. In `collection.coverage_gaps`, turn noncomplete upstream coverage and missing required index
    families into reported gap tags. Merge duplicate assignment identities under the AAA-scale
-   assignment ceiling (`max_assignments = 2000000`) without corpus-dropping truncation; overflow
+   assignment ceiling (`max_assignments = 5000000`) without corpus-dropping truncation; overflow
    fails rather than silently dropping tags.
 
 For an upload/PII review, use the [catalog editing procedure](#edit-the-pii-and-upload-catalog)
@@ -824,7 +824,8 @@ is an input to a search term or an output of the classifier.
 1. In `collation.collate_facets`, classify cataloged source files under the resolved
    `source_dispositions` table (`[jobs.job_security_tagging.settings.collation]`), stream only
    hash-verified first-party source bytes within configured per-file (`max_source_bytes_per_file = 262144`)
-   and AAA-scale per-component (`max_files_per_component = 100000`) bounds, evaluate lexical/path,
+   and AAA-scale per-component (`max_files_per_component = 500000`) bounds, decode them as UTF-8 or
+   Windows-1252, evaluate lexical/path,
    tag-to-facet, and facet-to-facet rules across the closed `role`, `exposure`, `trust`,
    `mechanism`, `asset`, and `state` namespaces, roll up facets per component, derive `target:*`
    classes, and publish `collation.json` (`appsec-review/collation-pass/1`) and `facet-facts.json`
@@ -835,7 +836,8 @@ is an input to a search term or an output of the classifier.
    `unit-purpose-proposal/1` claims only when every `role`/`asset` value is in the pinned
    vocabulary, every claim cites a supplied `path:line` excerpt or deterministic assignment ID, and
    `purpose` is within 600 characters; rejected proposals or transport errors record a named gap
-   without altering deterministic facets.
+   without altering deterministic facets. When the provider refuses a request and fallback models
+   are configured, one of them answers, and the record names that model under `refusal_fallback`.
 
 ### `crosswalk`
 
@@ -912,7 +914,8 @@ tags; interpret canonical projection through [job interchange](../architecture/j
 
 | Source reason family | Scope and cost |
 | --- | --- |
-| Component, source-file, and observation bound messages | Named shard population reached its AAA-scale ceiling (`max_entities_per_shard = 50000`, `max_files_per_component = 100000`). |
+| Component, source-file, and observation bound messages | Named shard population reached its AAA-scale ceiling (`max_entities_per_shard = 500000`, `max_files_per_component = 500000`). |
+| `collation:source_unread:<path>: source is not decodable text` | The file is UTF-16 or other text that cannot be decoded, so it gets no facets. |
 | Disabled Swift and `language has no lang tag mapping` | Language facts are unsupported or policy-excluded. |
 | `graph-capability:missing_graph`, `producer_coverage`, `producer_fact_gap`, `entity_bound`, `missing_site_facts` | Graph capability coverage is incomplete or absent. |
 | `graph-capability:conflicting_fact`, `malformed_fact`, `ineligible_fact`, `unsupported_language`, `unmapped_class` | Named fact cannot supply an invoked tag. |
@@ -922,7 +925,7 @@ tags; interpret canonical projection through [job interchange](../architecture/j
 | `gap:catalog-fixture` and `<namespace>: <rollup_gap>` | Inspect fixture assignments and namespace rollup limitations; these views are not complete external taxonomy coverage. |
 
 Invalid taxonomy hashes, assignment basis/derivation errors, upstream shard drift, and assignment
-overflow (`max_assignments = 2000000`) fail the attempt before `current` moves, not advisory gaps.
+overflow (`max_assignments = 5000000`) fail the attempt before `current` moves, not advisory gaps.
 
 ## Acceptance
 

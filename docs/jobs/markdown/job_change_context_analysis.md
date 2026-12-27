@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_change_context_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_change_context_analysis — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 4 steps / 9 tasks (max workers: `1`) |
 | **Accepted Inputs** | 17 artifacts (11 required, 6 optional) from 3 upstream producer(s) |
 | **Published Datasets** | 4 datasets (1 indexed, 3 artifact-only) |
-| **Downstream Consumers** | 11 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 12 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `history` / `coverage`, `query_change_context`, `query_dataset_inventory`, `query_precomputed` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -72,6 +72,7 @@ flowchart LR
     DN8["job_review_package_assembly<br/>3 artifact(s)"]:::down
     DN9["job_review_prioritization<br/>2 artifact(s)"]:::down
     DN10["job_security_tagging<br/>4 artifact(s)"]:::down
+    DN11["job_source_only_judgment<br/>3 artifact(s)"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -87,6 +88,7 @@ flowchart LR
   SEAL --> DN8
   SEAL --> DN9
   SEAL --> DN10
+  SEAL --> DN11
 ```
 
 ---
@@ -243,7 +245,8 @@ flowchart LR
    `DERIVED_FROM` relations; include coverage rows for each unavailable source or attribution area.
 3. Write `change-context.json` under `out/change_context_documents/`, retaining tool I/O
    (`out/change_context_tool_io/`) and operator export copies (`out/operator_exports/`).
-4. Publish no-history coverage as `SKIPPED_NA` with reasons, stream canonical
+4. Publish no-history coverage as `SKIPPED_NA` with reasons when no gap was named; when history is
+   missing because of a gap, the status follows that gap. Stream canonical
    `appsec-review/producer-gap/1` records to `gaps.jsonl`, write `<16 KB` `status.json`
    (`appsec-review/instance-status/1`), seal
    `jobs/job_change_context_analysis/default/attempt_<NNNN>/` read-only (`chmod a-w`), and

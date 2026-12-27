@@ -1541,7 +1541,7 @@
       "disposition": "generated",
       "kind": "generated",
       "path": "docs/jobs/markdown/job_lean_finding_verification.md",
-      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_cbmc_analysis produced by scripts/generate-job-dossiers.py.",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_lean_finding_verification produced by scripts/generate-job-dossiers.py.",
       "subsystem": "review inference and guidance"
     },
     {
@@ -1549,7 +1549,7 @@
       "disposition": "generated",
       "kind": "generated",
       "path": "docs/jobs/markdown/job_lean_formalization.md",
-      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_cbmc_analysis produced by scripts/generate-job-dossiers.py.",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_lean_formalization produced by scripts/generate-job-dossiers.py.",
       "subsystem": "scanners and evidence collection"
     },
     {
@@ -1628,6 +1628,14 @@
       "decision_record": false,
       "disposition": "generated",
       "kind": "generated",
+      "path": "docs/jobs/markdown/job_results_repository_push.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_results_repository_push produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
       "path": "docs/jobs/markdown/job_review_data_indexing.md",
       "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_review_data_indexing produced by scripts/generate-job-dossiers.py.",
       "subsystem": "runtime interchange"
@@ -1679,6 +1687,14 @@
       "path": "docs/jobs/markdown/job_source_history_analysis.md",
       "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_source_history_analysis produced by scripts/generate-job-dossiers.py.",
       "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_source_only_judgment.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_source_only_judgment produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
     },
     {
       "decision_record": false,
@@ -1965,7 +1981,7 @@
       "disposition": "generated",
       "kind": "generated",
       "path": "docs/jobs/pdf/job_lean_finding_verification.pdf",
-      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_cbmc_analysis produced by scripts/generate-job-dossiers.py.",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_lean_finding_verification produced by scripts/generate-job-dossiers.py.",
       "subsystem": "review inference and guidance"
     },
     {
@@ -1973,7 +1989,7 @@
       "disposition": "generated",
       "kind": "generated",
       "path": "docs/jobs/pdf/job_lean_formalization.pdf",
-      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_cbmc_analysis produced by scripts/generate-job-dossiers.py.",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_lean_formalization produced by scripts/generate-job-dossiers.py.",
       "subsystem": "scanners and evidence collection"
     },
     {

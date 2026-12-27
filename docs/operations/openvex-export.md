@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_openvex_export"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # OpenVEX findings export
 
@@ -182,8 +182,8 @@ author = "AppSec Review"
 role = "Automated local application-security review"
 action_statement = "Review and remediate the confirmed findings using the accompanying evidence; validate any fix before relying on it."
 repository_iri = ""
-max_packages = 10000
-max_bindings = 30000
+max_packages = 100000
+max_bindings = 300000
 max_document_bytes = 33554432
 max_manifest_bytes = 134217728
 max_action_bytes = 8192
@@ -196,8 +196,10 @@ export, and manual dispatch is refused; unlike PoC, there is no disabled-job man
 Historical frozen disabled runs remain disabled: no retroactive rebind or edit is permitted.
 Enabled export still requires the publication gate and inference review enabled.
 
-The numeric values above are checked-in defaults and hard maxima; positive lower bounds
-are permitted. They are UTF-8 byte
+The numeric values above are the checked-in defaults. The hard maxima are higher
+(`MAX_PACKAGES`, `MAX_BINDINGS` and so on in
+[`contracts.py`](../../src/appsec_review/jobs/job_openvex_export/contracts.py)); lower positive
+values are permitted. They are UTF-8 byte
 limits where named as bytes, not character counts. Input hash verification streams through `reader.verify()` without per-file or aggregate input byte rejection ceilings, while parsed JSON uses bounded `BoundedInputReader.json()` with depth <= 32 and result JSON has a fixed 1 MiB limit.
 Unique references/aggregate input bytes are measured rather than silently truncated.
 The job enforces its attempt deadline at unit boundaries, with monotonic checks during
@@ -285,9 +287,10 @@ export neither attaches itself to the report nor adds a report prerequisite.
 ```mermaid
 flowchart LR
     Review["Review /3: chains before seal"] --> PoC["Enabled PoC"]
-    PoC --> Plan["Enabled remediation planning"]
+    Review --> Plan["Enabled remediation planning"]
     Plan --> Validate["Enabled remediation validation"]
-    Validate --> Dossiers["Enabled dossiers"]
+    PoC --> Dossiers["Enabled dossiers"]
+    Validate --> Dossiers
     Dossiers --> Gate["Single certified gate /2"]
     Review --> Gate
     Gate --> Report["Gate-only final report /2"]
@@ -317,7 +320,7 @@ through the completion workflow when those upstream outputs change.
 The unit topology is
 `load.verify_inputs -> export.assemble -> acceptance.publish_handoff`.
 Outputs belong under
-`runs/<run-id>/data/jobs/job_openvex_export/attempts/<attempt>/steps/...`.
+`runs/<run-id>/jobs/job_openvex_export/default/attempt_<NNNN>/out/...`.
 Use the accepted job handoff's references, not a guessed attempt path or newest-looking file.
 
 | Artifact | Meaning |
@@ -329,6 +332,9 @@ Use the accepted job handoff's references, not a guessed attempt path or newest-
 | `openvex-result.json` | Accepted handoff's artifact: outcome, gate identity, manifest reference, document reference or null, counts and gaps. |
 | `openvex-dependencies.json` | Optional nonempty dependency statements with snapshot/configuration product identity and supplied package PURLs; absent for an empty or wholly unprojectable advisory set. |
 | `openvex-dependencies-result.json` | Admitted dependency/gate references, exact status counts and retained upstream/coordinate/projection gaps; present even when the dependency document is absent. |
+
+[Accepted risks](risk-exceptions.md) do not change this export: an accepted risk is not a statement
+that the product is unaffected.
 
 Every gate package must appear once in the companion as `included`,
 `gate_verification_backlog` or `gate_withheld`. Counts and actual identity sets must agree:

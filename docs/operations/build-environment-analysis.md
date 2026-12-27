@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_build_environment_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Static build-environment analysis
 
@@ -32,9 +32,10 @@ Literal source edges also follow the caller's dialect: shell accepts lowercase `
 batch accepts case-insensitive `call` or `@call`. Unsupported command forms produce statement
 gaps without reading or tainting another inventory member.
 
-`[jobs.job_build_environment_analysis.settings]` centrally bounds 64 scripts, 256 KiB/file,
-4096 assignments, source depth four and a 30-second internal deadline. Settings may tighten,
-not exceed, these ceilings. Long declaration values are withheld with a named gap.
+`[jobs.job_build_environment_analysis.settings]` ships with 20,000 scripts, 4 MiB per file,
+500,000 assignments, source depth 32 and a 180-second internal deadline. Settings may be changed up
+to the parser's ceilings: 100,000 scripts, 16 MiB per file, 1,000,000 assignments, depth 64 and
+600 seconds. Long declaration values are withheld with a named gap.
 Sourcing an already scheduled or inspected script propagates uncertainty without consuming
 another read or depth slot, including at the configured bounds. Repeated edges do not crowd out
 new scripts; genuinely new reads still obey script-count and source-depth ceilings.
@@ -105,11 +106,11 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.deadline_seconds` | `30` | coverage | 1..30 seconds |
-| `settings.max_assignments` | `4096` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_depth` | `4` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_script_bytes` | `262144` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_scripts` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.deadline_seconds` | `180` | coverage | 1..600 seconds |
+| `settings.max_assignments` | `500000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_depth` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_script_bytes` | `4194304` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_scripts` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_build_environment_analysis/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

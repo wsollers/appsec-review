@@ -16,7 +16,9 @@ at that time. It contains no target contents, raw scanner output, databases, log
 The report is retained evidence for that exact run and tree, not proof that the current checkout or
 live deployment is healthy. Its embedded deployment inventory is also historical. Run
 `python deploy/dagster/bin/verify.py` against the live stack, and use `--run-id` plus a new
-`--evidence` destination when current acceptance evidence is required.
+`--evidence` destination when current acceptance evidence is required. `--run-id` still reads the retired
+`data/jobs/<job>/latest.json` pointers, so it fails on a run that the current code made
+([T-5305](../../../docs/TODO.md)).
 
 `live-acceptance.json` is the earlier third-party data-sync acceptance record. It retains the feed
 snapshot identities and resolving paths from that bounded historical run.

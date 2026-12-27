@@ -4,13 +4,13 @@ kind: "architecture"
 subsystem: "runtime interchange"
 status: "current"
 jobs: ["job_artifact_indexing", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_build_iteration", "job_ci_configuration_analysis", "job_evidence_collection", "job_language_build", "job_project_build", "job_target_catalog", "job_third_party_data_sync"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Job input and dispatch contracts
 
 First-class Python `Artifact` objects ([`src/appsec_review/runtime/artifacts.py`](../../src/appsec_review/runtime/artifacts.py)
 and [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py)) are the
-single input, output, and dependency authority across all 51 registered jobs (`T-5275`).
+single input, output, and dependency authority across all 55 registered jobs (`T-5275`).
 Producers declare `PRODUCES: tuple[Artifact, ...]` (`Job.produces`), and consumers import those
 exact `Artifact` Python objects to declare `CONSUMES: tuple[Artifact, ...]` (`Job.consumes`).
 There are no per-job `datasets.py` files, no `handoff.json` or `latest.json` pointer envelopes,
@@ -32,21 +32,20 @@ Each `Artifact` is a frozen, value-typed dataclass defined in
 | `schema` | Payload or index schema identifier (for example `appsec-review/retrieval-index/2` or `appsec-review/codeql-database-dir/1`) |
 | `step` / `family` | Producing step name and logical dataset family for inventory and audit reporting |
 | `disposition` | Visibility rule: `"indexed"`, `"artifact_only"`, or `"protected"` |
-| `authority` | Evidence class (`"producer_evidence"`, `"routing_context"`, `"operational_receipt"`, `"provisional_proposal"`, etc.) |
-| `sensitivity` | Handling class (`"internal"`, `"sensitive"`, `"secret"`, `"public"`) |
+| `authority` | Evidence class. Values in use: `"producer_evidence"`, `"routing_context"`, `"operational"`, `"provisional"`, `"reference"`, `"derived_index"` |
+| `sensitivity` | Handling class. Values in use: `"internal"`, `"sensitive"`, `"target_source"` |
 | `store` / `indexes` / `query_route` | Storage surface, logical retrieval index names, and bounded MCP/retrieval query route |
 
-`Job.contract_dict()` ([`runtime/job.py`](../../src/appsec_review/runtime/job.py)) serializes a
-job's `produces`, `consumes`, `schedule_after`, `dispatch_class`, and `target_access` as
-`appsec-review/job-contract/2` (`CONTRACT_SCHEMA` in
-[`runtime/contracts.py`](../../src/appsec_review/runtime/contracts.py)). Both operator CLI
-inspection and [`scripts/generate-docs.sh`](../../scripts/generate-docs.sh) project documentation
-tables and `docs/generated/inventory.json` directly from those live `Job` objects.
+[`scripts/documentation.py`](../../scripts/documentation.py), run by
+[`scripts/generate-docs.sh`](../../scripts/generate-docs.sh), writes each job's `consumes`,
+`schedule_after`, `dispatch`, `target_access` and `always_execute` as `appsec-review/job-contract/2`
+into `docs/generated/inventory.json` and the generated documentation tables, directly from the live
+`Job` objects ([`runtime/job.py`](../../src/appsec_review/runtime/job.py)).
 
 ## Registry validation, dispatch classes, and DAG derivation
 
 [`runtime/registry.py`](../../src/appsec_review/runtime/registry.py) (`validate_registry_contracts`,
-invoked by `builtin_registry()`) validates the 51-job graph at import/build time:
+invoked by `builtin_registry()`) validates the graph of all 55 jobs at import/build time:
 
 1. Every artifact in `job.produces` declares `artifact.job == job.job_id` with a unique `artifact.name`
    within that producer, and no job consumes its own artifact.
@@ -65,17 +64,19 @@ Dagster `wave1_review` execute the exact same dependency projection.
 operational enums alongside `Artifact` edges:
 
 - **`DispatchClass`**:
-  - `REVIEW_GRAPH` (`"review_graph"`): the 49 review-graph jobs (enabled or disabled via
+  - `REVIEW_GRAPH` (`"review_graph"`): the 53 review-graph jobs (enabled or disabled via
     `[jobs.<job_id>.settings].enabled`).
-  - `BUILD_CONTROLLER_CHILD` (`"internal_transaction"`): `job_build_iteration`, invoked per node
+  - `INTERNAL_TRANSACTION` (`"internal_transaction"`): `job_build_iteration`, invoked per node
     transaction by the language-build iteration controller rather than as an unconditional top-level
     DAG vertex.
-  - `OPERATOR_STANDALONE` (`"maintenance"`): `job_third_party_data_sync`, run on schedule or
+  - `MAINTENANCE` (`"maintenance"`): `job_third_party_data_sync`, run on schedule or
     explicit operator trigger outside target review runs.
-- **`TargetAccess`**: `NONE`, `OPTIONAL`, or `REQUIRED`, governing whether `JobContext.target_root`
-  is bound for checkout-reading jobs (`job_review_intake`, `job_target_catalog`,
-  `job_source_history_analysis`, `job_evidence_collection`, etc.) or withheld (`None`) for
-  downstream index/artifact consumers.
+- **`TargetAccess`**: `CHECKOUT`, `ACCEPTED_EVIDENCE` or `NONE`. Only `CHECKOUT` jobs
+  (`job_review_intake`, `job_target_catalog`, `job_source_history_analysis`,
+  `job_evidence_collection`, etc.) get `JobContext.target_root` and are bound to the target's source
+  fingerprint. For the other two the target root is `None` and the recorded fingerprint is `none`:
+  `ACCEPTED_EVIDENCE` jobs, such as the review, the gate and the reports, read only published
+  artifacts, and `NONE` jobs, such as the operational checks and the binary jobs, need no target.
 
 ## Admission and read receipts
 <a id="admission-and-read-receipts"></a>
@@ -95,11 +96,13 @@ Producers write exclusively inside their active attempt directory
   (rejecting `..` or absolute paths).
 - `write_json(artifact, relative_path, payload)` (plus `write_bytes`, `write_text`, `write_jsonl`):
   writes deterministic UTF-8 payloads into `out/<artifact.name>/`.
-- `open_sqlite_output(artifact, relative_path="shard.sqlite")`: validates `artifact.kind == "sqlite"`
+- `open_sqlite_output(artifact, filename="index.sqlite")`: validates `artifact.kind == "sqlite"`
   and prepares the attempt-owned SQLite output path under `out/<artifact.name>/`.
-- `record_gap(gap)` (or `record_gap(code=..., reason=..., ...)`): streams one validated
+- `record_gap(gap)`: takes a `ProducerGap`, a mapping or a text, and streams one validated
   `appsec-review/producer-gap/1` line to `attempt_<NNNN>/gaps.jsonl` via `GapStreamWriter` in `O(1)`
   memory with unbounded count.
+
+Every producer helper takes the keyword `instance`, default `"default"`.
 
 On clean instance completion, `JobRunner` flushes `gaps.jsonl`, `fsync`s all published files, seals
 `out/` read-only (`seal_tree`: `chmod a-w` on files, `0o555` on directories), writes `<16 KB`
@@ -111,22 +114,22 @@ On clean instance completion, `JobRunner` flushes `gaps.jsonl`, `fsync`s all pub
 Consumers read upstream outputs exclusively through `jobs/<job_id>/*/current/out/<artifact_name>/`;
 every helper first verifies `artifact in job.consumes`:
 
-- `inputs(artifact, instance=None)`: returns `(instance_name, path)` pairs across completed
-  `current` instances matching `artifact.pattern` (or `(instance_name, out/<artifact.name>)` when
-  `artifact.kind == "dir"`). Unsealed or failed `attempt_*` directories without a `current` symlink
-  are never visible.
-- `require_inputs(artifact, instance=None)`: raises `FileNotFoundError` when a required upstream
-  artifact has no published matches.
-- `read_json_inputs(artifact, instance=None)` and `read_first_json(artifact, instance=None)`:
-  decode JSON artifacts across all or the first completed upstream instance.
-- `iter_jsonl_inputs(artifact, instance=None)`: streams `(instance_name, path, record)` tuples
-  line-by-line in `O(1)` memory without loading multi-million-row JSONL artifacts into RAM.
-- `sqlite_inputs(artifact, instance=None)`: context manager opening each upstream SQLite shard
-  read-only via `file:<path>?mode=ro&immutable=1`.
-- `dir_inputs(artifact, instance=None)`: returns `(instance_name, directory_path)` pairs for
-  zero-copy `kind="dir"` clumps (`CODEQL_DATABASE`, `BUILD_WORKSPACES`, `PROBE_WORKSPACES`,
-  `SANITIZER_BUILD_WORKSPACES`, `CPP_CASE_MATERIAL`, `CPG_BINARY`) without `shutil.copytree`.
-- `upstream_statuses(job_id)` and `iter_upstream_gaps(job_id, instance=None)`: read upstream
+- `inputs(artifact)`: returns a list of `ResolvedInput` (`artifact`, `instance`, `path`,
+  `relative_path`) across completed `current` instances matching `artifact.pattern` (or the
+  directory `out/<artifact.name>` when `artifact.kind == "dir"`). Unsealed or failed `attempt_*`
+  directories without a `current` symlink are never visible.
+- `require_inputs(artifact)`: raises `FileNotFoundError` when an artifact that is not `optional`
+  has no published matches.
+- `read_json_inputs(artifact)` and `read_first_json(artifact)`: decode all JSON artifacts as
+  `(instance, payload)` pairs, or the first one alone (`None` when there is none).
+- `iter_jsonl_inputs(artifact)`: streams `(instance, record)` pairs line-by-line in `O(1)` memory
+  without loading multi-million-row JSONL artifacts into RAM.
+- `sqlite_inputs(artifact)`: like `inputs`, for SQLite artifacts. `ResolvedInput.connect_sqlite()`
+  opens a shard read-only via `file:<path>?mode=ro&immutable=1`.
+- `dir_inputs(artifact)`: like `inputs`, for zero-copy `kind="dir"` clumps (`CODEQL_DATABASE`,
+  `BUILD_WORKSPACES`, `PROBE_WORKSPACES`, `SANITIZER_BUILD_WORKSPACES`, `CPP_CASE_MATERIAL`,
+  `CPG_BINARY`, `LEAN_BUILD_CACHE`) without `shutil.copytree`.
+- `upstream_statuses(job_id)` and `iter_upstream_gaps(job_id)`: read upstream
   `current/status.json` (`appsec-review/instance-status/1`) summaries and stream upstream
   `current/gaps.jsonl` (`appsec-review/producer-gap/1`) records when a job inspects upstream
   partial/unavailable coverage.
@@ -135,10 +138,14 @@ Each attempt's `claim.json` (`appsec-review/attempt-claim/2`) pins `resolved_con
 `job_config_sha256`, `source_fingerprint`, `input_identity`, and `upstream_attempts`
 (`{producer_job_id: {instance: attempt_<NNNN>}}` resolved from `current` symlinks at dispatch) so
 [`ResumePlanner`](../../src/appsec_review/runtime/resume.py) deterministically detects any upstream
-attempt flip. In explicitly selected `-dev` profiles only, `development.input_overrides` snapshots
-override inputs into `<attempt>/inputs/development/` and propagates `development_tainted: true` so
-certification/export gates (`job_final_publication_gate`, `job_dossier_publication`,
-`job_openvex_export`) refuse tainted runs until a clean rerun clears the override.
+attempt flip.
+
+Only an explicitly selected development profile (`DEVELOPMENT_PROFILES` in
+[`config/development.py`](../../src/appsec_review/config/development.py)) may set
+`development.input_overrides` for a job; every other layer is refused. The table is validated and
+is part of the job configuration hash. The replacement itself is not connected at present: nothing
+writes the edited copies into an attempt's claim, so a review still reads the accepted inputs, and
+no status field or gate marks a run as overridden.
 
 ## Retired contract machinery (`T-5275`)
 
@@ -151,5 +158,5 @@ The legacy handoff/admission stack has been deleted rather than wrapped:
   no `read_receipts` task-receipt injection, no recursive SHA-256 `tree_manifest` directory walks,
   and no `MAX_MANIFEST_BYTES` / `MAX_REFERENCES` ceilings.
 
-The [consumer read-path inventory](job-consumer-read-paths.md) lists all 51 jobs and their
+The [consumer read-path inventory](job-consumer-read-paths.md) lists all 55 jobs and their
 principal `Artifact` read boundaries.

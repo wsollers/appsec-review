@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_ci_configuration_analysis", "job_target_catalog"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Operating CI configuration analysis
 
@@ -132,7 +132,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
 | `settings.max_file_bytes` | `1048576` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_files` | `128` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_files` | `4096` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_observations_per_tool` | `5000` | coverage | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.

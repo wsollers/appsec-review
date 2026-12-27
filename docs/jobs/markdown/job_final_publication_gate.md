@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_final_publication_gate"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_final_publication_gate — Visual Architecture & Dataflow Dossier
@@ -19,13 +19,13 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Stage / Subsystem** | Stage 6 (Validate & Report) / `reporting and metrics` |
 | **Execution Mode** | Deterministic |
 | **Steps / Tasks** | 3 steps / 3 tasks (max workers: `1`) |
-| **Accepted Inputs** | 42 artifacts (22 required, 20 optional) from 19 upstream producer(s) |
+| **Accepted Inputs** | 43 artifacts (22 required, 21 optional) from 20 upstream producer(s) |
 | **Published Datasets** | 1 datasets (0 indexed, 1 artifact-only) |
-| **Downstream Consumers** | 3 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 4 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | None / `coverage`, `query_dataset_inventory` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
-| **Dagster Predecessors** | `job_dossier_publication` |
+| **Dagster Predecessors** | `job_dossier_publication`, `job_source_only_judgment` |
 | **Strict Gaps** | `true` |
 
 ### Purpose & Epistemic Boundary
@@ -61,7 +61,7 @@ flowchart LR
     UP9["job_codeql_analysis<br/>1 artifacts (1 req / 0 opt)<br/>codeql_observations"]:::up
     UP10["job_dependency_intelligence<br/>1 artifacts (1 req / 0 opt)<br/>native_advisory_observations"]:::up
     UP11["job_dossier_publication<br/>1 artifacts (1 req / 0 opt)<br/>dossier_publications"]:::up
-    UP_MORE["+7 more upstream jobs<br/>(9 additional artifacts)"]:::up
+    UP_MORE["+8 more upstream jobs<br/>(10 additional artifacts)"]:::up
   end
 
   subgraph JOB["job_final_publication_gate (3 steps · 3 tasks)"]
@@ -74,6 +74,7 @@ flowchart LR
     DN0["job_detailed_finding_report<br/>1 artifact(s)"]:::down
     DN1["job_final_report_publication<br/>1 artifact(s)"]:::down
     DN2["job_openvex_export<br/>1 artifact(s)"]:::down
+    DN3["job_results_repository_push<br/>1 artifact(s)"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -91,6 +92,7 @@ flowchart LR
   SEAL --> DN0
   SEAL --> DN1
   SEAL --> DN2
+  SEAL --> DN3
 ```
 
 ---
@@ -155,8 +157,8 @@ flowchart LR
    bound. Retain each verified package-manifest unit context as a run-relative path/hash binding,
    including contexts shared across packages; do not inline its contents. Explicitly verify the
    decision audit and its declared original scanner/control sources, retaining all certified pins.
-   Historical declaration absence is `legacy_unrecorded` through `when_output_declared`; a present
-   wrong schema/authority fails.
+   A review from before the audit existed is `legacy_unrecorded`; a present wrong schema/authority
+   fails. Read the recorded gaps of `job_review_data_indexing` for missing or stale reference feeds.
 2. Read and bind the frozen configuration. Determine enabled completion producers from it;
    attack-chain work is always part of the accepted review. An explicit PoC upstream binding also
    commissions that otherwise optional producer.
@@ -164,7 +166,10 @@ flowchart LR
    `job_remediation_validation`) from `jobs/<upstream>/*/current/out/` and their exact
    review/finding identities. Reject missing enabled producer artifacts under `Job.consumes` and
    reject corrupt, mismatched or unbound attachments. Disabled producers are not silently
-   discovered as evidence.
+   discovered as evidence. Bind the results of
+   [`job_lean_finding_verification`](../../operations/job_lean_finding_verification.md) and
+   [`job_source_only_judgment`](../../operations/job_source_only_judgment.md) as well, so the reports can show them. No
+   gate decision reads their verdicts.
 4. Write the verified snapshot inside `jobs/job_final_publication_gate/default/attempt_<NNNN>/`
    with capabilities, attachments, every binding and only a sanitized audit availability/population
    summary. Add the frozen-configuration binding idempotently; conflicting hashes fail rather than
@@ -172,7 +177,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.verify_review` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L142`](../../../src/appsec_review/jobs/job_final_publication_gate/job.py#L142) |
+| W0 | `load.verify_review` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L146`](../../../src/appsec_review/jobs/job_final_publication_gate/job.py#L146) |
 
 ### Step 2: `gate` (1 task)
 
@@ -187,7 +192,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `gate.classify` | **SEAL** | `1` / `application` | `load.verify_review` | In-process / undeclared (`T-147`) · [`job.py#L260`](../../../src/appsec_review/jobs/job_final_publication_gate/job.py#L260) |
+| W1 | `gate.classify` | **SEAL** | `1` / `application` | `load.verify_review` | In-process / undeclared (`T-147`) · [`job.py#L270`](../../../src/appsec_review/jobs/job_final_publication_gate/job.py#L270) |
 
 ### Step 3: `acceptance` (1 task)
 
@@ -205,7 +210,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.verify_review`, `gate.classify` | In-process / undeclared (`T-147`) · [`job.py#L267`](../../../src/appsec_review/jobs/job_final_publication_gate/job.py#L267) |
+| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.verify_review`, `gate.classify` | In-process / undeclared (`T-147`) · [`job.py#L277`](../../../src/appsec_review/jobs/job_final_publication_gate/job.py#L277) |
 
 ---
 
@@ -257,6 +262,7 @@ flowchart LR
 | `job_lean_finding_verification` | `lean_finding_verification_summary` | `appsec-review/lean-finding-verification-summary/1` | `optional` | `gap` |
 | `job_lean_finding_verification` | `lean_finding_results` | `appsec-review/lean-finding-result/1` | `optional` | `gap` |
 | `job_lean_finding_verification` | `lean_finding_witnesses` | `appsec-review/lean-counterexample-witness/1` | `optional` | `gap` |
+| `job_source_only_judgment` | `source_only_judgment_summary` | `appsec-review/source-only-judgment-summary/1` | `optional` | `gap` |
 
 ### Published Datasets & Retrieval Routes
 
@@ -288,6 +294,8 @@ source-supplied retryability override.
 | `pending_distinct_verification` | Finding cannot receive the stronger shipment disposition without required independent verification. |
 | `technical_severity_unrated`, `decision_pending`, `findings_without_scores` | Missing scoring or decision evidence, not low severity. |
 | `withheld_packages`, `possible_duplicates` | Referenced outcome class unavailable, or unresolved duplicate pair. |
+| `repeated_patterns` | Further sites of a repeated scanner pattern were reviewed only through their group's representatives. The count is those further sites; the statement names the groups that repeat a supported or confirmed claim. |
+| `reference_feed_unavailable`, `reference_feed_stale` | OSV, NVD, KEV, EPSS or MITRE data was missing or out of date when `job_review_data_indexing` built its reference products. Missing severity is not low severity. |
 | `poc_generation_gap`, `attack_chains_gap`, `remediation_planning_gap`, `remediation_validation_gap`, `dossiers_gap` | Accepted completion capability has gaps/omissions. |
 | `poc_lane_not_run`, `attack_chain_composition_not_run`, `remediation_planning_not_run`, `remediation_validation_not_run`, `dossiers_not_run` | `not_run` limitations when the capability is policy-skipped; not converted to handler gaps. |
 | `compile_only_nonexecution` | Notice: generated PoCs, controls and remediation regressions were not executed. |

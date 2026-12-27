@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_tree_sitter_ast"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Tree-sitter AST operations
 
@@ -35,12 +35,16 @@ manifest, identity and byte checks before detached publication. Receipt gaps rem
 rejected artifacts are never generated-source inputs.
 
 For recovery, inspect scope dispositions in the accepted Tree-sitter artifact and central pipeline
-log. Rerunning a partial attempt reuses hash-verified successful scope shards and retries failed or
-invalidated scopes. Reuse also requires the same CFG builder algorithm and actual node bound;
-changed semantics use a new fingerprint and preserve the old checkpoint bytes. Missing or
+log. Scope shards live inside one attempt, so a rerun of the job parses every scope again. When a step
+is repeated inside the same attempt, hash-verified successful shards are reused if the CFG builder
+algorithm and node bound are the same. Missing or
 mismatched builder metadata under a current fingerprint is rejected, not overwritten.
 Do not delete locks, edit accepted pointers, or remove successful shards to
-force recovery. An unsupported grammar or bounded parse is a named gap, not clean coverage.
+force recovery.
+
+Up to four scopes are normalized at once. A parser output of 4 MiB or more is normalized in its own
+Python process so that scopes can use more than one core. If that process is killed, the step fails with
+a memory error and the runtime's fault guard repeats it with one worker. An unsupported grammar or bounded parse is a named gap, not clean coverage.
 
 CFG completeness is separate from parsing. Inspect each `cfg-manifest.json` function's
 `coverage_status`, `gaps`, `truncated` and `unmodeled_constructs`, together with the scope and
@@ -90,13 +94,13 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.max_cfg_edges_per_function` | `32768` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_cfg_functions_per_file` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_file_bytes` | `2097152` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_files_per_scope` | `128` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_generated_bytes_per_scope` | `4194304` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_generated_files_per_scope` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_nodes_per_file` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_nodes_per_scope` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_source_bytes_per_scope` | `16777216` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.workers` | `8` | coverage | 1..32 |
+| `settings.max_files_per_scope` | `256` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_nodes_per_file` | `200000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_nodes_per_scope` | `5000000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_source_bytes_per_scope` | `33554432` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.workers` | `8` | coverage | 1..64 |
+| `settings.max_generated_files` | `4096` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_generated_total_bytes` | `134217728` | coverage | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_tree_sitter_ast/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

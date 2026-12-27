@@ -41,13 +41,10 @@ PANELS = (
             ("wire_bound", "provider_tx"),
         ),
         (
-            ("b01_prep", "process", "Pre-dispatch verification & contract compilation (appsec_review.inference)",
+            ("b01_prep", "process", "Before dispatch (appsec_review.inference)",
              ("input_ver", "enum_reg", "contract_cmp", "wire_bound")),
         ),
-        (
-            ("Caller & transport boundary",
-             ("job_inputs", "provider_tx", "input_tel")),
-        ),
+        (),
         "#186456",
     ),
     (
@@ -59,15 +56,15 @@ PANELS = (
             ("validators", "process", "Multi-layer validators",
              "JSON syntax, closed schema,", "enum sets, citations & bijections"),
             ("accepted_out", "data_store", "Accepted structured output",
-             "Receipt + validated result", "LLM_RESPONSE_REMEDIATION_SUCCEEDED"),
+             "Receipt + validated result", "Logs REMEDIATION_SUCCEEDED"),
             ("diag_ext", "process", "Fault diagnostic extractor",
              "extract_output_fault_diagnostics", "Cause, JSONPath/line & snippet"),
             ("rem_env", "process", "Remediation envelope",
              "attempt 1..N (default N = 3)", "Prev output + contract + enum docs"),
             ("retry_turn", "external_entity", "In-place turn retry",
-             "Preserves prior retrieved turns", "LLM_RESPONSE_REMEDIATION_STARTED"),
+             "Preserves prior retrieved turns", "Logs REMEDIATION_STARTED"),
             ("exhaust_out", "data_store", "Terminal fault / gap",
-             "After N exhausted attempts", "LLM_RESPONSE_REMEDIATION_EXHAUSTED"),
+             "After N exhausted attempts", "Logs REMEDIATION_EXHAUSTED"),
         ),
         (
             ("raw_reply", "validators"),
@@ -79,13 +76,10 @@ PANELS = (
             ("diag_ext", "exhaust_out"),
         ),
         (
-            ("b02_loop", "subsystem", "Response Remediation loop ([turn_limits].response_remediation_attempts = 3)",
+            ("b02_loop", "subsystem", "Remediation loop (3 attempts by default)",
              ("validators", "diag_ext", "rem_env")),
         ),
-        (
-            ("Turn transport & terminal outcomes",
-             ("raw_reply", "retry_turn", "accepted_out", "exhaust_out")),
-        ),
+        (),
         "#285888",
     ),
     (
@@ -111,7 +105,7 @@ PANELS = (
             ("pub_ver", "gap_ledger"),
         ),
         (
-            ("b03_pub", "subsystem", "Fail-safe publication boundary (stages.py & reporting/dossiers.py)",
+            ("b03_pub", "subsystem", "Publication boundary (stages.py, dossiers.py)",
              ("pub_ver", "iso_gate", "sealed_pub", "gap_ledger")),
         ),
         (),
@@ -178,7 +172,7 @@ def render() -> str:
         doc,
         28,
         66,
-        "Universal structured-output contract across all 11 model-calling jobs  /  layout computed via layout_dfd",
+        "Universal structured-output contract across all 13 model-calling jobs  /  layout computed via layout_dfd",
         14,
     )
 

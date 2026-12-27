@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_clang_static_analysis", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # C/C++ index jobs: clangd symbol index and Joern CPG
 
@@ -51,7 +51,8 @@ them:
    - the accepted compile database is re-hashed;
    - its decoded rows must equal the accepted command context, and retained build files
      (including generated headers) must match their accepted hashes;
-   - every materialized source file under `data/cpp/projects/<case>/source/` is re-hashed against
+   - every materialized source file under `out/cpp_case_material/<case>/source/` of the accepted
+     `job_cpp_compiled_analysis` attempt is re-hashed against
      the accepted mapping;
    - a mismatch fails the job.
 4. The scope ID hashes the case, its case snapshot, and its compile database, so any source or
@@ -83,7 +84,8 @@ For each scope:
 3. **Index symbols.** Each symbol whose definition (or, failing that, canonical declaration) is in
    an accepted source becomes a `symbol` entity with an exact `SourceLocation`. clangd's 0-based
    UTF-16 positions are resolved to exact byte spans in the hash-verified UTF-8 source, using
-   mapping method `clangd-uri-utf16-verified-bytes`. Invalid or saturated coordinates, split
+   mapping method `clangd-uri-utf16-verified-bytes`. On a line with invalid UTF-8, positions after the
+   first invalid byte are gaps. Invalid or saturated coordinates, split
    surrogate pairs and unavailable accepted-byte locations are gaps, not whole-file spans. Symbols
    declared only outside the accepted sources (system, SDK, or engine headers) are counted as
    `external_symbols`, not indexed.
@@ -112,7 +114,8 @@ For each scope:
 1. **Run c2cpg.**
    `c2cpg.sh /target/source --output /scratch/cpg.bin --compilation-database /scratch/compile_commands.json`.
 2. **Retain the CPG.** A successful CPG within `max_cpg_bytes` is retained at
-   `data/code-index/joern/<scope>/run/cpg.bin`, with its SHA-256 and size, as run-owned evidence.
+   `out/cpg_binary/<scope>/<identity>/execution-NNNN/run/cpg.bin`, with its SHA-256 and size, as
+   run-owned evidence.
    It is never served over MCP.
 3. **Publish the available evidence.** Every scope retains a `BLOCKED` evidence entity with zero
    security observations. Whole-program CPG retention has unavailable coverage; the enabled
@@ -153,20 +156,22 @@ tree); its symbols are read through the seeded neighborhood (`include=["symbols"
 
 ## Files each job stores
 
-All of these live under `runs/<run-id>/` and are never committed.
+All of these live under the job attempt's `out/` folder in `runs/<run-id>/` and are never committed.
 
 | Path | Content |
 | --- | --- |
-| `data/code-index/clangd/<scope>/<identity>/execution-NNNN/run/compile_commands.json` | The container compile database the tool read. |
-| `data/code-index/clangd/<scope>/<identity>/execution-NNNN/run/raw/{stdout,stderr}.bin`, `execution.json` | Bounded tool output and the hash-bound execution receipt; fresh generations preserve earlier evidence. |
-| `data/code-index/clangd/<scope>/checkpoint.json` | Scope result plus identity (scope, tool image and manifest, normalizer, bounds). |
-| `data/code-index/joern/<scope>/run/cpg.bin` | The retained CPG (evidence; not served over MCP). |
-| `data/code-index/joern/<scope>/run/…`, `checkpoint.json` | As for clangd. |
-| `data/indices/analysis/*.sqlite`, `data/indices/observations/*.sqlite` | Fingerprinted shards, including one coverage shard per attempt. |
-| `data/indices/manifests/{clangd,joern}-<attempt>.json` | The composed, verified manifest each job publishes. |
+| `clangd_tool_io/<scope>/<identity>/execution-NNNN/run/compile_commands.json` | The container compile database the tool read. |
+| `clangd_tool_io/<scope>/<identity>/execution-NNNN/run/raw/{stdout,stderr}.bin`, `execution.json` | Bounded tool output and the hash-bound execution receipt; fresh generations preserve earlier evidence. |
+| `clangd_tool_io/<scope>/checkpoint.json` | Scope result plus identity (scope, tool image and manifest, normalizer, bounds). |
+| `cpg_binary/<scope>/<identity>/execution-NNNN/run/cpg.bin` | The retained CPG (evidence; not served over MCP). |
+| `cpg_binary/<scope>/<identity>/execution-NNNN/run/…`, `cpg_binary/<scope>/checkpoint.json` | As for clangd. |
+| `clangd_symbols/*.sqlite`, `clangd_coverage/*.sqlite`, `cpg_graph_coverage/*.sqlite`, `cpg_scope_coverage/*.sqlite` | Fingerprinted shards, including one coverage shard per attempt. |
+| `clangd_summary/index-manifest.json`, `cpg_summary/index-manifest.json` | The composed, verified manifest each job publishes. |
 
-**Checkpoint reuse.** A rerun of either job reuses a scope's checkpoint only when its identity
-matches and its shard still hash-verifies. The identity covers:
+**Checkpoint reuse.** A checkpoint is used only inside the job attempt that wrote it
+([attempt-local scopes](analyzer-attempt-scopes.md)); a new attempt runs every scope again. Within
+the attempt it is reused only when its identity matches and its shard still hash-verifies. The
+identity covers:
 
 - the scope (files, compile database, case snapshot);
 - the tool's catalog identity (tag, version, expected image ID, manifest hash);
@@ -206,8 +211,8 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
 | `settings.max_cpg_bytes` | `2147483648` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.seeded_bounds.include_scan_files` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.seeded_bounds.unit_limit` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.seeded_bounds.include_scan_files` | `25000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.seeded_bounds.unit_limit` | `50000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.workers` | `1` | execution | positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_cpg_analysis/job.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.

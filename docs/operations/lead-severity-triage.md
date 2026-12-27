@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_inference_security_review"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Lead severity triage
 
@@ -69,7 +69,7 @@ this check.
 The assessed value controls lead ordering and admission only. It does not feed scoring, claim state,
 or ship-block policy. Lane A admission (`lanes.lead_admission`) weighs the two severities under
 `lanes.lead_admission_basis` through
-[`review.packages.severity_admission`](../../src/appsec_review/review/packages.py#L469):
+[`review.packages.severity_admission`](../../src/appsec_review/review/packages.py#L569):
 
 - `either` (default): the lead is admitted when its reported **or** its assessed severity is in the
   policy; the `admission_reasons` name the severity that admitted (`reported_severity`,

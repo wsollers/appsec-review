@@ -14,3 +14,6 @@ pwsh -File deploy/windows/Invoke-NativeBuild.ps1 -Source <dir> -RunDirectory tes
 
 `-AcceptHostRisk` is required for any source except `deploy/windows/canary`: the build is not sandboxed.
 Keep run directories under `test/tmp/`.
+
+Builds in an isolated Windows container, and the Docker engine they need, have their own scripts: see
+[`scripts/README.md`](../../scripts/README.md#one-platform-only).

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_final_report_publication", "job_inference_security_review"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Report rendering (PDF and single-page HTML)
 
@@ -75,8 +75,9 @@ renderer-neutral document. Missing or unreadable artifacts become **named gaps**
   (task and tools, the model's retrieve requests, the application's result rows, denials and tool
   errors returned as feedback, the final answer, tokens and model per turn); the *outcome* (claims
   with relations and state transitions, cell outcomes, ledger gaps).
-- Sources: `final-report.json`, the assembled and review packages, `data/inference-recordings`
-  (only files of the mode `record`, which hold the requests), the
+- Sources: `final-report.json`, the assembled and review packages, the `inference_recordings` and
+  `inference_executions` files of the review job's attempts (old runs: `data/inference-recordings`;
+  only files that hold the request are used), the
   review ledger shards and the cell receipts of `job_inference_security_review`.
 
 The diagnostic reader can select matching files across attempts; it is not the final gate's
@@ -148,7 +149,10 @@ interactive HTML report suite plus `suite-summary.json` strictly read-only when 
 (`model-lane-effectiveness-report.html`), `perf` (`performance-waterfall-report.html`), `dev`
 (`developer-remediation-workbench.html`), and `lean` (`lean-verification-report.html`, see
 [Lean formalization verification operations](lean-formalization-verification.md)), all validated by
-`python -m appsec_review.reporting.suite.truth_audit`.
+`python -m appsec_review.reporting.suite.truth_audit`. Without `--out` the files go to the run's
+`data/telemetry/reports/`. The suite names the reviewed source as what it is: a Git commit, a
+Perforce changelist or, when neither is known, a fingerprint of the target's files
+(`reporting/revision_display.py`).
 
 `--limit` and `--package` bound the render (a whole run has hundreds of packages); the report says
 how many it shows. The `html` format needs only Python. The `pdf` format writes `report.tex` and runs the image

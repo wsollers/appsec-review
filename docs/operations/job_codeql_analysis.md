@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_codeql_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # codeql_analysis
@@ -16,8 +16,9 @@ configured query profiles, retain native SARIF observations and optionally expor
 facts. Scanner results are review inputs, not confirmed vulnerabilities. Zero observations,
 unavailable extractors and disabled or seed-limited exports do not establish clean or complete
 target coverage.
-An accepted [Windows MSVC build](windows-msvc-build.md) is not a commissioned Windows
-CodeQL extractor. The planner records the gap instead of attempting Linux replay.
+A CodeQL database that a [Windows build script](job_project_build.md#windows-build-script-declarations-and-imported-codeql-runs)
+captured is imported and analyzed like any other. An accepted [Windows MSVC build](windows-msvc-build.md)
+without such a database is not: the planner records the gap instead of attempting Linux replay.
 
 <!-- generated:begin job=job_codeql_analysis -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
@@ -423,9 +424,12 @@ Source: [handler graph](../../src/appsec_review/jobs/job_codeql_analysis/job.py)
    approved image builder produces an empty inventory with a reason; any other runtime failure, or
    an invalid capability/asset identity, fails the job.
 3. Build scopes from accepted source, materialized build environments (`SUCCEEDED` or
-   `COMPLETED_WITH_GAPS` build receipts carrying a `build_workspaces` or `windows_msvc_replay`
-   clump and replayable command set, propagating build gaps into the planned scope) and exact
-   replayable commands according to language processing modes. Preserve failed or non-applicable
+   `COMPLETED_WITH_GAPS` build receipts with a replayable command set, propagating build gaps into the
+   planned scope) and exact replayable commands according to language processing modes. Add one
+   `imported` scope for each finished database: those captured by accepted Windows build scripts, and
+   those the operator lists in `settings.external_databases` (which win when both use the same `id`).
+   A Windows build that such a database covers is not applicable; one without gives the gap
+   `Windows MSVC CodeQL extraction is not commissioned`. Preserve failed or non-applicable
    sibling builds, unsupported inputs, missing prerequisites/extractors and policy-disabled
    languages as decisions or reasons. Do not silently substitute autobuild for a missing manual
    replay contract.
@@ -440,6 +444,10 @@ Source: [handler graph](../../src/appsec_review/jobs/job_codeql_analysis/job.py)
    import (`out/codeql_predecessor_import/`) before local execution. Reserve bounded
    CPU/memory/staging resources per action. The ready scheduler can advance one scope's
    queries/normalization/export without waiting for every other database.
+   Up to `settings.concurrency` actions run at once. With
+   [`settings.windows_analysis`](codeql-analysis.md#windows-analysis-container) enabled, imported
+   databases and scopes without a build run in a Windows container; replayed Linux builds stay on the
+   Linux image.
 2. For each database (`scope_instance = sanitize_instance_slug(scope.scope_id)`), resolve the scope
    runtime and materialize the finalized database directly as the zero-copy `CODEQL_DATABASE`
    directory clump (`codeql_database`, `kind="dir"`) under
@@ -447,12 +455,16 @@ Source: [handler graph](../../src/appsec_review/jobs/job_codeql_analysis/job.py)
    ([T-5275](../TODO.md)). Arbitrary `database_file_limit` and `database_bytes_limit` caps and full
    per-file SHA-256 walks over internal database files are retired so multi-gigabyte AAA C++, C#,
    and Java databases are never rejected for size or hashed file-by-file. Timeout/nonzero exit
-   yields failed database evidence.
+   yields failed database evidence. Creating a database clears that scope's folder first. The files in
+   the finished database are then compared with the files the scope should hold (`source_coverage`):
+   some missing is a gap, all missing fails the scope.
 3. For each query profile, skip with a named reason if database creation failed. Otherwise mount
    the finalized `CODEQL_DATABASE` directory clump (`db_dir`) read-only into the per-action
    scratch container via `database_source=db_dir` (`database_storage="readonly-clump-bind"`, zero
-   `shutil.copytree` duplication), select the exact pack/suite, and retain execution plus bounded
-   SARIF. SARIF over the size or result limit is reduced by an equal share per rule, with exact
+   `shutil.copytree` duplication), select the exact pack/suite, narrow it to the rules rated at or above
+   `minimum_codeql_query_level` (`HIGH`; recorded as `query_selection`), and retain execution plus bounded
+   SARIF. A set that stalls or nears its time limit keeps the finished queries and names the rest in a
+   `queries_unfinished` gap. SARIF over the size or result limit is reduced by an equal share per rule, with exact
    dropped counts in `sarif_reduction` and a `sarif_reduced` gap; CodeQL's own file is kept.
    Invalid/missing SARIF is failure; failed bounded SARIF may be retained as incomplete native
    output, never successful observations.
@@ -526,8 +538,9 @@ normally non-retryable, not advisory classification.
   SARIF/export output. Query/export skips retain the failed database cause. Arbitrary
   `database_file_limit` and `database_bytes_limit` caps are retired under [T-5275](../TODO.md).
 - Coverage missing: zero observations, missing verified query execution receipt, unresolved source
-  locations/flow spans, `sarif_reduced` results, SARIF normalization bounds, export row/byte truncation and unresolved or
-  bounded seeds. Disabled/no-pack export has a reason but no source gap array; downstream graph
+  locations/flow spans, source files missing from a database or from a query's results,
+  `queries_unfinished`, `sarif_reduced` results, SARIF normalization bounds, export row/byte truncation
+  and unresolved or bounded seeds. Disabled/no-pack export has a reason but no source gap array; downstream graph
   indexing still treats it as unavailable.
 - Accepted snapshot, asset lock, or exact replay/workspace hash mismatch raises
   `FrameworkIntegrityError`. Execution-safety can stop before fallback publication. Never turn

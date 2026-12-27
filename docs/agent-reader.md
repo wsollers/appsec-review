@@ -4,7 +4,7 @@ kind: "process"
 subsystem: "testing and operations"
 status: "current"
 jobs: ["job_binary_evidence_indexing", "job_code_graph_index", "job_final_publication_gate", "job_final_report_publication", "job_independent_review_club", "job_lean_finding_verification", "job_lean_formalization", "job_poc_generation", "job_sanitizer_build", "job_source_only_judgment", "job_svf_alias_analysis", "job_target_acquisition"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Agent navigation
 
@@ -61,7 +61,7 @@ Relevant bounded procedures and design references:
 - [`operations/ssh.md`](operations/ssh.md) — SSH from Windows into the WSL checkout: server, key, named connection, the connectivity check the testing protocol runs first, and the desktop-app registration.
 - [`operations/image-pin-verification.md`](operations/image-pin-verification.md) — mandatory pre-intake verification that local images match their pins, its failure report, and the host rebuild/re-pin/reload procedure.
 - [`operations/signing.md`](operations/signing.md) — Ed25519 container-image and `appsec_review` module signing: threat model, key custody, `[signing]`, enforcement points, operator runbook, tests and named gaps.
-- [`operations/model-profiles.md`](operations/model-profiles.md) — the seventeen shipped runtime profiles (including `copilot-prod-neon`, `copilot-prod-neon-hydrogen`, `copilot-prod-neon-no-build`, `copilot-prod-hybrid`, `fast-triage`, and `copilot-fast-triage`),
+- [`operations/model-profiles.md`](operations/model-profiles.md) — the eighteen shipped runtime profiles (including `copilot-prod-neon`, `copilot-prod-neon-hydrogen`, `copilot-prod-opus-5.6`, `copilot-prod-neon-no-build`, `copilot-prod-hybrid`, `fast-triage`, and `copilot-fast-triage`),
   selection with `APPSEC_REVIEW_PROFILE` or `--profile`, resolved models and limits, verifier
   policy and inherited planner bindings, and profile fingerprints.
 - [`architecture/lean-formalization-verification.md`](architecture/lean-formalization-verification.md) —
@@ -123,7 +123,7 @@ Relevant bounded procedures and design references:
 - [`reviews/code-graph-precomputation-implementation.md`](reviews/code-graph-precomputation-implementation.md) — code-graph implementation record: decisions, chunks and merges, reconciliations, C9 integration fixes, verification, live-unverified items, and next work.
 - [`../deploy/dagster/README.md`](../deploy/dagster/README.md) — deployment lifecycle and live verification.
 - [`../pipeline/skills/target-analysis-planning/SKILL.md`](../pipeline/skills/target-analysis-planning/SKILL.md) — model-side proposal constraints for target analysis ambiguity.
-- [`../pipeline/skills/build-image-repair/SKILL.md`](../pipeline/skills/build-image-repair/SKILL.md) — registered model-side repair proposal contract; registration does not mean the current project-build dispatcher calls a model.
+- [`../pipeline/skills/build-image-repair/SKILL.md`](../pipeline/skills/build-image-repair/SKILL.md) — model-side repair proposal contract for a build image that lacks something; `job_project_build` loads it when a build attempt fails that way.
 - [`../pipeline/skills/post-build-security-assessment/SKILL.md`](../pipeline/skills/post-build-security-assessment/SKILL.md) — bounded guidance for the post-build security inference task.
 - [`../pipeline/skills/binary-evidence/SKILL.md`](../pipeline/skills/binary-evidence/SKILL.md) — review-cell guidance on how decompiled binary evidence differs from source and how to cite it (binary hash, function address, pseudo-C line).
 - [`../.claude/skills/parallel-implementation/SKILL.md`](../.claude/skills/parallel-implementation/SKILL.md) — development skill (repository agents only) for splitting an approved design into parallel agent chunks and merging them.

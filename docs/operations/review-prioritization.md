@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_review_prioritization", "job_tree_sitter_ast"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Review prioritization operations
 
@@ -44,7 +44,7 @@ All settings live under `[jobs.job_review_prioritization.settings]` in `appsec-r
 
 | Setting | Default | Effect |
 |---|---|---|
-| `max_files`, `max_file_bytes`, `max_functions` | 50000, 2 MiB, 500000 | bounds on scored files and units; reaching one is a named gap |
+| `max_files`, `max_file_bytes`, `max_functions` | 500000, 2 MiB, 500000 | bounds on scored files and units; reaching one is a named gap |
 | `max_signals_per_file` | 200 | stored signal and suppression records per file (counts stay complete) |
 | `max_import_records`, `max_semantic_paths`, `max_flow_steps_per_path` | 500000, 5000, 128 | import outcomes resolved; shortest bounded CodeQL paths and their steps kept |
 | `cyclomatic_thresholds`, `scored_threshold` | `[10, 15]`, 15 | thresholds for "functions above threshold"; the score uses `scored_threshold` |
@@ -54,7 +54,9 @@ All settings live under `[jobs.job_review_prioritization.settings]` in `appsec-r
 | `state_mutation_min_operations` | 3 | multi-mutation threshold per unit |
 | `normalization_population` | `"run"` | `"language"` normalizes each language separately |
 | `[…settings.priority_weights]` | see design | non-negative weight per feature; at least one positive; unknown names are rejected |
-| `[…settings.index]` | 25% of files, 10% of functions, cap 5000 | `*_top_count > 0` selects an exact count instead of the fraction; `max_evidence_links_per_item` bounds evidence links and `max_graph_neighbors` bounds one-hop import context (default 5000) |
+| `[…settings.composite_weights]` | `change_context` 0.15, `uncovered_risk` 0.18, `profile_hotpath` 0.12, `sca_reachability` 0.22, `sast_silence_hunt` 0.20 | weights of the combined signals that add change, coverage, profile, dependency and scanner-silence evidence to the ranking |
+| `sast_silence_min_complexity` | 5 | lowest complexity at which a unit without scanner results can become a hunt candidate |
+| `[…settings.index]` | 25% of files, 10% of functions, cap 200000 | `*_top_count > 0` selects an exact count instead of the fraction; `max_evidence_links_per_item` bounds evidence links and `max_graph_neighbors` bounds one-hop import context (default 5000) |
 | `[…settings.sources]` | all `true` | `false` skips consuming history, Semgrep, or CodeQL by policy (a named gap) |
 | `[…settings.syntax_metrics_reservation]` | `cpu = 1`, `memory_mb = 2048`, `io_slots = 0`, `admission_timeout_seconds = 3600` | resource admission lease held by `extract.syntax_metrics` for its whole extent, counted against `[review_policy.resources]` alongside scanner containers; a reservation larger than that budget fails the step before any work |
 
@@ -73,12 +75,18 @@ coverage, never evidence that it is clean.
 
 ## Outputs
 
-- `runs/<run-id>/data/jobs/job_review_prioritization/…/review-prioritization.json`: the accepted
-  document with metric and rule identities, cognitive-complexity deviations, source dispositions,
-  settings, per-language summaries, top files and functions, gaps, and the index manifest.
-- Attempt artifacts: `syntax-facts.json`, `dependency-graph.json`, `semantic-evidence.json`, and
-  `priority.json` (the complete ranking with every feature vector).
-- Retrieval index `priority`, shard `review-prioritization`, composed into the accepted manifest.
+All paths are under `runs/<run-id>/jobs/job_review_prioritization/default/attempt_<NNNN>/out/`.
+
+- `prioritization_documents/review-prioritization.json`: the accepted document with metric and rule
+  identities, cognitive-complexity deviations, source dispositions, settings, per-language
+  summaries, top files and functions, gaps, and the index manifest.
+- `prioritization_documents/` also holds `syntax-facts.json`, `dependency-graph.json`,
+  `semantic-evidence.json`, and `priority.json` (the complete ranking with every feature vector).
+- `priority_items/`: retrieval index `priority`, shard `review-prioritization`.
+
+A ranked item carries the CodeQL coverage gaps of its language in short form, at most 240
+characters. A longer list becomes the number of reasons. The full reasons are in
+`semantic-evidence.json`.
 
 ### Promoted leads and hunt delivery
 
@@ -253,9 +261,9 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | --- | --- | --- | --- |
 | `settings.index.max_evidence_links_per_item` | `50` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.index.max_graph_neighbors` | `5000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.index.max_indexed_items` | `5000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.index.max_indexed_items` | `200000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_file_bytes` | `2097152` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_files` | `50000` | coverage | 1..1000000; cross-field checks apply |
+| `settings.max_files` | `500000` | coverage | 1..1000000; cross-field checks apply |
 | `settings.max_flow_steps_per_path` | `128` | coverage | 2..10000; cross-field checks apply |
 | `settings.max_functions` | `500000` | coverage | 1..5000000; cross-field checks apply |
 | `settings.max_import_records` | `500000` | coverage | 1..5000000; cross-field checks apply |

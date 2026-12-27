@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_threat_model_generation"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_threat_model_generation — Visual Architecture & Dataflow Dossier
@@ -19,9 +19,9 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Stage / Subsystem** | Stage 4 (Index & Posture) / `review inference and guidance` |
 | **Execution Mode** | Deterministic |
 | **Steps / Tasks** | 6 steps / 10 tasks (max workers: `2`) |
-| **Accepted Inputs** | 26 artifacts (22 required, 4 optional) from 17 upstream producer(s) |
+| **Accepted Inputs** | 30 artifacts (25 required, 5 optional) from 18 upstream producer(s) |
 | **Published Datasets** | 9 datasets (1 indexed, 8 artifact-only) |
-| **Downstream Consumers** | 12 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 13 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `observations` / `coverage`, `find`, `query_dataset_inventory`, `query_observations`, `query_precomputed`, `search` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -58,18 +58,18 @@ flowchart LR
 
   subgraph UP["Upstream Producers (sealed current/out/)"]
     UP0["job_target_catalog<br/>5 artifacts (5 req / 0 opt)<br/>build_units, components +3"]:::up
-    UP1["job_ci_configuration_analysis<br/>2 artifacts (2 req / 0 opt)<br/>ci_observations, ci_findings"]:::up
-    UP2["job_artifact_indexing<br/>2 artifacts (1 req / 1 opt)<br/>artifact_catalog, artifact_relationships"]:::up
-    UP3["job_cpp_compiled_analysis<br/>2 artifacts (1 req / 1 opt)<br/>cpp_build_graph, infer_observations"]:::up
-    UP4["job_dependency_intelligence<br/>2 artifacts (1 req / 1 opt)<br/>dependency_context, native_spdx"]:::up
-    UP5["job_owasp_control_assessment<br/>2 artifacts (1 req / 1 opt)<br/>owasp_workbench, owasp_control_gaps"]:::up
-    UP6["job_binary_evidence_indexing<br/>1 artifacts (1 req / 0 opt)<br/>binary_functions"]:::up
-    UP7["job_clang_static_analysis<br/>1 artifacts (1 req / 0 opt)<br/>clang_static_observations"]:::up
-    UP8["job_code_graph_index<br/>1 artifacts (1 req / 0 opt)<br/>code_graph_facts"]:::up
-    UP9["job_codeql_analysis<br/>1 artifacts (1 req / 0 opt)<br/>codeql_observations"]:::up
-    UP10["job_cpp_symbol_index<br/>1 artifacts (1 req / 0 opt)<br/>clangd_symbols"]:::up
-    UP11["job_evidence_collection<br/>1 artifacts (1 req / 0 opt)<br/>static_tool_observations"]:::up
-    UP_MORE["+5 more upstream jobs<br/>(5 additional artifacts)"]:::up
+    UP1["job_codeql_analysis<br/>3 artifacts (2 req / 1 opt)<br/>codeql_observations, codeql_plan_and_summary +1"]:::up
+    UP2["job_ci_configuration_analysis<br/>2 artifacts (2 req / 0 opt)<br/>ci_observations, ci_findings"]:::up
+    UP3["job_language_build<br/>2 artifacts (2 req / 0 opt)<br/>build_actions, language_build_receipts"]:::up
+    UP4["job_artifact_indexing<br/>2 artifacts (1 req / 1 opt)<br/>artifact_catalog, artifact_relationships"]:::up
+    UP5["job_cpp_compiled_analysis<br/>2 artifacts (1 req / 1 opt)<br/>cpp_build_graph, infer_observations"]:::up
+    UP6["job_dependency_intelligence<br/>2 artifacts (1 req / 1 opt)<br/>dependency_context, native_spdx"]:::up
+    UP7["job_owasp_control_assessment<br/>2 artifacts (1 req / 1 opt)<br/>owasp_workbench, owasp_control_gaps"]:::up
+    UP8["job_artifact_security_analysis<br/>1 artifacts (1 req / 0 opt)<br/>artifact_security_observations"]:::up
+    UP9["job_binary_evidence_indexing<br/>1 artifacts (1 req / 0 opt)<br/>binary_functions"]:::up
+    UP10["job_clang_static_analysis<br/>1 artifacts (1 req / 0 opt)<br/>clang_static_observations"]:::up
+    UP11["job_code_graph_index<br/>1 artifacts (1 req / 0 opt)<br/>code_graph_facts"]:::up
+    UP_MORE["+6 more upstream jobs<br/>(6 additional artifacts)"]:::up
   end
 
   subgraph JOB["job_threat_model_generation (6 steps · 10 tasks)"]
@@ -90,7 +90,8 @@ flowchart LR
     DN8["job_remediation_planning<br/>9 artifact(s)"]:::down
     DN9["job_review_data_indexing<br/>9 artifact(s)"]:::down
     DN10["job_review_package_assembly<br/>9 artifact(s)"]:::down
-    DN11["job_threat_model_report<br/>5 artifact(s)"]:::down
+    DN11["job_source_only_judgment<br/>9 artifact(s)"]:::down
+    DN_MORE["+1 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -117,6 +118,7 @@ flowchart LR
   SEAL --> DN9
   SEAL --> DN10
   SEAL --> DN11
+  SEAL --> DN_MORE
 ```
 
 ---
@@ -234,11 +236,16 @@ flowchart LR
 ### Step 1: `load` (1 task)
 
 1. In `load.accepted_inputs`, verify the four reference-data catalogs (`interaction-catalog.json`,
-   `threat-templates.json`, `crosswalk.json`, `piece-taxonomy.json`) and require an authenticated
+   `threat-templates.json`, `threat-crosswalk.json`, `functional-pieces.json`) and require an authenticated
    evidence target snapshot. Record run/attempt/snapshot/reference/settings hashes in `origin`.
+   Then check that every upstream relation points at a record some input holds. A missing target
+   fails the step here, naming it, instead of failing publication at the end. This is why
+   `ARTIFACT_SECURITY_OBSERVATIONS` is an input: security tags may target its findings. The check
+   needs that shard and no lane reads it, so its absence is a ledger row and not a gap.
 2. Resolve declared read-only SQLite and JSON `Artifact`s from `jobs/<upstream>/*/current/out/<artifact>/`
    via `Job.consumes` (`BUILD_UNITS`, `COMPONENTS`, `SOURCE_FILES`, `DECLARATION_SYMBOLS`,
-   `TARGET_DOCUMENTS`, `ARTIFACT_CATALOG`, `BUILD_ACTIONS`, `CPP_BUILD_GRAPH`, `CODE_GRAPH_FACTS`,
+   `TARGET_DOCUMENTS`, `ARTIFACT_CATALOG`, `BUILD_ACTIONS`, `CPP_BUILD_GRAPH`,
+   `LANGUAGE_BUILD_RECEIPTS`, `CODEQL_PLAN_AND_SUMMARY`, `CODEQL_DATABASE`, `CODE_GRAPH_FACTS`,
    `TREE_SITTER_AST`, `PRIORITY_ITEMS`, `CLANGD_SYMBOLS`, `SVF_ALIAS_SETS`, `BINARY_FUNCTIONS`,
    `DEPENDENCY_CONTEXT`, `TAG_ASSIGNMENTS`, `CI_OBSERVATIONS`, `STATIC_TOOL_OBSERVATIONS`,
    `CODEQL_OBSERVATIONS`, `CLANG_STATIC_OBSERVATIONS`, `OWASP_WORKBENCH`, and optional siblings)
@@ -251,28 +258,40 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.accepted_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L557`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L557) |
+| W0 | `load.accepted_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L572`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L572) |
 
 ### Step 2: `facts` (3 tasks)
 
 1. In `facts.structure`, hold the configured resource reservation while reading bounded catalog,
    artifact, and build SQLite shards (`max_query_rows = 50000`). Derive process/structure facts
    with bounded link traversal (`max_link_depth = 32`), provenance, input counts, and explicit
-   unknowns; do not infer deployed architecture merely from a directory name.
+   unknowns; do not infer deployed architecture merely from a directory name. A build that
+   CodeQL captured (a Windows script build has no `cpp_build_graph` and often no root) also gets its
+   CodeQL scope, joined through the build receipt and the CodeQL plan, and the list of target files
+   in the accepted database's source archive. The list is used only when its counts equal the
+   accepted CodeQL summary; otherwise the build has a `provenance_unavailable` gap. It says what the
+   build compiled, not which of its programs contains a file.
 2. In `facts.interactions`, read eligible graph entry/sink, guard/sanitizer, syntax-call
    (`max_callee_queries = 1024`), and priority-signal rows using the pinned interaction catalog.
-   Retain evidence basis and location limitations.
+   Retain evidence basis and location limitations. Languages are compared as families
+   (`indexing.matrix.canonical_language`), so a catalog name for `c` or `cpp` matches records stored
+   as `C`, `C++` or `C/C++`. One call that the graph, the syntax index and a review signal place at
+   the same bytes is one site with all their citations. Records are read to the end in batches of
+   `max_query_rows`, except syntax calls, where that is the limit for each callee name.
 3. In `facts.declarations`, read declared interfaces/documents (`max_declaration_records = 20000`),
-   symbols, dependency and SPDX context, security tags, OWASP control results/gaps
-   (`max_owasp_records = 16000`), and CI/static tool observations.
+   symbols, dependency and SPDX context, security tags, OWASP control results/gaps, and CI/static
+   tool observations. Every input is read to the end: `max_query_rows` and `max_owasp_records` are
+   batch sizes here, and `max_declaration_records` limits only the facts kept. A component is said
+   to satisfy its applicable controls only when every applicable result was assessed and satisfied;
+   when none was assessed, the assumption says so and stays `unverified`.
 4. Each lane reports only its own unavailable/partial inputs, truncations, empty result, and
    provenance/location gaps. Write immutable working references for later assembly.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `facts.declarations` | **DET** | `1` / `application` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L607`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L607) |
-| W1 | `facts.interactions` | **DET** | `1` / `application` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L601`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L601) |
-| W1 | `facts.structure` | **DET** | `1` / `application` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L596`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L596) |
+| W1 | `facts.declarations` | **DET** | `1` / `application` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L625`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L625) |
+| W1 | `facts.interactions` | **DET** | `1` / `application` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L619`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L619) |
+| W1 | `facts.structure` | **DET** | `1` / `application` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L614`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L614) |
 
 ### Step 3: `assembly` (2 tasks)
 
@@ -281,17 +300,22 @@ flowchart LR
    (`max_external_entities = 400`), flows (`max_flows = 32000`), trust boundaries
    (`max_boundaries = 400`), entry points (`max_entry_points = 16000`), actors, assets, explicit
    `roles`, security `assumptions`, and unknowns.
-2. Apply deterministic identity/merge and bound rules, retaining stronger evidence first and
+2. Attribute each interaction site to processes by the most exact accepted evidence: a listed source
+   file, the build unit or CodeQL scope, the files of a captured build, then a source root. A site
+   known only by a build is attributed to every program of that build, with
+   `ownership = "build_unit"`. Count the sites with no owner and the sites shared by several programs
+   of one build in two gaps.
+3. Apply deterministic identity/merge and bound rules, retaining stronger evidence first and
    recording truncated populations instead of claiming a complete DFD.
-3. In `assembly.pieces`, partition the assembled model into bounded functional subsystem pieces
-   (such as authentication, API ingress, persistence, or build/CI) using `piece-taxonomy.json`,
+4. In `assembly.pieces`, partition the assembled model into bounded functional subsystem pieces
+   (such as authentication, API ingress, persistence, or build/CI) using `functional-pieces.json`,
    component/tag signals, and `max_pieces = 64` / `min_piece_elements = 1` when
    `emit_piece_models = true`.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `assembly.dfd` | **DET** | `1` / `application` | `facts.structure`, `facts.interactions`, `facts.declarations` | In-process / undeclared (`T-147`) · [`job.py#L625`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L625) |
-| W3 | `assembly.pieces` | **DET** | `1` / `application` | `assembly.dfd` | In-process / undeclared (`T-147`) · [`job.py#L642`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L642) |
+| W2 | `assembly.dfd` | **DET** | `1` / `application` | `facts.structure`, `facts.interactions`, `facts.declarations` | In-process / undeclared (`T-147`) · [`job.py#L643`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L643) |
+| W3 | `assembly.pieces` | **DET** | `1` / `application` | `assembly.dfd` | In-process / undeclared (`T-147`) · [`job.py#L660`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L660) |
 
 ### Step 4: `threats` (1 task)
 
@@ -310,7 +334,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W4 | `threats.enumerate` | **DET** | `1` / `application` | `assembly.pieces` | In-process / undeclared (`T-147`) · [`job.py#L660`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L660) |
+| W4 | `threats.enumerate` | **DET** | `1` / `application` | `assembly.pieces` | In-process / undeclared (`T-147`) · [`job.py#L678`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L678) |
 
 ### Step 5: `validation` (1 task)
 
@@ -323,14 +347,14 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W5 | `validation.resolve_citations` | **DET** | `1` / `application` | `threats.enumerate` | In-process / undeclared (`T-147`) · [`job.py#L695`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L695) |
+| W5 | `validation.resolve_citations` | **DET** | `1` / `application` | `threats.enumerate` | In-process / undeclared (`T-147`) · [`job.py#L713`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L713) |
 
 ### Step 6: `publication` (2 tasks)
 
 1. In `publication.render`, render overall and per-piece Markdown, Mermaid, Graphviz DOT,
-   deterministic SVG diagrams (`emit_svg`), Microsoft Threat Modeling Tool `.tm7` XML (`emit_tm7`),
-   Open Threat Model `otm.json` (`emit_otm`), and SARIF (`emit_sarif`) from validated records and
-   joined prior gaps. If a rendering or export bound is reached, record its `truncated` gap and
+   deterministic SVG diagrams (`emit_svg`, off by default), Microsoft Threat Modeling Tool `.tm7` XML
+   (`emit_tm7`), Open Threat Model `otm.json` (`emit_otm`), and SARIF (`emit_sarif`) from validated
+   records and joined prior gaps. The three exports cover the whole system, not single pieces. If a rendering or export bound is reached, record its `truncated` gap and
    rerender so views name it.
 2. In `publication.publish_handoff`, write `GENERATED_DFD` (`out/generated_dfd/`,
    `appsec-review/generated-dfd/1`), `GENERATED_THREAT_MODEL` (`out/generated_threat_model/`,
@@ -351,8 +375,8 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W6 | `publication.render` | **DET** | `1` / `lifecycle` | `validation.resolve_citations` | In-process / undeclared (`T-147`) · [`job.py#L730`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L730) |
-| W7 | `publication.publish_handoff` | **SEAL** | `1` / `lifecycle` | `publication.render` | In-process / undeclared (`T-147`) · [`job.py#L746`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L746) |
+| W6 | `publication.render` | **DET** | `1` / `lifecycle` | `validation.resolve_citations` | In-process / undeclared (`T-147`) · [`job.py#L748`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L748) |
+| W7 | `publication.publish_handoff` | **SEAL** | `1` / `lifecycle` | `publication.render` | In-process / undeclared (`T-147`) · [`job.py#L764`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L764) |
 
 ---
 
@@ -388,6 +412,10 @@ flowchart LR
 | `job_clang_static_analysis` | `clang_static_observations` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_owasp_control_assessment` | `owasp_workbench` | `appsec-review/owasp-index-shard/1` | `required` | `reject` |
 | `job_owasp_control_assessment` | `owasp_control_gaps` | `appsec-review/owasp-control-gap/1` | `optional` | `gap` |
+| `job_artifact_security_analysis` | `artifact_security_observations` | `appsec-review/retrieval-index/2` | `required` | `reject` |
+| `job_language_build` | `language_build_receipts` | `appsec-review/language-build-handoff/2` | `required` | `reject` |
+| `job_codeql_analysis` | `codeql_plan_and_summary` | `appsec-review/codeql-analysis-handoff/1` | `required` | `reject` |
+| `job_codeql_analysis` | `codeql_database` | `appsec-review/codeql-database-dir/1` | `optional` | `gap` |
 
 ### Published Datasets & Retrieval Routes
 
@@ -449,10 +477,14 @@ repair upstream coverage. **Nonretryable does not mean advisory.** See
 | `input_unavailable` | Absent or disabled optional producer, or unregistered deployment inventory ([T-108](../../TODO.md)) when `require_deployment_inventory = true`. |
 | `output_missing` | Declared producer `Artifact` published no material. |
 | `producer_reported_gap` | Upstream `Artifact` completed with partial coverage; readable, not complete. |
-| `truncated` | Named query, element/role/assumption/piece/threat/bundle bound, SVG/render node-edge limit, or `.tm7` export cap. |
-| `empty_result` | Fact lane read inputs but established no facts. |
-| `provenance_unavailable` | Structure names/paths were redacted or truncated by the index; affected processes are identified by record instead of name. |
-| `location_unresolved` | Fact lacks a usable location, or final cited record is demoted during citation validation. |
+| `truncated` | With the number left out where it is known: named query, element/role/assumption/piece/threat/bundle bound, SVG/render node-edge limit, or `.tm7` export cap. |
+| `empty_result` | Fact lane read inputs but established no facts, or a published input gave zero records. |
+| `provenance_unavailable` | Structure names/paths were redacted or truncated by the index; affected processes are identified by record instead of name. Also: the files a captured build compiled could not be established. |
+| `location_unresolved` | Fact lacks a usable location; interaction sites belong to no known process (`assembly.unowned_interactions`) or only to a build of several programs (`assembly.build_wide_interactions`); or final cited record is demoted during citation validation. |
+
+A step that faults is retried once. A second fault fails the job and stops the review
+(`Job.stop_on_fault`), so a failed publication is never sealed as `COMPLETED_WITH_GAPS` with nothing
+in it. Fix the cause and restart the job. This includes a second out-of-memory fault.
 
 Reference-data corruption, upstream shard tampering, malformed working records, core-bundle budget
 violations that fail validation, and non-reproducible renders abort the attempt before `current`
