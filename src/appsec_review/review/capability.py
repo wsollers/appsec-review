@@ -721,3 +721,34 @@ __all__ = ["AuthorityDenied", "Authorized", "CAPABILITY_SCHEMA", "CellCapability
            "GRAPH_ROW_KINDS", "IN_PROCESS_TOOLS", "LOCATOR_TOOLS", "SCANNER_BLIND_FORBIDDEN_INDEXES",
            "SCANNER_BLIND_FORBIDDEN_TOOLS", "TOOL_INDEXES", "TOOL_OBSERVATION_PREFIX", "TOOL_SCHEMAS",
            "normalize_request", "tool_has_granted_index"]
+
+
+def share_entity_sets(rows: Iterable[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+    """Capability records with ``entities_sha256`` in place of ``entities``, and each different set once.
+
+    The cells of one package have the same grant, and a grant can hold thousands of IDs.
+    ``with_entities`` restores a record.
+    """
+    digests: dict[tuple[str, ...], str] = {}
+    shared = []
+    for row in rows:
+        if "entities" not in row:
+            shared.append(dict(row))
+            continue
+        entities = tuple(row["entities"])
+        if entities not in digests:
+            digests[entities] = sha256_hex(list(entities))
+        shared.append({**{key: value for key, value in row.items() if key != "entities"},
+                       "entities_sha256": digests[entities]})
+    return shared, {digest: list(entities) for entities, digest in digests.items()}
+
+
+def with_entities(row: Mapping[str, Any], entity_sets: Mapping[str, Iterable[str]]) -> dict[str, Any]:
+    """The capability record as it was before ``share_entity_sets``; a record with its own IDs is unchanged."""
+    record = dict(row)
+    digest = record.pop("entities_sha256", None)
+    if digest is not None:
+        if digest not in entity_sets:
+            raise IntegrityError("capability record names an entity set that its document does not hold")
+        record["entities"] = list(entity_sets[digest])
+    return record

@@ -69,6 +69,7 @@ from appsec_review.retrieval.core import RetrievalCore
 from appsec_review.retrieval.index import IndexBuilder, IndexIdentity, index_fingerprint, write_manifest
 from appsec_review.retrieval.model import EntityKind, EntityRecord, LogicalIdentity, SourceLocation
 from appsec_review.review.budget import JobBudget
+from appsec_review.review.capability import CellCapability, with_entities
 from appsec_review.review.cells import TURN_SCHEMA
 from appsec_review.review.evidence_obligations import (
     BudgetDisposition,
@@ -982,6 +983,9 @@ def test_isr_lane_retry_exhaustion_salvages_settled_spool_claims_and_runs_downst
     assert hunt_out["terminal_status"] == "COMPLETED_WITH_GAPS"
     assert "degraded_after_retry_fault" not in hunt_out
     assert hunt_out["salvaged_claims"] >= 1
+    lane = json.loads((run_root / hunt_out["artifact"]["path"]).read_text(encoding="utf-8"))
+    granted = [with_entities(row, lane["entity_sets"]) for row in lane["capabilities"] if "schema" in row]
+    assert granted and all(CellCapability.from_json(row).entities for row in granted)
     assert lane_completed_marker_path(attempt_root, Lane.HUNT).is_file()
 
     # Run all remaining fan-in & publication units WITHOUT oom_guard short-circuiting!

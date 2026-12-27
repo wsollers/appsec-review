@@ -842,7 +842,7 @@ def _observed_sources(store: _BoundReader, records: Sequence[c.Product], project
 
 def _hunter_events(store: _BoundReader, projection, outputs, cell_id):
     from appsec_review.guidance.compose import verify_bundle
-    from appsec_review.review.capability import CellCapability
+    from appsec_review.review.capability import CellCapability, with_entities
     from appsec_review.review.hunter_activity import SCHEMA, attempt_events
 
     _require(re.fullmatch(r"cell-[0-9a-f]{64}", cell_id) is not None, "invalid hunter cell identity")
@@ -868,7 +868,7 @@ def _hunter_events(store: _BoundReader, projection, outputs, cell_id):
              "hunter assignment differs from its terminal cell")
     caps = [row for row in lane["capabilities"] if row["cell_id"] == cell_id]
     _require(len(caps) == 1, "hunter assignment lacks a unique capability")
-    capability = CellCapability.from_json(caps[0])
+    capability = CellCapability.from_json(with_entities(caps[0], lane.get("entity_sets", {})))
     scope = store.document(outputs["scope.accept_manifest"]["artifact"])
     _require(capability.manifest_sha256 == scope["manifest_sha256"], "hunter capability has a foreign input manifest")
     _require((capability.run_id, capability.package_id, capability.package_sha256, capability.capability_sha256,

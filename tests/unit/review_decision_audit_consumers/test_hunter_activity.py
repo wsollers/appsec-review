@@ -6,6 +6,7 @@ import pytest
 from appsec_review.guidance.compose import compose_selected_bundle, pin_bundle, render_prompt
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
 from appsec_review.review import hunter_activity
+from appsec_review.review.capability import share_entity_sets
 from appsec_review.review.cells import run_cell
 from appsec_review.review.decision_audit.query import Query, execute
 from appsec_review.review.identity import sha256_hex
@@ -38,7 +39,7 @@ def test_one_hunter_resolves_pinned_task_and_only_its_retry_chain(tmp_path):
                        validate_final=lambda doc: schemas.errors("red-discovery-result", doc), max_attempts=2)
     identity = outcome.record.cell_id
     fixture = Fixture(tmp_path, hunter_record=outcome.record)
-    assigned = hunter_activity.assignment(cell, cap, package, {}, bundle, configured=False)
+    assignment = assigned = hunter_activity.assignment(cell, cap, package, {}, bundle, configured=False)
     ref = fixture.write(fixture.attempt + "/steps/packages/package.json", package)
     fixture.outputs["packages.assemble_hunt_packages"] = {"artifact": fixture.write(
         fixture.attempt + "/steps/packages/hunt.json", {"packages": [{**ref, "package_id": cell.package_id}]})}
@@ -63,6 +64,19 @@ def test_one_hunter_resolves_pinned_task_and_only_its_retry_chain(tmp_path):
     assert events[-1]["disposition"] == "missing_evidence" and events[-1]["reported_gaps"] == {"missing": 1}
     assert "private" not in json.dumps(events)
     assert execute(audit, query, cursor=first["next_cursor"], limit=1)["records"] == events[1:2]
+    capabilities, entity_sets = share_entity_sets([{**cap.to_json(), "cell_id": identity}])
+    lane = {"capabilities": capabilities, "hunter_assignments": {identity: {**assignment, "reused": False}}}
+    fixture.outputs["hunt_review.teams"] = {"artifact": fixture.write(lane_path, {**lane, "entity_sets": entity_sets})}
+    fixture.accept()
+    shared = execute(fixture.load(hunter_cell=identity), query)["records"]
+    assert [{**row, "source": None} for row in shared] == [{**row, "source": None} for row in events]
+    fixture.outputs["hunt_review.teams"] = {"artifact": fixture.write(lane_path, {
+        **lane, "entity_sets": {digest: ["asr:component:" + "0" * 64] for digest in entity_sets}})}
+    fixture.accept()
+    with pytest.raises(IntegrityError, match="failed its hash check"):
+        fixture.load(hunter_cell=identity)
+    fixture.outputs["hunt_review.teams"] = {"artifact": fixture.write(lane_path, {**lane, "entity_sets": entity_sets})}
+    fixture.accept()
     outcome.receipt_paths[0].write_bytes(b"{}")
     with pytest.raises(IntegrityError, match="hash changed"):
         fixture.load(hunter_cell=identity)

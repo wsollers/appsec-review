@@ -81,6 +81,8 @@ from appsec_review.review.capability import (
     SCANNER_BLIND_FORBIDDEN_TOOLS,
     TOOL_OBSERVATION_PREFIX,
     CellCapability,
+    share_entity_sets,
+    with_entities,
 )
 from appsec_review.review.cells import (
     DEFAULT_MAX_WINDOW_LINES,
@@ -4817,6 +4819,8 @@ def harvest_settled_spool_claims(
             warrants = [warrant_from_json(w) for w in payload.get("warrants", ()) if isinstance(w, Mapping)]
             verdicts = [_judge_verdict_from_json(v) for v in payload.get("judge_verdicts", ()) if isinstance(v, Mapping)]
             claim_gaps = [gap_from_json(g) for g in payload.get("gaps", ()) if isinstance(g, Mapping)]
+            entity_sets = payload.get("entity_sets") or {}
+            capabilities = [with_entities(c, entity_sets) for c in payload.get("capabilities", ()) if isinstance(c, Mapping)]
         except Exception:  # noqa: BLE001
             continue
 
@@ -4864,12 +4868,12 @@ def harvest_settled_spool_claims(
                 team.cells.append(cell_rec)
 
         existing_cap_ids = {str(c.get("cell_id")) for c in team.capabilities}
-        for cap in payload.get("capabilities", ()):
-            if isinstance(cap, Mapping) and str(cap.get("cell_id") or "") in existing_cell_ids:
+        for cap in capabilities:
+            if str(cap.get("cell_id") or "") in existing_cell_ids:
                 cid_str = str(cap["cell_id"])
                 if cid_str not in existing_cap_ids:
                     existing_cap_ids.add(cid_str)
-                    team.capabilities.append(dict(cap))
+                    team.capabilities.append(cap)
         for cell_rec in cells:
             if cell_rec.cell_id not in existing_cap_ids:
                 existing_cap_ids.add(cell_rec.cell_id)
@@ -5180,6 +5184,7 @@ def _seal(ctx: ReviewContext | None, lane: Lane, teams: Sequence[TeamResult], al
     seeds_path = Path(ledger_path).with_name("chain-seeds.json")
     seeds = _chain_seed_artifact(lane, teams, seeds_path, ctx.settings.red_output.max_chain_seeds if ctx else 0)
     expected_cells = {record.cell_id: lane.value for team in teams for record in team.cells}
+    capabilities, entity_sets = share_entity_sets(row for team in teams for row in team.capabilities)
     document = {
         "schema": LANE_SCHEMA, "lane": lane.value,
         "allocation": {key.value: value for key, value in allocation.items()},
@@ -5210,7 +5215,8 @@ def _seal(ctx: ReviewContext | None, lane: Lane, teams: Sequence[TeamResult], al
             lane, teams, Path(ledger_path).with_name("evidence-obligations.json")
         ),
         "coverage": [row for team in teams for row in team.coverage],
-        "capabilities": [row for team in teams for row in team.capabilities],
+        "capabilities": capabilities,
+        "entity_sets": entity_sets,
         **({"hunter_assignments": {key: value for team in teams for key, value in team.hunter_assignments.items()}}
            if lane == Lane.HUNT else {}),
         "security_events": [dict(event) for team in teams for event in team.security_events],
@@ -6482,13 +6488,15 @@ def _build_settled_claim_spool_payload(
             if g_obj.subject_id in {claim_id, pkg_state.work.package_id, *selected_cell_id_set}:
                 relevant_gaps[g_obj.gap_id] = g_obj
 
+        capabilities, entity_sets = share_entity_sets(caps_by_id[cid] for cid in sorted(caps_by_id))
         rich_payload = {
             **base_payload,
             "support": support,
             "routing": routing_snapshot,
             "claim": claim_json(claim),
             "cells": [cell_json(c) for c in selected_cells],
-            "capabilities": [caps_by_id[cid] for cid in sorted(caps_by_id)],
+            "capabilities": capabilities,
+            "entity_sets": entity_sets,
             "relations": [relation_json(all_rels_map[rid]) for rid in sorted(all_rels_map)],
             "warrants": [warrant_json(all_wars_map[rid]) for rid in sorted(all_wars_map)],
             "requests": [all_reqs_map[rid] for rid in sorted(all_reqs_map)],

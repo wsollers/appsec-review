@@ -14,6 +14,7 @@ from appsec_review.jobs.job_inference_security_review.teams import (
 )
 from appsec_review.retrieval.core import RetrievalCore
 from appsec_review.review.accounting import exact_accounting
+from appsec_review.review.capability import CellCapability, with_entities
 from appsec_review.review.ledger import merge_shards, project
 from appsec_review.review.lead_families import collect_leads
 from appsec_review.review.models import CellStatus, Lane, Role
@@ -355,6 +356,23 @@ def test_referral_fields_and_round_survive_ledger(prepared):
     assert request.anchors == tuple(work.entities[:1])
     assert request.question.startswith("Which accepted")
     assert any(gap.reason == "unresolved_specialist_referral:business_logic_abuse" for gap in projection.gaps)
+
+
+def test_lane_document_holds_each_entity_set_once(prepared):
+    ctx = prepared.context(prepared.infer)
+    result = run_team(ctx, prepared.work("lead", "ci_high"), launch=True)
+    other = {**result.capabilities[0], "entities": ["asr:source_file:" + "0" * 64]}
+    rows = [*result.capabilities, other]
+    assert len(result.capabilities) > 1
+
+    lane = _seal(ctx, Lane.LEAD, [replace(result, capabilities=tuple(rows))], {Lane.LEAD: 1, Lane.HUNT: 0},
+                 prepared.tmp / "sets.jsonl", "sets")
+    assert not any("entities" in row for row in lane["capabilities"])
+    assert sorted(lane["entity_sets"].values()) == sorted([list(result.capabilities[0]["entities"]), other["entities"]])
+    restored = [with_entities(row, lane["entity_sets"]) for row in lane["capabilities"]]
+    assert restored == rows
+    for row in restored[:-1]:
+        CellCapability.from_json(row)
 
 
 def test_expected_specialists_are_not_satisfied_by_one_selected_persona(prepared):
