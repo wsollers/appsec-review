@@ -252,10 +252,10 @@ rebuilds. See [the operating contract](../operations/code-graph-index.md#alterna
 The syntax and graph producers expose
 `query_cfg_function`, `query_guard_dominators`, `query_cpg_slice`, and `query_call_paths` through
 `RetrievalCore`.
-Several processes read the Tree-sitter shards of a large target at the same time, one shard each,
-and the build takes their rows in shard order, so the result does not depend on them. A process that
-fails, or ends without a result, fails the build. The node and edge records of a large graph are prepared
-the same way, in batches that are stored in order. These processes are new Python processes, not copies of the
+Several processes read the Tree-sitter shards of a large target at the same time, one shard each, and the
+build takes their rows in shard order, so the result does not depend on them. A process that fails, or ends
+without a result, fails the build. The node, edge and relation records of a large graph are prepared the same
+way, in batches that are stored in order. These processes are new Python processes, not copies of the
 publishing process, because its telemetry thread could hold a lock that a copy would wait on forever.
 
 A path search has a budget of 1,024 states. When the precomputed search exceeds it, the job searches each

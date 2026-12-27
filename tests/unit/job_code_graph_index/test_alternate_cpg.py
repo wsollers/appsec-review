@@ -1855,7 +1855,7 @@ def _graph_with_large_records() -> dict[str, Any]:
     for original, copies, changes in (
         (edges[4], 3, [{"resolution_tier": "other"}, {"resolution_tier": "codeql_semantic", "path": "unknown"},
                        {"evidence": [{"confidence": 0.25}, {"confidence": True}]}]),
-        (edges[6], 3, [{}]),
+        (edges[6], 3, [{}, {"disputed": True}]),
         (edges[7], 600, [{"exact": False}, {}]),
     ):
         for index in range(copies):
@@ -1886,7 +1886,8 @@ def _published(root: Path, graph: dict[str, Any], *, spilled: bool, shas: dict[s
 def _two_record_writers(monkeypatch) -> None:
     from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
 
-    for name, value in {"_PARALLEL_NODES": 0, "_PARALLEL_EDGES": 0, "_NODE_BATCH": 3, "_EDGE_BATCH": 2}.items():
+    for name, value in {"_PARALLEL_NODES": 0, "_PARALLEL_EDGES": 0, "_PARALLEL_GROUPED_EDGES": 0,
+                        "_NODE_BATCH": 3, "_EDGE_BATCH": 2}.items():
         monkeypatch.setattr(alt, name, value)
 
 
@@ -1928,6 +1929,16 @@ def test_large_records_end_a_batch(monkeypatch) -> None:
     assert list(alt._batches([b"123456", b"123456", b"1", {}, {}], 3)) == [[b"123456", b"123456"], [b"1", {}, {}]]
     assert list(alt._batches([(b"1234567890", None, None), (b"1", None, None)], 3)) == [
         [(b"1234567890", None, None)], [(b"1", None, None)]]
+
+
+def test_groups_of_edges_stay_whole_in_batches_of_even_size(monkeypatch) -> None:
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
+
+    monkeypatch.setattr(alt, "_EDGE_BATCH", 3)
+    monkeypatch.setattr(alt, "_BATCH_BYTES", 10)
+    entries = [("a", 0, b"1"), *(("b", 0, b"2") for _ in range(5)), ("c", 0, b"1234567890"), ("d", 0, b"4")]
+    assert list(alt._group_batches(entries)) == [
+        [("a", [b"1"]), ("b", [b"2"] * 5)], [("c", [b"1234567890"])], [("d", [b"4"])]]
 
 
 def _syntax_shards(root: Path, count: int, *, rows: int) -> list[dict[str, Any]]:
