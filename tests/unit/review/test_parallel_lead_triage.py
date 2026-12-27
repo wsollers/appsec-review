@@ -180,7 +180,7 @@ def test_parallel_batches_speedup_and_byte_identity(tmp_path: Path) -> None:
             guidance=GUIDANCE,
             schemas=SCHEMAS,
             shared=parallel_owner,
-            max_workers=4,
+            slots=lambda _live, _waiting: 4,
         )
     elapsed_parallel = time.monotonic() - started
 
@@ -197,7 +197,7 @@ def test_parallel_batches_speedup_and_byte_identity(tmp_path: Path) -> None:
             guidance=GUIDANCE,
             schemas=SCHEMAS,
             shared=serial_owner,
-            max_workers=1,
+            slots=lambda _live, _waiting: 1,
         )
 
     assert max_concurrent >= 2
@@ -271,7 +271,7 @@ def test_dynamic_token_cap_split_under_concurrency_preserves_canonical_order(
             guidance=GUIDANCE,
             schemas=SCHEMAS,
             shared=p_owner,
-            max_workers=4,
+            slots=lambda _live, _waiting: 4,
         )
 
     s_owner = _shared_owner(tmp_path / "serial")
@@ -286,7 +286,7 @@ def test_dynamic_token_cap_split_under_concurrency_preserves_canonical_order(
             guidance=GUIDANCE,
             schemas=SCHEMAS,
             shared=s_owner,
-            max_workers=1,
+            slots=lambda _live, _waiting: 1,
         )
 
     assert max_concurrent >= 2
@@ -367,7 +367,7 @@ def test_pre_split_oversized_batches_matches_serial_batch_ids_and_requests() -> 
         reference=None,
         guidance=GUIDANCE,
         schemas=SCHEMAS,
-        max_workers=4,
+        slots=lambda _live, _waiting: 4,
     )
     serial = run_triage(
         leads,
@@ -378,7 +378,7 @@ def test_pre_split_oversized_batches_matches_serial_batch_ids_and_requests() -> 
         reference=None,
         guidance=GUIDANCE,
         schemas=SCHEMAS,
-        max_workers=1,
+        slots=lambda _live, _waiting: 1,
     )
 
     assert canonical_json(parallel.document) == canonical_json(serial.document)
@@ -430,7 +430,7 @@ def test_budget_exhaustion_safety_under_concurrency(tmp_path: Path, timing_mode:
         guidance=GUIDANCE,
         schemas=SCHEMAS,
         budget=budget,
-        max_workers=4,
+        slots=lambda _live, _waiting: 4,
     )
 
     snap = budget.snapshot()
@@ -454,48 +454,24 @@ def test_budget_exhaustion_safety_under_concurrency(tmp_path: Path, timing_mode:
     assert sum(1 for row in unresolved if row["gap"]["code"] == "triage_failed:budget") == 6
 
 
-def test_inline_fast_path_skips_thread_pool_for_single_batch_or_single_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_single_task_runs_without_a_thread_pool(monkeypatch: pytest.MonkeyPatch) -> None:
     def forbid_pool(*_args: Any, **_kwargs: Any) -> Any:
-        raise AssertionError("PublicationThreadPoolExecutor must not be instantiated on inline paths")
+        raise AssertionError("CapacityExecutor must not be instantiated for one task")
 
-    monkeypatch.setattr(lead_triage, "PublicationThreadPoolExecutor", forbid_pool)
+    monkeypatch.setattr(lead_triage, "CapacityExecutor", forbid_pool)
 
-    def fast_infer(request: Any, *, timeout_seconds: int) -> ModelResult:
-        assert timeout_seconds > 0
-        lead_ids = [item["lead_id"] for item in request.task_input["findings"]]
-        return ModelResult(
-            {"schema": RESULT_SCHEMA, "items": [_item_for_lead(lid) for lid in lead_ids]},
-            input_tokens=80,
-            output_tokens=30,
-        )
-
-    # Single batch with max_workers=4 -> inline
-    single_batch = run_triage(
-        [_lead("lead-00"), _lead("lead-01")],
+    outcome = run_triage(
+        [_lead("lead-00")],
         settings=_settings(batch_size=4),
         profile=PROFILE,
-        infer=fast_infer,
+        infer=lambda _request, timeout_seconds: ModelResult(
+            {"schema": RESULT_SCHEMA, "items": [_item_for_lead("lead-00")]}, input_tokens=80, output_tokens=30),
         read_excerpt=_reader,
         reference=None,
         guidance=GUIDANCE,
         schemas=SCHEMAS,
-        max_workers=4,
     )
-    assert single_batch.model_calls == 1
-
-    # Multiple batches with max_workers=1 -> inline
-    multi_batch_serial = run_triage(
-        [_lead(f"lead-{index:02d}") for index in range(8)],
-        settings=_settings(batch_size=2),
-        profile=PROFILE,
-        infer=fast_infer,
-        read_excerpt=_reader,
-        reference=None,
-        guidance=GUIDANCE,
-        schemas=SCHEMAS,
-        max_workers=1,
-    )
-    assert multi_batch_serial.model_calls == 4
+    assert outcome.model_calls == 1
 
 
 def test_parallel_excerpt_preparation_runs_concurrently_and_preserves_order() -> None:
@@ -539,7 +515,7 @@ def test_parallel_excerpt_preparation_runs_concurrently_and_preserves_order() ->
         reference=None,
         guidance=GUIDANCE,
         schemas=SCHEMAS,
-        max_workers=4,
+        slots=lambda _live, _waiting: 4,
     )
     serial = run_triage(
         leads,
@@ -550,7 +526,7 @@ def test_parallel_excerpt_preparation_runs_concurrently_and_preserves_order() ->
         reference=None,
         guidance=GUIDANCE,
         schemas=SCHEMAS,
-        max_workers=1,
+        slots=lambda _live, _waiting: 1,
     )
 
     assert max_readers >= 2

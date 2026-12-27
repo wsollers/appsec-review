@@ -153,6 +153,9 @@
               "repeated_pattern",
               "outside_admission_policy",
               "unassessed_unknown",
+              "first_check_true_but_harmless",
+              "first_check_does_not_look_real",
+              "first_check_undecided",
               "outside_review_scope"
             ]
           },

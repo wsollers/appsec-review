@@ -46,7 +46,7 @@ from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_filters import STYLISTIC, LeadFilters, StylisticRuleClass
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.repeated_patterns import (
-    RepeatedPattern, accepted_source_lines, group_repeated_patterns,
+    RepeatedPattern, accepted_source_lines, group_repeated_patterns, grouped_members,
 )
 from appsec_review.review.scope import AcceptedScope, ScopeGap, sorted_gaps
 from appsec_review.review.secret_redaction import redact_message
@@ -270,6 +270,33 @@ class LeadTriage:
     references: tuple[Mapping[str, Any], ...] = ()
 
 
+# The outcome of the first check (review.lead_first_check) for one in-scope lead; every such lead has exactly one.
+FIRST_CHECK_ADMITTED = "admitted_without_check"     # admission took the lead, so no model looked at it here
+FIRST_CHECK_LOOKS_REAL = "looks_real"
+FIRST_CHECK_HARMLESS = "true_but_harmless"          # the remark is right, without an effect on security or stability
+FIRST_CHECK_HARMLESS_SET_ASIDE = "true_but_harmless_not_admitted"   # the same, and admit_true_but_harmless is off
+FIRST_CHECK_REJECTED = "does_not_look_real"
+FIRST_CHECK_REJECTED_ADMITTED = "does_not_look_real_admitted"       # the same, and admit_not_real is on
+FIRST_CHECK_UNDECIDED = "undecided"                 # looked at twice, or no further source to look at
+FIRST_CHECK_NO_SOURCE = "no_source"                 # undecided, and the lead points at no source text at all
+FIRST_CHECK_SET_ASIDE = "undecided_not_admitted"    # undecided with its code shown whole, and admit_undecided is off
+FIRST_CHECK_UNCHECKED = "unchecked"                 # no valid answer or no readable source; never a rejection
+FIRST_CHECK_STATES = (FIRST_CHECK_ADMITTED, FIRST_CHECK_LOOKS_REAL, FIRST_CHECK_HARMLESS,
+                      FIRST_CHECK_HARMLESS_SET_ASIDE, FIRST_CHECK_REJECTED, FIRST_CHECK_REJECTED_ADMITTED,
+                      FIRST_CHECK_UNDECIDED, FIRST_CHECK_NO_SOURCE, FIRST_CHECK_SET_ASIDE, FIRST_CHECK_UNCHECKED)
+# Why the first check admits a lead: the report holds, nobody could tell, or the settings want the rejected ones too.
+FIRST_CHECK_REASONS = {FIRST_CHECK_LOOKS_REAL: "first_check_looks_real",
+                       FIRST_CHECK_HARMLESS: "first_check_true_but_harmless",
+                       FIRST_CHECK_REJECTED_ADMITTED: "first_check_does_not_look_real",
+                       FIRST_CHECK_UNDECIDED: "first_check_undecided",
+                       FIRST_CHECK_NO_SOURCE: "first_check_no_source",
+                       FIRST_CHECK_UNCHECKED: "first_check_unchecked"}
+# Residual coverage of a checked lead that admission did not take (package manifest ``admission[]``).
+FIRST_CHECK_RESIDUALS = {FIRST_CHECK_HARMLESS_SET_ASIDE: "first_check_true_but_harmless",
+                         FIRST_CHECK_REJECTED: "first_check_does_not_look_real",
+                         FIRST_CHECK_SET_ASIDE: "first_check_undecided"}
+
+
 @dataclass(frozen=True, slots=True)
 class Lead:
     """One accepted, normalized lead. Identity is the accepted record's logical identity."""
@@ -311,6 +338,7 @@ class Lead:
     package_hint: str | None = field(default=None, compare=False, hash=False)
     # The accepted observation carries the tool's own data-flow steps, whatever the correlation facts kept of them.
     reported_flow: bool = False
+    first_check: str | None = None      # one of FIRST_CHECK_STATES; None when no first check ran
 
     @property
     def effective_severity(self) -> str:
@@ -960,11 +988,14 @@ def _bounded_owasp_lead_gaps(scope_key: str, assessment_gaps: Sequence[Any]) -> 
 
 
 def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None = None, *,
-                  filters: LeadFilters | None = None, exceptions: ExceptionPolicy | None = None) -> LeadCollection:
+                  filters: LeadFilters | None = None, first_check: Mapping[str, str] | None = None,
+                  exceptions: ExceptionPolicy | None = None) -> LeadCollection:
     """Normalize every accepted lead of every family; absent families are gaps, not empty.
 
     ``triage`` (lead identity -> :class:`LeadTriage`, from ``review.lead_triage``) attaches the audited assessed
     severity of leads the scanner left ``unknown``. Without it every lead is exactly as the scanner reported it.
+    ``first_check`` (lead identity -> state, from ``review.lead_first_check``) attaches the first check's outcome; an
+    in-scope lead it does not name is ``unchecked``, never rejected; a repeated pattern's members are not checked.
     ``filters`` (``settings.lead_filters``) names the stylistic rule classes; leads outside the scope's
     first-party disposition or matching a class go to ``LeadCollection.excluded`` (see :func:`scope_leads`).
     ``exceptions`` moves leads the operator accepted as known risks there too (``review.risk_exceptions``).
@@ -1208,6 +1239,11 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
         (lead for lead in ordered if lead.observation_id in locations and lead.observation_id not in traced
          and not lead.flow_ids and lead.duplicate_of is None and lead.suppression_status != "suppressed"),
         accepted_source_lines(scope, locations))
+    if first_check is not None:
+        grouped = grouped_members(repeated)
+        ordered = tuple(lead if lead.observation_id in grouped else
+                        replace(lead, first_check=first_check.get(lead.observation_id, FIRST_CHECK_UNCHECKED))
+                        for lead in ordered)
     return LeadCollection(ordered, sorted_gaps(gaps), available, audit, correlation_shards,
                           dict(sorted(non_lead.items())), excluded, repeated)
 

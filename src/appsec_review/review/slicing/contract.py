@@ -24,6 +24,7 @@ from enum import Enum, IntEnum
 from typing import Any, Protocol, runtime_checkable
 
 from appsec_review.review.slicing.spans import SPAN_BASES, SPAN_TEXT
+from appsec_review.review.slicing.syntax_table import SyntaxTable
 
 SLICE_RULE = "appsec-review/package-slice/2"
 SLICE_PRODUCER = "dataflow_slice"
@@ -188,8 +189,8 @@ class SliceSources(Protocol):
     def svf_records(self, path: str, line: int) -> Sequence[Mapping[str, Any]] | None:
         """SVF ``points_to_set``/``memory_object``/``indirect_call_targets`` records at ``path:line``."""
 
-    def syntax_rows(self, path: str) -> Sequence[Mapping[str, Any]] | None:
-        """Accepted tree-sitter ``ast_node`` syntax-projection rows located in ``path``."""
+    def syntax_rows(self, path: str) -> SyntaxTable | Sequence[Mapping[str, Any]] | None:
+        """Every accepted tree-sitter ``ast_node`` row located in ``path``; plain rows are also understood."""
 
 
 @dataclass(frozen=True, slots=True)

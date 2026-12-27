@@ -31,6 +31,7 @@ from .cyber_filter import (
     soft_cyber_refusal_provider_error,
 )
 from .errors import CopilotRoutingError, ExecutionContractError, ModelOutputError, ProviderError
+from .recording import answer_rejected, conversation_ended
 from .response_contract import compile_request_response_contract
 
 REMEDIATION_STARTED_EVENT = "LLM_RESPONSE_REMEDIATION_STARTED"
@@ -394,6 +395,7 @@ def extract_output_fault_diagnostics(
         fault_cause = "cyber_policy_refusal"
     else:
         fault_cause = _classify_fault_cause(exc, bounded_reasons)
+    answer_rejected("refused" if fault_cause == "cyber_policy_refusal" else "invalid")
     _LAST_DIAGNOSTIC_FIRST_ERROR.set(_bounded_first_error(bounded_reasons[0]))
     prev = _bound_previous_response(raw_output if raw_output is not None else parsed_proposal)
     return FaultDiagnostics(
@@ -532,6 +534,7 @@ def emit_remediation_succeeded(
     context: Any = None,
     job_id: str | None = None,
 ) -> None:
+    conversation_ended(True)
     target_root, run_id, ctx_job, attempt_id = _resolve_log_target(run_root, context)
     if target_root is None:
         return
@@ -570,6 +573,7 @@ def emit_remediation_exhausted(
     context: Any = None,
     job_id: str | None = None,
 ) -> None:
+    conversation_ended(False)
     target_root, run_id, ctx_job, attempt_id = _resolve_log_target(run_root, context)
     if target_root is None:
         return

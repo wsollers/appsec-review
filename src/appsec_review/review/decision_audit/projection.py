@@ -387,6 +387,8 @@ class _Projector:
             if len(excluded) != len(collection.excluded) or set(excluded) != excluded_ids:
                 raise IntegrityError("scope-excluded lead population differs from accepted admission")
         triage = {row["lead_id"]: row for row in self.i.triage.value.get("leads", ())}
+        first_check = {row["lead_id"]: row["reason"]
+                       for row in (self.i.triage.value.get("first_check") or {}).get("leads", ()) if row.get("reason")}
         for entry in admission:
             identity = entry["lead_id"]
             exclusion = excluded.get(identity)
@@ -408,6 +410,7 @@ class _Projector:
                           text=text, gaps=gaps, original=link())
             self.decision(subject, c.Stage.ADMISSION, entry["status"], sources=(lead_set.ref(identity),),
                           text="; ".join([*entry["reasons"], entry["residual_coverage"],
+                                          *(["first check: " + first_check[identity]] if identity in first_check else []),
                                           *(["excluded as " + entry["exclusion"] + " because " + str(entry.get("exclusion_detail", ""))]
                                             if "exclusion" in entry else [])]),
                           reason=c.ReasonCode.ADMISSION_POLICY)

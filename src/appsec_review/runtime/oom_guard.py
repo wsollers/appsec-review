@@ -68,6 +68,7 @@ _FAIL_CLOSED_CLASS_SUFFIXES = (
     "JobStoppedByFaultError",
     "GraphLookupBuildError",
     "PackageAssemblyError",
+    "LeadCheckOutageError",
 )
 
 _FAIL_CLOSED_VALUE_ERROR_SUBSTRINGS = (

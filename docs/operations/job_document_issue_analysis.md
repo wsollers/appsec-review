@@ -91,7 +91,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_review_data_indexing` | `cross_domain_links` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_review_data_indexing` | `precomputed_products` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_review_data_indexing` | `index_manifest` | `appsec-review/retrieval-manifest/2` | current_out | required | reject |
-| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/1` | current_out | optional | gap |
+| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/2` | current_out | optional | gap |
 | `job_review_prioritization` | `priority_items` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_review_prioritization` | `prioritization_documents` | `appsec-review/review-prioritization/1` | current_out | required | reject |
 | `job_security_tagging` | `tag_assignments` | `appsec-review/tag-assignment/1` | current_out | required | reject |
@@ -134,7 +134,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `document_drift_issues` | `analysis` | `appsec-review/document-drift-issue/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `document_issue_ledger` | `analysis` | `appsec-review/document-issue-ledger/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `document_navigation` | `analysis` | `appsec-review/retrieval-index/2` | indexed | `precomputed` | `query_doc_drift`, `query_precomputed` |
-| `validation_snapshot` | `analysis` | `appsec-review/validation-snapshot/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `validation_snapshot` | `analysis` | `appsec-review/validation-snapshot/2` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
 
@@ -444,7 +444,7 @@ flowchart LR
   input55 -. schema .-> input_schema55
   producer56["job_review_data_indexing"]
   input56["validation_snapshot"]
-  input_schema56["appsec-review/validation-snapshot/1"]
+  input_schema56["appsec-review/validation-snapshot/2"]
   producer56 --> input56 --> job
   input56 -. schema .-> input_schema56
   producer57["job_review_prioritization"]
@@ -630,7 +630,7 @@ flowchart LR
   job --> output2
   output2 -. schema .-> output_schema2
   output3["validation_snapshot"]
-  output_schema3["appsec-review/validation-snapshot/1"]
+  output_schema3["appsec-review/validation-snapshot/2"]
   job --> output3
   output3 -. schema .-> output_schema3
 ```

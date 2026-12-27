@@ -4,6 +4,14 @@ from datetime import datetime
 from pathlib import Path
 
 
+def repository_root_of_run(run_root: Path) -> Path:
+    """The folder that holds ``runs``; a run may sit in a per-product folder below it."""
+    for parent in run_root.parents:
+        if parent.name == "runs":
+            return parent.parent
+    return run_root.parent.parent
+
+
 class RunStore:
     def __init__(self, root: Path):
         self.root = Path(root)

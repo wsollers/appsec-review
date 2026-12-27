@@ -349,7 +349,10 @@ flowchart LR
    configured off, publish the disabled triage record without invoking a model.
 2. Otherwise collect in-scope unknown-severity leads, resolve bounded accepted source lines and run the
    audited severity triager with pinned CWE context and guidance.
-3. Reuse only valid triage receipts. Unresolved leads stay unknown with a named coverage gap;
+3. With `first_check` on, ask about every in-scope lead that admission would leave out
+   ([first check](../../operations/lead-severity-triage.md#first-check-of-the-leads-left-out)): one that looks real is admitted, one that needs more
+   context gets a second look and is admitted when it stays undecided, one without an answer is recorded as unchecked and admitted. Excluded test and style leads are not sent.
+4. Reuse only valid triage receipts. Unresolved leads stay unknown with a named coverage gap;
    triage affects routing, not claim confirmation.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
@@ -615,7 +618,7 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
 | `job_review_data_indexing` | `cross_domain_links` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_data_indexing` | `precomputed_products` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_data_indexing` | `index_manifest` | `appsec-review/retrieval-manifest/2` | `required` | `reject` |
-| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/1` | `optional` | `gap` |
+| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/2` | `optional` | `gap` |
 | `job_review_prioritization` | `priority_items` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_review_prioritization` | `prioritization_documents` | `appsec-review/review-prioritization/1` | `required` | `reject` |
 | `job_security_tagging` | `tag_assignments` | `appsec-review/tag-assignment/1` | `required` | `reject` |
@@ -653,7 +656,7 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
 | `job_document_issue_analysis` | `document_issue_ledger` | `appsec-review/document-issue-ledger/1` | `required` | `reject` |
 | `job_document_issue_analysis` | `document_drift_issues` | `appsec-review/document-drift-issue/1` | `required` | `reject` |
 | `job_document_issue_analysis` | `document_navigation` | `appsec-review/retrieval-index/2` | `required` | `reject` |
-| `job_document_issue_analysis` | `validation_snapshot` | `appsec-review/validation-snapshot/1` | `optional` | `gap` |
+| `job_document_issue_analysis` | `validation_snapshot` | `appsec-review/validation-snapshot/2` | `optional` | `gap` |
 | `job_independent_review_club` | `club_board_and_coverage` | `appsec-review/independent-club-board/1` | `required` | `reject` |
 | `job_independent_review_club` | `autonomous_followup_ledger` | `appsec-review/independent-club-followup-ledger/1` | `required` | `reject` |
 | `job_independent_review_club` | `verifier_handoffs` | `appsec-review/independent-club-verifier-handoff/1` | `required` | `reject` |
@@ -719,7 +722,8 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
 ### Model Usage & Guidance
 
 [lead_triager](../../generated/guidance.md#roles-lead_triager) uses
-[generalist](../../generated/guidance.md#personas-generalist) for unknown-severity routing.
+[generalist](../../generated/guidance.md#personas-generalist) for unknown-severity routing;
+[lead_first_checker](../../generated/guidance.md#roles-lead_first_checker) takes the first look at the leads admission leaves out.
 [red_team_analyst](../../generated/guidance.md#roles-red_team_analyst) uses the package's routed
 persona/stack for lead lenses; [hypothesis_hunter](../../generated/guidance.md#roles-hypothesis_hunter)
 uses deterministic strategy/persona panel pairs for hunts. Selection follows accepted CWE/tags,

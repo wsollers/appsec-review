@@ -342,6 +342,33 @@ def test_max_workers_one_executes_sequentially_on_calling_thread(tmp_path: Path)
         unseal_tree(tmp_path)
 
 
+@pytest.mark.parametrize(("mode", "parallel"), [
+    ("", True), ("reuse", True), ("renew", True), ("record", False), ("replay", False)])
+def test_only_a_replayable_conversation_runs_one_job_at_a_time(tmp_path: Path, monkeypatch, mode, parallel) -> None:
+    monkeypatch.setenv("APPSEC_REVIEW_MODEL_RECORDING", mode)
+    running, most, lock, together = 0, 0, threading.Lock(), threading.Event()
+
+    def branch(_ctx):
+        nonlocal running, most
+        with lock:
+            running += 1
+            most = max(most, running)
+            if running == 2:
+                together.set()
+        together.wait(timeout=5.0 if parallel else 0.05)
+        with lock:
+            running -= 1
+        return {"step_count": 1}
+
+    cfg = load_config(_write_test_config(tmp_path, ("job_a", "job_b")))
+    try:
+        GraphRunner(cfg, (Job("job_a", "a", branch), Job("job_b", "b", branch)), max_workers=2).run(
+            now=datetime(2026, 12, 16, tzinfo=timezone.utc))
+        assert most == (2 if parallel else 1)
+    finally:
+        unseal_tree(tmp_path)
+
+
 def test_deferred_target_acquisition_split_executes_suffix_in_parallel(tmp_path: Path) -> None:
     target = tmp_path / "target"
     target.mkdir()

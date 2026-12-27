@@ -24,13 +24,14 @@ from appsec_review.review.lead_families import FAMILIES as LEAD_FAMILIES
 from appsec_review.review.dispositions import SourceDispositions
 from appsec_review.review.lead_filters import LeadFilters
 from appsec_review.review.hunt_plan_settings import HuntingSettings
-from appsec_review.review.lead_triage_settings import TriageSettings
+from appsec_review.review.lead_triage_settings import FirstCheckSettings, TriageSettings
 from appsec_review.review.red_discovery import LEAD_ACCOUNTING_CEILING, RED_ROLES, RedOutputLimits
 from appsec_review.review.scoring.cwe_impact import MAX_REASON_CHARS as MAX_OVERRIDE_REASON, ImpactOverride
 from appsec_review.review.scoring.risk_model import DEFAULT_MODEL_DOCUMENT, DimensionModel, RiskModel
 from appsec_review.review.ship_block import ShipBlockSettings
 from appsec_review.review.slicing.registry import validate_names as validate_slice_strategies
 from appsec_review.config.attack_chains import AttackChainSettings
+from appsec_review.config.limits import CountOrAuto, parse_count_or_auto
 
 
 JOB_ID = "job_inference_security_review"
@@ -133,7 +134,7 @@ class RoundSettings:
 
 @dataclass(frozen=True, slots=True)
 class TeamSettings:
-    review_teams: int          # capacity only; never fingerprinted
+    review_teams: CountOrAuto  # capacity only; never fingerprinted
     red_per_team: int
     blue_per_team: int
     verifier_per_team: int
@@ -538,6 +539,9 @@ class InferenceSecurityReviewSettings:
     verification: VerificationSettings = VerificationSettings()
     # Lead severity triage (``settings.triage``, review/lead_triage.py); semantic. Absent means off.
     triage: TriageSettings = TriageSettings()
+    # First check of the leads admission leaves out (``settings.first_check``, review/lead_first_check.py);
+    # semantic. Absent means off.
+    first_check: FirstCheckSettings = FirstCheckSettings()
     # Hunting campaign planner (``settings.hunting``, review/hunt_plan.py; T-5030 first piece); semantic. Absent
     # means the deterministic rank selects hunt units.
     hunting: HuntingSettings = HuntingSettings()
@@ -604,6 +608,8 @@ class InferenceSecurityReviewSettings:
             del document["budgets"]["stage_stall_seconds"]
         if self.bounded_club is None:
             del document["bounded_club"]  # Keep pre-register configuration and semantic identities unchanged.
+        if self.first_check == FirstCheckSettings():
+            del document["first_check"]  # Same: a configuration without the section keeps its identities.
         return document
 
 
@@ -649,6 +655,10 @@ def semantic_settings_view(settings: InferenceSecurityReviewSettings) -> dict[st
         document["packages"].pop("hunt_max_menu_partitions", None)
     if not settings.scoring.assume_real:
         document["scoring"].pop("assume_real", None)
+    if "first_check" in document:
+        for name in ("admit_not_real", "outage_fallback_model"):
+            if not getattr(settings.first_check, name):
+                del document["first_check"][name]
     judge = settings.roles.get(Role.ADJUDICATION_JUDGE)
     if isinstance(judge, JudgeSettings) and not judge.r3_tiebreak_enabled:
         document["roles"][Role.ADJUDICATION_JUDGE.value].pop("r3_tiebreak_enabled", None)
@@ -888,7 +898,7 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
                                        "roles", "routing", "scoring", "poc"},
                       {"ranking", "red_output", "ship_block", "verification", "triage", "poc_candidates",
                        "attack_chains", "result_cache", "decision_audit", "source_dispositions",
-                       "lead_filters", "warrant_policy", "hunting", "bounded_club"})
+                       "lead_filters", "warrant_policy", "hunting", "bounded_club", "first_check"})
 
     field = f"{_PREFIX}.rounds"
     rounds_value = _table(settings["rounds"], field, {"max_rounds", "stable_rounds_required",
@@ -910,7 +920,7 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
     teams_value = _table(settings["teams"], field, {"review_teams", "red_per_team", "blue_per_team",
                                                     "verifier_per_team"})
     teams = TeamSettings(
-        review_teams=_int(teams_value["review_teams"], f"{field}.review_teams", 1, 64),
+        review_teams=parse_count_or_auto(teams_value["review_teams"], f"{field}.review_teams", 1, 64),
         red_per_team=_int(teams_value["red_per_team"], f"{field}.red_per_team", 1, 16),
         blue_per_team=_int(teams_value["blue_per_team"], f"{field}.blue_per_team", 0, 16),   # 0: refuter opt-in (v3 D8)
         verifier_per_team=_int(teams_value["verifier_per_team"], f"{field}.verifier_per_team", 1, 16),
@@ -1084,6 +1094,13 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
     if triage.enabled and models[triage.model_profile].max_queries != 0:
         raise ValueError(f"{_PREFIX}.models.{triage.model_profile}.max_queries must be 0: lead triage grants no "
                          "retrieval")
+    first_check = FirstCheckSettings.from_mapping(settings.get("first_check"), f"{_PREFIX}.first_check")
+    if first_check.enabled and first_check.model_profile not in models:
+        raise ValueError(f"{_PREFIX}.first_check.model_profile names an unconfigured model profile: "
+                         f"{first_check.model_profile}")
+    if first_check.enabled and models[first_check.model_profile].max_queries != 0:
+        raise ValueError(f"{_PREFIX}.models.{first_check.model_profile}.max_queries must be 0: the first check "
+                         "grants no retrieval")
     hunting = HuntingSettings.from_mapping(settings.get("hunting"), f"{_PREFIX}.hunting")
     if hunting.enabled and hunting.planner_profile not in models:
         raise ValueError(f"{_PREFIX}.hunting.planner_profile names an unconfigured model profile: "
@@ -1101,6 +1118,7 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
                                                   known_families=LEAD_FAMILIES),
         verification=VerificationSettings.from_mapping(settings.get("verification"), f"{_PREFIX}.verification"),
         triage=triage,
+        first_check=first_check,
         hunting=hunting,
         poc_candidates=PocCandidateSettings.from_mapping(settings.get("poc_candidates"), f"{_PREFIX}.poc_candidates"),
         attack_chains=AttackChainSettings.from_mapping(settings.get("attack_chains")),

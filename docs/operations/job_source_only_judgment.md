@@ -33,9 +33,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L253) |
-| `judge` | `judge.judge_findings` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L297) |
-| `load` | `load.select_findings` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L98) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L255) |
+| `judge` | `judge.judge_findings` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L299) |
+| `load` | `load.select_findings` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L99) |
 
 ### Accepted input declarations
 
@@ -97,7 +97,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_review_data_indexing` | `cross_domain_links` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_review_data_indexing` | `precomputed_products` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_review_data_indexing` | `index_manifest` | `appsec-review/retrieval-manifest/2` | current_out | required | reject |
-| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/1` | current_out | optional | gap |
+| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/2` | current_out | optional | gap |
 | `job_review_prioritization` | `priority_items` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_review_prioritization` | `prioritization_documents` | `appsec-review/review-prioritization/1` | current_out | required | reject |
 | `job_security_tagging` | `tag_assignments` | `appsec-review/tag-assignment/1` | current_out | required | reject |
@@ -477,7 +477,7 @@ flowchart LR
   input55 -. schema .-> input_schema55
   producer56["job_review_data_indexing"]
   input56["validation_snapshot"]
-  input_schema56["appsec-review/validation-snapshot/1"]
+  input_schema56["appsec-review/validation-snapshot/2"]
   producer56 --> input56 --> job
   input56 -. schema .-> input_schema56
   producer57["job_review_prioritization"]
@@ -687,7 +687,7 @@ one line that the step was switched off for this run.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `true` | Whether findings are judged |
-| `parallel_findings` | `8` | Findings judged at the same time |
+| `parallel_findings` | `8` (`"auto"` in `copilot-dev`) | Findings judged at the same time. `"auto"` follows the [shared dispatcher](job-tuning.md#how-many-calls-and-workers-run-at-once) |
 | `finding_timeout_seconds` | `0` | Time for one finding, over all of its calls. 0 = no such limit; each call still has the [shared timeout](job-tuning.md#shared-timeouts) `quick_model` |
 | `max_requests_per_turn` | `8` | Source requests the agent may make in one turn |
 | `max_window_lines` | `240` | Lines one request can read |

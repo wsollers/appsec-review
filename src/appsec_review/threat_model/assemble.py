@@ -12,19 +12,21 @@ Rules, in the order they are applied:
   they link into, transitively; a library that reaches no process is not an element but a
   ``runtime_role_unknown``. A link's ``output`` identity names every process or library of that
   identity other than the linking library itself (a process and a library may share an identity).
-- An interaction fact is owned through the first of three rules that matches any process or library:
-  equal ``build_unit_id``, its ``path`` among the ``source_paths``, the longest ``source_roots``
-  prefix of its ``path``. Every process or library matching at that rule owns it, and a library
-  stands for the processes it folds into. A build unit often holds several artifacts, so a
-  build-unit match is narrowed to the matched candidates that list the ``path`` among thei
-  ``source_paths`` when any does. Each flow records the weakest rule among its sites in
-  ``attributes["ownership"]`` (``source_path``, then ``build_unit``, then ``source_root``), so a
-  reader sees when a flow rests on unit-wide attribution. A fact that reaches no process this way is unowned;
-  unowned facts are counted per interaction and first path segment in ``flow_endpoint_unresolved``
-  unknowns.
+- An interaction fact is owned through the first of four rules that matches any process or library:
+  equal ``build_unit_id``, equal CodeQL scope (the capture of the program's own build), its ``path``
+  among the ``source_paths`` or, for a program whose build only recorded its files as a whole, the
+  ``unit_source_paths``, the longest ``source_roots`` prefix of its ``path``. Every process or
+  library matching at that rule owns it, and a library stands for the processes it folds into. A
+  build unit often holds several artifacts, so a build-unit or scope match is narrowed to the
+  matched candidates that list the ``path`` among their ``source_paths`` when any does. Each flow
+  records the weakest rule among its sites in ``attributes["ownership"]`` (``source_path``, then
+  ``build_unit``, then ``source_root``), so a reader sees when a flow rests on unit-wide
+  attribution. A fact that reaches no process this way is unowned; unowned facts are counted per
+  interaction and first path segment in ``flow_endpoint_unresolved`` unknowns, and all together in
+  one ``location_unresolved`` gap.
 - An owned interaction with a boundary rule yields an external entity per process and external key,
   one flow per process, entity and interaction, and one boundary per process and boundary kind. A
-  boundary is built only from the flows that cross it, after the flow bound was applied, so it neve
+  boundary is built only from the flows that cross it, after the flow bound was applied, so it never
   exists without one. An interaction without a boundary rule yields a data store, a flow without a
   crossing and a ``datastore_unidentified`` unknown.
 - Entry points are the owned inbound interaction sites, one per site and owning process.
@@ -37,6 +39,7 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Mapping, Sequence
 
+from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.threat_model.contract import (
     BASIS_PRECEDENCE, Actor, Asset, AssetKind, AssetSensitivity, Assumption, AssumptionCategory, AssumptionState,
     Basis, Boundary, BoundaryKind, Element, ElementKind, EntryPoint, EvidenceRef, Fact, FactKind, Flow, Interaction,
@@ -55,6 +58,8 @@ ENTRY_POINT_BOUND = "assembly.max_entry_points"
 ASSET_BOUND = "assembly.max_assets"
 ROLE_BOUND = "assembly.max_roles"
 ASSUMPTION_BOUND = "assembly.max_assumptions"
+UNOWNED_SCOPE = "assembly.unowned_interactions"
+SHARED_BUILD_SCOPE = "assembly.build_wide_interactions"
 INBOUND, OUTBOUND = "inbound", "outbound"
 # How an interaction site was attributed to its processes, strongest first. A flow records the
 # weakest rule among its sites in ``attributes["ownership"]``.
@@ -64,7 +69,7 @@ OWNERSHIP = (SOURCE_PATH, BUILD_UNIT, SOURCE_ROOT)
 RESOLVE_LINKS = ("job_artifact_indexing/artifact_relationships", "job_cpp_compiled_analysis/cpp_build_graph")
 RESOLVE_FIRST_ELEMENT = ("job_target_catalog/build_units", "job_artifact_indexing/artifact_catalog")
 RESOLVE_OWNER = ("job_target_catalog/build_units", "job_artifact_indexing/artifact_catalog",
-                 "job_cpp_compiled_analysis/cpp_build_graph")
+                 "job_cpp_compiled_analysis/cpp_build_graph", "job_codeql_analysis/codeql_database")
 RESOLVE_STORE = ("job_dependency_intelligence/dependency_context", "job_deployment_inventory/deployment_inventory")
 RESOLVE_DEPLOYMENT = ("job_deployment_inventory/deployment_inventory",)
 RESOLVE_INTERACTIONS = ("job_code_graph_index/code_graph_facts", "job_tree_sitter_ast/tree_sitter_ast")
@@ -344,6 +349,8 @@ class _Thing:
     units: frozenset[str]
     paths: frozenset[str]
     roots: frozenset[str]
+    scopes: frozenset[str] = frozenset()
+    unit_paths: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -358,6 +365,7 @@ class _Site:
     enclosing_symbol: str | None
     basis: Basis
     evidence: tuple[EvidenceRef, ...]
+    scope_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -485,9 +493,10 @@ def _things(facts: Sequence[Fact], kind: FactKind) -> dict[bytes, _Thing]:
     things = {}
     for key, group in _grouped(facts, kind).items():
         units = frozenset(unit for fact in group if isinstance(unit := fact.attributes.get("build_unit_id"), str))
+        listed = [frozenset().union(*(_texts(fact.attributes.get(name)) for fact in group))
+                  for name in ("source_paths", "source_roots", "codeql_scope_ids", "unit_source_paths")]
         things[key] = _Thing(kind, key, group[0].native_identity, min(fact.name for fact in group), group, units,
-                             frozenset().union(*(_texts(fact.attributes.get("source_paths")) for fact in group)),
-                             frozenset().union(*(_texts(fact.attributes.get("source_roots")) for fact in group)))
+                             *listed)
     return things
 
 
@@ -497,10 +506,12 @@ def _sites(facts: Sequence[Fact], limit: int) -> list[_Site]:
         lead = min(group, key=lambda fact: (BASIS_PRECEDENCE.index(fact.basis), canonical(fact)))
         read = lead.attributes.get
         comp = read("component_id") if isinstance(read("component_id"), str) else None
+        scope = lead.native_identity.get("scope_id") if isinstance(lead.native_identity, Mapping) else None
         sites.append(_Site(lead.native_identity, Interaction(read("interaction")), read("path"), read("build_unit_id"),
                            comp, read("source_class"), read("enclosing_symbol"),
                            strongest(*(fact.basis for fact in group)),
-                           bounded_evidence((item for fact in group for item in fact.evidence), limit)))
+                           bounded_evidence((item for fact in group for item in fact.evidence), limit),
+                           scope if isinstance(scope, str) else None))
     return sites
 
 
@@ -575,6 +586,8 @@ class _Owners:
         self._by_path: dict[str, set[tuple[str, bytes]]] = {}
         self._by_root: dict[str, set[tuple[str, bytes]]] = {}
         self._by_comp: dict[str, set[tuple[str, bytes]]] = {}
+        self._by_scope: dict[str, set[tuple[str, bytes]]] = {}
+        self._by_unit_path: dict[str, set[tuple[str, bytes]]] = {}
         self._families: dict[tuple[str, bytes], frozenset[str]] = {}
         self._top_dirs: dict[tuple[str, bytes], frozenset[str] | None] = {}
         self._non_primary = frozenset((FactKind.PROCESS.value, k) for k in non_primary_subsystems)
@@ -592,7 +605,8 @@ class _Owners:
                 )
                 comps = _fact_components(thing.facts)
                 for index, values in ((self._by_unit, thing.units), (self._by_path, thing.paths),
-                                      (self._by_root, thing.roots), (self._by_comp, comps)):
+                                      (self._by_root, thing.roots), (self._by_comp, comps),
+                                      (self._by_scope, thing.scopes), (self._by_unit_path, thing.unit_paths)):
                     for value in values:
                         index.setdefault(value, set()).add(candidate)
         self._roots = sorted(self._by_root, key=lambda root: (-len(root), root))
@@ -637,14 +651,17 @@ class _Owners:
     def of(self, site: _Site) -> tuple[frozenset[bytes], str]:
         """The owning process keys and the rule that found them (an ``OWNERSHIP`` value)."""
         listing = self._by_path.get(site.path, set()) if site.path is not None else set()
-        if site.build_unit_id is not None and site.build_unit_id in self._by_unit:
-            matched = self._by_unit[site.build_unit_id]
+        for index, value in ((self._by_unit, site.build_unit_id), (self._by_scope, site.scope_id)):
+            matched = index.get(value, set()) if value is not None else set()
             narrowed = matched & listing  # a unit with several artifacts: prefer those that list the file
             if narrowed:
                 return self._processes(narrowed), SOURCE_PATH
             compat_unit = self._compatible(matched, site.path)
             if compat_unit:
                 return self._processes(self._narrow_primary(compat_unit)), BUILD_UNIT
+        built = self._by_unit_path.get(site.path, set()) - listing if site.path is not None else set()
+        if built:  # known per build, not per program: every program of the build is named, and so is the weaker rule
+            return self._processes(listing | self._narrow_primary(built)), BUILD_UNIT
         if listing:
             return self._processes(listing), SOURCE_PATH
         for root in self._roots if site.path is not None else ():  # longest first; "" matches only compatible roots
@@ -838,6 +855,7 @@ def _decompose_multi_module_processes(
                 thing.units,
                 frozenset(bpaths),
                 thing.roots if bkey == primary_bucket else frozenset(),
+                thing.scopes,
             )
             bucket_to_sub_key[bkey] = sub_key
             sub_keys.append(sub_key)
@@ -1032,7 +1050,7 @@ def _bounded(records: list[Any], limit: int, bound: str, unit_id: str, gaps: lis
     if len(records) <= limit:
         return records
     if not any(gap.get("scope_id") == bound for gap in gaps):
-        gaps.append(truncated_gap(bound, limit, unit_id=unit_id))
+        gaps.append(truncated_gap(bound, limit, unit_id=unit_id, dropped=len(records) - limit))
     return sorted(records, key=lambda item: _rank(item.basis, item.id))[:limit]
 
 
@@ -1737,13 +1755,18 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
     crossings: dict[tuple[str, str, str], _Crossing] = {}
     entry_points: list[EntryPoint] = []
     unowned: dict[tuple[str, str], int] = {}
+    unowned_kinds: dict[tuple[str, str], int] = {}
+    build_wide = 0
     for site in sites:
         keys, ownership = owners.of(site)
         owning = sorted(elements[key].id for key in keys if key in elements)
+        build_wide += ownership == BUILD_UNIT and len(owning) > 1
         if not owning:
             if not keys:
                 segment = site.path.split("/", 1)[0] if site.path else "an unstated path"
                 unowned[(site.interaction.value, segment)] = unowned.get((site.interaction.value, segment), 0) + 1
+                kind = (_runtime_family(site.path) or "unknown runtime", site.interaction.value)
+                unowned_kinds[kind] = unowned_kinds.get(kind, 0) + 1
             continue
         rule = reference.boundary_for(site.interaction)
         for process in owning:
@@ -1866,6 +1889,19 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
             UnknownKind.FLOW_ENDPOINT_UNRESOLVED,
             f"{count} {interaction} interaction sites under {segment} are not attributed to any process",
             would_resolve=RESOLVE_OWNER))
+    if unowned_kinds:
+        gaps.append(producer_gap(
+            GapCode.LOCATION_UNRESOLVED,
+            f"{sum(unowned_kinds.values())} of {len(sites)} interaction sites belong to no known process and have no "
+            "flow: " + ", ".join(f"{count} {family} {interaction}"
+                                 for (family, interaction), count in sorted(unowned_kinds.items())),
+            unit_id=unit_id, scope_id=UNOWNED_SCOPE))
+    if build_wide:
+        gaps.append(producer_gap(
+            GapCode.LOCATION_UNRESOLVED,
+            f"{build_wide} of {len(sites)} interaction sites are known only by the build that compiled them; each has a "
+            "flow to every program of its build, and which of those programs contain the code is not known",
+            unit_id=unit_id, scope_id=SHARED_BUILD_SCOPE))
 
     by_flow = {(flow := _flow(crossing, limits)).id: (flow, crossing) for crossing in crossings.values()}
     flows = _bounded([flow for flow, _ in by_flow.values()], limits.max_flows, FLOW_BOUND, unit_id, gaps)

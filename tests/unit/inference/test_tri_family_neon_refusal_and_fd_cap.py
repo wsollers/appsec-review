@@ -171,7 +171,8 @@ def test_copilot_prod_neon_and_hybrid_tri_family_routing_and_operator_parity() -
         resolved = json.loads(cfg.resolved_json)
         models = configured_models(resolved)
         assert {m["provider"] for m in models} == {"copilot-sdk"}
-        assert {m["model"] for m in models} == {"gemini-4-neon", "claude-sonnet-5.5", "gpt-6.3-astra"}
+        assert {m["model"] for m in models} == {"gemini-4-neon", "claude-sonnet-5.5", "gpt-6.3-astra",
+                                                "claude-haiku-5.5"}      # haiku: only the first check
 
         isr = cfg.job("job_inference_security_review").typed_settings
         assert isinstance(isr, InferenceSecurityReviewSettings)

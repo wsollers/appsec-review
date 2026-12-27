@@ -65,7 +65,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_post_build_security_assessment` | `build_security` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_review_data_indexing` | `precomputed_products` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_threat_model_generation` | `threat_model_observations` | `appsec-review/retrieval-index/2` | current_out | required | reject |
-| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/1` | current_out | optional | gap |
+| `job_review_data_indexing` | `validation_snapshot` | `appsec-review/validation-snapshot/2` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -245,7 +245,7 @@ flowchart LR
   input27 -. schema .-> input_schema27
   producer28["job_review_data_indexing"]
   input28["validation_snapshot"]
-  input_schema28["appsec-review/validation-snapshot/1"]
+  input_schema28["appsec-review/validation-snapshot/2"]
   producer28 --> input28 --> job
   input28 -. schema .-> input_schema28
   output0["openvex_dependency_accounting"]

@@ -140,13 +140,15 @@ def test_copilot_prod_hybrid_resolves_gemini_neon_and_astra_with_cross_family_di
     resolved = json.loads(config.resolved_json)
     models = configured_models(resolved)
     assert {entry["provider"] for entry in models} == {"copilot-sdk"}
-    assert {entry["model"] for entry in models} == {"gemini-4-neon", "claude-sonnet-5.5", "gpt-6.3-astra"}
+    assert {entry["model"] for entry in models} == {
+        "gemini-4-neon", "claude-sonnet-5.5", "gpt-6.3-astra", "claude-haiku-5.5"}
 
     # Explicit Carbon reference profiles remain untouched.
     for carbon_profile in ("copilot-carbon-prod", "copilot-dev-gemini"):
         carbon_cfg = load_config(REPO_ROOT / "appsec-review.toml", profile=carbon_profile, overlay="")
         carbon_models = configured_models(json.loads(carbon_cfg.resolved_json))
-        assert {entry["model"] for entry in carbon_models} == {"gemini-4-carbon"}
+        assert {entry["model"] for entry in carbon_models
+                if not entry["setting"].endswith("models.first_check")} == {"gemini-4-carbon"}
 
     # 1. OWASP: gemini-4-neon (medium, 200k/32768, 360s, retries=2) + gpt-6.3-astra reviewer
     owasp_raw = resolved["jobs"]["job_owasp_control_assessment"]["settings"]

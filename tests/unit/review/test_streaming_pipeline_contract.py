@@ -47,7 +47,7 @@ from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from tests.config_support import toml_document
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-EXPECTED_DEFAULT_SEMANTIC_SHA256 = "4b231dc5e5a5ee79878cbfc27312d7c9ae8622eaed77f3a4ea131c3890639c3c"
+EXPECTED_DEFAULT_SEMANTIC_SHA256 = "dc1a98fe0a5dedd3b8034b3a07e0835b960b75281dcd20d83ae0cac6923a567c"
 
 
 def test_max_reanalysis_bounces_preserves_default_semantic_hashes_and_enables_hybrid_profile() -> None:
@@ -305,3 +305,118 @@ def test_reanalysis_eligibility_sanitization_and_unchanged_digest_short_circuit(
     assert ent_obs not in ticket.target_entities
     assert ReanalysisTicket.from_json(ticket.to_json()) == ticket
     assert compute_claim_evidence_digest(claim, [rel_construct]) == dec1.evidence_digest
+
+
+def _elastic(slots, *, on_discovery, on_verify_refute=lambda _item, _handle: None, **options) -> CooperatingStagePipeline:
+    return CooperatingStagePipeline(
+        slots=slots, on_discovery=on_discovery, on_verify_refute=on_verify_refute, **options)
+
+
+def test_pools_follow_the_free_capacity_up_and_down_and_lose_nothing() -> None:
+    allowed = 2
+    live = 0
+    peaks: dict[int, int] = {2: 0, 6: 0}
+    done: list[int] = []
+    lock = threading.Lock()
+
+    def on_discovery(item: int, handle: PipelineHandle) -> None:
+        nonlocal allowed, live
+        with lock:
+            live += 1
+            peaks[allowed] = max(peaks[allowed], live)
+        time.sleep(0.02)
+        handle.submit_verify_refute(item)
+        with lock:
+            live -= 1
+            if item == 20:
+                allowed = 6
+
+    def on_verify_refute(item: int, _handle: PipelineHandle) -> None:
+        with lock:
+            done.append(item)
+
+    _elastic(lambda _live, _waiting: allowed, on_discovery=on_discovery, on_verify_refute=on_verify_refute).run(range(80))
+    assert sorted(done) == list(range(80))
+    assert peaks[2] <= 2 < peaks[6] <= 6
+
+
+def test_an_elastic_pool_takes_the_most_urgent_unit_first() -> None:
+    order: list[tuple[str, int]] = []
+
+    def on_discovery(item: int, handle: PipelineHandle) -> None:
+        order.append(("cold", item))
+        if item == 0:
+            handle.submit_reanalysis(item, bounce_index=1)
+
+    _elastic(lambda _live, _waiting: 1, on_discovery=on_discovery,
+             on_reanalysis=lambda item, _handle: order.append(("again", item))).run(range(4))
+    assert order == [("cold", 0), ("again", 0), ("cold", 1), ("cold", 2), ("cold", 3)]
+
+
+def test_new_cold_work_is_added_only_while_a_thread_is_allowed() -> None:
+    areas = iter(range(30))
+    live = peak = 0
+    seen: list[int] = []
+    lock = threading.Lock()
+
+    def on_discovery(item: int, handle: PipelineHandle) -> None:
+        nonlocal live, peak
+        with lock:
+            live += 1
+            peak = max(peak, live)
+            seen.append(item)
+        time.sleep(0.01)
+        with lock:
+            live -= 1
+
+    _elastic(lambda _live, _waiting: 3, on_discovery=on_discovery,
+             more_discovery=lambda: next(areas, None)).run([])
+    assert sorted(seen) == list(range(30))
+    assert 1 < peak <= 3
+
+
+def test_the_run_stays_open_until_the_last_unit_can_add_no_more_work() -> None:
+    # The only source of further work is a unit that is still running when the queue looks empty.
+    found: list[str] = []
+    late: list[str] = []
+
+    def on_verify_refute(item: str, _handle: PipelineHandle) -> None:
+        time.sleep(0.05)
+        if item == "first":
+            late.append("second")
+
+    _elastic(lambda _live, _waiting: 4,
+             on_discovery=lambda item, handle: (found.append(item), handle.submit_verify_refute(item)),
+             on_verify_refute=on_verify_refute,
+             more_discovery=lambda: late.pop() if late else None).run(["first"])
+    assert found == ["first", "second"]
+
+
+@pytest.mark.parametrize("fault", ["unit", "source"])
+def test_an_error_ends_an_elastic_run_and_is_raised(fault: str) -> None:
+    started: list[int] = []
+
+    def on_discovery(item: int, _handle: PipelineHandle) -> None:
+        started.append(item)
+        if fault == "unit" and item == 3:
+            raise LookupError("unit")
+
+    def more_discovery() -> None:
+        raise LookupError("source")
+
+    pipeline = _elastic(lambda _live, _waiting: 1, on_discovery=on_discovery,
+                        more_discovery=more_discovery if fault == "source" else None)
+    with pytest.raises(LookupError, match=fault):
+        pipeline.run(range(200))
+    assert pipeline.aborted
+    assert fault == "source" or started == [0, 1, 2, 3]
+
+
+@pytest.mark.parametrize("options", [
+    {"slots": lambda _live, _waiting: 1, "analysis_workers": 1},
+    {"analysis_workers": 1, "judging_workers": 1, "more_discovery": lambda: None},
+    {"judging_workers": 1},
+], ids=["both", "source-without-slots", "one-number"])
+def test_pool_sizes_are_either_numbers_or_follow_capacity(options: dict[str, object]) -> None:
+    with pytest.raises(ValueError):
+        CooperatingStagePipeline(on_discovery=lambda *_: None, on_verify_refute=lambda *_: None, **options)

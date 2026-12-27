@@ -13,6 +13,8 @@ import json
 import re
 from typing import Any
 
+from appsec_review.config.limits import CountLimit, parse_count_limit
+
 from .statuses import JUDGE_VERDICTS
 from .poc_execution_gate import enforce_poc_non_execution
 
@@ -170,7 +172,7 @@ class Brief:
 class PocGenerationSettings:
     enabled: bool
     workers: int
-    max_candidates: int
+    max_candidates: CountLimit
     accepted_judge_verdicts: tuple[str, ...]
     models: Mapping[str, ModelProfile]
     writer_profile: str
@@ -251,7 +253,7 @@ class PocGenerationSettings:
                                    if "sandbox_timeout_seconds" in top else 30)
         return cls(
             _bool(top["enabled"], "enabled"), _int(top["workers"], "workers", high=64),
-            _int(top["max_candidates"], "max_candidates", high=100_000), verdicts, models, str(role["model_profile"]),
+            parse_count_limit(top["max_candidates"], "max_candidates", high=100_000), verdicts, models, str(role["model_profile"]),
             _int(retry["max_attempts"], "retry.max_attempts", high=5),
             _bool(retry["retry_on_timeout"], "retry.retry_on_timeout"),
             _bool(retry["retry_on_provider_error"], "retry.retry_on_provider_error"),

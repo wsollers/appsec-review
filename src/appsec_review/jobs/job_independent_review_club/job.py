@@ -525,8 +525,8 @@ def build_job(
         acct = result.accounting
         unit.job.events.write(
             "INDEPENDENT_CLUB_TEAMS_COMPLETED",
-            teams=settings.teams,
-            logical_participants=settings.logical_participants,
+            teams=acct.teams_configured,
+            logical_participants=acct.logical_participants_total,
             max_concurrent_inflight_observed=acct.max_concurrent_inflight_observed,
             areas_claimed=acct.areas_claimed,
             areas_closed=acct.areas_closed,

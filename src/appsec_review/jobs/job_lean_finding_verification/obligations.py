@@ -9,6 +9,7 @@ import re
 import tomllib
 from typing import Any
 
+from appsec_review.config.limits import AUTO
 from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.guidance.workers import publish_worker_guidance
 from appsec_review.inference import (
@@ -49,9 +50,10 @@ from appsec_review.lean import (
 )
 from appsec_review.observability.model_calls import call_model
 from appsec_review.runtime import execution_safety as safety
+from appsec_review.runtime.capacity import CapacityExecutor, slots_for
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.units import UnitContext
-from appsec_review.storage import atomic_json
+from appsec_review.storage import atomic_json, repository_root_of_run
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from .candidates import CandidateFinding, run_relative_ref
@@ -469,7 +471,7 @@ def _read_source_lines_by_path(
             for cand_troot in (
                 getattr(job_ctx, "target_root", None),
                 Path(job_ctx.repository_root) / "targets" / tname if getattr(job_ctx, "repository_root", None) else None,
-                Path(job_ctx.run_root).resolve().parents[1] / "targets" / tname,
+                repository_root_of_run(Path(job_ctx.run_root).resolve()) / "targets" / tname,
             ):
                 if isinstance(cand_troot, Path) and cand_troot.is_dir():
                     resolved_ct = cand_troot.resolve()
@@ -1044,15 +1046,15 @@ def formulate_obligations_unit(
                 },
             )
 
-        worker_count = max(1, min(settings.formulation_workers, len(modeled_indices)))
-        if worker_count == 1 or len(modeled_indices) == 1:
+        if settings.formulation_workers == 1 or len(modeled_indices) == 1:
             for idx in modeled_indices:
                 outcomes_by_index[idx] = _dispatch_safe(idx)
         else:
-            with PublicationThreadPoolExecutor(
-                max_workers=worker_count,
-                thread_name_prefix="lean-obligations",
-            ) as pool:
+            with (CapacityExecutor(slots_for(settings.formulation_workers), thread_name_prefix="lean-obligations")
+                  if settings.formulation_workers == AUTO
+                  else PublicationThreadPoolExecutor(
+                      max_workers=min(settings.formulation_workers, len(modeled_indices)),
+                      thread_name_prefix="lean-obligations")) as pool:
                 futs = {idx: pool.submit(_dispatch_safe, idx) for idx in modeled_indices}
                 for idx in modeled_indices:
                     outcomes_by_index[idx] = futs[idx].result()

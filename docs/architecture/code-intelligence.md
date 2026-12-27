@@ -94,8 +94,9 @@ or a Joern function row does not make it an independent primary dataflow result.
 
 Cross-checking is specific, not a generic vote. The
 [call cross-check](../../src/appsec_review/graph/crosscheck.py) uses supported clangd/AST/IR
-evidence plus `tree-sitter` syntax call expressions matched by exact span (agreeing on matching
-callee text, `partial` when text differs, and emitting bounded `secondary_only` facts without
+evidence plus `tree-sitter` syntax call expressions matched by exact span or, in C and C++, by callee-name
+position (agreeing on matching callee text, `partial` when text differs, `not_covered` for implicit and
+macro-expanded calls, and emitting bounded `secondary_only` facts without
 contradicting); the [SVF cross-check](../../src/appsec_review/graph/svf_crosscheck.py) distinguishes
 closed-world contradiction from open-world absence. Uncovered and secondary-only sites remain explicit.
 Disagreement can remove direct eligibility; incomplete sources do not refute an otherwise positive

@@ -353,6 +353,9 @@ def test_production_profile_applies_prod_like_copilot_limits_and_strong_roles():
         model = after["jobs"][item["job_id"]]
         for key in item["setting"].split("."):
             model = model[key]
+        if item["setting"] == "settings.models.first_check":  # stays on the cheap model in every tier
+            assert (item["provider"], item["model"]) == ("copilot-sdk", "claude-haiku-5.5")
+            continue
         assert model["max_input_tokens"] == 800000
         assert model["max_output_tokens"] == 256000
         assert model["timeout_seconds"] >= 600
@@ -388,7 +391,7 @@ def test_production_profile_applies_prod_like_copilot_limits_and_strong_roles():
     assert record["document"]["jobs"]["job_inference_security_review"]["settings"]["models"]["strong"]["model"] == "claude-opus-5.5"
 
 
-def test_production_verification_requires_both_models_without_inference(sdk, monkeypatch):
+def test_production_verification_requires_every_model_without_inference(sdk, monkeypatch):
     import appsec_review.jobs.job_review_intake.job as intake_job
 
     orig_configured = intake_job.configured_models
@@ -398,8 +401,8 @@ def test_production_verification_requires_both_models_without_inference(sdk, mon
         lambda doc: [m for m in orig_configured(doc) if m["provider"] == "copilot-sdk"],
     )
     monkeypatch.setenv("APPSEC_REVIEW_PROFILE", "copilot-prod")
-    sdk.models = ["claude-sonnet-5.5", "claude-opus-5.5"]
-    assert copilot_sdk.verify()["models"] == ["claude-opus-5.5", "claude-sonnet-5.5"]
+    sdk.models = ["claude-sonnet-5.5", "claude-opus-5.5", "claude-haiku-5.5"]
+    assert copilot_sdk.verify()["models"] == ["claude-haiku-5.5", "claude-opus-5.5", "claude-sonnet-5.5"]
     assert sdk.options is None
     sdk.models.remove("claude-opus-5.5")
     with pytest.raises(RuntimeError, match="claude-opus-5.5"):

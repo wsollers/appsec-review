@@ -470,7 +470,9 @@ def test_complete_10_stage_funnel_scanner_matrix_and_fast_triage_truncations(tmp
         "by_disposition": {
             "claim": 10,
             "reviewed_no_claim": 25,
-            "incomplete:severity_policy": 60,
+            "incomplete:severity_policy": 50,
+            "incomplete:first_check_does_not_look_real": 8,
+            "incomplete:first_check_undecided": 2,
             "incomplete:exploration_cutoff": 3,
             "incomplete:budget_deferred": 2,
         },

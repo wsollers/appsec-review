@@ -85,7 +85,8 @@ from appsec_review.review.dispositions import DISPOSITION_RULE, FIRST_PARTY
 from appsec_review.review.fact_summary import SUMMARY_RULE, summarize_fact
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_families import (
-    FAMILIES, FAMILY_RULES, Lead, LeadCollection, collect_leads, lead_manifest_group_key, scanner_of,
+    FAMILIES, FAMILY_RULES, FIRST_CHECK_REASONS, FIRST_CHECK_RESIDUALS, Lead, LeadCollection, collect_leads,
+    lead_manifest_group_key, scanner_of,
 )
 from appsec_review.review.memory_context import C_FAMILY_SUFFIXES, MEMORY_CONTEXT_RULE, MemoryContext
 from appsec_review.review.models import (
@@ -593,19 +594,26 @@ def severity_admission(lead: Lead, settings: PackageSettings) -> list[str]:
 
 
 def admission_reasons(lead: Lead, settings: PackageSettings) -> list[str]:
-    """Why lane A admits ``lead``: reported and/or assessed severity, a KEV listing, or nothing."""
+    """Why lane A admits ``lead``: reported and/or assessed severity, a KEV listing, the first check, or nothing."""
     reasons = severity_admission(lead, settings)
     if settings.admit_kev and lead.kev_listed is True:
         reasons.append("kev_listed")
+    if lead.first_check in FIRST_CHECK_REASONS:         # only leads the rules above leave out are checked
+        reasons.append(FIRST_CHECK_REASONS[lead.first_check])
     if not reasons and settings.exploration_enabled and lead.effective_severity in {"medium", "low"}:
         reasons.append("exploration_reserve")
     return reasons
 
 
-def admitted_leads(collection: LeadCollection, settings: PackageSettings) -> list[Lead]:
-    """The lane A leads; a repeated pattern (``review/repeated_patterns.py``) enters through its representatives."""
+def reviewable_leads(collection: LeadCollection) -> list[Lead]:
+    """The leads judged on their own: a repeated pattern (``review/repeated_patterns.py``) counts by representatives."""
     grouped = grouped_members(collection.repeated_patterns)
-    leads = [lead for lead in collection.leads if lead.observation_id not in grouped]
+    return [lead for lead in collection.leads if lead.observation_id not in grouped]
+
+
+def admitted_leads(collection: LeadCollection, settings: PackageSettings) -> list[Lead]:
+    """The lane A leads."""
+    leads = reviewable_leads(collection)
     urgent = [lead for lead in leads
               if admission_reasons(lead, settings) and admission_reasons(lead, settings) != ["exploration_reserve"]]
     populations = [sorted((lead for lead in leads if lead.effective_severity == severity
@@ -4097,16 +4105,10 @@ class _Assembler:
             lines, sha = loaded
             syntax_rows = None
             if isinstance(self.slice_sources, AcceptedSliceSources):
-                prior_gaps = set(self.slice_sources._gaps.get(path, set()))
                 try:
                     syntax_rows = self.slice_sources.syntax_rows(path)
                 except Exception:  # noqa: BLE001
                     syntax_rows = None
-                finally:
-                    if not prior_gaps:
-                        self.slice_sources._gaps.pop(path, None)
-                    else:
-                        self.slice_sources._gaps[path] = prior_gaps
             headers = self.graph.function_headers().get((path, sha), ())
             res = resolve_function_span(
                 lines,
@@ -4115,7 +4117,7 @@ class _Assembler:
                 sha,
                 rows=syntax_rows,
                 headers=headers,
-                max_lines=500,
+                max_lines=max(1, len(lines)),       # the key names the whole function, however long it is
             )
             if res.extent is not None:
                 return ("code_fn", path, res.extent.first, res.extent.last, res.extent.name or "")
@@ -5034,6 +5036,7 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
                "reasons": admission_reasons(lead, settings),
                "residual_coverage": "review_pending" if lead.observation_id in admitted_ids
                else REPEATED_PATTERN_RESIDUAL if lead.observation_id in represented_by
+               else FIRST_CHECK_RESIDUALS[lead.first_check] if lead.first_check in FIRST_CHECK_RESIDUALS
                else "exploration_reserve_cutoff" if admission_reasons(lead, settings)
                else "unassessed_unknown" if lead.effective_severity == "unknown"
                else "outside_admission_policy",

@@ -13,8 +13,9 @@ lines of the same function by written identifier names, following LLMxCPG (arXiv
 
 Input (``SliceSources.syntax_rows(path)``): the accepted ``ast_node`` rows of the ``analysis`` index for
 ``path``, i.e. ALL nodes of the file (not only projected ones; parents are needed to classify binding
-targets), each shaped as ``RetrievalCore._entity`` returns them for rows that
-``jobs.job_tree_sitter_ast.normalize.normalize_scope`` wrote. Consumed fields (anything else is ignored):
+targets), as a ``syntax_table.SyntaxTable`` or as plain rows shaped as ``RetrievalCore._entity`` returns them for
+rows that ``jobs.job_tree_sitter_ast.normalize.normalize_scope`` wrote. Consumed fields (anything else is
+ignored):
 
 - ``native_id``: ``"/"``-joined tree-sitter ordinal path of the node (``"root"`` for the root); gives
   the parent node.
@@ -34,7 +35,8 @@ most method lines.
 
 Missing data: ``None`` for every span file -> ``not_applicable``; ``None`` (or rows without a syntax
 projection for the span's file hash) for some span files -> ``partial`` with a per-file gap; rows
-without ``native_id`` -> ``partial`` (interacters only). An empty sequence is an available, empty file.
+without ``native_id`` -> ``partial`` (interacters only); a row inside a span whose payload could not be read ->
+``partial`` with that span's lines named. An empty sequence is an available, empty file.
 
 Limitations: names are unresolved written text (no scopes, imports, shadowing or aliasing); lines are
 matched by name within one function span only; reaching definitions use line order without control
@@ -44,18 +46,15 @@ and covers common C/C++, Java, JavaScript/TypeScript, Go and Rust forms best-eff
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
-from typing import Any
+from collections.abc import Mapping
 
-from appsec_review.retrieval.syntax_contract import SCHEMA as SYNTAX_SCHEMA
 from appsec_review.review.slicing.contract import (
     GAP_NOT_APPLICABLE, GAP_TRUNCATED, FunctionSpan, LineKey, Precision, Reason, SliceContribution, SliceLine,
     SliceRequest, StrategyState,
 )
+from appsec_review.review.slicing.syntax_table import NORMALIZER_SCHEMA, FileNodes, SyntaxTable
 
 NAME = "tree_sitter_references"
-# Matches jobs.job_tree_sitter_ast.normalize.NORMALIZER_SCHEMA (not imported: review must not load jobs).
-NORMALIZER_SCHEMA = "appsec-review/tree-sitter-normalizer/1"
 MAX_ROUNDS = 6
 MAX_TARGET_DEPTH = 4
 RECEIVER_NAMES = frozenset({"self", "cls", "this"})
@@ -90,97 +89,37 @@ BINDING_WRAPPERS = frozenset({
 })
 
 
-def _ordinal(native_id: Any) -> tuple[int, ...] | None:
-    if native_id == "root":
-        return ()
-    if not isinstance(native_id, str) or not native_id:
-        return None
-    try:
-        return tuple(int(part) for part in native_id.split("/"))
-    except ValueError:
-        return None
-
-
-def _int(value: Any) -> int | None:
-    return value if type(value) is int else None
-
-
-class _FileRows:
-    """Identifier occurrences of one file version: ``(line, name, binds)`` plus parent availability."""
-
-    def __init__(self, rows: Iterable[Any], path: str, file_sha256: str) -> None:
-        self.projected = False
-        self.structured = False
-        nodes: dict[tuple[int, ...], tuple[str, Any]] = {}
-        references: list[tuple[int, int, int, str, tuple[int, ...] | None, Any]] = []
-        callees: set[tuple[int, int]] = set()
-        for row in sorted((row for row in rows if isinstance(row, Mapping)), key=lambda row: str(row.get("identity"))):
-            payload, location = row.get("payload"), row.get("location")
-            if not isinstance(payload, Mapping) or not isinstance(location, Mapping):
-                continue
-            if location.get("path") != path or location.get("file_sha256") != file_sha256:
-                continue
-            if payload.get("schema") != NORMALIZER_SCHEMA or not isinstance(payload.get("grammar_native_type"), str):
-                continue
-            ordinal = _ordinal(row.get("native_id"))
-            if ordinal is not None:
-                nodes.setdefault(ordinal, (payload["grammar_native_type"], payload.get("field")))
-            syntax = payload.get("syntax")
-            if not isinstance(syntax, Mapping) or syntax.get("schema") != SYNTAX_SCHEMA:
-                continue
-            self.projected = True
-            category, written = syntax.get("category"), syntax.get("written_name")
-            if category == "call_expression":
-                span = syntax.get("name_span")
-                if isinstance(span, Mapping) and _int(span.get("start_byte")) is not None:
-                    callees.add((span["start_byte"], _int(span.get("end_byte")) or -1))
-                continue
-            line, start, end = (_int(location.get(key)) for key in ("start_line", "start_byte", "end_byte"))
-            if category != "reference" or not isinstance(written, str) or not written or line is None or line < 1:
-                continue
-            references.append((line, -1 if start is None else start, -1 if end is None else end, written, ordinal,
-                               payload.get("field")))
-        self.structured = bool(nodes)
-        seen: set[tuple[int, int, int]] = set()
-        self.occurrences: list[tuple[int, str, bool]] = []
-        for line, start, end, written, ordinal, field in sorted(references, key=lambda item: item[:4]):
-            if (line, start, end) in seen or (start, end) in callees or written in RECEIVER_NAMES:
-                continue
-            seen.add((line, start, end))
-            self.occurrences.append((line, written, self._binds(nodes, ordinal, field)))
-
-    @staticmethod
-    def _binds(nodes: Mapping[tuple[int, ...], tuple[str, Any]], ordinal: tuple[int, ...] | None,
-               field: Any) -> bool:
-        if not ordinal:
-            return False
-        for _ in range(MAX_TARGET_DEPTH):
-            parent = nodes.get(ordinal[:-1])
-            if parent is None:
-                return False
-            parent_type, parent_field = parent
-            if (parent_type, field) in BINDING_EDGES or (field is None and parent_type in BINDING_CONTAINERS):
-                return True
-            if parent_type not in BINDING_WRAPPERS or len(ordinal) < 2:
-                return False
-            ordinal, field = ordinal[:-1], parent_field
+def _binds(nodes: FileNodes, node: int) -> bool:
+    """Whether the identifier at ``node`` is a syntactic binding target."""
+    if node < 0:
         return False
+    for _ in range(MAX_TARGET_DEPTH):
+        above, field = nodes.parent[node], nodes.field(node)
+        if above < 0 or not nodes.normalized(above):
+            return False
+        kind = nodes.kind(above)
+        if (kind, field) in BINDING_EDGES or (field is None and kind in BINDING_CONTAINERS):
+            return True
+        if kind not in BINDING_WRAPPERS:
+            return False
+        node = above
+    return False
 
 
 class _Span:
-    """Per-function-span name indices built from one file's occurrences."""
+    """Per-function-span name indices built from the identifiers written in the span."""
 
-    def __init__(self, span: FunctionSpan, file_rows: _FileRows) -> None:
+    def __init__(self, span: FunctionSpan, nodes: FileNodes) -> None:
         self.span = span
         self.names_on: dict[int, set[str]] = {}
         self.lines_of: dict[str, set[int]] = {}
         self.bindings_of: dict[str, set[int]] = {}
-        for line, name, binds in file_rows.occurrences:
-            if not span.first <= line <= span.last:
+        for line, name, node in nodes.references(span.first, span.last):
+            if name in RECEIVER_NAMES:
                 continue
             self.names_on.setdefault(line, set()).add(name)
             self.lines_of.setdefault(name, set()).add(line)
-            if binds:
+            if _binds(nodes, node):
                 self.bindings_of.setdefault(name, set()).add(line)
 
     def key(self, line: int) -> LineKey:
@@ -198,29 +137,34 @@ class TreeSitterReferences:
             return self._outcome(StrategyState.NOT_APPLICABLE, {},
                                  [f"{GAP_NOT_APPLICABLE}: {NAME}: the request has no function spans"])
         gaps: list[str] = []
-        files: dict[tuple[str, str], _FileRows] = {}
-        rows_by_path: dict[str, Any] = {}
+        files: dict[tuple[str, str], FileNodes] = {}
+        tables: dict[str, SyntaxTable | None] = {}
         partial = False
         for path, sha in sorted({(span.path, span.file_sha256) for span in request.functions}):
-            if path not in rows_by_path:
-                rows = request.sources.syntax_rows(path)
-                rows_by_path[path] = None if rows is None else tuple(rows)
-            rows = rows_by_path[path]
-            if rows is None:
+            if path not in tables:
+                tables[path] = SyntaxTable.of(request.sources.syntax_rows(path))
+            table = tables[path]
+            if table is None:
                 partial = True
                 gaps.append(f"{GAP_NOT_APPLICABLE}: {NAME}: {path}: no accepted tree-sitter syntax projection")
                 continue
-            file_rows = _FileRows(rows, path, sha)
-            if rows and not file_rows.projected:
+            nodes = table.file(sha, path) or FileNodes()
+            if table and not nodes.projected:
                 partial = True
                 gaps.append(f"{GAP_NOT_APPLICABLE}: {NAME}: {path}: accepted ast_node rows carry no syntax "
                             f"projection for file {sha}")
                 continue
-            if file_rows.occurrences and not file_rows.structured:
+            if nodes.has_references and not nodes.structured:
                 partial = True
                 gaps.append(f"{GAP_NOT_APPLICABLE}: {NAME}: {path}: syntax rows lack node structure (native_id); "
                             "backward definitions unavailable")
-            files[(path, sha)] = file_rows
+            for span in sorted({(span.first, span.last) for span in request.functions
+                                if (span.path, span.file_sha256) == (path, sha)}):
+                if nodes.unreadable_in(*span):
+                    partial = True
+                    gaps.append(f"{GAP_NOT_APPLICABLE}: {NAME}: {path}:{span[0]}-{span[1]}: some syntax rows could "
+                                "not be read; their identifiers are missing")
+            files[(path, sha)] = nodes
         if not files:
             return self._outcome(StrategyState.NOT_APPLICABLE, {}, gaps)
         spans = [_Span(span, files[(span.path, span.file_sha256)]) for span in request.functions

@@ -31,7 +31,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 import copy
-from collections import defaultdict
+from collections import defaultdict, deque
 from concurrent.futures import as_completed
 from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, is_dataclass, replace
@@ -39,6 +39,7 @@ import importlib
 import json
 import os
 import re
+import itertools
 from itertools import zip_longest
 from pathlib import Path
 import threading
@@ -47,6 +48,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from uuid import uuid4
 
 from appsec_review.config.inference_review import InferenceSecurityReviewSettings, ModelProfileSettings, TeamPackageBudget
+from appsec_review.config.limits import AUTO, CountOrAuto
 from appsec_review.guidance import compose_bundle, hunt_panel, pin_bundle, render_prompt, route_persona, route_stack
 from appsec_review.guidance.compose import load_registry
 from appsec_review.guidance.skills import select_querying_attachment
@@ -261,6 +263,7 @@ from appsec_review.review.warrants import (
     warrant_from_json,
     warrant_json,
 )
+from appsec_review.runtime.capacity import CapacityExecutor, model_slots
 from appsec_review.stall import work_finished
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from appsec_review.storage.lock import FileLock, LockUnavailable
@@ -453,6 +456,8 @@ class CrossLaneTeamSemaphore(ReviewTeamSemaphore):
             cb()
 
     def is_lane_completed(self, lane: Lane | str) -> bool:
+        # Callers ask this while holding their own lock, so it never runs the listeners: two callers that
+        # both see the marker first would each wait for the other's lock. Every waiter polls anyway.
         selected = Lane(lane)
         if self._latched_completed[selected]:
             return True
@@ -462,7 +467,6 @@ class CrossLaneTeamSemaphore(ReviewTeamSemaphore):
         if is_lane_completed_on_disk(self.attempt_root, selected):
             self._latched_completed[selected] = True
             self._events[selected].set()
-            self._notify_listeners()
             return True
         return False
 
@@ -541,6 +545,38 @@ class CrossLaneTeamSemaphore(ReviewTeamSemaphore):
             yield TeamSlot(selected_lane, slot, self.slot_path(slot))
         finally:
             lock.__exit__(None, None, None)
+
+
+class OpenTeamSemaphore(CrossLaneTeamSemaphore):
+    """``review_teams = "auto"``: a team never waits here, the shared dispatcher decides about each model call.
+
+    Lane completion markers, events and listeners work as with a fixed number of teams.
+    """
+
+    def __init__(self, root: Path, **kwargs: Any) -> None:
+        super().__init__(root, 1, **kwargs)
+        self._team_numbers = itertools.count()
+
+    @contextmanager
+    def acquire(self, lane: Lane | str, *, wait_seconds: float | None = None) -> Iterator[TeamSlot]:
+        number = next(self._team_numbers)
+        yield TeamSlot(Lane(lane), number, self.slot_path(number))
+
+
+def team_semaphore_for_run(
+    run_root: Path,
+    review_teams: CountOrAuto,
+    *,
+    attempt_root: Path | None = None,
+    lane_events: Mapping[Lane, threading.Event] | None = None,
+) -> CrossLaneTeamSemaphore:
+    """The team gate of one run: open for ``"auto"``, otherwise one lock file for each team."""
+    if review_teams == AUTO:
+        return OpenTeamSemaphore(Path(run_root) / TEAM_DIRECTORY, attempt_root=attempt_root, lane_events=lane_events)
+    return CrossLaneTeamSemaphore.for_run(
+        Path(run_root), review_teams, attempt_root=attempt_root, lane_events=lane_events)
+
+
 VALIDATOR_VERSION = "inference-review-results/4"
 CHAIN_SEEDS_SCHEMA = "appsec-review/red-chain-seeds/1"
 POC_BASIS_SCHEMA = "appsec-review/red-poc-basis/1"
@@ -3702,27 +3738,30 @@ def _lane_worker_pools(
     ctx: ReviewContext,
     *,
     lane: Lane,
-    boosted_teams: int,
+    boosted_teams: int | None,
     max_analysis_workers: int | None = None,
     max_judging_workers: int | None = None,
 ) -> Iterator[None]:
-    teams_cfg = ctx.settings.teams
-    judge_cfg = ctx.settings.judge
-    eff_analysis = max(boosted_teams, max_analysis_workers or boosted_teams)
-    eff_judging = max(boosted_teams, max_judging_workers or boosted_teams)
-    red_workers = max(1, eff_analysis * max(1, int(teams_cfg.red_per_team)))
-    review_workers = max(
-        1,
-        eff_judging * max(1, int(teams_cfg.blue_per_team) + int(teams_cfg.verifier_per_team)),
-    )
-    judge_workers = max(1, eff_judging * max(1, int(judge_cfg.workers) if judge_cfg else 1))
+    """The lane's shared cell pools; without ``boosted_teams`` they follow the shared dispatcher."""
+    if boosted_teams is None:
+        pools = [CapacityExecutor(model_slots, thread_name_prefix=f"{lane.value}-{name}")
+                 for name in ("red", "review", "judge")]
+    else:
+        teams_cfg = ctx.settings.teams
+        judge_cfg = ctx.settings.judge
+        eff_analysis = max(boosted_teams, max_analysis_workers or boosted_teams)
+        eff_judging = max(boosted_teams, max_judging_workers or boosted_teams)
+        red_workers = max(1, eff_analysis * max(1, int(teams_cfg.red_per_team)))
+        review_workers = max(
+            1,
+            eff_judging * max(1, int(teams_cfg.blue_per_team) + int(teams_cfg.verifier_per_team)),
+        )
+        judge_workers = max(1, eff_judging * max(1, int(judge_cfg.workers) if judge_cfg else 1))
+        pools = [ThreadPoolExecutor(max_workers=workers, thread_name_prefix=f"{lane.value}-{name}")
+                 for name, workers in (("red", red_workers), ("review", review_workers), ("judge", judge_workers))]
     prev_red, prev_review, prev_judge = ctx._red_pool, ctx._review_pool, ctx._judge_pool
     try:
-        with (
-            ThreadPoolExecutor(max_workers=red_workers, thread_name_prefix=f"{lane.value}-red") as red_pool,
-            ThreadPoolExecutor(max_workers=review_workers, thread_name_prefix=f"{lane.value}-review") as review_pool,
-            ThreadPoolExecutor(max_workers=judge_workers, thread_name_prefix=f"{lane.value}-judge") as judge_pool,
-        ):
+        with pools[0] as red_pool, pools[1] as review_pool, pools[2] as judge_pool:
             ctx._red_pool = red_pool
             ctx._review_pool = review_pool
             ctx._judge_pool = judge_pool
@@ -4516,6 +4555,8 @@ def _run_lane_scoped(ctx: ReviewContext, lane: Lane, packages: Sequence[PackageW
     if isinstance(ctx.semaphore, CrossLaneTeamSemaphore):
         if ctx.semaphore.attempt_root is None:
             ctx.semaphore.attempt_root = inferred_attempt_root
+    elif type(ctx.semaphore) is ReviewTeamSemaphore and ctx.settings.teams.review_teams == AUTO:
+        ctx.semaphore = OpenTeamSemaphore(ctx.semaphore.root, attempt_root=inferred_attempt_root)
     elif type(ctx.semaphore) is ReviewTeamSemaphore:
         ctx.semaphore = CrossLaneTeamSemaphore(
             ctx.semaphore.root,
@@ -4546,7 +4587,8 @@ def _run_lane_scoped(ctx: ReviewContext, lane: Lane, packages: Sequence[PackageW
                 spool_root=Path(ledger_path).parent / f"{lane.value}-handoff-spool",
             )
         else:
-            with _lane_worker_pools(ctx, lane=lane, boosted_teams=boosted_workers):
+            open_teams = isinstance(ctx.semaphore, OpenTeamSemaphore)
+            with _lane_worker_pools(ctx, lane=lane, boosted_teams=None if open_teams else boosted_workers):
                 limiter = _DynamicStageLimiter(
                     base_limit=base_workers,
                     boosted_limit=boosted_workers,
@@ -4563,12 +4605,15 @@ def _run_lane_scoped(ctx: ReviewContext, lane: Lane, packages: Sequence[PackageW
                     try:
                         if not launch:
                             return run_team(ctx, work_item, launch=False, not_launched_reason=not_launched_reason)
-                        with limiter.slot(should_abort=lambda: _is_aborted(ctx)):
+                        with nullcontext() if open_teams else limiter.slot(should_abort=lambda: _is_aborted(ctx)):
                             return run_team(ctx, work_item, launch=True, not_launched_reason=not_launched_reason)
                     finally:
                         _close_thread_retrieval_pools(ctx)
 
-                with ThreadPoolExecutor(max_workers=boosted_workers, thread_name_prefix=lane.value) as pool:
+                with (
+                    CapacityExecutor(model_slots, thread_name_prefix=lane.value) if open_teams
+                    else ThreadPoolExecutor(max_workers=boosted_workers, thread_name_prefix=lane.value)
+                ) as pool:
                     futures = []
                     for index, work in enumerate(ordered):
                         limit = "max_active_claims" if index < package_allocation[lane] else "budget_team_packages"
@@ -9234,6 +9279,133 @@ def _canonicalize_team_result(pkg_state: _StreamingPackageState) -> None:
         result.rounds = sorted(result.rounds, key=lambda r: int(r["round"]))
 
 
+def _run_packages_open(
+    ctx: ReviewContext,
+    lane: Lane,
+    coord: _StreamingCoordinator,
+    to_seed: Sequence[_StreamingPackageState],
+    spool_serializer: Callable[[_StreamingPackageState], Mapping[str, Any]] | None,
+) -> tuple[StageTransitionEvent, ...]:
+    """Every package in order, on as many threads as the shared dispatcher allows."""
+    waiting = deque(to_seed)
+
+    def next_package() -> _StreamingPackageState | None:
+        # Found claims come first: no package starts while one still waits for its judging.
+        if not waiting or (pipeline.judging_waiting() and not _is_aborted(ctx)):
+            return None
+        return waiting.popleft()
+
+    with _lane_worker_pools(ctx, lane=lane, boosted_teams=None):
+        pipeline = CooperatingStagePipeline(
+            slots=model_slots,
+            more_discovery=next_package,
+            on_discovery=lambda item, handle: _on_streaming_discovery(coord, item, handle),
+            on_reanalysis=lambda item, handle: _on_streaming_reanalysis(coord, item, handle),
+            on_verify_refute=lambda item, handle: _on_streaming_verify_refute(coord, item, handle),
+            on_judge_settle=lambda item, handle: _on_streaming_judge_settle(coord, item, handle),
+            spool=coord.spool,
+            name_prefix=f"{lane.value}-coop",
+        )
+        try:
+            ctx._last_streaming_pipeline = pipeline
+        except AttributeError:
+            pass
+        return pipeline.run((), spool_serializer=spool_serializer)
+
+
+def _run_packages_fixed(
+    ctx: ReviewContext,
+    lane: Lane,
+    coord: _StreamingCoordinator,
+    to_seed: Sequence[_StreamingPackageState],
+    spool_serializer: Callable[[_StreamingPackageState], Mapping[str, Any]] | None,
+) -> tuple[StageTransitionEvent, ...]:
+    """Every package on a configured number of teams."""
+    spool = coord.spool
+    teams_cfg = ctx.settings.teams
+    base_teams = (
+        max(1, ctx.semaphore.base_slots)
+        if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
+        else max(1, int(teams_cfg.review_teams))
+    )
+    boosted_teams = (
+        ctx.semaphore.boosted_slots
+        if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
+        else base_teams
+    )
+    per_team_judges = max(1, int(teams_cfg.blue_per_team) + int(teams_cfg.verifier_per_team))
+    base_judging = max(2, base_teams * per_team_judges)
+    boosted_judging = max(2, boosted_teams * per_team_judges)
+    is_boosted_fn = (
+        (lambda: ctx.semaphore.is_sibling_completed(lane))
+        if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
+        else (lambda: False)
+    )
+    poll_sec = getattr(ctx.semaphore, "poll_seconds", 0.02)
+    allow_analysis_borrowing = not (
+        isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
+        and getattr(ctx.semaphore, "_explicit_boosted_slots", False)
+    )
+    total_base_workers = base_teams + base_judging
+    total_boosted_workers = boosted_teams + boosted_judging
+    base_inflight_cap = resolve_streaming_max_inflight(total_base_workers)
+    boosted_inflight_cap = max(
+        base_inflight_cap,
+        resolve_streaming_max_inflight(total_boosted_workers),
+    )
+    base_max_analysis = (
+        min(
+            max(1, base_inflight_cap - min(2, base_judging)),
+            max(base_teams, total_base_workers - min(2, base_judging)),
+        )
+        if allow_analysis_borrowing else min(base_teams, base_inflight_cap)
+    )
+    boosted_max_analysis = (
+        min(
+            max(1, boosted_inflight_cap - min(2, boosted_judging)),
+            max(boosted_teams, total_boosted_workers - min(2, boosted_judging)),
+        )
+        if allow_analysis_borrowing else min(boosted_teams, boosted_inflight_cap)
+    )
+    base_max_judging = min(total_base_workers, base_inflight_cap)
+    boosted_max_judging = min(total_boosted_workers, boosted_inflight_cap)
+    analysis_limiter = _DynamicStageLimiter(
+        base_limit=base_max_analysis, boosted_limit=boosted_max_analysis,
+        is_boosted=is_boosted_fn, poll_seconds=poll_sec,
+    )
+    judging_limiter = _DynamicStageLimiter(
+        base_limit=base_max_judging, boosted_limit=boosted_max_judging,
+        is_boosted=is_boosted_fn, poll_seconds=poll_sec,
+    )
+    coord.analysis_limiter = analysis_limiter
+    coord.judging_limiter = judging_limiter
+    analysis_workers = boosted_teams
+    judging_workers = boosted_judging
+    with _lane_worker_pools(
+        ctx, lane=lane, boosted_teams=min(boosted_teams, boosted_inflight_cap),
+        max_analysis_workers=boosted_max_analysis, max_judging_workers=boosted_max_judging,
+    ):
+        pipeline = StreamingAdjudication(
+            analysis_workers=analysis_workers, judging_workers=judging_workers,
+            base_analysis_workers=base_teams, base_judging_workers=base_judging,
+            is_boosted=is_boosted_fn, allow_analysis_borrowing=allow_analysis_borrowing,
+            poll_seconds=poll_sec, max_inflight_workers=boosted_inflight_cap,
+            on_discovery=lambda item, handle: _on_streaming_discovery(coord, item, handle),
+            on_reanalysis=lambda item, handle: _on_streaming_reanalysis(coord, item, handle),
+            on_verify_refute=lambda item, handle: _on_streaming_verify_refute(coord, item, handle),
+            on_judge_settle=lambda item, handle: _on_streaming_judge_settle(coord, item, handle),
+            spool=spool, name_prefix=f"{lane.value}-coop",
+        )
+        if isinstance(ctx.semaphore, CrossLaneTeamSemaphore):
+            ctx.semaphore.add_listener(coord.notify_capacity_boost)
+            ctx.semaphore.add_listener(pipeline.notify_boost)
+        try:
+            ctx._last_streaming_pipeline = pipeline
+        except AttributeError:
+            pass
+        return pipeline.run(to_seed, spool_serializer=spool_serializer)
+
+
 def _run_packages_streaming(
     ctx: ReviewContext,
     lane: Lane,
@@ -9266,100 +9438,17 @@ def _run_packages_streaming(
     if to_seed:
         if spool_root is not None:
             spool = _open_maildir_spool(spool_root)
-        teams_cfg = ctx.settings.teams
-        base_teams = (
-            max(1, ctx.semaphore.base_slots)
-            if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
-            else max(1, int(teams_cfg.review_teams))
-        )
-        boosted_teams = (
-            ctx.semaphore.boosted_slots
-            if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
-            else base_teams
-        )
-        per_team_judges = max(1, int(teams_cfg.blue_per_team) + int(teams_cfg.verifier_per_team))
-        base_judging = max(2, base_teams * per_team_judges)
-        boosted_judging = max(2, boosted_teams * per_team_judges)
-        is_boosted_fn = (
-            (lambda: ctx.semaphore.is_sibling_completed(lane))
-            if isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
-            else (lambda: False)
-        )
-        poll_sec = getattr(ctx.semaphore, "poll_seconds", 0.02)
-        allow_analysis_borrowing = not (
-            isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
-            and getattr(ctx.semaphore, "_explicit_boosted_slots", False)
-        )
-        total_base_workers = base_teams + base_judging
-        total_boosted_workers = boosted_teams + boosted_judging
-        base_inflight_cap = resolve_streaming_max_inflight(total_base_workers)
-        boosted_inflight_cap = max(
-            base_inflight_cap,
-            resolve_streaming_max_inflight(total_boosted_workers),
-        )
-        base_max_analysis = (
-            min(
-                max(1, base_inflight_cap - min(2, base_judging)),
-                max(base_teams, total_base_workers - min(2, base_judging)),
-            )
-            if allow_analysis_borrowing else min(base_teams, base_inflight_cap)
-        )
-        boosted_max_analysis = (
-            min(
-                max(1, boosted_inflight_cap - min(2, boosted_judging)),
-                max(boosted_teams, total_boosted_workers - min(2, boosted_judging)),
-            )
-            if allow_analysis_borrowing else min(boosted_teams, boosted_inflight_cap)
-        )
-        base_max_judging = min(total_base_workers, base_inflight_cap)
-        boosted_max_judging = min(total_boosted_workers, boosted_inflight_cap)
-        analysis_limiter = _DynamicStageLimiter(
-            base_limit=base_max_analysis, boosted_limit=boosted_max_analysis,
-            is_boosted=is_boosted_fn, poll_seconds=poll_sec,
-        )
-        judging_limiter = _DynamicStageLimiter(
-            base_limit=base_max_judging, boosted_limit=boosted_max_judging,
-            is_boosted=is_boosted_fn, poll_seconds=poll_sec,
-        )
-        coord = _StreamingCoordinator(
-            ctx, lane, spool, analysis_limiter=analysis_limiter, judging_limiter=judging_limiter,
-        )
+        coord = _StreamingCoordinator(ctx, lane, spool)
         try:
             ctx._last_streaming_coordinator = coord
         except AttributeError:
             pass
-        analysis_workers = boosted_teams
-        judging_workers = boosted_judging
-        with _lane_worker_pools(
-            ctx, lane=lane, boosted_teams=min(boosted_teams, boosted_inflight_cap),
-            max_analysis_workers=boosted_max_analysis, max_judging_workers=boosted_max_judging,
-        ):
-            pipeline = StreamingAdjudication(
-                analysis_workers=analysis_workers, judging_workers=judging_workers,
-                base_analysis_workers=base_teams, base_judging_workers=base_judging,
-                is_boosted=is_boosted_fn, allow_analysis_borrowing=allow_analysis_borrowing,
-                poll_seconds=poll_sec, max_inflight_workers=boosted_inflight_cap,
-                on_discovery=lambda item, handle: _on_streaming_discovery(coord, item, handle),
-                on_reanalysis=lambda item, handle: _on_streaming_reanalysis(coord, item, handle),
-                on_verify_refute=lambda item, handle: _on_streaming_verify_refute(coord, item, handle),
-                on_judge_settle=lambda item, handle: _on_streaming_judge_settle(coord, item, handle),
-                spool=spool, name_prefix=f"{lane.value}-coop",
-            )
-            if isinstance(ctx.semaphore, CrossLaneTeamSemaphore):
-                ctx.semaphore.add_listener(coord.notify_capacity_boost)
-                ctx.semaphore.add_listener(pipeline.notify_boost)
-            try:
-                ctx._last_streaming_pipeline = pipeline
-            except AttributeError:
-                pass
-            transitions = pipeline.run(
-                to_seed,
-                spool_serializer=(
-                    (lambda ps: {"kind": "discovery", "package_id": ps.work.package_id, "lane": lane.value})
-                    if spool is not None
-                    else None
-                ),
-            )
+        run_packages = _run_packages_open if isinstance(ctx.semaphore, OpenTeamSemaphore) else _run_packages_fixed
+        transitions = run_packages(
+            ctx, lane, coord, to_seed,
+            (lambda ps: {"kind": "discovery", "package_id": ps.work.package_id, "lane": lane.value})
+            if spool is not None else None,
+        )
         # Worker pools & CLI daemons have exited; reconcile package state purely in Python.
         for ps in to_seed:
             _finalize_streaming_package(ps, transitions)

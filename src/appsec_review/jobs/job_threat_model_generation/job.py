@@ -25,6 +25,7 @@ from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.jobs.artifacts import (
     ARTIFACT_CATALOG,
     ARTIFACT_RELATIONSHIPS,
+    ARTIFACT_SECURITY_OBSERVATIONS,
     BINARY_FUNCTIONS,
     BUILD_ACTIONS,
     BUILD_UNITS,
@@ -33,7 +34,9 @@ from appsec_review.jobs.artifacts import (
     CLANG_STATIC_OBSERVATIONS,
     CLANGD_SYMBOLS,
     CODE_GRAPH_FACTS,
+    CODEQL_DATABASE,
     CODEQL_OBSERVATIONS,
+    CODEQL_PLAN_AND_SUMMARY,
     COMPONENTS,
     CPP_BUILD_GRAPH,
     DECLARATION_SYMBOLS,
@@ -46,6 +49,7 @@ from appsec_review.jobs.artifacts import (
     GENERATED_THREAT_SARIF,
     GENERATED_TM7,
     INFER_OBSERVATIONS,
+    LANGUAGE_BUILD_RECEIPTS,
     NATIVE_SPDX,
     OWASP_CONTROL_GAPS,
     OWASP_WORKBENCH,
@@ -93,7 +97,9 @@ from appsec_review.threat_model.lanes.declarations import DECLARATION_BOUND, ext
 from appsec_review.threat_model.lanes.interactions import (
     INTERACTION_INPUTS, interactions as run_interactions,
 )
-from appsec_review.threat_model.lanes.structure import INPUTS as STRUCTURE_INPUTS, structure as run_structure
+from appsec_review.threat_model.lanes.structure import (
+    CAPTURE_INPUTS, INPUTS as STRUCTURE_INPUTS, structure as run_structure,
+)
 from appsec_review.threat_model.otm import render_otm
 from appsec_review.threat_model.pieces import assign_pieces, link_piece_threats, project_piece_bundle
 from appsec_review.threat_model.reference import Reference, load_reference
@@ -107,7 +113,7 @@ from appsec_review.threat_model.tm7 import render_tm7
 from appsec_review.threat_model.validate import resolve_citations, validate_documents
 from appsec_review.threat_model.view import open_input, truncated_gap
 
-from .observations import publish_threat_model_observations
+from .observations import publish_threat_model_observations, verify_upstream_relations
 
 PRODUCES = (
     GENERATED_DFD,
@@ -147,6 +153,10 @@ CONSUMES = (
     CLANG_STATIC_OBSERVATIONS,
     OWASP_WORKBENCH,
     OWASP_CONTROL_GAPS,
+    ARTIFACT_SECURITY_OBSERVATIONS,
+    LANGUAGE_BUILD_RECEIPTS,
+    CODEQL_PLAN_AND_SUMMARY,
+    CODEQL_DATABASE,
 )
 SCHEDULE_AFTER = (
     "job_dependency_intelligence",
@@ -160,6 +170,7 @@ SCHEDULE_AFTER = (
     "job_clang_static_analysis",
     "job_cpp_compiled_analysis",
     "job_binary_evidence_indexing",
+    "job_artifact_security_analysis",
 )
 
 NAME = "threat_model_generation"
@@ -183,10 +194,13 @@ DEPLOYMENT_GAP = "job_deployment_inventory/deployment_inventory producer is not 
 RENDER_BOUND = "publication.max_render_nodes"
 LANE_INPUTS = frozenset((
     *STRUCTURE_INPUTS,
+    *CAPTURE_INPUTS,
     *INTERACTION_INPUTS,
     *DECLARATION_INPUTS,
 ))
 UNREAD_INPUTS = tuple(sorted(set(DECLARED_INPUTS) - LANE_INPUTS))
+# Loaded only so that the relations of other inputs resolve.
+RELATION_TARGETS = (ARTIFACT_SECURITY_OBSERVATIONS.job, ARTIFACT_SECURITY_OBSERVATIONS.name)
 DOCUMENT_FILES = {"dfd": "dfd.json", "threat_model": "threat-model.json", "evidence": "evidence.json"}
 RESULT_FILE = "result.json"
 VIEW_DIRECTORY = "views"
@@ -321,9 +335,10 @@ def _augment_owasp_gap_assumptions(result: LaneResult, limits: Limits, *, unit_i
     combined = list(result.facts) + extra
     gaps = list(result.gaps)
     if len(combined) > limits.max_declaration_records:
-        combined = combined[:limits.max_declaration_records]
         if not any(g.get("scope_id") == DECLARATION_BOUND for g in gaps):
-            gaps.append(truncated_gap(DECLARATION_BOUND, limits.max_declaration_records, unit_id=unit_id))
+            gaps.append(truncated_gap(DECLARATION_BOUND, limits.max_declaration_records, unit_id=unit_id,
+                                      dropped=len(combined) - limits.max_declaration_records))
+        combined = combined[:limits.max_declaration_records]
     combined.sort(key=lambda item: (item.kind.value, canonical_sha256(item.native_identity)))
     return LaneResult(tuple(combined), tuple(gaps), result.ledger)
 
@@ -571,10 +586,13 @@ def build_job() -> Job:
         gaps: list[Mapping[str, Any]] = []
         view = _view(unit)
         with validation_scope(unit.job.run_root):
+            verify_upstream_relations(unit)
             for producer, output_kind in UNREAD_INPUTS:
                 opened = open_input(view, producer, output_kind, unit_id=unit.unit_id)
                 rows.append(opened.row)
-                gaps.extend(opened.gaps)
+                # Absent is no loss for the relation targets: every input relation was just resolved.
+                if (producer, output_kind) != RELATION_TARGETS or opened.readable:
+                    gaps.extend(opened.gaps)
         rows.append(InputLedgerRow(*DEPLOYMENT_INPUT, InputState.NOT_REGISTERED))
         if settings.require_deployment_inventory:
             gaps.append(producer_gap(GapCode.INPUT_UNAVAILABLE, DEPLOYMENT_GAP, unit_id=unit.unit_id,
@@ -846,4 +864,6 @@ def build_job() -> Job:
         schema_identity=SCHEMA,
         units=units,
         strict_gaps=True,
+        # Without the model there is nothing to review: do not seal placeholders as a finished job.
+        stop_on_fault=True,
     )

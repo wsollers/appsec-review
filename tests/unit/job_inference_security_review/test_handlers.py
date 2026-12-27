@@ -13,10 +13,15 @@ import pytest
 from appsec_review.config import load_config
 from appsec_review.jobs.job_inference_security_review import audit as job_audit
 from appsec_review.jobs.job_inference_security_review.audit import AuditInputs
+from appsec_review.inference import ModelResult
 from appsec_review.jobs.job_inference_security_review.job import JOB_ID, PRODUCES, TOPOLOGY, _read, build_job
 from appsec_review.observability import EventLog
 from appsec_review.retrieval.core import resolve_accepted_manifest
+from appsec_review.retrieval.worker_process import open_retrieval_core
 from appsec_review.review.decision_audit.publication import AuditUnavailable
+from appsec_review.review.lead_filters import LeadFilters, StylisticRuleClass
+from appsec_review.review.lead_first_check import RESULT_SCHEMA as FIRST_CHECK_RESULT, ROLE as FIRST_CHECKER
+from appsec_review.review.lead_triage_settings import FirstCheckSettings
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.units import UnitContext
@@ -433,6 +438,63 @@ def test_triage_enabled_and_lane_exception_records_lane_failure(_index_template,
     assert lead_out["terminal_status"] == "COMPLETED_WITH_GAPS"
     assert lead_out["gaps"] == [f"lead: {pkg_count} gaps"]
     assert _read(job_ctx.run_root, lead_out["artifact"])["counts"]["gaps"] == pkg_count
+
+
+def test_first_check_admits_what_looks_real_and_records_the_rest(_index_template, tmp_path, monkeypatch) -> None:
+    # Three steps open a core; in this process that costs no helper start-up (test_lead_first_check compares both).
+    monkeypatch.setattr("appsec_review.jobs.job_inference_security_review.job.open_worker_core", open_retrieval_core)
+    config_path, run_root = _clone_workspace(_index_template.base, _index_template.run_id, tmp_path)
+    ids = _index_template.ids
+    base_settings = load_config(config_path).job(JOB_ID).typed_settings
+    settings = _fast_settings(base_settings)
+    settings = replace(
+        settings,
+        lanes=replace(settings.lanes, lead_admission=("critical", "high")),
+        first_check=FirstCheckSettings(True, 4, model_profile="triage"),
+        lead_filters=LeadFilters((StylisticRuleClass("tool-semgrep", rule_ids=("py.assert",), reason="style only"),)),
+    )
+    asked: list[dict] = []
+    other_roles = _fast_infer(ScriptedInfer({"ids": ids}))
+
+    def infer(request, *, timeout_seconds):
+        if request.role != FIRST_CHECKER:
+            return other_roles(request, timeout_seconds=timeout_seconds)
+        asked.extend(request.task_input["findings"])
+        return ModelResult({"schema": FIRST_CHECK_RESULT, "items": [
+            {"lead_id": finding["lead_id"], "evidence": ["O1"], "reason": "Judged from the observation.",
+             "answer": "looks_real" if finding["lead_id"] == ids["sast_medium"] else "does_not_look_real"}
+            for finding in request.task_input["findings"] if finding["lead_id"] != ids["sast_unknown"]]})
+
+    job = build_job(infer=infer, repository_root=ROOT)
+    job_ctx = _make_job_ctx(run_root, config_path, _index_template.run_id, job, typed_settings=settings)
+    outputs: dict[str, dict] = {}
+    for uid in EARLY_UNITS[:5]:
+        outputs[uid] = _run_unit(job, job_ctx, uid, outputs)
+
+    triage = outputs["triage.lead_severity"]
+    block = _read(job_ctx.run_root, triage["artifact"])["first_check"]
+    rows = {row["lead_id"]: row for row in block["leads"]}
+    manifest = _read(job_ctx.run_root, outputs["packages.assemble_lead_packages"]["artifact"])
+    admission = {entry["lead_id"]: entry for entry in manifest["admission"]}
+    excluded = {lead_id for lead_id, entry in admission.items() if entry["residual_coverage"] == "outside_review_scope"}
+
+    assert ids["sast_low"] in excluded and set(rows) == set(admission) - excluded
+    assert not {finding["lead_id"] for finding in asked} & excluded
+    assert {finding["lead_id"] for finding in asked} == {
+        lead_id for lead_id, row in rows.items() if row["state"] != "admitted_without_check"}
+    # The scanner's medium keeps its severity and gets a package for the check's reason alone.
+    medium = admission[ids["sast_medium"]]
+    assert (medium["status"], medium["reasons"], medium["reported_severity"], medium["assessed_severity"]) == (
+        "admitted", ["first_check_looks_real"], "medium", None)
+    assert any(ids["sast_medium"] in json.dumps(_read(job_ctx.run_root, package)) for package in manifest["packages"]
+               if package["lane"] == "lead")
+    # A lead without a valid answer is reviewed, too; the gap says that nobody judged it before.
+    unknown = admission[ids["sast_unknown"]]
+    assert (unknown["status"], unknown["reasons"]) == ("admitted", ["first_check_unchecked"])
+    assert rows[ids["sast_unknown"]]["gap"]["code"] == "first_check_failed:missing_item"
+    assert {entry["residual_coverage"] for lead_id, entry in admission.items()
+            if rows.get(lead_id, {}).get("state") == "does_not_look_real"} == {"first_check_does_not_look_real"}
+    assert triage["terminal_status"] == "COMPLETED_WITH_GAPS" and triage["first_check"] == block["counts"]
 
 
 def test_late_synthesis_and_publication_units_execute_directly(_early_units_template, tmp_path, monkeypatch) -> None:

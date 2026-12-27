@@ -55,10 +55,11 @@ def test_seeded_work_knows_every_lead_claim_and_only_the_seeds_touching_the_unit
     assert seeded_work(_work([SINK]), ()) == _work([SINK])
 
 
-def test_hunt_review_unit_depends_on_the_sealed_lead_lane() -> None:
+def test_both_review_lanes_wait_for_both_package_sets_and_run_in_parallel() -> None:
     units = {unit.unit_id: unit for unit in build_job(infer=lambda *a, **k: None).units}
-    assert units["hunt_review.teams"].dependencies == ("packages.assemble_hunt_packages",)   # lanes run in parallel (v3)
-    assert units["lead_review.teams"].dependencies == ("packages.assemble_lead_packages",)
+    assembled = ("packages.assemble_lead_packages", "packages.assemble_hunt_packages")
+    assert units["hunt_review.teams"].dependencies == assembled
+    assert units["lead_review.teams"].dependencies == assembled
     assert units["merge.claims"].dependencies == ("lead_review.teams", "hunt_review.teams")
 
 

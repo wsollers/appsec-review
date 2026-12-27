@@ -135,7 +135,7 @@ against `Lean.ofReduceBool` and `Lean.trustCompiler`.
 ## 4. Mathematical specification framing and 3-attempt response remediation
 
 When a candidate's affected file and line range intersect a `Partial` modeled entry in
-`lean_formalization_coverage` (up to `max_candidates = 64`, `max_excerpt_lines = 120`,
+`lean_formalization_coverage` (`max_candidates = "all"`, `max_excerpt_lines = 120`,
 `max_lean_module_bytes = 65536`), `job_lean_finding_verification` dispatches specialized worker
 `lean_obligation_writer` (`pipeline/prompt-fragments/roles/lean_obligation_writer.md` + runtime
 skill `lean-finding-verification`, `metadata.audience: runtime-worker`):

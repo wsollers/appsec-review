@@ -43,6 +43,22 @@ reason, and the three populated tree-sitter shards were not a producer. Tree-sit
 differs (syntax resolves nothing, so it never contradicts), and a syntax call in a file CodeQL covers but
 at a span CodeQL reports no call for becomes a bounded `secondary_only` fact.
 
+In C and C++ CodeQL often locates a call at the callee name alone (`Name` in `obj.Name()`), where
+Tree-sitter locates the whole expression. Such a call agrees with the one syntax call whose callee name is
+written at that position and equal (method `tree-sitter-callee-name-position`); it never matches a call it
+is only an argument or a receiver of. Two calls have no callee name in the source and are `not_covered`,
+with the reason named, when another name is written at their span: a constructor, destructor, conversion or
+operator call the compiler inserts, and a named function a macro expands to. The second is inferred: C++
+calls a named function only by writing its name, so a different name must be a macro. The call stays
+`partial` when the written name is itself a function the scope calls and no source in the scope defines it
+as a macro, and when CodeQL resolved a function pointer.
+
+The syntactic C++ models (`graph-syntactic-models/1`) record a `remote` HTTP entry point only on evidence in the
+same file. A route call such as `svr.Get("/path", handler)` needs a receiver declared or constructed as an HTTP
+server, or a handler that takes the framework's request type. A framework type or function written without its
+namespace counts only when the file names that framework. A server declared in another file, with a handler
+whose parameters do not name the request type, is therefore not found.
+
 ## First-party scoping
 
 The graph producers spend their budgets on first-party code first and keep every exclusion as a count

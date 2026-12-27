@@ -1,0 +1,688 @@
+"""Source evidence for the first check of left-out leads (``review.lead_first_check``).
+
+The first look at a lead shows the whole function around its line when the language's text
+rule knows it and it is short enough, and otherwise a window around the line. The second look, for
+leads the model could not judge from that, is a larger packet that the application assembles: the function in full,
+the definitions of the functions it calls near the line, its callers and the types it names, as far as the accepted
+indexes hold them, and a note of what is left out. The model gets no retrieval tool: a review cell's bounded queries
+are authorized by the review package they belong to, and a lead that admission left out has no package.
+
+A lead without source text, and every dependency advisory, comes with its producer's record instead
+(``review.lead_evidence_record``); an advisory in a manifest or lock file shows the entries that name the package. A
+source that exists but could not be read is something else: the look is ``unreadable``, and nobody is asked to judge
+the lead without it.
+
+Every lookup is an ordinary bounded ``RetrievalCore`` call (``read_source_lines``, ``find``, ``query_code_graph``), so
+the lookup worker processes can run them. Every line comes from a verified read of an accepted entity. Lines of a file
+with a ``secret`` lead are redacted (``secret-redaction/1``) before they reach the model.
+"""
+from __future__ import annotations
+
+from collections import OrderedDict
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from itertools import count
+import re
+import sys
+import threading
+from typing import Any
+
+from appsec_review.review.lead_evidence_record import evidence_record
+from appsec_review.review.lead_families import Lead
+from appsec_review.review.lead_triage import (
+    MAX_LINE_CHARS, manifest_kind, no_source_line, non_text_artifact_context, read_manifest_or_source_excerpt,
+)
+from appsec_review.review.lead_triage_settings import FirstCheckSettings
+from appsec_review.review.models import IntegrityError
+from appsec_review.review.neighborhood import function_extent, type_names
+from appsec_review.review.secret_redaction import redact_source_line
+from appsec_review.review.slicing import spans
+from appsec_review.retrieval.core import RetrievalIntegrityError, retrieval_caller
+from appsec_review.runtime.oom_guard import sample_memory_telemetry
+from appsec_review.storage.verify import ArtifactIntegrityError
+
+MAIN_KINDS = ("enclosing_function", "manifest_block", "manifest_entry", "window")
+WHOLE_KINDS = ("enclosing_function", "manifest_block")     # without ``partial``: the lead's own code is complete
+# Why a lead has no source text. Any other reason means that the text could not be read.
+NO_TEXT = frozenset({"the lead has no source line", "entity has no resolving source location",
+                     "source excerpt is not UTF-8 text",
+                     "identifiable-data routing records expose metadata, not source text"})
+ENTRY_BEFORE, ENTRY_AFTER = 3, 6    # lines around a manifest line that names the package, up to a blank line
+FIRST_ENTRIES = 3                   # manifest entries of the first look
+RELATED_KINDS = ("callee", "caller", "type")
+MAX_CALLEES = 6
+MAX_CALLERS = 4
+MAX_TYPES = 4
+MAX_CALLEE_LINES = 80
+MAX_CALLER_LINES = 60
+CALLER_WINDOW = 40
+MAX_TYPE_LINES = 40
+MAX_NAMES = 6                       # names a note spells out; the rest is counted
+MAX_WITHOUT_SOURCE = 12             # lookups without a result that end a section; the rest is counted
+MAX_SITES = 4                       # more definitions of one name than this are not worth reading
+CALLER_ROOM = 120                   # lines the called functions leave for the callers
+SOURCE_MEMORY_SHARE = 0.05          # of the free memory, or of the job's memory limit when that is smaller
+SOURCE_MEMORY_UNKNOWN = 64 << 20    # bytes, where neither can be read
+PAGE = 100
+CALLEE_PAGES = 10
+CALLER_PAGES = 3
+CANDIDATE = "unresolved_indirect_candidate"
+# Why a section has no block for a name although one may exist.
+UNANSWERED = "with lookup unanswered"
+UNREADABLE = "whose source could not be read"
+SEVERAL = "with several candidates, unclear which one applies"
+FUNCTION_KINDS = frozenset({"function", "method", "member", "instancemethod", "staticmethod", "constructor",
+                            "destructor"})
+ALIAS_KINDS = frozenset({"typedef", "typealias"})
+TYPE_KINDS = ALIAS_KINDS | {"class", "struct", "union", "enum", "interface", "trait"}
+_CUT = " ...[line cut]"
+
+
+@dataclass(frozen=True, slots=True)
+class SourceBlock:
+    """Consecutive verified lines of one file, rendered as ``<line>| <text>``."""
+
+    kind: str
+    path: str
+    first_line: int
+    lines: tuple[str, ...]
+    name: str | None = None
+    partial: str | None = None          # what the block leaves out, in words
+
+    @property
+    def last_line(self) -> int:
+        return self.first_line + len(self.lines) - 1
+
+    @property
+    def key(self) -> tuple[str, str, int, int]:
+        return self.kind, self.path, self.first_line, self.last_line
+
+    def covers(self, other: "SourceBlock") -> bool:
+        return self.path == other.path and self.first_line <= other.first_line and self.last_line >= other.last_line
+
+    def content(self) -> dict[str, Any]:
+        """What the model sees of the block."""
+        return {"kind": self.kind, "path": self.path, "first_line": self.first_line, "last_line": self.last_line,
+                **({"name": self.name} if self.name else {}), "lines": list(self.lines),
+                **({"partial": self.partial} if self.partial else {})}
+
+    def citation(self) -> dict[str, Any]:
+        return {"kind": "source", "path": self.path, "first_line": self.first_line, "last_line": self.last_line}
+
+    def around(self, line: int, count: int) -> "SourceBlock":
+        """At most ``count`` of the block's lines, centred on ``line``."""
+        first, last = _window(line, count, self.first_line, self.last_line)
+        offset = first - self.first_line
+        return SourceBlock("window", self.path, first, self.lines[offset:offset + last - first + 1], self.name,
+                           f"shortened to lines {first}-{last} to fit the request limit")
+
+
+@dataclass(frozen=True, slots=True)
+class Look:
+    """The evidence of one look at one lead."""
+
+    blocks: tuple[SourceBlock, ...] = ()
+    unavailable: str | None = None                  # why there is no source text
+    unreadable: bool = False                        # there is one, but it could not be read
+    artifact: Mapping[str, Any] | None = None       # context of a binary or non-text lead
+    record: Mapping[str, Any] | None = None         # the producer's record of a lead that code does not settle
+    not_shown: tuple[str, ...] = ()                 # what the look leaves out or could not supply
+
+    @property
+    def source(self) -> str:
+        """How much of the lead's own code the look shows: ``full``, ``partial`` or ``none``."""
+        if not self.blocks:
+            return "none"
+        main = self.blocks[0]
+        return "full" if main.kind in WHOLE_KINDS and main.partial is None else "partial"
+
+
+@dataclass(frozen=True, slots=True)
+class _File:
+    path: str
+    sha256: str
+    lines: tuple[str, ...]
+    generated: bool = False
+
+
+@dataclass(frozen=True, slots=True, order=True)
+class _Symbol:
+    path: str
+    line: int
+    name: str
+    identity: str
+    kind: str
+
+
+@dataclass(slots=True)
+class _Section:
+    """One kind of related code: what is shown is in the packet, what is not is counted here."""
+
+    label: str
+    limit: int
+    without_source: str
+    shown: int = 0
+    over: int = 0
+    further: int = 0
+    missing: dict[str, list[str]] = field(default_factory=dict)     # names by the reason they have no block
+    extra: list[str] = field(default_factory=list)
+
+    @property
+    def full(self) -> bool:
+        return self.shown >= self.limit or sum(map(len, self.missing.values())) >= MAX_WITHOUT_SOURCE
+
+
+@dataclass(slots=True)
+class _Packet:
+    """The second look's related blocks, within one common line limit."""
+
+    main: SourceBlock
+    room: int
+    blocks: list[SourceBlock] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def path(self) -> str:
+        return self.main.path
+
+    def take(self, section: _Section, name: str, block: SourceBlock | None, reason: str | None = None, *,
+             keep: int = 0) -> None:
+        """Shows ``block``, or counts why it is not shown; without a ``reason`` the accepted indexes have none."""
+        if block is None:
+            section.missing.setdefault(reason or section.without_source, []).append(name)
+        elif any(item.covers(block) for item in (self.main, *self.blocks)):
+            return                      # the model sees it already
+        elif len(block.lines) > self.room - keep:
+            section.over += 1
+        else:
+            self.blocks.append(block)
+            self.room -= len(block.lines)
+            section.shown += 1
+
+    def close(self, section: _Section, cut: str | None) -> None:
+        parts = [f"the list is incomplete, {cut}"] if cut else []
+        parts.extend(section.extra)
+        if section.over:
+            parts.append(f"{section.over} over the line limit")
+        if section.further:
+            parts.append(f"{section.further} further")
+        groups = len(section.missing)   # last and with fewer names each, so a cut note loses names and no count
+        for reason, missing in section.missing.items():
+            names = ", ".join([*(name[:60 // groups] for name in missing[:MAX_NAMES // groups]),
+                               *(["..."] if len(missing) > MAX_NAMES // groups else [])])
+            parts.append(f"{len(missing)} {reason} ({names})")
+        if parts:
+            self.notes.append(f"{section.label}: " + "; ".join(parts))
+
+
+def _side(call: Mapping[str, Any], side: str) -> Mapping[str, Any]:
+    result = (call.get("payload") or {}).get("result")
+    value = result.get(side) if isinstance(result, Mapping) else None
+    return value if isinstance(value, Mapping) else {}
+
+
+def _window(line: int, count: int, first: int, last: int) -> tuple[int, int]:
+    start = max(first, min(line, last) - count // 2)
+    end = min(last, start + count - 1)
+    return max(first, end - count + 1), end
+
+
+def _tail(name: str | None) -> str:
+    """The unqualified name without parameters and template arguments."""
+    text = str(name or "").split("(", 1)[0]
+    while (shorter := re.sub(r"<[^<>]*>", "", text)) != text:
+        text = shorter
+    return re.split(r"::|\.|->", text)[-1].strip()
+
+
+def source_memory_budget() -> int:
+    """How many bytes of file text one check keeps."""
+    memory = sample_memory_telemetry()
+    known = [value for value in (memory.mem_available_bytes, memory.cgroup_memory_max) if value]
+    return int(min(known) * SOURCE_MEMORY_SHARE) if known else SOURCE_MEMORY_UNKNOWN
+
+
+class _Texts:
+    """File texts by path and content hash, within ``budget`` bytes. The least recently used go first."""
+
+    def __init__(self, budget: int) -> None:
+        self.budget, self.used = budget, 0
+        self._held: OrderedDict[tuple[str, str], tuple[_File, int]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: tuple[str, str]) -> _File | None:
+        with self._lock:
+            if key not in self._held:
+                return None
+            self._held.move_to_end(key)
+            return self._held[key][0]
+
+    def keep(self, file: _File) -> _File:
+        """``file``, with the lines already held for the same content when there are any."""
+        key = (file.path, file.sha256)
+        held = self.get(key)
+        if held is not None:
+            return replace(file, lines=held.lines)
+        size = sys.getsizeof(file.lines) + sum(map(sys.getsizeof, file.lines))
+        with self._lock:
+            if key not in self._held and size <= self.budget:
+                self._held[key] = (file, size)
+                self.used += size
+                while self.used > self.budget:
+                    self.used -= self._held.popitem(last=False)[1][1]
+        return file
+
+
+class AcceptedLookSources:
+    """First- and second-look evidence from one run's accepted indexes. Safe to use from several threads.
+
+    File texts are kept for the next lead in the same file, up to ``memory_bytes``; a text that had to go is
+    read again.
+    """
+
+    def __init__(self, core: Any, *, settings: FirstCheckSettings, secret_paths: Iterable[str] = (),
+                 job_id: str, memory_bytes: int | None = None) -> None:
+        self.core, self.settings, self.job_id = core, settings, job_id
+        self.secret_paths = frozenset(secret_paths)
+        self._lock = threading.Lock()
+        self._prepared = False
+        self._texts = _Texts(source_memory_budget() if memory_bytes is None else memory_bytes)
+        self._versions: dict[Hashable, tuple[str, str]] = {}        # the file version a shared read returned
+        self._reading: dict[Hashable, threading.Lock] = {}
+        self._found: dict[Any, tuple[_Symbol, ...]] = {}
+
+    # -- looks ------------------------------------------------------------------------------------------
+    def first_look(self, lead: Lead) -> Look:
+        file, look = self._own_evidence(lead, entries=FIRST_ENTRIES)
+        if file is None or look.blocks:
+            return look
+        block, _extent = self._main_block(lead, file, whole=self.settings.max_function_lines,
+                                          window=self.settings.max_excerpt_lines)
+        return replace(look, blocks=(block,))
+
+    def second_look(self, lead: Lead) -> Look:
+        file, look = self._own_evidence(lead, entries=None)
+        if file is None or look.blocks:
+            return look
+        with self._lock:
+            if not self._prepared:      # once, outside the time limit of a single lookup
+                self.core.warm_shard_digests()
+                self.core.prepare_graph_lookup()
+                self._prepared = True
+        bound = self.settings.max_context_lines
+        main, extent = self._main_block(lead, file, whole=bound, window=bound)
+        related, not_shown = self._related(lead, file, main, extent)
+        return replace(look, blocks=(main, *related), not_shown=not_shown)
+
+    def _own_evidence(self, lead: Lead, *, entries: int | None) -> tuple[_File | None, Look]:
+        """The lead's file, and the part of its look that is not code: its record, or why it has no source."""
+        file, reason = self._lead_file(lead)
+        if file is None and reason not in NO_TEXT:
+            return None, Look(unavailable=reason[:120], unreadable=True)
+        advisory = lead.family == "dependency_advisory"
+        record = None
+        if (file is None and lead.family != "secret") or advisory:
+            record, failed = evidence_record(lead, lambda **filters: self._rows(self.core.find, **filters))
+            if failed is not None:
+                return None, Look(unavailable=f"the scanner's record: {failed}"[:120], unreadable=True)
+        if file is None:
+            return None, Look(unavailable=reason, record=record,
+                              artifact=non_text_artifact_context(lead, unavailable_reason=reason))
+        look = Look(record=record)
+        if advisory and record is not None and record.get("package"):
+            blocks, further = self._entries(lead, file, record["package"], entries)
+            look = replace(look, blocks=blocks, not_shown=(
+                (f"{further} further places in {file.path} that name the package"[:300],) if further else ()))
+        return file, look
+
+    def _entries(self, lead: Lead, file: _File, package: str, limit: int | None
+                 ) -> tuple[tuple[SourceBlock, ...], int]:
+        """The entries of a manifest or lock file that name the package, its own entry first, and how many are left out."""
+        name = re.escape(package)
+        naming = re.compile(rf"(?<![\w-]){name}(?![\w-])", re.IGNORECASE)
+        own = re.compile(rf"""^\W*(?:name\W+)?{name}(?:["']?\s*$|["']?\W+\d)|\bname\W+{name}["']?\W*$""", re.IGNORECASE)
+        found: list[tuple[int, int, bool]] = []
+        for number, text in enumerate(file.lines, start=1):
+            if not naming.search(text):
+                continue
+            first = last = number
+            while first > max(1, number - ENTRY_BEFORE) and file.lines[first - 2].strip():
+                first -= 1
+            while last < min(len(file.lines), number + ENTRY_AFTER) and file.lines[last].strip():
+                last += 1
+            declares = bool(own.search(text))
+            if found and first <= found[-1][1]:
+                found[-1] = (found[-1][0], last, found[-1][2] or declares)
+            else:
+                found.append((first, last, declares))
+        room = self.settings.max_excerpt_lines if limit is not None else self.settings.max_context_lines
+        blocks = []
+        for first, last, _declares in sorted(found, key=lambda entry: (not entry[2], entry[0])):
+            if (limit is None or len(blocks) < limit) and last - first < room:
+                blocks.append(self._block("manifest_entry", file, first, last))
+                room -= last - first + 1
+        return tuple(blocks), len(found) - len(blocks)
+
+    # -- files ------------------------------------------------------------------------------------------
+    def _lead_file(self, lead: Lead) -> tuple[_File | None, str | None]:
+        if no_source_line(lead):
+            return None, "the lead has no source line"
+        # Resolving an observation opens every observation shard, so leads one scanner reports in one file
+        # share a read. A refused read is not shared: it can depend on the single record.
+        file, reason = self._shared_read((lead.family, lead.scanner, lead.path), lead.path, lead.observation_id)
+        return (file, None) if file is not None else (None, reason or "source unavailable")
+
+    def _related_file(self, path: str, identity: str) -> tuple[_File | None, str | None]:
+        file, _reason = self._shared_read(("related", path), path, identity)
+        return (file, None) if file is not None and file.path == path else (None, UNREADABLE)
+
+    def _shared_read(self, key: Hashable, path: str | None, identity: str) -> tuple[_File | None, str | None]:
+        with self._lock:
+            reading = self._reading.setdefault(key, threading.Lock())
+        with reading:
+            version = self._versions.get(key)
+            file = self._texts.get(version) if version is not None else None
+            if file is not None:
+                return file, None
+            file, reason = self._read(identity)
+            if file is None:
+                return None, reason
+            if file.path == path and file.sha256 and not file.generated:
+                self._versions[key] = (file.path, file.sha256)
+                file = self._texts.keep(file)
+            return file, None
+
+    def _read(self, identity: str) -> tuple[_File | None, str | None]:
+        located, reason = None, None
+        for _ in range(2):              # a read that ran out of time under load gets one more try
+            try:
+                with retrieval_caller(job_id=self.job_id, caller_kind="lead_first_check", if_unset=True):
+                    located, reason = self.core.read_source_lines(identity=identity)
+            except (ArtifactIntegrityError, RetrievalIntegrityError, IntegrityError):
+                raise                   # corrupted evidence stops the run, never becomes a note
+            except (OSError, LookupError, ValueError, UnicodeError) as exc:
+                return None, type(exc).__name__
+            if located is not None:
+                break
+        if located is None:
+            return None, reason
+        location = located["location"]
+        return _File(str(location["path"]), str(location.get("file_sha256") or ""),
+                     tuple(str(line) for line in located["lines"]),
+                     generated=location.get("producer_location") is not None), None
+
+    # -- the lead's own code ----------------------------------------------------------------------------
+    def _main_block(self, lead: Lead, file: _File, *, whole: int, window: int
+                    ) -> tuple[SourceBlock, spans.Extent | None]:
+        line = min(max(1, int(lead.start_line or 1)), max(1, len(file.lines)))
+        redact = lead.family == "secret"
+        if manifest_kind(file.path) is not None:
+            first, selected = read_manifest_or_source_excerpt(
+                file.lines, path=file.path, line=line, max_excerpt_lines=window)
+            last = first + len(selected) - 1
+            wide = _window(line, window, 1, len(file.lines))
+            if window > self.settings.max_excerpt_lines and wide[1] - wide[0] > last - first:
+                first, last = wide            # the second look goes past the structural block
+            return self._block("manifest_block", file, first, last, redact=redact), None
+        extent = self._extent(file, line)
+        if extent is None:
+            first, last = _window(line, window, 1, len(file.lines))
+            return self._block("window", file, first, last, redact=redact), None
+        if not extent.truncated and extent.last - extent.first < whole:
+            return self._block("enclosing_function", file, extent.first, extent.last, name=extent.name,
+                               redact=redact), extent
+        first, last = _window(line, window, extent.begins, len(file.lines) if extent.truncated else extent.last)
+        size = (f"starts at line {extent.begins} and is longer than {self.settings.max_context_lines} lines"
+                if extent.truncated else f"spans lines {extent.first}-{extent.last}")
+        return self._block("window", file, first, last, name=extent.name, redact=redact,
+                           partial=f"part of the enclosing function, which {size}"), extent
+
+    def _extent(self, file: _File, line: int) -> spans.Extent | None:
+        found = spans.resolve(file.lines, line, file.path, file.sha256,
+                              max_lines=self.settings.max_context_lines).extent
+        if found is None or found.first > line or (found.last < line and not found.truncated):
+            return None
+        return found
+
+    def _block(self, kind: str, file: _File, first: int, last: int, *, name: str | None = None,
+               partial: str | None = None, redact: bool = False) -> SourceBlock:
+        redact = redact or file.path in self.secret_paths
+        rendered = []
+        for number in range(first, last + 1):
+            text = file.lines[number - 1]
+            text = (redact_source_line(text) if redact else text).rstrip()
+            rendered.append(f"{number}| {text if len(text) <= MAX_LINE_CHARS else text[:MAX_LINE_CHARS] + _CUT}")
+        return SourceBlock(kind, file.path, first, tuple(rendered), name, partial)
+
+    # -- lookups ----------------------------------------------------------------------------------------
+    def _rows(self, query: Callable[..., Mapping[str, Any]], *, pages: int | None = 1, **parameters: Any
+              ) -> tuple[list[Mapping[str, Any]], str | None]:
+        """The rows of one lookup, and in words why they may not be all of them. Without ``pages`` it reads to the end."""
+        rows: list[Mapping[str, Any]] = []
+        cursor = None
+        for _ in range(pages) if pages is not None else count():
+            for _ in range(2):          # a lookup that ran out of time under load gets one more try
+                try:
+                    with retrieval_caller(job_id=self.job_id, caller_kind="lead_first_check", if_unset=True):
+                        answer = query(**parameters, limit=PAGE, cursor=cursor)
+                except (ArtifactIntegrityError, RetrievalIntegrityError, IntegrityError):
+                    raise
+                except (LookupError, ValueError):
+                    return rows, "the lookup is unavailable"
+                if answer["status"] != "timeout":
+                    break
+            else:
+                return rows, "the lookup ran out of time"
+            rows.extend(answer["results"])
+            cursor = answer["pagination"]["next_cursor"]
+            if cursor is None:
+                return rows, None
+        return rows, f"only the first {pages * PAGE} rows were read"
+
+    def _symbols(self, kinds: frozenset[str], **parameters: Any) -> tuple[tuple[_Symbol, ...], str | None]:
+        """The accepted symbols of the given kinds, or why the lookup has no complete answer.
+
+        Part of an answer cannot show that a name has one definition, so it counts as none. Complete answers are
+        kept: names repeat across leads.
+        """
+        key = (kinds, tuple(sorted(parameters.items())))
+        with self._lock:
+            if key in self._found:
+                return self._found[key], None
+        rows, cut = self._rows(self.core.find, pages=None, kind="symbol", **parameters)
+        if cut is not None:
+            return (), UNANSWERED
+        found = tuple(sorted({
+            _Symbol(str(row["location"]["path"]), int(row["location"]["start_line"]), str(row.get("name") or ""),
+                    row["identity"], str(row["payload"].get("kind") or "").lower())
+            for row in rows if isinstance(row.get("payload"), Mapping) and (row.get("location") or {}).get("start_line")
+            and str(row["payload"].get("kind") or "").lower() in kinds}))
+        with self._lock:
+            self._found[key] = found
+        return found, None
+
+    # -- related code -----------------------------------------------------------------------------------
+    def _related(self, lead: Lead, file: _File, main: SourceBlock, extent: spans.Extent | None
+                 ) -> tuple[tuple[SourceBlock, ...], tuple[str, ...]]:
+        """Callees, callers and types around the lead; together at most ``max_context_lines`` lines.
+
+        Whatever a section finds and does not show is counted in ``not_shown``.
+        """
+        packet = _Packet(main, self.settings.max_context_lines)
+        line = int(lead.start_line or 1)
+        if extent is None:
+            packet.notes.append("called functions and callers: no enclosing function is known")
+        else:
+            subjects, cut = self._subjects(file, extent)
+            if subjects:
+                self._callees(packet, subjects, line, cut)
+                self._callers(packet, subjects, file.path, cut)
+            elif cut is not None:
+                packet.notes.append(
+                    f"called functions and callers: lookup unanswered for the enclosing function, {cut}")
+            else:
+                packet.notes.append("called functions and callers: the code graph does not hold the enclosing function")
+        first, last = (main.first_line, main.last_line) if extent is None else (extent.first, extent.last)
+        self._types(packet, file, first, last)
+        return tuple(packet.blocks), tuple(note[:300] for note in packet.notes)
+
+    def _subjects(self, file: _File, extent: spans.Extent) -> tuple[tuple[str, ...], str | None]:
+        """The identities the code graph holds for the enclosing function, and why there may be more."""
+        rows, cut = self._rows(self.core.find, pages=None, kind="symbol", path=file.path, indexes=("graph",))
+        inside = sorted((int(row["location"]["start_line"]), row["identity"]) for row in rows
+                        if str((row.get("payload") or {}).get("kind")).lower() in FUNCTION_KINDS and row.get("location")
+                        and extent.begins <= int(row["location"]["start_line"]) <= extent.last
+                        and (not extent.name or _tail(row.get("name")) == _tail(extent.name)))
+        return tuple(dict.fromkeys(identity for line, identity in inside if line == inside[0][0])), cut
+
+    def _calls(self, mode: str, subjects: Sequence[str], pages: int, cut: str | None
+               ) -> tuple[list[Mapping[str, Any]], str | None]:
+        """The call sites of a function; its identities are tried until one has proven calls."""
+        rows: dict[str, Mapping[str, Any]] = {}
+        for subject in subjects:
+            found, reason = self._rows(self.core.query_code_graph, pages=pages, mode=mode, subject=subject)
+            rows.update((row["identity"], row) for row in found if (row.get("location") or {}).get("start_line"))
+            cut = cut or reason
+            if any(row.get("closure_role") != CANDIDATE for row in rows.values()):
+                break
+        return list(rows.values()), cut
+
+    def _callees(self, packet: "_Packet", subjects: Sequence[str], line: int, cut: str | None) -> None:
+        calls, cut = self._calls("callees", subjects, CALLEE_PAGES, cut)
+        section = _Section("called functions", MAX_CALLEES, "without an accepted definition")
+        seen = set()
+        for call in sorted(calls, key=lambda row: (abs(int(row["location"]["start_line"]) - line), row["identity"])):
+            callee = _side(call, "callee")
+            name = str(callee.get("display") or "")
+            if (key := callee.get("symbol") or name) and key not in seen:
+                seen.add(key)
+                if section.full:
+                    section.further += 1
+                else:
+                    packet.take(section, name or str(key), *self._definition(callee.get("symbol"), name, packet.path),
+                                keep=CALLER_ROOM)
+        packet.close(section, cut)
+
+    def _definition(self, symbol: str | None, name: str, path: str) -> tuple[SourceBlock | None, str | None]:
+        """The one accepted definition of a called function; with several, the one in the caller's file.
+
+        Without a block, why it is unknown whether there is one; no reason means that there is none.
+        """
+        found, failed = self._symbols(FUNCTION_KINDS, identity=symbol) if symbol else ((), None)
+        if not found and name:
+            found, unnamed = self._symbols(FUNCTION_KINDS, name=name.split("(", 1)[0].strip()[:4096] or name[:4096],
+                                           indexes=("graph", "analysis"))
+            failed = failed or unnamed
+        sites = list({(item.path, item.line): item for item in found}.values())
+        if len(sites) > MAX_SITES:
+            return None, SEVERAL
+        blocks = []
+        for item in sites:
+            block, unread = self._function_block(item)
+            failed = failed or unread
+            if block is not None:
+                blocks.append(block)
+        here = [block for block in blocks if block.path == path]
+        block = blocks[0] if len(blocks) == 1 else here[0] if len(here) == 1 else None
+        return block, None if block is not None else SEVERAL if blocks else failed
+
+    def _function_block(self, symbol: "_Symbol") -> tuple[SourceBlock | None, str | None]:
+        file, unread = self._related_file(symbol.path, symbol.identity)
+        if file is None or not 1 <= symbol.line <= len(file.lines):
+            return None, unread
+        first, last, truncated = function_extent(file.lines, symbol.line, file.path, max_lines=MAX_CALLEE_LINES)
+        if first == last and "{" not in file.lines[first - 1]:
+            return None, None           # a declaration without a body
+        return self._block("callee", file, first, last, name=symbol.name,
+                           partial=f"the first {MAX_CALLEE_LINES} lines of the function" if truncated else None), None
+
+    def _callers(self, packet: "_Packet", subjects: Sequence[str], path: str, cut: str | None) -> None:
+        calls, cut = self._calls("callers", subjects, CALLER_PAGES, cut)
+        sites: dict[tuple[str, int], Mapping[str, Any]] = {}
+        for call in sorted(calls, key=lambda row: row["identity"]):
+            if call.get("closure_role") != CANDIDATE:
+                sites.setdefault((str(call["location"]["path"]), int(call["location"]["start_line"])), call)
+        section = _Section("call sites of the enclosing function", MAX_CALLERS, "without readable source")
+        for site in sorted(sites, key=lambda site: (site[0] != path, site)):
+            if section.full:
+                section.further += 1
+            else:
+                packet.take(section, f"{site[0]}:{site[1]}", self._caller_block(sites[site]))
+        candidates = sum(1 for call in calls if call.get("closure_role") == CANDIDATE)
+        by_name = sum(1 for call in calls if (call.get("matched_symbol") or {}).get("exact") is False)
+        if not sites and cut is None:
+            section.extra.append("none in the accepted code graph")
+        if by_name:
+            section.extra.append(f"{by_name} found by name only and may call another function of that name")
+        if candidates:
+            section.extra.append(f"{candidates} indirect calls with an unknown target may reach it too")
+        packet.close(section, cut)
+
+    def _caller_block(self, call: Mapping[str, Any]) -> SourceBlock | None:
+        file, _reason = self._related_file(str(call["location"]["path"]), call["identity"])
+        line = int(call["location"]["start_line"])
+        if file is None or not 1 <= line <= len(file.lines):
+            return None
+        extent = self._extent(file, line)
+        if extent is None or line > extent.last:
+            first, last = _window(line, CALLER_WINDOW, 1, len(file.lines))
+            return self._block("caller", file, first, last, name=_side(call, "caller").get("display") or None)
+        if not extent.truncated and extent.last - extent.first < MAX_CALLER_LINES:
+            return self._block("caller", file, extent.first, extent.last, name=extent.name)
+        first, last = _window(line, CALLER_WINDOW, extent.first, extent.last)
+        return self._block("caller", file, first, last, name=extent.name,
+                           partial=f"the lines around the call at line {line}")
+
+    def _types(self, packet: "_Packet", file: _File, first: int, last: int) -> None:
+        section = _Section("types", MAX_TYPES, "without an accepted declaration")
+        for name in type_names(file.lines, first, last, limit=last - first + 1):
+            if section.full:
+                section.further += 1
+            else:
+                packet.take(section, name, *self._type_block(name, file))
+        packet.close(section, None)
+
+    def _type_block(self, name: str, file: _File) -> tuple[SourceBlock | None, str | None]:
+        """The declaration of a type, or as in ``_definition`` why it is unknown whether there is one."""
+        found, failed = self._symbols(TYPE_KINDS, name=name, indexes=("analysis", "graph"))
+        sites = {(item.path, item.line): item for item in found}
+        blocks = []
+        for item in sorted(sites.values(), key=lambda item: (item.path != file.path, item))[:MAX_SITES]:
+            source, unread = ((file, None) if item.path == file.path
+                              else self._related_file(item.path, item.identity))
+            failed = failed or unread
+            if source is None or not 1 <= item.line <= len(source.lines):
+                continue
+            first, last, _cut = function_extent(source.lines, item.line, source.path, max_lines=4 * MAX_TYPE_LINES)
+            if item.kind not in ALIAS_KINDS and not any("{" in text for text in source.lines[first - 1:last]):
+                continue                # a forward declaration
+            block = self._type_lines(name, source, first, last)
+            if item.path == file.path:
+                return block, None
+            blocks.append(block)
+        if len(blocks) == 1 and len(sites) <= MAX_SITES:
+            return blocks[0], None
+        pattern = re.compile(rf"^\s*(?:typedef\s+)?(?:struct|class|union|enum)\s+{re.escape(name)}\b[^;]*$")
+        for index, text in enumerate(file.lines, start=1):
+            if pattern.match(text):
+                first, last, _cut = function_extent(file.lines, index, file.path, max_lines=4 * MAX_TYPE_LINES)
+                return self._type_lines(name, file, first, last), None
+        return None, SEVERAL if len(blocks) > 1 or len(sites) > MAX_SITES else failed
+
+    def _type_lines(self, name: str, file: _File, first: int, last: int) -> SourceBlock:
+        end = min(last, first + MAX_TYPE_LINES - 1)
+        return self._block("type", file, first, end, name=name,
+                           partial=f"the first {MAX_TYPE_LINES} lines of the declaration" if end < last else None)
+
+
+def secret_paths(leads: Iterable[Lead]) -> set[str]:
+    return {str(lead.path) for lead in leads if lead.family == "secret" and lead.path}
+
+
+def without_repeats(first: Sequence[SourceBlock], second: Sequence[SourceBlock]) -> list[SourceBlock]:
+    """The blocks of the second look that show something the first look did not."""
+    return [block for block in second if not any(shown.covers(block) for shown in first)]
+
+
+__all__ = ["AcceptedLookSources", "Look", "MAIN_KINDS", "NO_TEXT", "RELATED_KINDS", "SourceBlock", "secret_paths",
+           "without_repeats"]

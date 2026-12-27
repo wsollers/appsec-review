@@ -127,21 +127,21 @@
     },
     "candidates": {
       "type": "array",
-      "maxItems": 1000,
+      "maxItems": 100000,
       "items": {
         "$ref": "#/$defs/candidate"
       }
     },
     "omitted_claims": {
       "type": "array",
-      "maxItems": 10000,
+      "maxItems": 100000,
       "items": {
         "$ref": "common.schema.json#/$defs/claim_id"
       }
     },
     "gaps": {
       "type": "array",
-      "maxItems": 2000,
+      "maxItems": 200000,
       "items": {
         "type": "string",
         "minLength": 1,

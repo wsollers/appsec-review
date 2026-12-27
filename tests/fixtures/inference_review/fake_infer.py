@@ -128,6 +128,12 @@ class ScriptedInfer:
         self._log(request, "call")
         if request.role in self.scenario.get("fail_roles", ()):
             raise ProviderError("scripted provider outage", retryable=True)
+        if request.schema == "appsec-review/lead-first-check-result/1":
+            # No lead earns its place back, so packages hold the leads the admission policy takes.
+            return ModelResult({"schema": request.schema, "items": [
+                {"lead_id": item["lead_id"], "answer": "does_not_look_real", "evidence": ["O1"],
+                 "reason": "The scripted fixture keeps the leads that admission leaves out."}
+                for item in request.task_input["findings"]]}, input_tokens=100, output_tokens=20)
         if request.role == "lead_triager":
             return ModelResult({"schema": request.schema, "items": [
                 {"lead_id": item["lead_id"], "severity": None, "basis": "insufficient_context",

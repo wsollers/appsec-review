@@ -16,9 +16,10 @@ carries ``supplied_document`` in ``attributes``, and never emits ``MITIGATION_HI
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 import re
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.threat_model import view as views
@@ -464,6 +465,28 @@ def _open_optional_input(view: EvidenceView, producer: str, output_kind: str, *,
         )
         return True, row, (gap,)
     return True, row, ()
+
+
+def _compact(items: Sequence[_PendingFact], limits: Limits) -> list[_PendingFact]:
+    """The subset of ``items`` that ``_merge_pending`` turns into the same facts.
+
+    Symbols and tags roll up to a few facts per module, each citing at most
+    ``max_evidence_refs_per_element`` records. Dropping what the merge would drop keeps memory
+    bounded by the modules, not by the number of symbols read.
+    """
+    grouped: dict[tuple[str, str], list[_PendingFact]] = {}
+    for item in items:
+        grouped.setdefault((item.kind.value, canonical_sha256(item.native_identity)), []).append(item)
+    kept: list[_PendingFact] = []
+    for group in grouped.values():
+        cited = {ref.ref for ref in merge_evidence(tuple(item.reference for item in group),
+                                                   limit=limits.max_evidence_refs_per_element)}
+        first: dict[str, _PendingFact] = {}
+        for item in sorted(group, key=lambda cand: cand.rank):
+            if not first or item.reference.ref in cited:
+                first.setdefault(item.reference.ref, item)
+        kept.extend(first.values())
+    return kept
 
 
 def _merge_pending(items: Sequence[_PendingFact], limits: Limits) -> list[Fact]:
@@ -1198,7 +1221,45 @@ def _http_permission_sites(rec: EvidenceRecord, out: list[_PendingFact]) -> None
             }))
 
 
-def _extract_owasp_records(family: str, records: Sequence[EvidenceRecord], out: list[_PendingFact]) -> None:
+_SATISFIED = frozenset({"pass", "passed", "satisfied", "verified", "compliant", "met"})
+
+
+def _count_results(records: Sequence[EvidenceRecord], results: dict[str, Counter[str]]) -> None:
+    """Count each component's control results by status, leaving out controls that do not apply.
+
+    A result nobody assessed is ``not_assessed``.
+    """
+    for rec in records:
+        payload = rec.payload
+        component = _text(payload.get("component_id")) or _text(_mapping(payload, "component").get("component_id"))
+        if component is None:
+            continue
+        keys = (("control_status",) if "assessment_mode" in payload
+                else ("outcome", "status", "verdict", "result", "control_status"))
+        status = next((found for key in keys if (found := _text(payload.get(key)))), "not_assessed")
+        if "not_applicable" not in {status.lower(), payload.get("applicability")}:
+            results.setdefault(component, Counter())[status.lower()] += 1
+
+
+def _component_claim(component: str, profile: str, results: Mapping[str, int]) -> tuple[AssumptionState, str, str]:
+    """What the control results allow saying about one classified component."""
+    total = sum(results.values())
+    assessed = total - results.get("not_assessed", 0)
+    if not assessed:
+        return (AssumptionState.UNVERIFIED_STATIC_SCOPE, "unverified",
+                f"Whether component {component} satisfies the applicable controls for profile {profile} was not "
+                f"assessed ({total} control results may apply, none was assessed).")
+    if all(status in _SATISFIED for status in results):
+        return (AssumptionState.EVIDENCE_SUPPORTED, "verified",
+                f"Component {component} satisfies applicable controls for profile: {profile}.")
+    counted = ", ".join(f"{count} {status}" for status, count in sorted(results.items()))
+    return (AssumptionState.UNVERIFIED_STATIC_SCOPE, "unverified",
+            f"{assessed} of {total} control results of component {component} for profile {profile} were assessed "
+            f"({counted}); the component is not shown to satisfy its applicable controls.")
+
+
+def _extract_owasp_records(family: str, records: Sequence[EvidenceRecord], out: list[_PendingFact],
+                           results: Mapping[str, Counter[str]]) -> None:
     for rec in records:
         payload = rec.payload
         ctrl_obj = _mapping(payload, "control")
@@ -1255,6 +1316,8 @@ def _extract_owasp_records(family: str, records: Sequence[EvidenceRecord], out: 
                         "description": summary,
                     },
                 ))
+            state, declared_state, statement = _component_claim(
+                comp_key, ", ".join(classes) or "classified", results.get(comp_key, {}))
             out.append(_PendingFact(
                 kind=FactKind.ASSUMPTION_HINT,
                 native_identity=["owasp_component_assumption", comp_key],
@@ -1263,10 +1326,10 @@ def _extract_owasp_records(family: str, records: Sequence[EvidenceRecord], out: 
                 reference=ref,
                 attributes={
                     "category": _map_assumption_category(joined),
-                    "state": AssumptionState.EVIDENCE_SUPPORTED.value,
-                    "declared_state": "verified",
+                    "state": state.value,
+                    "declared_state": declared_state,
                     "component_id": component_id or comp_key,
-                    "statement": f"Component {comp_key} satisfies applicable controls for profile: {', '.join(classes) or 'classified'}.",
+                    "statement": statement,
                     "rationale": summary,
                     "impact_if_false": f"Misclassified security profile on {comp_key} omits required security controls.",
                     "validation_guidance": f"Review OWASP applicability and control results for {comp_key}.",
@@ -1290,7 +1353,7 @@ def _extract_owasp_records(family: str, records: Sequence[EvidenceRecord], out: 
                        or _text(payload.get("verdict")) or _text(payload.get("result"))
                        or _text(payload.get("control_status")) or "").lower()
             stride_hints = _normalize_strides(payload.get("stride_hints"), f"{control_id} {summary}")
-            if verdict in {"pass", "passed", "satisfied", "verified", "compliant", "met"}:
+            if verdict in _SATISFIED:
                 out.append(_PendingFact(
                     kind=FactKind.MITIGATION_HINT,
                     native_identity=["owasp_control", control_id, component_id or "global", rec.name],
@@ -1465,23 +1528,24 @@ def extract_declarations(
             scope_id="deployment_inventory_unavailable",
         ))
 
-    def query_entities(producer: str, output_kind: str, kinds: Sequence[str]) -> list[EvidenceRecord]:
-        readable, row, in_gaps = _open_optional_input(view, producer, output_kind, unit_id=unit_id)
+    def read_entities(source: tuple[str, str], kinds: Sequence[str],
+                      extract: Callable[[Sequence[EvidenceRecord], list[_PendingFact]], None], *,
+                      rolled_up: bool = False) -> None:
+        """Extract from every record, ``max_query_rows`` at a time; the setting cuts nothing here."""
+        readable, row, in_gaps = _open_optional_input(view, *source, unit_id=unit_id)
         gaps.extend(in_gaps)
-        collected: list[EvidenceRecord] = []
         seen_ids: set[str] = set()
-        if readable:
-            for kind in kinds:
-                page = view.entities(producer, output_kind, kind, limit=limits.max_query_rows)
-                if page.truncated:
-                    gaps.append(views.truncated_gap(
-                        f"declarations.{output_kind}.{kind}", limits.max_query_rows, unit_id=unit_id))
-                for item in page.records:
-                    if item.entity_id not in seen_ids:
-                        seen_ids.add(item.entity_id)
-                        collected.append(item)
-        ledger.append(views.with_count(row, len(collected)))
-        return collected
+        found: list[_PendingFact] = []
+        for kind in kinds if readable else ():
+            for batch in view.entity_batches(*source, kind, batch=limits.max_query_rows):
+                fresh = [item for item in batch if item.entity_id not in seen_ids]
+                seen_ids.update(item.entity_id for item in fresh)
+                extract(fresh, found)
+                if rolled_up:
+                    found = _compact(found, limits)
+        pending.extend(found)
+        ledger.append(views.with_count(row, len(seen_ids)))
+        gaps.extend(views.no_records_gap(ledger[-1], unit_id=unit_id))
 
     def query_artifacts(producer: str, output_kind: str) -> list[EvidenceRecord]:
         readable, row, in_gaps = _open_optional_input(view, producer, output_kind, unit_id=unit_id)
@@ -1494,42 +1558,42 @@ def extract_declarations(
             gaps.append(views.truncated_gap(
                 f"declarations.artifacts.{output_kind}", limits.max_query_rows, unit_id=unit_id))
         ledger.append(views.with_count(row, len(page.records)))
+        gaps.extend(views.no_records_gap(ledger[-1], unit_id=unit_id))
         return list(page.records)
 
     # 1. Declaration symbols & security tagging
-    symbol_records = query_entities(*SYMBOLS_INPUT, ("symbol", "declaration_symbol"))
-    _extract_symbols_and_tags(symbol_records, "declaration_symbols", pending)
+    read_entities(SYMBOLS_INPUT, ("symbol", "declaration_symbol"),
+                  lambda records, out: _extract_symbols_and_tags(records, "declaration_symbols", out), rolled_up=True)
 
     # 2. Target documents (STRICT: Basis.DECLARED + supplied_document only)
-    doc_records = query_entities(*DOCUMENTS_INPUT, ("document_record", "document", "api_operation", "section", "api_spec"))
-    _extract_target_documents(doc_records, pending)
+    read_entities(DOCUMENTS_INPUT, ("document_record", "document", "api_operation", "section", "api_spec"),
+                  _extract_target_documents)
 
     # 3. Dependency intelligence & SPDX fallback/enrichment
-    dep_records = query_entities(*DEPENDENCY_INPUT, ("dependency_package", "package", "tool_observation", "review_signal"))
-    _extract_dependency_records(dep_records, pending)
+    read_entities(DEPENDENCY_INPUT, ("dependency_package", "package", "tool_observation", "review_signal"),
+                  _extract_dependency_records)
     spdx_records = query_artifacts(*SPDX_INPUT)
     _extract_spdx_artifacts(spdx_records, pending)
 
     # 4. Security tagging
-    tag_records = query_entities(*TAGS_INPUT, ("tag_assignment", "security_tag", "tag"))
-    _extract_symbols_and_tags(tag_records, "tag_assignments", pending)
+    read_entities(TAGS_INPUT, ("tag_assignment", "security_tag", "tag"),
+                  lambda records, out: _extract_symbols_and_tags(records, "tag_assignments", out), rolled_up=True)
 
     # 5. CI configuration analysis
-    ci_obs = query_entities(*CI_OBSERVATIONS_INPUT, ("tool_observation", "ci_observation", "workflow", "observation"))
-    ci_find = query_entities(*CI_FINDINGS_INPUT, ("finding_package", "ci_finding", "finding", "observation"))
-    _extract_ci_records(ci_obs, ci_find, pending)
+    read_entities(CI_OBSERVATIONS_INPUT, ("tool_observation", "ci_observation", "workflow", "observation"),
+                  lambda records, out: _extract_ci_records(records, (), out))
+    read_entities(CI_FINDINGS_INPUT, ("finding_package", "ci_finding", "finding", "observation"),
+                  lambda records, out: _extract_ci_records((), records, out))
 
     # 6. Static & semantic SAST tool observations
-    static_obs = query_entities(*STATIC_OBS_INPUT, ("tool_observation", "observation", "static_observation", "finding"))
-    _extract_static_observations(static_obs, pending, source_name="static_tool_observations", basis=Basis.OBSERVED_SYNTAX)
-    codeql_obs = query_entities(*CODEQL_OBS_INPUT, ("tool_observation",))
-    _extract_static_observations(codeql_obs, pending, source_name="codeql_observations", basis=Basis.VERIFIED_SEMANTIC)
-    clang_static_obs = query_entities(*CLANG_STATIC_OBS_INPUT, ("tool_observation",))
-    _extract_static_observations(
-        clang_static_obs, pending, source_name="clang_static_observations", basis=Basis.VERIFIED_SEMANTIC
-    )
-    infer_obs = query_entities(*INFER_OBS_INPUT, ("tool_observation",))
-    _extract_static_observations(infer_obs, pending, source_name="infer_observations", basis=Basis.VERIFIED_SEMANTIC)
+    for source, kinds, name, basis in (
+            (STATIC_OBS_INPUT, ("tool_observation", "observation", "static_observation", "finding"),
+             "static_tool_observations", Basis.OBSERVED_SYNTAX),
+            (CODEQL_OBS_INPUT, ("tool_observation",), "codeql_observations", Basis.VERIFIED_SEMANTIC),
+            (CLANG_STATIC_OBS_INPUT, ("tool_observation",), "clang_static_observations", Basis.VERIFIED_SEMANTIC),
+            (INFER_OBS_INPUT, ("tool_observation",), "infer_observations", Basis.VERIFIED_SEMANTIC)):
+        read_entities(source, kinds, lambda records, out, name=name, basis=basis: _extract_static_observations(
+            records, out, source_name=name, basis=basis))
 
     # 7. OWASP workbench shards & control gaps (when declared on the view; omitted in midstream pre-OWASP DFD runs)
     declared_view_inputs = getattr(view, "_inputs", None)
@@ -1538,14 +1602,15 @@ def extract_declarations(
         gaps.extend(owasp_gaps)
         owasp_read = 0
         if readable_owasp:
-            for family in OWASP_FAMILIES:
-                page = view.owasp_records(family, limit=limits.max_owasp_records)
-                if page.truncated:
-                    gaps.append(views.truncated_gap(
-                        f"declarations.owasp.{family}", limits.max_owasp_records, unit_id=unit_id))
-                owasp_read += len(page.records)
-                _extract_owasp_records(family, page.records, pending)
+            results: dict[str, Counter[str]] = {}
+            for family in OWASP_FAMILIES:  # control results first: they decide what a classification may claim
+                for records in view.owasp_batches(family, batch=limits.max_owasp_records):
+                    owasp_read += len(records)
+                    if family == "control-result":
+                        _count_results(records, results)
+                    _extract_owasp_records(family, records, pending, results)
         ledger.append(views.with_count(owasp_row, owasp_read))
+        gaps.extend(views.no_records_gap(ledger[-1], unit_id=unit_id))
 
     if declared_view_inputs is None or OWASP_GAPS_INPUT in declared_view_inputs:
         owasp_gap_artifacts = query_artifacts(*OWASP_GAPS_INPUT)
@@ -1558,7 +1623,8 @@ def extract_declarations(
         canonical_sha256(fact.native_identity),
     ))
     if len(facts) > limits.max_declaration_records:
+        gaps.append(views.truncated_gap(DECLARATION_BOUND, limits.max_declaration_records, unit_id=unit_id,
+                                        dropped=len(facts) - limits.max_declaration_records))
         facts = facts[:limits.max_declaration_records]
-        gaps.append(views.truncated_gap(DECLARATION_BOUND, limits.max_declaration_records, unit_id=unit_id))
     facts.sort(key=lambda fact: (fact.kind.value, canonical_sha256(fact.native_identity)))
     return LaneResult(tuple(facts), tuple(gaps), tuple(ledger))

@@ -23,6 +23,7 @@ import threading
 from typing import TYPE_CHECKING, Any
 
 from appsec_review.config.inference_review import InferenceSecurityReviewSettings
+from appsec_review.config.limits import AUTO
 from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.graph.bounds import compiled_function_has_no_guard
 from appsec_review.guidance.compose import compose_bundle, load_registry, pin_bundle, render_prompt
@@ -152,6 +153,7 @@ from appsec_review.review.risk_exceptions import job_policy, keep_propositions, 
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.review.warrants import PredicateWarrant, WarrantScope, warrant_from_json, warrant_json
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
+from appsec_review.runtime.capacity import model_slots
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import (
@@ -3758,7 +3760,6 @@ def preverify_independent_club_propositions(
             )
 
         if propositions:
-            worker_count = max(1, min(len(propositions), verifier_workers))
             def _close_bridge_thread_pool() -> None:
                 if hasattr(blind_raw_core, "_close_current_thread_pool"):
                     blind_raw_core._close_current_thread_pool()
@@ -3784,9 +3785,13 @@ def preverify_independent_club_propositions(
                 finally:
                     _close_bridge_thread_pool()
 
+            if getattr(getattr(settings, "teams", None), "review_teams", None) == AUTO:
+                pool_size: dict[str, Any] = {"slots": model_slots}
+            else:
+                worker_count = max(1, min(len(propositions), verifier_workers))
+                pool_size = {"analysis_workers": worker_count, "judging_workers": worker_count}
             pipeline = CooperatingStagePipeline(
-                analysis_workers=worker_count,
-                judging_workers=worker_count,
+                **pool_size,
                 on_discovery=_wrapped_discovery,
                 on_verify_refute=_wrapped_verify_refute,
                 on_reanalysis=_wrapped_reanalysis,

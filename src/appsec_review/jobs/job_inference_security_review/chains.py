@@ -779,7 +779,7 @@ def compose(
     )
     components_doc = [
         {
-            **policy.document(components[cid]),
+            **policy.request_component(components[cid]),
             "affected_entities": list(projection.claims[cid].claim.affected_entities),
             "security_predicate": predicates[cid],
             "weakness_cwe": projection.claims[cid].claim.weakness_cwe,
@@ -997,11 +997,11 @@ def challenge(
             neutral = {
                 "chain_id": proposal.chain_id,
                 "environment": proposal.environment,
-                "components": [policy.document(comp) for comp in proposal.components],
                 "edges": [policy.document(edge) for edge in proposal.edges],
             }
         else:
             neutral = {key: value for key, value in policy.document(proposal).items() if key != "composer"}
+        neutral["components"] = [policy.request_component(comp) for comp in proposal.components]
         inputs = {
             "chain": neutral,
             "weakest_first": [

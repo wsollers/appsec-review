@@ -730,6 +730,30 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
 
+    # 3b. First check of left-out leads
+    if schema == "appsec-review/lead-first-check-result/1":
+        enums = _load_schema_enums("inference-security-review/lead-first-check-result.schema.json")
+        expected_format = {
+            "required": ["schema", "items"],
+            "additionalProperties": False,
+            "skeleton": {
+                "schema": schema,
+                "items": [{
+                    "lead_id": "L1",
+                    "answer": "looks_real",
+                    "evidence": ["O1", "S1"],
+                    "reason": "<one plain sentence>",
+                }],
+            },
+        }
+        invariants = (
+            "Exact `lead_id` bijection: `items` MUST contain one entry per supplied `lead_id` in `findings`, with no duplicates and no missing leads.",
+            "`evidence` MUST hold at least one label, and only labels of that same finding: `O1`, the labels in its `sources`, `A1` when it has an `artifact_context`, or `R1` when it has an `evidence_record`.",
+            "`looks_real` needs a plausible effect on security or stability; a true remark without one is `true_but_harmless`.",
+            "An open question is `needs_more_context`, never `does_not_look_real`.",
+        )
+        return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
+
     # 4. Hunt campaign plan
     if schema in {"appsec-review/hunt-plan/1", "appsec-review/hunting-campaign-plan/1"}:
         enums = _load_schema_enums("inference-security-review/hunting-campaign-plan.schema.json")

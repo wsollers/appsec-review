@@ -571,6 +571,7 @@ def test_club_verification_runs_concurrently_with_lane_teams_in_job_execution(tm
         .replace(f"[jobs.{JOB_ID}.settings.result_cache]\nenabled = true", f"[jobs.{JOB_ID}.settings.result_cache]\nenabled = false", 1)
         .replace(f"[jobs.{JOB_ID}.settings.hunting]\nenabled = true", f"[jobs.{JOB_ID}.settings.hunting]\nenabled = false", 1)
         .replace(f"[jobs.{JOB_ID}.settings.triage]\nenabled = true", f"[jobs.{JOB_ID}.settings.triage]\nenabled = false", 1)
+        .replace(f"[jobs.{JOB_ID}.settings.first_check]\nenabled = true", f"[jobs.{JOB_ID}.settings.first_check]\nenabled = false", 1)
     )
     config_path.write_text(raw_cfg, encoding="utf-8")
     built = build_accepted_index_set(work, config=config_path, publish_v1_packages=False)
@@ -760,6 +761,7 @@ def test_club_verification_runs_concurrently_with_lane_teams_in_job_execution(tm
         rounds=replace(base_settings.rounds, max_rounds=1, stable_rounds_required=1, max_attack_chains=0),
         budgets=replace(base_settings.budgets, budget_team_packages=1),
         triage=replace(base_settings.triage, enabled=False),
+        first_check=replace(base_settings.first_check, enabled=False),
         hunting=replace(base_settings.hunting, enabled=False),
         packages=replace(base_settings.packages, slice_strategies=("lexical_identifiers",)),
         decision_audit=replace(base_settings.decision_audit, enabled=False),

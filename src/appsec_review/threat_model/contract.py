@@ -409,7 +409,9 @@ class Fact:
       artifact), ``artifact_path``, ``test_only`` (present and ``True`` only when the producer says
       so), ``component_ids`` (tuple),
       ``source_paths`` (tuple, target-relative, may be empty), ``source_roots`` (tuple of directory
-      prefixes ending in ``/`` or ``""`` for the target root), ``built`` (bool).
+      prefixes ending in ``/`` or ``""`` for the target root), ``built`` (bool). Present only for a
+      program of a build CodeQL captured: ``codeql_scope_ids`` (tuple) and, when nothing else lists
+      its sources, ``unit_source_paths`` (tuple, every target file its whole build compiled).
     - link: ``input`` and ``output`` (native identities of a library and of the process or library
       it links into); the link's own ``native_identity`` is ``{"input": ..., "output": ...}``.
     - interaction: ``interaction`` (an ``Interaction`` value), ``path``, ``source_class``,
@@ -821,7 +823,7 @@ LIMIT_RANGES: Mapping[str, tuple[int, int]] = MappingProxyType({
     "max_entry_points": (1, 100_000),
     "max_flows": (1, 100_000),
     "max_threats": (1, 100_000),
-    "max_query_rows": (1, 100_000),
+    "max_query_rows": (1, 1_000_000),
     "max_evidence_refs_per_element": (1, 100_000),
     "max_render_nodes": (1, 100_000),
     "max_data_stores": (1, 100_000),
@@ -837,8 +839,8 @@ LIMIT_RANGES: Mapping[str, tuple[int, int]] = MappingProxyType({
     "max_mitigation_refs_per_threat": (1, 64),
     "max_link_depth": (1, 256),
     "max_callee_queries": (1, 10_000),
-    "max_owasp_records": (1, 100_000),
-    "max_declaration_records": (1, 100_000),
+    "max_owasp_records": (1, 1_000_000),
+    "max_declaration_records": (1, 1_000_000),
     "max_svg_nodes": (1, 2_000),
     "max_svg_edges": (1, 10_000),
     "svg_canvas_max_width": (400, 16_000),

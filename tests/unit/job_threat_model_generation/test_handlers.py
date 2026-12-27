@@ -393,7 +393,7 @@ def test_execute_all_units_publishes_validated_documents_and_resolving_views(tmp
     assert otm_doc["otmVersion"] == "0.2.0" and otm_doc["threats"]
     sarif_doc = json.loads(sarif_path.read_bytes())
     assert sarif_doc["version"] == "2.1.0" and len(sarif_doc["runs"][0]["results"]) == len(model["threats"])
-    assert svg_path.is_file() and "<svg" in svg_path.read_text(encoding="utf-8")
+    assert svg_path.is_file() is ctx.config.typed_settings.emit_svg
     assert dot_path.is_file() and "digraph" in dot_path.read_text(encoding="utf-8")
     assert result["artifacts"][f"{EXPORT_DIRECTORY}/threat-model.tm7"]["sha256"] == file_sha256(tm7_path)
     assert result["artifacts"][f"{EXPORT_DIRECTORY}/threat-model.otm.json"]["sha256"] == file_sha256(otm_path)
@@ -407,7 +407,7 @@ def test_execute_all_units_publishes_validated_documents_and_resolving_views(tmp
         p_ev = json.loads((out / "generated_model_evidence" / "pieces" / slug / "evidence.json").read_bytes())
         p_res = json.loads((out / "threat_model_documents" / "pieces" / slug / "result.json").read_bytes())
         validate_documents(p_dfd, p_model, p_ev, p_res)
-        assert (out / "generated_model_views" / "pieces" / f"{slug}.svg").is_file()
+        assert (out / "generated_model_views" / "pieces" / f"{slug}.svg").is_file() is ctx.config.typed_settings.emit_svg
         assert (out / "generated_model_views" / "pieces" / f"{slug}.md").is_file()
 
     ledger = {(row["producer"], row["output_kind"]): row["state"] for row in result["input_ledger"]}
