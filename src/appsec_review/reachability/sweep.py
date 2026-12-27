@@ -7,21 +7,32 @@ from __future__ import annotations
 
 from array import array
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 import hashlib
+from itertools import chain
 import json
 import os
 from pathlib import Path
+from sqlite3 import Connection
 from typing import Any
 
-from .store import (ANY, CORE_VERSION, GAPS, INPUT, OWN, POINTER, RETURNED, RETURNED_POSSIBLE, Meter, Program, Progress, numbers,
-                    packed, publish, short_name)
+from .store import (ANY, CODES, CORE_VERSION, GAPS, INPUT, OWN, POINTER, RETURNED, RETURNED_POSSIBLE, Meter, Program, Progress,
+                    numbers, packed, publish, short_name)
 
 NOTHING, DATA, CERTAIN, POSSIBLE, HANDED_BACK, PROGRAM, UNCOVERED, JUDGED, CLOSED = range(9)
 ORDERS = ("not_reached", "data", "certain", "possible", "handed_back", "program", "uncovered", "judged", "ruled_out")
-HOLDS, GAP = 1, 2   # marks of a judged sweep: may hold input, may have callers that aren't recorded
+# Marks of a judged sweep: may hold input; and what else may lead here: a recorded gap, code outside the program, or a
+# call through an unknown pointer in code that has input.
+HOLDS, GAP, OUTSIDE, POINTED = 1, 2, 4, 8
+RULES = 3           # raise it when the same store gets another pass, so that kept passes aren't used
+STARTS = ("main", "entry_point", "export")   # without one of these nobody knows where the program starts
+BY_NAME = ("virtual", "template")   # unresolved calls that say what they call, but not of which class
+_ADDRESS_TAKEN = frozenset(CODES[kind] for kind in (
+    "thread_start", "thread_start_possible", "pointer_call", "callback", "address_taken", "data_table"))
+_CALLBACK = CODES["callback"]
+_WITH_INPUT = frozenset((DATA, CERTAIN, POSSIBLE, HANDED_BACK, UNCOVERED, JUDGED))
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,10 +41,13 @@ class Judgments:
 
     returns: Mapping[str, bool] = field(default_factory=dict)              # function key: does it hand its input on?
     calls: Mapping[tuple[str, str], bool] = field(default_factory=dict)    # caller key, target key: can this call happen?
+    gaps: Mapping[str, bool] = field(default_factory=dict)  # function key: may a caller that isn't recorded give it input?
 
     @property
     def sha256(self) -> str:
         content = [sorted(self.returns.items()), sorted([*pair, answer] for pair, answer in self.calls.items())]
+        if self.gaps:
+            content.append(sorted(self.gaps.items()))
         return hashlib.sha256(json.dumps(content).encode()).hexdigest()
 
 
@@ -48,15 +62,53 @@ class Graph:
         self.middle = array("Q", bytes(8 * count))        # its first possible target
         self.returned: dict[int, int] = {}                # number of input_returned edges, which come first
         self.returned_possible: dict[int, int] = {}       # the same after ``middle``
-        self.indirect = bytearray(count)                  # may be the target of a call that isn't resolved
-        self.unresolved = bytearray(count)
+        self.indirect = bytearray(count)                  # its address is taken, so a call through a pointer may run it
+        self.callbacks: set[int] = set()                  # handed to code that isn't in the program
+        self.pointers: dict[int, set[int]] = {}           # argument counts of the calls through unknown pointers; -1: not known
         self._load_calls(meter)
         store = program.store
-        for number, in store.execute("SELECT id FROM functions WHERE is_virtual<>0"):
+        for number, in store.execute("SELECT function FROM roots WHERE kind='address_in_global_data'"):
             self.indirect[number] = 1
-        for number, in store.execute("SELECT DISTINCT function FROM unresolved"):
-            self.unresolved[number] = 1
+        # -1, not known, counts as virtual, but a function that is only mentioned has no code to run in this build.
+        self.virtual = {number for number, in store.execute(
+            "SELECT id FROM functions WHERE is_virtual=1 OR (is_virtual<>0 AND has_body)")}
+        self.starts_known = store.execute(
+            f"SELECT 1 FROM roots WHERE kind IN ({','.join('?' * len(STARTS))})", STARTS).fetchone() is not None   # noqa: S608
         self._load_gaps()
+        self.by_name: dict[int, tuple[int, ...]] = {}       # calls whose target is only known by name: the caller's names
+        self.names_of: dict[int, tuple[int, ...]] = {}      # the names that may mean this function
+        self.named_targets: list[array[int]] = []           # per name: what it may mean, and who calls it
+        self.named_callers: list[array[int]] = []
+        self._load_unresolved()
+
+    def _load_unresolved(self) -> None:
+        store = self.program.store
+        callers: dict[tuple[str, str], array[int]] = {}
+        columns = f"{known(store, 'unresolved', 'kind', 'NULL')},short,{known(store, 'unresolved', 'arguments', '-1')}"
+        for number, kind, short, arguments in store.execute(
+                f"SELECT DISTINCT function,{columns} FROM unresolved ORDER BY function"):    # noqa: S608
+            if kind not in BY_NAME:
+                self.pointers.setdefault(number, set()).add(arguments if kind == "pointer" else -1)
+            if short and (kind is None or kind in BY_NAME):
+                found = callers.setdefault((kind or "template", short), array("I"))
+                if not found or found[-1] != number:
+                    found.append(number)
+            elif kind in BY_NAME:
+                self.cut.setdefault(number, set()).add("unresolved_calls")
+        groups: dict[tuple[str, str], tuple[array[int], list[array[int]]]] = {}
+        for call, sources in callers.items():
+            for name, targets in self._named_targets(*call):
+                if targets:
+                    groups.setdefault(name, (targets, []))[1].append(sources)
+        alike: dict[tuple[int, ...], tuple[int, ...]] = {}
+        for at, (targets, parts) in enumerate(groups.values()):
+            sources = parts[0] if len(parts) == 1 else array("I", sorted(set().union(*parts)))
+            self.named_targets.append(targets)
+            self.named_callers.append(sources)
+            for of, functions in ((self.by_name, sources), (self.names_of, targets)):
+                for number in functions:
+                    names = (*of.get(number, ()), at)
+                    of[number] = alike.setdefault(names, names)
 
     def _load_calls(self, meter: Meter) -> None:
         begin, middle, targets, indirect = self.begin, self.middle, self.targets, self.indirect
@@ -76,8 +128,12 @@ class Graph:
                 skip = kinds.count(RETURNED_POSSIBLE)
                 if skip:
                     self.returned_possible[source] = skip
-                for target in found[certain + skip:]:
-                    indirect[target] = 1
+            if not _ADDRESS_TAKEN.isdisjoint(kinds):
+                for target, kind in zip(found, kinds, strict=True):
+                    if kind in _ADDRESS_TAKEN:
+                        indirect[target] = 1
+                        if kind == _CALLBACK:
+                            self.callbacks.add(target)
             if row % 100_000 == 0:
                 meter.report("load", row)
         for number in range(following, self.count):
@@ -89,11 +145,13 @@ class Graph:
         self.own: set[int] = set()
         self.cut: dict[int, set[str]] = {}
         self.anywhere: set[str] = set() if self.program.meta["complete"] else {"calls_incomplete"}
-        self.open_calls: set[str] = set()   # why a call may go to any function that can be called indirectly
+        self.open_calls: set[str] = set()   # why a call may go to any function whose address is taken
         self.input_facts_missing = False
         store = self.program.store
         for kind, function, file, name in store.execute("SELECT DISTINCT kind,function,file,name FROM gaps"):
             effect = GAPS[kind]
+            if kind == "source_file_not_compiled":
+                continue                    # that code isn't in this build, so it calls nothing here
             if effect == INPUT:
                 self.input_facts_missing = True
             elif effect == POINTER:
@@ -109,6 +167,44 @@ class Graph:
                 self.anywhere.add(kind)
             else:
                 self.own.update(row[0] for row in store.execute("SELECT id FROM functions WHERE file=?", (file,)))
+
+    def _named_targets(self, kind: str, short: str) -> Iterator[tuple[tuple[str, str], array[int]]]:
+        """What a call of this name may run: any class counts, because the store doesn't know the classes.
+
+        Overrides of a destructor have names of their own, but each calls the destructor of its base class. Without such
+        a call nothing says what class a destructor belongs to, so every call may run it: these have a name together.
+        """
+        virtual = "" if kind == "template" else " AND is_virtual<>0"
+        found = array("I", (row[0] for row in self.program.store.execute(
+            f"SELECT id FROM functions WHERE short=?{virtual} ORDER BY id", (short,))))    # noqa: S608
+        if not short.startswith("~"):
+            yield (kind, short), found
+        elif not found:
+            yield ("", "every destructor"), self._destructors[2]
+        else:
+            below, apart, _every = self._destructors
+            seen, ring = set(found), list(found)
+            while ring:
+                ring = [number for base in ring for number in below.get(base, ()) if number not in seen]
+                seen.update(ring)
+            yield (kind, short), array("I", sorted(seen))
+            yield ("", "destructor without a base"), apart
+
+    @cached_property
+    def _destructors(self) -> tuple[dict[int, list[int]], array[int], array[int]]:
+        """Virtual destructors: those below each destructor, those that call no other destructor, and all of them."""
+        rows = self.program.store.execute("SELECT id,is_virtual FROM functions WHERE short GLOB '~*' ORDER BY id").fetchall()
+        every = {number for number, _ in rows}
+        below: dict[int, list[int]] = {}
+        apart = array("I")
+        for number, virtual in rows:
+            if virtual:
+                above = every.intersection(self.targets[self.begin[number]:self.middle[number]]) - {number}
+                for base in above:
+                    below.setdefault(base, []).append(number)
+                if not above:
+                    apart.append(number)
+        return below, apart, array("I", (number for number, virtual in rows if virtual))
 
     def named(self, short: str) -> list[int]:
         return [row[0] for row in self.program.store.execute("SELECT id FROM functions WHERE short=?", (short,))]
@@ -129,12 +225,75 @@ class Graph:
         return self.callers()
 
     @cached_property
-    def unjudged(self) -> tuple[bytes | bytearray, array[int], bytearray]:
-        """The pass without judgments, for repeated sweeps: its order and parents, and the functions that a gap may lead to."""
+    def unjudged(self) -> tuple[bytes | bytearray, array[int]]:
+        """Order and parents of the pass without judgments, for repeated sweeps."""
         plain = run(self, Meter())
-        gaps = Pass(self)
-        gaps.cover(number for number, order in enumerate(plain.order) if order not in (NOTHING, UNCOVERED))
-        return plain.order, plain.parent, gaps.order
+        return plain.order, plain.parent
+
+    @cached_property
+    def _outside(self) -> bytearray:
+        return self._behind(self.virtual | self.callbacks, OUTSIDE)
+
+    @cached_property
+    def _gaps(self) -> bytearray:
+        return self._behind(self.own, GAP)
+
+    def _behind(self, seeds: Iterable[int], mark: int) -> bytearray:
+        found = Pass(self, calls_only=True)
+        found.spread(found.start(seeds, mark), mark)
+        return found.order
+
+    def marks(self, held: bytearray, closed: set[int], arguments: set[int]) -> bytes:
+        """What else may lead to each function. ``closed``: gaps that were ruled out. ``arguments``: see ``pointed_at``."""
+        gaps = self._behind(self.own - closed, GAP) if closed else self._gaps
+        pointed = self._behind(self.pointed_at(arguments), POINTED)
+        return bytes(a | b | c | d for a, b, c, d in zip(held, gaps, self._outside, pointed, strict=True))    # held is 0 or HOLDS
+
+    @cached_property
+    def bodyless(self) -> set[int]:
+        return {number for number, in self.program.store.execute("SELECT id FROM functions WHERE has_body=0")}
+
+    def callers_of(self, number: int, done: set[int] | None = None) -> Iterator[int]:
+        """The callers that may run, those that call it by name last. ``done``: names that were followed, to skip."""
+        start, sources = self.reverse
+        yield from sources[start[number]:start[number + 1]]
+        for name in self.names_of.get(number, ()):
+            if done is None or name not in done:
+                if done is not None:
+                    done.add(name)
+                yield from (caller for caller in self.named_callers[name] if self.unjudged[0][caller])
+
+    def called_by_name(self, number: int) -> list[int]:
+        """What calls of the function whose target is only known by name may run."""
+        return sorted(set().union(*(self.named_targets[name] for name in self.by_name.get(number, ()))))
+
+    @cached_property
+    def _pointed_at(self) -> dict[int, tuple[int, int]]:
+        """The functions whose address is taken where it may run, with their number of parameters."""
+        order, _parent = self.unjudged
+        store = self.program.store
+        columns = f"{known(store, 'functions', 'parameters', '-1')},{known(store, 'functions', 'variadic', '0')}"
+        return {number: takes for number, *takes in store.execute(f"SELECT id,{columns} FROM functions ORDER BY id")   # noqa: S608
+                if self.indirect[number] and (self.anywhere or not self.starts_known or order[number])}
+
+    def pointed_at(self, arguments: set[int]) -> list[int]:
+        """The functions that a call through an unknown pointer may run, given the numbers of arguments that are passed."""
+        return [number for number, takes in self._pointed_at.items() if _takes(*takes, arguments)]
+
+    def pointer_calls(self, number: int, order: bytes | bytearray) -> Iterator[tuple[int, str, int]]:
+        """The calls through an unknown pointer that may run this function, in functions with input: caller, path and line."""
+        takes = self._pointed_at.get(number)
+        if takes is None:
+            return
+        store = self.program.store
+        columns = f"{known(store, 'unresolved', 'kind', 'NULL')} AS kind,{known(store, 'unresolved', 'arguments', '-1')}"
+        for caller, passed in self.pointers.items():
+            if order[caller] in _WITH_INPUT and _takes(*takes, passed):
+                for kind, arguments, path, line in store.execute(
+                        f"SELECT DISTINCT {columns},p.path,u.line FROM unresolved u JOIN files p ON p.id=u.file "  # noqa: S608
+                        "WHERE u.function=? ORDER BY p.path,u.line", (caller,)).fetchall():
+                    if kind not in BY_NAME and _takes(*takes, {arguments if kind == "pointer" else -1}):
+                        yield caller, path, line
 
     def callers(self) -> tuple[array[int], array[int]]:
         """The calls turned round: the callers of f are ``sources[start[f]:start[f + 1]]``."""
@@ -163,6 +322,17 @@ class Graph:
         return start, sources
 
 
+def known(store: Connection, table: str, column: str, missing: str) -> str:
+    """The column, or what stands for it in a store that was made before the column was recorded."""
+    return column if any(row[1] == column for row in store.execute(f"PRAGMA table_info({table})")) else missing
+
+
+def _takes(parameters: int, variadic: int, arguments: set[int]) -> bool:
+    """Whether a call with one of these numbers of arguments fits the function. -1: a number isn't known."""
+    return bool(arguments) and (parameters < 0 or -1 in arguments or parameters in arguments
+                                or (bool(variadic) and any(count >= parameters for count in arguments)))
+
+
 class Facts:
     """Judgments with the numbers of the functions. Keys that this build doesn't have are left out."""
 
@@ -173,6 +343,7 @@ class Facts:
                       if (source := number(a)) is not None and (target := number(b)) is not None
                       and not graph.calls_surely(source, target)}
         self.no_returns = {at for at, answer in self.returns.items() if not answer}
+        self.no_gaps = {at for key, answer in judgments.gaps.items() if not answer and (at := number(key)) is not None}
         self.yes_calls: dict[int, list[int]] = {}
         self.no_calls: dict[int, set[int]] = {}
         for (source, target), answer in sorted(self.calls.items()):
@@ -185,9 +356,8 @@ class Facts:
         """The functions that input or control reaches from ``source`` because a model said so."""
         found = list(self.yes_calls.get(source, ()))
         if self.returns.get(source):
-            start, sources = graph.reverse
             found += graph.returned_to(source)
-            found += (caller for caller in sources[start[source]:start[source + 1]]
+            found += (caller for caller in graph.callers_of(source)
                       if self.calls.get((caller, source)) or graph.calls_surely(caller, source))
         return found
 
@@ -205,6 +375,8 @@ class Pass:
         self.open_calls = set(graph.open_calls)
         self.no_returns: set[int] = set()          # possible steps that aren't followed
         self.no_calls: dict[int, set[int]] = {}
+        self.no_gaps: set[int] = set()
+        self.followed: set[int] = set()            # names whose functions were all visited
 
     def start(self, functions: Iterable[int], order: int) -> list[int]:
         """Make roots of the functions that weren't reached yet."""
@@ -221,6 +393,7 @@ class Pass:
             begin, end, shift, returned = graph.middle, graph.begin, 1, graph.returned_possible
         else:
             begin, end, shift, returned = graph.begin, graph.middle, 0, graph.returned
+        by_name = graph.by_name if possible else {}
         if not self.calls_only:
             returned = {}
         found = []
@@ -230,8 +403,8 @@ class Pass:
                 low += returned.get(source, 0)
             elif possible and source in self.no_returns:
                 low += graph.returned_possible.get(source, 0)
+            closed = self.no_calls.get(source) if possible else None
             if low < high:
-                closed = self.no_calls.get(source) if possible else None
                 if closed:
                     handed = low if source in self.no_returns else low + graph.returned_possible.get(source, 0)
                     closed = closed.difference(targets[low:handed])
@@ -240,6 +413,16 @@ class Pass:
                         seen[target] = order
                         parent[target] = source
                         found.append(target)
+            for name in by_name.get(source, ()):
+                if name in self.followed:
+                    continue
+                for target in graph.named_targets[name]:
+                    if not seen[target] and not (closed and target in closed):
+                        seen[target] = order
+                        parent[target] = source
+                        found.append(target)
+                if not closed:
+                    self.followed.add(name)
         found.sort()
         return found
 
@@ -285,6 +468,9 @@ class Pass:
         """Assume that each function that holds input gives it to all its callers, level by level. Returns who may hold input."""
         start, sources = reverse
         order, parent = self.order, self.parent
+        names_of, named_callers = self.graph.names_of, self.graph.named_callers
+        refused = set().union(*self.no_calls.values())
+        done: set[int] = set()                      # names whose callers were all visited
         climbed = bytearray(self.graph.count)
         ring = sorted(set(holders))
         for number in ring:
@@ -294,7 +480,10 @@ class Pass:
             for holder in ring:
                 if holder in self.no_returns:
                     continue
-                for caller in sources[start[holder]:start[holder + 1]]:
+                names = [name for name in names_of.get(holder, ()) if name not in done]
+                if holder not in refused:
+                    done.update(names)
+                for caller in chain(sources[start[holder]:start[holder + 1]], *(named_callers[name] for name in names)):
                     if not climbed[caller] and holder not in self.no_calls.get(caller, ()):
                         climbed[caller] = 1
                         above.append(caller)
@@ -324,27 +513,33 @@ class Pass:
                 self.parent[number] = parent[number]
 
     def cover(self, runs: Iterable[int]) -> None:
-        """Mark what a gap may hide, given the functions that may run."""
+        """Mark what a gap may hide, given the functions that may run.
+
+        The pass over the program follows a function whose address is taken from the place that takes it, so a call through
+        an unknown pointer adds nothing. A sweep from one function (``calls_only``) doesn't see all those places, nor
+        those where a library got the functions that it may call.
+        """
         graph = self.graph
-        store = graph.program.store
-        seeds = set(graph.own)
-        names = {""}
-        indirect = False
+        seeds = graph.own - self.no_gaps
+        if not self.calls_only:
+            seeds |= graph.virtual          # a library that isn't in the program may call an override
+        from_one, self.calls_only = self.calls_only, True
+        arguments: set[int] = set()
+        outside = False
         while True:
-            called = set()
+            passed = {-1} if graph.open_calls else set()
             for number in runs:
-                if graph.unresolved[number]:
-                    called.update(short for short, in store.execute("SELECT short FROM unresolved WHERE function=?", (number,)))
                 if number in graph.cut:
                     self.anywhere |= graph.cut[number]
-            if called:
-                self.open_calls.add("unresolved_calls")
-            if self.open_calls and not indirect:
-                indirect = True
-                seeds.update(number for number, flag in enumerate(graph.indirect) if flag)
-            for short in called - names:
-                seeds.update(graph.named(short))
-            names |= called
+                if from_one and number in graph.pointers:
+                    passed |= graph.pointers[number]
+                    self.open_calls.add("unresolved_calls")
+                if from_one and not outside and number in graph.bodyless:
+                    outside = True
+                    seeds |= graph.virtual | graph.callbacks
+            if from_one and passed - arguments:
+                seeds.update(graph.pointed_at(passed - arguments))
+                arguments |= passed
             fresh = self.start(seeds, UNCOVERED)
             if not fresh or self.done():
                 return
@@ -357,11 +552,11 @@ class Sweep:
     order: bytes | bytearray
     parent: array[int]
     anywhere: list[str]        # gaps that apply to every function that nothing leads to
-    open_calls: list[str]      # why functions that can be called indirectly may have more callers
+    open_calls: list[str]      # why functions whose address is taken may have more callers
     no_input_roots: bool
     input_facts_missing: bool
     metrics: dict[str, Any]
-    marks: bytes | None = None  # only with judgments: HOLDS and GAP of each function
+    marks: bytes | None = None  # only with judgments: what else may lead to each function
 
 
 def sweep(program: Program, cache: Path | str | None = None, progress: Progress | None = None, *,
@@ -370,7 +565,7 @@ def sweep(program: Program, cache: Path | str | None = None, progress: Progress 
     meter = Meter(progress)
     judged = "" if judgments is None else judgments.sha256
     path = None if cache is None else Path(cache) / (
-        f"{program.sha256}.{CORE_VERSION.replace('/', '-')}{judged and '.' + judged}.sweep")
+        f"{program.sha256}.{CORE_VERSION.replace('/', '-')}.{RULES}{judged and '.' + judged}.sweep")
     if path is not None:
         with meter.phase("read_cache"):
             kept = _read(path, program, judged)
@@ -396,7 +591,7 @@ def run(graph: Graph, meter: Meter, judgments: Judgments | None = None) -> Sweep
         (other if kind != "untrusted_input" else data if basis == "data_flow" else held).add(number)
     found = Pass(graph)
     if facts is not None:
-        found.no_returns, found.no_calls = facts.no_returns, facts.no_calls
+        found.no_returns, found.no_calls, found.no_gaps = facts.no_returns, facts.no_calls, facts.no_gaps
     climbed = bytearray(graph.count)
     with meter.phase("sweep_input"):
         holders = found.start(data, DATA) + found.start(held, CERTAIN)
@@ -425,10 +620,10 @@ def run(graph: Graph, meter: Meter, judgments: Judgments | None = None) -> Sweep
         found.spread(found.start(other, PROGRAM), PROGRAM)
     if facts is not None:
         with meter.phase("sweep_ruled_out"):
-            order, parent, gap_marks = graph.unjudged
+            order, parent = graph.unjudged
             found.close(order, parent, but=UNCOVERED)
     with meter.phase("sweep_uncovered"):
-        if not other:
+        if not graph.starts_known:
             found.anywhere.add("no_program_roots")
         found.cover(number for number, order in enumerate(bytes(found.order)) if order)
         if facts is not None:
@@ -449,15 +644,17 @@ def run(graph: Graph, meter: Meter, judgments: Judgments | None = None) -> Sweep
                                       if facts is not None or order < JUDGED},
                "functions_without_coverage": uncovered, "gaps_for_all_functions": sorted(found.anywhere)}
     marks = None
-    if judgments is not None:
+    if judgments is not None and facts is not None:
         metrics["judgments_sha256"] = judgments.sha256
-        marks = bytes(HOLDS * held_here + GAP * (gap > 0) for held_here, gap in zip(climbed, gap_marks, strict=True))
+        passed = {-1} if graph.open_calls else set()
+        passed.update(*(arguments for number, arguments in graph.pointers.items() if found.order[number] in _WITH_INPUT))
+        marks = graph.marks(climbed, facts.no_gaps, passed)
     return Sweep(found.order, found.parent, sorted(found.anywhere), sorted(found.open_calls), not data | held,
                  graph.input_facts_missing, metrics, marks)
 
 
 def _write(path: Path, program: Program, result: Sweep, judged: str) -> None:
-    header = {"core": CORE_VERSION, "program_sha256": program.sha256, "store_bytes": program.path.stat().st_size,
+    header = {"core": CORE_VERSION, "rules": RULES, "program_sha256": program.sha256, "store_bytes": program.path.stat().st_size,
               "functions": program.count, "anywhere": result.anywhere, "open_calls": result.open_calls, "no_input_roots": result.no_input_roots,
               "input_facts_missing": result.input_facts_missing, "metrics": result.metrics}
     if judged:
@@ -484,9 +681,9 @@ def _read(path: Path, program: Program, judged: str) -> Sweep | None:
     line, _, arrays = body.partition(b"\n")
     header = json.loads(line)
     count = program.count
-    if (header["core"], header["program_sha256"], header["store_bytes"], header["functions"],
+    if (header["core"], header.get("rules"), header["program_sha256"], header["store_bytes"], header["functions"],
             header.get("judgments_sha256", ""), len(arrays)) != (
-            CORE_VERSION, program.sha256, program.path.stat().st_size, count, judged, (6 if judged else 5) * count):
+            CORE_VERSION, RULES, program.sha256, program.path.stat().st_size, count, judged, (6 if judged else 5) * count):
         return None
     return Sweep(arrays[:count], numbers(arrays[count:5 * count]), header["anywhere"], header["open_calls"], header["no_input_roots"],
                  header["input_facts_missing"], header["metrics"], arrays[5 * count:] if judged else None)

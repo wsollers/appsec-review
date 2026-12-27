@@ -55,6 +55,8 @@ class AcceptedFunctionSources(AcceptedLookSources):
             rows = [row for row in rows if str((row.get("location") or {}).get("path") or "").casefold() == path.casefold()]
             if cut is not None or len({row["location"]["path"] for row in rows}) != 1:
                 return None
+        if not rows and not name:       # a place in a file that the code graph doesn't have, because it wasn't compiled
+            rows, _cut = self._rows(self.core.find, kind="source_file", path=path, indexes=("source",))
         for row in rows:
             location = row.get("location") or {}
             if location.get("path"):

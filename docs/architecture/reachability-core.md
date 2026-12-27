@@ -47,7 +47,7 @@ keeps the step it came from. A finding is then a lookup.
 | 4 `handed_back` | callers of functions that hold input, over any number of levels | certain and possible edges | `unknown` |
 | 5 `program` | every other root | certain and possible edges | `unknown` |
 | 6 `uncovered` | functions whose callers may be missing | certain and possible edges | `unknown` |
-| - | everything left | | `not_reachable`, or `unknown` if a gap applies to all functions |
+| - | everything left | | `not_reachable`, or `unknown` if a gap applies to all functions or the build doesn't have the code |
 
 **Which path is shown.** The one with the fewest assumed returns, then the fewest possible edges. Among those a short
 one is taken, and ties go to the smaller function key. The order of the rows has no influence.
@@ -110,12 +110,12 @@ One SQLite file describes one build. Write it with the builder, not with SQL:
 from appsec_review.reachability import Builder
 
 with Builder(path, build="server-linux", producer="codeql-program/1", origin=database_sha256) as builder:
-    builder.add_functions(rows)   # (key, name, path, start_line, end_line, has_body, is_virtual)
+    builder.add_functions(rows)   # (key, name, path, start_line, end_line, has_body, is_virtual, parameters, variadic)
     builder.add_edges(rows)       # (source_key, target_key, kind, path, line, via)
-    builder.add_unresolved(rows)  # (caller_key, target_text, path, line)
+    builder.add_unresolved(rows)  # (caller_key, target_text, path, line, kind, arguments)
     builder.add_outputs(rows)     # (function_key, via, source, path, line)
     builder.add_roots(rows)       # (function_key, kind, basis, source, detail, path, line)
-    builder.add_gaps(rows)        # (kind, function_key, path, name, detail)
+    builder.add_gaps(rows)        # (kind, function_key, path, name, detail, line)
     metrics = builder.finish(complete=True)
 ```
 
@@ -162,28 +162,59 @@ The kinds are a closed list, and each is also a reason in the answers.
 
 | Kind | Names | Use it when | Becomes `unknown` |
 |---|---|---|---|
-| `source_file_not_compiled` | path | the file isn't part of this build | findings in that file |
-| `callers_not_recorded` | function, path or name | calls to it may be missing | those functions, and what they call |
+| `source_file_not_compiled` | path | the file isn't part of this build | findings in that file. It hides no caller of anything else. |
+| `callers_not_recorded` | function, path or name | calls to it may be missing. `path` and `line` say where such a call may be; a function or a name says to what. | those functions, and what they call |
 | `caller_files_missing` | path or nothing | a file is part of this build, but its functions couldn't be exported | every function that nothing leads to |
 | `caller_files_missing` | name | a text search found the name in such a file. If all such files were searched, give these rows **instead of** the path rows: the gap stays small. | functions with that name, and what they call |
 | `calls_cut_by_limit` | function, path or nothing | rows were cut | every function that nothing leads to; if a function is named, only if it may run |
-| `pointer_targets_missing` | nothing | the possible targets of calls through pointers are missing or partial | functions that can be called indirectly (see "Unresolved calls"), and what they call |
+| `pointer_targets_missing` | nothing | the possible targets of calls through pointers are missing or partial | nothing new for an item, because the core follows every address that is taken; for a pair, functions whose address is taken (see "Unresolved calls") |
 | `input_facts_missing` | nothing | a query about untrusted input is missing or didn't finish, such as `input_returned` | nothing new; added to `input_path_not_shown` (see "Missing data flow") |
 | `producer_gap` | anything | everything else, with `detail` | as `calls_cut_by_limit` |
+
+### What a gap does to an item
+
+A gap that names what may be called can be judged. One that doesn't means that the
+export is really incomplete, and there is nothing to show about it:
+
+| Gap | Effect | Can a model settle it? |
+|---|---|---|
+| `callers_not_recorded` with a function or a name; `caller_files_missing`, `calls_cut_by_limit` and `producer_gap` with a name | a possible way into those functions | yes, by the question about the gap or about the item |
+| `callers_not_recorded` with only a path | a possible way into the functions of that file. The file itself is damaged, for example by a compile error, so an item in it is kept in. A row that also has a function or a name doesn't say this about its file: that is the file of the call, and it may be whole. | what they call: yes. An item in the file: no |
+| `caller_files_missing`, `calls_cut_by_limit` and `producer_gap` without a name (with a function only if it may run), and a store without `complete` | anything may be called from code that nobody has seen | no: items that no certain path reaches pass unasked |
+| `source_file_not_compiled` | none, except for an item in that file | no: the item isn't in this build |
+| a function without a body | none for other functions. An item in it isn't in this build | no |
+| no `main`, `entry_point` or `export` root | `not_reachable` isn't given, because unused code can't be told apart. Other roots don't show where the program starts: in a library with one listed handler, everything else would count as unused. | yes, by the question about the item |
+| `input_facts_missing`, or no `untrusted_input` root | nothing is ruled out by the steps alone | yes, by the question about the item |
+| `pointer_targets_missing` | none for items | - |
 
 ### Unresolved calls
 
 An unresolved call in code that may run could call a function that seems unused. It can't call just any function, though.
-If at least one such call exists, these functions, and everything they call, become `unknown` with `unresolved_calls`
-unless something else leads to them. With the gap `pointer_targets_missing` the same functions become `unknown` with that
-reason, whether or not an unresolved call is listed:
+What it can call depends on its `kind`:
 
-- functions that are virtual, or for which `is_virtual` is `None`;
-- functions that are the target of a `virtual_call`, `pointer_call`, `callback`, `address_taken`, `thread_start_possible` or
-  `data_table` edge;
-- functions with the name that is written at the call.
+- **`pointer` and `thread`**: only a function whose address is taken: the target of an `address_taken`, `callback`,
+  `pointer_call`, `data_table` or `thread_start...` edge, or an `address_in_global_data` root. The core follows those edges
+  from the code that takes the address, and those roots, in any case. So such a function is `unknown` as soon as the code
+  that takes its address may run, and an address that is only taken in code that never runs opens nothing. This is
+  part of the same pass, so it also holds if that code itself can only be reached through a pointer.
+- **`virtual` and `template`**: every function with the name at the call that is virtual, or for which that isn't known, or,
+  for a template, any function with the name. Overrides of a destructor have other names; they are found through the
+  call to the destructor of the base class that each of them has. A virtual destructor without such a call always fits, and
+  if no destructor has the name at the call, every virtual one fits. The
+  store doesn't know classes, so methods of the same name in unrelated classes fit too. These calls are possible edges of the kind
+  `call_by_name`. An unresolved call of this kind without a name may call anything: if its function may run, what nothing leads to is `unknown` with
+  `unresolved_calls`.
 
-Other functions can still be `not_reachable`. Unresolved calls in code that never runs don't count.
+**Numbers of arguments.** A call through a pointer with n arguments fits a function with n parameters, and a variadic one
+with at most n named parameters. If either number isn't known (-1), it fits. The filter is used for pairs and for what a
+question shows. It isn't needed to decide whether something is `not_reachable`.
+
+**Code outside the database** can call exported functions, addresses in global data, the targets of `callback` edges, and
+overrides of its own virtual functions. The store can't say whether an override belongs to a class of a prebuilt library,
+so **a virtual function that nothing leads to is `unknown` with `unresolved_calls`, never `not_reachable`**. What it calls
+is `unknown` with `caller_not_covered`.
+
+Unresolved calls in code that never runs don't count.
 
 ### Missing data flow
 
@@ -194,7 +225,7 @@ don't depend on it. Load the rows that were found, and name what is missing or p
   `input_return_not_proved`. It would have been `reachable` with the proof.
 - **`input_parameters` or `inputs` missing**: code that runs is `unknown` with `input_path_not_shown` and
   `input_facts_missing`. Without any `inputs` nothing is `reachable`.
-- **Pointer targets missing**: `pointer_targets_missing`, as above.
+- **Pointer targets missing**: `pointer_targets_missing`, as above. A function whose address is taken stays `unknown`.
 
 Missing input facts don't touch `not_reachable`: that answer means that nothing calls the function, whatever the data does.
 
@@ -209,9 +240,12 @@ Ids are the rank of the key, or of the path, so the same facts give the same fil
 | `vias` | `id`, `text` |
 | `functions` | `id`, `key`, `name`, `short` (name without scope and arguments), `file`, `start_line`, `end_line`, `has_body`, `is_virtual` (-1 for not known), `parameters` (-1 for not known), `variadic` |
 | `calls` | `source`, `certain` (how many of the targets are certain), `targets`, `kinds`, `sites` |
-| `unresolved` | `function`, `short`, `target`, `file`, `line`, `kind` (`pointer`, `virtual`, `thread`, `template`; NULL for not known), `arguments` (-1 for not known) |
+| `unresolved` | `function`, `short` (empty for `pointer` and `thread`), `target`, `file`, `line`, `kind` (`pointer`, `virtual`, `thread`, `template`; NULL for not known), `arguments` (-1 for not known) |
 | `roots` | `function`, `kind`, `basis`, `source`, `detail`, `file`, `line` |
-| `gaps` | `kind`, `function` (-1 for none), `file` (0 for none), `name`, `detail`, `line` |
+| `gaps` | `kind`, `function` (-1 for none), `file` (0 for none), `name`, `detail`, `line` (0 for not known) |
+
+A store that was made before `parameters`, `variadic`, `kind`, `arguments` and `line` existed still works: they count as not
+known.
 
 `calls` has one row per source. `targets` is a list of little-endian 32-bit ids, `kinds` one byte per target (the position
 in the table of edge kinds, from 0), `sites` a file id, a line and a `via` id per target. Targets are sorted by kind, then
@@ -359,23 +393,32 @@ per item, in the order of the input. No item is ever left out.
   `caller_not_covered` at the function with the gap (root kind `coverage_gap`). `path` and `root` are `null` if nothing leads
   to the function.
 - **Several builds**: `reachable` in one build is `reachable`, and `reachable_in` names the builds. Otherwise one `unknown`
-  makes the answer `unknown`. A build whose only reason is `source_file_not_compiled` doesn't count if another build
-  has the function.
+  makes the answer `unknown`. A build that doesn't have the code (`source_file_not_compiled`, `function_without_body`,
+  `file_not_in_program`), or has no function at that line (`line_not_in_a_function`), doesn't count if another build has it.
+- **Code that no build has**: the answer is `unknown` with `in_no_build: true`, and `meaning` says that nothing was checked
+  and that this doesn't make the place safe. The metrics count these items as `in_no_build`.
+- **A line outside every function**, such as a macro or a table: the file is in the build, so `in_no_build` isn't set. The
+  answer is `unknown` with `line_not_in_a_function`, and `meaning` says that this doesn't make the place safe either.
+- **The line of a type**: the compiler writes constructors, destructors and assignments that carry the line of their class.
+  An unused copy constructor says nothing about a finding on the class. So a line that holds nothing but one-line members of
+  this kind also gets `line_not_in_a_function`. This includes the ones written by hand, because the store doesn't tell them
+  apart. An item that names such a function by its key gets that function's answer.
 - **Path and line**: the innermost function that holds the line. Template instances of one function count as that
   function, and the best answer is given. If different functions are there, for example from a macro, and their answers differ,
   the answer is `unknown` with `several_functions_match`. `matched` counts them.
 
 ### Judgments
 
-`query(..., judgments={program_sha256: Judgments(returns, calls)})` takes what a model said about possible steps:
+`query(..., judgments={program_sha256: Judgments(returns, calls, gaps)})` takes what a model said about possible steps:
 `returns` says for a function whether it hands its input on, `calls` says for a pair of functions whether the first can
-call the second. These are judgments and never proof:
+call the second, and `gaps` says for a function whether a caller that isn't recorded may give it untrusted input. These are judgments and never proof:
 
 - an item that is reached with a confirmed step has the basis `model_judged`, which ranks below `call_path`. Each step
   on its path has one more field, `judged`: `true`, `false`, or `null` for a certain step and a step without an answer.
 - a step that was ruled out is no longer used to reach a function. A function that has no other way in is `unknown`
   with the reason `ruled_out_by_model`. It never becomes `not_reachable`.
-- a certain step can't be ruled out, and no judgment removes a gap.
+- a no about a gap closes that way into the function, and only that one. A yes changes nothing: the way was open.
+- a certain step can't be ruled out, and no judgment makes up for an incomplete export.
 
 The hash of the judgments is part of the name and the content of the cached sweep.
 
@@ -388,13 +431,20 @@ rounds:
 1. For each unknown item, find the first step on its best path that nobody proved. Many items share such a step, so it is
    asked about once. The question is either "does this function hand untrusted input on, and through what?" or "can this
    call happen?". It shows the functions' source and where the input comes from. Steps that most items wait for go first.
-   An item that a gap keeps in stays in scope whatever the answer, so a step that only such items wait for isn't asked
-   about; `steps_only_for_items_with_gaps` counts these steps.
+   An item that an incomplete export keeps in, that no build has, or that is outside every function stays in scope whatever
+   the answer, so a step that only
+   such items wait for isn't asked about; `steps_only_for_items_with_gaps` counts these steps.
 2. Give the answers to the core as judgments and sweep again. A yes about a function makes its callers the next step.
-3. Stop when a round changes no judgment. There is no limit on rounds or questions.
-4. An item that is still unknown, and that no gap keeps in, gets one question about its own function. It shows every
-   caller. If they don't all fit into one request, a no couldn't count: the item isn't asked about and stays in scope with
-   the status `evidence_shortened`.
+3. When no such step is left, ask about the gaps: "may a caller that isn't recorded give this function untrusted input?" It
+   shows each file and line where a call may be missing, and the code around it. Functions with exactly the same places
+   share one question. These questions are only asked if there are no more of them than items that wait for them;
+   otherwise the next question shows the same places with less effort. A place without a line, or whose source can't be
+   read, can't be shown, so that gap isn't asked about.
+4. An item that is still unknown gets one question about its own function. It shows every caller, the places where a
+   caller may be missing, whether code outside the program may call it, and every call through an unknown pointer that fits.
+   A no must hold for all of them. So if they don't all fit into one request, or one can't be shown, the item isn't asked
+   about and stays in scope with the status `evidence_shortened`. There is no limit on rounds or
+   questions.
 
 A `yes` or `no` must cite a line that was shown and isn't empty, or it counts as `cannot_tell`. A `no` counts only if the
 source was shown whole and a second request, which doesn't mention the first one, also says `no`. If the model can't be
@@ -411,7 +461,7 @@ asked (`source_unreadable`) and its items stay in scope.
 | `reachable` | `goes_on` | shown by the code |
 | `model_judged` | `goes_on` | reached with at least one cited yes |
 | `unknown` | `goes_on` | not settled; `reasons` and `open` say why |
-| `set_aside_by_model` | `set_aside` | confirmed noes closed every way in, or the item's own question got one, and no gap keeps it in |
+| `set_aside_by_model` | `set_aside` | confirmed noes closed every way in, or the item's own question got one. Never for an item that an incomplete export keeps in, that no build has, or that is outside every function. |
 | `not_reachable` | `set_aside` | the core's own answer |
 
 Beside the output are `<name>.estimate.json` (written before the first call), `<name>.judgments.jsonl` (each question with
@@ -428,7 +478,8 @@ python -m appsec_review.review.reach_judgment_estimate --profile <profile> --sto
 
 This writes the core's answers and the estimate and stops, without a model call, even if the step is switched off. The
 first questions are listed with the status `not_asked`. Give it an output of its own. The estimate has the count of each
-answer (`states`), the unknown items that gaps keep in, the questions, calls and tokens of the first level, and the most
+answer (`states`), the unknown items that no build has (`items_in_no_build`) and that an incomplete export keeps in
+(`items_kept_in_by_gaps`, by reason in `kept_in_by_reason`), the most questions about gaps, the questions, calls and tokens of the first level, and the most
 questions about single items that can follow. Later levels depend on the answers, so the first level is a lower bound. If
 `level_1_without_source` is high, `--source-root` is probably not the folder that the paths in the stores start from.
 
@@ -444,7 +495,10 @@ same fields, except that:
   certain calls lead from the first function to the second. It says nothing about untrusted input.
 - `from` and `to` in each build hold the function that was found, or `null`. `root` has the kind `pair_source`.
 - only calls are followed. Input that is handed back isn't a call, so two findings can share data without a call path.
-- the gap rules are the same, but unresolved and cut calls count only in code that the first function may reach.
+- the gap rules are the same, but unresolved and cut calls count only in code that the first function may reach. There,
+  a call through an unknown pointer may reach every function whose address is taken and whose number of parameters
+  fits. If the first function reaches code without a body, that code may call back: virtual functions and the targets of
+  `callback` edges stay `unknown`.
 
 Pairs are grouped by their first function, and each group is swept once. The search stops when every second function of
 the group is found. Pairs are held in memory, and the output keeps the order of the input.
@@ -502,6 +556,17 @@ There is no limit on functions, edges, depth or items. Measured once on a made-u
 Memory grows with functions and edges, not with items. Pairs cost about 3 seconds per first function at this size, so
 hundreds of them take many minutes. Larger programs weren't measured. Paths are written in full: a path of 100,000
 steps needs about 250 MB.
+
+Unresolved calls by name are kept once per name, not as pairs of callers and functions: many methods are called `get`,
+`size` or `operator()`. Measured once on another made-up program with 1 million functions, 1.8 million edges, 120,000
+unresolved calls (about 38,000 functions named `operator()`) and 2,500 gaps:
+
+| Step | Seconds | Peak memory |
+|---|---|---|
+| Build the store (149 MB), including making up the rows | 46 | 427 MB |
+| First query, 10,000 items | 17 | 169 MB |
+| Pairs, 5 first functions with 20 pairs each | 22 | 210 MB |
+| `judge_reachability` with a stand-in for the model, 1,000 items, 1,004 questions asked and 451 not (no source, or not everything fits) | 73 | 270 MB |
 
 ## Command line
 
