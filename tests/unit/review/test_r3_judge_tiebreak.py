@@ -237,8 +237,8 @@ def test_default_policy_and_semantic_hashes_unchanged_and_conflict_stays_r3() ->
     assert "r3_tiebreak_enabled" not in view["settings"]["roles"]["adjudication_judge"]
     assert semantic_settings_sha256(default_settings) == EXPECTED_CHECKED_IN_SEMANTIC_SHA256
     pre_520_raw = copy.deepcopy(raw)
-    # The first check is newer than that hash, and the retired triage.max_leads was still set then.
-    del pre_520_raw["first_check"], pre_520_raw["models"]["first_check"]
+    # The first check and the rating before vetting are newer than that hash; triage.max_leads was still set then.
+    del pre_520_raw["first_check"], pre_520_raw["models"]["first_check"], pre_520_raw["pre_vetting"]
     pre_520_raw["triage"]["max_leads"] = 5000
     pre_520_raw["poc_candidates"] = {"accept_partly": False, "risk_ratings": ["medium", "high", "critical"]}
     assert semantic_settings_sha256(parse_inference_review_settings(pre_520_raw)) == EXPECTED_PRE_520A924_SEMANTIC_SHA256
