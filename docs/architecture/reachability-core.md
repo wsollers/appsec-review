@@ -230,11 +230,13 @@ python -m appsec_review.reachability load --export EXPORT --build NAME --output 
 
 `RESULTS` holds one `QUERY.RESULTSET.csv` per result set and one `QUERY.json` with the `exit_code` per query. Add
 `--windows-paths` to both commands for a program that was built on Windows. `functions`, `calls`, `roots` and `gaps` must be
-there. The other queries may be missing or partial, and `warnings` in the manifest says what that costs.
+there. The other queries may be missing or partial, and `warnings` in the manifest says what that costs. Without a finished
+`shapes` the export isn't `complete`: nobody knows then which functions a library calls, so nothing is `not_reachable`.
 
 **What the database can't show** (`outside.py`). The answers are for the reviewed build, so the build's own compile list
 decides about the source files that the database doesn't have. `--compile-list` takes `compile_commands.json` or a text file
-with one path per line, may be repeated, and may use the paths of the build container.
+with one path per line, may be repeated, and may use the paths of the build container. If the database compiled a file that
+no list has, the lists aren't the whole build and count as "no compile list" in this table:
 
 | File without a compiled copy in the database | Effect |
 |---|---|
@@ -245,8 +247,9 @@ with one path per line, may be repeated, and may use the paths of the build cont
 | in the compile list, but not in the source | `caller_files_missing`: nothing can be ruled out |
 | compiled with an error | its own row, and `callers_not_recorded` for every function that its code names |
 
-Code that isn't in the database can also call these, whether or not a file names them: a function with C linkage that nobody
-in the database calls, and an override whose base method a library calls and whose class has no known constructor. Each gets
+Code that isn't in the database can also call these, whether or not a file names them: every function with C linkage, also one
+that has a caller in the database, because that caller may be unused; and an override whose base method a library calls and
+whose class has no known constructor. Each gets
 `callers_not_recorded` with its key. Nobody has to call the start of a program, so roots never get this gap. Exports are
 roots, also those that only a `.def` file (Windows) or `#pragma comment(linker, "/EXPORT:...")` names.
 

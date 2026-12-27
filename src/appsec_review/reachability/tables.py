@@ -39,6 +39,8 @@ QUERIES = {"functions": ("functions",), "calls": ("calls",), "roots": ("roots",)
            "pointer_calls": ("pointer_calls",), "inputs": ("inputs",), "input_returned": ("input_returned",),
            "input_parameters": ("input_parameters",), "shapes": ("shapes", "unresolved", "callbacks", "exports")}
 REQUIRED = ("functions", "calls", "roots", "gaps")
+# Unfinished, one of these can hide a caller, so nothing can be ruled out.
+COMPLETE = (*REQUIRED, "shapes")
 # What a missing or partial optional query means for the answers.
 WARNINGS = {
     "pointer_calls": "a call through a pointer may reach every function whose address is taken",
@@ -46,8 +48,7 @@ WARNINGS = {
     "input_returned": "functions that hand outside data to their callers may be missing, so what only those callers reach "
                       "stays unknown",
     "input_parameters": "functions that get outside data in a parameter may be missing, so nothing can be ruled out",
-    "shapes": "parameter counts, linkage and callbacks from libraries may be missing, so calls without a known target and "
-              "code outside the database may reach more functions than they do",
+    "shapes": "functions that a library or other linked code calls may be missing, so nothing can be ruled out",
 }
 _FINISHED = {"pointer_calls": "pointer_targets"}
 _CALLS = {"lambda": "direct", "library_callback": "callback"}
@@ -67,7 +68,6 @@ class _Tables:
         self.shapes: dict[bytes, tuple[int, bool, str]] = {}    # parameters, variadic, linkage
         self.names: dict[str, set[str]] = {}        # by the word that a call to them would contain
         self.linked: dict[str, set[str]] = {}       # keys of the functions with C linkage, by short name
-        self.uncalled: dict[str, None] = {}         # those that nobody in the database calls
         self.program_roots: set[str] = set()
         # Keys and scopes of the functions that share their short name with a program root or an export.
         self.watched: dict[str, dict[str, tuple[str, ...]]] = {}
@@ -115,8 +115,9 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
 
     ``source_files`` are the reviewed files, relative to ``source_root``; without it, every file below ``source_root``.
     ``compile_lists`` are the build's own lists of what it compiles. With them, a file that neither they nor the database
-    have isn't part of the build and calls nothing in it. Without them, or if the database misses a listed file, every
-    function whose name such a file mentions gets a gap.
+    have isn't part of the build and calls nothing in it. Without them, or if the database compiled a file that no list has,
+    the lists aren't the whole build: every function whose name such a file mentions gets a gap. The same goes for a listed
+    file that the database misses.
     """
     csv.field_size_limit(2**31 - 1)
     destination, root = Path(output), Path(source_root).resolve(strict=True)
@@ -141,7 +142,7 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
         files, compile_list = _gaps(tables, root, reviewed, lists, has_shapes, windows_paths)
         manifest = {
             "schema": SCHEMA, "database_sha256": database_sha256,
-            "complete": all(records[query]["finished"] for query in REQUIRED),
+            "complete": all(records[query]["finished"] for query in COMPLETE),
             "finished": [_FINISHED.get(query, query) for query, record in records.items()
                          if query not in REQUIRED and record["finished"]],
             "warnings": [f"{query} is {'partial' if records[query]['present'] else 'missing'}: {text}"
@@ -168,7 +169,8 @@ def _list_warnings(compile_list: CompileList | None) -> list[str]:
         return ["no compile list: a source file that the database doesn't have may still be part of the build"]
     return [f"{len(files)} {text}" for files, text in (
         (compile_list.missing, "files of the compile list aren't in the database"),
-        (compile_list.unlisted, "compiled files aren't in the compile list, so it may not be the whole build")) if files]
+        (compile_list.unlisted, "compiled files aren't in the compile list, so it isn't the whole build, and a source file "
+                                "that the database doesn't have may still be part of it")) if files]
 
 
 def _digest(key: str) -> bytes:
@@ -242,7 +244,6 @@ def _functions(tables: _Tables, has_shapes: bool) -> None:
                     tables.watched[short][key] = split_name(signature)[0][:-1]
                 if linkage:
                     tables.linked.setdefault(short, set()).add(key)
-                    tables.uncalled[key] = None
             tables.write(stream, "functions", key, row["name"], row["path"], int(row["start_line"] or 0),
                          int(row["end_line"] or 0), has_body, row["is_virtual"] == "true", parameters, variadic, signature)
 
@@ -251,14 +252,12 @@ def _roots(tables: _Tables, roots: list[tuple[str, str, str, int]], exports: lis
     with tables.open("roots") as stream:
         for row in roots:
             tables.write(stream, "roots", *row)
-            tables.uncalled.pop(row[0], None)
         for known, named in exports:
             keys = {known} if known else _exported(tables, named)
             if not keys:
                 tables.left_out["exports_without_a_function"] += 1
             for key in sorted(keys):
                 tables.program_roots.add(key)
-                tables.uncalled.pop(key, None)
                 tables.write(stream, "roots", key, "export", named.path, named.line)
 
 
@@ -290,7 +289,6 @@ def _calls(tables: _Tables, pointers: bool, has_shapes: bool) -> None:
                     continue
                 kind, line = _CALLS.get(row["kind"], row["kind"]), int(row["line"] or 0)
                 if callee:
-                    tables.uncalled.pop(callee, None)
                     tables.write(stream, "calls", caller, callee, kind, row["path"], line, row["text"])
                     continue
                 arguments, absent = -1, ""
@@ -347,6 +345,7 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
             tables.left_out[f"{row['kind']}_outside_the_source"] += 1
     compile_list = match_compile_lists(lists, in_source, compiled, same) if lists else None
     missing = {same(path): path for path in compile_list.missing} if compile_list else {}
+    whole_build = compile_list is not None and not compile_list.unlisted
     counts = Counter({"files_with_code": 0, "files_not_in_this_build": 0, "files_of_other_compilers": 0,
                       "files_missing": 0, "files_with_errors": len(faulty)})
     mentioned: dict[tuple[str, str], list[Any]] = {}
@@ -380,7 +379,7 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
                 counts["files_of_other_compilers"] += 1
                 gap("callers_not_recorded", path, "another compiler builds this file, so the database can't have it")
                 mention(path, by_linker=has_shapes)
-            elif listed or compile_list is None or suffix in HEADERS and compile_list.missing:
+            elif listed or not whole_build or suffix in HEADERS and compile_list.missing:
                 counts["files_missing"] += 1
                 gap("callers_not_recorded", path,
                     "the build compiles this file, but the database doesn't have it" if listed else
@@ -397,13 +396,13 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
             mention(path)
         for (name, key), (number, first, line) in sorted(mentioned.items()):
             gap("callers_not_recorded", first, f"named in {number} source file(s) whose calls aren't known", name, key, line)
-        for key in tables.uncalled:
-            gap("callers_not_recorded", "", "it has C linkage and nobody in the database calls it: other linked code may do it",
-                function=key)
+        c_functions = sorted(set().union(*tables.linked.values()) - tables.program_roots)
+        for key in c_functions:
+            gap("callers_not_recorded", "", "it has C linkage, so other linked code can call it by its name", function=key)
         for key, place in tables.unconstructed.items():
             gap("callers_not_recorded", "", "a library may call it through its base class, and no constructor of the class "
                 f"is known; declared at {place}", function=key)
-    counts.update(functions_named_in_them=len(mentioned), c_functions_without_a_caller=len(tables.uncalled))
+    counts.update(functions_named_in_them=len(mentioned), functions_with_c_linkage=len(c_functions))
     return dict(counts), compile_list
 
 
