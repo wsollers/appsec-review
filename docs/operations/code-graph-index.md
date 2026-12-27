@@ -185,9 +185,39 @@ primary graph's admissibility rules (T-5098/T-5099).
   evidence marks. A file counts as not compiled only when every native scope that plans it has a compile
   record without it. If one of these scopes has no usable record, for example because its database
   failed, membership is unknown and the function is marked as before.
-- Stored paths show that a sink can be reached from the start through calls, together with the flow steps the
-  graph happens to have. They don't prove that received data reaches the sink. The search goes forward from the
-  start, so data a reading function returns to its caller gives no path from the reading function.
+- Stored paths are candidates: they show that a sink can be reached from the start, not that data an attacker
+  controls gets there. They follow calls and the steps of data flows that a tool found between two functions.
+  A step goes into a called function or back to the calling one. `flow_direction` of the `TAINT_STEP` edge says
+  which: `call`, `return`, `both`, or `unknown` when neither function calls the other, for example with a global
+  or a callback. It is what the flow's producer states for the step, or else what the `CALLS` edges between the
+  two functions say; calls known by name alone count only without a better one. CodeQL's export also calls a step
+  through a global a `return`.
+- A path returns to callers only before its first call. After a call, a return could only lead back to the
+  function that made it, so a path over another caller describes no run and is not stored. `path_kind` says what a
+  path is worth: `calls` (each function calls the next one), `returns_first` (the start hands data back to a
+  caller, which goes on to the sink; the start itself doesn't call it), or `unproven_flow` (a step of unknown
+  direction or into a closure, so nothing says that the path can happen). An unknown step counts as a call and is used only where
+  no better one exists. The gap `alternate_cpg_flow_direction_unknown` counts these steps. Paths stored
+  before these fields existed have no `path_kind` and can contain reversed steps. `query_call_paths` applies the
+  same rules, also to such older graphs, where it works out the directions from the calls.
+- Paths follow the `REFERENCES` edge with the subtype `lambda_defined_in`, from a function to a closure that it
+  defines. The hop keeps this kind and subtype and is no call: the closure may run later, elsewhere or never. Paths
+  follow no other reference.
+- The tier of a path is that of its weakest step, and only a path of exact steps is `exact`. The first path of each
+  start is one of known steps if it has one within the hop limit, also if a shorter one exists: known means no call
+  linked by name alone (`name_only` in the edge's evidence), no return and no `unproven_flow` step.
+- A call is a sink by its name only if the name is that of a specific function, such as `strcpy`. Names that any
+  class can have, such as `Execute`, `Start`, `Get` or `rand`, also need a receiver that names a database, a
+  process or an HTTP client, or a language in which the plain name means that function. The receiver's type counts
+  where CodeQL or the C++ facts know it. The gap `alternate_cpg_sink_name_without_evidence` counts the other calls
+  and lists their most common names. They are not stored as sinks and were not assessed.
+- Two producers can store one function as two nodes, for example one with the calls and one with the sinks. A
+  path search, stored or live, treats all nodes of one definition as one function: same file, language and name,
+  overlapping lines, and qualified names that agree. Overloads, methods of other classes and a declaration in
+  another file stay separate. The function is an entry point if one of its nodes is. Paths name one node per
+  function; `edge_source_id` and `edge_target_id` of a hop give the nodes its edge really connects, if others.
+- `alternate_cpg_declared_entry_without_path` names the declared entry functions that have no stored path, as many
+  as fit, and counts the others. For them no path was found, which is no assessment of these functions.
 - At most 2000 paths are stored (`max_precomputed_paths`, at most 5000). If all of them fit, all are stored.
   Otherwise the room is shared out in rounds: each start function that reaches a sink gets one path before any
   gets a second one, with one path for each pair of start function and sink. The order in each round is:
@@ -200,7 +230,9 @@ primary graph's admissibility rules (T-5098/T-5099).
   Starts in folders named `tools`, `scripts`, `tests`, `examples`, `samples`, `demos` or `benchmarks` (also in
   the singular) come after all others, and get at most a quarter of the room while the rest of the program has
   more sinks to show. A listed, certain function keeps its place wherever it is. If the room ends within one
-  group, it is split evenly by sender, language and folder. The gaps `path_limit`, `start_path_limit`,
+  group, it is split evenly by sender, language and folder. Each start chooses from the 64 sinks it finds first and
+  takes the one whose function, then file, has the fewest paths so far, so a helper that everything uses, such as a
+  log or an allocation, does not fill the list. The gaps `path_limit`, `start_path_limit`,
   `work_limit`, `hop_limit` and `alternate_cpg_paths_not_followed` count what was left out. Interactive
   `query_call_paths` lookups keep location order and their own limits.
 - clangd variable symbols stay non-call symbols. `REFERENCES` stays a reference; only `CALLS`

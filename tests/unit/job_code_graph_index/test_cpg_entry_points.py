@@ -193,6 +193,10 @@ def _marked(cpg: dict[str, Any]) -> dict[str, dict[str, Any]]:
             for node in cpg["nodes"] if node["node_kind"] == "function" and node["is_entrypoint"]}
 
 
+NO_PATH = "alternate_cpg_declared_entry_without_path"
+NOT_ASSESSED = "listed entry point function(s) have no stored path to a sink: no path found, not assessed"
+
+
 def test_a_listed_function_is_an_entry_point_that_says_who_sends_its_data_and_how_sure_that_is() -> None:
     path = "src/box/inbox.cpp"
     cpg = _declared(
@@ -211,7 +215,9 @@ def test_a_listed_function_is_an_entry_point_that_says_who_sends_its_data_and_ho
         f"{path}:11": record(2, 11, "server_only", "declared_entry_point", parameter_type="const Letter&"),
         f"{path}:14": record(3, 14, "unknown", "declared_possible_entry_point", False, parameter=-1)}
     assert cpg["counts"]["declared_entry_functions"] == cpg["counts"]["entrypoints_linked"] == 4
-    assert not [gap for gap in cpg["gaps"] if "declared" in gap]
+    assert [gap for gap in cpg["gaps"] if "declared" in gap] == [
+        f"{NO_PATH}: 4 of 4 {NOT_ASSESSED}: Deliver ({path}:1), ReadSettings ({path}:7), Accept ({path}:11), "
+        f"Serialize ({path}:14)"]
 
 
 def test_wildcards_mark_a_family_but_not_in_files_no_build_compiled() -> None:
@@ -222,7 +228,8 @@ def test_wildcards_mark_a_family_but_not_in_files_no_build_compiled() -> None:
     assert set(_marked(cpg)) == {"src/box/inbox.cpp:1", "src/box/inbox.cpp:4"}
     assert [gap for gap in cpg["gaps"] if "not_compiled" in gap or "declared" in gap] == [
         "alternate_cpg_entry_functions_not_compiled: 2 function(s) with a program entry name, a route signal or a "
-        "declared entry point in files no scope's build compiled are not entry points of this graph"]
+        "declared entry point in files no scope's build compiled are not entry points of this graph",
+        f"{NO_PATH}: 2 of 2 {NOT_ASSESSED}: Deliver (src/box/inbox.cpp:1), Discard (src/box/inbox.cpp:4)"]
 
 
 def test_each_entry_without_a_function_is_a_gap_that_names_its_place_in_the_list() -> None:
@@ -236,4 +243,5 @@ def test_each_entry_without_a_function_is_a_gap_that_names_its_place_in_the_list
     assert [gap for gap in cpg["gaps"] if "declared" in gap] == [
         f"{prefix}[1]: no file with functions in the graph has such a path",
         f"{prefix}[2]: the matching files have no such function definition",
-        f"{prefix}[3]: the matching files have no such function definition"]
+        f"{prefix}[3]: the matching files have no such function definition",
+        f"{NO_PATH}: 1 of 1 {NOT_ASSESSED}: Deliver ({path}:1)"]

@@ -32,6 +32,7 @@ from ._query_work import connect_shard, read_packed
 
 if TYPE_CHECKING:  # pragma: no cover
     from appsec_review.jobs.job_code_graph_index.alternate_cpg import Candidates
+    from appsec_review.jobs.job_code_graph_index.function_identity import Definition
     from .core import RetrievalCore
 
 FORMAT = "appsec-review/graph-lookup/1"
@@ -85,6 +86,8 @@ _NODE_FIELDS = ("rank", "node_id", "node_kind", "block_kind", "language", "path"
                 "function_id", "name", "is_entrypoint", "sink_class", "resolution_tier", "has_out", "has_in")
 _NODE_COLUMNS = ", ".join(f"n.{name}" for name in _NODE_FIELDS)
 _EDGE_COLUMNS = "e.edge_id, e.edge_kind, e.resolution_tier, e.line, e.guard_set, e.relation, e.position"
+# How the index stores a reference to a closure: paths follow it, but no other reference. Lookups show the real kind.
+_CLOSURE = "REFERENCES:closure"
 _LISTED = "IN (SELECT value FROM json_each(?))"
 _LANGUAGE = "COALESCE(NULLIF(n.language, ''), 'unknown')"
 
@@ -304,8 +307,9 @@ def _fill(core: "RetrievalCore", shards: Sequence[Mapping[str, Any]], database: 
           deadline: float) -> dict[str, Any]:
     """Fill the index. The graph is staged and sorted on disk: a target may have millions of edges."""
     from appsec_review.jobs.job_code_graph_index.alternate_cpg import (
-        CPG_EDGE_KINDS, INTERPROCEDURAL_EDGE_KINDS, iter_cpg_edges, iter_cpg_records, read_cpg_settings,
+        CPG_EDGE_KINDS, is_path_edge, iter_cpg_edges, iter_cpg_records, read_cpg_settings,
     )
+    from appsec_review.jobs.job_code_graph_index.flow_direction import closure_step
 
     def check_deadline() -> None:
         core._check_deadline(deadline)
@@ -388,7 +392,7 @@ def _fill(core: "RetrievalCore", shards: Sequence[Mapping[str, Any]], database: 
                 if start is None or end is None:
                     continue
                 guards = None
-                if edge["edge_kind"] in INTERPROCEDURAL_EDGE_KINDS:
+                if is_path_edge(edge):
                     has_out[start[0]] = has_in[end[0]] = 1
                     cross_language = cross_language or start[1] != end[1]
                     dominators = [{"node_id": item.get("node_id"), "branch": item.get("branch")}
@@ -397,7 +401,8 @@ def _fill(core: "RetrievalCore", shards: Sequence[Mapping[str, Any]], database: 
                         text = json.dumps(dominators)
                         guards = _key("g", text)
                         guard_texts[guards] = text
-                rows.append([ordinal, str(edge["edge_id"]), edge["edge_kind"], start[0], end[0],
+                rows.append([ordinal, str(edge["edge_id"]), _CLOSURE if closure_step(edge) else edge["edge_kind"],
+                             start[0], end[0],
                              edge.get("resolution_tier"), edge.get("line"), guards, relation, position])
             numbers = number_guard_sets(guard_texts)
             for row in rows:
@@ -556,7 +561,10 @@ class DiskCpgView:
         self._full: dict[str, dict[str, Any]] = {}
         self._guards: dict[int, list[Any]] = {}
         self._seed_ranks: dict[str, int] = {}
-        self._interprocedural: dict[str, dict[str, list[dict[str, Any]]]] = {"forward": {}, "backward": {}}
+        # Each node with its definition, if that has several nodes, and the function it is of on a path.
+        self._definitions: dict[str, Definition | None] = {}
+        self._functions: dict[str, str] = {}
+        self._interprocedural: dict[str, dict[str, list[Mapping[str, Any]]]] = {"forward": {}, "backward": {}}
         self.nodes = _Nodes(database)
         self.max_slice_depth = int(meta["max_slice_depth"])
         self.cross_language_edge = bool(meta["cross_language_edge"])
@@ -590,9 +598,56 @@ class DiskCpgView:
             where.append("n.sink_class=?")
             values.append(sink_class)
         rows = read_packed(self._database, "n.rank, n.node_id, n.language", f"nodes n WHERE {' AND '.join(where)}", values)
-        return Candidates((node_id, found) for _rank, node_id, found in sorted(
-            (rank, node_id, str(found or "unknown")) for rank, node_id, found in rows)
-            if language is None or found == language)
+        found = {node_id: str(known or "unknown") for _rank, node_id, known in rows}
+        found = {node_id: known for node_id, known in found.items() if language is None or known == language}
+        self._load_definitions(found)
+        found.update({self.function_of(node_id): known for node_id, known in found.items()})
+        self.nodes.load(found)
+        return Candidates(sorted(found.items(), key=lambda item: self.nodes[item[0]]["rank"]))
+
+    def function_of(self, node_id: str, upcoming: Iterable[str] = ()) -> str:
+        if node_id not in self._definitions:
+            self._load_definitions(self._batch(node_id, upcoming, self._definitions))
+        return self._functions.get(node_id, node_id)
+
+    def definition_of(self, node_id: str) -> str:
+        self.function_of(node_id)
+        definition = self._definitions[node_id]
+        return definition.nodes[0] if definition else node_id
+
+    def _nodes_of(self, function: str, *, edges_out: bool) -> Sequence[str]:
+        """The nodes whose edges are those of this function (see ``_MappingCpgView._path_edges``)."""
+        definition = self._definitions[function]
+        if definition is None:
+            return (function,)
+        if edges_out and function == definition.nodes[0]:
+            return definition.nodes
+        wanted = {function, definition.nodes[0]} if edges_out else {function}
+        return [node_id for node_id in definition.nodes if self._functions[node_id] in wanted]
+
+    def _leaving(self, edge: Mapping[str, Any]) -> list[str]:
+        """The functions that this edge leaves."""
+        from appsec_review.jobs.job_code_graph_index.flow_direction import STEP_RETURN, step_class
+
+        source = self.function_of(edge["source_id"])
+        definition = self._definitions[edge["source_id"]]
+        if definition is None or not definition.instances or step_class(edge) == STEP_RETURN:
+            return [source]
+        if source != definition.nodes[0]:
+            return [source, definition.nodes[0]]
+        return [source, *(instance[0] for instance in definition.instances
+                          if any(self.nodes[node_id]["has_in"] or self.nodes[node_id]["is_entrypoint"]
+                                 for node_id in instance))]
+
+    @staticmethod
+    def _batch(node_id: str, upcoming: Iterable[str], known: Collection[str]) -> list[str]:
+        batch = {node_id: None}
+        for other in upcoming:
+            if len(batch) >= _WALK_BATCH:
+                break
+            if other not in known:
+                batch[other] = None
+        return list(batch)
 
     def slice_seeds(self, *, criterion_node_id: str | None, path: str | None, line: int | None,
                     function_name: str | None, most: int | None = None
@@ -641,7 +696,10 @@ class DiskCpgView:
 
     def _edges(self, node_ids: Sequence[str], direction: str, kinds: Sequence[str]) -> dict[str, list[dict[str, Any]]]:
         """Each node's edges in ``edge_id`` order. The nodes they lead to are kept for the walk."""
+        from appsec_review.jobs.job_code_graph_index.flow_direction import CLOSURE_KIND, CLOSURE_SUBTYPE
+
         near, far = ("source", "target") if direction == "forward" else ("target", "source")
+        kinds = [*kinds, _CLOSURE] if CLOSURE_KIND in kinds else kinds
         self.nodes.load(node_ids)
         rows = read_packed(
             self._database, f"e.seq, e.source, e.target, {_EDGE_COLUMNS}",
@@ -654,6 +712,8 @@ class DiskCpgView:
             edge = {"edge_id": edge_id, "edge_kind": kind, "source_id": self.nodes.at(source)["node_id"],
                     "target_id": self.nodes.at(target)["node_id"], "resolution_tier": tier, "line": line,
                     "guard_set": guard_set, "relation": relation, "position": position}
+            if kind == _CLOSURE:
+                edge.update(edge_kind=CLOSURE_KIND, edge_subtype=CLOSURE_SUBTYPE)
             found[edge[f"{near}_id"]].append(edge)
         return found
 
@@ -696,22 +756,87 @@ class DiskCpgView:
     def interprocedural_edges(self, node_id: str, direction: str,
                               upcoming: Iterable[str] = ()) -> Sequence[Mapping[str, Any]]:
         from appsec_review.jobs.job_code_graph_index.alternate_cpg import INTERPROCEDURAL_EDGE_KINDS
+        from appsec_review.jobs.job_code_graph_index.function_identity import between_functions
 
         known = self._interprocedural[direction]
         if node_id not in known:
-            batch = {node_id: None}
-            for other in upcoming:
-                if len(batch) >= _WALK_BATCH:
-                    break
-                if other not in known:
-                    batch[other] = None
-            found = self._edges(list(batch), direction, sorted(INTERPROCEDURAL_EDGE_KINDS))
+            batch = self._batch(node_id, upcoming, known)
+            self._load_definitions(batch)
+            forward = direction == "forward"
+            nodes = {function: self._nodes_of(function, edges_out=forward)
+                     for function in dict.fromkeys(map(self.function_of, batch))}
+            found = self._edges(list(dict.fromkeys(chain.from_iterable(nodes.values()))), direction,
+                                sorted({*INTERPROCEDURAL_EDGE_KINDS, _CLOSURE}))
             edges = [edge for part in found.values() for edge in part]
             self._load_guard_sets(edge["guard_set"] for edge in edges)
             for edge in edges:
                 edge["guard_dominators"] = [] if edge["guard_set"] is None else self._guards[edge["guard_set"]]
-            known.update(found)
+            self._mark_flow_directions([edge for edge in edges if edge["edge_kind"] == "TAINT_STEP"])
+            self._load_definitions(edge[end] for edge in edges for end in ("source_id", "target_id"))
+            for function, own in nodes.items():
+                merged: list[Mapping[str, Any]] = []
+                for edge in chain.from_iterable(map(found.__getitem__, own)):
+                    leaving = self._leaving(edge)
+                    if not forward:
+                        merged += [between_functions(edge, source, function) for source in leaving]
+                    elif function in leaving:
+                        merged.append(between_functions(edge, function, self.function_of(edge["target_id"])))
+                known[function] = sorted(merged, key=lambda edge: str(edge["edge_id"]))
         return known[node_id]
+
+    def _mark_flow_directions(self, steps: Sequence[dict[str, Any]]) -> None:
+        """Which way each data-flow step goes: as published, or for an older graph as the calls say."""
+        from appsec_review.jobs.job_code_graph_index.flow_direction import FlowCalls
+
+        unmarked = []
+        for step, record in zip(steps, self.full_edges(steps), strict=True):
+            if "flow_direction" in record:
+                step["flow_direction"] = record["flow_direction"]
+            else:
+                unmarked.append(step)
+        if not unmarked:
+            return
+        ends = [(step["source_id"], step["target_id"]) for step in unmarked]
+        self._load_definitions(end for step in ends for end in step)
+        calls = FlowCalls(ends, lambda node_id: found.nodes if (found := self._definitions[node_id]) else ())
+        self.nodes.load(calls.nodes())
+        ranks = json.dumps([self.nodes[node_id]["rank"] for node_id in calls.nodes()])
+        for source, target, tier, line in read_packed(
+                self._database, "e.source, e.target, e.resolution_tier, e.line",
+                f"edges e WHERE e.source {_LISTED} AND +e.target {_LISTED} AND e.edge_kind='CALLS'", (ranks, ranks)):
+            calls.add({"source_id": self.nodes.at(source)["node_id"], "target_id": self.nodes.at(target)["node_id"],
+                       "resolution_tier": tier, "line": line})
+        for step in unmarked:
+            step["flow_direction"] = calls.direction(step["source_id"], step["target_id"], line=int(step["line"] or 0))
+
+    def _load_definitions(self, node_ids: Iterable[str]) -> None:
+        """Find the other nodes of these nodes' functions, all of one file and name at once."""
+        from appsec_review.jobs.job_code_graph_index.function_identity import (
+            definition_key, same_definitions, shared_keys,
+        )
+
+        missing = [node_id for node_id in dict.fromkeys(node_ids) if node_id not in self._definitions]
+        self.nodes.load(missing)
+        self._definitions.update(dict.fromkeys(missing))
+        wanted = {definition_key(self.nodes[node_id]) for node_id in missing
+                  if self.nodes[node_id]["node_kind"] == "function"}
+        if not wanted:
+            return
+        # A graph can have one name in thousands of files, so the files are part of the question.
+        rows = read_packed(
+            self._database, "n.rank", "node_keys k CROSS JOIN nodes n ON n.rank = k.rank "
+            f"WHERE k.key IN ({','.join('?' * len({name for _path, name, _language in wanted}))}) "
+            f"AND n.node_kind='function' AND n.path {_LISTED}",
+            [*sorted({_key("x", name) for _path, name, _language in wanted}),
+             json.dumps(sorted({path for path, _name, _language in wanted}))])
+        self.nodes.load_ranks(row[0] for row in rows)
+        shared = shared_keys((node["node_id"], node) for node in map(self.nodes.at, sorted({row[0] for row in rows}))
+                             if definition_key(node) in wanted)
+        full = self.full_nodes(node_id for node_ids in shared for node_id in node_ids)
+        for ids in shared:
+            for definition in same_definitions(full[node_id] for node_id in ids):
+                self._definitions.update(dict.fromkeys(definition.nodes, definition))
+                self._functions.update(definition.functions())
 
     def _load_guard_sets(self, numbers: Iterable[int | None]) -> None:
         missing = {number for number in numbers if number is not None and number not in self._guards}
@@ -721,7 +846,9 @@ class DiskCpgView:
                 self._guards[number] = json.loads(guards)
 
     def has_interprocedural(self, node_id: str, direction: str) -> bool:
-        return bool(self.nodes[node_id]["has_out" if direction == "forward" else "has_in"])
+        flag = "has_out" if direction == "forward" else "has_in"
+        nodes = self._nodes_of(node_id, edges_out=direction == "forward") if node_id in self._definitions else (node_id,)
+        return any(self.nodes[node][flag] for node in nodes)
 
     def guard_dominators(self, node_ids: Sequence[str]) -> Iterator[tuple[str, Sequence[Any]]]:
         full = self.full_nodes(node_ids)

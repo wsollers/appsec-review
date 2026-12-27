@@ -4,6 +4,10 @@
   "title": "appsec-review/alternate-cpg/1",
   "description": "Universal multi-language Alternate CPG and inter-procedural CFG/dataflow synthesis fusing Tree-sitter AST/CFG, CodeQL semantic exports/SARIF, symbol declarations, framework entrypoints, and clangd across all 9 target languages (T-169).",
   "$defs": {
+    "flow_direction": {
+      "description": "Of a TAINT_STEP: into a called function, back to the calling one, either, or not known.",
+      "enum": ["call", "return", "both", "unknown"]
+    },
     "declared_entry": {
       "type": "object",
       "additionalProperties": false,
@@ -497,6 +501,9 @@
         "occurrence": {
           "type": ["string", "null"]
         },
+        "flow_direction": {
+          "$ref": "#/$defs/flow_direction"
+        },
         "evidence": {
           "$ref": "#/$defs/evidence"
         },
@@ -558,6 +565,10 @@
           "minimum": 1,
           "maximum": 16
         },
+        "path_kind": {
+          "description": "Absent on paths stored before this field existed: such a path may contain reversed steps.",
+          "enum": ["calls", "returns_first", "unproven_flow"]
+        },
         "entrypoint_linked": {
           "type": "boolean"
         },
@@ -614,8 +625,25 @@
               "target_name": {
                 "type": "string"
               },
+              "edge_source_id": {
+                "description": "The node the edge starts at, if another node of the same definition stands for the function.",
+                "type": "string",
+                "minLength": 1
+              },
+              "edge_target_id": {
+                "description": "The node the edge leads to, if another node of the same definition stands for the function.",
+                "type": "string",
+                "minLength": 1
+              },
               "edge_kind": {
                 "type": "string"
+              },
+              "edge_subtype": {
+                "description": "Only of a reference: the function defines this closure and may never run it.",
+                "const": "lambda_defined_in"
+              },
+              "flow_direction": {
+                "$ref": "#/$defs/flow_direction"
               },
               "resolution_tier": {
                 "$ref": "#/$defs/resolution_tier"
