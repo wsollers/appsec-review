@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_dependency_intelligence", "job_dossier_publication", "job_independent_review_club", "job_inference_security_review", "job_lean_finding_verification", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_security_tagging", "job_source_only_judgment", "job_target_analysis_plan"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # LLM response contracts, input verification, and 3-attempt remediation
 

@@ -4,7 +4,7 @@ kind: "task"
 subsystem: "code intelligence"
 status: "historical"
 jobs: ["job_clang_static_analysis", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_evidence_collection", "job_tree_sitter_ast"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Implementation prompt: seeded neighborhoods for the Clang, LLVM IR, AST and CPG producers
 

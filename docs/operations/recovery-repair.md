@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "testing and operations"
 status: "current"
 jobs: ["job_ci_configuration_analysis", "job_independent_review_club", "job_model_connectivity", "job_review_intake", "job_source_history_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Recovery and repair admission
 

@@ -4,7 +4,7 @@ kind: "process"
 subsystem: "testing and operations"
 status: "current"
 jobs: ["job_binary_evidence_indexing", "job_code_graph_index", "job_final_publication_gate", "job_final_report_publication", "job_independent_review_club", "job_lean_finding_verification", "job_lean_formalization", "job_poc_generation", "job_sanitizer_build", "job_source_only_judgment", "job_svf_alias_analysis", "job_target_acquisition"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Agent navigation
 

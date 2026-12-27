@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "historical"
 jobs: ["job_inference_security_review", "job_language_build", "job_poc_generation", "job_sanitizer_build", "job_test_coverage"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Judge role and proof-of-concept generation
 

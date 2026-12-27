@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Finding metrics: operator guide
 
@@ -428,7 +428,7 @@ shipment policy or PoC eligibility. Successful execution, recorded evidence use 
 finding remain different facts; judge dissent and counterevidence never become supporting proof.
 
 See the [design and implementation boundary](../architecture/triage-verifier-enhancement.md)
-and T-150 in the [registry](../TODO.md#t-150--publish-complete-protected-review-decision-products).
+and T-150 in the [registry](../TODO.md#t-150-publish-complete-protected-review-decision-products).
 
 ## 10. Inspect Independent Review Club findings and sanitized timeline
 

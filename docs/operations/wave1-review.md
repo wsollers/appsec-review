@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "testing and operations"
 status: "current"
 jobs: ["job_image_pin_verification", "job_independent_review_club", "job_owasp_control_assessment", "job_target_catalog", "job_third_party_data_sync"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Wave 1 review operations
 

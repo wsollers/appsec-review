@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_code_graph_index"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_code_graph_index — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 5 steps / 5 tasks (max workers: `2`) |
 | **Accepted Inputs** | 48 artifacts (23 required, 25 optional) from 9 upstream producer(s) |
 | **Published Datasets** | 7 datasets (2 indexed, 5 artifact-only) |
-| **Downstream Consumers** | 13 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 14 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `analysis`, `graph` / `coverage`, `list_codeql_databases`, `query_call_paths`, `query_code_graph`, `query_codeql_neighborhood`, `query_cpg_slice`, `query_dataset_inventory`, `query_observations` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -84,7 +84,7 @@ flowchart LR
     DN9["job_review_data_indexing<br/>7 artifact(s)"]:::down
     DN10["job_review_package_assembly<br/>2 artifact(s)"]:::down
     DN11["job_security_tagging<br/>5 artifact(s)"]:::down
-    DN_MORE["+1 more downstream jobs"]:::down
+    DN_MORE["+2 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -221,13 +221,13 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.accepted_inputs` | **INDEX** | `1` / `index` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L291`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L291) |
+| W0 | `load.accepted_inputs` | **INDEX** | `1` / `index` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L295`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L295) |
 
 ### Step 2: `normalize` (1 task)
 
 1. For unreused scopes with successful exports, validate bounded export documents and map rows
    against accepted source bytes and catalog classifications (`appsec-review/graph-catalog/1`
-   revision 2, classifying `send`/`sendto`/`sendmsg`/`write`/`writev` as `network_output` and
+   revision 4, classifying `send`/`sendto`/`sendmsg`/`write`/`writev` as `network_output` and
    `fwrite` as `file_write` under [T-5017](../../TODO.md)).
 2. Build call sites, sinks, entry points, flow summaries, dataflow paths, guards and ranges,
    retaining ambiguity, unresolved operands, language-specific unavailability and truncation.
@@ -236,12 +236,16 @@ flowchart LR
    `excluded_<disposition>` counts while preserving paths with a first-party source or sink (plus
    that sink site) and every function symbol as a callee boundary ([T-5016](../../TODO.md)).
    Enforce path/step/text bounds; do not promote post-dominating-only checks to guarding predicates.
+   A function over `max_neighbors_per_function` keeps every call once before any call's further possible
+   targets (`truncated_neighbors`). A flow's paths are searched shortest first, up to 4,096 paths or
+   262,144 partial paths (`path_enumeration_bound`); a flow that only returns to its own start is named
+   `flow_without_end`.
 3. Write a normalized stage with facts, symbols, relations and per-family coverage. Failed or
    absent exports skip this stage, not the later unavailable-family publication.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `normalize.scopes` | **INDEX** | `1` / `index` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L361`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L361) |
+| W1 | `normalize.scopes` | **INDEX** | `1` / `index` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L369`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L369) |
 
 ### Step 3: `crosscheck` (1 task)
 
@@ -257,11 +261,12 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `crosscheck.scopes` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `normalize.scopes` | In-process / undeclared (`T-147`) · [`job.py#L388`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L388) |
+| W2 | `crosscheck.scopes` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `normalize.scopes` | In-process / undeclared (`T-147`) · [`job.py#L396`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L396) |
 
 ### Step 4: `correlate` (1 task)
 
-1. Reuse a valid completed scope within the attempt when possible. For an unavailable export,
+1. Reuse a scope whose checkpoint and shards still verify, from this attempt or an earlier completed
+   one. For an unavailable export,
    publish no graph facts and one unavailable row per family plus a database card.
 2. Otherwise correlate tool-observation code flows against the graph; use optional priority only
    as context. Retain broken/unindexed flow reasons with a bounded diagnostic list, and apply
@@ -274,7 +279,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `correlate.scopes` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `crosscheck.scopes` | In-process / undeclared (`T-147`) · [`job.py#L497`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L497) |
+| W3 | `correlate.scopes` | **INDEX** | `1` / `index` | `load.accepted_inputs`, `crosscheck.scopes` | In-process / undeclared (`T-147`) · [`job.py#L516`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L516) |
 
 ### Step 5: `acceptance` (1 task)
 
@@ -301,8 +306,12 @@ flowchart LR
    The build verifies every accepted CFG artifact first, then assembles one source file at a time.
    Nodes, edges and the sort runs behind the published order are kept in unlinked scratch files
    under the unit directory and the temporary directory, so memory follows the compact symbol and call
-   indexes rather than the total CFG size. Scratch space is released when the step ends, including
-   after a kill. Plan disk for it: scratch, the JSONL and the shard exist at the same time.
+   indexes rather than the total CFG size. Up to four processes read the Tree-sitter shards of
+   a large target ahead of the build; the result does not depend on them. Scratch space is released when
+   the step ends, including after a kill. Plan disk for it: scratch, the JSONL and the shard exist at the
+   same time.
+   Accepted index files that `load` read in full in the same attempt are not read again to check their
+   digest, unless their device, inode, size, mtime or ctime has changed. The new shards always are.
 
 `query_cpg_slice` and `query_call_paths` read the published Alternate CPG shard through the
 authenticated database boundary. They retain producer gaps, deadlines, bounded depth/hops and
@@ -319,9 +328,16 @@ The index is staged and sorted on disk, so neither its build nor a lookup needs 
 the graph, and no graph size is refused. SQLite sorts in the temporary directory: plan space there and
 beside the index.
 
+The same step builds one file per syntax shard of `job_tree_sitter_ast`, at
+`data/indexing/cfg-lookup/<shard sha256>.v1.sqlite`, for `query_cfg_function` and
+`query_guard_dominators`. It holds the path, lines, names and node IDs that these lookups select
+functions by; the CFG still comes from the shard. A shard without a CFG has an empty file, so "no
+function" and "not indexed" stay apart. The rules above apply: here the gap means "not known", never
+"no guard".
+
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W4 | `acceptance.publish_handoff` | **SEAL** | `1` / `index` | `load.accepted_inputs`, `correlate.scopes` | In-process / undeclared (`T-147`) · [`job.py#L586`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L586) |
+| W4 | `acceptance.publish_handoff` | **SEAL** | `1` / `index` | `load.accepted_inputs`, `correlate.scopes` | In-process / undeclared (`T-147`) · [`job.py#L605`](../../../src/appsec_review/jobs/job_code_graph_index/job.py#L605) |
 
 ---
 
@@ -447,8 +463,9 @@ Known limitations still require the walk's explicit expected-cause decision.
 (up to compatible `[operational.*]` tuning), `input_identity`, and upstream `current` attempt
 bindings match. Topological `--restart-from-job` unlinks `current` on `job_code_graph_index` and
 all transitive descendants while preserving historical `attempt_<NNNN>` directories and valid
-upstream `*/current` symlinks; any rerun executes all scopes in a fresh `attempt_<NNNN>/`
-directory, seals `out/` read-only (`chmod a-w`), and atomically flips `current -> attempt_<NNNN>`.
+upstream `*/current` symlinks; any rerun runs every step in a fresh `attempt_<NNNN>/`
+directory (a scope with an unchanged identity reuses its verified shards from an earlier completed
+attempt), seals `out/` read-only (`chmod a-w`), and atomically flips `current -> attempt_<NNNN>`.
 Scope shard fingerprints bind snapshot, language/root/build unit, database/export identity/status/reasons,
 seeds, file identities, catalog/column/normalizer releases, rules/settings/tool version and all
 secondary/analyzer/observation/priority shard references. No CodeQL queries or models execute in

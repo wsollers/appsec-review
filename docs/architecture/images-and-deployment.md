@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "images and deployment"
 status: "current"
 jobs: ["job_image_pin_verification", "job_model_connectivity"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Images and deployment
 

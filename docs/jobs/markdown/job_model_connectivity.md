@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_model_connectivity"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_model_connectivity — Visual Architecture & Dataflow Dossier
@@ -121,7 +121,9 @@ flowchart LR
    availability callback is not wired.
 2. Read and hash-verify the frozen resolved configuration. Traverse registered jobs' nested
    settings for provider/model pairs; omit pending jobs. Mark a pair required when an enabled
-   job has an enabled setting. A pair shared with a disabled setting remains required.
+   job has an enabled setting. A pair shared with a disabled setting remains required. When a
+   required pair uses the provider that the refusal fallback serves, also check each model in
+   `[inference].refusal_fallback_models`; those not already required are non-required.
 3. Group all pairs by provider and call the availability callback once per provider with sorted,
    distinct model names and the configured timeout.
 4. Write `model-connectivity.json` and completion counts. Missing or non-true availability is

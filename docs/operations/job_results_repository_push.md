@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_results_repository_push"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # results_repository_push
@@ -13,9 +13,10 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 
 `job_results_repository_push` is an opt-in terminal export job (`enabled = false` in the default
 recipe) that publishes verified run reports, dossiers, SARIF, OpenVEX, and configuration provenance
-from a completed review into a dedicated private results repository under the authorized personal
-EMU account (`william-sollers_xbox/<repo>`). Any other repository owner or organization is refused
-both at configuration load and at execution time.
+from a completed review into a dedicated private results repository. The code accepts one repository
+owner only, `ALLOWED_REPOSITORY_OWNER` in
+[`settings.py`](../../src/appsec_review/jobs/job_results_repository_push/settings.py). Any other owner
+or organization is refused both at configuration load and at execution time.
 
 <!-- generated:begin job=job_results_repository_push -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
@@ -108,7 +109,7 @@ Enable per host in the untracked `APPSEC_REVIEW_EXCLUSIONS_FILE` (`data/local-ex
 ```toml
 [jobs.job_results_repository_push.settings]
 enabled = true
-repository = "william-sollers_xbox/appsec-review-run-data"
+repository = "<allowed-owner>/<results-repository>"
 branch = "main"
 destination_prefix = "runs"
 token_env = "APPSEC_XBOX_PUSH_TOKEN"

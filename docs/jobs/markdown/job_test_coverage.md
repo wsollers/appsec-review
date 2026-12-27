@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_test_coverage"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_test_coverage — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 4 steps / 4 tasks (max workers: `4`) |
 | **Accepted Inputs** | 16 artifacts (12 required, 4 optional) from 3 upstream producer(s) |
 | **Published Datasets** | 2 datasets (1 indexed, 1 artifact-only) |
-| **Downstream Consumers** | 12 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 13 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `analysis` / `coverage`, `query_dataset_inventory`, `query_engineering_signals` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -73,6 +73,7 @@ flowchart LR
     DN9["job_review_package_assembly<br/>2 artifact(s)"]:::down
     DN10["job_review_prioritization<br/>2 artifact(s)"]:::down
     DN11["job_security_tagging<br/>2 artifact(s)"]:::down
+    DN_MORE["+1 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -89,6 +90,7 @@ flowchart LR
   SEAL --> DN9
   SEAL --> DN10
   SEAL --> DN11
+  SEAL --> DN_MORE
 ```
 
 ---

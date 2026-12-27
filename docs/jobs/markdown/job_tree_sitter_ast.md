@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_tree_sitter_ast"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_tree_sitter_ast — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 4 steps / 4 tasks (max workers: `8`) |
 | **Accepted Inputs** | 13 artifacts (11 required, 2 optional) from 3 upstream producer(s) |
 | **Published Datasets** | 8 datasets (2 indexed, 6 artifact-only) |
-| **Downstream Consumers** | 16 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 17 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `analysis` / `coverage`, `find`, `query_dataset_inventory`, `query_syntax`, `search`, `trace` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -80,7 +80,7 @@ flowchart LR
     DN9["job_poc_generation<br/>4 artifact(s)"]:::down
     DN10["job_remediation_planning<br/>4 artifact(s)"]:::down
     DN11["job_review_data_indexing<br/>8 artifact(s)"]:::down
-    DN_MORE["+4 more downstream jobs"]:::down
+    DN_MORE["+5 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -212,7 +212,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.accepted_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L648`](../../../src/appsec_review/jobs/job_tree_sitter_ast/job.py#L648) |
+| W0 | `load.accepted_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L653`](../../../src/appsec_review/jobs/job_tree_sitter_ast/job.py#L653) |
 
 ### Step 2: `plan` (1 task)
 
@@ -230,7 +230,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `plan.route_scopes` | **DET** | `1` / `application` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L648`](../../../src/appsec_review/jobs/job_tree_sitter_ast/job.py#L648) |
+| W1 | `plan.route_scopes` | **DET** | `1` / `application` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L653`](../../../src/appsec_review/jobs/job_tree_sitter_ast/job.py#L653) |
 
 ### Step 3: `parse` (1 task)
 
@@ -240,8 +240,14 @@ flowchart LR
 2. Stage each bounded scope parser request (`max_nodes_per_file = 200000`,
    `max_nodes_per_scope = 5000000`) and record container execution artifacts under
    `TREE_SITTER_TOOL_IO` (`out/tree_sitter_tool_io/`).
-3. Invoke the parser container; nonzero exit, timeout, or OOM yields a failed scope carrying
-   explicit `appsec-review/tree-sitter-ast/1` schema metadata. Missing declared output, wrong
+3. Invoke the parser container. It holds every syntax node of a scope at once (about 420 MB per MB
+   of C++ source), so a scope can be within the planning limits and still not fit the container's
+   memory limit. A scope whose parser is killed for memory is halved by source bytes and parsed
+   again until each part fits or holds a single file. Each split writes a
+   `TREE_SITTER_SCOPE_SPLIT` event, the parts have their own scope ids and name the planned scope
+   in `split_from`, and `scope_count` counts the parts. Nonzero exit, timeout, or a single file
+   that does not fit yields a failed scope carrying explicit `appsec-review/tree-sitter-ast/1`
+   schema metadata and one gap per file without a syntax tree. Missing declared output, wrong
    grammar/image/lock identity, or malformed trusted structure raises an exception.
 4. Stream normalized file records into per-scope SQLite shards: `TREE_SITTER_NODE_SHARDS`
    (`out/tree_sitter_node_shards/*.sqlite`, `appsec-review/tree-sitter-normalizer/1`),
@@ -259,7 +265,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `parse.dynamic_scopes` | **DET** | `8` / `application` | `load.accepted_inputs`, `plan.route_scopes` | In-process / undeclared (`T-147`) · [`job.py#L648`](../../../src/appsec_review/jobs/job_tree_sitter_ast/job.py#L648) |
+| W2 | `parse.dynamic_scopes` | **DET** | `8` / `application` | `load.accepted_inputs`, `plan.route_scopes` | In-process / undeclared (`T-147`) · [`job.py#L653`](../../../src/appsec_review/jobs/job_tree_sitter_ast/job.py#L653) |
 
 ### Step 4: `acceptance` (1 task)
 
@@ -276,7 +282,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.accepted_inputs`, `parse.dynamic_scopes` | In-process / undeclared (`T-147`) · [`job.py#L648`](../../../src/appsec_review/jobs/job_tree_sitter_ast/job.py#L648) |
+| W3 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.accepted_inputs`, `parse.dynamic_scopes` | In-process / undeclared (`T-147`) · [`job.py#L653`](../../../src/appsec_review/jobs/job_tree_sitter_ast/job.py#L653) |
 
 ---
 
@@ -348,9 +354,11 @@ classification.
   metadata/file-byte/lane bounds, per-file/per-scope node limits (`max_nodes_per_file = 200000`,
   `max_nodes_per_scope = 5000000`), CFG bounds, parse diagnostics, and projection-specific
   limitations.
-- Tooling failure: parser failed exit/timeout/OOM. Input hash/schema/lock mismatch, source-domain
-  mixing, and missing/invalid declared parser output raise before `current` moves rather than
-  publishing gap evidence.
+- Tooling failure: `<path>: no syntax tree: container parser failed with exit <code> (<cause>)`,
+  one per missing file, where the cause is `out of memory`, `timeout` or `parser error`. Out of
+  memory appears only for a file that does not fit on its own. Input hash/schema/lock mismatch,
+  source-domain mixing, and missing/invalid declared parser output raise before `current` moves
+  rather than publishing gap evidence.
 
 Projection reasons live in `TREE_SITTER_COVERAGE` rows even when not duplicated into top-level
 reasons. Compare both surfaces; none is automatically on a walk's approved expected list.

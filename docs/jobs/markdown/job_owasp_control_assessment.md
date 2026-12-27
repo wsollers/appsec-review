@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_owasp_control_assessment"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_owasp_control_assessment — Visual Architecture & Dataflow Dossier
@@ -279,7 +279,29 @@ flowchart LR
    (`max_discovery_files = 100000`, `max_tag_records = 500000`, `max_components = 10000`,
    `max_batches = 10000`). Record discovery, ownership, language, byte, subject and excerpt
    omissions without converting missing evidence into N/A.
-3. In `characterization.classify_components`, derive roles from accepted metadata and eligible
+3. Bind each source file to components (`owasp_workbench/project_files.py`, `EvidenceResolver.path_owners`):
+   - The accepted `.vcxproj`, `.vcproj`, `.csproj`, `.vbproj` and `.fsproj` manifests are read once and checked
+     against their accepted hash; a changed manifest fails the job. Their source lists, including wildcards and
+     imported `.vcxitems`, match accepted paths exactly, or without case when only one file fits.
+   - A listed file belongs to every project that lists it. The closest folder's component also keeps it unless
+     that component's own project states all its sources (CMake, SDK-style and package manifests do not).
+   - An unlisted file belongs to every component with the closest root.
+   - A file with neither is unassessed and counted in one limitation. Unreadable manifests and entries that use
+     build macros, exclusions or unavailable shared items are counted too.
+   - A tag or index record marked `shared`, `ambiguous` or `unowned` takes the owners of its first-party source.
+     It stays rejected when the source was excluded by disposition or is not in the accepted inventory.
+4. Read each component's sources in this order: supported language, indexed subject, accepted review-priority
+   rank, path. Files left unread at `max_discovery_bytes` (per component) are counted in one limitation. An index
+   location that ends after its hash-verified source is omitted and counted; one that names other source bytes
+   fails the job, because it means mixed or altered publications.
+   - `max_evidence_per_component` is shared between the files that were read: one subject per file in that
+     order, then a second per file, until the cap is used. Omitted subjects are counted exactly.
+   - `instantiate` keeps at most `max_subjects_per_control` of the subjects its recognizer finds for a control,
+     also one per file first, in the same file order.
+   - A host with very large components can raise `max_discovery_bytes`, `max_discovery_files`,
+     `max_evidence_per_component` and `max_tag_records` in its untracked `APPSEC_REVIEW_EXCLUSIONS_FILE`, also
+     for a run that already started. Raise the first and third together: more bytes alone mostly add omissions.
+5. In `characterization.classify_components`, derive roles from accepted metadata and eligible
    routing tags. Retain ambiguity when unresolved. The handler does not pass the helper's optional
    inference callback; component classification is deterministic here.
 
@@ -369,8 +391,10 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
 
 ### Step 6: `verification` (5 tasks)
 
-1. In `verification.independent_review`, start a fresh reviewer context with original evidence
-   and obligations, not the worker's answer or transcript.
+1. In `verification.cell_01` to `verification.cell_04`, and then in `verification.independent_review`,
+   start a fresh reviewer context with original evidence and obligations, not the worker's answer or
+   transcript. Each verification cell takes the batches of the validation cell with the same number,
+   and only those that need an independent review.
 2. Resolve and validate both sets of proof obligations. A satisfied proposal requires agreeing
    independent assessment; otherwise downgrade it to `cannot_verify`.
 3. Preserve disagreements and adverse hypotheses separately. Observation state is provisional/
@@ -544,7 +568,7 @@ and the bound workbench result in `out/owasp_documents/` and `out/owasp_control_
 | Pinned abridged fixture; synthetic qualification input | Standards/input mode cannot establish customer target safety. Assessment rejects fixtures. |
 | Unresolved component purpose/trust role or applicability | Component/control routing remains uncertain. |
 | No reviewed versioned proof procedure; dynamic/runtime/manual evidence not authorized or no accepted environment-bound adapter | Control dimension unsupported, not satisfied or N/A by absence. |
-| Discovery scan/file/byte caps; ambiguous/conflicting/unresolved ownership or location; unsupported language; Python parse failure; subject/evidence bounds | Named component/file/subject population omitted, with known or explicitly unknown counts. |
+| Discovery scan/file/byte caps; ambiguous/conflicting/unresolved ownership or location (a source belongs to every accepted Visual Studio project that lists it, otherwise to every component with the closest root, and is assessed under each); unsupported language; Python parse failure; subject/evidence bounds | Named component/file/subject population omitted, with known or explicitly unknown counts. |
 | Source lines outside the subject, excerpt/character caps, structured metadata and routing-only evidence notices | The evidence establishes only its stated scope; tags/priority/graph context are not control proof. |
 | Worker failed; `batch not launched: max_batches cap; row remains accounted and unresolved` | Failed/capped batch still needs terminal rows. |
 | `worker: <status>`, `reviewer: <status>` | Missing evidence, transport, timeout, invalid answer or bounded protocol failure; inspect the retained model receipt. |
@@ -583,9 +607,12 @@ does not close it.
 Each execution runs as an atomic whole-job attempt inside a fresh
 `jobs/job_owasp_control_assessment/default/attempt_<NNNN>/` directory without salvaging partial
 batches or unit checkpoints from prior attempts. Within-attempt receipts bind mode, per-component
-semantic packages, guidance hash, model policy, result-rule/parser versions (`"2"`/`"5"`) and typed
+semantic packages, guidance hash, model policy, result-rule and parser versions and typed
 limits, revalidating every cited reference before sealing `attempt_<NNNN>` read-only (`chmod a-w`)
-and atomically flipping `current -> attempt_<NNNN>`.
+and atomically flipping `current -> attempt_<NNNN>`. The six values in the `parser_versions` table
+must equal the versions the code has, or the job stops. Model answers recorded earlier can be used
+again when that is switched on; see
+[reusing paid answers](../../operations/recovery-repair.md#reusing-paid-answers-after-a-restart).
 
 Running `--restart-from-job` on `job_owasp_control_assessment` or any upstream producer invokes
 `prepare_topological_restart`, unlinking `current` on `job_owasp_control_assessment` and its

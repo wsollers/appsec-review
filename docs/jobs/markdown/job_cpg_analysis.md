@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_cpg_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_cpg_analysis — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 3 steps / 3 tasks (max workers: `1`) |
 | **Accepted Inputs** | 18 artifacts (11 required, 7 optional) from 3 upstream producer(s) |
 | **Published Datasets** | 4 datasets (2 indexed, 2 artifact-only) |
-| **Downstream Consumers** | 12 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 13 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `observations` / `coverage`, `find`, `query_dataset_inventory` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -78,6 +78,7 @@ flowchart LR
     DN9["job_review_data_indexing<br/>4 artifact(s)"]:::down
     DN10["job_review_package_assembly<br/>2 artifact(s)"]:::down
     DN11["job_security_tagging<br/>4 artifact(s)"]:::down
+    DN_MORE["+1 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -94,6 +95,7 @@ flowchart LR
   SEAL --> DN9
   SEAL --> DN10
   SEAL --> DN11
+  SEAL --> DN_MORE
 ```
 
 ---

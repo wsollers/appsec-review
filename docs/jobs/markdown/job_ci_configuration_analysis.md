@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_ci_configuration_analysis"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 
 # job_ci_configuration_analysis — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 7 steps / 51 tasks (max workers: `8`) |
 | **Accepted Inputs** | 7 artifacts (7 required, 0 optional) from 1 upstream producer(s) |
 | **Published Datasets** | 4 datasets (2 indexed, 2 artifact-only) |
-| **Downstream Consumers** | 15 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 16 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `evidence`, `observations` / `coverage`, `query_ci_configuration`, `query_dataset_inventory`, `query_precomputed` |
 | **Bound Tools** | Container: `tool-actionlint`, `tool-checkov`, `tool-zizmor` · Internal: `ci-jenkins-structural`, `ci-schema`, `ci-teamcity-structural`, `supported_discovery_without_linter` |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -79,7 +79,7 @@ flowchart LR
     DN9["job_remediation_planning<br/>3 artifact(s)"]:::down
     DN10["job_review_data_indexing<br/>4 artifact(s)"]:::down
     DN11["job_review_package_assembly<br/>3 artifact(s)"]:::down
-    DN_MORE["+3 more downstream jobs"]:::down
+    DN_MORE["+4 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   SEAL --> DN0
