@@ -453,6 +453,8 @@ class CrossLaneTeamSemaphore(ReviewTeamSemaphore):
             cb()
 
     def is_lane_completed(self, lane: Lane | str) -> bool:
+        # Callers ask this while holding their own lock, so it never runs the listeners: two callers that
+        # both see the marker first would each wait for the other's lock. Every waiter polls anyway.
         selected = Lane(lane)
         if self._latched_completed[selected]:
             return True
@@ -462,7 +464,6 @@ class CrossLaneTeamSemaphore(ReviewTeamSemaphore):
         if is_lane_completed_on_disk(self.attempt_root, selected):
             self._latched_completed[selected] = True
             self._events[selected].set()
-            self._notify_listeners()
             return True
         return False
 
