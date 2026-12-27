@@ -643,6 +643,7 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
             indexes = [IndexIdentity(**{**shard, "gaps": tuple(shard.get("gaps", ()))})
                        for shard in raw_graph_shards]
             dispositions = job_dispositions(unit.job.config.settings)
+            declared = getattr(unit.job.config, "declared_entry_points", None)
             with SpillArea(unit.unit_root) as spill:
                 alt_cpg, alt_file_shas = build_run_alternate_cpg(
                     run_root,
@@ -654,6 +655,8 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                     dispositions=dispositions,
                     spill=spill,
                     uncompiled_files=uncompiled,
+                    declared_entries=declared.entries if declared is not None else (),
+                    target_root=unit.job.target_root,
                 )
                 alt_summary, alt_shard = publish_alternate_cpg(
                     run_root,
@@ -720,7 +723,9 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                       "semantic_edges_count": int(alt_counts["semantic_edges_count"]),
                       "syntactic_fallback_edges_count": int(alt_counts["syntactic_fallback_edges_count"]),
                       "entrypoints_linked": int(alt_counts["entrypoints_linked"]),
-                      "reachable_sink_paths_precomputed": int(alt_counts["reachable_sink_paths_precomputed"])}
+                      "reachable_sink_paths_precomputed": int(alt_counts["reachable_sink_paths_precomputed"]),
+                      **{name: int(alt_counts[name]) for name in (
+                          "declared_entry_functions", "declared_entry_functions_with_path") if name in alt_counts}}
             summary_path = unit.job.output_file(CODE_GRAPH_SUMMARY, "code-graph-summary.json")
             atomic_json(summary_path, {"schema": SCHEMA, "codeql_handoff": loaded_codeql_handoff,
                                        "catalog": loaded_catalog, "counts": counts, "families": families,

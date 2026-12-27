@@ -204,8 +204,10 @@ A name or path may have at most 8 wildcards, and one entry may match at most 500
 does to the tags is in the [collation pass](../architecture/collation-pass.md#37-entry-points-the-operator-lists),
 and what it does to reachability answers is in the
 [reachability core](../architecture/reachability-core.md#functions-that-the-operator-listed). A listed function
-that is not found is reported as a gap. A changed list makes `job_security_tagging` and everything after it run
-again; a frozen run accepts it.
+that is not found is reported as a gap. The list also gives the code graph entry points, at which its stored
+paths start ([alternate graph](code-graph-index.md#alternate-graph-context)). A changed list makes
+`job_code_graph_index`, `job_security_tagging` and everything after them run again, and no earlier job; a frozen
+run accepts it. Without a list both jobs keep their identity.
 
 Keep `stage_stall_seconds` longer than all attempts of one model call together (attempts times
 `detailed_model_seconds`). Otherwise the last call of a stage can end the stage while it is still retried.

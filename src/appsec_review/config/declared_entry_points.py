@@ -4,21 +4,23 @@ Some programs hand network messages to a class of their own that no rule can kno
 ``[declared_entry_points]`` table names those functions. It lives only in the host's untracked
 local-exclusions layer (``data/local-exclusions.toml``), never in the repository. This module is the
 strict parser and says what an entry matches. Security tagging looks each function up in the reviewed
-source (``jobs/job_security_tagging/collation.py``); the reachability core starts at the matching
+source (``jobs/job_security_tagging/collation.py``); the code graph marks it as an entry point
+(``jobs/job_code_graph_index/declared_entries.py``); the reachability core starts at the matching
 functions of a build (``reachability/declared.py``).
 """
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import PurePosixPath
 import re
 from typing import Any
 
 TABLE = "declared_entry_points"
-# The job that applies the list.
+# The jobs that apply the list. A changed list makes their accepted results, and what is built on them, stale.
 DECLARED_ENTRY_POINT_JOB = "job_security_tagging"
+DECLARED_ENTRY_POINT_GRAPH_JOB = "job_code_graph_index"
 MAX_ENTRIES = 1000
 # How many functions one entry may match.
 MAX_FAMILY = 5000
@@ -79,7 +81,8 @@ _wanted_type = lru_cache(4096)(_parameters)
 class DeclaredEntryPoint:
     """A function, or with ``*`` a family of functions, in one source file or in several.
 
-    ``parameter`` names the argument that carries the outside data, or is ``THE_OBJECT``.
+    ``parameter`` names the argument that carries the outside data, or is ``THE_OBJECT``. ``position`` is the
+    place in the operator's list, for messages; it is no part of the entry's identity.
     """
 
     path: str
@@ -88,6 +91,7 @@ class DeclaredEntryPoint:
     parameter_type: str = ""
     sender: str = "unknown"
     certain: bool = True
+    position: int = field(default=-1, compare=False)
 
     @property
     def is_family(self) -> bool:
@@ -135,7 +139,7 @@ def _wildcards_are_sound(text: str, separator: str) -> bool:
     return text.count("*") <= _MAX_WILDCARDS and not any("**" in part for part in parts)
 
 
-def _entry(value: Any, label: str) -> DeclaredEntryPoint:
+def _entry(value: Any, label: str, position: int) -> DeclaredEntryPoint:
     if not isinstance(value, Mapping):
         raise ValueError(f"{label} must be a table")
     unknown = sorted(str(key) for key in set(value) - set(ENTRY_FIELDS))
@@ -162,7 +166,7 @@ def _entry(value: Any, label: str) -> DeclaredEntryPoint:
         raise ValueError(f"{label}.sender must be one of: {', '.join(SENDERS)}")
     if not isinstance(certain, bool):
         raise ValueError(f"{label}.certain must be true or false")
-    return DeclaredEntryPoint(path, function, parameter, parameter_type, sender, certain)
+    return DeclaredEntryPoint(path, function, parameter, parameter_type, sender, certain, position)
 
 
 def _is_type(value: Any) -> bool:
@@ -182,11 +186,11 @@ def parse_declared_entry_points(value: Any) -> DeclaredEntryPoints:
     def what(entry: DeclaredEntryPoint) -> tuple[str, ...]:
         return entry.path, entry.function, str(entry.parameter), entry.parameter_type
 
-    entries = tuple(sorted((_entry(row, f"{TABLE}.entries[{number}]") for number, row in enumerate(rows)), key=what))
+    entries = tuple(sorted((_entry(row, f"{TABLE}.entries[{number}]", number) for number, row in enumerate(rows)), key=what))
     if len(set(map(what, entries))) != len(entries):
         raise ValueError(f"{TABLE}.entries repeats an entry")
     return DeclaredEntryPoints(entries)
 
 
-__all__ = ["DECLARED_ENTRY_POINT_JOB", "DeclaredEntryPoint", "DeclaredEntryPoints", "MAX_FAMILY", "SENDERS", "TABLE",
-           "THE_OBJECT", "name_regex", "parse_declared_entry_points"]
+__all__ = ["DECLARED_ENTRY_POINT_GRAPH_JOB", "DECLARED_ENTRY_POINT_JOB", "DeclaredEntryPoint", "DeclaredEntryPoints",
+           "MAX_FAMILY", "SENDERS", "TABLE", "THE_OBJECT", "name_regex", "parse_declared_entry_points"]

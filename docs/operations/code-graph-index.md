@@ -162,7 +162,18 @@ primary graph's admissibility rules (T-5098/T-5099).
   is as often editor or UI code. HTTP handlers get the mark from the tree-sitter entry point facts,
   which require server evidence in the source. Other languages keep their framework name conventions.
   `entrypoint_sources` names the evidence: `codeql_entry_point`, `syntactic_model_entry_point`,
-  `framework_route` (route signal) or `syntactic_entrypoint` (name or decorator only).
+  `framework_route` (route signal), `syntactic_entrypoint` (name or decorator only) or one of the
+  `declared_*` labels below.
+- Functions the operator lists in `[declared_entry_points]` ([job tuning](job-tuning.md)) are entry points
+  too. The label says how the entry describes them: `declared_entry_point`; `declared_local_entry_point` for
+  `sender = "local_user"`; `declared_possible_entry_point` for `certain = false`. The last two aren't remote
+  input. The node's `declared_entry_points` holds the entry's position in the list (from 0), definition
+  line, `sender`, `certain` and tainted parameter; a stored path that starts there repeats the strongest as
+  `declared_entry`. The graph uses the same name and path rules as security tagging, but marks every
+  overload that fits. It also marks a definition in a class body if the graph has the function. Lambdas and
+  constructors with an initialiser list aren't found. A function in a file no build compiled isn't marked,
+  but counted in the gap below. An entry without any function is the gap
+  `alternate_cpg_declared_entry_point_unresolved: declared_entry_points.entries[N]: <reason>`; the job goes on.
 - The `ingress` and `public_api` signals of `job_review_prioritization` count as route signals except in
   C and C++. There they mean a call such as `fgets` or `getenv`, or a declaration in a header, and make
   no entry point. They stay in the priority index. An explicit route still counts.
@@ -174,10 +185,24 @@ primary graph's admissibility rules (T-5098/T-5099).
   evidence marks. A file counts as not compiled only when every native scope that plans it has a compile
   record without it. If one of these scopes has no usable record, for example because its database
   failed, membership is unknown and the function is marked as before.
-- The stored path search starts at functions CodeQL reports as entry points, then at those with other
-  source evidence, then at name matches. It follows calls and flows forward from the start, so data a
-  reading function returns to its caller gives no path from the reading function. Interactive
-  `query_call_paths` lookups keep location order.
+- Stored paths show that a sink can be reached from the start through calls, together with the flow steps the
+  graph happens to have. They don't prove that received data reaches the sink. The search goes forward from the
+  start, so data a reading function returns to its caller gives no path from the reading function.
+- At most 2000 paths are stored (`max_precomputed_paths`, at most 5000). If all of them fit, all are stored.
+  Otherwise the room is shared out in rounds: each start function that reaches a sink gets one path before any
+  gets a second one, with one path for each pair of start function and sink. The order in each round is:
+  1. listed functions that are certain, those with a local sender last
+  2. remote input that CodeQL or the syntax facts report
+  3. other CodeQL entry points
+  4. other source evidence, including listed functions that aren't certain
+  5. name matches
+
+  Starts in folders named `tools`, `scripts`, `tests`, `examples`, `samples`, `demos` or `benchmarks` (also in
+  the singular) come after all others, and get at most a quarter of the room while the rest of the program has
+  more sinks to show. A listed, certain function keeps its place wherever it is. If the room ends within one
+  group, it is split evenly by sender, language and folder. The gaps `path_limit`, `start_path_limit`,
+  `work_limit`, `hop_limit` and `alternate_cpg_paths_not_followed` count what was left out. Interactive
+  `query_call_paths` lookups keep location order and their own limits.
 - clangd variable symbols stay non-call symbols. `REFERENCES` stays a reference; only `CALLS`
   contributes invocation reachability, and each available occurrence keeps its producer location.
   Missing occurrences, unresolved overloads and ambiguous enclosing/guard contexts are gaps.

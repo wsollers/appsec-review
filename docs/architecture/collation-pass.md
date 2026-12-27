@@ -322,7 +322,8 @@ pinned taxonomy and settings give byte-identical artifacts and shard fingerprint
 
 A program may receive network messages through a class of its own, which no general rule can recognise.
 The host lists such functions in `[declared_entry_points]` of `data/local-exclusions.toml`
-([job tuning](../operations/job-tuning.md)). Collation finds each function's definition in the named file
+([job tuning](../operations/job-tuning.md)). The code graph uses the same list for its
+[entry points](../operations/code-graph-index.md#alternate-graph-context). Collation finds each function's definition in the named file
 and gives the file `mechanism:networked-listener`, `trust:user-tainted` and `role:input-parsing` (`declared`,
 rule `declared-entry-point`, citing the definition line). The rules above then apply as usual. A function
 that is not found is the gap `collation:declared_entry_point_unresolved:<path>:<function>`.

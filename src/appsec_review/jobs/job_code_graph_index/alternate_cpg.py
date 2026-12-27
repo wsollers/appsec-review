@@ -52,6 +52,8 @@ from appsec_review.graph.correlate import (
     is_external_sarif_location,
     normalize_sarif_path,
 )
+from appsec_review.graph.contract import SourceClass
+from appsec_review.config.declared_entry_points import DeclaredEntryPoint
 from appsec_review.jobs.artifacts import TREE_SITTER_ACCEPTANCE
 from appsec_review.jobs.job_code_graph_index.build_membership import NOT_COMPILED
 from appsec_review.jobs.job_code_graph_index.cpg_spill import (
@@ -66,6 +68,28 @@ from appsec_review.jobs.job_code_graph_index.cpg_spill import (
     encode_record,
     no_reader_processes,
     read_in_processes,
+)
+from appsec_review.jobs.job_code_graph_index.declared_entries import (
+    DECLARED_LOCAL_SOURCE,
+    DECLARED_SOURCE,
+    DECLARED_SOURCES,
+    MAX_ENTRIES_PER_NODE,
+    DeclaredResolver,
+    declared_record,
+    declared_strength,
+)
+from appsec_review.jobs.job_code_graph_index.path_selection import (
+    FIRST_SUPPORT_RANK,
+    MAX_CALLS,
+    MAX_FOLDERS,
+    NO_SINK,
+    GroupedEdges,
+    PathGraph,
+    StartFunction,
+    edge_mark,
+    is_support_code,
+    select_paths,
+    sink_distances,
 )
 from appsec_review.observability.spans import PhaseSequence, operation_phase
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
@@ -89,17 +113,18 @@ from appsec_review.retrieval.model import (
     normalize_relative_path,
     sanitize_producer_data,
 )
+from appsec_review.retrieval.source_resolution import read_source_bytes, source_native
 from appsec_review.storage import atomic_json, file_sha256
 
 ALTERNATE_CPG_SCHEMA = "appsec-review/alternate-cpg/1"
 MAX_PATH_STATES = 1024
 MAX_PATH_FRONTIER = 1024
 MAX_TRAVERSAL_EDGES = 16384
-# A build-time search that exceeds the budget above goes on in groups of starts, each with that budget.
-PATH_GROUP_STARTS = 16
-MAX_WIDE_PATH_STATES = 262_144
+# In total, for the further sinks of all start functions when a build has to choose its stored paths.
+MAX_WIDE_PATH_STATES = 1_048_576
 MAX_WIDE_TRAVERSAL_EDGES = 4_194_304
-_PATH_BUDGET_CUTS = frozenset({"work_limit", "frontier_limit", "edge_work_limit"})
+DEFAULT_STORED_PATHS = 2000
+MAX_STORED_PATHS = 5000
 
 SUPPORTED_LANGUAGES: tuple[str, ...] = (
     "cpp",
@@ -501,7 +526,7 @@ _ENTRYPOINT_PATH_RE = re.compile(
 class AlternateCpgSettings:
     enabled: bool = True
     max_hops: int = 10
-    max_precomputed_paths: int = 200
+    max_precomputed_paths: int = DEFAULT_STORED_PATHS
     max_slice_depth: int = 8
 
     @classmethod
@@ -523,9 +548,10 @@ class AlternateCpgSettings:
         max_hops = raw.get("max_hops", 10)
         if isinstance(max_hops, bool) or not isinstance(max_hops, int) or not 1 <= max_hops <= 16:
             raise ValueError("alternate_cpg.max_hops must be an integer between 1 and 16")
-        max_paths = raw.get("max_precomputed_paths", 200)
-        if isinstance(max_paths, bool) or not isinstance(max_paths, int) or not 1 <= max_paths <= 2000:
-            raise ValueError("alternate_cpg.max_precomputed_paths must be an integer between 1 and 2000")
+        max_paths = raw.get("max_precomputed_paths", DEFAULT_STORED_PATHS)
+        if isinstance(max_paths, bool) or not isinstance(max_paths, int) or not 1 <= max_paths <= MAX_STORED_PATHS:
+            raise ValueError("alternate_cpg.max_precomputed_paths must be an integer between 1 and "
+                             f"{MAX_STORED_PATHS}")
         max_slice = raw.get("max_slice_depth", 8)
         if isinstance(max_slice, bool) or not isinstance(max_slice, int) or not 1 <= max_slice <= 16:
             raise ValueError("alternate_cpg.max_slice_depth must be an integer between 1 and 16")
@@ -1306,11 +1332,14 @@ def synthesize_alternate_cpg(
     dispositions: SourceDispositions | None = None,
     spill: SpillArea | None = None,
     uncompiled_files: Collection[str] = frozenset(),
+    declared_entries: Sequence[DeclaredEntryPoint] = (),
+    read_declared_source: Callable[[str], bytes] | None = None,
 ) -> dict[str, Any]:
     """Build the universal Alternate CPG across all 9 target languages.
 
     A C or C++ function in one of ``uncompiled_files`` (see ``build_membership.uncompiled_files``) is kept,
-    but neither its name nor a route signal makes it an entry point.
+    but neither its name nor a route signal makes it an entry point, and neither does an entry of the
+    operator's list. ``declared_entries`` is that list; ``read_declared_source`` returns the bytes of a source file.
 
     With ``spill`` the graph is kept in scratch files and ``nodes``/``edges`` of the result are
     read-only sequences over them, valid while the scratch directory exists. Each source file must
@@ -3453,10 +3482,39 @@ def synthesize_alternate_cpg(
                 location=route_loc,
             )
 
+    declared_functions: set[tuple[str, int]] = set()
+    if declared_entries:
+        assert read_declared_source is not None
+        resolver = DeclaredResolver(declared_entries, read_declared_source)
+        named: dict[str, dict[str, list[str]]] = {
+            path: {} for path in resolver.choose_files({path for path, _name in fns_by_path_name if _first_party(path)})}
+        for (path, name), ids in fns_by_path_name.items():
+            if path in named and (functions := [fid for fid in ids if fid in fn_lines]):
+                named[path][name] = functions
+        for found in resolver.definitions(named, fn_lines, lambda fid: str(nodes_by_id[fid]["qualified_name"])):
+            _release()
+            if found.path in uncompiled_files and nodes_by_id[found.node_ids[0]]["language"] == "cpp":
+                if uncompiled_entries.isdisjoint(found.node_ids):
+                    uncompiled_entries.add(found.node_ids[0])
+                continue
+            declared_functions.add((found.path, found.line))
+            record = declared_record(declared_entries[found.entry], found.path, found.line)
+            for fid in found.node_ids:
+                fn_n = nodes_by_id[fid]
+                records = sorted([*fn_n.get("declared_entry_points", ()), record], key=declared_strength)
+                fn_n["is_entrypoint"] = True
+                fn_n["declared_entry_points"] = records[:MAX_ENTRIES_PER_NODE]
+                fn_n["entrypoint_sources"] = sorted(
+                    {*fn_n["entrypoint_sources"]}.difference(DECLARED_SOURCES) | {records[0]["source"]})
+        for gap in resolver.gaps():
+            gaps.append(gap)
+        del named, resolver
+
     uncompiled_count = sum(not nodes_by_id[fid]["is_entrypoint"] for fid in uncompiled_entries)
     if uncompiled_count:
         gaps.append(f"alternate_cpg_entry_functions_not_compiled: {uncompiled_count} function(s) with a program entry "
-                    "name or a route signal in files no scope's build compiled are not entry points of this graph")
+                    "name, a route signal or a declared entry point in files no scope's build compiled are not entry "
+                    "points of this graph")
 
     for fid in list(nodes_by_id):
         _release()
@@ -3493,6 +3551,7 @@ def synthesize_alternate_cpg(
                 "producers": list(fn_n["producers"]),
                 "location": fn_ep_loc,
                 "evidence": list(fn_n.get("evidence", ())),
+                **({"declared_entry_points": fn_n["declared_entry_points"]} if "declared_entry_points" in fn_n else {}),
             }
             _add_edge(
                 edge_kind="ENTRYPOINT_TO_FN",
@@ -3880,6 +3939,10 @@ def synthesize_alternate_cpg(
         "syntactic_fallback_edges_count": syntactic_edges,
         "entrypoints_linked": entrypoints_linked,
         "reachable_sink_paths_precomputed": len(precomputed_paths),
+        **({"declared_entry_functions": len(declared_functions),
+            "declared_entry_functions_with_path": len({
+                (path["declared_entry"]["path"], path["declared_entry"]["line"])
+                for path in precomputed_paths if "declared_entry" in path})} if declared_entries else {}),
     }
     cpg_base["resolution_breakdown"] = resolution_breakdown
     return cpg_base
@@ -3945,10 +4008,29 @@ class Candidates(dict[str, str]):
         return list(itertools.islice(self, count))
 
 
-def _entry_evidence_rank(node: Mapping[str, Any]) -> int:
-    """0 for an entry point CodeQL reports, 1 for other source evidence, 2 for a name match alone."""
+def _remote_function(node: Mapping[str, Any]) -> str | None:
+    """The function that an entry point fact with the source class ``remote`` belongs to."""
+    if node["node_kind"] == "entrypoint" and any(
+            isinstance(ev, Mapping) and (ev.get("result") or {}).get("source_class") == SourceClass.REMOTE
+            for ev in node.get("evidence") or ()):
+        return node.get("function_id")
+    return None
+
+
+def _entry_evidence_rank(node: Mapping[str, Any], remote: bool = False) -> int:
+    """The order in which the starts of stored paths count.
+
+    0 and 1 are functions the operator listed, 2 receives remote input as a tool reports, 3 is another entry point
+    of CodeQL, 4 has other source evidence, 5 only a name match. From ``FIRST_SUPPORT_RANK`` on come those of tools,
+    scripts and tests that are not listed.
+    """
     sources = {*(node.get("entrypoint_sources") or ())} - {"syntactic_entrypoint"}
-    return 0 if "codeql_entry_point" in sources else 1 if sources else 2
+    if DECLARED_SOURCE in sources:
+        return 0
+    if DECLARED_LOCAL_SOURCE in sources:
+        return 1
+    rank = 2 if remote else 3 if "codeql_entry_point" in sources else 4 if sources else 5
+    return rank + is_support_code(str(node.get("path") or "")) * (FIRST_SUPPORT_RANK - 2)
 
 
 class _MappingCpgView:
@@ -3965,7 +4047,9 @@ class _MappingCpgView:
     def __init__(self, cpg: Mapping[str, Any], check_deadline: Callable[[], None] | None = None) -> None:
         self.nodes: Mapping[str, Mapping[str, Any]] = {
             str(n["node_id"]): n for n in cpg.get("nodes", ()) if isinstance(n, Mapping)}
-        self._entry_ranks = {nid: _entry_evidence_rank(n) for nid, n in self.nodes.items() if n.get("is_entrypoint")}
+        remote = {_remote_function(n) for n in self.nodes.values()}
+        self._entry_ranks = {nid: _entry_evidence_rank(n, nid in remote) for nid, n in self.nodes.items()
+                             if n.get("is_entrypoint")}
         self._order = sorted(self.nodes, key=lambda nid: _location_order(nid, self.nodes[nid]))
         self._rank = {nid: rank for rank, nid in enumerate(self._order)}
         self._cpg_edges = cpg.get("edges", ())
@@ -3973,6 +4057,20 @@ class _MappingCpgView:
         self._interprocedural: dict[str, dict[str, list[Mapping[str, Any]]]] | None = None
         self._cross_language = False
         self.max_slice_depth = int(cpg.get("max_slice_depth", 16))
+
+    def path_graph(self) -> tuple[PathGraph, Sequence[str], Callable[[int], Mapping[str, Any]]]:
+        """The edges of paths as arrays, the node ID of each position, and the record of each edge."""
+        ids = list(self.nodes)
+        positions = {nid: position for position, nid in enumerate(ids)}
+        records = []
+        sources, targets, marks = array("I"), array("I"), array("B")
+        for source, target, edge in self._edges(INTERPROCEDURAL_EDGE_KINDS):
+            records.append(edge)
+            sources.append(positions[source])
+            targets.append(positions[target])
+            marks.append(_edge_mark(edge, self.nodes[target]))
+        return (PathGraph(len(ids), sources, targets, marks, GroupedEdges(sources, len(ids)),
+                          GroupedEdges(targets, len(ids))), ids, records.__getitem__)
 
     def rank(self, node_id: str) -> int:
         return self._rank[node_id]
@@ -3992,6 +4090,10 @@ class _MappingCpgView:
             source, target = str(edge.get("source_id") or ""), str(edge.get("target_id") or "")
             if source in self.nodes and target in self.nodes:
                 yield source, target, edge
+
+    def entry_rank(self, node_id: str) -> int:
+        rank = self._entry_ranks.get(node_id)
+        return _entry_evidence_rank(self.nodes[node_id]) if rank is None else rank
 
     def candidates(self, query: str | None, kinds: Collection[str], *, entrypoint_only: bool = False,
                    sink_class: str | None = None, language: str | None = None) -> Candidates:
@@ -4081,7 +4183,8 @@ class _PathNode:
     """The few fields path search reads of a node, readable like the node record itself."""
 
     __slots__ = (
-        "is_entrypoint", "language", "name", "node_kind", "path", "position", "sink_class", "start_line",
+        "declared_entry_points", "is_entrypoint", "language", "name", "node_kind", "path", "position", "sink_class",
+        "start_line",
     )
 
     def __init__(self, node: Mapping[str, Any], position: int) -> None:
@@ -4093,6 +4196,8 @@ class _PathNode:
         self.start_line = node["start_line"]
         self.is_entrypoint = node["is_entrypoint"]
         self.sink_class = node.get("sink_class")
+        if "declared_entry_points" in node:
+            self.declared_entry_points = node["declared_entry_points"]
 
     def __getitem__(self, key: str) -> Any:
         return getattr(self, key)
@@ -4101,32 +4206,27 @@ class _PathNode:
         return getattr(self, key, default)
 
 
+def _edge_mark(edge: Mapping[str, Any], target: Any) -> int:
+    return edge_mark(_TIER_RANK.get(str(edge.get("resolution_tier")), 9),
+                     free=edge["edge_kind"] == "FN_TO_SINK" and target["node_kind"] == "sink")
+
+
 class _SpilledAdjacency:
     """``node id -> interprocedural edges`` in edge order; edge records are read when asked for."""
 
-    def __init__(self, nodes: Mapping[str, _PathNode], ends: array[int], handles: array[int],
-                 read: Callable[[int], dict[str, Any]]) -> None:
-        self._nodes, self._read = nodes, read
-        self._starts = array("Q", bytes(8 * (len(nodes) + 1)))
-        for end in ends:
-            self._starts[end + 1] += 1
-        for position in range(len(nodes)):
-            self._starts[position + 1] += self._starts[position]
-        self._handles = array("Q", bytes(8 * len(handles)))
-        cursor = array("Q", self._starts)
-        for end, handle in zip(ends, handles, strict=True):
-            self._handles[cursor[end]] = handle
-            cursor[end] += 1
+    def __init__(self, nodes: Mapping[str, _PathNode], grouped: GroupedEdges, read: Callable[[int], dict[str, Any]]
+                 ) -> None:
+        self._nodes, self._grouped, self._read = nodes, grouped, read
 
-    def _range(self, node_id: str) -> range:
+    def _numbers(self, node_id: str) -> Sequence[int]:
         node = self._nodes.get(node_id)
-        return range(0) if node is None else range(self._starts[node.position], self._starts[node.position + 1])
+        return () if node is None else self._grouped.at(node.position)
 
     def __contains__(self, node_id: str) -> bool:
-        return len(self._range(node_id)) > 0
+        return len(self._numbers(node_id)) > 0
 
     def get(self, node_id: str, default: Any = None) -> Any:
-        return [self._read(self._handles[slot]) for slot in self._range(node_id)] or default
+        return [self._read(number) for number in self._numbers(node_id)] or default
 
 
 class _SpilledCpgView(_MappingCpgView):
@@ -4139,15 +4239,20 @@ class _SpilledCpgView(_MappingCpgView):
     def __init__(self, nodes: SortedRecords, edges: SortedRecords, tiers: dict[str, int]) -> None:
         self.nodes: dict[str, _PathNode] = {}
         self._entry_ranks = {}
+        remote = set()
         for node_id, _handle, raw in nodes.raw_items():
             if not node_id.startswith("cpg:blk:"):
                 node = decode_record(raw)
                 self.nodes[node_id] = _PathNode(node, len(self.nodes))
                 if node["is_entrypoint"]:
                     self._entry_ranks[node_id] = _entry_evidence_rank(node)
+                    remote.add(_remote_function(node))
+        for node_id in remote & self._entry_ranks.keys():
+            rank = self._entry_ranks[node_id]
+            self._entry_ranks[node_id] = (2 if 2 < rank < FIRST_SUPPORT_RANK
+                                          else min(rank, FIRST_SUPPORT_RANK))
         self._order = sorted(self.nodes, key=lambda nid: _location_order(nid, self.nodes[nid]))
-        ends = array("I"), array("I")
-        handles = array("Q")
+        sources, targets, marks, handles = array("I"), array("I"), array("B"), array("Q")
         self._cross_language = False
         for _edge_id, handle, raw in edges.raw_items():
             edge = decode_record(raw)
@@ -4156,12 +4261,20 @@ class _SpilledCpgView(_MappingCpgView):
                 continue
             source, target = self.nodes.get(edge["source_id"]), self.nodes.get(edge["target_id"])
             if source is not None and target is not None:
-                ends[0].append(source.position)
-                ends[1].append(target.position)
+                sources.append(source.position)
+                targets.append(target.position)
+                marks.append(_edge_mark(edge, target))
                 handles.append(handle)
                 self._cross_language |= source.language != target.language
-        self._adjacent = {direction: _SpilledAdjacency(self.nodes, end, handles, edges.read)
-                          for direction, end in zip(("forward", "backward"), ends, strict=True)}
+        self._read_edge = lambda number: edges.read(handles[number])
+        count = len(self.nodes)
+        self._path_graph = PathGraph(count, sources, targets, marks, GroupedEdges(sources, count),
+                                     GroupedEdges(targets, count))
+        self._adjacent = {"forward": _SpilledAdjacency(self.nodes, self._path_graph.forward, self._read_edge),
+                          "backward": _SpilledAdjacency(self.nodes, self._path_graph.backward, self._read_edge)}
+
+    def path_graph(self) -> tuple[PathGraph, Sequence[str], Callable[[int], Mapping[str, Any]]]:
+        return self._path_graph, list(self.nodes), self._read_edge
 
     @property
     def cross_language_edge(self) -> bool:
@@ -4387,83 +4500,75 @@ def interprocedural_path_chains(
     return finish(results)
 
 
-def widen_path_chains(
-    view: Any,
-    chains: list[PathChain],
-    *,
-    entrypoint_only: bool,
-    max_hops: int,
-    max_paths: int,
-    stats: dict[str, Any],
-    dispositions: SourceDispositions | None = None,
-) -> list[PathChain]:
-    """Add paths to an all-program search that ran out of its state, edge or queue budget.
+def _start_functions(view: Any, starts: Candidates, distance: bytearray, positions: Mapping[str, int]
+                     ) -> list[StartFunction]:
+    """The starts that reach a sink, one per definition: tools can report one function as several nodes."""
+    nodes_of: dict[tuple[Any, ...], list[str]] = defaultdict(list)
+    for nid, language in starts.items():
+        if distance[positions[nid]] == NO_SINK:
+            continue
+        node = view.nodes[nid]
+        declared = node.get("declared_entry_points")
+        nodes_of[(node["path"], declared[0]["line"]) if declared else
+                 (node["path"], node["start_line"], _simple_symbol(node["name"]) or node["name"], language)].append(nid)
+    found = []
+    for (path, *_rest), node_ids in nodes_of.items():
+        best = min(node_ids, key=lambda nid: view.entry_rank(nid))
+        declared = view.nodes[best].get("declared_entry_points")
+        found.append(StartFunction(
+            tuple(positions[nid] for nid in node_ids), view.entry_rank(best),
+            (declared[0]["sender"] if declared else "", starts[best], *str(path).split("/")[:MAX_FOLDERS])))
+    return found
 
-    One budget shared by every start is spent on the starts alone in a large program. Each language
-    whose search was cut is searched again in small groups of starts, each group with that budget, up
-    to a total. The groups are spread over the program, and each gives one path in turn. ``chains``
-    is what the first search found; it is kept, and a search inside its budget is returned as it is.
+
+def choose_path_chains(view: Any, chains: list[PathChain], *, entrypoint_only: bool, max_hops: int, max_paths: int,
+                       stats: dict[str, Any]) -> list[PathChain]:
+    """The stored paths of a program that one search does not cover (``path_selection``).
+
+    ``chains`` is what that search found. If it found everything it is returned as it is; otherwise it only fills
+    room that is left when each start function has a path to each sink it reaches.
     """
-    if len(chains) >= max_paths or not stats["cuts"].keys() & _PATH_BUDGET_CUTS:
+    if not stats["cuts"].keys() - {"hop_limit"}:
         return chains
     starts = view.candidates(None, {"function"}, entrypoint_only=entrypoint_only)
     targets = view.candidates(None, {"sink"})
-    languages: list[str | None] = [None]
-    if not view.cross_language_edge and "unknown" not in starts.languages():
-        languages = sorted((starts.languages().keys() & targets.languages().keys()) - {"unknown"}) or [None]
-    cuts: Counter[str] = Counter()
-    wide: list[str | None] = []
-    for language in languages:
-        own: dict[str, Any] = stats
-        if len(languages) > 1:
-            own = {}
-            interprocedural_path_chains(
-                view, source=None, sink=None, sink_class=None, entrypoint_only=entrypoint_only, language=language,
-                max_hops=max_hops, max_paths=max_paths, stats=own, dispositions=dispositions)
-        if own["cuts"].keys() & _PATH_BUDGET_CUTS:
-            wide.append(language)
-        else:
-            cuts.update(own["cuts"])
+    graph, ids, edge_at = view.path_graph()
+    positions = dict(zip(ids, range(len(ids)), strict=True))
+    sinks = [positions[nid] for nid in targets]
+    distance = sink_distances(graph, sinks)
+    chosen = select_paths(graph, _start_functions(view, starts, distance, positions), sinks, distance,
+                          max_hops=max_hops, max_paths=max_paths, states=MAX_WIDE_PATH_STATES,
+                          states_each=MAX_PATH_STATES, edges=MAX_WIDE_TRAVERSAL_EDGES)
+    results: list[PathChain] = []
+    for path in chosen.paths:
+        edges = tuple(edge_at(number) for number in path.edges)
+        results.append((tuple(ids[position] for position in path.positions), edges,
+                        tuple(str(edge["edge_id"]) for edge in edges)))
+    seen = {signature for _nodes, _edges, signature in results}
+    results += [chain for chain in chains if chain[2] not in seen][:max_paths - len(results)]
 
-    results = list(chains)
-    seen = {signature for _nodes, _edges, signature in chains}
-    unfollowed: list[str] = []
-    for index, language in enumerate(wide):
-        own_starts, own_targets = starts, targets
-        if language is not None:
-            own_starts, own_targets = (
-                Candidates((nid, value) for nid, value in candidates.items() if value == language)
-                for candidates in (starts, targets))
-        seeds = [nid for nid in own_starts if view.has_interprocedural(nid, "forward")]
-        if not seeds:
-            unfollowed.append(f"alternate_cpg_paths_not_followed: {language or 'all languages'}: "
-                              f"no call or flow edge leaves any of {len(own_starts)} start functions")
-            continue
-        room = -(-(max_paths - len(results)) // (len(wide) - index))
-        states = stats["visited_states"] + MAX_WIDE_PATH_STATES // len(wide)
-        edges = stats["inspected_edges"] + MAX_WIDE_TRAVERSAL_EDGES // len(wide)
-        group_count = -(-len(seeds) // PATH_GROUP_STARTS)
-        found: list[list[PathChain]] = []
-        steps: dict[str, list[Mapping[str, Any]]] = {}
-        for group in range(group_count):
-            spent = stats["visited_states"] >= states or stats["inspected_edges"] >= edges
-            if spent or len(found) >= room:
-                cuts["frontier_limit" if spent else "path_limit"] += sum(
-                    len(range(rest, len(seeds), group_count)) for rest in range(group, group_count))
-                break
-            if len(steps) > MAX_PATH_STATES:
-                steps.clear()
-            paths = _search_paths(
-                view, seeds[group::group_count], "forward", starts=own_starts, targets=own_targets, max_hops=max_hops,
-                max_paths=room, steps=steps, seen_signatures=seen, stats=stats, cuts=cuts,
-                check_deadline=None, dispositions=dispositions)
-            if paths:
-                found.append(paths)
-        in_turn = [path for turn in itertools.zip_longest(*found) for path in turn if path is not None]
-        results.extend(in_turn[:room])
-        if len(in_turn) > room:
-            cuts["path_limit"] += len(in_turn) - room
-    stats.update(cuts=dict(cuts), truncated=bool(cuts or unfollowed), gaps=[*_path_gaps(cuts), *unfollowed])
+    languages = starts.languages()
+    reaching = {starts[nid] for nid in starts if view.has_interprocedural(nid, "forward")}
+    if view.cross_language_edge:
+        silent = [] if reaching else [("all languages", len(starts))]
+    else:
+        silent = [(language, languages[language])
+                  for language in sorted((languages.keys() & targets.languages().keys()) - reaching)]
+    texts = {
+        "start_path_limit": (chosen.unstored, "reach a sink but have no stored path, because at most "
+                                              f"{max_paths} paths are stored"),
+        "path_limit": (chosen.partly_stored, "reach further sinks without a stored path to them, because at most "
+                                             f"{max_paths} paths are stored"),
+        "work_limit": (chosen.stopped, "may reach further sinks, but the search for those stopped at its work limit"),
+        "hop_limit": (chosen.too_far, f"reach a sink only through more than {min(max_hops, MAX_CALLS)} calls"),
+    }
+    cuts = {kind: count for kind, (count, _text) in texts.items() if count}
+    gaps = [f"alternate_cpg_{kind}: {count} start function(s) {texts[kind][1]}" for kind, count in sorted(cuts.items())]
+    gaps += [f"alternate_cpg_paths_not_followed: {language}: no call or flow edge leaves any of {count} start functions"
+             for language, count in silent]
+    stats.update(visited_states=stats["visited_states"] + chosen.visited,
+                 inspected_edges=stats["inspected_edges"] + chosen.inspected,
+                 cuts=cuts, truncated=bool(gaps), gaps=gaps)
     return results
 
 
@@ -4528,6 +4633,7 @@ def interprocedural_path_record(nodes: Mapping[str, Mapping[str, Any]], node_cha
         "guard_dominators": doms_out,
         "hops": hops_out,
         "exact": all(bool(edge.get("exact")) for edge in edge_chain),
+        **({"declared_entry": start_node["declared_entry_points"][0]} if start_node.get("declared_entry_points") else {}),
     }
 
 
@@ -4549,9 +4655,9 @@ def find_interprocedural_paths(
 ) -> list[dict[str, Any]]:
     """Deterministic, cycle-safe bounded inter-procedural call+dataflow path finder.
 
-    ``wide`` lets a search without a source or sink that exceeded its budget continue in groups of
-    starts (:func:`widen_path_chains`), and takes starts with source evidence before those known by
-    name only. Interactive lookups keep the single budget and location order.
+    ``wide`` is the search for the stored paths of a build, without a source or sink. When it does not
+    find everything within its budget, :func:`choose_path_chains` gives each start function its part.
+    Interactive lookups keep the single budget and location order.
     """
     if view is None:
         view = _MappingCpgView(cpg, check_deadline)
@@ -4564,8 +4670,8 @@ def find_interprocedural_paths(
         language=language, max_hops=max_hops, max_paths=max_paths, stats=stats,
         check_deadline=check_deadline, dispositions=dispositions)
     if wide:
-        chains = widen_path_chains(view, chains, entrypoint_only=entrypoint_only, max_hops=max_hops,
-                                   max_paths=max_paths, stats=stats, dispositions=dispositions)
+        chains = choose_path_chains(view, chains, entrypoint_only=entrypoint_only, max_hops=max_hops,
+                                    max_paths=max_paths, stats=stats)
     return [interprocedural_path_record(view.nodes, *chain) for chain in chains]
 
 
@@ -5345,6 +5451,8 @@ def build_run_alternate_cpg(
     dispositions: SourceDispositions | None = None,
     spill: SpillArea | None = None,
     uncompiled_files: Collection[str] = frozenset(),
+    declared_entries: Sequence[DeclaredEntryPoint] = (),
+    target_root: Path | None = None,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """Harvest accepted shards from a run and synthesize the universal Alternate CPG.
 
@@ -5374,6 +5482,7 @@ def build_run_alternate_cpg(
     ]
     gaps: list[str] = []
     file_shas: dict[str, str] = {}
+    sources: dict[str, Mapping[str, Any]] = {}
     input_file = None if spill is None else spill.file()
     symbol_decls, clangd_syms, clangd_rels, sarif_obs, routes, cql_facts, cql_rels = (
         [] if input_file is None else LoggedList(input_file) for _ in range(7)
@@ -5413,6 +5522,8 @@ def build_run_alternate_cpg(
                     loc.get("path") or sf.get("name"),
                     loc.get("file_sha256") or (sf.get("payload") or {}).get("sha256"),
                 )
+                if declared_entries and loc.get("path") and loc.get("file_sha256"):
+                    sources[_safe_rel_path(loc["path"])] = loc
             symbol_decls.extend(_located_entities(cat_set, kinds=("symbol",)))
 
         if clangd_shards:
@@ -5455,6 +5566,16 @@ def build_run_alternate_cpg(
         for row in rows:
             loc = row.get("location") or {}
             _record_verified_sha(loc.get("path"), loc.get("file_sha256"))
+            if declared_entries and loc.get("path") and loc.get("file_sha256"):
+                sources.setdefault(_safe_rel_path(loc["path"]), loc)
+
+    def _read_source(path: str) -> bytes:
+        if target_root is None:
+            raise ValueError("the job has no target root")
+        loc = sources[path]
+        return read_source_bytes(run_root, target_root, target_snapshot=target_snapshot, path=loc["path"],
+                                 sha256=loc["file_sha256"], native=source_native(loc.get("producer_location") or {}))
+
     def _recorded_files(files: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
         # Each pass over the files parses them again, so identities are recorded on the way to synthesis.
         for file in files:
@@ -5486,6 +5607,8 @@ def build_run_alternate_cpg(
             dispositions=dispositions,
             spill=spill,
             uncompiled_files=uncompiled_files,
+            declared_entries=declared_entries,
+            read_declared_source=_read_source,
         )
     if input_file is not None:
         input_file.close()
