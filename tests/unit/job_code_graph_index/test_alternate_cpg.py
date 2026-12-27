@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import json
+import os
+import sqlite3
+import sys
+import time
+from contextlib import contextmanager
 from dataclasses import asdict, replace
+from functools import partial
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1836,6 +1842,105 @@ def test_spilled_build_publishes_the_same_bytes_as_the_in_memory_build(tmp_path:
     assert published[0] == published[1]
 
 
+def _graph_with_large_records() -> dict[str, Any]:
+    """A graph whose nodes and edges include records the index must shorten, in identity order."""
+    graph = synthesize_alternate_cpg(**_contradicted_calls(12, 3), target_snapshot=SNAPSHOT)
+    nodes, edges = list(graph["nodes"]), list(graph["edges"])
+    nodes[1] = {**nodes[1], "note": "n" * 9000}
+    nodes[4] = {**nodes[4], "note": {f"key {index}": 'quote " \\ \u00e9 \0' for index in range(300, 0, -1)}}
+    edges[2] = {**edges[2], "note": "e" * 9000}
+    edges[8] = {**edges[8], "note": {f"key {index}": "\U0001f600" * 3 for index in range(300, 0, -1)}}
+    edges[5] = {**edges[5], "target_id": "node:unknown"}
+    # Groups of several edges between two nodes: a few that differ, and more than the index keeps of a list.
+    for original, copies, changes in (
+        (edges[4], 3, [{"resolution_tier": "other"}, {"resolution_tier": "codeql_semantic", "path": "unknown"},
+                       {"evidence": [{"confidence": 0.25}, {"confidence": True}]}]),
+        (edges[6], 3, [{}, {"disputed": True}]),
+        (edges[7], 600, [{"exact": False}, {}]),
+    ):
+        for index in range(copies):
+            edge_id = f"{original['edge_id'][:-6]}{index:06x}"
+            edges.append({**original, **changes[index % len(changes)], "edge_id": edge_id})
+    return {**graph, "nodes": nodes, "edges": sorted(edges, key=lambda edge: edge["edge_id"])}
+
+
+def _published(root: Path, graph: dict[str, Any], *, spilled: bool, shas: dict[str, str] | None = None) -> dict[Any, bytes]:
+    from appsec_review.jobs.job_code_graph_index.cpg_spill import BucketSpill, SortedRecords, SpillArea
+
+    unit = root / "data/unit"
+    unit.mkdir(parents=True)
+    graph = dict(graph)
+    with SpillArea(root) as area:
+        if spilled:
+            for records, identity in (("nodes", "node_id"), ("edges", "edge_id")):
+                file = area.file()
+                spill = BucketSpill(file)
+                for record in graph[records]:
+                    spill.add(record[identity], record)
+                graph[records] = SortedRecords(file, spill)
+        publish_alternate_cpg(root, unit, graph, job_id="job_code_graph_index", unit_id="u", file_shas=shas)
+    assert not [path for path in root.rglob("*") if path.name.startswith(".")]
+    return {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+
+def _two_record_writers(monkeypatch) -> None:
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
+
+    for name, value in {"_PARALLEL_NODES": 0, "_PARALLEL_EDGES": 0, "_PARALLEL_GROUPED_EDGES": 0,
+                        "_NODE_BATCH": 3, "_EDGE_BATCH": 2}.items():
+        monkeypatch.setattr(alt, name, value)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hand an open file to another process")
+def test_records_written_by_several_processes_are_the_same_bytes(tmp_path: Path, monkeypatch, reader_choices) -> None:
+    graph = _graph_with_large_records()
+    in_memory = _published(tmp_path / "memory", graph, spilled=False)
+    one = _published(tmp_path / "one", graph, spilled=True)
+    assert [workers for workers, _reason in reader_choices] == [1] * len(reader_choices)
+    reasons = [reason for _workers, reason in reader_choices]
+    assert reasons[0] == "the graph is held in memory"
+    assert "records are written before more processes would have started" in reasons[-1]
+    reader_choices.clear()
+    _two_record_writers(monkeypatch)
+    several = _published(tmp_path / "several", graph, spilled=True)
+    assert {workers for workers, _reason in reader_choices} == {2} and len(reader_choices) == len(reasons) // 2
+    assert in_memory == one == several and len(one) == 5
+    summary = json.loads(next(data for path, data in one.items() if path.name.endswith("summary.json")))
+    assert [gap for gap in summary["gaps"] if gap.startswith("alternate_cpg_projection_limited") and "count=5" in gap]
+
+
+@pytest.mark.parametrize("processes", (False, True))
+def test_a_node_with_two_source_identities_fails_the_publication(tmp_path: Path, monkeypatch, processes) -> None:
+    if processes:
+        if sys.platform == "win32":
+            pytest.skip("Windows cannot hand an open file to another process")
+        _two_record_writers(monkeypatch)
+    graph = _graph_with_large_records()
+    position, node = next((position, node) for position, node in enumerate(graph["nodes"]) if node.get("path"))
+    graph["nodes"][position] = {**node, "location": {"path": node["path"], "file_sha256": "a" * 64}}
+    with pytest.raises(IntegrityError, match="conflicting source identity"):
+        _published(tmp_path / "out", graph, spilled=True, shas={node["path"]: "b" * 64})
+
+
+def test_large_records_end_a_batch(monkeypatch) -> None:
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
+
+    monkeypatch.setattr(alt, "_BATCH_BYTES", 10)
+    assert list(alt._batches([b"123456", b"123456", b"1", {}, {}], 3)) == [[b"123456", b"123456"], [b"1", {}, {}]]
+    assert list(alt._batches([(b"1234567890", None, None), (b"1", None, None)], 3)) == [
+        [(b"1234567890", None, None)], [(b"1", None, None)]]
+
+
+def test_groups_of_edges_stay_whole_in_batches_of_even_size(monkeypatch) -> None:
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
+
+    monkeypatch.setattr(alt, "_EDGE_BATCH", 3)
+    monkeypatch.setattr(alt, "_BATCH_BYTES", 10)
+    entries = [("a", 0, b"1"), *(("b", 0, b"2") for _ in range(5)), ("c", 0, b"1234567890"), ("d", 0, b"4")]
+    assert list(alt._group_batches(entries)) == [
+        [("a", [b"1"]), ("b", [b"2"] * 5)], [("c", [b"1234567890"])], [("d", [b"4"])]]
+
+
 def _syntax_shards(root: Path, count: int, *, rows: int) -> list[dict[str, Any]]:
     """Analysis shards of functions, calls and other nodes; files are shared between shards."""
     from appsec_review.retrieval import EntityKind, EntityRecord, LogicalIdentity, SourceLocation
@@ -1865,79 +1970,177 @@ def _syntax_shards(root: Path, count: int, *, rows: int) -> list[dict[str, Any]]
     return shards
 
 
-def test_shards_read_by_several_processes_give_the_same_files_and_gaps(tmp_path: Path, monkeypatch) -> None:
-    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
-    from appsec_review.jobs.job_code_graph_index.cpg_spill import SpillArea, can_read_in_processes
+def _read_shards(root: Path, shards: list[dict[str, Any]], *, spilled: bool = True) -> tuple[list[Any], list[str]]:
+    from appsec_review.jobs.job_code_graph_index.cpg_spill import SpillArea
+    from appsec_review.review.dispositions import SourceDispositions
 
-    if not can_read_in_processes():
-        pytest.skip("this host cannot fork reading processes")
-    shards = _syntax_shards(tmp_path, 6, rows=40)
+    gaps: list[str] = []
+    with SpillArea(root) as spill:
+        # A verified manifest gives read-only mappings.
+        files = _extract_tree_sitter_files(root, [MappingProxyType(shard) for shard in shards], gaps=gaps,
+                                           target_snapshot=SNAPSHOT,
+                                           dispositions=SourceDispositions(vendored=("src/file_3.c",)),
+                                           spill=spill if spilled else None)
+        return list(files), gaps
+
+
+@pytest.fixture
+def reader_choices(monkeypatch) -> list[tuple[int, str]]:
+    """The worker counts and reasons written to the pipeline log; two readers start for any shard size."""
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
+    from appsec_review.runtime import capacity
+
+    choices: list[tuple[int, str]] = []
+    monkeypatch.setattr(capacity, "_write_event", lambda details, event=None: choices.append(
+        (details["workers"], details["reason"])))
     monkeypatch.setattr(alt, "_accepted_cfg", lambda *args: [])
     monkeypatch.setattr(alt, "_SHARD_READERS", 2)
-    results = []
-    for smallest in (None, 1 << 60, 0):
-        gaps: list[str] = []
-        with SpillArea(tmp_path) as spill:
-            if smallest is not None:
-                monkeypatch.setattr(alt, "_PARALLEL_READ_BYTES", smallest)
-            files = _extract_tree_sitter_files(tmp_path, shards, target_snapshot=SNAPSHOT, gaps=gaps,
-                                               spill=None if smallest is None else spill)
-            results.append((list(files), gaps))
-    assert results[0] == results[1] == results[2]
-    assert len(results[0][0]) == 7 and len(results[0][1]) > 80
-
-
-@pytest.mark.parametrize("ends_early", [False, True])
-def test_a_shard_a_process_cannot_read_fails_the_build(tmp_path: Path, monkeypatch, ends_early: bool) -> None:
-    import os
-
-    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
-    from appsec_review.jobs.job_code_graph_index.cpg_spill import SpillArea, can_read_in_processes
-
-    if not can_read_in_processes():
-        pytest.skip("this host cannot fork reading processes")
-    shards = _syntax_shards(tmp_path, 3, rows=6)
-    monkeypatch.setattr(alt, "_accepted_cfg", lambda *args: [])
     monkeypatch.setattr(alt, "_PARALLEL_READ_BYTES", 0)
-    parent, located = os.getpid(), alt._located_entities
-
-    def broken(shard_set, **kwargs):
-        yield from located(shard_set, **kwargs)
-        if shard_set.shards[0]["shard_id"] == "c-scope-1" and os.getpid() != parent:
-            if ends_early:
-                os._exit(9)
-            raise IntegrityError("the second shard is damaged")
-
-    monkeypatch.setattr(alt, "_located_entities", broken)
-    with SpillArea(tmp_path) as spill, pytest.raises(
-        RuntimeError if ends_early else IntegrityError, match="exit code 9" if ends_early else "second shard is damaged"
-    ):
-        _extract_tree_sitter_files(tmp_path, shards, target_snapshot=SNAPSHOT, gaps=[], spill=spill)
+    return choices
 
 
-def test_shards_are_read_in_this_process_while_another_thread_runs(tmp_path: Path, monkeypatch) -> None:
-    import threading
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hand an open file to another process")
+def test_shards_are_read_by_several_processes_while_the_telemetry_sampler_runs(
+        tmp_path: Path, monkeypatch, reader_choices) -> None:
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt, cpg_spill
+    from appsec_review.observability import spans
+    from appsec_review.observability.events import EventLog
 
+    shards = _syntax_shards(tmp_path, 5, rows=40)
+    pids: list[int] = []
+    start = cpg_spill._Reader.start
+    monkeypatch.setattr(cpg_spill._Reader, "start",
+                        lambda self, item, file: (pids.append(self._process.pid), start(self, item, file))[1])
+    monkeypatch.setattr(spans, "_settings", spans.SamplingSettings(0.02, 0.01))
+    events = EventLog(tmp_path / "events.jsonl")
+    with spans.operation_span(events, "publish") as span:
+        sampler = spans._SAMPLER.thread
+        assert sampler is not None and sampler.is_alive()
+        in_processes = _read_shards(tmp_path, shards)
+        samples = span.state_counts["samples"]
+        deadline = time.monotonic() + 5
+        while span.state_counts["samples"] < samples + 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert span.state_counts["samples"] >= samples + 3 and spans._SAMPLER.thread is sampler
+    assert len(pids) == 5 and len(set(pids)) == 2
+    assert not [pid for pid in set(pids) if Path(f"/proc/{pid}").exists()]
+
+    monkeypatch.setattr(alt, "_PARALLEL_READ_BYTES", 1 << 40)
+    assert in_processes == _read_shards(tmp_path, shards) == _read_shards(tmp_path, shards, spilled=False)
+    assert len(in_processes[0]) == 7 and len(in_processes[1]) > 60
+    assert [workers for workers, _reason in reader_choices] == [2, 1, 1]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hand an open file to another process")
+def test_a_shard_a_process_cannot_read_fails_the_build(tmp_path: Path, reader_choices) -> None:
+    shards = _syntax_shards(tmp_path, 3, rows=6)
+    path = tmp_path / shards[1]["relative_path"]
+    path.chmod(0o600)
+    path.write_bytes(b"no database" * 1000)
+    with pytest.raises(sqlite3.DatabaseError, match="not a database"):
+        _read_shards(tmp_path, shards)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hand an open file to another process")
+def test_an_error_in_a_reading_process_is_raised_and_the_item_not_read_again(
+        tmp_path: Path, monkeypatch, reader_choices) -> None:
+    from appsec_review.jobs.job_code_graph_index.cpg_spill import SpillArea, read_in_processes
+
+    # A module of its own, so that a new process can import the function too.
+    (tmp_path / "reader_failing_once.py").write_text(
+        "def read(path):\n"
+        "    with open(path, 'a+') as calls:\n"
+        "        calls.write('called ')\n"
+        "        calls.seek(0)\n"
+        "        first = calls.read() == 'called '\n"
+        "    yield 1\n"
+        "    if first:\n"
+        "        raise ValueError('only the first time')\n"
+        "    yield 2\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path), prepend=os.pathsep)
+    from reader_failing_once import read
+
+    calls = tmp_path / "calls"
+    values = []
+    with SpillArea(tmp_path) as spill, pytest.raises(ValueError, match="only the first time"):
+        for value in read_in_processes(read, [str(calls)], spill, workers=2, pool="shard-readers"):
+            values.append(value)
+    assert values == [1]
+    assert calls.read_text(encoding="utf-8") == "called "
+    assert reader_choices == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hand an open file to another process")
+def test_a_reading_process_that_dies_is_an_error_and_not_a_wait(tmp_path: Path) -> None:
+    from appsec_review.jobs.job_code_graph_index.cpg_spill import SpillArea, read_in_processes
+
+    with SpillArea(tmp_path) as spill, pytest.raises(RuntimeError, match=r"without a result \(exit code 9\)"):
+        list(read_in_processes(os._exit, [9, 9, 9], spill, workers=2, pool="shard-readers"))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hand an open file to another process")
+def test_an_item_over_the_memory_limit_of_a_process_is_read_by_the_calling_one(
+        tmp_path: Path, monkeypatch, reader_choices) -> None:
+    from appsec_review.jobs.job_code_graph_index.cpg_spill import SpillArea, read_in_processes
+    from appsec_review.runtime import host_sizing
+
+    monkeypatch.setattr(host_sizing, "READER_PROCESSES",
+                        replace(host_sizing.READER_PROCESSES, worker_bytes=256 * host_sizing.MIB))
+    large = 300 * host_sizing.MIB  # Zeros nothing writes to, so the memory is reserved but never used.
+    with SpillArea(tmp_path) as spill:
+        values = read_in_processes(partial(map, bytes), [(1, 2, large, 3), (4,)], spill, workers=2,
+                                   pool="shard-readers")
+        assert [len(value) for value in values] == [1, 2, large, 3, 4]
+    assert reader_choices == [(1, "an item needs more than the 256 MiB one process may use")]
+
+
+def test_syntax_rows_are_read_in_table_order_and_not_through_the_kind_index(tmp_path: Path, monkeypatch) -> None:
     from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
-    from appsec_review.jobs.job_code_graph_index.cpg_spill import SpillArea
+
+    shards = _syntax_shards(tmp_path, 1, rows=40)
+    plans: list[str] = []
+    open_shard = alt.open_shard
+
+    @contextmanager
+    def explaining(*args, **kwargs):
+        with open_shard(*args, **kwargs) as database:
+            def execute(sql, params):
+                plans.append(" / ".join(row[3] for row in database.execute("EXPLAIN QUERY PLAN " + sql, params)))
+                return database.execute(sql, params)
+
+            yield SimpleNamespace(execute=execute)
+
+    monkeypatch.setattr(alt, "open_shard", explaining)
+    rows = list(alt._tree_sitter_ast_rows(tmp_path, shards[0], target_snapshot=SNAPSHOT, dispositions=None,
+                                          encoded=True))
+    assert len(rows) >= 40 and len(plans) == 1
+    assert plans[0].startswith("SCAN e") and "entities_kind" not in plans[0] and "TEMP B-TREE" not in plans[0]
+
+    shard_set = alt.ShardSet(tmp_path, shards)
+    by_index = list(alt._located_entities(shard_set, kinds=("ast_node",)))
+    assert "entities_kind" in plans[1]
+    assert by_index == list(alt._located_entities(shard_set, kinds=("ast_node",), most_rows=True))
+
+
+def test_reading_in_one_process_records_why(tmp_path: Path, monkeypatch, reader_choices) -> None:
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt, cpg_spill
 
     def refuse(*_args, **_kwargs):
-        raise AssertionError("forked while another thread was running")
+        raise AssertionError("started a reading process")
 
-    shards = _syntax_shards(tmp_path, 3, rows=6)
-    monkeypatch.setattr(alt, "_accepted_cfg", lambda *args: [])
-    monkeypatch.setattr(alt, "_PARALLEL_READ_BYTES", 0)
     monkeypatch.setattr(alt, "read_in_processes", refuse)
-    release = threading.Event()
-    other = threading.Thread(target=release.wait, daemon=True)
-    other.start()
-    try:
-        with SpillArea(tmp_path) as spill:
-            files = _extract_tree_sitter_files(tmp_path, shards, target_snapshot=SNAPSHOT, gaps=[], spill=spill)
-            assert len(list(files)) == 7
-    finally:
-        release.set()
-        other.join()
+    shards = _syntax_shards(tmp_path, 2, rows=6)
+    with monkeypatch.context() as other_system:
+        other_system.delattr(cpg_spill.socket, "send_fds", raising=False)
+        _read_shards(tmp_path, shards)
+    _read_shards(tmp_path, shards[:1])
+    monkeypatch.setattr(alt, "_PARALLEL_READ_BYTES", 1 << 40)
+    _read_shards(tmp_path, shards)
+    assert [workers for workers, _reason in reader_choices] == [1, 1, 1]
+    for (_workers, reason), part in zip(reader_choices, ("cannot hand an open file", "fewer than two shards", "MiB of shards"),
+                                        strict=True):
+        assert part in reason
 
 
 def _contradicted_calls(callers: int, contradictions: int) -> dict[str, Any]:
