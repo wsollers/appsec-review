@@ -9,7 +9,7 @@ from . import fix_commits
 from .linkage import LINKED
 from .score import ATTACKER, CODE_ABSENT, CONDITION, FIXED, NOT_PRESENT, PRESENT, STATUSES, TRUSTED, UNPROVEN, rank
 
-LABELS = {ATTACKER: "Reachable with attacker input", UNPROVEN: "Reachable, input not proven", TRUSTED: "Reachable, trusted input only",
+LABELS = {ATTACKER: "Reachable from code that handles untrusted input", UNPROVEN: "Reachable, input not proven", TRUSTED: "Reachable, trusted input only",
           PRESENT: "Present, reachability unknown", CONDITION: "Version matches, but this binary doesn't meet a condition of the vulnerability",
           CODE_ABSENT: "Version matches, but the vulnerable code isn't in this copy",
           NOT_PRESENT: "Vulnerable function not in this binary", FIXED: "Fixed in this copy"}
