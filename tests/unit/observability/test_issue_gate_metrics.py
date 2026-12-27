@@ -6,11 +6,11 @@ from pathlib import Path
 from typing import Any
 
 from appsec_review.observability.issue_gate import issue_gate_metrics
-from appsec_review.reporting.model import Box, Table
+from appsec_review.reporting.model import Box, Fields, Table
 from appsec_review.reporting.telemetry import TelemetryInputs
 from appsec_review.reporting.telemetry.overview import overview_sections
 from appsec_review.review.issue_stream import Rating
-from tests.issue_stream_support import AcceptedReview, every_case, lead_record
+from tests.issue_stream_support import KEPT, USUALLY_CRITICAL, AcceptedReview, every_case, gate_record, lead_record
 
 
 def boxes(section: Any) -> list[Box]:
@@ -38,7 +38,21 @@ def test_each_step_is_counted_for_the_leads_the_hunt_and_the_club(tmp_path: Path
         "reachability unknown, went on": (0, 0, 0, 0, 0),
         "not reachable": (1, 0, 1, 0, 1),
         "no input path found (model-judged)": (1, 0, 1, 0, 1),
-        "Went on to vetting": (5, 0, 5, 3, 7)}
+        "Went on to vetting": (5, 0, 5, 3, 7),
+        "rated below the setting, kept for its weakness type": (0, 0, 0, 0, 0)}
+
+
+def test_usually_critical_types_have_their_own_numbers(tmp_path: Path) -> None:
+    review = AcceptedReview(tmp_path / "2026-11-02-0001")
+    review.gate(gate_record("kept", lane="hunt", rating=KEPT), gate_record("club", lane="club", rating=USUALLY_CRITICAL),
+                *(lead_record(name, rating=USUALLY_CRITICAL) for name in ("one", "two")))
+    (box,) = boxes(json.loads(json.dumps(issue_gate_metrics(review.publish()))))
+    table = next(item for item in box.items if isinstance(item, Table))
+    assert [cell.text for cell in table.rows[-1]] == [
+        "– rated below the setting, kept for its weakness type", "0", "1", "1", "0", "1"]
+    details = {item.label: item.value for block in box.items if isinstance(block, Fields) for item in block.rows}
+    assert {name.rpartition(", ")[2]: value for name, value in details.items() if name.startswith("Not vetted")} == {
+        "SAST leads": "CWE-787: 2", "Review club": "CWE-787: 1"}
 
 
 def test_a_run_without_the_filter_has_no_numbers_and_no_zeros(tmp_path: Path) -> None:

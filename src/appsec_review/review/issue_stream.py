@@ -28,6 +28,7 @@ from appsec_review.storage import atomic_json, canonical_json
 from appsec_review.storage.atomic import atomic_chunks
 from appsec_review.storage.rows import read_document
 
+from .issue_scores import BASES, SCORED, PreVettingScore
 from .models import IntegrityError
 from .ship_block import SEVERITY_PROVIDER
 
@@ -39,9 +40,9 @@ SCORES_FILE = "scores.json"
 LANES = ("lead", "hunt", "club")
 SAST_LANES = ("lead", "hunt")
 SEVERITY_NOT_RATED = "severity not rated"
+KEPT_FOR_TYPE = "rated below the setting, kept for its weakness type"
 REACHABILITY_UNKNOWN = "reachability unknown"
 REACHABLE_BY_MODEL = "reachable by model judgement"
-RATING_BASES = ("model", "cvss")
 #: Where the records of leads without a package are written.
 LEAD_SCOPE = "lead-triage"
 #: The states of a reachability decision, and what each one decides.
@@ -83,7 +84,10 @@ class Rating:
     """The severity range of an issue. An end that names no severity is None; without both it isn't rated.
 
     ``basis`` is ``model``, or ``cvss`` for a published CVSS score that no model judged. ``lines`` are the source
-    lines (``path:line``) that the model named for its rating.
+    lines (``path:line``) that the model named for its rating. ``cause`` is a short code for why there is no rating.
+
+    ``critical_type`` is the usually critical weakness type of an issue that a model rated below the setting. With
+    ``goes_on`` it is vetted all the same.
     """
 
     floor: str | None = None
@@ -92,12 +96,24 @@ class Rating:
     reason: str = ""
     lines: tuple[str, ...] = ()
     basis: str = "model"
+    critical_type: str | None = None
+    goes_on: bool = False
+    cause: str | None = None
+
+    @classmethod
+    def from_score(cls, score: PreVettingScore) -> Rating:
+        """The rating that a score gives. ``reaches`` then says what ``issue_scores.in_scope`` says of the score."""
+        scored = score.status == SCORED
+        return cls(
+            floor=score.floor if scored else None, ceiling=score.ceiling if scored else None, model=score.model or "",
+            reason=score.reason, lines=score.lines, basis=score.basis, cause=score.cause,
+            critical_type=score.critical_type if scored else None, goes_on=scored and score.goes_on)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "floor", severity_level(self.floor))
         object.__setattr__(self, "ceiling", severity_level(self.ceiling))
         object.__setattr__(self, "lines", tuple(self.lines))
-        if self.basis not in RATING_BASES:
+        if self.basis not in BASES:
             raise ValueError(f"unknown basis of a rating: {self.basis!r}")
 
     @property
@@ -116,12 +132,17 @@ class Rating:
         return " to ".join(ends) or "not rated"
 
     def reaches(self, vetting: VettingSettings) -> bool:
-        """Whether the issue is vetted at this severity; one without a rating always is."""
-        return vetting.admits(self.floor, self.ceiling)
+        """Whether the issue is vetted: its range reaches the setting, it has none, or its weakness type keeps it."""
+        return self.goes_on or vetting.admits(self.floor, self.ceiling)
+
+    def kept_for_type(self, vetting: VettingSettings) -> bool:
+        """Whether only the weakness type keeps the issue in vetting."""
+        return self.goes_on and not vetting.admits(self.floor, self.ceiling)
 
     def view(self) -> dict[str, Any]:
         return {"floor": self.floor, "ceiling": self.ceiling, "model": self.model, "reason": self.reason,
-                "lines": list(self.lines), "basis": self.basis}
+                "lines": list(self.lines), "basis": self.basis, "critical_type": self.critical_type,
+                "goes_on": self.goes_on, "cause": self.cause}
 
 
 NOT_RATED = Rating()
@@ -282,6 +303,7 @@ def decide(*, issue_id: str, lane: str, package_id: str, weaknesses: Iterable[st
     else:
         state = reachability.state if reachability else "unknown"
         outcome = Outcome(state) if REACHABILITY_STATES[state] == "set_aside" else Outcome.PASSED
+        marks += [KEPT_FOR_TYPE] if rating.kept_for_type(vetting) else []
         marks += [mark for of, mark in (("model_judged", REACHABLE_BY_MODEL), ("unknown", REACHABILITY_UNKNOWN))
                   if of == state]
     return IssueRecord(
@@ -339,8 +361,13 @@ def _merged(issue_id: str, group: list[IssueRecord]) -> IssueRecord:
                 SEVERITY_LEVELS.index(upper) if upper else 0, REACHABILITY_UNKNOWN in record.marks,
                 REACHABLE_BY_MODEL in record.marks, LANES.index(record.lane), record.package_id)
     named = {lead for item in group for lead in item.leads} | {item.issue_id for item in group if item.is_lead}
+    best = min(group, key=order)
+    if best.outcome is Outcome.BELOW_SEVERITY:
+        # The worst rating is shown, but a usually critical type may be on another one.
+        usual = next((item.rating.critical_type for item in (best, *group) if item.rating.critical_type), None)
+        best = replace(best, rating=replace(best.rating, critical_type=usual))
     return replace(
-        min(group, key=order), issue_id=issue_id, tools=tuple(sorted({tool for item in group for tool in item.tools})),
+        best, issue_id=issue_id, tools=tuple(sorted({tool for item in group for tool in item.tools})),
         leads=tuple(sorted(named - {issue_id})), proposals=tuple(
             {"lane": item.lane, "package_id": item.package_id, "outcome": item.outcome.value} for item in group))
 
@@ -353,6 +380,7 @@ class _Counts:
         self.marks: Counter[str] = Counter()
         self.severity: Counter[str] = Counter()
         self.from_cvss = 0
+        self.usually_critical: Counter[str] = Counter()
         self.reached: Counter[str] = Counter()
         self.basis: Counter[str] = Counter()
         self.reasons: Counter[str] = Counter()
@@ -365,6 +393,8 @@ class _Counts:
         self.severity[record.rating.upper or "not_rated"] += 1
         self.from_cvss += record.rating.rated and record.rating.basis == "cvss"
         if record.outcome is Outcome.BELOW_SEVERITY:
+            if record.rating.critical_type:
+                self.usually_critical[record.rating.critical_type] += 1
             return
         reached = record.reachability or Reachability.from_decision(None)
         self.reached[reached.state] += 1
@@ -379,12 +409,14 @@ class _Counts:
         return {
             "in": total, **{outcome.value: self.outcomes[outcome] for outcome in Outcome},
             "marks": {mark: self.marks[mark]
-                      for mark in (SEVERITY_NOT_RATED, REACHABLE_BY_MODEL, REACHABILITY_UNKNOWN)},
+                      for mark in (SEVERITY_NOT_RATED, KEPT_FOR_TYPE, REACHABLE_BY_MODEL, REACHABILITY_UNKNOWN)},
             "steps": {
                 "severity": {"in": total, "passed": total - below, Outcome.BELOW_SEVERITY.value: below,
                              "by_severity": {level: self.severity[level]
                                              for level in (*SEVERITY_LEVELS, "not_rated")},
-                             "from_cvss": self.from_cvss},
+                             "from_cvss": self.from_cvss,
+                             # Set aside by a model's rating although their weakness type is usually critical.
+                             "usually_critical": dict(sorted(self.usually_critical.items()))},
                 "reachability": {"in": total - below,
                                  **{state: self.reached[state] for state in REACHABILITY_STATES},
                                  "basis": dict(sorted(self.basis.items())),

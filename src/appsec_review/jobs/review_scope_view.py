@@ -16,12 +16,12 @@ from pathlib import Path
 from typing import Any
 
 from appsec_review.config.vetting import SEVERITY_LEVELS
-from appsec_review.jobs.artifacts import ISSUE_GATE, OWASP_DOCUMENTS, REVIEW_SCOPE
+from appsec_review.jobs.artifacts import ATTACK_CHAINS, ISSUE_GATE, OWASP_DOCUMENTS, REVIEW_SCOPE
 from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.review.issue_stream import (
-    GATE_NO_RECORD, GATE_NOT_IN_THIS_RUN, GATE_PASSED, GATE_SET_ASIDE, LABELS, LANES, REACHABILITY_UNKNOWN,
-    REACHABLE_BY_MODEL, RECORDS_FILE, SAST_LANES, SEVERITY_NOT_RATED, SUMMARY_FILE, FilteredIssue, IssueRecord,
-    Outcome, Rating, artifact_files, read_records, vetted_issues,
+    GATE_NO_RECORD, GATE_NOT_IN_THIS_RUN, GATE_PASSED, GATE_SET_ASIDE, KEPT_FOR_TYPE, LABELS, LANES,
+    REACHABILITY_UNKNOWN, REACHABLE_BY_MODEL, RECORDS_FILE, SAST_LANES, SEVERITY_NOT_RATED, SUMMARY_FILE,
+    FilteredIssue, IssueRecord, Outcome, Rating, artifact_files, read_records, vetted_issues,
 )
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.secret_redaction import redact_message
@@ -36,15 +36,18 @@ COLUMNS = (("lead", "SAST leads"), ("hunt", "SAST hunt"), ("sast", "SAST togethe
            ("total", "All, each issue once"))
 
 FROM_CVSS, NO_RECORD, FINAL_BELOW = "from_cvss", "no_record", "final_severity_below"
-GATE_MARKS = (SEVERITY_NOT_RATED, REACHABLE_BY_MODEL, REACHABILITY_UNKNOWN)
+USUALLY_CRITICAL = "usually_critical"
+GATE_MARKS = (SEVERITY_NOT_RATED, KEPT_FOR_TYPE, REACHABLE_BY_MODEL, REACHABILITY_UNKNOWN)
 MEASURES = (
     ("in", "Potential issues"),
     (FROM_CVSS, "– severity taken from a CVSS score, not from a model"),
     (Outcome.BELOW_SEVERITY.value, "Not vetted: severity below the setting"),
+    (USUALLY_CRITICAL, "– although their weakness type is usually critical"),
     (Outcome.NOT_REACHABLE.value, "Not reachable"),
     (Outcome.NO_INPUT_PATH.value, "No input path found (model-judged)"),
     (Outcome.PASSED.value, "Went on to vetting"),
     (SEVERITY_NOT_RATED, "– severity not rated"),
+    (KEPT_FOR_TYPE, "– rated below the setting, kept for its weakness type"),
     (REACHABLE_BY_MODEL, "– reachable by model judgement"),
     (REACHABILITY_UNKNOWN, "– reachability unknown"),
     ("not_vetted_yet", "Went on, but has no vetting result"),
@@ -53,7 +56,7 @@ MEASURES = (
     (FINAL_BELOW, "Severity after vetting below the setting"),
     ("goes_on", "Handed to the later stages"),
 )
-ONLY_IF_ANY = (FROM_CVSS, "not_vetted_yet", NO_RECORD)
+ONLY_IF_ANY = (FROM_CVSS, USUALLY_CRITICAL, KEPT_FOR_TYPE, "not_vetted_yet", NO_RECORD)
 #: The lists: what is in each one, and why.
 GROUPS: Mapping[str, tuple[str, str]] = {
     Outcome.BELOW_SEVERITY.value: (
@@ -65,6 +68,9 @@ GROUPS: Mapping[str, tuple[str, str]] = {
         "A model ruled out every path from untrusted input. This is a judgment and not a proof."),
     SEVERITY_NOT_RATED: (
         "Vetted with severity not rated", "They have no valid score, so they went on."),
+    KEPT_FOR_TYPE: (
+        "Vetted although rated below the setting",
+        "A model rated them below the setting, but their weakness type is usually critical. So they went on."),
     REACHABLE_BY_MODEL: (
         "Vetted as reachable by model judgement",
         "A model confirmed the steps on the path that nobody proved. This is a judgment and not a proof."),
@@ -141,8 +147,11 @@ def _issues(source: Any, run_root: Path) -> dict[str, Any] | None:
         for name in ("in", *(outcome.value for outcome in Outcome)):
             totals[name] = {column: counts[name] for column, counts in by_column.items()}
         for mark in GATE_MARKS:
-            totals[mark] = {column: counts["marks"][mark] for column, counts in by_column.items()}
+            # A summary from before a mark existed doesn't name it.
+            totals[mark] = {column: counts["marks"].get(mark, 0) for column, counts in by_column.items()}
         totals[FROM_CVSS] = {column: counts["steps"]["severity"][FROM_CVSS] for column, counts in by_column.items()}
+        totals[USUALLY_CRITICAL] = {
+            column: sum(_usually_critical(counts).values()) for column, counts in by_column.items()}
         totals[NO_RECORD] = {column: len(found) for column, found in ids[NO_RECORD].items()}
         totals["not_vetted_yet"] = {column: counts[Outcome.PASSED.value] - len(ids[GATE_PASSED][column])
                                     for column, counts in by_column.items()}
@@ -156,10 +165,11 @@ def _issues(source: Any, run_root: Path) -> dict[str, Any] | None:
                 excerpts[name].add(_vetted_lanes(issue)[0], issue.severity, issue_id,
                                    lambda issue=issue, name=name: _vetted_row(name, issue))
     records = files[RECORDS_FILE].resolve().relative_to(run_root.resolve()).as_posix() if files else None
+    chains = _attack_chains(source)
     return {
         "gate": "in_this_run" if summary else GATE_NOT_IN_THIS_RUN, "records": records,
-        "summary": _summary(totals) if summary else "", "notes": _notes(summary),
-        "columns": dict(COLUMNS),
+        "summary": _summary(totals) if summary else "", "notes": _notes(summary, chains),
+        "columns": dict(COLUMNS), "attack_chains": chains,
         "totals": [{"measure": name, "title": title, "counts": totals[name]} for name, title in MEASURES
                    if name in totals and (name not in ONLY_IF_ANY or totals[name]["total"])],
         "groups": [_group(name, totals[name]["total"], excerpts[name].rows(), records if name not in listed else None)
@@ -171,7 +181,17 @@ def _summary(totals: Mapping[str, Mapping[str, int]]) -> str:
             + ", ".join(f"{totals[outcome.value]['total']:,} {label}" for outcome, label in LABELS.items()))
 
 
-def _notes(summary: Mapping[str, Any] | None) -> list[str]:
+def _usually_critical(counts: Mapping[str, Any]) -> Mapping[str, int]:
+    """By weakness type, the issues set aside although that type is usually critical. Older summaries have none."""
+    return counts["steps"]["severity"].get(USUALLY_CRITICAL) or {}
+
+
+def _attack_chains(source: Any) -> int:
+    path = artifact_files(source, ATTACK_CHAINS).get("manifest.json")
+    return len(read_document(path, ("items",)).get("items") or ()) if path else 0
+
+
+def _notes(summary: Mapping[str, Any] | None, chains: int) -> list[str]:
     if summary is None:
         return ["This review vetted every issue: it ran without the filter for severity and reachability."]
     lines = [f"This review vets issues of severity {' or '.join(summary['severities'])} that untrusted input can reach. "
@@ -180,6 +200,15 @@ def _notes(summary: Mapping[str, Any] | None) -> list[str]:
     if leads["in"]:
         lines.append(f"{leads['in']:,} leads of the scanners were rated before the review looked at them. "
                      f"{leads[Outcome.BELOW_SEVERITY.value]:,} of them were below the setting.")
+    kept_out = [f"{title}: " + ", ".join(f"{weakness} {count:,}" for weakness, count in sorted(
+        types.items(), key=lambda item: (-item[1], item[0])))
+        for lane, title in COLUMNS if lane in LANES and (types := _usually_critical(summary["lanes"][lane]))]
+    if kept_out:
+        lines.append(f"{sum(_usually_critical(summary['total']).values()):,} issues were not vetted although their "
+                     f"weakness type is usually critical. {'; '.join(kept_out)}.")
+    if chains:
+        lines.append(f"The review also combined vetted issues into attack chains ({chains:,}). They are made after this "
+                     "filter, so they have no record of it and are not counted here.")
     return lines
 
 
@@ -214,7 +243,10 @@ def _words(codes: Iterable[str]) -> str:
 
 def _record_row(group: str, record: IssueRecord) -> dict[str, Any]:
     reasons = _words(record.reachability.reasons) if record.reachability else ""
-    why = record.rating.reason if group in (Outcome.BELOW_SEVERITY.value, SEVERITY_NOT_RATED) else reasons
+    rated = (Outcome.BELOW_SEVERITY.value, SEVERITY_NOT_RATED, KEPT_FOR_TYPE)
+    why = record.rating.reason if group in rated else reasons
+    if group == Outcome.BELOW_SEVERITY.value and record.rating.critical_type:
+        why = f"{record.rating.critical_type} is usually critical. {why}"
     return _row(record.issue_id, record.lanes, record.rating, record.rating.basis, why, record.statement,
                 record.weaknesses, record)
 

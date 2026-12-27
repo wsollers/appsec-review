@@ -135,8 +135,8 @@ remediation and Lean only take issues from the [filtered issue stream](../archit
 An issue gets there in two steps:
 
 1. **Severity.** An issue whose range reaches a listed severity goes on (`low` to `high` with the default). So
-   does an issue without a valid score. It is never treated as low. All others stay in the report as "not
-   vetted".
+   does an issue without a valid score. It is never treated as low. A SAST claim that only a model rated lower
+   also goes on if its weakness type is usually critical. All others stay in the report as "not vetted".
 2. **Reachability.** An issue that untrusted input can reach goes on. So does one for which this can't be decided.
    All others stay in the report as "not reachable" (the code shows no way in) or "no input path found
    (model-judged)" (a model ruled out every way in).

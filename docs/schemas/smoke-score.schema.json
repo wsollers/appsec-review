@@ -1162,34 +1162,51 @@
           "type": "string"
         },
         "set_aside": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "issue_id",
-              "lane",
-              "label",
-              "severity"
-            ],
-            "properties": {
-              "issue_id": {
-                "type": "string"
-              },
-              "lane": {
-                "enum": [
-                  "lead",
-                  "hunt",
-                  "club"
-                ]
-              },
-              "label": {
-                "type": "string"
-              },
-              "severity": {
-                "type": "string"
-              }
-            }
+          "$ref": "#/$defs/gated_issues"
+        },
+        "kept_for_type": {
+          "$ref": "#/$defs/gated_issues"
+        }
+      }
+    },
+    "gated_issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "issue_id",
+          "lane",
+          "package_id",
+          "label",
+          "severity",
+          "critical_type"
+        ],
+        "properties": {
+          "issue_id": {
+            "type": "string"
+          },
+          "lane": {
+            "enum": [
+              "lead",
+              "hunt",
+              "club"
+            ]
+          },
+          "package_id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "critical_type": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }

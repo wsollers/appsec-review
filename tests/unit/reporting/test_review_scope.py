@@ -21,7 +21,7 @@ from appsec_review.review.issue_stream import Rating
 from appsec_review.review.models import IntegrityError
 from appsec_review.storage import atomic_json
 from tests.issue_stream_support import (
-    NOT_REACHABLE, AcceptedReview, claim_id, claim_ids, complete, every_case, gate_record, lead_id, lead_record,
+    KEPT, NOT_REACHABLE, USUALLY_CRITICAL, AcceptedReview, claim_id, claim_ids, complete, every_case, gate_record, lead_id, lead_record,
 )
 
 RECORDS = "jobs/job_inference_security_review/default/attempt_0001/out/issue_gate/records.jsonl"
@@ -69,6 +69,41 @@ def test_every_way_through_is_counted_per_source_and_each_issue_once_in_total(tm
         "severity not rated": [claim_id("never_rated")],
         "reachable by model judgement": [claim_id("model_judged")],
         "final_severity_below": claim_ids(["medium_after_vetting"]) + claim_ids(["club_medium_after_vetting"])}
+
+
+def test_a_usually_critical_type_is_named_whether_it_kept_the_issue_or_not(tmp_path: Path) -> None:
+    review = AcceptedReview(tmp_path / "2026-11-02-0001")
+    sql = Rating("low", "low", "cheap-model", "constant query", critical_type="CWE-89")
+    review.gate(gate_record("kept", lane="hunt", rating=KEPT), gate_record("by_the_club", lane="club", rating=USUALLY_CRITICAL),
+                lead_record("one", rating=sql), lead_record("two", rating=sql), lead_record("three", rating=USUALLY_CRITICAL))
+    review.sast("kept")
+    report = attached(review.publish())
+    issues = report["review_scope"]["issues"]
+    counts = {row["title"].removeprefix("– "): tuple(row["counts"].values()) for row in issues["totals"]}
+    assert counts["Not vetted: severity below the setting"] == (3, 0, 3, 1, 4)
+    assert counts["although their weakness type is usually critical"] == (3, 0, 3, 1, 4)
+    assert counts["rated below the setting, kept for its weakness type"] == (0, 1, 1, 0, 1)
+    groups = {group["group"]: {row["issue_id"]: row["why"] for row in group["rows"]} for group in issues["groups"]}
+    assert groups["rated below the setting, kept for its weakness type"] == {claim_id("kept"): "only a small write"}
+    assert groups["below_severity"][lead_id("one")] == "CWE-89 is usually critical. constant query"
+    text = "\n".join(issue_markdown(report, str))
+    assert ("4 issues were not vetted although their weakness type is usually critical. "
+            "SAST leads: CWE-89 2, CWE-787 1; Review club: CWE-787 1.") in text
+    assert "Vetted although rated below the setting (1)" in text
+
+
+def test_attack_chains_are_named_apart_from_issues_without_a_record(tmp_path: Path) -> None:
+    review = AcceptedReview(tmp_path / "2026-11-02-0001")
+    review.gate(gate_record("found"))
+    review.sast("found")
+    atomic_json(review.attempt / "out/attack_chains/manifest.json", {
+        "schema": "appsec-review/attack-chain-manifest/1", "items": [{"chain_id": "chain-1"}, {"chain_id": "chain-2"}]})
+    report = attached(review.publish())
+    issues = report["review_scope"]["issues"]
+    assert issues["attack_chains"] == 2
+    assert not any("without a record" in row["title"] for row in issues["totals"])
+    assert ("The review also combined vetted issues into attack chains (2). They are made after this filter, so they "
+            "have no record of it and are not counted here.") in "\n".join(issue_markdown(report, str))
 
 
 def test_a_long_list_shows_the_most_severe_issues_and_says_where_the_others_are(tmp_path: Path) -> None:

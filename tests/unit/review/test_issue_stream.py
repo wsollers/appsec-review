@@ -1,6 +1,7 @@
 """The filtered issue stream: which issues go on, how they are counted and what the later stages read."""
 from __future__ import annotations
 
+import itertools
 import json
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from multiprocessing import get_context
@@ -11,16 +12,16 @@ import pytest
 
 from appsec_review.config import VettingSettings, parse_vetting
 from appsec_review.review.issue_stream import (
-    LEAD_SCOPE, REACHABILITY_STATES, REACHABILITY_UNKNOWN, REACHABLE_BY_MODEL, SEVERITY_NOT_RATED, IssueGateWriter, IssueRecord,
-    Rating, Reachability, filtered_by_id, filtered_issues, frozen_vetting, gate_records, merge_records, set_aside_issues,
-    stream_totals,
-    vetted_issues,
+    KEPT_FOR_TYPE, LEAD_SCOPE, REACHABILITY_STATES, REACHABILITY_UNKNOWN, REACHABLE_BY_MODEL, SEVERITY_NOT_RATED,
+    IssueGateWriter, IssueRecord, Rating, Reachability, filtered_by_id, filtered_issues, frozen_vetting, gate_records,
+    merge_records, set_aside_issues, stream_totals, vetted_issues,
 )
+from appsec_review.review.issue_scores import SCORED, UNSCORED, PreVettingScore, in_scope
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from tests.issue_stream_support import (
-    HIGH_AND_ABOVE, MODEL_JUDGED, NO_PATH_BY_MODEL, NOT_REACHABLE, REACHABLE, UNKNOWN, AcceptedReview, claim_id,
-    gate_record, lead_id, lead_record, rows,
+    HIGH_AND_ABOVE, KEPT, MODEL_JUDGED, NO_PATH_BY_MODEL, NOT_REACHABLE, REACHABLE, UNKNOWN, USUALLY_CRITICAL,
+    AcceptedReview, claim_id, gate_record, lead_id, lead_record, rows,
 )
 
 LOW, MEDIUM_TO_HIGH, UNRATED = Rating("low", "medium"), Rating("medium", "high"), Rating("serious", None)
@@ -36,11 +37,43 @@ LOW, MEDIUM_TO_HIGH, UNRATED = Rating("low", "medium"), Rating("medium", "high")
     (Rating("high"), NO_PATH_BY_MODEL, "set_aside_by_model", ()),
     (Rating("high"), MODEL_JUDGED, "passed", (REACHABLE_BY_MODEL,)),
     (Rating("high"), UNKNOWN, "passed", (REACHABILITY_UNKNOWN,)),
+    (KEPT, REACHABLE, "passed", (KEPT_FOR_TYPE,)),
+    (KEPT, UNKNOWN, "passed", (KEPT_FOR_TYPE, REACHABILITY_UNKNOWN)),
+    (KEPT, NOT_REACHABLE, "not_reachable", (KEPT_FOR_TYPE,)),
+    (Rating("medium", "high", critical_type="CWE-787", goes_on=True), REACHABLE, "passed", ()),
+    (USUALLY_CRITICAL, REACHABLE, "below_severity", ()),
     (UNRATED, None, "passed", (SEVERITY_NOT_RATED, REACHABILITY_UNKNOWN)),
 ])
 def test_the_rule(rating, reachability, outcome, marks) -> None:
     record = gate_record("a", rating=rating, reachability=reachability)
     assert (record.outcome, record.marks) == (outcome, marks)
+
+
+def test_a_rating_says_of_every_score_what_the_scorer_says() -> None:
+    levels = (None, "info", "low", "medium", "high", "critical")
+    settings = [VettingSettings(severities=chosen) for chosen in (("critical",), ("critical", "high"), levels[:0:-1])]
+    kept = 0
+    for status, floor, ceiling, critical_type, goes_on in itertools.product(
+            (SCORED, UNSCORED), levels, levels, (None, "CWE-787"), (False, True)):
+        score = PreVettingScore("a", status, floor, ceiling, None, "why", ("src/a.c:3",), cause="no_answer",
+                                critical_type=critical_type, goes_on=goes_on)
+        rating = Rating.from_score(score)
+        assert (rating.reason, rating.lines, rating.cause, rating.model) == ("why", ("src/a.c:3",), "no_answer", "")
+        assert status == SCORED or (rating.floor, rating.ceiling, rating.critical_type) == (None, None, None)
+        for vetting in settings:
+            record = gate_record("a", rating=rating, vetting=vetting)
+            assert (record.outcome == "passed") is rating.reaches(vetting) is in_scope(score, vetting)
+            by_range = status == UNSCORED or vetting.admits(floor, ceiling)
+            assert (KEPT_FOR_TYPE in record.marks) is (goes_on and not by_range)
+            kept += goes_on and not by_range
+    assert kept
+
+
+def test_a_row_from_before_the_rule_for_weakness_types_can_be_read() -> None:
+    row = gate_record("a", rating=LOW).view()
+    for name in ("critical_type", "goes_on", "cause"):
+        del row["rating"][name]
+    assert IssueRecord.from_view(row) == gate_record("a", rating=LOW)
 
 
 def _core_build(name: str, result: str, **changes) -> dict:
@@ -166,8 +199,44 @@ def test_every_total_adds_up_and_names_its_reasons(tmp_path) -> None:
     assert [reached[state] for state in REACHABILITY_STATES] == [1, 1, 1, 1, 1]
     assert reached["basis"] == {"call_path": 1, "model_judged": 2}
     assert reached["unknown_because"] == {"unresolved_calls": 1}
-    assert total["marks"] == {SEVERITY_NOT_RATED: 1, REACHABLE_BY_MODEL: 1, REACHABILITY_UNKNOWN: 1}
+    assert total["marks"] == {
+        SEVERITY_NOT_RATED: 1, KEPT_FOR_TYPE: 0, REACHABLE_BY_MODEL: 1, REACHABILITY_UNKNOWN: 1}
+    assert total["steps"]["severity"]["usually_critical"] == {}
     assert summary["sast"]["in"] == 5
+
+
+def test_usually_critical_types_are_counted_whether_they_were_kept_or_set_aside(tmp_path) -> None:
+    sql = Rating("low", "low", critical_type="CWE-89")
+    summary, found = _merge(
+        tmp_path, gate_record("kept", lane="hunt", rating=KEPT),
+        gate_record("kept-but-dead", rating=KEPT, reachability=NOT_REACHABLE),
+        lead_record("lead-1", rating=sql), lead_record("lead-2", rating=sql), lead_record("lead-3", rating=USUALLY_CRITICAL),
+        lead_record("plain"), gate_record("club", lane="club", rating=USUALLY_CRITICAL),
+        # The worse rating is shown, and the type of the other one still counts.
+        gate_record("twice", lane="club", rating=LOW), gate_record("twice", lane="club", package_id="b", rating=sql),
+        # The hunt kept this one, so the club's is kept as well.
+        gate_record("found-again", lane="club", rating=USUALLY_CRITICAL), gate_record("found-again", lane="hunt", rating=KEPT))
+
+    def types(counts: dict) -> dict:
+        return counts["steps"]["severity"]["usually_critical"]
+
+    assert types(summary["lanes"]["lead"]) == summary["lead_scoring"]["usually_critical"] == {"CWE-787": 1, "CWE-89": 2}
+    assert types(summary["lanes"]["hunt"]) == {}
+    assert types(summary["total"]) == {"CWE-787": 2, "CWE-89": 3}
+    assert [summary["lanes"][lane]["marks"][KEPT_FOR_TYPE] for lane in ("lead", "hunt", "club")] == [0, 2, 1]
+    [twice] = [row["rating"] for row in found if row["issue_id"] == claim_id("twice")]
+    assert (twice["ceiling"], twice["critical_type"]) == ("medium", "CWE-89")
+
+
+def test_an_issue_kept_for_its_type_needs_the_severity_after_vetting_for_the_later_stages(tmp_path) -> None:
+    review = AcceptedReview(tmp_path / "run")
+    review.gate(*(gate_record(name, lane="hunt", rating=KEPT) for name in ("now-high", "still-low", "no-score")))
+    review.sast("now-high", final="high")
+    review.sast("still-low", final="low")
+    review.sast("no-score", final=None)
+    issues = filtered_issues(review.publish(), vetting=HIGH_AND_ABOVE)
+    assert {issue.issue_id: issue.marks for issue in issues} == {
+        claim_id("now-high"): (KEPT_FOR_TYPE,), claim_id("no-score"): (SEVERITY_NOT_RATED, KEPT_FOR_TYPE)}
 
 
 def test_a_cvss_score_stays_apart_from_a_models_rating(tmp_path) -> None:

@@ -16,7 +16,7 @@ expensive work after that takes its issues from one place: the filtered issue st
 flowchart LR
   sast["SAST leads and hunt"] --> score["Severity score"]
   club["Review club"] --> score
-  score -->|"reaches the setting, or not rated"| reach["Reachability"]
+  score -->|"reaches the setting, not rated, or kept for its type"| reach["Reachability"]
   score -->|"below the setting"| aside["Set aside, listed in the reports"]
   reach -->|"reachable, or not known"| vet["Refutation, verification, judgment"]
   reach -->|"no way in"| aside
@@ -37,6 +37,7 @@ Severity decides first, then reachability. What isn't known never stops an issue
 | --- | --- | --- |
 | The upper end of the severity range is below the setting | No | "not vetted" |
 | No valid severity score | Yes | "severity not rated" |
+| Only a model rated it below the setting, and its weakness type is usually critical (SAST claims only) | Yes | "rated below the setting, kept for its weakness type" |
 | The code shows a way from untrusted input to the issue | Yes | |
 | A model confirmed the steps that the code alone doesn't show | Yes | "reachable by model judgement" |
 | Reachability is neither shown nor ruled out | Yes | "reachability unknown" |
@@ -58,6 +59,15 @@ The score is a range from a lower to an upper end. `basis` says where it comes f
 
 - `model`: a model gave the range. `lines` are the source lines it named.
 - `cvss`: the range is a published CVSS score that no model judged.
+
+A model can rate an issue too low. So a claim of the hunt or of a lead package goes on even below the setting if
+its weakness type is usually critical, for example an out-of-bounds write. It keeps its real rating. Issues of the
+club and leads without a package don't have this rule. They are set aside, and the totals say how many of them there
+are for each weakness type.
+
+[The scorer](inference-security-review.md#score-before-vetting) decides this, and `Rating.from_score` takes over its
+decision. In the rating, `critical_type` names the usually critical type of an issue that a model rated below the
+setting, and `goes_on` says whether it is kept for that. `cause` is a short code for why an issue has no score.
 
 The leads of tools are scored before lead packages are built. A lead below the setting gets no package, so it
 never becomes a claim. It is still in the list and in the totals, with its score, place and tool.
@@ -81,7 +91,8 @@ as `unknown` and says so in `reasons`.
 ### Severity after vetting
 
 Vetting can change the severity. A finding whose final severity doesn't reach the setting stays an ordinary
-finding in every report, but the later stages don't get it. A finding without a final severity goes on.
+finding in every report, but the later stages don't get it. That also holds for an issue that was kept for its
+weakness type if its severity after vetting is still below the setting. A finding without a final severity goes on.
 
 ## Who reads the stream
 
@@ -137,6 +148,9 @@ An issue that two lanes found counts in the column of each lane, but only once i
 columns don't add up to the total.
 
 - `steps.severity` has the number per severity level, the unrated issues and those rated from a CVSS score.
+  `usually_critical` counts, for each weakness type, the issues that were set aside although that type is usually
+  critical. An issue that went on through another proposal isn't among them, so this is what the rule would have
+  kept.
 - `steps.reachability` has the number per state, the reasons for `unknown` and the questions still open.
 - `marks` counts the marks of the issues that went on.
 - `lead_scoring` counts all leads that were scored without a package, including those that went on.
@@ -155,8 +169,12 @@ The view has:
 
 - the totals for SAST leads, SAST hunt, SAST together, the club, and all issues once;
 - a list for each group: not vetted, not reachable, no input path found (model-judged), severity not rated,
-  reachable by model judgement, reachability unknown, vetted without a record of the filter, and severity after
-  vetting below the setting;
+  rated below the setting but kept for its weakness type, reachable by model judgement, reachability unknown, vetted
+  without a record of the filter, and severity after vetting below the setting;
+- how many issues were not vetted although their weakness type is usually critical, by type, for the SAST leads and
+  the club;
+- how many attack chains the review made. They combine issues that were already vetted, so they have no record of the
+  filter and aren't in the totals;
 - how many OWASP controls have a result. If there is none, the report says that no control was assessed.
 
 A list shows the 10 most severe issues of each lane and says how many more are in `records.jsonl`. Each entry has
@@ -173,4 +191,5 @@ run from before the setting vetted all five levels, so nothing changes for it. T
 was published in a degraded state.
 
 If the review has the filter but no record for a vetted issue, that issue goes on. The reports list it as
-"vetted without a record of this filter".
+"vetted without a record of this filter". Attack chains never appear there. They aren't claims, and the claim ledger
+keeps them in a part of their own.

@@ -54,7 +54,7 @@ from appsec_review.config.limits import ALL
 from appsec_review.interchange import ProducerStatus
 from appsec_review.review.adjudication import classify_blue_claim
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
-from appsec_review.review.issue_stream import set_aside_issues
+from appsec_review.review.issue_stream import KEPT_FOR_TYPE, Outcome, gate_records
 from appsec_review.review.models import (
     Admissibility, CellRecord, CellStatus, EvidenceRelation, Lane, Predicate, RelationKind, Role,
 )
@@ -166,9 +166,9 @@ CODE_STAGES = ("not_observed", "not_admitted", "no_claim", "answer_rejected", "s
 DEPENDENCY_STAGES = ("not_identified", "no_version", "no_advisory", "reported")
 NEGATIVE_STAGES = ("correctly_passed", "false_report")
 STAGES = (*CODE_STAGES, *DEPENDENCY_STAGES, *NEGATIVE_STAGES)
-# Stages at or past ``no_claim``: the item was admitted, hunted or rated, so the review looked at it.
-COVERED_STAGES = frozenset({"no_claim", "answer_rejected", "set_aside", "out_of_scope", "refuted", "unverified", "confirmed",
-                            "reported"})
+# Stages at or past ``no_claim``: the item was admitted or hunted, so the review looked at it. ``set_aside`` isn't one
+# of them, see ``_covered``.
+COVERED_STAGES = frozenset({"no_claim", "answer_rejected", "out_of_scope", "refuted", "unverified", "confirmed", "reported"})
 # Analyst roles whose cells propose claims; their terminal records decide ``answer_rejected``.
 RED_ROLES = frozenset({"red_team_analyst", "hypothesis_hunter"})
 MAX_LEDGER_BYTES = 256 * 1024 * 1024
@@ -1830,7 +1830,7 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any], *, matches_only: bool = 
     for finding in findings:
         findings_by_claim[str(finding["claim_id"])].append(finding)
     red_cells = run.red_cells() if assembly and not matches_only else {}
-    set_aside = {} if matches_only else _set_aside_by_item(run, items, observations)
+    set_aside, kept = ({}, {}) if matches_only else _gated_by_item(run, items, observations)
     matched_claims_by_item: dict[str, set[str]] = {}
     rows = []
     for item in items:
@@ -1955,7 +1955,7 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any], *, matches_only: bool = 
             "finding_packages": sorted(finding_rows, key=lambda row: row["finding_package_id"]),
             "reported": reported, "citing_lines": [loc.record() for loc in citing_lines],
             "observed_disposition": observed, "outcome": outcome, "outcome_reason": reason,
-            "set_aside": item_set_aside,
+            "set_aside": item_set_aside, "kept_for_type": kept.get(item.item_id, []),
         }
         row["stage"], row["stage_evidence"] = stage_of(row)
         rows.append(row)
@@ -1983,9 +1983,10 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any], *, matches_only: bool = 
                                       "facets": facets is not None}}
 
 
-def _set_aside_by_item(run: RunData, items: Sequence[_Planted], observations: Sequence[Observation],
-                       ) -> dict[str, list[dict[str, str]]]:
-    """The issues that the issue gate set aside, by planted item: same site and weakness, or its advisory lead."""
+def _gated_by_item(run: RunData, items: Sequence[_Planted], observations: Sequence[Observation],
+                   ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
+    """By planted item (same site and weakness, or its advisory lead), the issues that the issue gate set aside and
+    those that it kept only for their weakness type."""
     code: dict[str, list[_Planted]] = defaultdict(list)
     by_lead: dict[str, list[str]] = defaultdict(list)
     for item in items:
@@ -1995,8 +1996,15 @@ def _set_aside_by_item(run: RunData, items: Sequence[_Planted], observations: Se
                     by_lead[obs.identity].append(item.item_id)
         elif item.path:
             code[item.path].append(item)
-    result: dict[str, list[dict[str, str]]] = defaultdict(list)
-    for record in set_aside_issues(run.run_dir):
+    set_aside: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    kept: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for record in gate_records(run.run_dir):
+        if record.outcome is not Outcome.PASSED:
+            result = set_aside
+        elif KEPT_FOR_TYPE in record.marks:
+            result = kept
+        else:
+            continue
         hits = {identity for lead in (record.issue_id, *record.leads) for identity in by_lead.get(lead, ())}
         for place in record.locations:
             start = place.get("start_line") or 1
@@ -2006,9 +2014,11 @@ def _set_aside_by_item(run: RunData, items: Sequence[_Planted], observations: Se
                         and (not record.weaknesses or any(cwes_compatible(item.cwe, cwe) for cwe in record.weaknesses)))
         for identity in hits:
             if len(result[identity]) < MAX_ITEM_MATCHES:
-                result[identity].append({"issue_id": record.issue_id, "lane": record.lane, "label": record.label,
-                                         "severity": record.rating.text})
-    return result
+                result[identity].append({
+                    "issue_id": record.issue_id, "lane": record.lane, "package_id": record.package_id,
+                    "label": record.label or KEPT_FOR_TYPE, "severity": record.rating.text,
+                    "critical_type": record.rating.critical_type})
+    return set_aside, kept
 
 
 def _most_severe(values: Iterable[Any]) -> str | None:
@@ -2033,8 +2043,16 @@ def stage_of(row: Mapping[str, Any]) -> tuple[str, str]:
     furthest point reached. ``answer_rejected`` is ``no_claim`` with a cause: every red cell on the item's packages
     ended ``invalid`` with a ``schema_error`` gap, so the analyst's answer was lost to the shape contract rather
     than declined; a package whose red cells succeeded and declined, or ended on another gap class, stays
-    ``no_claim``. ``set_aside`` is an issue that the issue gate left out of vetting. Negatives (fixed and false-positive items) are ``correctly_passed`` or ``false_report``.
+    ``no_claim``. ``set_aside`` is an issue that the issue gate left out of vetting. Negatives (fixed and
+    false-positive items) are ``correctly_passed`` or ``false_report``.
     """
+    stage, evidence = _stage_of(row)
+    if types := sorted({str(issue["critical_type"]) for issue in row.get("kept_for_type") or ()}):
+        evidence += f"; {KEPT_FOR_TYPE} ({', '.join(types)})"
+    return stage, evidence
+
+
+def _stage_of(row: Mapping[str, Any]) -> tuple[str, str]:
     klass, leads, packages = str(row["class"]), row["leads"], row["packages"]
     claims, findings, reported = row["claims"], row["finding_packages"], bool(row["reported"])
     admitted = [lead for lead in leads if lead.get("admission") == "admitted"]
@@ -2086,7 +2104,9 @@ def stage_of(row: Mapping[str, Any]) -> tuple[str, str]:
             return "refuted", f"claim states {', '.join(states)}"
         return "out_of_scope", f"{len(claims)} claim(s) decided {', '.join(states)} only"
     if set_aside := row.get("set_aside"):
-        reasons = Counter(f"{issue['label']}, severity {issue['severity']}" for issue in set_aside)
+        reasons = Counter(f"{issue['label']}, severity {issue['severity']}" + (
+            f", although {issue['critical_type']} is usually critical" if issue["critical_type"] else "")
+            for issue in set_aside)
         return "set_aside", "; ".join(f"{count} issue(s) {reason}" for reason, count in sorted(reasons.items()))
     red_cells = [cell for package in packages for cell in package.get("red_cells") or ()]
     rejected = [cell for cell in red_cells
@@ -2130,6 +2150,14 @@ def _severity_handling(members: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return {"keyed": bool(items), "planted_high_admitted_below": flagged, "items": items}
 
 
+def _covered(row: Mapping[str, Any]) -> bool:
+    """Whether the review looked at the item. One that was only rated and set aside was not examined: it counts when
+    a package, a hunt or a claim existed for it."""
+    if row["stage"] == "set_aside":
+        return bool(row["packages"] or any(issue["package_id"] for issue in row["set_aside"]))
+    return row["stage"] in COVERED_STAGES
+
+
 def axis_metrics(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Per axis (in vocabulary order, ``unassigned`` last, axes without items omitted): planted true positives,
     confirmed, recall, coverage, negatives, correctly passed, false reports, precision, stage counts, the
@@ -2145,7 +2173,7 @@ def axis_metrics(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
         positives = [row for row in members if row["class"] in POSITIVE_CLASSES]
         negatives = [row for row in members if row["class"] in NEGATIVE_CLASSES]
         confirmed = sum(1 for row in positives if row["stage"] in CONFIRMED_STAGES)
-        covered = sum(1 for row in positives if row["stage"] in COVERED_STAGES)
+        covered = sum(1 for row in positives if _covered(row))
         false_reports = sum(1 for row in negatives if row["stage"] == "false_report")
         result.append({"axis": axis, "label": AXIS_LABEL.get(axis, "Unassigned"), "key": AXIS_KEY.get(axis, "-"),
                        "planted": len(positives), "confirmed": confirmed, "recall": _ratio(confirmed, len(positives)),

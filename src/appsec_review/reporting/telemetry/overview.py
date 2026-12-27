@@ -577,6 +577,8 @@ _GATE_ROWS = (
     ("– not reachable", ("steps", "reachability", "not_reachable")),
     ("– no input path found (model-judged)", ("steps", "reachability", "set_aside_by_model")),
     ("Went on to vetting", ("passed",)),
+    ("– rated below the setting, kept for its weakness type",
+     ("marks", "rated below the setting, kept for its weakness type")),
 )
 CLUB_TITLE = "Independent Review Club"
 _CLUB_LIFECYCLE_ORDER = (
@@ -630,6 +632,10 @@ def _issue_gate(inputs: TelemetryInputs) -> tuple[Block, ...]:
     details = [_field("Severities that are vetted", ", ".join(section.get("severities") or ())),
                Field("Scanner leads rated before the review", fmt.count(leads.get("in"))),
                Field("– below the setting", fmt.count(leads.get("below_severity")))]
+    for label, numbers in (("SAST leads", sources[0]), ("Review club", sources[3])):
+        severity = _mapping(_mapping(numbers, "steps"), "severity")
+        details.append(_field(f"Not vetted although the weakness type is usually critical, {label}",
+                              _breakdown(severity.get("usually_critical"))))
     for label, numbers in (("SAST", sources[2]), ("Review club", sources[3])):
         reached = _mapping(_mapping(numbers, "steps"), "reachability")
         details.append(_field(f"Why unknown, {label}", _breakdown(reached.get("unknown_because"))))

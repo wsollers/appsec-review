@@ -13,14 +13,14 @@ from appsec_review.reporting import smoke_scorecard
 from appsec_review.reporting.latex import render_latex
 from appsec_review.reporting.model import RadarChart
 from appsec_review.reporting.smoke_score import (
-    AXIS_IDS, SCHEMA, STAGES, Observation, SmokeScoreError, _Planted, _set_aside_by_item, axis_metrics, axis_of, stage_of,
+    AXIS_IDS, SCHEMA, STAGES, Observation, SmokeScoreError, _Planted, _gated_by_item, axis_metrics, axis_of, stage_of,
 )
 from appsec_review.reporting.smoke_scorecard import (STAGE_OWNERS,
     RECEIPT_SCHEMA, compare_axes, compare_text, load_score, radar_axes, radar_series, render_scorecard,
     smoke_scorecard_document,
 )
 from appsec_review.review.issue_stream import Rating
-from tests.issue_stream_support import AcceptedReview, claim_id, gate_record, lead_id, lead_record
+from tests.issue_stream_support import KEPT, USUALLY_CRITICAL, AcceptedReview, claim_id, gate_record, lead_id, lead_record
 
 ROOT = Path(__file__).resolve().parents[3]
 TEMPLATE = ROOT / "containers" / "report" / "latex" / "template"
@@ -43,7 +43,7 @@ def finding(state="confirmed", bucket="publishable", technical="high") -> dict:
 
 
 def row(klass="true_positive_code", *, leads=(), packages=(), claims=(), findings=(), reported=False, components=None,
-        axis="memory_safety", real_severity=None, item_id="TP-X", set_aside=()) -> dict:
+        axis="memory_safety", real_severity=None, item_id="TP-X", set_aside=(), kept_for_type=()) -> dict:
     """A scored item row with the fields ``stage_of`` and ``axis_metrics`` read; the scorer fills the rest."""
     return {"id": item_id, "class": klass, "expected_disposition": "reported", "cwe": "CWE-120", "axis": axis,
             "axis_basis": "key", "real_severity": real_severity, "file": "src/a.cpp", "function": "f",
@@ -53,7 +53,8 @@ def row(klass="true_positive_code", *, leads=(), packages=(), claims=(), finding
             "components": components if components is not None else [], "leads": list(leads),
             "packages": list(packages), "claims": list(claims), "judge_verdicts": [], "finding_packages": list(findings),
             "reported": reported, "citing_lines": [], "observed_disposition": "not_observed", "outcome": "miss",
-            "outcome_reason": "", "stage": "", "stage_evidence": "", "set_aside": list(set_aside)}
+            "outcome_reason": "", "stage": "", "stage_evidence": "", "set_aside": list(set_aside),
+            "kept_for_type": list(kept_for_type)}
 
 
 def staged(**changes) -> dict:
@@ -76,7 +77,8 @@ DECLINED = {**LEAD_PACKAGE, "red_cells": [red_cell("succeeded"), red_cell("inval
 DENIED = {**LEAD_PACKAGE, "red_cells": [red_cell("invalid", "authority_error")]}
 HUNT_REJECTED = {**UNIT, "red_cells": [red_cell("invalid", "schema_error", role="hypothesis_hunter")]}
 
-SET_ASIDE = {"issue_id": "claim-1", "lane": "lead", "label": "not vetted", "severity": "medium"}
+SET_ASIDE = {"issue_id": "claim-1", "lane": "lead", "package_id": "", "label": "not vetted", "severity": "medium",
+             "critical_type": None}
 CODE_CASES = sorted([
     ("not_observed", dict()),
     ("not_admitted", dict(leads=[lead("not_admitted", "vendored"), lead("not_admitted", None, "unknown", "info")])),
@@ -129,23 +131,36 @@ def test_answer_rejected_evidence_names_the_cells_and_roles() -> None:
 def test_an_issue_that_the_gate_set_aside_is_found_at_its_site_or_by_its_advisory(tmp_path) -> None:
     review = AcceptedReview(tmp_path)
     review.gate(gate_record("a", rating=Rating("medium", "medium")), gate_record("b"),
-                lead_record("c", tool="osv"), lead_record("d"))
+                lead_record("c", tool="osv"), lead_record("d"), gate_record("e", rating=KEPT),
+                gate_record("f", lane="club", rating=USUALLY_CRITICAL))
     run = SimpleNamespace(run_dir=review.publish())
     items = [_Planted({}, name, "true_positive_code", "reported", path=f"src/{name}.c", start=9, end=12, cwe=cwe)
-             for name, cwe in (("a", "CWE-787"), ("b", "CWE-787"))]
+             for name, cwe in (("a", "CWE-787"), ("b", "CWE-787"), ("e", "CWE-787"), ("f", "CWE-787"))]
     items += [_Planted({}, "other_weakness", "true_positive_code", "reported", path="src/a.c", start=5, end=5, cwe="CWE-89"),
               _Planted({}, "below", "true_positive_code", "reported", path="src/a.c", start=10, end=12, cwe="CWE-787"),
               _Planted({}, "advisory", "true_positive_dependency", "reported", identifiers=("CVE-2018-25032",))]
     observation = Observation(lead_id("c"), "osv", None, "sca", None, "deps", None, '{"id": "CVE-2018-25032"}')
 
-    found = _set_aside_by_item(run, items, [observation])
+    found, kept = _gated_by_item(run, items, [observation])
 
     assert found == {
-        "a": [{"issue_id": claim_id("a"), "lane": "lead", "label": "not vetted", "severity": "medium"}],
-        "advisory": [{"issue_id": lead_id("c"), "lane": "lead", "label": "not vetted", "severity": "low"}]}
+        "a": [{**SET_ASIDE, "issue_id": claim_id("a"), "package_id": "package-1"}],
+        "advisory": [{**SET_ASIDE, "issue_id": lead_id("c"), "severity": "low"}],
+        "f": [{**SET_ASIDE, "issue_id": claim_id("f"), "lane": "club", "package_id": "package-1", "severity": "low",
+               "critical_type": "CWE-787"}]}
+    label = "rated below the setting, kept for its weakness type"
+    assert kept == {"e": [{**SET_ASIDE, "issue_id": claim_id("e"), "package_id": "package-1", "label": label,
+                           "severity": "low to medium", "critical_type": "CWE-787"}]}
     stage, evidence = stage_of(row(leads=[lead()], set_aside=found["a"]))
     assert (stage, evidence) == ("set_aside", "1 issue(s) not vetted, severity medium")
     assert stage in STAGE_OWNERS
+    assert stage_of(row(set_aside=found["f"], packages=[UNIT]))[1] == (
+        "1 issue(s) not vetted, severity low, although CWE-787 is usually critical")
+    assert stage_of(row(claims=[claim("supported")], kept_for_type=kept["e"]))[1].endswith(f"; {label} (CWE-787)")
+    text = render_latex(smoke_scorecard_document(score([
+        staged(item_id="TP-1", set_aside=found["f"], packages=[UNIT]),
+        staged(item_id="TP-2", claims=[claim("supported")], kept_for_type=kept["e"])])), TEMPLATE)
+    assert "1 went on to vetting because of the type, 1 were not vetted" in " ".join(text.split())
 
 
 def test_not_admitted_evidence_records_exclusions_and_severities() -> None:
@@ -232,6 +247,18 @@ def test_axis_metrics_count_recall_precision_coverage_stages_and_confidence() ->
     assert supply["recall"] == 0.0 and supply["precision"] is None and supply["coverage"] == 0.0
     assert supply["stages"] == {"no_advisory": 1}
     assert by_axis["unassigned"]["recall"] is None and by_axis["unassigned"]["negatives"] == 1
+
+
+@pytest.mark.parametrize(("changes", "covered"), [
+    (dict(leads=[lead()], set_aside=[SET_ASIDE]), 0),
+    (dict(leads=[lead()], set_aside=[SET_ASIDE, {**SET_ASIDE, "package_id": "package-1"}]), 1),
+    (dict(leads=[lead()], packages=[LEAD_PACKAGE], set_aside=[SET_ASIDE]), 1),
+    (dict(packages=[UNIT], set_aside=[SET_ASIDE]), 1),
+    (dict(claims=[claim("supported")], set_aside=[SET_ASIDE]), 1),
+], ids=["only_rated", "proposed", "lead_package", "hunted", "claimed"])
+def test_an_item_that_was_only_rated_is_not_covered(changes, covered) -> None:
+    [axis] = axis_metrics([staged(**changes)])
+    assert (axis["planted"], axis["covered"]) == (1, covered)
 
 
 def test_severity_handling_is_keyed_only_where_real_severity_is_present() -> None:

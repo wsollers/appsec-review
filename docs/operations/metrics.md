@@ -177,9 +177,12 @@ reachability step let through, and how many they set aside. It has the numbers o
 - `lanes`: one entry each for `lead` and `hunt` (SAST) and for `club`. `sast` has both SAST lanes together, and
   `total` has all. An issue that two lanes found counts in both of them, but once in `sast` and in `total`.
 - Each entry has `in` = `passed` + `below_severity` + `not_reachable` + `set_aside_by_model`, and `marks` for
-  issues that went on although something about them isn't known.
+  issues that went on although something about them isn't known, or only because of their weakness type.
 - `steps.severity`: issues per level (`by_severity`, with `not_rated`), and `from_cvss`, the number whose level is a
-  published CVSS score instead of a model's.
+  published CVSS score instead of a model's. `usually_critical` counts, by weakness type (the CWE, or the
+  review's own type when there is none), the issues that a model's rating set aside although that type is usually
+  critical. It differs from the first check's `critical_types_set_aside`. That one also has leads that were set aside
+  for other reasons, and it counts a lead with two such CWEs under both.
 - `steps.reachability`: issues per state, and why it stayed `unknown`.
 - `lead_scoring`: all leads that were scored without a lead package.
 - `proposals`: rows before issues found several times were joined, and how many of those were set aside although the
