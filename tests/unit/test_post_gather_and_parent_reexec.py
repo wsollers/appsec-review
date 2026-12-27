@@ -834,3 +834,44 @@ def test_reexecute_selected_steps_from_steps_salvages_completed_units() -> None:
             "job_inference_security_review",
             from_steps=("report_writing__begin",),
         )
+
+
+def _plan_shape(edges: dict[str, tuple[str, ...]]) -> dict:
+    return {key: {"inputs": [("start", "Nothing", [(parent, "result", None)]) for parent in parents], "outputs": []}
+            for key, parents in edges.items()}
+
+
+_PARENT_PLAN = {
+    "scan__begin": (), "scan__run": ("scan__begin",), "scan__finalize": ("scan__run",),
+    "review__begin": ("scan__finalize",), "review__pack": ("review__begin",),
+    "review__read": ("review__begin",), "review__finalize": ("review__pack", "review__read"),
+}
+
+
+@pytest.mark.parametrize("edit, expected", [
+    ({"review__read": ("review__begin", "review__pack")}, ["review__read"]),
+    ({"review__check": ("review__read",)}, ["review__check"]),
+    ({"review__read": None, "review__finalize": ("review__pack",)}, ["review__finalize", "review__read"]),
+    ({}, []),
+], ids=["edge", "added", "removed", "same"])
+def test_a_restart_accepts_graph_changes_inside_jobs_that_run_again(edit, expected) -> None:
+    mod = _load_reexecute_module()
+    edges = {key: parents for key, parents in {**_PARENT_PLAN, **edit}.items() if parents is not None}
+    selected = set(mod.selected_steps({key: set(parents) for key, parents in edges.items()}, "job_review"))
+    assert mod.changed_steps(_plan_shape(_PARENT_PLAN), _plan_shape(edges), selected) == expected
+
+
+@pytest.mark.parametrize("edit, from_steps, named", [
+    ({"scan__run": ()}, (), "scan__run"),
+    ({"scan__run": None, "scan__finalize": ("scan__begin",)}, (), "scan__finalize, scan__run"),
+    ({"intake__begin": (), "intake__finalize": ("intake__begin",)}, (), "intake__begin, intake__finalize"),
+    ({"review__pack": ()}, ("review__read",), "review__pack"),
+    ({"review__pack": None, "review__finalize": ("review__read",)}, ("review__read",), "review__pack"),
+], ids=["kept-edge", "kept-removed", "new-upstream-job", "kept-step-of-partial-job", "dropped-step-of-partial-job"])
+def test_a_restart_refuses_graph_changes_in_kept_steps(edit, from_steps, named) -> None:
+    mod = _load_reexecute_module()
+    edges = {key: parents for key, parents in {**_PARENT_PLAN, **edit}.items() if parents is not None}
+    selected = set(mod.selected_steps({key: set(parents) for key, parents in edges.items()}, "job_review",
+                                      from_steps=from_steps))
+    with pytest.raises(ValueError, match=f"would not run again: {named};"):
+        mod.changed_steps(_plan_shape(_PARENT_PLAN), _plan_shape(edges), selected)
