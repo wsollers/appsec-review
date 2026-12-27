@@ -21,6 +21,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import count
 import re
 import sys
 import threading
@@ -63,10 +64,12 @@ CALLER_ROOM = 120                   # lines the called functions leave for the c
 SOURCE_MEMORY_SHARE = 0.05          # of the free memory, or of the job's memory limit when that is smaller
 SOURCE_MEMORY_UNKNOWN = 64 << 20    # bytes, where neither can be read
 PAGE = 100
-SYMBOL_PAGES = 20
 CALLEE_PAGES = 10
 CALLER_PAGES = 3
 CANDIDATE = "unresolved_indirect_candidate"
+# Why a section has no block for a name although one may exist.
+UNANSWERED = "with lookup unanswered"
+UNREADABLE = "whose source could not be read"
 FUNCTION_KINDS = frozenset({"function", "method", "member", "instancemethod", "staticmethod", "constructor",
                             "destructor"})
 ALIAS_KINDS = frozenset({"typedef", "typealias"})
@@ -160,12 +163,12 @@ class _Section:
     shown: int = 0
     over: int = 0
     further: int = 0
-    missing: list[str] = field(default_factory=list)
+    missing: dict[str, list[str]] = field(default_factory=dict)     # names by the reason they have no block
     extra: list[str] = field(default_factory=list)
 
     @property
     def full(self) -> bool:
-        return self.shown >= self.limit or len(self.missing) >= MAX_WITHOUT_SOURCE
+        return self.shown >= self.limit or sum(map(len, self.missing.values())) >= MAX_WITHOUT_SOURCE
 
 
 @dataclass(slots=True)
@@ -181,9 +184,11 @@ class _Packet:
     def path(self) -> str:
         return self.main.path
 
-    def take(self, section: _Section, name: str, block: SourceBlock | None, *, keep: int = 0) -> None:
+    def take(self, section: _Section, name: str, block: SourceBlock | None, reason: str | None = None, *,
+             keep: int = 0) -> None:
+        """Shows ``block``, or counts why it is not shown; without a ``reason`` the accepted indexes have none."""
         if block is None:
-            section.missing.append(name)
+            section.missing.setdefault(reason or section.without_source, []).append(name)
         elif any(item.covers(block) for item in (self.main, *self.blocks)):
             return                      # the model sees it already
         elif len(block.lines) > self.room - keep:
@@ -200,10 +205,11 @@ class _Packet:
             parts.append(f"{section.over} over the line limit")
         if section.further:
             parts.append(f"{section.further} further")
-        if section.missing:             # last, so a cut note loses names and no count
-            names = ", ".join([*(name[:60] for name in section.missing[:MAX_NAMES]),
-                               *(["..."] if len(section.missing) > MAX_NAMES else [])])
-            parts.append(f"{len(section.missing)} {section.without_source} ({names})")
+        groups = len(section.missing)   # last and with fewer names each, so a cut note loses names and no count
+        for reason, missing in section.missing.items():
+            names = ", ".join([*(name[:60 // groups] for name in missing[:MAX_NAMES // groups]),
+                               *(["..."] if len(missing) > MAX_NAMES // groups else [])])
+            parts.append(f"{len(missing)} {reason} ({names})")
         if parts:
             self.notes.append(f"{section.label}: " + "; ".join(parts))
 
@@ -365,9 +371,9 @@ class AcceptedLookSources:
         file, reason = self._shared_read((lead.family, lead.scanner, lead.path), lead.path, lead.observation_id)
         return (file, None) if file is not None else (None, reason or "source unavailable")
 
-    def _related_file(self, path: str, identity: str) -> _File | None:
+    def _related_file(self, path: str, identity: str) -> tuple[_File | None, str | None]:
         file, _reason = self._shared_read(("related", path), path, identity)
-        return file if file is not None and file.path == path else None
+        return (file, None) if file is not None and file.path == path else (None, UNREADABLE)
 
     def _shared_read(self, key: Hashable, path: str | None, identity: str) -> tuple[_File | None, str | None]:
         with self._lock:
@@ -448,12 +454,12 @@ class AcceptedLookSources:
         return SourceBlock(kind, file.path, first, tuple(rendered), name, partial)
 
     # -- lookups ----------------------------------------------------------------------------------------
-    def _rows(self, query: Callable[..., Mapping[str, Any]], *, pages: int = 1, **parameters: Any
+    def _rows(self, query: Callable[..., Mapping[str, Any]], *, pages: int | None = 1, **parameters: Any
               ) -> tuple[list[Mapping[str, Any]], str | None]:
-        """The rows of one lookup, and in words why they may not be all of them."""
+        """The rows of one lookup, and in words why they may not be all of them. Without ``pages`` it reads to the end."""
         rows: list[Mapping[str, Any]] = []
         cursor = None
-        for _ in range(pages):
+        for _ in range(pages) if pages is not None else count():
             for _ in range(2):          # a lookup that ran out of time under load gets one more try
                 try:
                     with retrieval_caller(job_id=self.job_id, caller_kind="lead_first_check", if_unset=True):
@@ -472,22 +478,27 @@ class AcceptedLookSources:
                 return rows, None
         return rows, f"only the first {pages * PAGE} rows were read"
 
-    def _symbols(self, kinds: frozenset[str], **parameters: Any) -> tuple[_Symbol, ...]:
-        """The accepted symbols of the given kinds; complete answers are kept, files and names repeat across leads."""
+    def _symbols(self, kinds: frozenset[str], **parameters: Any) -> tuple[tuple[_Symbol, ...], str | None]:
+        """The accepted symbols of the given kinds, or why the lookup has no complete answer.
+
+        Part of an answer cannot show that a name has one definition, so it counts as none. Complete answers are
+        kept: names repeat across leads.
+        """
         key = (kinds, tuple(sorted(parameters.items())))
         with self._lock:
             if key in self._found:
-                return self._found[key]
-        rows, cut = self._rows(self.core.find, kind="symbol", **parameters)
+                return self._found[key], None
+        rows, cut = self._rows(self.core.find, pages=None, kind="symbol", **parameters)
+        if cut is not None:
+            return (), UNANSWERED
         found = tuple(sorted({
             _Symbol(str(row["location"]["path"]), int(row["location"]["start_line"]), str(row.get("name") or ""),
                     row["identity"], str(row["payload"].get("kind") or "").lower())
             for row in rows if isinstance(row.get("payload"), Mapping) and (row.get("location") or {}).get("start_line")
             and str(row["payload"].get("kind") or "").lower() in kinds}))
-        if cut is None:
-            with self._lock:
-                self._found[key] = found
-        return found
+        with self._lock:
+            self._found[key] = found
+        return found, None
 
     # -- related code -----------------------------------------------------------------------------------
     def _related(self, lead: Lead, file: _File, main: SourceBlock, extent: spans.Extent | None
@@ -501,29 +512,32 @@ class AcceptedLookSources:
         if extent is None:
             packet.notes.append("called functions and callers: no enclosing function is known")
         else:
-            subjects = self._subjects(file, extent)
-            if not subjects:
-                packet.notes.append("called functions and callers: the code graph does not hold the enclosing function")
+            subjects, cut = self._subjects(file, extent)
+            if subjects:
+                self._callees(packet, subjects, line, cut)
+                self._callers(packet, subjects, file.path, cut)
+            elif cut is not None:
+                packet.notes.append(
+                    f"called functions and callers: lookup unanswered for the enclosing function, {cut}")
             else:
-                self._callees(packet, subjects, line)
-                self._callers(packet, subjects, file.path)
+                packet.notes.append("called functions and callers: the code graph does not hold the enclosing function")
         first, last = (main.first_line, main.last_line) if extent is None else (extent.first, extent.last)
         self._types(packet, file, first, last)
         return tuple(packet.blocks), tuple(note[:300] for note in packet.notes)
 
-    def _subjects(self, file: _File, extent: spans.Extent) -> tuple[str, ...]:
-        """The identities the code graph holds for the enclosing function."""
-        rows, _cut = self._rows(self.core.find, pages=SYMBOL_PAGES, kind="symbol", path=file.path, indexes=("graph",))
+    def _subjects(self, file: _File, extent: spans.Extent) -> tuple[tuple[str, ...], str | None]:
+        """The identities the code graph holds for the enclosing function, and why there may be more."""
+        rows, cut = self._rows(self.core.find, pages=None, kind="symbol", path=file.path, indexes=("graph",))
         inside = sorted((int(row["location"]["start_line"]), row["identity"]) for row in rows
                         if str((row.get("payload") or {}).get("kind")).lower() in FUNCTION_KINDS and row.get("location")
                         and extent.first <= int(row["location"]["start_line"]) <= extent.last
                         and (not extent.name or _tail(row.get("name")) == _tail(extent.name)))
-        return tuple(dict.fromkeys(identity for line, identity in inside if line == inside[0][0]))
+        return tuple(dict.fromkeys(identity for line, identity in inside if line == inside[0][0])), cut
 
-    def _calls(self, mode: str, subjects: Sequence[str], pages: int) -> tuple[list[Mapping[str, Any]], str | None]:
+    def _calls(self, mode: str, subjects: Sequence[str], pages: int, cut: str | None
+               ) -> tuple[list[Mapping[str, Any]], str | None]:
         """The call sites of a function; its identities are tried until one has proven calls."""
         rows: dict[str, Mapping[str, Any]] = {}
-        cut = None
         for subject in subjects:
             found, reason = self._rows(self.core.query_code_graph, pages=pages, mode=mode, subject=subject)
             rows.update((row["identity"], row) for row in found if (row.get("location") or {}).get("start_line"))
@@ -532,8 +546,8 @@ class AcceptedLookSources:
                 break
         return list(rows.values()), cut
 
-    def _callees(self, packet: "_Packet", subjects: Sequence[str], line: int) -> None:
-        calls, cut = self._calls("callees", subjects, CALLEE_PAGES)
+    def _callees(self, packet: "_Packet", subjects: Sequence[str], line: int, cut: str | None) -> None:
+        calls, cut = self._calls("callees", subjects, CALLEE_PAGES, cut)
         section = _Section("called functions", MAX_CALLEES, "without an accepted definition")
         seen = set()
         for call in sorted(calls, key=lambda row: (abs(int(row["location"]["start_line"]) - line), row["identity"])):
@@ -544,35 +558,45 @@ class AcceptedLookSources:
                 if section.full:
                     section.further += 1
                 else:
-                    packet.take(section, name or str(key), self._definition(callee.get("symbol"), name, packet.path),
+                    packet.take(section, name or str(key), *self._definition(callee.get("symbol"), name, packet.path),
                                 keep=CALLER_ROOM)
         packet.close(section, cut)
 
-    def _definition(self, symbol: str | None, name: str, path: str) -> SourceBlock | None:
-        """The one accepted definition of a called function; with several, the one in the caller's file."""
-        found = self._symbols(FUNCTION_KINDS, identity=symbol) if symbol else ()
+    def _definition(self, symbol: str | None, name: str, path: str) -> tuple[SourceBlock | None, str | None]:
+        """The one accepted definition of a called function; with several, the one in the caller's file.
+
+        Without a block, why it is unknown whether there is one; no reason means that there is none.
+        """
+        found, failed = self._symbols(FUNCTION_KINDS, identity=symbol) if symbol else ((), None)
         if not found and name:
-            found = self._symbols(FUNCTION_KINDS, name=name.split("(", 1)[0].strip()[:4096] or name[:4096],
-                                  indexes=("graph", "analysis"))
+            found, unnamed = self._symbols(FUNCTION_KINDS, name=name.split("(", 1)[0].strip()[:4096] or name[:4096],
+                                           indexes=("graph", "analysis"))
+            failed = failed or unnamed
         sites = list({(item.path, item.line): item for item in found}.values())
         if len(sites) > MAX_SITES:
-            return None
-        blocks = [block for item in sites if (block := self._function_block(item)) is not None]
+            return None, None
+        blocks = []
+        for item in sites:
+            block, unread = self._function_block(item)
+            failed = failed or unread
+            if block is not None:
+                blocks.append(block)
         here = [block for block in blocks if block.path == path]
-        return blocks[0] if len(blocks) == 1 else here[0] if len(here) == 1 else None
+        block = blocks[0] if len(blocks) == 1 else here[0] if len(here) == 1 else None
+        return block, None if block is not None else failed
 
-    def _function_block(self, symbol: "_Symbol") -> SourceBlock | None:
-        file = self._related_file(symbol.path, symbol.identity)
+    def _function_block(self, symbol: "_Symbol") -> tuple[SourceBlock | None, str | None]:
+        file, unread = self._related_file(symbol.path, symbol.identity)
         if file is None or not 1 <= symbol.line <= len(file.lines):
-            return None
+            return None, unread
         first, last, truncated = function_extent(file.lines, symbol.line, file.path, max_lines=MAX_CALLEE_LINES)
         if first == last and "{" not in file.lines[first - 1]:
-            return None                 # a declaration without a body
+            return None, None           # a declaration without a body
         return self._block("callee", file, first, last, name=symbol.name,
-                           partial=f"the first {MAX_CALLEE_LINES} lines of the function" if truncated else None)
+                           partial=f"the first {MAX_CALLEE_LINES} lines of the function" if truncated else None), None
 
-    def _callers(self, packet: "_Packet", subjects: Sequence[str], path: str) -> None:
-        calls, cut = self._calls("callers", subjects, CALLER_PAGES)
+    def _callers(self, packet: "_Packet", subjects: Sequence[str], path: str, cut: str | None) -> None:
+        calls, cut = self._calls("callers", subjects, CALLER_PAGES, cut)
         sites: dict[tuple[str, int], Mapping[str, Any]] = {}
         for call in sorted(calls, key=lambda row: row["identity"]):
             if call.get("closure_role") != CANDIDATE:
@@ -594,7 +618,7 @@ class AcceptedLookSources:
         packet.close(section, cut)
 
     def _caller_block(self, call: Mapping[str, Any]) -> SourceBlock | None:
-        file = self._related_file(str(call["location"]["path"]), call["identity"])
+        file, _reason = self._related_file(str(call["location"]["path"]), call["identity"])
         line = int(call["location"]["start_line"])
         if file is None or not 1 <= line <= len(file.lines):
             return None
@@ -614,15 +638,18 @@ class AcceptedLookSources:
             if section.full:
                 section.further += 1
             else:
-                packet.take(section, name, self._type_block(name, file))
+                packet.take(section, name, *self._type_block(name, file))
         packet.close(section, None)
 
-    def _type_block(self, name: str, file: _File) -> SourceBlock | None:
-        sites = {(item.path, item.line): item
-                 for item in self._symbols(TYPE_KINDS, name=name, indexes=("analysis", "graph"))}
+    def _type_block(self, name: str, file: _File) -> tuple[SourceBlock | None, str | None]:
+        """The declaration of a type, or as in ``_definition`` why it is unknown whether there is one."""
+        found, failed = self._symbols(TYPE_KINDS, name=name, indexes=("analysis", "graph"))
+        sites = {(item.path, item.line): item for item in found}
         blocks = []
         for item in sorted(sites.values(), key=lambda item: (item.path != file.path, item))[:MAX_SITES]:
-            source = file if item.path == file.path else self._related_file(item.path, item.identity)
+            source, unread = ((file, None) if item.path == file.path
+                              else self._related_file(item.path, item.identity))
+            failed = failed or unread
             if source is None or not 1 <= item.line <= len(source.lines):
                 continue
             first, last, _cut = function_extent(source.lines, item.line, source.path, max_lines=4 * MAX_TYPE_LINES)
@@ -630,16 +657,16 @@ class AcceptedLookSources:
                 continue                # a forward declaration
             block = self._type_lines(name, source, first, last)
             if item.path == file.path:
-                return block
+                return block, None
             blocks.append(block)
         if len(blocks) == 1 and len(sites) <= MAX_SITES:
-            return blocks[0]
+            return blocks[0], None
         pattern = re.compile(rf"^\s*(?:typedef\s+)?(?:struct|class|union|enum)\s+{re.escape(name)}\b[^;]*$")
         for index, text in enumerate(file.lines, start=1):
             if pattern.match(text):
                 first, last, _cut = function_extent(file.lines, index, file.path, max_lines=4 * MAX_TYPE_LINES)
-                return self._type_lines(name, file, first, last)
-        return None
+                return self._type_lines(name, file, first, last), None
+        return None, failed
 
     def _type_lines(self, name: str, file: _File, first: int, last: int) -> SourceBlock:
         end = min(last, first + MAX_TYPE_LINES - 1)
