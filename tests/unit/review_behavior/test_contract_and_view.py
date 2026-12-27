@@ -2,7 +2,6 @@ from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 import json
-import tomllib
 
 import jsonschema
 import pytest
@@ -19,6 +18,7 @@ from appsec_review.jobs.artifacts import (
     GENERATED_THREAT_MODEL,
     THREAT_MODEL_DOCUMENTS,
 )
+from tests.config_support import toml_document
 
 from .support import PATH, SHA, SOURCE, Scope, graph_row
 
@@ -26,8 +26,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 def settings():
-    with (ROOT / "appsec-review.toml").open("rb") as stream:
-        return tomllib.load(stream)["jobs"]["job_inference_security_review"]["settings"]
+    return toml_document(ROOT / "appsec-review.toml")["jobs"]["job_inference_security_review"]["settings"]
 
 
 def package_and_core():

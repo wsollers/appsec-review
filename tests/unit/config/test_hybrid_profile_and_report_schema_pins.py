@@ -5,7 +5,6 @@ import copy
 import hashlib
 import json
 from pathlib import Path
-import tomllib
 
 from appsec_review.config import (
     InferenceSecurityReviewSettings,
@@ -20,6 +19,7 @@ from appsec_review.review.independence import ActorRecord, model_distinct
 from appsec_review.review.models import ClaimState, Role
 from appsec_review.review.ship_block import ShipBlockInputs, ShipBlockStatus, decide
 from appsec_review.storage import file_sha256
+from tests.config_support import toml_document
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -73,7 +73,7 @@ def test_copilot_prod_hybrid_loads_with_distinct_verifier_and_ship_blocking() ->
     assert (verifier_profile.max_input_tokens, verifier_profile.max_output_tokens, verifier_profile.timeout_seconds) == (
         200000,
         64000,
-        300,
+        360,
     )
     assert (judge_profile.provider, judge_profile.model) == ("copilot-sdk", "gemini-4-neon")
 
@@ -149,7 +149,7 @@ def test_copilot_prod_hybrid_turn_query_and_timeout_bounds() -> None:
         if node["model"] == "gpt-6.3-astra":
             if entry["job_id"] in fast_astra_jobs:
                 astra_fast_slots += 1
-                assert node["timeout_seconds"] <= 300, entry
+                assert node["timeout_seconds"] <= 360, entry
                 if "max_turns" in node:
                     assert node["max_turns"] <= 4, entry
             else:
@@ -175,18 +175,18 @@ def test_copilot_prod_hybrid_turn_query_and_timeout_bounds() -> None:
         review_settings.models["default"].max_queries,
         review_settings.models["default"].timeout_seconds,
     ) == (4, 24, 360)
-    assert review_settings.models["planner"].timeout_seconds == 300
-    assert review_settings.models["triage"].timeout_seconds == 300
+    assert review_settings.models["planner"].timeout_seconds == 360
+    assert review_settings.models["triage"].timeout_seconds == 360
     assert (
         review_settings.models["blue"].max_turns,
         review_settings.models["blue"].max_queries,
         review_settings.models["blue"].timeout_seconds,
-    ) == (4, 24, 300)
+    ) == (4, 24, 360)
     assert (
         review_settings.models["verifier"].max_turns,
         review_settings.models["verifier"].max_queries,
         review_settings.models["verifier"].timeout_seconds,
-    ) == (4, 24, 300)
+    ) == (4, 24, 360)
     assert (
         review_settings.models["strong"].max_turns,
         review_settings.models["strong"].max_queries,
@@ -196,7 +196,7 @@ def test_copilot_prod_hybrid_turn_query_and_timeout_bounds() -> None:
     assert resolved["jobs"]["job_poc_generation"]["settings"]["models"]["default"]["timeout_seconds"] == 360
     assert resolved["jobs"]["job_remediation_planning"]["settings"]["writer"]["timeout_seconds"] == 360
     assert resolved["jobs"]["job_remediation_planning"]["settings"]["writer"]["reasoning"] == "medium"
-    assert resolved["jobs"]["job_remediation_validation"]["settings"]["reviewer"]["timeout_seconds"] == 300
+    assert resolved["jobs"]["job_remediation_validation"]["settings"]["reviewer"]["timeout_seconds"] == 360
 
     club_settings = config.job("job_independent_review_club").typed_settings
     assert isinstance(club_settings, IndependentClubSettings)
@@ -212,7 +212,7 @@ def test_copilot_prod_hybrid_turn_query_and_timeout_bounds() -> None:
         club_settings.models["astra"].max_turns,
         club_settings.models["astra"].max_queries,
         club_settings.models["astra"].timeout_seconds,
-    ) == (4, 16, 300)
+    ) == (4, 16, 360)
 
 
 def test_copilot_prod_hybrid_adjudication_judge_distinct_from_blue_and_supports_disagreement_mode() -> None:
@@ -237,7 +237,7 @@ def test_copilot_prod_hybrid_adjudication_judge_distinct_from_blue_and_supports_
     blue_actor = ActorRecord("actor-blue", blue_profile.provider, blue_profile.model, "conv-b")
     assert model_distinct(judge_actor, [blue_actor]) is True
 
-    profile_doc = tomllib.loads((ROOT / "profiles" / "copilot-prod-hybrid.toml").read_text(encoding="utf-8"))
+    profile_doc = toml_document(ROOT / "profiles" / "copilot-prod-hybrid.toml")
     assert profile_doc["jobs"]["job_inference_security_review"]["settings"]["roles"]["independent_verifier"] == {
         "model_profile": "verifier"
     }

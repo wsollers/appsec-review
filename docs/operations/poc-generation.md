@@ -385,7 +385,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.brief.view_bytes` | `49152` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.brief.view_source_lines` | `160` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.brief.view_type_declarations` | `6` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.build.command_timeout_seconds` | `300` | execution | positive integer; exact parser/cross-field bounds† |
+| `settings.build.command_timeout_seconds` | `"quick_tool"` (300) | execution | a [shared timeout](job-tuning.md#shared-timeouts) or a positive integer; exact parser/cross-field bounds† |
 | `settings.build.object_limit` | `512` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.build.output_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.build.workspace_bytes_limit` | `1073741824` | coverage | positive integer; exact parser/cross-field bounds† |
@@ -395,7 +395,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.models.default.max_output_tokens` | `8000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.models.default.max_queries` | `8` | coverage | integer >=0; exact parser/cross-field bounds† |
 | `settings.models.default.max_turns` | `6` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.models.default.timeout_seconds` | `600` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.models.default.timeout_seconds` | `"quick_model"` (900) | coverage | a [shared timeout](job-tuning.md#shared-timeouts) or a positive integer; exact parser/cross-field bounds† |
 | `settings.retry.max_attempts` | `2` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.retry.retry_on_timeout` | `true` | coverage | true or false; existing retry validation |
 | `settings.workers` | `1` | execution | positive integer; exact parser/cross-field bounds† |

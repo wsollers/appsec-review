@@ -111,7 +111,8 @@ def test_dev_is_the_default_and_keeps_todays_values(monkeypatch) -> None:
     assert review.models["verifier"].model == "claude-sonnet-5-5"
     assert review.models["verifier"].model != review.models["default"].model
     assert review.models["planner"].model == "claude-sonnet-5-5"
-    assert review.budgets.max_model_turns == 12000 and review.budgets.timeout_seconds == 28800
+    assert review.budgets.max_model_turns == 12000
+    assert (review.budgets.timeout_seconds, review.budgets.stage_stall_seconds) == (0, 7200)
 
 
 def test_profile_argument_environment_and_default(monkeypatch) -> None:
@@ -181,7 +182,7 @@ def test_comparison_profiles_bind_every_configured_model_with_prod_like_limits_a
         "max_model_turns": 100000, "max_retrieval_queries": 400000,
         "min_requests_per_turn": 1, "max_requests_per_turn": 32,
         "max_window_lines": 240,
-        "budget_team_packages": "all", "timeout_seconds": 86400,
+        "budget_team_packages": "all", "timeout_seconds": 0, "stage_stall_seconds": 7200,
     }
     assert config.runtime == dev.runtime and config.dagster == dev.dagster
     assert config.review_policy == dev.review_policy and config.signing == dev.signing
@@ -240,7 +241,7 @@ def test_prod_loads_the_exact_models_and_limits(monkeypatch) -> None:
     default, strong = review.models["default"], review.models["strong"]
     blue, verifier = review.models["blue"], review.models["verifier"]
     assert (default.model, default.reasoning, default.max_input_tokens, default.max_output_tokens, default.max_queries,
-            default.max_turns, default.timeout_seconds) == ("claude-fable-5-2", "high", 200000, 64000, 60, 16, 1800)
+            default.max_turns, default.timeout_seconds) == ("claude-fable-5-2", "high", 200000, 64000, 60, 16, 2400)
     assert (strong.provider, strong.model, strong.reasoning, strong.max_input_tokens, strong.max_output_tokens,
             strong.max_queries, strong.max_turns, strong.timeout_seconds) == (
         "claude-cli", "claude-fable-5-2", "high", 200000, 64000, 60, 16, 2400)
@@ -259,7 +260,7 @@ def test_prod_loads_the_exact_models_and_limits(monkeypatch) -> None:
     budgets = review.budgets
     assert budgets.budget_team_packages == "all"
     assert (budgets.max_model_turns, budgets.max_input_tokens, budgets.max_output_tokens, budgets.max_retrieval_queries,
-            budgets.timeout_seconds) == (60000, 600000000, 60000000, 200000, 86400)
+            budgets.timeout_seconds) == (60000, 600000000, 60000000, 200000, 0)
     if "adjudication_judge" in review.roles:
         assert review.roles["adjudication_judge"].model_profile == "strong"
     poc = config.job("job_poc_generation").settings["models"]["default"]

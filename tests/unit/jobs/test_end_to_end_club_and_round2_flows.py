@@ -6,7 +6,6 @@ from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
-import tomllib
 from types import SimpleNamespace
 from typing import Any, Mapping
 import pytest
@@ -93,9 +92,10 @@ from appsec_review.review.scope import AcceptedScope, SourceFile
 from appsec_review.review.teams import ReviewTeamSemaphore
 from appsec_review.runtime.artifacts import flip_current_symlink, write_instance_status
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
+from tests.config_support import toml_document
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-EXPECTED_DEFAULT_SEMANTIC_SHA256 = "70a8320bae626be177d172531f59d51163f6add6e966af3b9fc02998ca4bc856"
+EXPECTED_DEFAULT_SEMANTIC_SHA256 = "4b231dc5e5a5ee79878cbfc27312d7c9ae8622eaed77f3a4ea131c3890639c3c"
 SNAPSHOT = "a" * 64
 FINGERPRINT = "b" * 64
 LEDGER_HEAD = "d" * 64
@@ -165,7 +165,7 @@ def _labels_by_kind(req: ReviewModelRequest) -> dict[str, str]:
 
 
 def test_selective_followup_config_hybrid_profile_and_default_semantic_sha_unchanged() -> None:
-    raw_toml = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw_toml = toml_document(REPO_ROOT / "appsec-review.toml")
     raw_settings = copy.deepcopy(raw_toml["jobs"]["job_inference_security_review"]["settings"])
 
     default_settings = parse_inference_review_settings(raw_settings)
@@ -182,7 +182,7 @@ def test_selective_followup_config_hybrid_profile_and_default_semantic_sha_uncha
     assert enabled_view["settings"]["rounds"]["selective_followup_enabled"] is True
     assert semantic_settings_sha256(enabled_settings) != EXPECTED_DEFAULT_SEMANTIC_SHA256
 
-    hybrid_doc = tomllib.loads((REPO_ROOT / "profiles" / "copilot-prod-hybrid.toml").read_text(encoding="utf-8"))
+    hybrid_doc = toml_document(REPO_ROOT / "profiles" / "copilot-prod-hybrid.toml")
     override_keys = profile_override_keys(hybrid_doc)
     assert "jobs.job_inference_security_review.settings.rounds.selective_followup_enabled" in override_keys
 
@@ -375,7 +375,7 @@ def test_end_to_end_novel_club_promotion_through_poc_remediation_validation_and_
         target_snapshot=SNAPSHOT, shards=(), components=(), build_units=(),
         source_files=(SourceFile(src_rel, src_id, "cpp"),), producers=(), freshness={}, gaps=(),
     )
-    raw_toml = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw_toml = toml_document(REPO_ROOT / "appsec-review.toml")
     settings = parse_inference_review_settings(raw_toml["jobs"]["job_inference_security_review"]["settings"])
     review_schemas = SchemaSet(REPO_ROOT / SCHEMA_DIRECTORY)
 
@@ -1108,7 +1108,7 @@ def test_teams_run_rounds_selective_followup_skips_clean_and_runs_round2_with_on
     write_manifest(manifest_path, run_id=run_id, target_snapshot=SNAPSHOT, target_root=target_root, indexes=[src_shard, graph_shard])
     core = RetrievalCore(runs_dir, run_id, manifest_path=manifest_path, manifest_sha256=file_sha256(manifest_path))
 
-    raw_toml = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw_toml = toml_document(REPO_ROOT / "appsec-review.toml")
     base_settings = parse_inference_review_settings(raw_toml["jobs"]["job_inference_security_review"]["settings"])
     from types import MappingProxyType
     from appsec_review.review.models import Role

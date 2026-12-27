@@ -7,6 +7,9 @@
 # inference review's model profiles, role bindings, budgets, exploration, team count and active-claim cap. Edit model names
 # here when an account's model list differs, then rerun; the file hash is part of the run.
 
+[timeouts]
+detailed_model_seconds = 2400
+
 [jobs.job_target_analysis_plan.settings.model]
 model = "claude-fable-5-2"
 reasoning = "high"
@@ -58,7 +61,6 @@ max_input_tokens = 200000
 max_output_tokens = 64000
 max_queries = 60
 max_turns = 16
-timeout_seconds = 1800
 thinking_min_output_tokens = 4096
 
 # Lead severity triage stays short and tool-free but follows the explicitly selected prod model tier.
@@ -69,7 +71,6 @@ max_input_tokens = 64000
 max_output_tokens = 16000
 max_queries = 0
 max_turns = 1
-timeout_seconds = 600
 thinking_min_output_tokens = 4096
 
 # The hunting campaign planner (settings.hunting) decides where the hunters go: a frontier model, tool-free and
@@ -81,7 +82,6 @@ max_input_tokens = 200000
 max_output_tokens = 32000
 max_queries = 0
 max_turns = 2
-timeout_seconds = 1200
 thinking_min_output_tokens = 4096
 
 # Adversarial Blue falsification and blind independent verification each run on distinct Claude frontier
@@ -101,7 +101,7 @@ max_input_tokens = 128000
 max_output_tokens = 32000
 max_queries = 40
 max_turns = 4
-timeout_seconds = 600
+timeout_seconds = "quick_model"
 thinking_min_output_tokens = 4096
 
 [jobs.job_inference_security_review.settings.models.verifier]
@@ -112,7 +112,6 @@ max_input_tokens = 128000
 max_output_tokens = 32000
 max_queries = 40
 max_turns = 4
-timeout_seconds = 600
 thinking_min_output_tokens = 4096
 
 [jobs.job_inference_security_review.settings.models.strong]
@@ -123,7 +122,7 @@ max_input_tokens = 200000
 max_output_tokens = 64000
 max_queries = 60
 max_turns = 16
-timeout_seconds = 2400
+timeout_seconds = "detailed_model"
 thinking_min_output_tokens = 4096
 
 [jobs.job_inference_security_review.settings.roles.blue_team_refuter]
@@ -153,7 +152,6 @@ max_input_tokens = 200000
 max_output_tokens = 32000
 max_queries = 8
 max_turns = 6
-timeout_seconds = 600
 
 [jobs.job_remediation_planning.settings.writer]
 model = "claude-fable-5-2"
@@ -162,7 +160,6 @@ max_input_tokens = 200000
 max_output_tokens = 32000
 max_turns = 6
 max_queries = 4
-timeout_seconds = 900
 
 [jobs.job_remediation_validation.settings.reviewer]
 model = "claude-fable-5-2"
@@ -171,7 +168,6 @@ max_input_tokens = 200000
 max_output_tokens = 16000
 max_turns = 2
 max_queries = 0
-timeout_seconds = 900
 
 [jobs.job_inference_security_review.settings.budgets]
 budget_team_packages = "all"
@@ -179,7 +175,6 @@ max_model_turns = 60000
 max_input_tokens = 600000000
 max_output_tokens = 60000000
 max_retrieval_queries = 200000
-timeout_seconds = 86400
 
 [jobs.job_independent_review_club.settings]
 teams = 2
@@ -192,7 +187,6 @@ max_input_tokens = 200000
 max_output_tokens = 64000
 max_queries = 40
 max_turns = 8
-timeout_seconds = 900
 thinking_min_output_tokens = 4096
 
 [jobs.job_source_only_judgment.settings.models.default]
@@ -201,7 +195,6 @@ model = "claude-fable-5-2"
 reasoning = "high"
 max_input_tokens = 200000
 max_output_tokens = 64000
-timeout_seconds = 900
 
 [jobs.job_lean_finding_verification.settings.models.default]
 model = "claude-fable-5-2"
@@ -210,4 +203,3 @@ max_input_tokens = 200000
 max_output_tokens = 32000
 max_queries = 0
 max_turns = 2
-timeout_seconds = 600

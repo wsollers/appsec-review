@@ -7,7 +7,6 @@ import hashlib
 import json
 from pathlib import Path
 import sys
-import tomllib
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
@@ -46,6 +45,7 @@ from appsec_review.review.cells import (
 )
 from appsec_review.review.models import CellStatus, GapClass, Lane, Role
 from appsec_review.storage import canonical_json, file_sha256
+from tests.config_support import profile_settings, toml_document
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SNAPSHOT = "a" * 64
@@ -648,22 +648,7 @@ def test_club_manager_routes_select_area_to_astra_with_default_fallback_and_boun
 
     monkeypatch.setattr(cells_mod.time, "sleep", lambda _s: None)
 
-    base_raw = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))["jobs"][
-        "job_independent_review_club"
-    ]["settings"]
-    hybrid_raw = tomllib.loads((REPO_ROOT / "profiles" / "copilot-prod-hybrid.toml").read_text(encoding="utf-8"))[
-        "jobs"
-    ]["job_independent_review_club"]["settings"]
-    merged_raw = {
-        **base_raw,
-        **hybrid_raw,
-        "coordination": {**base_raw.get("coordination", {}), **hybrid_raw.get("coordination", {})},
-        "concurrency": {**base_raw.get("concurrency", {}), **hybrid_raw.get("concurrency", {})},
-        "models": {**base_raw.get("models", {}), **hybrid_raw.get("models", {})},
-        "roles": {**base_raw.get("roles", {}), **hybrid_raw.get("roles", {})},
-        "budgets": {**base_raw.get("budgets", {}), **hybrid_raw.get("budgets", {})},
-        "deadlines": {**base_raw.get("deadlines", {}), **hybrid_raw.get("deadlines", {})},
-    }
+    merged_raw = profile_settings(REPO_ROOT, "copilot-prod-hybrid", "job_independent_review_club")
     hybrid_settings = replace(
         parse_independent_club_settings(merged_raw),
         teams=1,
@@ -777,7 +762,9 @@ def test_club_manager_routes_select_area_to_astra_with_default_fallback_and_boun
     assert in_total_chars > 30_000
 
     default_only_settings = replace(
-        parse_independent_club_settings(base_raw),
+        parse_independent_club_settings(
+            toml_document(REPO_ROOT / "appsec-review.toml")["jobs"]["job_independent_review_club"]["settings"]
+        ),
         teams=1,
         max_concurrent_inflight_calls=2,
     )

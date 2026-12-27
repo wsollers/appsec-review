@@ -503,6 +503,7 @@ class ClubCohortAccounting:
     propositions_deduplicated: int = 0
     areas_unfinished: int = 0
     work_complete: bool = True
+    stage_stall_seconds: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -519,6 +520,7 @@ class ClubCohortAccounting:
             "logical_participants_total": self.logical_participants_total,
             "max_concurrent_inflight_observed": self.max_concurrent_inflight_observed,
             "club_deadline_seconds": self.club_deadline_seconds,
+            "stage_stall_seconds": self.stage_stall_seconds,
             "club_elapsed_ms": self.club_elapsed_ms,
             "deadline_expired": self.deadline_expired,
             "eligible_components_total": self.eligible_components_total,

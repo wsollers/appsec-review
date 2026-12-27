@@ -13,6 +13,7 @@ build workspace of ``job_language_build`` supplies the source copy, the compile 
 """
 from __future__ import annotations
 
+from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
 import hashlib
 import math
@@ -387,7 +388,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
 
             def core() -> Any:
                 if not held:
-                    held.append(_core(services, run_root, document))
+                    held.append(_core(services, run_root, document, retrieval_limits(unit.job)))
                 return held[0]
 
             try:
@@ -630,11 +631,11 @@ def _default_infer() -> Callable[..., Any]:
     return infer
 
 
-def _core(services: Services, run_root: Path, document: Mapping[str, Any]) -> Any:
+def _core(services: Services, run_root: Path, document: Mapping[str, Any], limits: Any = None) -> Any:
     manifest = document["upstream"]["manifest"]
     if services.core_factory is not None:
         return services.core_factory(run_root, manifest)
-    return open_source_context_core(Path(run_root), manifest)
+    return open_source_context_core(Path(run_root), manifest, limits=limits)
 
 
 def _plan_candidate(unit: UnitContext, settings: PocGenerationSettings,

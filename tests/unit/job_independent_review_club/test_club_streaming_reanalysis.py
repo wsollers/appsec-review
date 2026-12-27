@@ -8,7 +8,6 @@ from pathlib import Path
 import secrets
 import threading
 import time
-import tomllib
 from typing import Any
 
 import pytest
@@ -62,6 +61,7 @@ from appsec_review.review.models import (
     RelationKind,
 )
 from appsec_review.storage import canonical_json, file_sha256
+from tests.config_support import toml_document
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SNAPSHOT = "e" * 64
@@ -74,7 +74,7 @@ def _base_settings(
     max_inflight: int = 4,
     max_areas: int = 16,
 ) -> IndependentClubSettings:
-    raw_club = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))[
+    raw_club = toml_document(REPO_ROOT / "appsec-review.toml")[
         "jobs"
     ]["job_independent_review_club"]["settings"]
     parsed = parse_independent_club_settings(raw_club)

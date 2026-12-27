@@ -337,13 +337,13 @@ def evidence_relations(run_root: Path, review: Mapping[str, Any], finding: Mappi
     return rows
 
 
-def retrieval_core(run_root: Path, review: Mapping[str, Any]) -> Any:
+def retrieval_core(run_root: Path, review: Mapping[str, Any], limits: Any = None) -> Any:
     from appsec_review.jobs.accepted_review import read_job_outputs
     outputs = read_job_outputs(run_root, review["inputs"]["job_handoff"])
     scope = read_bound_json(run_root, outputs["scope.accept_manifest"]["artifact"])
     return open_worker_core(
         run_root, opener=f"{source_context_core.__module__}:{source_context_core.__name__}",
-        manifest={"path": scope["manifest_path"], "sha256": scope["manifest_sha256"]})
+        manifest={"path": scope["manifest_path"], "sha256": scope["manifest_sha256"]}, limits=limits)
 
 
 def optional_builds(run_root: Path) -> AcceptedBuilds:

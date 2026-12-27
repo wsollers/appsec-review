@@ -121,6 +121,7 @@ from appsec_review.review.units import (
 from appsec_review.jobs.job_security_tagging.taxonomy import (
     BASIS_RANK, COLLATION_NAMESPACES, TARGET_NAMESPACE,
 )
+from appsec_review.stall import work_finished
 from appsec_review.storage import atomic_bytes, file_sha256
 from appsec_review.storage.atomic import canonical_json
 
@@ -4139,6 +4140,7 @@ class _Assembler:
                 return
             final_groups.append(group)
             built_packages.append(pkg)
+            work_finished()
 
         for group in groups:
             build_group(group)
@@ -4459,6 +4461,7 @@ class _Assembler:
             packages.append(Package(package_id, "hunt", "hunt", None, f"{unit.key}#{number:05d}",
                                     tuple(sorted(item[0].observation_id for item in chunk)), unit.key, body,
                                     unit_context))
+        work_finished()
         return packages
 
 

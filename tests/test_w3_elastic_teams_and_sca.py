@@ -14,7 +14,6 @@ import re
 from pathlib import Path
 import threading
 import time
-import tomllib
 from typing import Any
 
 import pytest
@@ -76,6 +75,7 @@ from appsec_review.review.packages import (
 )
 from appsec_review.review.scope import accept_manifest
 from appsec_review.storage import file_sha256
+from tests.config_support import toml_document
 from tests.fixtures.inference_review.builder import SNAPSHOT, build_accepted_index_set
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -409,7 +409,7 @@ def test_end_to_end_sca_lens_routing_and_two_tier_adjudication(tmp_path: Path) -
     lead_pkgs = [p for p in assembly.packages if p.lane == "lead" and target_obs.intersection(p.lead_ids)]
     assert len(lead_pkgs) >= 2
 
-    raw_toml = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw_toml = toml_document(REPO_ROOT / "appsec-review.toml")
     base_settings = parse_inference_review_settings(raw_toml["jobs"]["job_inference_security_review"]["settings"])
     ver_profile = replace(base_settings.models["verifier"], provider="anthropic", model="claude-sonnet-4.6")
     settings = replace(

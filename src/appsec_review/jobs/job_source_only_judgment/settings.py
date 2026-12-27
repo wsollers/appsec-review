@@ -7,6 +7,8 @@ from dataclasses import dataclass, fields
 from types import MappingProxyType
 from typing import Any
 
+from appsec_review.config.timeouts import TimeoutSettings
+
 JOB_ID = "job_source_only_judgment"
 
 
@@ -36,7 +38,7 @@ class JudgeModel:
     max_output_tokens: int = 32_768
     max_queries: int = 64
     max_turns: int = 16
-    timeout_seconds: int = 600
+    timeout_seconds: int = TimeoutSettings().quick_model_seconds
 
     @classmethod
     def from_mapping(cls, raw: Any, name: str) -> JudgeModel:
@@ -55,7 +57,8 @@ class JudgeModel:
 class SourceOnlyJudgmentSettings:
     enabled: bool = True
     parallel_findings: int = 8
-    finding_timeout_seconds: int = 2400
+    # Total time for one finding; 0 allows every call its full limit.
+    finding_timeout_seconds: int = 0
     max_requests_per_turn: int = 8
     max_window_lines: int = 240
     max_search_matches: int = 60
@@ -67,6 +70,10 @@ class SourceOnlyJudgmentSettings:
     @property
     def model(self) -> JudgeModel:
         return self.models["default"]
+
+    @property
+    def finding_seconds(self) -> int:
+        return self.finding_timeout_seconds or self.model.max_turns * self.max_attempts * self.model.timeout_seconds
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any] | None) -> SourceOnlyJudgmentSettings:
@@ -80,7 +87,8 @@ class SourceOnlyJudgmentSettings:
         enabled = data.get("enabled", True)
         if type(enabled) is not bool:
             raise ValueError(f"jobs.{JOB_ID}.settings.enabled must be true or false")
-        chosen = {name: _integer(data[name], name, 1, high) for name, high in limits.items() if name in data}
+        chosen = {name: _integer(data[name], name, int(name != "finding_timeout_seconds"), high)
+                  for name, high in limits.items() if name in data}
         retry = _table(data.get("retry", {}), "retry", {"max_attempts", "backoff_seconds"})
         backoff = retry.get("backoff_seconds", (5,))
         if not isinstance(backoff, (list, tuple)) or len(backoff) > 10:

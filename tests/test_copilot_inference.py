@@ -220,7 +220,7 @@ def test_profile_preserves_legacy_dev_bindings_with_prod_like_limits_and_budgets
     assert budgets == {
         "max_input_tokens": 10000000000, "max_output_tokens": 1000000000,
         "max_model_turns": 100000, "max_retrieval_queries": 400000,
-        "budget_team_packages": "all", "timeout_seconds": 86400,
+        "budget_team_packages": "all", "timeout_seconds": 0, "stage_stall_seconds": 7200,
         "min_requests_per_turn": 1, "max_requests_per_turn": 32,
         "max_window_lines": 240,
     }
@@ -374,7 +374,7 @@ def test_production_profile_applies_prod_like_copilot_limits_and_strong_roles():
     assert after["jobs"]["job_inference_security_review"]["settings"]["budgets"] == {
         "max_input_tokens": 10000000000, "max_output_tokens": 1000000000,
         "max_model_turns": 100000, "max_retrieval_queries": 400000,
-        "budget_team_packages": "all", "timeout_seconds": 86400,
+        "budget_team_packages": "all", "timeout_seconds": 0, "stage_stall_seconds": 7200,
         "min_requests_per_turn": 1, "max_requests_per_turn": 32,
         "max_window_lines": 240,
     }

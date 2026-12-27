@@ -7,7 +7,6 @@ from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
-import tomllib
 from typing import Any
 
 import pytest
@@ -46,6 +45,7 @@ from appsec_review.review.package_view import (
 )
 from appsec_review.review.schemas import VIEW_SCHEMA_FILE, validate as validate_schema
 from appsec_review.storage import canonical_json, file_sha256
+from tests.config_support import toml_document
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SNAPSHOT = "9" * 64
@@ -124,7 +124,7 @@ def _write_shard(
 
 
 def _club_settings() -> Any:
-    raw_cfg = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw_cfg = toml_document(REPO_ROOT / "appsec-review.toml")
     return replace(
         parse_independent_club_settings(raw_cfg["jobs"]["job_independent_review_club"]["settings"]),
         teams=1,

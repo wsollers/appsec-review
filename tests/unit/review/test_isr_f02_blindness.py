@@ -42,6 +42,7 @@ from appsec_review.review.models import (
     Role,
 )
 from appsec_review.review.obligations import ALWAYS_REQUIRED, required_predicates_for
+from tests.config_support import toml_document
 from tests.review.test_cells import capability, spec
 from tests.review.test_evidence import RUN_ID, _accepted_fixture
 
@@ -388,8 +389,7 @@ def test_batch_and_streaming_finalize_package_fail_closed_across_r5_and_r3_tiebr
     contested = predicates[0]
     schemas = SchemaSet(REPO_ROOT / SCHEMA_DIRECTORY)
 
-    import tomllib
-    raw_settings = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))["jobs"][
+    raw_settings = toml_document(REPO_ROOT / "appsec-review.toml")["jobs"][
         "job_inference_security_review"
     ]["settings"]
     base_settings = parse_inference_review_settings(raw_settings)
