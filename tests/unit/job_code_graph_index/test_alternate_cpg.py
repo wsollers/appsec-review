@@ -7,6 +7,7 @@ import os
 import sqlite3
 import sys
 import time
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
@@ -1946,6 +1947,34 @@ def test_a_reading_process_that_dies_is_an_error_and_not_a_wait(tmp_path: Path) 
 
     with SpillArea(tmp_path) as spill, pytest.raises(RuntimeError, match=r"without a result \(exit code 9\)"):
         list(read_in_processes(os._exit, [9, 9, 9], spill, workers=2))
+
+
+def test_syntax_rows_are_read_in_table_order_and_not_through_the_kind_index(tmp_path: Path, monkeypatch) -> None:
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
+
+    shards = _syntax_shards(tmp_path, 1, rows=40)
+    plans: list[str] = []
+    open_shard = alt.open_shard
+
+    @contextmanager
+    def explaining(*args, **kwargs):
+        with open_shard(*args, **kwargs) as database:
+            def execute(sql, params):
+                plans.append(" / ".join(row[3] for row in database.execute("EXPLAIN QUERY PLAN " + sql, params)))
+                return database.execute(sql, params)
+
+            yield SimpleNamespace(execute=execute)
+
+    monkeypatch.setattr(alt, "open_shard", explaining)
+    rows = list(alt._tree_sitter_ast_rows(tmp_path, shards[0], target_snapshot=SNAPSHOT, dispositions=None,
+                                          encoded=True))
+    assert len(rows) >= 40 and len(plans) == 1
+    assert plans[0].startswith("SCAN e") and "entities_kind" not in plans[0] and "TEMP B-TREE" not in plans[0]
+
+    shard_set = alt.ShardSet(tmp_path, shards)
+    by_index = list(alt._located_entities(shard_set, kinds=("ast_node",)))
+    assert "entities_kind" in plans[1]
+    assert by_index == list(alt._located_entities(shard_set, kinds=("ast_node",), most_rows=True))
 
 
 def test_reading_in_one_process_records_why(tmp_path: Path, monkeypatch, reader_choices) -> None:

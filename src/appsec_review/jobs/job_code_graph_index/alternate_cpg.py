@@ -752,12 +752,18 @@ def _located_entities(
     kinds: Sequence[str] = (),
     where_sql: str = "",
     where_params: Sequence[Any] = (),
+    most_rows: bool = False,
 ) -> Iterable[dict[str, Any]]:
-    """Stream entities with full location provenance in a single SQLite pass per shard."""
+    """Stream entities with full location provenance in a single SQLite pass per shard.
+
+    ``most_rows`` says that the kinds are most of the shard. The table is then read from start to end: finding
+    each row through the index on kinds reads the pages of the table several times. The rows are the same.
+    """
     clauses: list[str] = []
     params: list[Any] = []
     if kinds:
-        clauses.append("e.kind IN (" + ",".join("?" for _ in kinds) + ")")
+        # The plus sign keeps SQLite from using the index on this column.
+        clauses.append(("+" if most_rows else "") + "e.kind IN (" + ",".join("?" for _ in kinds) + ")")
         params.extend(kinds)
     if where_sql:
         clauses.append(f"({where_sql})")
@@ -5099,7 +5105,7 @@ def _tree_sitter_ast_rows(
     ast_params = (*native_types, *_RELEVANT_AST_NTYPES)
     seen: set[str] = set()
     for ent in _located_entities(
-        ShardSet(run_root, [shard]), kinds=("ast_node",), where_sql=ast_where, where_params=ast_params
+        ShardSet(run_root, [shard]), kinds=("ast_node",), where_sql=ast_where, where_params=ast_params, most_rows=True
     ):
         payload = ent.get("payload") if isinstance(ent.get("payload"), Mapping) else {}
         loc = ent.get("location") if isinstance(ent.get("location"), Mapping) else {}
