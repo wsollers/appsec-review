@@ -34,7 +34,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_code_graph_index/job.py#L607) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_code_graph_index/job.py#L609) |
 | `correlate` | `correlate.scopes` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_code_graph_index/job.py#L518) |
 | `crosscheck` | `crosscheck.scopes` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_code_graph_index/job.py#L396) |
 | `load` | `load.accepted_inputs` | 1 | `index` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_code_graph_index/job.py#L295) |
@@ -563,9 +563,10 @@ The producer streams canonical `appsec-review/producer-gap/1` records to `gaps.j
   ambiguous step locations, unmatched sources and omitted paths.
 - Independent disagreement: `cross_check_disagreements`, `svf_cross_check_disagreements`,
   `secondary_only`; unresolvable clangd references and per-edge location omissions are retained.
-- Correlation/neighborhood loss: `sarif_correlation_broken`, missing flow indices, producer not
-  run, and bounded flow/diagnostic/symbol/CPG/trace/related-symbol rows. Inspect shard coverage as
-  well as top-level outcome reasons.
+- Correlation/neighborhood loss: `sarif_correlation_broken` (the first line has the totals), split into
+  `sarif_correlation_mismatch` and `sarif_rule_not_modelled` (no repair needed for the latter), missing
+  flow indices, producer not run, and bounded flow/diagnostic/symbol/CPG/trace/related-symbol rows.
+  Inspect shard coverage as well as top-level outcome reasons.
 - Export hash/source/cross-scope/catalog-pin errors or disappearance of consumed shards raise an
   integrity exception. They are not successful graph coverage gaps.
 

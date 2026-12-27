@@ -77,6 +77,8 @@ CARD_PRODUCER_ORDER = (Producer.CODEQL_EXPORT, Producer.LLVM_IR, Producer.CLANG_
 MAX_PRODUCER_GAPS = 5
 # Bound on the coverage-gap lines naming individual broken SARIF correlations per scope.
 MAX_BROKEN_GAPS = 20
+# Bound on the rules named in the summary of broken SARIF correlations; the rest are counted.
+MAX_BROKEN_RULES = 6
 # The database card (docs/architecture/seeded-codeql-neighborhoods.md section 7).
 DATABASE_CARD_SCHEMA = "appsec-review/codeql-database/1"
 DATABASE_KIND = "codeql_database"
@@ -1065,16 +1067,58 @@ def write_stage(run_root: Path, scope_id: str, name: str, document: Mapping[str,
     return artifact(run_root, path)
 
 
+def broken_correlation_gaps(summary: Mapping[str, Any]) -> list[str]:
+    """The totals of the scope's broken SARIF correlations.
+
+    They stand before every other gap of the family, so no bound on the gap text can drop them, and
+    separate rules the graph does not model from flows that should have matched.
+    """
+    broken = summary.get("broken_breakdown") or {}
+    if not broken.get("reasons"):
+        return []
+
+    def named(counts: Mapping[str, int]) -> str:
+        items = list(counts.items())
+        text = ", ".join(f"{name} {count}" for name, count in items[:MAX_BROKEN_RULES])
+        more = items[MAX_BROKEN_RULES:]
+        return text + (f", {len(more)} more with {sum(count for _, count in more)}" if more else "")
+
+    mismatch, other = broken["mismatch"], broken["rule_not_modelled"]
+    parts = []
+    if other["count"]:
+        parts.append(f"{other['count']} from rules the graph does not model")
+    if mismatch["count"]:
+        parts.append(f"{mismatch['count']} mismatches of modelled rules ({named(mismatch['reasons'])})")
+    gaps = [f"sarif_correlation_broken: {sum(broken['reasons'].values())} of {summary['code_flows']} code flows "
+            f"have no graph path, {' and '.join(parts)}"]
+    if mismatch["count"]:
+        gaps.append(f"sarif_correlation_mismatch: flows by rule: {named(mismatch['rules'])}")
+    if other["count"]:
+        gaps.append(f"sarif_rule_not_modelled: flows by rule: {named(other['rules'])}")
+    return gaps
+
+
+def broken_correlation_counts(summary: Mapping[str, Any]) -> dict[str, int]:
+    broken = summary.get("broken_breakdown") or {}
+    if not broken.get("reasons"):
+        return {}
+    return {"sarif_correlation_broken": sum(broken["reasons"].values()),
+            "sarif_correlation_mismatch": broken["mismatch"]["count"],
+            "sarif_rule_not_modelled": broken["rule_not_modelled"]["count"],
+            "sarif_neither_endpoint": broken["neither_endpoint"],
+            **{f"sarif_{reason}": count for reason, count in broken["reasons"].items()}}
+
+
 def with_gaps(row: CoverageRow, gaps: Sequence[str], *, partial: bool = True, facts: int | None = None,
-              counts: Mapping[str, int] | None = None) -> CoverageRow:
+              counts: Mapping[str, int] | None = None, first: Sequence[str] = ()) -> CoverageRow:
     status = row.status
-    if partial and gaps and status is Coverage.COMPLETE:
+    if partial and (gaps or first) and status is Coverage.COMPLETE:
         status = Coverage.PARTIAL
     merged = dict(row.counts)
     for key, value in (counts or {}).items():
         if value:
             merged[key] = value
-    return CoverageRow(row.scope_id, row.family, status, tuple(dict.fromkeys([*row.gaps, *gaps])),
+    return CoverageRow(row.scope_id, row.family, status, tuple(dict.fromkeys([*first, *row.gaps, *gaps])),
                        row.facts if facts is None else facts, merged)
 
 

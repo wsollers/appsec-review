@@ -534,6 +534,13 @@ state: bridged | partial | broken}`, and `SAME_AS` relations between `review_flo
 so a CodeQL alert whose flow the export cannot reproduce is visible as such. The `sarif_path` mode
 (section 5) returns the correlated paths with their states.
 
+A flow whose sink step has no stored path of its own is also matched to a path from its entry point
+that passes exactly through that step: the step is then the argument of a wrapper call, such as `new T[n]`
+over a project's own `operator new[]`, and the state is `partial`. The scope result counts broken flows by
+reason (`counts.correlation_broken`). The `dataflow_path` row starts with these totals and separates flows of
+rules the graph does not model (their source or sink is no catalog class, for example a type confusion) from
+flows of modelled rules that did not match.
+
 Correlation is not evidence of anything by itself; it lets the verifier move from a
 `tool_observation` (direct for reachability only by its rule mapping) to a `dataflow_path` whose
 steps, guards and ranges are inspectable.

@@ -564,7 +564,8 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                 if len(broken) > s.MAX_BROKEN_GAPS:
                     gaps.append(f"sarif_correlation_broken: {len(broken) - s.MAX_BROKEN_GAPS} further broken "
                                 "code flows are not listed")
-                coverage = [s.with_gaps(row, gaps, counts={"sarif_correlation_broken": len(broken)})
+                coverage = [s.with_gaps(row, gaps, counts=s.broken_correlation_counts(summary),
+                                        first=s.broken_correlation_gaps(summary))
                             if row.family is Family.DATAFLOW_PATH else row for row in coverage]
                 coverage = s.apply_seeded_coverage(scope, coverage)
                 card = s.database_card(scope, snapshot=unit.job.source_fingerprint, coverage=coverage)
@@ -588,7 +589,8 @@ def build_job(*, catalog_path: Path | None = None) -> Job:
                                   "coverage": card.payload["coverage"], "gaps": card.payload["gaps"]},
                      "counts": {"facts": sum(row.facts for row in coverage),
                                 "code_flows": int(summary.get("code_flows", 0) or 0),
-                                "correlation_states": dict(summary.get("states", {}))},
+                                "correlation_states": dict(summary.get("states", {})),
+                                "correlation_broken": dict(summary.get("broken_breakdown", {}))},
                      "scorecard": scorecard,
                      "gaps": gaps, "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"}
             checkpoint = s.save_checkpoint(run_root, scope["scope_id"], scope["identity"], value, attempt_id=unit.job.attempt_id, checkpoints_dir=unit.job.output_dir(CODE_GRAPH_CHECKPOINTS))

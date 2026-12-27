@@ -11,7 +11,8 @@ For each path-problem observation and each ``(code_flow, thread_flow)``:
   contained/point/line fallback recorded as ``partial``) and the source step an ``entry_point``
   (SARIF line/column mapped to bytes through the accepted source, end column exclusive);
 * candidate paths are the ``dataflow_path`` facts joining a matched entry point to a matched sink
-  (or continuing through a wrapper call whose interior argument step matches the SARIF final step);
+  (or, when none does, continuing through a wrapper call whose interior argument step matches the
+  SARIF final step exactly, also when that final step is a sink site of its own);
 * each intermediate step matches a path step by exact byte span, else by start line (ambiguous), else
   it is unmatched. All exact ? ``bridged``; otherwise ``partial``; no candidate path ? ``broken``.
 
@@ -19,11 +20,13 @@ The best candidate per code flow is ``(state, unmatched, ambiguous, hop_count, i
 ``DERIVED_FROM`` relation per (path, observation) carries every correlated code flow in order. A
 ``broken`` code flow whose sink matched is published as ``DERIVED_FROM`` from the ``sink_site`` with
 state ``broken``; every broken flow is also returned in ``correlations`` so the job can publish it as a
-gap. ``SAME_AS`` relates ``review_flow_step`` entities to the path they were mapped onto. Correlation is
+gap, and counted by reason in ``summary["broken_breakdown"]``, apart for rules the graph does not
+model. ``SAME_AS`` relates ``review_flow_step`` entities to the path they were mapped onto. Correlation is
 not evidence by itself.
 """
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -38,6 +41,19 @@ from appsec_review.retrieval.model import EntityKind, RelationKind, RelationReco
 CORRELATION_RULE = "graph-sarif-correlation/1"
 METHOD_SPAN = "sarif-step-byte-span"
 METHOD_LINE = "sarif-step-line-only"
+
+# CodeQL queries, without their language, whose source and sink the graph's catalog covers: untrusted
+# input that reaches a sink class. Flows of other rules (type confusion, object lifetime, placement new)
+# start at a program construct the graph has no fact for, so they cannot have a path.
+MODELLED_QUERIES = frozenset({
+    "code-injection", "command-injection", "command-line-injection", "full-ssrf", "http-response-splitting",
+    "ldap-injection", "log-injection", "partial-ssrf", "path-injection", "reflected-xss", "reflective-xss",
+    "regex-injection", "request-forgery", "server-side-template-injection", "sql-injection",
+    "tainted-format-string", "template-injection", "unbounded-write", "uncontrolled-allocation-size",
+    "uncontrolled-process-operation", "unsafe-deserialization", "unvalidated-url-redirection",
+    "url-redirection", "xml/xpath-injection", "xpath-injection", "xss", "xxe",
+})
+RULE_UNKNOWN = "unknown"
 
 _SYSTEM_URI_PREFIXES = (
     "/usr/include/",
@@ -560,6 +576,29 @@ def _correlate_flow(
     return state, matched, ambiguous, unmatched, per_step
 
 
+def _broken_breakdown(broken: Sequence[tuple[str, str, bool]], modelled_rules: Collection[str]) -> dict[str, Any]:
+    """Counts of ``(rule, reason, neither endpoint in the graph)``, apart for rules the graph does not model.
+
+    A rule is modelled when its query is in ``MODELLED_QUERIES`` or one of its flows had both endpoints in
+    the graph. A flow without a rule id counts as a mismatch: nothing shows that the graph lacks its rule.
+    """
+    def modelled(rule: str) -> bool:
+        return rule == RULE_UNKNOWN or rule in modelled_rules or rule.partition("/")[2] in MODELLED_QUERIES
+
+    def counted(values: Sequence[str]) -> dict[str, int]:
+        return dict(sorted(Counter(values).items(), key=lambda item: (-item[1], item[0])))
+
+    mismatched = [item for item in broken if modelled(item[0])]
+    others = [item for item in broken if not modelled(item[0])]
+    return {
+        "reasons": counted([reason for _, reason, _ in broken]),
+        "neither_endpoint": sum(1 for *_, neither in broken if neither),
+        "mismatch": {"count": len(mismatched), "reasons": counted([reason for _, reason, _ in mismatched]),
+                     "rules": counted([rule for rule, *_ in mismatched])},
+        "rule_not_modelled": {"count": len(others), "rules": counted([rule for rule, *_ in others])},
+    }
+
+
 def correlate(facts: Sequence[GraphFact], observations: Sequence[Mapping[str, Any]], *,
               sources: Mapping[str, SourceFile],
               priority: Sequence[Mapping[str, Any]] | None = None) -> CorrelationResult:
@@ -591,6 +630,8 @@ def correlate(facts: Sequence[GraphFact], observations: Sequence[Mapping[str, An
     correlations: list[FlowCorrelation] = []
     step_maps: dict[tuple[str, int, int], tuple[str, list[Mapping[str, Any]], list]] = {}
     gaps: list[str] = []
+    broken_flows: list[tuple[str, str, bool]] = []
+    modelled_rules: set[str] = set()
     seen_observations: set[str] = set()
     for row in sorted(observations, key=lambda item: str(item.get("identity"))):
         if row.get("kind", EntityKind.TOOL_OBSERVATION.value) != EntityKind.TOOL_OBSERVATION.value:
@@ -608,6 +649,7 @@ def correlate(facts: Sequence[GraphFact], observations: Sequence[Mapping[str, An
             obs_paths = observation_paths(row, scope_paths)
             if obs_paths and not (obs_paths & scope_paths):
                 continue
+        rule = str(payload.get("rule_id") or RULE_UNKNOWN)
         groups, unindexed = _flow_groups(payload)
         if unindexed:
             gaps.append(f"{observation}: {unindexed} flow steps lack code_flow indices and were not correlated")
@@ -642,9 +684,15 @@ def correlate(facts: Sequence[GraphFact], observations: Sequence[Mapping[str, An
                 for path in by_endpoints.get((entry, sink), ())
             ]
 
+            if matched_entries and matched_sinks:
+                modelled_rules.add(rule)
+            neither_endpoint = not matched_entries and not matched_sinks
+
             # Wrapper-call fallback: when a SARIF flow stops at a call-site argument that is an exact
-            # interior step on a dataflow_path from the matched entry_point to an inner sink_site.
-            if not matched_sinks and matched_entries and final is not None and final.start_byte is not None:
+            # interior step on a dataflow_path from the matched entry_point to an inner sink_site. The
+            # call can be a sink_site itself (``new T[n]`` over a project's own ``operator new[]``), with
+            # the stored paths only to the sinks inside the wrapper.
+            if not candidate_specs and matched_entries and final is not None and final.start_byte is not None:
                 wrapper_sinks: set[str] = set()
                 for entry in matched_entries:
                     for path in by_entry.get(entry, ()):
@@ -658,7 +706,7 @@ def correlate(facts: Sequence[GraphFact], observations: Sequence[Mapping[str, An
                                     wrapper_sinks.add(sink_ref)
                                 break
                 if wrapper_sinks:
-                    matched_sinks = tuple(sorted(wrapper_sinks))
+                    matched_sinks = tuple(sorted(wrapper_sinks | set(matched_sinks)))
 
             reason = None
             if final is None or final.start_byte is None or first is None or first.start_byte is None:
@@ -670,6 +718,7 @@ def correlate(facts: Sequence[GraphFact], observations: Sequence[Mapping[str, An
             elif not candidate_specs:
                 reason = "no_path"
             if reason is not None:
+                broken_flows.append((rule, reason, neither_endpoint))
                 correlations.append(FlowCorrelation(
                     observation, code_flow, thread_flow, CorrelationState.BROKEN, None, matched_sinks,
                     unmatched_steps=tuple(int(step.get("ordinal", index) or index) for index, step in enumerate(steps)),
@@ -771,5 +820,6 @@ def correlate(facts: Sequence[GraphFact], observations: Sequence[Mapping[str, An
                "broken": [{"observation": item.observation, "code_flow": item.code_flow,
                            "thread_flow": item.thread_flow, "reason": item.reason}
                           for item in correlations if item.state is CorrelationState.BROKEN],
+               "broken_breakdown": _broken_breakdown(broken_flows, modelled_rules),
                "gaps": list(dict.fromkeys(gaps))}
     return CorrelationResult(tuple(correlations), tuple(unique[key] for key in sorted(unique)), summary)

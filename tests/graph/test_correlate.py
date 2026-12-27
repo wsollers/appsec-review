@@ -171,3 +171,44 @@ def test_flow_ending_at_the_sink_operand_bridges_a_whole_expression_sink(tmp_pat
     [flow] = correlate([fixture.path(entry, unmatched, PATH_STEPS), entry, unmatched], rows,
                        sources=fixture.sources).correlations
     assert flow.state is CorrelationState.BROKEN and flow.reason == "sink_unmatched"
+
+
+def test_flow_ending_at_a_wrapper_call_that_is_a_sink_itself_links_through_the_wrapper(tmp_path) -> None:
+    """``new T[n]`` over a project's own ``operator new[]``: the stored paths end inside the operator."""
+    at_wrapper = _flow(PATH_STEPS[:3])
+    fixture, (_, inner, path), rows, _ = _setup(tmp_path, [{"key": "w", "flows": at_wrapper}])
+    wrapper = fixture.sink("m + 1", 0)
+    result = correlate([path, wrapper, *_setup_facts(fixture)], rows, sources=fixture.sources)
+    [flow] = result.correlations
+    assert flow.state is CorrelationState.PARTIAL and flow.path == path.identity.value
+    assert set(flow.sink_sites) == {inner.identity.value, wrapper.identity.value}
+    assert result.summary["broken_breakdown"]["reasons"] == {}
+
+
+def test_a_path_that_does_not_pass_the_matched_sink_is_not_linked(tmp_path) -> None:
+    elsewhere = _flow((ENTRY, ("n * 2", 0), ("buf[64]", 0)))
+    fixture, (_, _, path), rows, _ = _setup(tmp_path, [{"key": "x", "flows": elsewhere}])
+    result = correlate([path, fixture.sink("buf[64]", 0), *_setup_facts(fixture)], rows, sources=fixture.sources)
+    [flow] = result.correlations
+    assert flow.state is CorrelationState.BROKEN and flow.reason == "no_path"
+    # Both endpoints are in the graph, so the rule is modelled whatever its name.
+    assert result.summary["broken_breakdown"]["mismatch"]["count"] == 1
+
+
+def test_broken_flows_are_counted_by_reason_apart_for_rules_the_graph_does_not_model(tmp_path) -> None:
+    neither = _flow((("buf[64]", 0), ("n * 2", 0), ("out", 1)))
+    fixture, (_, _, path), rows, _ = _setup(tmp_path, [
+        {"key": "size", "flows": SINK_MISS}, {"key": "size2", "flows": neither},
+        {"key": "cast", "flows": SINK_MISS}, {"key": "cast2", "flows": neither}, {"key": "ok", "flows": BRIDGED}])
+    rules = {fixture.ids["obs:size"]: "cpp/uncontrolled-allocation-size",
+             fixture.ids["obs:size2"]: "cs/uncontrolled-allocation-size",
+             fixture.ids["obs:cast"]: "cpp/type-confusion", fixture.ids["obs:cast2"]: "cpp/type-confusion",
+             fixture.ids["obs:ok"]: "cpp/overflow"}
+    rows = [{**row, "payload": {**row["payload"], "rule_id": rules[row["identity"]]}} for row in rows]
+    summary = correlate([path, *_setup_facts(fixture)], rows, sources=fixture.sources).summary
+    assert summary["states"] == {"bridged": 1, "partial": 0, "broken": 4}
+    assert summary["broken_breakdown"] == {
+        "reasons": {"sink_unmatched": 4}, "neither_endpoint": 2,
+        "mismatch": {"count": 2, "reasons": {"sink_unmatched": 2},
+                     "rules": {"cpp/uncontrolled-allocation-size": 1, "cs/uncontrolled-allocation-size": 1}},
+        "rule_not_modelled": {"count": 2, "rules": {"cpp/type-confusion": 2}}}
