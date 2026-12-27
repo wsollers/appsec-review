@@ -550,6 +550,17 @@ Memory grows with functions and edges, not with items. Pairs cost about 3 second
 hundreds of them take many minutes. Larger programs weren't measured. Paths are written in full: a path of 100,000
 steps needs about 250 MB.
 
+Unresolved calls by name are kept once per name, not as pairs of callers and functions: many methods are called `get`,
+`size` or `operator()`. Measured once on another made-up program with 1 million functions, 1.8 million edges, 120,000
+unresolved calls (about 38,000 functions named `operator()`) and 2,500 gaps:
+
+| Step | Seconds | Peak memory |
+|---|---|---|
+| Build the store (149 MB), including making up the rows | 46 | 427 MB |
+| First query, 10,000 items | 17 | 169 MB |
+| Pairs, 5 first functions with 20 pairs each | 22 | 210 MB |
+| `judge_reachability` with a stand-in for the model, 1,000 items, 1,004 questions asked and 451 not (no source, or not everything fits) | 73 | 270 MB |
+
 ## Command line
 
 ```bash
