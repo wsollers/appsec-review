@@ -903,9 +903,13 @@ def _run_attempt(
             responses.append({"index": index, **outcome})
         transcript.append({"turn": turn_number, "from": "worker", "content": turn})
         added_bytes = len(json.dumps({"turn": turn, "responses": responses}, default=str).encode("utf-8"))
+        # The receipt also knows the size of a reused answer's request; `entry` counts only new usage.
+        reported_input_tokens = (
+            engine.receipts[-1].usage.input_tokens if len(engine.receipts) > receipt_count else None
+        )
         projected_input_tokens = (
-            (entry["input_tokens"] + (added_bytes + 1) // 2)
-            if isinstance(entry.get("input_tokens"), int)
+            reported_input_tokens + (added_bytes + 1) // 2
+            if reported_input_tokens is not None
             else None
         )
         input_near_cap = (

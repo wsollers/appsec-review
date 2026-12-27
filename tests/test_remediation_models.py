@@ -87,7 +87,7 @@ def test_recorded_remediation_rejection_replays_without_a_substitution_observati
         assert receipt["turns"][0]["served_model"] == ("other" if mode == "record" else None)
 
 
-def test_routing_rejection_cannot_hide_a_receipt_publication_failure(tmp_path, monkeypatch):
+def test_a_recording_fault_leaves_the_routing_rejection_unchanged(tmp_path, monkeypatch):
     from appsec_review.inference import recording
     from appsec_review.inference.errors import CopilotRoutingError
 
@@ -101,9 +101,9 @@ def test_routing_rejection_cannot_hide_a_receipt_publication_failure(tmp_path, m
     monkeypatch.setattr(recording, "_record", fail_record)
     profile = replace(RemediationModel.from_mapping(support.MODEL), provider="copilot-sdk")
     with recording.unit_scope(run_root=tmp_path, job_id=support.PLAN, repository_root=None, target_root=None):
-        with pytest.raises(CopilotRoutingError) as failed:
-            model(recording.recorded(rejected), profile=profile)
-    assert isinstance(failed.value.__cause__, OSError)
+        answer, receipt = model(recording.recorded(rejected), profile=profile)
+    assert answer is None and receipt["reason"] == "model_failure:ModelOutputError"
+    assert receipt["turns"][0]["failure_code"] == "served_model_mismatch"
 
 
 def test_rejected_remediation_reply_retains_a_reported_budget_overrun():

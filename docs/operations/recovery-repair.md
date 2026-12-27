@@ -38,7 +38,84 @@ Any failed, interrupted, invalidated, or forced job re-executes **as a whole** i
 model-cell outputs from failed or prior attempts are never salvaged across attempts, while prior
 `attempt_NNNN/` directories remain untouched on disk without rewriting an active status record to
 manufacture a failure. Unlinking `current` across `<job_id>` and its transitive descendants prevents
-downstream jobs from reading stale outputs and schedules `<job_id>` forward cleanly.
+downstream jobs from reading stale outputs and schedules `<job_id>` forward cleanly. The one exception
+is a provider's answer to an identical request, described next.
+
+### Reusing paid answers after a restart
+
+A restarted attempt may use answers that were already paid for in the same run when the request is exactly
+identical. Cell, unit and receipt outputs are still never carried over: only the provider call is skipped, and the
+job still runs and validates everything as a whole. New runs always start fresh.
+
+`APPSEC_REVIEW_MODEL_RECORDING` on the `code-location` container controls this. Set it with the stack scripts:
+
+| `--recording` | Effect |
+| --- | --- |
+| `reuse` | Records every answer and uses those of earlier attempts. **Must be on before the attempt that you want to protect starts.** |
+| `renew` | Records every answer, but uses none from an earlier attempt, now or later. For a restart after a fault in the answers themselves. |
+| `off` | Records and uses nothing. Answers already recorded stay valid for a later `reuse`. |
+| `record` | Like `reuse`, but also stores the full requests, for the [parity walk](../processes/local-dagster-parity.md). Takes far more disk space and runs one job at a time under the direct runner. |
+
+The setting isn't part of the configuration. You can switch it on for a run that has already started, and finished
+jobs stay finished.
+
+```sh
+# Once, before the review starts, or between a stop and a restart of the same run (no run may be active):
+scripts/stack-restart.sh --code-location-only --recording reuse
+
+# After a crash or cancel, restart the same run. The reload in this command keeps the setting:
+scripts/review-restart.sh --run-id RUN
+
+# Only if the old answers were the problem: switch, restart the job, wait until every job
+# to be renewed has started, then switch back once no run is active.
+scripts/stack-restart.sh --code-location-only --recording renew
+scripts/stack-restart.sh --code-location-only --recording reuse
+```
+
+`renew` acts on every job that starts while it is set. Switching back doesn't bring the old answers back.
+
+The setting lives in the environment of the `code-location` container. The stack scripts and `review-restart` carry it
+over; it is lost only when that container is removed, or when `lifecycle.py reload` is called directly without it.
+
+**Where the answers are:** in `data/inference-recordings/` of the run folder, readable only by the account that runs the
+containers. With `reuse` and `renew` a file holds the answer and a hash of the request, not the prompt. Answers can
+still quote target source. No job publishes this folder, and it isn't part of the results push.
+
+**What goes to the provider again:**
+
+- A request that differs in any way: prompt, model, reasoning, guidance, limits, lookup answers or cell. A change in
+  the code that renders the request counts too.
+- A call that failed, timed out or was refused, and an answer that broke a limit.
+- A conversation that ended without a valid answer because its repairs were used up: from its first invalid answer on.
+- An answer that secret redaction changed on disk, and a damaged, truncated or edited file.
+- Every call, if the recordings belong to another run ID. The event log then shows `MODEL_RECORDING_REUSE_REFUSED`.
+
+**Invalid answers that were repaired:** an answer that failed validation is never accepted as a result, but the model
+often repairs it in the next step. The restarted job replays such a conversation step by step: it rejects the invalid
+answer again, builds the same repair request and gets the recorded repair. How the conversation ended is in
+`<key>.<number>.ended` next to its first invalid answer:
+
+| End mark | After a restart |
+| --- | --- |
+| `valid` | The invalid answer, its repair and the rest are reused. |
+| `failed` | Everything from the first invalid answer on is asked again, so a restart can't get stuck on it. |
+| Missing or damaged | The conversation was still open. Its recorded steps are reused, and the next one, such as the repair, is asked live. |
+
+If the validation code has changed, the repair request differs and is asked live.
+
+**What to expect:**
+
+- A reused answer costs nothing and counts as reused in the cost figures. It still uses up the turn limits of the new
+  attempt.
+- Each unit writes `MODEL_RECORDING_SUMMARY` to `data/logs/pipeline.jsonl` when it ends, with the number of live,
+  reused, recorded and unrecorded calls, of invalid and rejected answers, of damaged files and of conversations asked
+  again because they had failed.
+- An answer that can't be recorded, for example because the disk is full, never fails the call. The log shows
+  `MODEL_RECORDING_FAULT`, and that answer is asked again after a restart.
+- An answer belongs to its job and unit. A run started with `appsec-review` and one started with Dagster don't share
+  answers for jobs with units.
+- `job_independent_review_club` reuses almost nothing, because its requests contain IDs that are new in every attempt.
+  Once it has finished, it is kept as a whole like any other job.
 
 Dagster graph assembly and deployment-only asset verification stay separate from job execution
 contracts (`Job.produces` and `Job.consumes` in `src/appsec_review/jobs/artifacts.py`). Actual
@@ -54,7 +131,9 @@ fingerprint changes cause whole-job recomputation, never partial or fallback out
   `SUCCEEDED`, `COMPLETED_WITH_GAPS`, or `NOT_APPLICABLE`) is reused as a whole (`REUSE`), while any
   failed, interrupted, or topologically restarted execution reruns from scratch in a fresh
   `jobs/job_independent_review_club/default/attempt_NNNN/` directory without importing prior area
-  claims, sealed `outside_in`/`inside_out` observations, or partial propositions.
+  claims, sealed `outside_in`/`inside_out` observations, or partial propositions. Its requests contain
+  assignment IDs of the attempt, so [paid answers](#reusing-paid-answers-after-a-restart) are
+  almost never reused either: a restarted club costs the full amount again.
 - **Attempt-scoped `club_board.sqlite3`:** the SQLite coordination database and its
   `team_inbox` / `cross_team_inbox` mailbox rows are attempt-local operational state, never
   published under `out/` and never reused across attempts or read by downstream jobs.

@@ -36,6 +36,7 @@ from .errors import (
     CopilotRoutingError, ExecutionContractError, ExecutionLimit, FailureCategory, ModelOutputError,
     ModelTimeout, ModelTokenCapExceeded, PromptLimitExceeded, ProviderError, failure_category,
 )
+from .recording import answer_rejected
 from .refusal_fallback import RefusalFallback, raise_if_refused, refusal_fallback_of
 from .request import Infer, ModelRequest, ModelResult, ReviewModelRequest, prepared_prompt
 from .usage import Usage, token_count
@@ -583,11 +584,15 @@ class Execution:
         except BaseException as exc:
             error = exc
             self._last_error = exc
+            if result is not None and failure_category(exc) is not FailureCategory.CANCELLED:
+                answer_rejected("limit" if isinstance(exc, ExecutionLimit) else "invalid")
             # First-error admission may have latched a stop around the original dispatch error.
             # Retain the observation, never replace that cancellation or an accounting failure.
             routing_error = CopilotRoutingError.observed(exc)
             observed = routing_error or exc
             observed_usage = getattr(observed, "usage", None)
+            if getattr(exc, "usage_source", None) == "replay":
+                usage = Usage(source="replay", unavailable_reason="recorded_replay")
             if (isinstance(observed, (ModelOutputError, CopilotRoutingError, ProviderError, PromptLimitExceeded))
                     and result is None and isinstance(observed_usage, Mapping)):
                 usage = Usage.from_result(ModelResult(

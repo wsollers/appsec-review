@@ -24,6 +24,7 @@ from .errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded,
     ProviderError, failure_category,
 )
+from .recording import answer_rejected
 from .request import ModelRequest, ModelResult, ReviewModelRequest
 from .usage import attach_peak_tokens
 
@@ -156,6 +157,7 @@ def raise_if_refused(request: ModelRequest | ReviewModelRequest, result: ModelRe
         error = ProviderError("the model refused inside a well-formed reply", retryable=True,
                               code="content_filter_json")
         observe_inference_exception(request, error)
+        answer_rejected("refused")
         raise error
 
 

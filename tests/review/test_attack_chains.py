@@ -293,10 +293,35 @@ def test_ledger_rejects_forged_decision_and_component_adjudication(tmp_path):
     writer.seal()
     with pytest.raises(IntegrityError, match="deterministic"):
         project(merge_shards([source.path, writer.path]).events)
-    forged = dict(chain.document(item))
-    forged["components"][0]["adjudication_id"] = "adjudication-" + "0" * 64
+    forged = replace(item, components=(replace(item.components[0], adjudication_id="adjudication-" + "0" * 64),
+                                       *item.components[1:]))
+    writer = LedgerWriter(tmp_path / "forged.jsonl", "attack_chains")
+    writer.propose_chain(forged, chain.Artifact("data/proposal.json", "a" * 64))
+    writer.seal()
+    with pytest.raises(IntegrityError, match="final adjudication"):
+        project(merge_shards([source.path, writer.path]).events)
+
+
+def test_chain_identity_and_request_survive_a_new_adjudication_of_the_same_state(tmp_path):
+    item = proposal(accepted_core(tmp_path))
+    again = tuple(replace(component, adjudication_id=make_id("adjudication", 1, {"attempt": 2, "position": position}))
+                  for position, component in enumerate(item.components))
+    assert chain.chain_identity(again, item.edges, item.objective, item.environment) == item.chain_id
+    assert [chain.request_component(part) for part in again] == [chain.request_component(part) for part in item.components]
+    weaker = (replace(again[0], state=ClaimState.SUPPORTED,
+                      missing_predicates=("independent_confirmation",)), again[1])
+    assert chain.chain_identity(weaker, item.edges, item.objective, item.environment) != item.chain_id
+
+
+def test_a_proposal_recorded_with_the_earlier_identity_still_loads(tmp_path):
+    item = proposal(accepted_core(tmp_path))
+    earlier = chain.document(item)
+    earlier["chain_id"] = chain._adjudicated_identity(item.components, item.edges, item.objective, item.environment)
+    assert earlier["chain_id"] != item.chain_id
+    assert chain.proposal_from_json(earlier).chain_id == earlier["chain_id"]
+    earlier["components"][0]["adjudication_id"] = "adjudication-" + "0" * 64
     with pytest.raises(ValueError, match="semantic identity"):
-        chain.proposal_from_json(forged)
+        chain.proposal_from_json(earlier)
 
 
 @pytest.mark.parametrize("values", [{"max_links": 1}, {"max_expansions": 0}, {"max_paths": 0},

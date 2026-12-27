@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -83,10 +84,12 @@ def test_the_environment_switch_is_validated_and_scoped(tmp_path, monkeypatch) -
     monkeypatch.delenv(MODE_ENVIRONMENT, raising=False)
     assert recorded(live)(_request(root), timeout_seconds=5).proposal == {"ok": True}
     monkeypatch.setenv(MODE_ENVIRONMENT, "record")
+    assert recorded(live)(_request(root), timeout_seconds=5).proposal == {"ok": True}
+    monkeypatch.setenv(MODE_ENVIRONMENT, "replay")
     with pytest.raises(RuntimeError, match="outside a job unit"):
         recorded(live)(_request(root), timeout_seconds=5)
     monkeypatch.setenv(MODE_ENVIRONMENT, "sometimes")
-    with pytest.raises(ValueError, match="record or replay"):
+    with pytest.raises(ValueError, match="record, reuse, renew or replay"):
         recorded(live)(_request(root), timeout_seconds=5)
 
 
@@ -140,6 +143,15 @@ def _record_one(root, monkeypatch, *, result=None, error=None):
     source = root / "runs" / "recorded" / recording.RECORDINGS
     path, = (source / "job_target_analysis_plan").glob("*.json")
     return source, path
+
+
+def _rewrite(path, document):
+    """Store an edited document under a matching hash, so that the check of the edited field decides."""
+    content = {name: value for name, value in document.items() if name != "document_sha256"}
+    if "document_sha256" in document:
+        raw = json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        content["document_sha256"] = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    path.write_text(json.dumps(content), encoding="utf-8")
 
 
 def _replay_one(root, source, monkeypatch):
@@ -289,7 +301,7 @@ def test_malformed_or_stale_recording_fails_closed(tmp_path, monkeypatch, mutati
     source, path = _record_one(tmp_path, monkeypatch)
     doc = json.loads(path.read_text())
     mutation(doc)
-    path.write_text(json.dumps(doc), encoding="utf-8")
+    _rewrite(path, doc)
     with pytest.raises(ExecutionContractError):
         _replay_one(tmp_path, source, monkeypatch)
 
@@ -310,7 +322,7 @@ def test_error_fields_are_closed_and_strict(tmp_path, monkeypatch, error):
     source, path = _record_one(tmp_path, monkeypatch, error=ModelTimeout())
     doc = json.loads(path.read_text())
     doc["error"] = {**error, "notes": [], "cause": None}
-    path.write_text(json.dumps(doc))
+    _rewrite(path, doc)
     with pytest.raises(ExecutionContractError):
         _replay_one(tmp_path, source, monkeypatch)
 
@@ -346,16 +358,18 @@ def test_v1_success_is_readable_without_guessing_error_semantics(tmp_path, monke
     source, path = _record_one(tmp_path, monkeypatch)
     doc = json.loads(path.read_text())
     doc["schema"] = recording._LEGACY_SCHEMA
-    doc.pop("origin")
+    for name in ("origin", "run_id", "unit_id", "attempt_id", "wire_sha256", "after", "redacted",
+                 "document_sha256"):
+        doc.pop(name)
     doc["result"].pop("usage_source")
     doc["result"].pop("usage_unavailable_reason")
-    path.write_text(json.dumps(doc))
+    _rewrite(path, doc)
     (source / recording._ROOT_FILE).unlink()
     assert _replay_one(tmp_path, source, monkeypatch).input_tokens == 11
     for name in ("TimeoutError", "TimeoutExpired", "ModelOutputError", "RuntimeError", "CustomError"):
         doc["result"] = None
         doc["error"] = {"type": name, "message": "old failure"}
-        path.write_text(json.dumps(doc))
+        _rewrite(path, doc)
         with pytest.raises(ExecutionContractError, match="v1 recorded errors"):
             _replay_one(tmp_path, source, monkeypatch)
 
@@ -411,8 +425,7 @@ def test_cancellation_survives_recording_write_failure(tmp_path, monkeypatch):
         with pytest.raises(ModelCancelled) as raised:
             recorded(live)(_request(tmp_path), timeout_seconds=5)
     assert raised.value is cancelled
-    assert raised.value.__notes__ == ["model error recording could not be published"]
-    assert isinstance(raised.value.__cause__, OSError)
+    assert raised.value.__cause__ is None and not hasattr(raised.value, "__notes__")
 
 
 def test_miss_diagnostic_failure_is_visible(tmp_path, monkeypatch):
@@ -426,19 +439,26 @@ def test_miss_diagnostic_failure_is_visible(tmp_path, monkeypatch):
     assert raised.value.__notes__ == [raised.value.diagnostic_error]
 
 
-def test_success_cannot_escape_an_unpublished_recording(tmp_path, monkeypatch):
+def test_a_paid_answer_survives_a_recording_that_cannot_be_written(tmp_path, monkeypatch):
     publish = recording._publish
 
     def fail_result(path, document):
         if "result" in document:
-            raise ExecutionContractError("publication failed")
+            raise OSError(28, "No space left on device")
         publish(path, document)
 
-    monkeypatch.setenv(MODE_ENVIRONMENT, "record")
     monkeypatch.setattr(recording, "_publish", fail_result)
-    with _scope(tmp_path, tmp_path / "runs" / "recorded"):
-        with pytest.raises(ExecutionContractError, match="publication failed"):
-            recorded(lambda *a, **kw: ModelResult({}))(_request(tmp_path), timeout_seconds=5)
+    for mode in ("record", "reuse"):
+        monkeypatch.setenv(MODE_ENVIRONMENT, mode)
+        events = []
+        with unit_scope(run_root=tmp_path / "runs" / mode, job_id="job_target_analysis_plan", repository_root=None,
+                        target_root=None, events=lambda name, **fields: events.append((name, fields))):
+            result = recorded(lambda *a, **kw: ModelResult({"paid": True}))(_request(tmp_path), timeout_seconds=5)
+        assert result.proposal == {"paid": True} and result.usage_source == "provider"
+        (fault, detail), (summary, counts) = events
+        assert fault == "MODEL_RECORDING_FAULT" and "No space left on device" in detail["reason"]
+        assert summary == "MODEL_RECORDING_SUMMARY"
+        assert (counts["live"], counts["recorded"], counts["not_recorded"]) == (1, 0, 1)
 
 
 def test_schema_repair_replays_exact_bounded_evidence(tmp_path, monkeypatch):
@@ -477,7 +497,7 @@ def test_oversized_error_evidence_is_rejected_not_silently_truncated(tmp_path, m
         with pytest.raises(ModelOutputError) as raised:
             recorded(live)(_request(tmp_path), timeout_seconds=5)
     assert raised.value is error
-    assert isinstance(raised.value.__cause__, ExecutionContractError)
+    assert raised.value.__cause__ is None and not hasattr(raised.value, "__notes__")
     assert not list((tmp_path / "runs" / "recorded" / recording.RECORDINGS /
                      "job_target_analysis_plan").glob("*.json"))
 
@@ -525,7 +545,7 @@ def test_oversized_document_and_overdeep_json_are_explicit_contract_failures(tmp
     for _ in range(70):
         value = {"nested": value}
     original["result"]["proposal"] = value
-    path.write_text(json.dumps(original))
+    _rewrite(path, original)
     with pytest.raises(ExecutionContractError, match="structure bounds"):
         _replay_one(tmp_path, source, monkeypatch)
 
@@ -547,9 +567,8 @@ def test_recording_writes_cannot_follow_a_run_directory_symlink(tmp_path, monkey
     (run / "data").symlink_to(outside, target_is_directory=True)
     monkeypatch.setenv(MODE_ENVIRONMENT, "record")
     with _scope(tmp_path, run):
-        with pytest.raises(ExecutionContractError, match="run-owned"):
-            recorded(lambda *a, **kw: pytest.fail("provider called before path validation"))(
-                _request(tmp_path), timeout_seconds=5)
+        live = recorded(lambda *a, **kw: ModelResult({"ok": True}))
+        assert live(_request(tmp_path), timeout_seconds=5).proposal == {"ok": True}
     assert list(outside.iterdir()) == []
 
 
@@ -561,7 +580,7 @@ def test_changed_root_identity_during_a_unit_is_detected(tmp_path, monkeypatch):
         replay = recorded(lambda *a, **kw: pytest.fail("provider called during replay"))
         replay(_request(tmp_path), timeout_seconds=5)
         (source / recording._ROOT_FILE).write_text(json.dumps({
-            "schema": recording._ROOT_SCHEMA, "recording_id": "0" * 32}))
+            "schema": recording._ROOT_SCHEMA, "recording_id": "0" * 32, "run_id": "recorded"}))
         with pytest.raises(ExecutionContractError, match="identity changed"):
             replay(_request(tmp_path), timeout_seconds=5)
 
@@ -591,7 +610,7 @@ def test_closed_secondary_error_evidence(tmp_path, monkeypatch, mutate):
     source, path = _record_one(tmp_path, monkeypatch, error=ModelCancelled("stop"))
     doc = json.loads(path.read_text())
     mutate(doc["error"])
-    path.write_text(json.dumps(doc))
+    _rewrite(path, doc)
     with pytest.raises(ExecutionContractError):
         _replay_one(tmp_path, source, monkeypatch)
 
@@ -631,7 +650,7 @@ def test_a_schema_failure_recorded_before_the_diagnostics_existed_still_replays(
     doc = json.loads(path.read_text())
     doc["error"] = {key: value for key, value in doc["error"].items()
                     if key in {"category", "message", "raw_response", "rejected_output", "notes", "cause"}}
-    path.write_text(json.dumps(doc))
+    _rewrite(path, doc)
     with pytest.raises(ModelOutputError) as replayed:
         _replay_one(tmp_path, source, monkeypatch)
     assert replayed.value.failure_class is None and replayed.value.stop_reason is None
@@ -652,7 +671,7 @@ def test_schema_failure_diagnostics_are_closed(tmp_path, monkeypatch, mutation):
     source, path = _record_one(tmp_path, monkeypatch, error=_contract_failure())
     doc = json.loads(path.read_text())
     doc["error"].update(mutation)
-    path.write_text(json.dumps(doc))
+    _rewrite(path, doc)
     with pytest.raises(ExecutionContractError):
         _replay_one(tmp_path, source, monkeypatch)
 
@@ -691,7 +710,7 @@ def test_optional_recorded_counters_replay_without_live_connection_or_charge(tmp
     assert replay.cache_write_tokens == 0 and Usage.from_result(replay).actual_cache_write_tokens is None
     for key in ("cache_write_tokens", "client_reused", "client_cold_start_ms", "model_answer"):
         del doc["result"][key]
-    path.write_text(json.dumps(doc))
+    _rewrite(path, doc)
     old = _replay_one(tmp_path, source, monkeypatch)
     assert old.input_tokens == 7 and old.cache_write_tokens is old.client_reused is old.client_cold_start_ms is None
 

@@ -37,6 +37,7 @@ from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelTokenCapExceeded, ProviderError, failure_category,
 )
 from appsec_review.inference.execution import CallAccounting, CallContext, Execution, RetryPolicy
+from appsec_review.inference.recording import answer_rejected, conversation_ended, conversation_started
 from appsec_review.inference.refusal_fallback import unanswered_refusal, with_refusals
 from appsec_review.inference.response_remediation import (
     emit_remediation_exhausted,
@@ -284,6 +285,8 @@ class _Attempt:
 
     def end(self, status: CellStatus, gap_class: GapClass, reason: str) -> None:
         self.status, self.gap_class, self.reason = status, gap_class, reason[:256]
+        if status is CellStatus.INVALID:
+            answer_rejected()
 
     def keep_first_answer(self) -> None:
         """A failed follow-up about left-out leads never costs the cell the valid answer it already had."""
@@ -815,6 +818,7 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
         return reused_own
     if launch_allowed is not None and not launch_allowed():
         raise CellNotLaunched("new_cell_not_admitted")
+    conversation_started()
     attempts: list[_Attempt] = []
     paths: list[Path] = []
     repair: tuple[str, ...] = ()
@@ -859,6 +863,11 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
                                    max_transcript_bytes=max_transcript_bytes)
         except BaseException as exc:
             routing = CopilotRoutingError.observed(exc)
+            if failure_category(exc) is FailureCategory.CANCELLED:
+                conversation_ended(None, cell_id)
+            else:
+                answer_rejected()  # A restart must not meet this error with the same answer again.
+                conversation_ended(False, cell_id)
             attempt.end(CellStatus.FAILED, GapClass.WORKER_GAP,
                         "run_stopped" if failure_category(exc) is FailureCategory.CANCELLED
                         else routing.code if routing is not None
@@ -909,6 +918,7 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
             break
         repair = attempt.repair_errors
     final = attempts[-1]
+    conversation_ended(final.status is CellStatus.SUCCEEDED, cell_id)
     gaps = [gap for attempt in attempts for gap in attempt.gaps
             if gap.gap_class is GapClass.AUTHORITY_ERROR or attempt is final]
     if final.status is not CellStatus.SUCCEEDED:
@@ -1968,11 +1978,8 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                 ).encode("utf-8")
             )
             added_tokens = (added_bytes + 1) // 2
-            reported_input_tokens = (
-                turn_usage.peak_input_tokens
-                if turn_usage.peak_input_tokens is not None
-                else entry.get("input_tokens")
-            )
+            # Not the entry's count: that is 0 for a reused answer, which would change the next request.
+            reported_input_tokens = turn_usage.effective_input_tokens
             projected_input_tokens = (
                 reported_input_tokens + added_tokens
                 if type(reported_input_tokens) is int
