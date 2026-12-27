@@ -36,6 +36,7 @@ from appsec_review.review.sast_accounting import (
     build_sast_alert_accounting,
     iter_eligible_alert_pages,
 )
+from appsec_review.review.issue_stream import RECORDS_FILE, IssueGateWriter, merge_records, read_records
 from appsec_review.review.scope import accept_manifest
 from appsec_review.review.team_contracts import (
     SAST_ALERT_ACCOUNTING_SCHEMA,
@@ -45,6 +46,7 @@ from appsec_review.review.team_contracts import (
 )
 from appsec_review.storage.shared import canonical_json
 from tests.fixtures.inference_review.builder import build_accepted_index_set
+from tests.issue_stream_support import HIGH_AND_ABOVE, NOT_REACHABLE, claim_id, gate_record, lead_id, lead_record
 from tests.test_triage_reduction_metrics import (
     Claim as TriageClaim,
     Lead as TriageLead,
@@ -534,6 +536,40 @@ def test_assemble_packages_cluster_linkage_and_scanner_blind_invariants(
     assert uctx_blind.document["context"] == []
 
 
+def test_an_alert_that_the_issue_gate_set_aside_is_neither_complete_nor_lost(tmp_path: Path) -> None:
+    alone, mixed = _pkg_id(1), _pkg_id(2)
+    for record in (lead_record("rated_low"), gate_record("no_path", package_id=alone, reachability=NOT_REACHABLE),
+                   gate_record("low_claim", package_id=mixed, rating=lead_record("x").rating),
+                   gate_record("vetted", package_id=mixed)):
+        IssueGateWriter(tmp_path, "lead").add(record)
+    merge_records(tmp_path, tmp_path / "out", vetting=HIGH_AND_ABOVE)
+
+    def admitted(name: str, **extra: str) -> dict[str, Any]:
+        return {"lead_id": lead_id(name), "scanner": "semgrep", "rule_id": "rule.sec", "status": "admitted",
+                "lead_family": "source_sast", "residual_coverage": "review_pending", **extra}
+
+    doc = build_sast_alert_accounting(
+        manifest={"admission": [
+            {**admitted("rated_low"), "status": "not_admitted", "residual_coverage": "outside_admission_policy"},
+            admitted("no_path"), admitted("sibling", package_id=alone, canonical_lead_id=lead_id("no_path")),
+            admitted("mixed"), admitted("lost")]},
+        lane_doc={"lead_accounting": {
+            alone: {lead_id("no_path"): "proposal", lead_id("sibling"): "proposal"},
+            mixed: {lead_id("mixed"): "proposal"}, _pkg_id(3): {lead_id("lost"): "proposal"}},
+            "proposals": {claim_id("no_path"): [alone], claim_id("low_claim"): [mixed], claim_id("vetted"): [mixed]}},
+        projection_doc={"claims": [{"claim_id": claim_id("vetted"), "lane": "lead", "package_id": mixed,
+                                    "state": "confirmed", "duplicate_of": None, "origin_cell_ids": []}], "cells": {}},
+        gate=read_records(tmp_path / "out" / RECORDS_FILE))
+
+    alerts = {row["observation_id"]: row for row in doc["alerts"]}
+    assert {name: alerts[lead_id(name)]["disposition"] for name in ("rated_low", "no_path", "sibling", "mixed", "lost")} == {
+        "rated_low": "set_aside:below_severity", "no_path": "set_aside:not_reachable",
+        "sibling": "set_aside:not_reachable", "mixed": "claim", "lost": "incomplete:unaccounted"}
+    assert alerts[lead_id("rated_low")]["suppression_or_rationale"] == "not vetted: severity low"
+    assert alerts[lead_id("no_path")]["claim_ids"] == [claim_id("no_path")]
+    assert (doc["eligible_total"], doc["complete_total"], doc["set_aside_total"], doc["incomplete_total"]) == (5, 1, 3, 1)
+
+
 def test_triage_reduction_metrics_populates_sast_alert_summary(tmp_path: Path) -> None:
     unavail = unavailable_section(["review_handoff_unavailable"])
     assert unavail["sast_alert_summary"] is None
@@ -557,6 +593,7 @@ def test_triage_reduction_metrics_populates_sast_alert_summary(tmp_path: Path) -
         "eligible_total": 4,
         "excluded_out_of_scope_total": 1,
         "complete_total": 2,
+        "set_aside_total": 0,
         "incomplete_total": 2,
         "unaccounted_total": 0,
         "all_eligible_complete": False,

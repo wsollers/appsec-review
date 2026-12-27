@@ -23,6 +23,7 @@ from appsec_review.jobs.job_remediation_validation import job as val_job_mod
 from appsec_review.runtime import JobContext
 from appsec_review.storage import atomic_bytes, atomic_json
 from tests import remediation_support as support
+from tests.issue_stream_support import publish_vetted
 from .test_coverage_edges import _seed_env
 from .test_execution_receipts import _first_error
 
@@ -289,6 +290,7 @@ def test_opt_in_sandbox_reverification_proves_patch_stops_repro_without_workspac
         "inputs": {"projection": proj_ref, "job_handoff": jh_ref, "review_handoff": rh_ref},
         "bindings": [b_ref],
     }
+    publish_vetted(root, review_doc["packages"])
     monkeypatch.setattr(
         accepted_review, "load_accepted_review", lambda *_a, **_kw: SimpleNamespace(document=copy.deepcopy(review_doc))
     )

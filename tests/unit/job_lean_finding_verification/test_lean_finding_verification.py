@@ -63,6 +63,7 @@ from appsec_review.runtime.artifacts import (
 )
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_json, file_sha256
+from tests.issue_stream_support import GOES_ON, claim_ids, every_case
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -972,6 +973,8 @@ def test_independent_club_promoted_and_claim_ledger_fallback_selection(tmp_path:
         run_root,
         "job_inference_security_review",
         files={
+            "independent_club_verification/report.json": {
+                "propositions": [{"claim_id": "claim-club-promoted", "state": "confirmed"}]},
             "independent_club_verification/promoted/findings/" + f"{club_fp_id}.json": club_fp_doc,
             "independent_club_verification/promoted/promoted-downstream.json": {
                 "schema": "appsec-review/independent-club-promoted-downstream/1",
@@ -1038,6 +1041,19 @@ def test_independent_club_promoted_and_claim_ledger_fallback_selection(tmp_path:
     assert by_claim["claim-club-promoted"]["verdict"] == "refuted_by_proof"
     assert by_claim["claim-ledger-fallback"]["finding_package_id"] is None
     assert by_claim["claim-ledger-fallback"]["verdict"] == "unmodeled_scope"
+
+
+def test_only_issues_of_the_filtered_stream_are_candidates(tmp_path: Path) -> None:
+    runner = make_job_runner(tmp_path)
+    run_id, run_root = runner.runs.create(datetime(2026, 12, 21, tzinfo=timezone.utc))
+    seed_upstream_attempt(run_root, "job_lean_formalization", files={
+        "lean_formalization_summary/summary.json": formalization_summary_fixture(run_id),
+        "lean_formalization_coverage/coverage.json": formalization_coverage_fixture(run_id),
+    }, dirs={"lean_build_cache": lake_cache_fixture()})
+    every_case(run_root).publish()
+    runner.run(build_job(infer=None, runner_factory=FakeLeanRunner, repository_root=ROOT), run_id=run_id)
+    summary = resolve_artifact_inputs(run_root, LEAN_FINDING_VERIFICATION_SUMMARY)[0].read_json()
+    assert sorted(row["claim_id"] for row in summary["items"]) == claim_ids(GOES_ON)
 
 
 @pytest.mark.parametrize("max_candidates,checked", [("all", 70), (3, 3)], ids=["all", "integer"])

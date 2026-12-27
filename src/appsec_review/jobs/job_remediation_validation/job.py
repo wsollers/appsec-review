@@ -17,7 +17,9 @@ from appsec_review.jobs.artifacts import (
     BUILD_ACTIONS,
     BUILD_WORKSPACES,
     CLAIM_LEDGER,
+    INDEPENDENT_CLUB_VERIFICATION,
     INFERENCE_REVIEW_PACKAGES,
+    ISSUE_GATE,
     JVM_BUILD_ACTIONS,
     LANGUAGE_BUILD_RECEIPTS,
     LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
@@ -79,6 +81,8 @@ CONSUMES = dedup_artifacts(
     CLAIM_LEDGER,
     ATTACK_CHAINS,
     SCORES_AND_FINDINGS,
+    INDEPENDENT_CLUB_VERIFICATION,
+    ISSUE_GATE,
     LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
     BUILD_ACTIONS,
     JVM_BUILD_ACTIONS,
@@ -690,7 +694,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
 
         if actionable_indices:
             remediation_schemas = SchemaSet(repo(unit) / SCHEMA_ROOT)
-            confirmed_list = confirmed_findings(review)
+            confirmed_list = confirmed_findings(root, review)
             if configured.execute_in_sandbox:
                 poc_harnesses = _load_accepted_poc_harnesses(unit, root, repo(unit), review)
         if proposal_indices:

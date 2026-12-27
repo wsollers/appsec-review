@@ -16,6 +16,8 @@ from appsec_review.inference.request import review_user_text
 from appsec_review.jobs.artifacts import SOURCE_ONLY_JUDGMENT_SUMMARY, SOURCE_ONLY_JUDGMENTS
 from appsec_review.jobs.job_source_only_judgment.job import compare
 from appsec_review.runtime.artifacts import iter_instance_gaps, resolve_artifact_inputs, unseal_tree
+from appsec_review.storage import atomic_json
+from tests.issue_stream_support import GOES_ON, STAYS, claim_ids, every_case
 
 from .support import (
     EVENTS, FILES, JOB, LEDGER_SUM, PARCEL, ROOT, SECRETS, SNAPSHOT, Runs, Script, claim, entity, final, moved,
@@ -309,6 +311,19 @@ def test_without_the_target_source_every_finding_is_a_gap(tmp_path: Path) -> Non
 
     assert outcome["status"]["terminal_status"] == "COMPLETED_WITH_GAPS" and model.requests == []
     assert summary["gap_codes"] == {"source_unavailable": 2}
+
+
+def test_each_issue_of_the_filtered_stream_is_judged_once(tmp_path: Path) -> None:
+    runs = Runs(tmp_path).source()
+    review = every_case(runs.root)
+    atomic_json(review.attempt / "out/accepted_scope/accepted-scope.json", {
+        "schema": "appsec-review/inference-review-accepted-scope/1", "run_id": runs.run_id})
+    review.publish()
+    script = Script(lambda _request: final("cannot_tell"))
+    _, summary = runs.judge(script)
+    assert sorted(row["claim_id"] for row in summary["findings"]) == claim_ids(GOES_ON)
+    assert len(script.requests) == len(GOES_ON)
+    assert summary["not_judged_states"] == {"not_in_filtered_stream": len(STAYS)}
 
 
 def test_claims_that_are_no_findings_are_counted_and_not_asked_about(tmp_path: Path) -> None:

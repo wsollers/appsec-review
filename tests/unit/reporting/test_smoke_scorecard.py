@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,12 +13,14 @@ from appsec_review.reporting import smoke_scorecard
 from appsec_review.reporting.latex import render_latex
 from appsec_review.reporting.model import RadarChart
 from appsec_review.reporting.smoke_score import (
-    AXIS_IDS, SCHEMA, STAGES, SmokeScoreError, axis_metrics, axis_of, stage_of,
+    AXIS_IDS, SCHEMA, STAGES, Observation, SmokeScoreError, _Planted, _set_aside_by_item, axis_metrics, axis_of, stage_of,
 )
 from appsec_review.reporting.smoke_scorecard import (STAGE_OWNERS,
     RECEIPT_SCHEMA, compare_axes, compare_text, load_score, radar_axes, radar_series, render_scorecard,
     smoke_scorecard_document,
 )
+from appsec_review.review.issue_stream import Rating
+from tests.issue_stream_support import AcceptedReview, claim_id, gate_record, lead_id, lead_record
 
 ROOT = Path(__file__).resolve().parents[3]
 TEMPLATE = ROOT / "containers" / "report" / "latex" / "template"
@@ -40,7 +43,7 @@ def finding(state="confirmed", bucket="publishable", technical="high") -> dict:
 
 
 def row(klass="true_positive_code", *, leads=(), packages=(), claims=(), findings=(), reported=False, components=None,
-        axis="memory_safety", real_severity=None, item_id="TP-X") -> dict:
+        axis="memory_safety", real_severity=None, item_id="TP-X", set_aside=()) -> dict:
     """A scored item row with the fields ``stage_of`` and ``axis_metrics`` read; the scorer fills the rest."""
     return {"id": item_id, "class": klass, "expected_disposition": "reported", "cwe": "CWE-120", "axis": axis,
             "axis_basis": "key", "real_severity": real_severity, "file": "src/a.cpp", "function": "f",
@@ -50,7 +53,7 @@ def row(klass="true_positive_code", *, leads=(), packages=(), claims=(), finding
             "components": components if components is not None else [], "leads": list(leads),
             "packages": list(packages), "claims": list(claims), "judge_verdicts": [], "finding_packages": list(findings),
             "reported": reported, "citing_lines": [], "observed_disposition": "not_observed", "outcome": "miss",
-            "outcome_reason": "", "stage": "", "stage_evidence": ""}
+            "outcome_reason": "", "stage": "", "stage_evidence": "", "set_aside": list(set_aside)}
 
 
 def staged(**changes) -> dict:
@@ -73,6 +76,7 @@ DECLINED = {**LEAD_PACKAGE, "red_cells": [red_cell("succeeded"), red_cell("inval
 DENIED = {**LEAD_PACKAGE, "red_cells": [red_cell("invalid", "authority_error")]}
 HUNT_REJECTED = {**UNIT, "red_cells": [red_cell("invalid", "schema_error", role="hypothesis_hunter")]}
 
+SET_ASIDE = {"issue_id": "claim-1", "lane": "lead", "label": "not vetted", "severity": "medium"}
 CODE_CASES = sorted([
     ("not_observed", dict()),
     ("not_admitted", dict(leads=[lead("not_admitted", "vendored"), lead("not_admitted", None, "unknown", "info")])),
@@ -84,6 +88,8 @@ CODE_CASES = sorted([
     ("no_claim_denied_not_schema", dict(leads=[lead()], packages=[DENIED])),
     ("no_claim_rejected_then_declined", dict(leads=[lead()], packages=[REJECTED, {**UNIT, "red_cells": [red_cell("succeeded")]}])),
     ("unverified_after_rejection", dict(leads=[lead()], packages=[REJECTED], claims=[claim("supported")])),
+    ("set_aside", dict(leads=[lead()], packages=[LEAD_PACKAGE], set_aside=[SET_ASIDE])),
+    ("refuted_and_set_aside", dict(leads=[lead()], claims=[claim("contradicted")], set_aside=[SET_ASIDE])),
     ("out_of_scope", dict(leads=[lead()], claims=[claim("out_of_scope"), claim("duplicate")])),
     ("refuted", dict(leads=[lead()], claims=[claim("contradicted"), claim("out_of_scope")])),
     ("unverified_supported", dict(leads=[lead()], claims=[claim("supported"), claim("contradicted")])),
@@ -97,6 +103,7 @@ EXPECTED_CODE = {"not_observed": "not_observed", "not_admitted": "not_admitted",
                  "no_claim_hunted": "no_claim", "answer_rejected": "answer_rejected", "answer_rejected_hunted": "answer_rejected",
                  "no_claim_one_cell_declined": "no_claim", "no_claim_denied_not_schema": "no_claim",
                  "no_claim_rejected_then_declined": "no_claim", "unverified_after_rejection": "unverified",
+                 "set_aside": "set_aside", "refuted_and_set_aside": "refuted",
                  "out_of_scope": "out_of_scope", "refuted": "refuted",
                  "unverified_supported": "unverified", "unverified_backlog": "unverified",
                  "unverified_insufficient": "unverified", "confirmed_publishable": "confirmed",
@@ -119,6 +126,28 @@ def test_answer_rejected_evidence_names_the_cells_and_roles() -> None:
     assert "answer_rejected" in STAGE_OWNERS and STAGES.index("answer_rejected") == STAGES.index("no_claim") + 1
 
 
+def test_an_issue_that_the_gate_set_aside_is_found_at_its_site_or_by_its_advisory(tmp_path) -> None:
+    review = AcceptedReview(tmp_path)
+    review.gate(gate_record("a", rating=Rating("medium", "medium")), gate_record("b"),
+                lead_record("c", tool="osv"), lead_record("d"))
+    run = SimpleNamespace(run_dir=review.publish())
+    items = [_Planted({}, name, "true_positive_code", "reported", path=f"src/{name}.c", start=9, end=12, cwe=cwe)
+             for name, cwe in (("a", "CWE-787"), ("b", "CWE-787"))]
+    items += [_Planted({}, "other_weakness", "true_positive_code", "reported", path="src/a.c", start=5, end=5, cwe="CWE-89"),
+              _Planted({}, "below", "true_positive_code", "reported", path="src/a.c", start=10, end=12, cwe="CWE-787"),
+              _Planted({}, "advisory", "true_positive_dependency", "reported", identifiers=("CVE-2018-25032",))]
+    observation = Observation(lead_id("c"), "osv", None, "sca", None, "deps", None, '{"id": "CVE-2018-25032"}')
+
+    found = _set_aside_by_item(run, items, [observation])
+
+    assert found == {
+        "a": [{"issue_id": claim_id("a"), "lane": "lead", "label": "not vetted", "severity": "medium"}],
+        "advisory": [{"issue_id": lead_id("c"), "lane": "lead", "label": "not vetted", "severity": "low"}]}
+    stage, evidence = stage_of(row(leads=[lead()], set_aside=found["a"]))
+    assert (stage, evidence) == ("set_aside", "1 issue(s) not vetted, severity medium")
+    assert stage in STAGE_OWNERS
+
+
 def test_not_admitted_evidence_records_exclusions_and_severities() -> None:
     stage, evidence = stage_of(row(leads=[lead("not_admitted", "vendored"), lead("not_admitted", None, "unknown", "info")]))
     assert stage == "not_admitted"
@@ -136,6 +165,7 @@ DEPENDENCY_CASES = sorted([
     ("no_advisory", dict(components=[{"identity": "asr:dependency_package:" + "2" * 64, "version": "1.2.11"}]), "no_advisory"),
     ("advisory_not_admitted", dict(leads=[lead("not_admitted", "vendored")]), "not_admitted"),
     ("advisory_no_claim", dict(leads=[lead()], packages=[LEAD_PACKAGE]), "no_claim"),
+    ("advisory_set_aside", dict(leads=[lead("not_admitted")], set_aside=[SET_ASIDE]), "set_aside"),
     ("advisory_unverified", dict(leads=[lead()], claims=[claim("supported")]), "unverified"),
     ("reported", dict(leads=[lead()], claims=[claim("confirmed")], findings=[finding()], reported=True), "reported"),
 ], key=lambda case: case[0])

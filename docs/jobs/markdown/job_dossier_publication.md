@@ -155,7 +155,8 @@ flowchart LR
 3. Load optional consumed `job_poc_generation`, `job_remediation_planning` and
    `job_remediation_validation` summaries from `jobs/<upstream>/*/current/out/`. Verify their
    review binding, item/gap counts, nested references and nonexecution assurance; validation must
-   name the planning summary. Require remediation attachments to concern confirmed findings. Read
+   name the planning summary. Refuse a remediation attachment unless its
+   finding is a confirmed or supported one in the [filtered issue stream](../../architecture/filtered-issue-stream.md). Read
    the bounded, hash-bound exact-edit `patch` reference when present and validate its existing
    schema. Do not look for nonexistent `proposed_patch` or `unified_diff` plan fields.
 4. Bind the review's source manifest and attack-chain manifest. Write the attempt-owned input

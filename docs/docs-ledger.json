@@ -705,6 +705,14 @@
       "subsystem": "runtime interchange"
     },
     {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "architecture",
+      "path": "docs/architecture/filtered-issue-stream.md",
+      "reason": "Describe which issues are vetted and handed to the later stages, and how the issues left out are counted and reported.",
+      "subsystem": "review inference and guidance"
+    },
+    {
       "decision_record": true,
       "disposition": "keep",
       "kind": "architecture",

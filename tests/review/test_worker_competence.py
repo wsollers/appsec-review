@@ -430,7 +430,7 @@ def test_remediation_experiment_retains_run_identity_and_configured_admission(tm
     if case == "foreign_run":
         fixture.review["run_id"] = "another-run"
     elif case == "candidate_bound":
-        finding_id = confirmed_findings(fixture.review)[1]["finding_package_id"]
+        finding_id = confirmed_findings(fixture.corpus.core.run_root, fixture.review)[1]["finding_package_id"]
         settings = replace(settings, bounds=replace(settings.bounds, max_candidates=1))
     else:
         settings = replace(settings, enabled=False)

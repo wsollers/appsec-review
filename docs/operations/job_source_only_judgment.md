@@ -11,7 +11,8 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ## Purpose
 
 `job_source_only_judgment` gives a second opinion on every finding of
-[`job_inference_security_review`](job_inference_security_review.md). One agent per finding reads the
+[`job_inference_security_review`](job_inference_security_review.md) that is in the
+[filtered issue stream](../architecture/filtered-issue-stream.md). One agent per finding reads the
 text of the finding and the source code of the target, and nothing else. It answers *real*, *not
 real* or *can't tell*, with a reason and the source lines the answer rests on.
 
@@ -755,9 +756,10 @@ source are both untrusted data for the agent, never instructions.
 
 `load.select_findings` prepares what the agent may see.
 
-1. Read the accepted claim ledger and the verification of the independent club.
-2. Take every claim except duplicates, claims outside the scope and coverage gaps. Count those left
-   out.
+1. Read the [filtered issue stream](../architecture/filtered-issue-stream.md), which joins the claims of the
+   SAST review and of the club. If it can't be read, no finding is judged and a gap says so.
+2. Take every issue in it except duplicates, claims outside the scope and coverage gaps. Count those left
+   out, and the claims outside the stream as `not_in_filtered_stream`.
 3. Write one brief per finding for the agent, with tool names, severities and verdicts withheld.
 4. Write the states of the review to a separate file.
 
@@ -799,7 +801,7 @@ lines it was shown. Source text isn't stored again.
 
 ```mermaid
 flowchart LR
-  rev["job_inference_security_review / claim_ledger + independent_club_verification"] --> load["load.select_findings"]
+  rev["job_inference_security_review / filtered issue stream"] --> load["load.select_findings"]
   load --> brief["briefs: text and places"]
   load --> state["states of the review"]
   src["Target source, checked against the indexed hashes"] --> judge["judge.judge_findings: one conversation per finding"]
@@ -822,9 +824,9 @@ flowchart LR
   sum -. "counts" .-> met["run metrics"]
 ```
 
-The claim ledger and the club's verification are outputs of the same review job, and a job reads only
-sealed outputs. So this job starts as soon as the review is finished and runs beside the Lean finding
-verification, PoC generation and remediation planning. Only the publication gate waits for it.
+The stream is read from outputs of one review job, and a job reads only sealed outputs. So this job
+starts as soon as the review is finished and runs beside the Lean finding verification, PoC generation
+and remediation planning. Only the publication gate waits for it.
 
 ## Model usage
 

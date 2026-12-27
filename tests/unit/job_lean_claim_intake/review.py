@@ -10,16 +10,18 @@ import re
 import tomllib
 from typing import Any
 
-from appsec_review.config import load_config
+from appsec_review.config import VettingSettings, load_config
 from appsec_review.jobs.artifacts import (
     CLAIM_LEDGER,
     HISTORY_DOCUMENTS,
+    ISSUE_GATE,
     LEAN_CLAIM_INTAKE,
     LEAN_CLAIM_SET,
     LEAN_GENERATED_SOURCES,
     LEAN_SNAPSHOT_INVENTORY,
     REVIEW_INDEX_MANIFEST,
     REVIEW_INTAKE,
+    SCORES_AND_FINDINGS,
 )
 from appsec_review.jobs.cataloging import source_fingerprint
 from appsec_review.jobs.job_lean_claim_intake import JOB_ID, build_job
@@ -30,10 +32,12 @@ from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.identity import SnapshotRef, lines_sha256
 from appsec_review.lean.determination.inventory import FunctionFingerprint
 from appsec_review.lean.determination.run_record import save_run
+from appsec_review.review.issue_stream import IssueGateWriter, IssueRecord, merge_records
 from appsec_review.runtime import Artifact, Job, JobContext, JobRunner, TargetAccess
 from appsec_review.runtime.artifacts import current_link_path
 from appsec_review.runtime.resume import ResumePlanner
 from tests.capture_fakes import build_capture_toml
+from tests.issue_stream_support import review_documents
 from tests.unit.lean_determination.examples import PATH, Target, finished, function
 from tests.unit.lean_determination.runs import Run
 
@@ -171,8 +175,8 @@ class Review:
             record: Mapping[str, Any] | None = None, ledger: Sequence[Mapping[str, Any]] = (),
             rounds: Sequence[Mapping[str, str]] = (), before: Any = None,
             previous_run: Mapping[str, str] | None = None, review_index: bool = True,
-            build_wrote: Mapping[str, str] = {}, **settings: Any) -> Intake:
-        """``build_wrote`` has the published text of generated files."""
+            build_wrote: Mapping[str, str] = {}, gate: Sequence[IssueRecord] = (), **settings: Any) -> Intake:
+        """``build_wrote`` has the published text of generated files, ``gate`` the ledger's rows in the issue gate."""
         intake = {"schema": REVIEW_INTAKE.schema, "fingerprint": {
             "algorithm": target.snapshot.content_algorithm, "sha256": target.snapshot.content_sha256,
             "acquisition": acquired(target) if record is None else record}}
@@ -187,6 +191,14 @@ class Review:
         if ledger:
             inputs.append((CLAIM_LEDGER, "claim-ledger.jsonl", b"".join(json.dumps(row).encode() + b"\n"
                                                                        for row in ledger)))
+            for path, document in review_documents(ledger).items():
+                artifact = CLAIM_LEDGER if path.startswith(CLAIM_LEDGER.name) else SCORES_AND_FINDINGS
+                inputs.append((artifact, Path(path).name, json.dumps(document).encode()))
+        if gate:
+            for record in gate:
+                IssueGateWriter(self.root / "gate", record.lane).add(record)
+            merge_records(self.root / "gate", self.root / "gate/out", vetting=VettingSettings())
+            inputs += [(ISSUE_GATE, path.name, path.read_bytes()) for path in sorted((self.root / "gate/out").iterdir())]
         by_job: dict[str, list[tuple[Artifact, str, bytes]]] = {}
         for row in inputs:
             by_job.setdefault(row[0].job, []).append(row)

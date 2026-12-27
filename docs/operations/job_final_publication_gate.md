@@ -16,6 +16,9 @@ artifacts. Confirmed findings may be publishable, supported findings remain an u
 verification backlog, and unverifiable referenced outcome classes are withheld. The gate does
 not re-adjudicate claims, recompute scores, change shipment decisions or certify runtime proof.
 
+It also writes `review_scope`: what the reports say about the issues that weren't examined further, and about the
+OWASP controls. This is only shown. It changes no decision of the gate.
+
 <!-- generated:begin job=job_final_publication_gate -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
@@ -360,8 +363,12 @@ See the [handler](../../src/appsec_review/jobs/job_final_publication_gate/job.py
    `job_remediation_validation`) from `jobs/<upstream>/*/current/out/` and their exact
    review/finding identities. Reject missing enabled producer artifacts under `Job.consumes` and
    reject corrupt, mismatched or unbound attachments. Disabled producers are not silently
-   discovered as evidence.
-4. Write the verified snapshot inside `jobs/job_final_publication_gate/default/attempt_<NNNN>/`
+   discovered as evidence. PoC candidates and planned findings must be the ones in the
+   [filtered issue stream](../architecture/filtered-issue-stream.md).
+4. Build `review-scope.json` from the review's `issue_gate`, its vetted issues and the results of
+   [`job_owasp_control_assessment`](job_owasp_control_assessment.md), publish it as `review_scope` and bind it
+   ([what it contains](../architecture/filtered-issue-stream.md#what-the-reports-show)).
+5. Write the verified snapshot inside `jobs/job_final_publication_gate/default/attempt_<NNNN>/`
    with capabilities, attachments, every binding and only a sanitized audit availability/population
    summary. Add the frozen-configuration binding idempotently; conflicting hashes fail rather than
    being overwritten.
@@ -400,6 +407,8 @@ flowchart LR
   contexts["Package-manifest unit contexts / exact byte pins"] --> load
   audit["decision_audit + declared original source pins"] --> load
   artifacts["jobs/job_dossier_publication/*/current/out/dossier_publications/"] --> load
+  scope["issue_gate + owasp_documents"] --> load
+  load -. "display only" .-> view["out/review_scope/review-scope.json"]
   load --> classify["gate.classify"]
   classify --> buckets["publishable / verification_backlog / withheld"]
   buckets --> accept["acceptance.publish_handoff -> out/publication_gate_decisions/"]

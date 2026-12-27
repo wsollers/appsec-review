@@ -54,6 +54,7 @@ from appsec_review.jobs.lean_decisions import (
     with_decisions,
     write_page,
 )
+from appsec_review.jobs.review_scope_view import certified_scope
 from appsec_review.jobs.source_only_view import certified_summary
 from appsec_review.lean.consumer import LeanVerificationView, load_lean_verification_context
 from appsec_review.lean.coverage.report import write_run_summary
@@ -871,7 +872,8 @@ def build_job(*, repository_root: Path | None = None,
         lean_ctx = _gate_bound_lean_context(root, gate)
         source_only = _source_only_context(unit, gate)
         formats = {row.dossier_id: row.additional_formats for row in dossiers}
-        shown = _shown(report, unit.output("report.assemble"))
+        scope = certified_scope(root, gate)
+        shown = with_attached_records(_shown(report, unit.output("report.assemble")), review_scope=scope)
         text = render_markdown(shown, evidence_ids=settings.markdown_evidence_ids, gap_ids=settings.markdown_gap_ids,
                                dossier_formats=formats, lean_context=lean_ctx, source_only=source_only)
         if text != render_markdown(shown, evidence_ids=settings.markdown_evidence_ids,
@@ -905,7 +907,7 @@ def build_job(*, repository_root: Path | None = None,
         for cid in CANDIDATE_IDS:
             doc_one = build_executive_candidate_document(
                 cid,
-                report,
+                with_attached_records(report, review_scope=scope),
                 dossiers=dossiers,
                 source_date_epoch=SOURCE_DATE_EPOCH,
                 claim_metadata=claim_meta,
@@ -913,7 +915,7 @@ def build_job(*, repository_root: Path | None = None,
             )
             doc_two = build_executive_candidate_document(
                 cid,
-                report,
+                with_attached_records(report, review_scope=scope),
                 dossiers=dossiers,
                 source_date_epoch=SOURCE_DATE_EPOCH,
                 claim_metadata=claim_meta,
@@ -990,7 +992,8 @@ def build_job(*, repository_root: Path | None = None,
         dossiers = bind_dossiers(run_root, report, gate["bindings"])
         _, rem_meta_pdf = _bind_workbench_metadata(run_root, report, gate["bindings"])
         claim_meta_pdf, club_doc_pdf = bind_gate_render_context(run_root, gate, report, rem_meta_pdf)
-        shown = _shown(report, assembled)
+        scope = certified_scope(run_root, gate)
+        shown = with_attached_records(_shown(report, assembled), review_scope=scope)
         report_for_tex: Mapping[str, Any] = (
             ChainMap({"independent_club_verification": club_doc_pdf}, shown)
             if club_doc_pdf is not None and "independent_club_verification" not in report
@@ -1003,7 +1006,7 @@ def build_job(*, repository_root: Path | None = None,
         for cid in CANDIDATE_IDS:
             cdoc_one = build_executive_candidate_document(
                 cid,
-                report,
+                with_attached_records(report, review_scope=scope),
                 dossiers=dossiers,
                 source_date_epoch=SOURCE_DATE_EPOCH,
                 claim_metadata=claim_meta_pdf,
@@ -1011,7 +1014,7 @@ def build_job(*, repository_root: Path | None = None,
             )
             cdoc_two = build_executive_candidate_document(
                 cid,
-                report,
+                with_attached_records(report, review_scope=scope),
                 dossiers=dossiers,
                 source_date_epoch=SOURCE_DATE_EPOCH,
                 claim_metadata=claim_meta_pdf,
@@ -1127,7 +1130,8 @@ def build_job(*, repository_root: Path | None = None,
         source_only = _source_only_context(unit, gate)
         lean_ctx = _gate_bound_lean_context(run_root, gate)
         check_page(run_root, assembled)
-        shown = _shown(report, assembled)
+        scope = certified_scope(run_root, gate)
+        shown = with_attached_records(_shown(report, assembled), review_scope=scope)
         report_for_tex_pub: Mapping[str, Any] = (
             ChainMap({"independent_club_verification": club_doc}, shown)
             if club_doc is not None and "independent_club_verification" not in report
@@ -1180,7 +1184,7 @@ def build_job(*, repository_root: Path | None = None,
                 raise IntegrityError(f"missing executive candidate {cid} artifacts")
             cand_doc = build_executive_candidate_document(
                 cid,
-                report,
+                with_attached_records(report, review_scope=scope),
                 dossiers=dossiers,
                 source_date_epoch=SOURCE_DATE_EPOCH,
                 claim_metadata=claim_meta,

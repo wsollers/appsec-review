@@ -75,6 +75,7 @@ from appsec_review.jobs.job_final_report_publication.pdf import (
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs.lean_decisions import INPUTS, decisions_shown_identity, read_decisions, with_decisions
+from appsec_review.jobs.review_scope_view import certified_scope
 from appsec_review.lean.consumer import load_lean_verification_context
 from appsec_review.lean.coverage.report import write_defects
 from appsec_review.reporting.detailed_finding_report import (
@@ -92,7 +93,7 @@ from appsec_review.reporting.detailed_finding_report import (
 )
 from appsec_review.reporting.dossier_render import TOOL_ID
 from appsec_review.reporting.executive_latex import template_identity
-from appsec_review.reporting.executive_report import RENDERER as RECEIPT_RENDERER
+from appsec_review.reporting.executive_report import RENDERER as RECEIPT_RENDERER, with_attached_records
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.secret_redaction import redact_message
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
@@ -192,8 +193,10 @@ def _settings(unit: UnitContext) -> DetailedFindingReportSettings:
     return DetailedFindingReportSettings.from_mapping(raw)
 
 
-def _shown(report: Mapping[str, Any], assembled: Mapping[str, Any]) -> Mapping[str, Any]:
-    return with_decisions(report, assembled, "finding_id", "disposition", ("defects", "backlog_defects"))
+def _shown(run_root: Path, gate: Mapping[str, Any], report: Mapping[str, Any],
+           assembled: Mapping[str, Any]) -> Mapping[str, Any]:
+    shown = with_decisions(report, assembled, "finding_id", "disposition", ("defects", "backlog_defects"))
+    return with_attached_records(shown, review_scope=certified_scope(run_root, gate))
 
 
 def _validate(context: Any, _result: Any) -> None:
@@ -1316,7 +1319,7 @@ def build_job(
                     "dot": artifact_ref(run_root, dot_file),
                 })
 
-            shown = _shown(report, assembled)
+            shown = _shown(run_root, gate, report, assembled)
             md_text = render_detailed_markdown(shown)
             if md_text != render_detailed_markdown(shown):
                 raise IntegrityError("detailed finding report Markdown rendering is not deterministic")
@@ -1359,7 +1362,7 @@ def build_job(
             result = _render_detailed_pdf(
                 run_root,
                 pdf_dir,
-                _shown(report, assembled),
+                _shown(run_root, gate, report, assembled),
                 report_ref=assembled["artifact"],
                 certified_dossier_count=len(gate.get("attachments", {}).get("dossiers", ())),
                 read_dossier_count=len(bound_dossiers),
@@ -1438,7 +1441,7 @@ def build_job(
                 artifact_name=REPORT_JSON,
             )
 
-            shown = _shown(report, assembled)
+            shown = _shown(run_root, reverified["gate"], report, assembled)
             expected_md = render_detailed_markdown(shown).encode("utf-8")
             if read_bound(run_root, rendered["artifact"]) != expected_md:
                 raise IntegrityError("detailed-finding-report.md does not match detailed-finding-report.json")

@@ -21,6 +21,7 @@ from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import JobContext, UnitContext
 from appsec_review.storage import atomic_json
 from tests.dossier_fixture import ROOT, seed, settings
+from tests.issue_stream_support import publish_vetted
 
 
 def write(root, name, value):
@@ -53,6 +54,7 @@ def seeded(tmp_path, monkeypatch):
     review_job = acceptance(root, inputs.REVIEW_JOB, {
         "job_id": inputs.REVIEW_JOB, "outputs": {"scope.accept_manifest": {"artifact": scope}}}, "review-job.json")
     accepted = {inputs.REVIEW_JOB: review_job}
+    publish_vetted(root, [finding])
 
     def producer(job, schema, handoff_schema, items, *, review=review_ref, gaps=None):
         key = "candidates" if job == "job_poc_generation" else "items"

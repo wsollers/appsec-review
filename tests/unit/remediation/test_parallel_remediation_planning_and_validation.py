@@ -31,6 +31,7 @@ from appsec_review.observability import EventLog
 from appsec_review.runtime import JobContext
 from appsec_review.storage import atomic_json, canonical_json
 from tests import remediation_support as support
+from tests.issue_stream_support import publish_vetted
 from tests.poc_support import relay_unit
 
 
@@ -174,6 +175,7 @@ def _seed_multi_finding_run(
         },
         "bindings": [binding_ref],
     }
+    publish_vetted(root, packages)
 
     monkeypatch.setattr(
         accepted_review,

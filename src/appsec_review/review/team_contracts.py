@@ -5,8 +5,9 @@ frozen records rather than inventing ad hoc string states:
 
 1. **SAST alert accounting** (``SAST_ALERT_ACCOUNTING_SCHEMA``): every eligible existing SAST
    alert is frozen before admission/packaging and ends the run in exactly one explicit state:
-   ``claim``, ``linked_duplicate``, ``reviewed_no_claim``, or ``incomplete:<reason>``. Out-of-scope
-   observations (vendored, generated, test, sdk, stylistic, non-lead) are recorded separately.
+   ``claim``, ``linked_duplicate``, ``reviewed_no_claim``, ``set_aside:<outcome>`` when the issue gate
+   set it aside, or ``incomplete:<reason>``. Out-of-scope observations (vendored, generated, test, sdk,
+   stylistic, non-lead) are recorded separately.
 2. **Independent source review** (``HUNT_SCOPE_ACCOUNTING_SCHEMA``): tags each hunt run as
    ``independent_scanner_blind`` or ``scanner_assisted_diagnostic`` and tracks configured,
    assigned, completed, and incomplete review units plus zero-leakage verification.
@@ -22,11 +23,14 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from appsec_review.review.issue_stream import Outcome
+
 SAST_ALERT_ACCOUNTING_SCHEMA = "appsec-review/sast-alert-accounting/1"
 HUNT_SCOPE_ACCOUNTING_SCHEMA = "appsec-review/hunt-scope-accounting/1"
 BLUE_ADJUDICATION_SUMMARY_SCHEMA = "appsec-review/blue-adjudication-summary/1"
 
 SAST_INCOMPLETE_PREFIX = "incomplete:"
+SAST_SET_ASIDE_PREFIX = "set_aside:"
 
 
 class SastTerminalDisposition(StrEnum):
@@ -57,6 +61,7 @@ class SastIncompleteReason(StrEnum):
 VALID_SAST_DISPOSITIONS: frozenset[str] = frozenset(
     {item.value for item in SastTerminalDisposition}
     | {f"{SAST_INCOMPLETE_PREFIX}{reason.value}" for reason in SastIncompleteReason}
+    | {f"{SAST_SET_ASIDE_PREFIX}{outcome.value}" for outcome in Outcome if outcome is not Outcome.PASSED}
 )
 
 
@@ -143,8 +148,12 @@ class SastAlertRecord:
             raise ValueError("linked_duplicate disposition requires canonical_observation_id, package_id, or claim_ids")
 
     @property
+    def is_set_aside(self) -> bool:
+        return self.disposition.startswith(SAST_SET_ASIDE_PREFIX)
+
+    @property
     def is_complete(self) -> bool:
-        return not self.disposition.startswith(SAST_INCOMPLETE_PREFIX)
+        return not self.disposition.startswith((SAST_INCOMPLETE_PREFIX, SAST_SET_ASIDE_PREFIX))
 
     def to_json(self) -> dict[str, Any]:
         return {

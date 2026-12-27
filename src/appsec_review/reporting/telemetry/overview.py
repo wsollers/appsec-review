@@ -563,6 +563,21 @@ def _triage_reduction(inputs: TelemetryInputs) -> Box:
 # --- independent review club -------------------------------------------------------------------
 
 SOURCE_ONLY_TITLE = "Judgment from the source code alone"
+ISSUE_GATE_TITLE = "Filter before vetting"
+#: The rows of the filter's table: what is counted, and where it is in the numbers of a source.
+_GATE_ROWS = (
+    ("Issues scored", ("steps", "severity", "in")),
+    ("– severity not rated, went on", ("steps", "severity", "by_severity", "not_rated")),
+    ("– severity from a CVSS score", ("steps", "severity", "from_cvss")),
+    ("– not vetted: severity below the setting", ("steps", "severity", "below_severity")),
+    ("Checked for reachability", ("steps", "reachability", "in")),
+    ("– reachable", ("steps", "reachability", "reachable")),
+    ("– reachable by model judgement", ("steps", "reachability", "model_judged")),
+    ("– reachability unknown, went on", ("steps", "reachability", "unknown")),
+    ("– not reachable", ("steps", "reachability", "not_reachable")),
+    ("– no input path found (model-judged)", ("steps", "reachability", "set_aside_by_model")),
+    ("Went on to vetting", ("passed",)),
+)
 CLUB_TITLE = "Independent Review Club"
 _CLUB_LIFECYCLE_ORDER = (
     "unstarted",
@@ -594,6 +609,36 @@ def _club_Sub_or_flat(section: Mapping[str, Any], nested_key: str, nested_field:
     if isinstance(nested, Mapping) and nested_field in nested:
         return nested.get(nested_field)
     return section.get(flat_key)
+
+
+def _issue_gate(inputs: TelemetryInputs) -> tuple[Block, ...]:
+    section = _mapping(inputs.summary, "issue_gate")
+    if section.get("available") is not True:
+        # A review from before the filter has nothing to show, and one that isn't finished has no numbers yet.
+        return ()
+    lanes = _mapping(section, "lanes")
+    sources = [_mapping(lanes, "lead"), _mapping(lanes, "hunt"), _mapping(section, "sast"), _mapping(lanes, "club"),
+               _mapping(section, "total")]
+
+    def cell(numbers: Any, keys: tuple[str, ...]) -> Cell:
+        for key in keys:
+            numbers = numbers.get(key) if isinstance(numbers, Mapping) else None
+        return Cell(fmt.count(numbers))
+
+    rows = tuple((Cell(title), *(cell(numbers, keys) for numbers in sources)) for title, keys in _GATE_ROWS)
+    leads = _mapping(section, "lead_scoring")
+    details = [_field("Severities that are vetted", ", ".join(section.get("severities") or ())),
+               Field("Scanner leads rated before the review", fmt.count(leads.get("in"))),
+               Field("– below the setting", fmt.count(leads.get("below_severity")))]
+    for label, numbers in (("SAST", sources[2]), ("Review club", sources[3])):
+        reached = _mapping(_mapping(numbers, "steps"), "reachability")
+        details.append(_field(f"Why unknown, {label}", _breakdown(reached.get("unknown_because"))))
+    return (Box(BoxKind.RESULT, ISSUE_GATE_TITLE, items=(
+        Table(("", "SAST leads", "SAST hunt", "SAST together", "Review club", "Each issue once"), rows,
+              (.40, .12, .12, .12, .12, .12)),
+        Fields(tuple(details)),
+        Para("An issue that did not go on was not examined further. That says nothing about whether it is real.",
+             muted=True))),)
 
 
 def _source_only_judgment(inputs: TelemetryInputs) -> tuple[Block, ...]:
@@ -841,6 +886,7 @@ def overview_sections(inputs: TelemetryInputs) -> tuple[Block, ...]:
         _builds_and_findings(inputs),
         _engine_builds(inputs),
         _triage_reduction(inputs),
+        *_issue_gate(inputs),
         *_source_only_judgment(inputs),
         *_independent_review_club(inputs),
         Heading(2, "Data quality", anchor("telemetry", "quality")),

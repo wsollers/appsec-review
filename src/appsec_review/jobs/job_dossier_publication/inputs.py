@@ -15,6 +15,7 @@ from appsec_review.jobs.completion_contracts import (
 )
 from appsec_review.jobs.engineering_contracts import POC_GENERATION_HANDOFF_SCHEMA, POC_GENERATION_SCHEMA
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
+from appsec_review.jobs.job_remediation_planning.inputs import findings_that_go_on
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.decision_audit.reader import AcceptedAudit
 from appsec_review.reporting.dossiers import POC_STATUSES
@@ -70,69 +71,6 @@ def _references(value: Any):
             yield from _references(item)
 
 
-def _enrich_for_remediation_intake(
-    run_root: Path,
-    pkg: Mapping[str, Any],
-    *,
-    promoted: Any = None,
-) -> Mapping[str, Any]:
-    if pkg.get("state") != "supported":
-        return pkg
-    fid = str(pkg.get("finding_package_id") or "")
-    extra_fields: dict[str, Any] = {}
-    raw_club = promoted.findings.get(fid) if promoted is not None and getattr(promoted, "findings", None) else None
-    if isinstance(raw_club, Mapping):
-        for k in ("severity", "technical_severity", "standalone_severity", "severity_floor", "composed_severity"):
-            if k not in pkg and isinstance(raw_club.get(k), str) and raw_club[k].strip():
-                extra_fields[k] = raw_club[k]
-        if "lead_severities" not in pkg and isinstance(raw_club.get("lead_severities"), list):
-            extra_fields["lead_severities"] = list(raw_club["lead_severities"])
-    if (
-        ("lead_severities" not in pkg or "composed_severity" not in pkg)
-        and isinstance(pkg.get("path"), str)
-        and isinstance(pkg.get("sha256"), str)
-    ):
-        resolved_run = Path(run_root).resolve()
-        pkg_disk = resolved_run / str(pkg["path"])
-        if pkg_disk.is_file():
-            try:
-                raw_pkg_doc = read_bound_json(
-                    resolved_run,
-                    {"path": str(pkg["path"]), "sha256": str(pkg["sha256"])},
-                )
-            except ValueError:
-                raw_pkg_doc = None
-            if isinstance(raw_pkg_doc, Mapping):
-                if (
-                    "lead_severities" not in pkg
-                    and "lead_severities" not in extra_fields
-                    and isinstance(raw_pkg_doc.get("lead_severities"), list)
-                ):
-                    extra_fields["lead_severities"] = list(raw_pkg_doc["lead_severities"])
-                if (
-                    "composed_severity" not in pkg
-                    and "composed_severity" not in extra_fields
-                    and isinstance(raw_pkg_doc.get("composed_severity"), str)
-                ):
-                    extra_fields["composed_severity"] = raw_pkg_doc["composed_severity"]
-    return {**pkg, **extra_fields} if extra_fields else pkg
-
-
-def _is_remediation_admitted(
-    run_root: Path,
-    finding: Mapping[str, Any],
-    *,
-    promoted: Any = None,
-) -> bool:
-    if finding.get("state") == "confirmed":
-        return True
-    if finding.get("state") != "supported":
-        return False
-    from appsec_review.jobs.job_remediation_planning.inputs import _admitted_supported_severity
-    enriched = _enrich_for_remediation_intake(run_root, finding, promoted=promoted)
-    return _admitted_supported_severity(enriched) in {"critical", "high"}
-
-
 def accepted_producer(root: Path, job: str, review: Mapping[str, str], findings: Mapping[str, Any],
                       settings: DossierPublicationSettings, *,
                       promoted: Any = None) -> dict[str, Any] | None:
@@ -157,6 +95,8 @@ def accepted_producer(root: Path, job: str, review: Mapping[str, str], findings:
             or not isinstance(document.get("gaps"), list) or publication.get("gaps") != document["gaps"]):
         raise IntegrityError("dossier producer has inexact item/gap accounting: " + job)
     seen = set()
+    planned = (frozenset() if job == "job_poc_generation" else frozenset(
+        item["finding_package_id"] for item in findings_that_go_on(root, findings.values(), promoted=promoted)))
     for row in items:
         binding = finding_binding(row)
         expected = findings.get(binding.finding_package_id)
@@ -166,8 +106,8 @@ def accepted_producer(root: Path, job: str, review: Mapping[str, str], findings:
         if binding.finding_package_id in seen:
             raise IntegrityError("dossier producer repeats a finding outcome: " + job)
         seen.add(binding.finding_package_id)
-        if job != "job_poc_generation" and not _is_remediation_admitted(root, expected, promoted=promoted):
-            raise IntegrityError("remediation attachment is not for a confirmed finding")
+        if job != "job_poc_generation" and binding.finding_package_id not in planned:
+            raise IntegrityError("remediation attachment is not for a finding that goes on to remediation")
         if job == "job_poc_generation":
             verify_nonexecution_assurance(row)
             if row.get("status") not in POC_STATUSES:

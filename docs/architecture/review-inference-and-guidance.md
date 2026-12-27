@@ -241,7 +241,8 @@ plus Clang AST on C/C++) and enriches `PocBrief` with `compiled_functions` from 
 Project-command syntax/object/symbol replay is enabled by default (`build.compile_check = true` in
 the checked-in recipe); when disabled, validated but uncompiled candidates remain `artifact_generated`.
 It never links or executes generated functions. Remediation planning
-is confirmed-only and uses `WireCodec` canonicalization and `compiled_binary_facts` to publish inert
+takes the confirmed and supported findings in the [filtered issue stream](filtered-issue-stream.md) and uses
+`WireCodec` canonicalization and `compiled_binary_facts` to publish inert
 exact patches plus safe regression specifications;
 validation uses isolated scratch copies, independent semantic assessment and a commissioned
 before/after syntax adapter. Neither `compile_verified` nor `build_checked` means runtime proof

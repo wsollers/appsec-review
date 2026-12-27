@@ -36,6 +36,7 @@ from appsec_review.reporting.lean_marks import (
     notice_lines,
     set_apart,
 )
+from appsec_review.reporting.review_scope import issue_markdown, owasp_markdown, summary_line
 from appsec_review.reporting.text import metric_text
 from appsec_review.reporting.executive_posture import (
     SUPPLY_CHAIN_REACHABILITY_REASON,
@@ -666,6 +667,7 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
               f"({_counts({k: v for k, v in accounting['claims_by_state'].items() if v})})",
               f"- finding packages: {counts['total']} = {counts['publishable']} publishable (confirmed) + "
               f"{counts['verification_backlog']} verification backlog (unconfirmed) + {counts['withheld']} withheld",
+              *([f"- before vetting: {plain(before)}"] if (before := summary_line(report)) else []),
               f"- ship-block status counts under {code(block['policy'])}: {_counts(block['by_status'])}",
               f"  - lead lane: {_counts(block['by_lane']['lead'])}",
               f"  - hunt lane: {_counts(block['by_lane']['hunt'])}",
@@ -714,6 +716,7 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
     lines += ["Execution and negative controls: **not performed by policy**. Compilation is not runtime proof.", ""]
     lines += _lean_verification_lines(lean_context)
     lines += _source_only_lines(source_only)
+    lines += issue_markdown(report, plain)
     for key, title, artifact_key in (("remediation_planning", "Remediation proposals", "plan"),
                                      ("remediation_validation", "Remediation validation", "validation")):
         section = report[key]
@@ -752,6 +755,7 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
                   + "".join(f"; {label}: {plain(text)}" for label, text in mark_fields(item))]
     if report["withheld"]:
         lines += [""]
+    lines += owasp_markdown(report, plain)
     lines += ["## Limitations and gaps", ""]
     for item in report["limitations"]:
         lines.append(f"- {code(item['limitation_id'])} ({item['kind']}): {plain(item['statement'])}")

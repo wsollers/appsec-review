@@ -124,9 +124,9 @@ build catalog, not a real build or cross-family toolchain-coverage claim.
 dispatch. The supplied review snapshot must match this verified document; a self-consistent
 mapping is not an alternative authority. It reconstructs retrieval through `retrieval_core` from
 that review's hash-bound scope and rejects a different supplied manifest. It then checks
-confirmed-only membership and the candidate cap, reads the bound projection and accepted native-build
-handoff, runs `SourceReader`, the shared `writer_task` / `review_prompt` and real `run_model`,
-then `PlanAnswer` and `verify_patch_scope`. Experiment inputs retain the accepted review references.
+that the finding is one remediation planning would take, checks the candidate cap, reads the bound
+projection and accepted native-build handoff, runs `SourceReader`, the shared `writer_task` /
+`review_prompt` and real `run_model`, then `PlanAnswer` and `verify_patch_scope`. Experiment inputs retain the accepted review references.
 
 The synthetic review fixture seeds scanner/model observations, not a final confirmed partition.
 It uses production scope/package assembly, R5 adjudication, sealed ledger merging/projection,

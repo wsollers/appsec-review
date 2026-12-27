@@ -849,7 +849,9 @@ def test_report_artifacts_are_hash_pinned_by_the_accepted_handoff(chain: Chain) 
 
 
 def test_markdown_is_the_deterministic_rendering_of_the_json(chain: Chain) -> None:
-    report = report_document(chain)
+    from appsec_review.jobs.review_scope_view import certified_scope
+
+    report = {**report_document(chain), "review_scope": certified_scope(chain.run_root, gate_document(chain))}
     settings = load_config(chain.config).job(REPORT).settings
     path = chain.unit_file(REPORT, *REPORT_MD)
     rendered = render_markdown(report, evidence_ids=settings["markdown_evidence_ids"], gap_ids=settings["markdown_gap_ids"])
@@ -866,6 +868,7 @@ def test_markdown_is_the_deterministic_rendering_of_the_json(chain: Chain) -> No
     short = render_markdown(report, evidence_ids=0, gap_ids=0)
     assert short != rendered and "not listed here" in short
     assert "\r" not in rendered and rendered.endswith("\n") and not rendered.endswith("\n\n")
+    assert "## OWASP controls" in rendered and "**No OWASP control was assessed" in rendered
 
 
 def test_report_holds_no_exploit_code_prompts_queries_or_narratives(chain: Chain) -> None:

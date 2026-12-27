@@ -30,8 +30,9 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 
 ### Purpose & Epistemic Boundary
 
-Generate bounded PoC and negative-control functions for explicitly admitted review candidates,
-then validate policy and, when enabled, compile them against an accepted native build workspace.
+Generate bounded PoC and negative-control functions for the admitted review candidates that are in the
+[filtered issue stream](../../architecture/filtered-issue-stream.md), then validate policy and, when
+enabled, compile them against an accepted native build workspace.
 Nothing is linked into an executable or run. `compile_verified` means compile checks passed,
 not exploit reproduction; compile failure neither refutes the finding nor changes its state.
 
@@ -206,7 +207,9 @@ flowchart LR
    via `ctx.inputs(...)`, `ctx.read_json_inputs(...)`, `ctx.sqlite_inputs(...)`, and
    `ctx.dir_inputs(...)` from `jobs/<upstream>/*/current/out/<artifact>/`. Missing required
    candidate fields are rejected rather than treated as an empty candidate list.
-2. Order confirmed candidates before supported candidates, then by claim ID. Plan the bounded
+2. Keep the candidates that are in the filtered issue stream, one per claim. The event of this step counts
+   the others in `left_out_count`.
+   Order confirmed candidates before supported candidates, then by claim ID. Plan the bounded
    prefix (`max_candidates`) and retain every omitted claim. Record resolved `job_language_build`
    `BUILD_WORKSPACES` / receipt identity when available.
 3. Write the immutable `inputs.json` snapshot into the attempt step directory and retain

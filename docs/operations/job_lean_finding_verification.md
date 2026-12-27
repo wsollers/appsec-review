@@ -10,7 +10,8 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 
 ## Purpose
 
-`job_lean_finding_verification` forks candidate and adjudicated findings from
+`job_lean_finding_verification` forks the confirmed and supported issues of the
+[filtered issue stream](../architecture/filtered-issue-stream.md) from
 [`job_inference_security_review`](job_inference_security_review.md) alongside
 [`job_remediation_planning`](remediation.md), intersects affected source files and line spans with
 the verified coverage map from [`job_lean_formalization`](job_lean_formalization.md), formulates
@@ -751,14 +752,15 @@ flowchart LR
 
 ### `load`
 
-1. In `load.select_candidates`, resolve `scores_and_findings`, `claim_ledger`, and
+1. In `load.select_candidates`, resolve `issue_gate`, `scores_and_findings`, `claim_ledger`, and
    `independent_club_verification` from `job_inference_security_review` together with optional
    `lean_formalization_summary`, `lean_formalization_coverage`, and `lean_build_cache`
    (`kind = "dir"`) from `job_lean_formalization` via `JobContext` consumer helpers
    (`ctx.read_json_inputs(...)`, `ctx.iter_jsonl_inputs(...)`, `ctx.dir_inputs(...)`).
 2. When upstream formalization is `not_applicable`, short-circuit candidate dispatch so `acceptance`
    publishes a schema-valid `not_applicable` summary (`ProducerStatus.NOT_APPLICABLE`) with zero
-   model or container calls. Otherwise, select the findings deterministically (`max_candidates = "all"`;
+   model or container calls. Otherwise, select the confirmed and supported issues of the stream, one per
+   claim and also those without a finding package (`max_candidates = "all"`;
    an integer leaves the rest waiting in `work_accounting`, with their ids in `selection.json`)
    and intersect their resolved source paths and line spans against `lean_formalization_coverage`,
    partitioning out-of-scope items (`Excluded`, `Unsupported`, or unmodeled spans) immediately as

@@ -18,6 +18,11 @@ claim predicates by themselves. Deterministic evidence/adjudication rules distin
 from confirmed findings; publication, scoring, judge agreement and compile-only PoC eligibility
 are separate decisions.
 
+Every issue is scored before it is vetted. Issues below `[vetting] severities`, and issues for which the
+reachability step finds no way from untrusted input, are set aside: they aren't refuted, verified or judged, and the
+reports list them. The [filtered issue stream](../architecture/filtered-issue-stream.md) describes the rule
+and who reads it.
+
 For a no-claim hunt, use the protected [single-hunter activity query](finding-metrics.md#following-one-hunter)
 on the accepted run. It resolves the assigned task and the evidence returned, dispatched and cited
 without running another review. Neither this projection nor its receipt links change a cell's grant.
@@ -1466,7 +1471,10 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
    evaluated through `independent_club_bridge.py` using `open_club_retrieval_core` for SAST-blind
    depth-1 club follow-ups).
 2. In `publication.publish_handoff`, re-audit exact accounting and require the published ledger
-   bytes to reproduce from its shards. Validate findings/scores/coverage/chain references.
+   bytes to reproduce from its shards. Validate findings/scores/coverage/chain references. Merge the rows of the
+   severity and reachability filter into `out/issue_gate/` (`records.jsonl`, `summary.json`). In the lead
+   accounting, a lead that was set aside has a disposition of its own (`set_aside:<reason>`): it is neither
+   reviewed nor lost.
 3. Publish finding packages only for supported/confirmed claims; label supported packages
    `not_independently_confirmed`. Partition confirmed packages into remediation intake and
    supported packages into verification backlog.
@@ -1512,7 +1520,7 @@ flowchart LR
   chains --> complete["completeness.audit"]
   complete --> ledger["publication.publish_claim_ledger"]
   bridge --> publish
-  ledger --> publish["publication.publish_handoff -> out/{claim_ledger,scores_and_findings,attack_chains,independent_club_verification}/"]
+  ledger --> publish["publication.publish_handoff -> out/{claim_ledger,issue_gate,scores_and_findings,attack_chains,independent_club_verification}/"]
   publish --> audit["Model-free decision audit -> out/decision_audit/"]
   audit --> current["chmod a-w + atomic current -> attempt_<NNNN>"]
   current --> readers["Opted-in gate / dossier; bounded operator CLI"]

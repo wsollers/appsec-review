@@ -12,6 +12,7 @@ from appsec_review.interchange import ProducerStatus
 from appsec_review.jobs.artifacts import (
     CLAIM_LEDGER,
     INDEPENDENT_CLUB_VERIFICATION,
+    ISSUE_GATE,
     LEAN_BUILD_CACHE,
     LEAN_FINDING_RESULTS,
     LEAN_FINDING_VERIFICATION_SUMMARY,
@@ -75,6 +76,7 @@ CONSUMES = dedup_artifacts(
     CLAIM_LEDGER,
     SCORES_AND_FINDINGS,
     INDEPENDENT_CLUB_VERIFICATION,
+    ISSUE_GATE,
 )
 TOPOLOGY: Mapping[str, tuple[str, ...]] = {
     "load": ("select_candidates",),

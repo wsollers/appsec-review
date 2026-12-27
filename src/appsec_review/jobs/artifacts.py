@@ -3374,6 +3374,22 @@ SCORES_AND_FINDINGS = Artifact(
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
     description='Confirmed and corroborated security findings with CVSS/severity scores.',
 )
+ISSUE_GATE = Artifact(
+    job='job_inference_security_review',
+    name='issue_gate',
+    pattern='*.json*',
+    kind='json',
+    optional=True,
+    schema='appsec-review/issue-gate/1',
+    step='publication',
+    family='inference_review',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Every potential issue with its severity score, reachability and whether it is vetted.',
+)
 
 # 43a. job_source_only_judgment
 SOURCE_ONLY_JUDGMENT_SUMMARY = Artifact(
@@ -4341,6 +4357,22 @@ PUBLICATION_GATE_DECISIONS = Artifact(
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
     description='Final evidence-completeness and quality gate decisions for publication.',
 )
+REVIEW_SCOPE = Artifact(
+    job='job_final_publication_gate',
+    name='review_scope',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/review-scope/1',
+    step='acceptance',
+    family='inference_review',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Issues that were not examined further, and OWASP control results, as the reports show them.',
+)
 
 # 49. job_final_report_publication
 # Only the readers in ``private_index.ALLOWED`` get these. The shards are declared as files, not as
@@ -4842,6 +4874,7 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         REVIEW_DECISION_BASES,
         REVIEW_AUDIT_CONTINUATIONS,
         SCORES_AND_FINDINGS,
+        ISSUE_GATE,
     ),
     "job_source_only_judgment": (
         SOURCE_ONLY_JUDGMENT_SUMMARY,
@@ -4927,7 +4960,7 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         REMEDIATION_VALIDATION_RECEIPTS,
     ),
     "job_dossier_publication": (DOSSIER_PUBLICATIONS,),
-    "job_final_publication_gate": (PUBLICATION_GATE_DECISIONS,),
+    "job_final_publication_gate": (PUBLICATION_GATE_DECISIONS, REVIEW_SCOPE),
     "job_lean_coverage_indexing": (LEAN_COVERAGE_INDEX, LEAN_COVERAGE_MANIFEST),
     "job_final_report_publication": (
         FINAL_REPORT_PUBLICATIONS,

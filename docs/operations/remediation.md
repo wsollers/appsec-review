@@ -31,16 +31,16 @@ contract; [strict artifact schemas](../schemas/remediation/README.md) define exa
 
 | Job | Units / accepted inputs | Outputs |
 | --- | --- | --- |
-| `job_remediation_planning` | `load.verify_inputs -> assess.propose -> acceptance.publish_handoff`; shared accepted review, exactly its confirmed partition, counted evidence relations and accepted native build workspace custody. | `remediation-planning/1` summary and `remediation-planning-handoff/1`; per-finding plan, inert patch, source context and writer receipt. |
+| `job_remediation_planning` | `load.verify_inputs -> assess.propose -> acceptance.publish_handoff`; shared accepted review, its confirmed and supported findings in the [filtered issue stream](../architecture/filtered-issue-stream.md), counted evidence relations and accepted native build workspace custody. | `remediation-planning/1` summary and `remediation-planning-handoff/1`; per-finding plan, inert patch, source context and writer receipt. |
 | `job_remediation_validation` | `load.verify_inputs -> assess.validate -> acceptance.publish_handoff`; same accepted review plus exact accepted planning handoff and native build custody. | `remediation-validations/1` summary and `remediation-validation-handoff/1`; per-item validation/check artifacts and cleanup receipts. |
 
-By default every confirmed item is worked on (`max_candidates = "all"`). The shared dispatcher decides how
+By default every selected finding is worked on (`max_candidates = "all"`). The shared dispatcher decides how
 many writer and reviewer calls run at once. `steps.assess.workers` of validation limits only the local
 work on a patch: workspace copy, application, compile and sandbox. An item keeps its workspace copy on disk
 while it waits for its reviewer, but gives its worker slot to the next one.
 
-Every confirmed intake item has exactly one terminal row, including work beyond an integer `max_candidates`;
-supported findings never enter planning, even if a PoC compiled. Rows carry
+Every selected finding has exactly one terminal row, including work beyond an integer `max_candidates`.
+Findings outside the stream never enter planning, even if a PoC compiled. Rows carry
 `finding: {claim_id, finding_package_id, sha256}`, status, artifact ref or null, reason and gaps.
 Summaries use `schema`, `run_id`, `upstream`, `items`, `gaps`; the handoff binds summary hash,
 item count, gaps and terminal status. Empty scope is `SKIPPED_NA`; accounted gaps produce

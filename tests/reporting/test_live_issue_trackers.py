@@ -1781,3 +1781,33 @@ def test_sast_reviewed_no_claim_r5_insufficient_evidence_sarif_link_strip_and_ep
     assert "[argv](2)" not in sast_html
     assert "[popen](1)" not in sast_html
     assert "Tainted input from argv reaches format parameter of printf." in sast_html
+
+
+def test_a_lead_that_the_filter_set_aside_is_undetermined_and_named_as_such(tmp_path: Path) -> None:
+    from appsec_review.reporting.suite import extract_findings_bundle
+
+    run_root = tmp_path / "runs" / "2026-12-19-set-aside"
+    _write_json(run_root / "run.json", {
+        "profile": "prod", "run_id": run_root.name, "schema": "appsec-review/run-metadata/1"})
+    leads = {"asr:tool_observation:" + digit * 64: (outcome, line) for digit, outcome, line in (
+        ("a", "below_severity", 33), ("b", "not_reachable", 44), ("c", "set_aside_by_model", 55))}
+    _create_observations_sqlite(
+        _seal_job(run_root, "job_evidence_collection") / "out" / "static_tool_observations" / "sast.sqlite",
+        [(lead, "cpp/format-string", "Format string alert", _obs_payload(
+            scanner="codeql", rule_id="cpp/tainted-format-string", path=f"src/log{line}.cpp", line=line,
+            severity="critical", cwe="CWE-134", message="Tainted format string.",
+        )) for lead, (_outcome, line) in leads.items()])
+    _write_json(
+        _seal_job(run_root, "job_inference_security_review") / "out/scores_and_findings/sast-alert-accounting.json",
+        {"eligible_total": 3, "complete_total": 0, "incomplete_total": 0, "set_aside_total": 3, "alerts": [
+            {"observation_id": lead, "disposition": f"set_aside:{outcome}", "suppression_or_rationale": "set aside"}
+            for lead, (outcome, _line) in leads.items()]})
+
+    summary = refresh_run_issue_trackers(run_root, out_dir=tmp_path / "out", include_inflight=False)
+    assert summary["trackers"]["critical_sast"]["counts"] == {
+        STATUS_REAL_ISSUE: 0, STATUS_NOT_AN_ISSUE: 0, STATUS_UNDETERMINED: 3}
+    rows = json.loads((tmp_path / "out" / CRITICAL_SAST_JSON_NAME).read_text("utf-8"))
+    bundle = extract_findings_bundle(run_root, trackers={"critical_sast": rows})
+    assert {row["line"]: (row["triage_status"], row["triage_label"]) for row in bundle["findings"]} == {
+        33: ("unclear", "Unclear: not vetted"), 44: ("unclear", "Unclear: not reachable"),
+        55: ("unclear", "Unclear: no input path found (model-judged)")}

@@ -22,7 +22,7 @@ COUNTERS = frozenset({
     "seeds_received", "seeds_rejected", "expanded", "challenges", "independent", "gaps",
     "candidate_count", "confirmed_count", "admitted_count", "omitted_count",
     "selected", "omitted", "items", "confirmed_finding_count", "poc_count", "source_excerpts",
-    "supported_excluded_count", "proposal_count", "item_count", "gap_count",
+    "left_out_count", "proposal_count", "item_count", "gap_count",
     "finding_packages", "confirmed_findings", "poc_outcomes", "accepted_producers",
     "rendered_count", "render_failed_count", "latex_only_count", "dossier_count",
     "attachment_count", "publishable_count", "withheld_count", "backlog_count",

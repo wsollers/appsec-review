@@ -27,6 +27,7 @@ from appsec_review.jobs.job_inference_security_review.independent_club_bridge im
     load_promoted_club_findings,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
+from appsec_review.review.issue_stream import filtered_by_id
 from appsec_review.review.models import IntegrityError
 
 from .candidates import PocCandidate, check_against_review, read_candidates
@@ -56,6 +57,7 @@ class VerifiedInputs:
     bindings: tuple[dict[str, str], ...] = ()
     degraded_after_retry_fault: bool = False
     degraded_reason: str | None = None
+    left_out: int = 0             # candidates whose issue doesn't go on to the later stages
 
     def identity(self) -> dict[str, Any]:
         return {"run_id": self.run_id,
@@ -66,6 +68,16 @@ class VerifiedInputs:
 def _require(condition: bool, message: str) -> None:
     if not condition:
         raise IntegrityError(message)
+
+
+def candidates_that_go_on(run_root: Path, candidates: Sequence[PocCandidate]) -> tuple[PocCandidate, ...]:
+    """The candidates whose issue is in the filtered issue stream, one per claim. The first one given wins."""
+    issues = filtered_by_id(run_root) if candidates else {}
+    chosen: dict[str, PocCandidate] = {}
+    for candidate in candidates:
+        if candidate.claim_id in issues:
+            chosen.setdefault(candidate.claim_id, candidate)
+    return tuple(chosen.values())
 
 
 def verify_inputs(run_root: Path, *, review_schemas: SchemaSet,
@@ -139,10 +151,12 @@ def verify_inputs(run_root: Path, *, review_schemas: SchemaSet,
             _require(not problems, "poc_candidates disagree with the verified review: " + "; ".join(problems[:3]))
             unique_bindings = {(row["path"], row["sha256"]) for row in merged_bindings}
             merged_bindings = [{"path": path, "sha256": digest} for path, digest in sorted(unique_bindings)]
+    chosen = candidates_that_go_on(run_root, candidates)
     return VerifiedInputs(
         str(document["run_id"]), dict(inputs["job_handoff"]),
         dict(inputs["review_handoff"]), str(document["review"]["status"]), str(scope["manifest_sha256"]),
-        str(scope["manifest_path"]), candidates, findings, records, bindings=tuple(merged_bindings))
+        str(scope["manifest_path"]), chosen, findings, records, bindings=tuple(merged_bindings),
+        left_out=len(candidates) - len(chosen))
 
 
 def load_package(run_root: Path, inputs: VerifiedInputs, package_id: str) -> Mapping[str, Any] | None:

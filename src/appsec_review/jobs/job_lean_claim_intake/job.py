@@ -2,7 +2,8 @@
 
 Supplied lists, SARIF files, the run's own findings and the claims of the previous round are read
 with the determination library. Nothing here judges whether a finding is right, and no record is
-dropped: each one is a claim or a listed exclusion.
+dropped: each one is a claim or a listed exclusion. Of the run's own findings, those outside the filtered
+issue stream are exclusions.
 """
 from __future__ import annotations
 
@@ -18,12 +19,14 @@ from appsec_review.jobs.artifacts import (
     CLAIM_LEDGER,
     HISTORY_DOCUMENTS,
     INDEPENDENT_CLUB_VERIFICATION,
+    ISSUE_GATE,
     LEAN_CLAIM_INTAKE,
     LEAN_CLAIM_SET,
     LEAN_GENERATED_SOURCES,
     LEAN_SNAPSHOT_INVENTORY,
     REVIEW_INDEX_MANIFEST,
     REVIEW_INTAKE,
+    SCORES_AND_FINDINGS,
 )
 from appsec_review.jobs.cataloging import source_fingerprint
 from appsec_review.jobs.job_lean_finding_verification.run_claims import read_run_claims, run_snapshot
@@ -60,7 +63,8 @@ from .sources import SourceReading, outside_target, read_list, read_pinned, read
 
 JOB_ID = "job_lean_claim_intake"
 CONSUMES = dedup_artifacts(*SOURCE_CONTEXT_ARTIFACTS, REVIEW_INTAKE, HISTORY_DOCUMENTS, CLAIM_LEDGER,
-                           INDEPENDENT_CLUB_VERIFICATION, LEAN_SNAPSHOT_INVENTORY, LEAN_GENERATED_SOURCES)
+                           INDEPENDENT_CLUB_VERIFICATION, SCORES_AND_FINDINGS, ISSUE_GATE,
+                           LEAN_SNAPSHOT_INVENTORY, LEAN_GENERATED_SOURCES)
 PRODUCES = (LEAN_CLAIM_SET, LEAN_CLAIM_INTAKE)
 TOPOLOGY = {"collect": ("claims",)}
 UNIT_ID = "collect.claims"

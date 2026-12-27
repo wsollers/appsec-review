@@ -58,6 +58,7 @@ from appsec_review.jobs.artifacts import (
     DOCUMENT_VALIDATION_SNAPSHOT,
     INDEPENDENT_CLUB_VERIFICATION,
     INFERENCE_REVIEW_PACKAGES,
+    ISSUE_GATE,
     LEAD_TRIAGE,
     OWASP_CONTROL_GAPS,
     OWASP_DOCUMENTS,
@@ -90,6 +91,7 @@ from appsec_review.review.sast_accounting import build_sast_alert_accounting
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.identity import sha256_hex
+from appsec_review.review.issue_stream import LANES as ISSUE_LANES, RECORDS_FILE, merge_records, read_records
 from appsec_review.review.lead_families import collect_leads, with_triage
 from appsec_review.review.lead_first_check import first_check_states, load_first_check_guidance, run_first_check
 from appsec_review.review.lead_first_check_sources import AcceptedLookSources, secret_paths
@@ -156,6 +158,7 @@ PRODUCES: tuple[Artifact, ...] = (
     REVIEW_DECISION_BASES,
     REVIEW_AUDIT_CONTINUATIONS,
     SCORES_AND_FINDINGS,
+    ISSUE_GATE,
 )
 
 CONSUMES: tuple[Artifact, ...] = dedup_artifacts(
@@ -1841,19 +1844,6 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             if lead_unit_out.get("excluded_leads") is not None
             else None
         )
-        sast_terminal_doc = build_sast_alert_accounting(
-            manifest=_read(unit.job.run_root, lead_packages["package_manifest"]),
-            collection=triaged_collection(unit, scope),
-            lead_packages_doc=lead_packages,
-            lane_doc=lanes_docs[0],
-            projection_doc={**projection.to_json(("claims",)), "cell_packages": {
-                cell_id: [record.package_id for record in records] for cell_id, records in projection.cells.items()
-                if cell_id not in review_chain_cells}},
-            excluded_leads_doc=excluded_doc,
-        )
-        sast_terminal_ref = _write(
-            unit, "sast-alert-accounting.json", sast_terminal_doc, artifact=SCORES_AND_FINDINGS
-        )
         hunt_scope_ref = unit.output("hunt_review.teams").get("hunt_scope_accounting")
         blue_summary_ref = unit.output("adjudicate.apply_policy").get("blue_adjudication_summary")
         club_ref = None
@@ -1880,6 +1870,26 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             irc_verification = independent_club_bridge.verify_independent_club_propositions(
                 unit=unit, scope=scope, settings=settings, repository_root=repo(unit),
                 infer=infer or _default_infer(), schemas=schemas, projection=projection)
+        # The club verification is the last step that decides about an issue.
+        issue_gate = merge_records(unit.job.attempt_root, unit.job.output_dir(ISSUE_GATE),
+                                   vetting=unit.job.config.vetting)
+        if issue_gate is not None:
+            unit.job.events.write("INFERENCE_REVIEW_ISSUES_FILTERED", total=issue_gate["total"],
+                                  **{lane: issue_gate["lanes"][lane] for lane in ISSUE_LANES})
+        sast_terminal_doc = build_sast_alert_accounting(
+            manifest=_read(unit.job.run_root, lead_packages["package_manifest"]),
+            collection=triaged_collection(unit, scope),
+            lead_packages_doc=lead_packages,
+            lane_doc=lanes_docs[0],
+            projection_doc={**projection.to_json(("claims",)), "cell_packages": {
+                cell_id: [record.package_id for record in records] for cell_id, records in projection.cells.items()
+                if cell_id not in review_chain_cells}},
+            excluded_leads_doc=excluded_doc,
+            gate=read_records(unit.job.output_dir(ISSUE_GATE) / RECORDS_FILE) if issue_gate is not None else (),
+        )
+        sast_terminal_ref = _write(
+            unit, "sast-alert-accounting.json", sast_terminal_doc, artifact=SCORES_AND_FINDINGS
+        )
         handoff = stages.build_handoff(
             run_id=unit.job.run_id, manifest_sha256=accepted["manifest_sha256"],
             configuration_sha256=semantic_settings_sha256(settings), projection=projection, accounting=accounting,

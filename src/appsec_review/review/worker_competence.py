@@ -138,7 +138,7 @@ def run_remediation_case(
     if core.manifest_sha256 != scoped_core.manifest_sha256:
         raise IntegrityError("competence retrieval differs from the accepted review scope")
     core, review = scoped_core, accepted
-    candidates = confirmed_findings(review)
+    candidates = confirmed_findings(core.run_root, review)
     findings = {item["finding_package_id"]: item for item in candidates}
     if finding_id not in findings:
         raise ValueError("competence finding is not in the accepted confirmed partition")

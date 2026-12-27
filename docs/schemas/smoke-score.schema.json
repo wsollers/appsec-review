@@ -437,6 +437,7 @@
                   "not_admitted",
                   "no_claim",
                   "answer_rejected",
+                  "set_aside",
                   "out_of_scope",
                   "refuted",
                   "unverified",
@@ -1120,6 +1121,7 @@
             "withheld",
             "finding_not_reported",
             "claimed_not_published",
+            "set_aside_by_issue_gate",
             "packaged",
             "admitted_not_packaged",
             "lead_not_admitted",
@@ -1143,6 +1145,7 @@
             "not_admitted",
             "no_claim",
             "answer_rejected",
+            "set_aside",
             "out_of_scope",
             "refuted",
             "unverified",
@@ -1157,6 +1160,37 @@
         },
         "stage_evidence": {
           "type": "string"
+        },
+        "set_aside": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "issue_id",
+              "lane",
+              "label",
+              "severity"
+            ],
+            "properties": {
+              "issue_id": {
+                "type": "string"
+              },
+              "lane": {
+                "enum": [
+                  "lead",
+                  "hunt",
+                  "club"
+                ]
+              },
+              "label": {
+                "type": "string"
+              },
+              "severity": {
+                "type": "string"
+              }
+            }
+          }
         }
       }
     },
@@ -1259,6 +1293,7 @@
               "not_admitted",
               "no_claim",
               "answer_rejected",
+              "set_aside",
               "out_of_scope",
               "refuted",
               "unverified",
@@ -1506,6 +1541,13 @@
               "minimum": 0
             },
             "incomplete_alerts_total": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "set_aside_alerts_total": {
               "type": [
                 "integer",
                 "null"

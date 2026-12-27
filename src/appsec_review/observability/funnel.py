@@ -1469,8 +1469,9 @@ def _build_conversions_and_rows(
 
 
 def severity_policy_skips(by_disposition: Mapping[str, Any]) -> int:
-    """Eligible alerts the severity policy left without a review, whatever the first check then said of them."""
-    return sum(_nonneg_int(by_disposition.get(f"incomplete:{reason}")) or 0 for reason in SEVERITY_POLICY_REASONS)
+    """Eligible alerts left without a review for their severity, whatever the first check then said of them."""
+    skipped = ("set_aside:below_severity", *(f"incomplete:{reason}" for reason in SEVERITY_POLICY_REASONS))
+    return sum(_nonneg_int(by_disposition.get(name)) or 0 for name in skipped)
 
 
 def _compute_has_truncations_or_skips(summary: Mapping[str, Any]) -> bool:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -26,6 +27,7 @@ from appsec_review.jobs.job_poc_generation.statuses import (
 from appsec_review.review.models import IntegrityError
 from appsec_review.storage import atomic_json, canonical_json
 from tests.fixtures.poc_generation import relay
+from tests.issue_stream_support import GOES_ON, STAYS, claim_ids, every_case
 from tests.poc_support import (
     FIXTURES,
     ROOT,
@@ -159,6 +161,16 @@ def test_brief_expectation_rows_and_build_brief_trimming_and_gaps(tmp_path: Path
             headers=None,
             settings=tight_cfg,
         )
+
+
+def test_one_poc_for_each_issue_of_the_filtered_stream(tmp_path: Path) -> None:
+    root = every_case(tmp_path / "run").publish()
+    wanted = claim_ids((*GOES_ON, *STAYS))
+    first, again = ([replace(parse_candidates([_candidate_dict(number)])[0], claim_id=claim_id)
+                     for number, claim_id in enumerate(wanted, start)] for start in (1, 100))
+    chosen = inputs.candidates_that_go_on(root, (*first, *again))
+    assert [item.claim_id for item in chosen] == claim_ids(GOES_ON)
+    assert all(item in first for item in chosen)
 
 
 def test_inputs_identity_verify_package_sink_and_retrieval_core(tmp_path: Path) -> None:

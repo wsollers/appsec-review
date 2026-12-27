@@ -21,6 +21,7 @@ from appsec_review.review.adjudication import adjudicate
 from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.ledger import claim_from_json, gap_from_json, relation_from_json
 from appsec_review.review.models import ClaimState
+from appsec_review.review.team_contracts import SAST_SET_ASIDE_PREFIX
 from appsec_review.review.warrants import warrant_from_json
 
 STATUS_REAL_ISSUE = "real_issue"
@@ -1843,6 +1844,9 @@ def collect_downstream_decisions(
                             ost.status = STATUS_NOT_AN_ISSUE
                             if ost.stage != "lead_review_refuted":
                                 ost.stage = "isr_completed_no_claim"
+                    elif disp_str.startswith(SAST_SET_ASIDE_PREFIX):
+                        ost.status = STATUS_UNDETERMINED
+                        ost.stage = disp_str
                     elif disp_str.startswith("incomplete:") and is_final_saa:
                         ost.status = STATUS_UNDETERMINED
                         if not cell_kept_undetermined:
