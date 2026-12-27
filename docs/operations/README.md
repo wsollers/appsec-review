@@ -172,6 +172,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [Operating review-data indexing](review-data-indexing.md) | runtime interchange | current |
 | [Review prioritization operations](review-prioritization.md) | review inference and guidance | current |
 | [Starting an appsec review: features and flags](review-startup.md) | testing and operations | current |
+| [Risk exceptions (known, accepted, not reported until they expire)](risk-exceptions.md) | reporting and metrics | current |
 | [Five-minute review monitoring](run-monitor.md) | reporting and metrics | current |
 | [Run readiness: preparing a host for review runs](run-readiness.md) | images and deployment | current |
 | [Operating the sanitizer build](sanitizer-build.md) | target acquisition and build | current |

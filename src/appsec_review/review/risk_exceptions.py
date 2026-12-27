@@ -21,6 +21,7 @@ from appsec_review.path_globs import matches as glob_matches
 from appsec_review.review.lead_families import ACCEPTED_RISK, ARTIFACT_KINDS, ExcludedLead, Lead
 from appsec_review.review.lead_triage_rules import match_binary_hardening_rule
 from appsec_review.review.models import IntegrityError
+from appsec_review.review.scope import PRODUCERS
 
 if TYPE_CHECKING:
     from appsec_review.review.scope import AcceptedScope
@@ -189,8 +190,9 @@ def _lead_facts(scope: AcceptedScope) -> Callable[[Lead], Fact]:
 
     def artifacts() -> dict[str, tuple[str, ...]]:
         if not known:
-            for row in scope.store.entities(scope.producer("post_build_hardening").shards,
-                                            kinds=tuple(sorted(ARTIFACT_KINDS))):
+            shards = scope.select(lambda shard: shard["name"] in {"artifacts", "build", "build_security"}
+                                  or PRODUCERS["artifact_scanner"](shard))
+            for row in scope.store.entities(shards, kinds=tuple(sorted(ARTIFACT_KINDS))):
                 known[row["identity"]] = tuple(dict.fromkeys((*known.get(row["identity"], ()), *_artifact_names(row))))
         return known
 

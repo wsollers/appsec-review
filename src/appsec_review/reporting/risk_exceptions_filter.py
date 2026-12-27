@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import json
+import os
 from pathlib import Path
 import tomllib
 from types import SimpleNamespace
@@ -24,6 +25,7 @@ from appsec_review.storage import atomic_bytes, canonical_json, file_sha256
 REVIEW_JOB = "job_inference_security_review"
 REPORT_JOB = "job_final_report_publication"
 DETAILED_JOB = "job_detailed_finding_report"
+_LINUX_LINK_TAG = 0xA000001D
 
 
 def load_list(path: Path, *, product: str | None) -> Any:
@@ -32,6 +34,14 @@ def load_list(path: Path, *, product: str | None) -> Any:
     if TABLE not in document:
         raise ValueError(f"{path} has no [{TABLE}] table")
     return parse_risk_exceptions(document[TABLE], product=product)
+
+
+def _check_links(run_root: Path) -> None:
+    """Windows can neither follow nor read the ``current`` links of a run made by Linux; say so plainly."""
+    link = run_root / "jobs" / REPORT_JOB / "default" / "current"
+    if os.path.lexists(link) and getattr(os.lstat(link), "st_reparse_tag", 0) == _LINUX_LINK_TAG:
+        raise ValueError(f"{run_root.name} was made by Linux and Windows cannot follow its links; "
+                         "use scripts\\apply-risk-exceptions.ps1 -Wsl")
 
 
 def _configuration(run_root: Path, sha256: str | None) -> Mapping[str, Any]:
@@ -77,7 +87,7 @@ def _final_report(run_root: Path, repository_root: Path, accepted: Any, gate: Ma
     from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
     from appsec_review.observability.funnel import run_model_costs
     from appsec_review.reporting import executive_candidates as candidates
-    from appsec_review.reporting.executive_report import SOURCE_DATE_EPOCH, render_executive_html
+    from appsec_review.reporting.executive_report import render_executive_html
     from appsec_review.reporting.live_issue_trackers import render_issue_tracker_artifacts
     from appsec_review.reporting.sarif_contracts import SARIF_DOCUMENT_NAME, SARIF_RESULT_NAME
 
@@ -92,6 +102,8 @@ def _final_report(run_root: Path, repository_root: Path, accepted: Any, gate: Ma
         chain_manifest_items=shown_chains(view, chain_manifest_items(run_root, gate)),
         run_funnel=reports._funnel_context(unit, gate, {"model_costs": run_model_costs(run_root)}))
     reports._check(schemas, report_schema_name(report), report)
+    # The pages are drawn from the published bytes, as in the job: tables follow the document's key order.
+    report = json.loads(canonical_json(report))
     sarif = gate_sarif(run_root, gate, report)
     reports._check(schemas, "sarif-export-result", sarif.result)
 
@@ -115,7 +127,7 @@ def _final_report(run_root: Path, repository_root: Path, accepted: Any, gate: Ma
     }
     for name in candidates.CANDIDATE_IDS:
         document = candidates.build_executive_candidate_document(
-            name, report, dossiers=dossiers, source_date_epoch=SOURCE_DATE_EPOCH, claim_metadata=claims,
+            name, report, dossiers=dossiers, source_date_epoch=reports.SOURCE_DATE_EPOCH, claim_metadata=claims,
             independent_club_verification=club)
         files[f"executive-report-candidate-{name}.md"] = (
             candidates.render_executive_candidate_markdown(document).encode("utf-8"))
@@ -161,6 +173,7 @@ def _detailed_report(run_root: Path, repository_root: Path, view: ExceptionView,
             include_backlog=settings.include_backlog, max_fanout_nodes=settings.max_fanout_nodes,
             max_cfg_nodes=settings.max_cfg_nodes, extra_limitations=limitations, run_root=run_root)
         detailed._check_detailed_schema(repository_root, "detailed-finding-report.schema.json", report)
+        report = json.loads(canonical_json(report))
         dossiers = collect_report_dossiers(view.gate, bound, include_backlog=settings.include_backlog,
                                            run_root=run_root)
     return report, {
@@ -191,6 +204,7 @@ def filter_run_reports(run_root: Path, exceptions_file: Path, as_of: str, output
     repository_root = Path(repository_root or Path(__file__).resolve().parents[3])
     output = _fresh_output(run_root, output)
     as_of = parse_date(as_of, "--as-of")
+    _check_links(run_root)
     config_sha256 = _attempt_configuration(run_root, REPORT_JOB)
     if config_sha256 is None:
         raise ValueError(f"{run_root.name} has no published final report to filter")

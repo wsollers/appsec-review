@@ -55,7 +55,7 @@ def _values(value: Any, field: str) -> tuple[str, ...]:
 
 
 def _catch_all(pattern: str) -> bool:
-    return not pattern.replace("*", "").replace("/", "").replace("?", "")
+    return not pattern.strip("*/?.")
 
 
 @dataclass(frozen=True, slots=True)

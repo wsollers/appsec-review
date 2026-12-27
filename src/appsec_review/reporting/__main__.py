@@ -575,7 +575,7 @@ def _exceptions(args: argparse.Namespace) -> int:
         return 2
     try:
         summary = filter_run_reports(run_dir, Path(args.exceptions), args.as_of, Path(args.out))
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(summary, sort_keys=True))

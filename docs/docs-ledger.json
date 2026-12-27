@@ -3044,6 +3044,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "docs/operations/risk-exceptions.md",
+      "reason": "Recording accepted findings with an expiry date, what the review and reports do with them, and the filter for a finished run.",
+      "subsystem": "reporting and metrics"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "docs/operations/run-monitor.md",
       "reason": "Bounded five-minute one-shot run monitor over pipeline.jsonl, epoch/dispatch denominators, and usage caveats.",
       "subsystem": "reporting and metrics"

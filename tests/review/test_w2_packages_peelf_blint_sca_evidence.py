@@ -10,6 +10,7 @@ from typing import Any
 import jsonschema
 import pytest
 
+from appsec_review.config.risk_exceptions import parse_risk_exceptions
 from appsec_review.graph.contract import Family, GraphFact, fact_identity
 from appsec_review.indexing.products import _control_assessment
 from appsec_review.jobs.artifacts import DEPENDENCY_HANDOFF, TARGET_ACQUISITION
@@ -47,6 +48,7 @@ from appsec_review.review.packages import (
     assemble_packages,
     compact_control_assessment,
 )
+from appsec_review.review.risk_exceptions import ExceptionPolicy
 from appsec_review.review.scope import accept_manifest
 from appsec_review.review.units import context_entry
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
@@ -630,6 +632,18 @@ def test_peelf_dissection_source_prefix_and_blint_hardening_and_sca_reachability
     c_hunt_view = build_view(c_hunt_pkg, core, ViewLimits())
     jsonschema.Draft202012Validator(VIEW_SCHEMA).validate(c_hunt_view.document)
     assert any(r.get("role") == "peelf_dissection" and r["ref"] == peelf_fn_id.value for r in c_hunt_view.document["neighborhood"]["memory"])
+
+    # An accepted risk takes the hardening result off the menu, but the fact still informs other findings.
+    accepted = ExceptionPolicy(parse_risk_exceptions({"entries": [{
+        "id": "EX-1", "product": "example-product", "reason": "Accepted.", "approved_by": "Example Owner",
+        "recorded_on": "2026-01-05", "expires_on": "2026-06-30", "rules": ["CHECK_CANARY"],
+        "paths": ["smoke_server"]}]}), "2026-02-01", "test")
+    excepted = assemble_packages(scope, collection=collect_leads(scope, exceptions=accepted))
+    menus = {row["observation_id"] for p in excepted.packages for row in p.document()["lead_menu"]}
+    assert blint_find_id.value not in menus and fixture.ids["sast_critical"] in menus
+    c_excepted = next(p.document() for p in excepted.packages if fixture.ids["sast_critical"] in p.lead_ids)
+    assert c_excepted["neighborhood"]["build"]["hardening"] == c_lead_pkg["neighborhood"]["build"]["hardening"]
+    assert core.find(identity=blint_find_id.value, limit=1)["results"]
 
     blint_pkg = next(p.document() for p in assembly.packages if blint_find_id.value in p.lead_ids)
     blint_view = build_view(blint_pkg, core, ViewLimits())

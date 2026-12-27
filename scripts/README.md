@@ -63,6 +63,7 @@ Run them from any directory; they find the checkout themselves.
 Platform: the review host runs Linux Docker in WSL. The stack and review twins take `-Wsl` (and
 `-Distro`) to re-run the bash script inside WSL; without it they run `ops.py` with a local Python.
 `compile-codeql-queries.ps1` always delegates to WSL on Windows. `render-report.ps1` runs natively.
+`apply-risk-exceptions.ps1` runs natively, and with `-Wsl` for a run made by the Linux stack.
 
 ## Dagster stack
 
@@ -92,6 +93,7 @@ Logic: `deploy/dagster/bin/ops.py` and `review_run.py`. Details:
 | `review-stop-id.sh` / `.ps1` | End one review by Dagster run id or application run id. |
 | `review-recover.sh` / `.ps1` | Recover one failed application run: the existing steps in order (dispatches terminal, reconcile the submission, verify worker stop, `plan-repair`, one confirmation, `admit-repair`, resume), stopping at the first refusal. Adds no authority; `--dry-run` prints the commands and runs none. |
 | `review-restart.sh` / `.ps1` | Restart the same application run after a fix, keeping its finished jobs: stop, wait for the error-state run, optional `--update`, reload, reconcile, checked launch from the jobs that must run again, wait until started. `--dry-run` prints the plan and changes nothing, also while the run is active. |
+| `apply-risk-exceptions.sh` / `.ps1` | Write a finished run's reports without the findings an active risk exception covers, on a given date (`--run`, `--exceptions`, `--as-of`); the run is only read. Details: [`docs/operations/risk-exceptions.md`](../docs/operations/risk-exceptions.md). |
 | `render-report.sh` / `.ps1` | Render a finished run's review report to PDF or single-page HTML (`--format pdf\|html`), or with `--kind telemetry` (`-Kind telemetry`) its end-of-run telemetry report (`--format pdf\|tex`; a PDF goes to `runs/<id>/data/telemetry/report/`); other output goes to `runs/reports/` by default. Details: [`docs/operations/report-rendering.md`](../docs/operations/report-rendering.md), [`docs/operations/telemetry-report.md`](../docs/operations/telemetry-report.md). |
 
 `scripts/smoke-score.py --run runs/<run-id> [--answer-key <path>] [--pdf|--no-pdf] [--compare <run>]`

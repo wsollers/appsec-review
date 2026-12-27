@@ -14,6 +14,7 @@ import re
 import jsonschema
 import pytest
 
+from appsec_review.config.risk_exceptions import parse_risk_exceptions
 from appsec_review.jobs.job_evidence_collection.adapters import adapter_registry
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, SourceLocation, write_manifest,
@@ -29,6 +30,7 @@ from appsec_review.review.excluded_leads import excluded_leads_document
 from appsec_review.review.package_view import ViewLimits, build_view
 from appsec_review.review.packages import OBLIGATIONS, PackageSettings, assemble_packages, publish_packages
 from appsec_review.review.repeated_patterns import MIN_GROUP_SIZE, group_repeated_patterns
+from appsec_review.review.risk_exceptions import ExceptionPolicy
 from appsec_review.review.sast_accounting import build_sast_alert_accounting
 from appsec_review.review.scope import PRODUCERS, accept_manifest
 from appsec_review.review.secret_redaction import redact_message, redact_source_line
@@ -408,6 +410,36 @@ def test_a_repeated_pattern_enters_lane_a_through_representatives_and_lists_ever
     alerts = {row["observation_id"]: row for row in accounting["alerts"]}
     assert {alerts[lead_id]["disposition"] for lead_id in pattern.members} == {"incomplete:repeated_pattern"}
     assert accounting["repeated_patterns"][0]["same_pattern_claim_ids"] == [claim]
+
+
+def test_an_accepted_risk_leaves_before_a_repeated_pattern_is_grouped(repeated_run) -> None:
+    scope, collection, ids = repeated_run
+    exceptions = parse_risk_exceptions({"entries": [{
+        "id": "EX-1", "product": "example-product", "reason": "Accepted.", "approved_by": "Example Owner",
+        "recorded_on": "2026-01-05", "expires_on": "2026-06-30", "rules": [EXPIRED], "paths": ["native/src/area0/**"]}]})
+    filtered = collect_leads(scope, exceptions=ExceptionPolicy(exceptions, "2026-02-01", "test"))
+    leads = {lead.observation_id: lead for lead in collection.leads}
+    accepted = {lead_id for lead_id in (*ids["repeated"], *ids["flow"], *ids["released"])
+                if leads[lead_id].path.startswith("native/src/area0/")}
+    [before], [pattern] = collection.repeated_patterns, filtered.repeated_patterns
+
+    # Without the list an accepted site represents the group, so grouping first would have kept it.
+    assert accepted & set(before.representatives)
+    assert sorted((*pattern.representatives, *pattern.members)) == sorted(set(ids["repeated"]) - accepted)
+    assert {item.lead.observation_id for item in filtered.excluded if item.reason == "accepted_risk"} == accepted
+    assembly = assemble_packages(scope, collection=filtered)
+    [group] = excluded_leads_document(filtered, assembly, run_id=scope.run_id,
+                                      manifest_sha256=scope.manifest_sha256, policy={})["repeated_patterns"]
+    assert group["statement"].startswith(f"{REPEATED_SITES * 3 // 4 - len(pattern.representatives)} further sites")
+    # Each accepted site stays accounted for, by itself.
+    rows = {row["observation_id"]: row for row in build_sast_alert_accounting(
+        manifest=assembly.manifest, collection=filtered, lead_packages_doc=assembly.manifest,
+        excluded_leads_doc=excluded_leads_document(filtered, assembly, run_id=scope.run_id,
+                                                   manifest_sha256=scope.manifest_sha256, policy={}),
+        lane_doc={"lead_accounting": {}, "proposals": {}}, projection_doc={"claims": {}})["alerts"]}
+    assert all(rows[lead_id]["canonical_observation_id"] is None for lead_id in accepted & set(rows))
+    schema = json.loads((ROOT / "docs/schemas/review-package-manifest.schema.json").read_text(encoding="utf-8"))
+    assert not list(jsonschema.Draft202012Validator(schema).iter_errors(assembly.manifest))
 
 
 def test_further_sites_only_fill_the_room_left_on_a_hunt_menu(repeated_run) -> None:
