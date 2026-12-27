@@ -6,8 +6,9 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from .taxonomy import BASIS_RANK, Vocabulary, subject_components
+from .taxonomy import BASIS_RANK, Vocabulary
 from appsec_review.identifiable_data import CATEGORY_PREFIXES, category_state
+from appsec_review.tag_subjects import subject_components
 
 
 CLOUD_SCHEMA = "appsec-review/tag-cloud/1"

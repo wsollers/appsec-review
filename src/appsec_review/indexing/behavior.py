@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from appsec_review.indexing.derive import Derived, fact
 from appsec_review.indexing.store import ShardSet
 from appsec_review.identifiable_data import FLOW_PREFIXES, SCHEMA as PRIVACY_SCHEMA, category_state
+from appsec_review.tag_subjects import subject_components
 from appsec_review.retrieval.model import EntityRecord, LogicalIdentity, RelationKind, SourceLocation
 from appsec_review.retrieval.source_resolution import source_native
 
@@ -19,7 +20,7 @@ if TYPE_CHECKING:
     from appsec_review.indexing.products import ProductContext
 
 
-PROJECTION_RULE = "behavior-membership/2"
+PROJECTION_RULE = "behavior-membership/3"
 _ORIGINS = {"scanner_derived", "scanner_independent", "unknown"}
 _QUERY_SET = "threat_boundaries"
 
@@ -204,8 +205,8 @@ def project_behaviors(context: ProductContext, derived: Derived, selected: Seque
                 term.functions.add(function_id)
             if path_id:
                 term.paths.add(path_id)
-            if isinstance(component_id, str) and component_id not in {"", "<redacted>", "<truncated>"}:
-                term.components.add(component_id)
+            term.components.update(item for item in subject_components(subject)
+                                   if item not in {"", "<redacted>", "<truncated>"})
             term.origins[origins["evidence_origin"], origins["selection_origin"]].add(site_key)
             source_id = source_files.get((site.path, site.file_sha256))
             state = category_state(tag, record["basis"])

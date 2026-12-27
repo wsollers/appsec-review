@@ -22,6 +22,7 @@ import re
 from typing import Any, Callable, Mapping, Sequence
 
 from appsec_review.interchange import GapCode, producer_gap
+from appsec_review.tag_subjects import subject_components
 from appsec_review.threat_model import view as views
 from appsec_review.threat_model.contract import (
     BASIS_PRECEDENCE,
@@ -883,7 +884,9 @@ def _extract_symbols_and_tags(records: Sequence[EvidenceRecord], source_label: s
         path = _record_path(rec)
         if _is_third_party_path(path):
             continue
-        component_id = _text(payload.get("component_id")) or _text(_mapping(payload, "scope").get("component_id"))
+        owner = _text(payload.get("component_id")) or _text(_mapping(payload, "scope").get("component_id"))
+        # A tag names its component on its subject; a file several projects list counts for each of them.
+        components = (owner,) if owner else subject_components(_mapping(payload, "subject"))
         symbol = (_non_redacted(payload.get("symbol")) or _non_redacted(payload.get("qualified_name"))
                   or _non_redacted(payload.get("target_name")) or _non_redacted(rec.name) or rec.entity_id)
         if symbol.startswith("gap:"):
@@ -894,103 +897,108 @@ def _extract_symbols_and_tags(records: Sequence[EvidenceRecord], source_label: s
         combined = f"{symbol} {rec_name} {tag} {' '.join(_seq_strs(payload.get('tags')))}"
         toks = _tokens(combined)
         ref = cite(rec, Basis.DECLARED, f"declarations.{source_label}.{rec.entity_kind}")
-        scope_key = component_id or _module_scope(path) or rec.entity_id
+        for component_id in components or (None,):
+            _role_and_asset_hints(out, ref, toks, symbol=symbol, path=path, component_id=component_id,
+                                  scope_key=component_id or _module_scope(path) or rec.entity_id)
 
-        # Role hints from auth/RBAC/admin/session symbols & tags (rolled up to module/component scope)
-        if toks & {"admin", "administrator", "superuser", "rbac", "authorize", "require_role", "is_admin"}:
-            role_kind = RoleKind.PRIVILEGED_ADMINISTRATOR.value
-            role_name = "Administrator"
-        elif toks & {"service_account", "workload_identity", "daemon", "worker_auth", "mtls"}:
-            role_kind = RoleKind.SERVICE_IDENTITY.value
-            role_name = "Service Identity"
-        elif toks & {"auth", "authenticate", "login", "jwt", "oauth", "oidc", "session", "bearer", "middleware"}:
-            role_kind = RoleKind.AUTHENTICATED_USER.value
-            role_name = "Authenticated User"
-        elif toks & {"public", "anonymous", "webhook"}:
-            role_kind = (RoleKind.THIRD_PARTY_SYSTEM.value if "webhook" in toks
-                         else RoleKind.UNAUTHENTICATED_EXTERNAL.value)
-            role_name = "Webhook Sender" if "webhook" in toks else "External Caller"
+
+def _role_and_asset_hints(out: list[_PendingFact], ref: EvidenceRef, toks: set[str], *, symbol: str,
+                          path: str | None, component_id: str | None, scope_key: str) -> None:
+    # Role hints from auth/RBAC/admin/session symbols & tags (rolled up to module/component scope)
+    if toks & {"admin", "administrator", "superuser", "rbac", "authorize", "require_role", "is_admin"}:
+        role_kind = RoleKind.PRIVILEGED_ADMINISTRATOR.value
+        role_name = "Administrator"
+    elif toks & {"service_account", "workload_identity", "daemon", "worker_auth", "mtls"}:
+        role_kind = RoleKind.SERVICE_IDENTITY.value
+        role_name = "Service Identity"
+    elif toks & {"auth", "authenticate", "login", "jwt", "oauth", "oidc", "session", "bearer", "middleware"}:
+        role_kind = RoleKind.AUTHENTICATED_USER.value
+        role_name = "Authenticated User"
+    elif toks & {"public", "anonymous", "webhook"}:
+        role_kind = (RoleKind.THIRD_PARTY_SYSTEM.value if "webhook" in toks
+                     else RoleKind.UNAUTHENTICATED_EXTERNAL.value)
+        role_name = "Webhook Sender" if "webhook" in toks else "External Caller"
+    else:
+        role_kind = ""
+        role_name = ""
+
+    if role_kind:
+        out.append(_PendingFact(
+            kind=FactKind.ROLE_HINT,
+            native_identity=["code_role", scope_key, role_kind],
+            name=f"{role_name} ({scope_key})",
+            basis=Basis.DECLARED,
+            reference=ref,
+            attributes={
+                "role_name": role_name,
+                "role_kind": role_kind,
+                "trust_level": _default_trust_for_role(role_kind),
+                "path": path,
+                "component_id": component_id,
+                "symbol": symbol,
+                "description": f"{role_name} surface indicated in {scope_key}.",
+            },
+        ))
+
+    # Asset hints from credential/token/key/PII/audit symbols & tags (high-level asset view, no C-symbol stores)
+    if toks & {"password", "secret", "credential", "apikey", "api_key", "private_key", "signing_key",
+               "crypto", "x509", "hmac", "kms", "keyvault", "jwt", "session_token", "access_token",
+               "refresh_token", "cookie"}:
+        if toks & {"private_key", "signing_key", "kms", "crypto", "keyvault", "x509", "hmac"}:
+            asset_kind = AssetKind.CRYPTOGRAPHIC_MATERIAL.value
+            sensitivity = AssetSensitivity.RESTRICTED_SECRET.value
+        elif toks & {"jwt", "session_token", "access_token", "refresh_token", "cookie", "session"}:
+            asset_kind = AssetKind.SESSION_TOKEN.value
+            sensitivity = AssetSensitivity.CONFIDENTIAL.value
         else:
-            role_kind = ""
-            role_name = ""
+            asset_kind = AssetKind.CREDENTIAL_SECRET.value
+            sensitivity = AssetSensitivity.RESTRICTED_SECRET.value
+        asset_label = f"{_ASSET_KIND_TITLES[asset_kind]} ({scope_key})"
+        out.append(_PendingFact(
+            kind=FactKind.ASSET_HINT,
+            native_identity=["code_asset", scope_key, asset_kind],
+            name=asset_label,
+            basis=Basis.DECLARED,
+            reference=ref,
+            attributes={
+                "name": asset_label,
+                "asset_kind": asset_kind,
+                "sensitivity": sensitivity,
+                "cia_concerns": (SecurityProperty.CONFIDENTIALITY.value, SecurityProperty.INTEGRITY.value),
+                "path": path,
+                "component_id": component_id,
+                "symbol": symbol,
+            },
+        ))
 
-        if role_kind:
-            out.append(_PendingFact(
-                kind=FactKind.ROLE_HINT,
-                native_identity=["code_role", scope_key, role_kind],
-                name=f"{role_name} ({scope_key})",
-                basis=Basis.DECLARED,
-                reference=ref,
-                attributes={
-                    "role_name": role_name,
-                    "role_kind": role_kind,
-                    "trust_level": _default_trust_for_role(role_kind),
-                    "path": path,
-                    "component_id": component_id,
-                    "symbol": symbol,
-                    "description": f"{role_name} surface indicated in {scope_key}.",
-                },
-            ))
-
-        # Asset hints from credential/token/key/PII/audit symbols & tags (high-level asset view, no C-symbol stores)
-        if toks & {"password", "secret", "credential", "apikey", "api_key", "private_key", "signing_key",
-                   "crypto", "x509", "hmac", "kms", "keyvault", "jwt", "session_token", "access_token",
-                   "refresh_token", "cookie"}:
-            if toks & {"private_key", "signing_key", "kms", "crypto", "keyvault", "x509", "hmac"}:
-                asset_kind = AssetKind.CRYPTOGRAPHIC_MATERIAL.value
-                sensitivity = AssetSensitivity.RESTRICTED_SECRET.value
-            elif toks & {"jwt", "session_token", "access_token", "refresh_token", "cookie", "session"}:
-                asset_kind = AssetKind.SESSION_TOKEN.value
-                sensitivity = AssetSensitivity.CONFIDENTIAL.value
-            else:
-                asset_kind = AssetKind.CREDENTIAL_SECRET.value
-                sensitivity = AssetSensitivity.RESTRICTED_SECRET.value
-            asset_label = f"{_ASSET_KIND_TITLES[asset_kind]} ({scope_key})"
-            out.append(_PendingFact(
-                kind=FactKind.ASSET_HINT,
-                native_identity=["code_asset", scope_key, asset_kind],
-                name=asset_label,
-                basis=Basis.DECLARED,
-                reference=ref,
-                attributes={
-                    "name": asset_label,
-                    "asset_kind": asset_kind,
-                    "sensitivity": sensitivity,
-                    "cia_concerns": (SecurityProperty.CONFIDENTIALITY.value, SecurityProperty.INTEGRITY.value),
-                    "path": path,
-                    "component_id": component_id,
-                    "symbol": symbol,
-                },
-            ))
-
-        # Domain persistence / model / audit symbols emit high-level ASSET_HINTs (never symbol-level DATA_STORE nodes)
-        if toks & {"repository", "dao", "entity", "model", "schema", "migration", "persistence",
-                   "datastore", "database", "pii", "audit_log", "audit"}:
-            if toks & {"audit", "audit_log"}:
-                asset_kind = AssetKind.AUDIT_TELEMETRY.value
-                sensitivity = AssetSensitivity.INTERNAL.value
-            else:
-                asset_kind = AssetKind.APPLICATION_DATA.value
-                sensitivity = (AssetSensitivity.CONFIDENTIAL.value
-                               if toks & {"pii", "personal", "ssn", "email", "billing", "payment", "user"}
-                               else AssetSensitivity.INTERNAL.value)
-            asset_label = f"{_ASSET_KIND_TITLES[asset_kind]} ({scope_key})"
-            out.append(_PendingFact(
-                kind=FactKind.ASSET_HINT,
-                native_identity=["code_asset", scope_key, asset_kind, sensitivity],
-                name=asset_label,
-                basis=Basis.DECLARED,
-                reference=ref,
-                attributes={
-                    "name": asset_label,
-                    "asset_kind": asset_kind,
-                    "sensitivity": sensitivity,
-                    "cia_concerns": _map_cia(None, asset_kind),
-                    "path": path,
-                    "component_id": component_id,
-                    "symbol": symbol,
-                },
-            ))
+    # Domain persistence / model / audit symbols emit high-level ASSET_HINTs (never symbol-level DATA_STORE nodes)
+    if toks & {"repository", "dao", "entity", "model", "schema", "migration", "persistence",
+               "datastore", "database", "pii", "audit_log", "audit"}:
+        if toks & {"audit", "audit_log"}:
+            asset_kind = AssetKind.AUDIT_TELEMETRY.value
+            sensitivity = AssetSensitivity.INTERNAL.value
+        else:
+            asset_kind = AssetKind.APPLICATION_DATA.value
+            sensitivity = (AssetSensitivity.CONFIDENTIAL.value
+                           if toks & {"pii", "personal", "ssn", "email", "billing", "payment", "user"}
+                           else AssetSensitivity.INTERNAL.value)
+        asset_label = f"{_ASSET_KIND_TITLES[asset_kind]} ({scope_key})"
+        out.append(_PendingFact(
+            kind=FactKind.ASSET_HINT,
+            native_identity=["code_asset", scope_key, asset_kind, sensitivity],
+            name=asset_label,
+            basis=Basis.DECLARED,
+            reference=ref,
+            attributes={
+                "name": asset_label,
+                "asset_kind": asset_kind,
+                "sensitivity": sensitivity,
+                "cia_concerns": _map_cia(None, asset_kind),
+                "path": path,
+                "component_id": component_id,
+                "symbol": symbol,
+            },
+        ))
 
 
 def _extract_ci_records(observations: Sequence[EvidenceRecord], findings: Sequence[EvidenceRecord],

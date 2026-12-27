@@ -471,3 +471,20 @@ def test_an_available_input_without_records_is_a_named_gap() -> None:
     result = extract_declarations(view, REF, Limits())
     assert [gap["code"] for gap in result.gaps if gap["scope_id"] == "job_security_tagging/tag_assignments"] == [
         "empty_result"]
+
+
+def test_tag_hints_belong_to_the_components_their_subject_names() -> None:
+    def tag(entity_id: str, path: str, **subject) -> EvidenceRecord:
+        return record("job_security_tagging", "tag_assignments", "tag_assignment", entity_id, {
+            "tag": "surface:authn:session", "subject": {"kind": "code_location", "path": path, **subject},
+        }, at=span(path, 4))
+
+    view = FakeEvidenceView().add(
+        tag("t-owned", "src/one.cpp", component_id="component:0001"),
+        tag("t-shared", "src/both.cpp", component_id=None, component_ownership="shared",
+            component_candidates=["component:0002", "component:0003"]),
+        tag("t-unowned", "src/none.cpp", component_id=None, component_candidates=["component:0004"]))
+    roles = [fact for fact in extract_declarations(view, REF, Limits()).facts if fact.kind is FactKind.ROLE_HINT]
+    assert {(fact.attributes["component_id"], fact.attributes["path"]) for fact in roles} == {
+        ("component:0001", "src/one.cpp"), ("component:0002", "src/both.cpp"), ("component:0003", "src/both.cpp"),
+        (None, "src/none.cpp")}

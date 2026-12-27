@@ -325,8 +325,9 @@ A program may receive network messages through a class of its own, which no gene
 The host lists such functions in `[declared_entry_points]` of `data/local-exclusions.toml`
 ([job tuning](../operations/job-tuning.md)). The code graph uses the same list for its
 [entry points](../operations/code-graph-index.md#alternate-graph-context). Collation finds each function's definition in the named file
-and gives the file `mechanism:networked-listener`, `trust:user-tainted` and `role:input-parsing` (`declared`,
-rule `declared-entry-point`, citing the definition line). The rules above then apply as usual. A function
+and gives the file `mechanism:networked-listener`, `surface:entry:remote-input`, `trust:user-tainted` and
+`role:input-parsing` (`declared`, rule `declared-entry-point`, citing the definition line). The rules above then
+apply as usual; the `surface:entry` tag stays with the file and isn't rolled up to the component. A function
 that is not found is the gap `collation:declared_entry_point_unresolved:<path>:<function>`.
 
 An entry without wildcards marks the first definition that fits, as before the optional fields existed. The
@@ -337,7 +338,7 @@ optional fields change this:
 | `*` in `function` or `path`, such as `*::Execute` in `src/orders/**/*.cpp` | Every matching definition in every matching first-party source file, each with its own citation. After 5000 definitions (`MAX_FAMILY`), in the order of the paths, the rest is left out: `collation:declared_entry_point_bound:<path>:<function>`. |
 | `certain = false` | only `role:input-parsing`, with confidence `low`. It is no evidence of a network or of tainted data. |
 | `sender = "local_user"` | `role:input-parsing` and `trust:user-tainted`, never a `mechanism` or `exposure` tag. With `certain = false`, only the former. |
-| any other `sender`, also `server_only` | the three tags above: the data still comes over the network |
+| any other `sender`, also `server_only` | the four tags above: the data still comes over the network |
 | `parameter = -1` | no condition on the parameters |
 | `parameter_type` | only definitions with a parameter of this type |
 

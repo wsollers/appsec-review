@@ -26,12 +26,13 @@ from appsec_review.graph.declared_definitions import MAX_DECLARED_SOURCE_BYTES, 
 from appsec_review.retrieval import EntityKind
 from appsec_review.review.dispositions import FIRST_PARTY
 from appsec_review.storage import canonical_json
+from appsec_review.tag_subjects import subject_components
 
 from .code_text import code_lines
 from .producers import AcceptedIndexes, Row, Scope, _evidence
 from .taxonomy import (
     COLLATION_NAMESPACES, FACET_NAMESPACES, TARGET_NAMESPACE, CapabilityRules, Vocabulary, assignment,
-    merge_assignments, split_tag, subject_components,
+    merge_assignments, split_tag,
 )
 
 
@@ -54,7 +55,8 @@ STRUCTURAL_TARGET_RULES = {
 }
 # What the operator states by listing a function: outside data reaches it.
 DECLARED_ENTRY_RULE = "declared-entry-point"
-DECLARED_ENTRY_TAGS = ("mechanism:networked-listener", "role:input-parsing", "trust:user-tainted")
+DECLARED_ENTRY_TAGS = ("mechanism:networked-listener", "role:input-parsing", "surface:entry:remote-input",
+                       "trust:user-tainted")
 
 
 @dataclass
@@ -523,7 +525,8 @@ class _Collector:
             by_tag: dict[str, set[str]] = defaultdict(set)
             for file in files:
                 for record in file.records:
-                    by_tag[record["tag"]].add(record["assignment_id"])
+                    if record["namespace"] in FACET_NAMESPACES:   # an entry point stays with its file
+                        by_tag[record["tag"]].add(record["assignment_id"])
             for tag in sorted(by_tag):
                 records.append(self._derived(tag, subject, "component-rollup", sorted(by_tag[tag])))
             self._apply_tag_rules(self.component_inputs.get(cid, []), [subject], records)
@@ -600,7 +603,7 @@ class _Collector:
             "vocabulary_sha256": self.vocabulary.sha256, "capability_rules_sha256": self.rules.sha256,
             "settings": self.settings.record(),
             "files": [{"path": path, "component_ids": list(file.component_ids), "language": file.language,
-                       "facets": sorted({r["tag"] for r in file.records}),
+                       "facets": sorted({r["tag"] for r in file.records if r["namespace"] in FACET_NAMESPACES}),
                        "assignment_ids": sorted({r["assignment_id"] for r in file.records})}
                       for path, file in sorted(self.files.items())],
             "skipped_dispositions": dict(sorted(self.skipped.items())),

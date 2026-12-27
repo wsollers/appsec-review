@@ -239,6 +239,7 @@ def test_category_queries_separate_declared_uploads_from_paths_and_withhold_exce
 def test_summary_counts_distinct_sites_functions_paths_and_owned_components_not_hits(tmp_path):
     shards, _, pii, _ = _observations(tmp_path)
     copies = []
+    shared = {"component_id": None, "component_ownership": "shared", "component_candidates": ["comp-5", "comp-6"]}
     linked_function = LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, {"symbol": "linked"}).value
     for i in range(6):
         payload = pii.payload.copy()
@@ -250,14 +251,14 @@ def test_summary_counts_distinct_sites_functions_paths_and_owned_components_not_
                                "selection_origin": "scanner_derived" if i else "scanner_independent"}
         payload["evidence"] = [primary, *payload["evidence"][1:]]
         payload["subject"] = {**payload["subject"], "component_id": f"comp-{i}" if i else None,
-                              "component_candidates": ["candidate-only"]}
+                              "component_candidates": ["candidate-only"], **(shared if i == 5 else {})}
         copies.append(_entity(EntityKind.TAG_ASSIGNMENT, f"assignment-{i}", payload,
                               location=replace(pii.location, end_byte=14 + i % 2)))
     tags = _shard(tmp_path, "tags", "duplicates", TAG_JOB, copies)
     result = _build(tmp_path, [*shards[:2], tags], {})
     summary, = [r.payload["result"] for r in result.entities if r.payload["fact_type"] == "behavior_term"]
     assert (summary["site_count"], summary["function_count"], summary["flow_count"],
-            summary["owned_component_count"]) == (2, 1, 1, 5)
+            summary["owned_component_count"]) == (2, 1, 1, 6)
     assert summary["function_examples"] == [linked_function]
     assert summary["component_examples"] == ["comp-1", "comp-2", "comp-3"]
     assert {(s["evidence_origin"], s["selection_origin"]): s["site_count"] for s in summary["site_provenance"]} == {

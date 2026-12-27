@@ -9,9 +9,10 @@ from pathlib import Path
 from typing import Any
 
 from appsec_review.storage import canonical_json
+from appsec_review.tag_subjects import subject_components
 
 from .taxonomy import (
-    BASIS_RANK, FLOW_ROLES, TaxonomyError, Vocabulary, _read_pinned, assignment, split_tag, subject_components,
+    BASIS_RANK, FLOW_ROLES, TaxonomyError, Vocabulary, _read_pinned, assignment, split_tag,
 )
 
 

@@ -473,6 +473,11 @@ def test_accepted_evidence_source_verifies_content_and_matches_tags() -> None:
         {"identity": "tag-other", "payload": {"tag": "surface:priv:elevated", "basis": "invoked",
                                               "subject": {"logical_id": "o", "component_id": "component:0009"}}},
         {"identity": "tag-broken", "payload": {"tag": "data:pii"}},
+        {"identity": "tag-shared", "payload": {"tag": "surface:entry:rpc", "basis": "invoked", "subject": {
+            "logical_id": "s", "component_id": None, "component_ownership": "shared",
+            "component_candidates": ["component:0001", "component:0009"]}}},
+        {"identity": "tag-undecided", "payload": {"tag": "data:secrets", "basis": "invoked", "subject": {
+            "logical_id": "u", "component_id": None, "component_candidates": ["component:0001"]}}},
     ]
     source = AcceptedEvidenceSource(FakeCore({relation.entity_id: row}, {relation.entity_id: "x = argv[1]"}),
                                     FakeScope(tags))
@@ -484,7 +489,8 @@ def test_accepted_evidence_source_verifies_content_and_matches_tags() -> None:
     assert {(item.assignment_id, item.match) for item in matched} == {("tag-entity", "entity")}
     matched = source.tags({relation.entity_id}, {"svc/a.py"}, set())
     assert {(item.assignment_id, item.match) for item in matched} == {("tag-entity", "entity"),
-                                                                     ("tag-component", "component")}
+                                                                     ("tag-component", "component"),
+                                                                     ("tag-shared", "component")}
     assert source.tags({entity("component", "svc")}, set(), set())[0].assignment_id == "tag-component"
     none = AcceptedEvidenceSource(FakeCore({}, {}), FakeScope(tags, tagging=False))
     assert none.tags(set(), set(), set()) is None and none.tags_unavailable_reason == TAGS_PRODUCER_UNAVAILABLE

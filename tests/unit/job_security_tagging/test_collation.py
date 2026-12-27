@@ -607,6 +607,7 @@ def test_a_family_marks_every_matching_definition_and_reports_the_ones_inside_a_
     records, gaps, _ = facets(*sources, declared=[entry])
     assert declared_spans(records, "mechanism:networked-listener") == {
         (path, line) for path in ("src/a/Orders.cpp", "src/b/Orders.cpp") for line in (3, 8)}
+    assert declared_spans(records, "surface:entry:remote-input") == declared_spans(records, "mechanism:networked-listener")
     assert "exposure:client-facing" in file_tags(records, "src/a/Orders.cpp")
     [gap] = declared_gaps(gaps)
     assert gap.startswith("collation:declared_entry_point_in_class:src/**/*.cpp:*::Execute: 2 ") and "src/a/Orders.cpp:13" in gap
