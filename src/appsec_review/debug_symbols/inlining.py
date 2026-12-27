@@ -9,6 +9,7 @@ import sqlite3
 import time
 from typing import Any
 
+from appsec_review.config.timeouts import TimeoutSettings
 from appsec_review.debug_symbols.contract import INDEX_NAME, RecordKind
 from appsec_review.debug_symbols.filtering import (
     is_stdlib_or_compiler_symbol,
@@ -21,7 +22,8 @@ from appsec_review.retrieval.workers import LookupUnanswered, WorkerRetrievalCor
 
 MAX_COMPILED_DEBUG_RECORDS = 16
 MAX_COMPILED_DEBUG_BYTES = 2_048
-COMPILED_DEBUG_LOOKUP_SECONDS = 120.0
+# Used when the core carries no ``debug_lookup_seconds`` of its own.
+COMPILED_DEBUG_LOOKUP_SECONDS = float(TimeoutSettings().quick_tool_seconds)
 _MAX_MEMBERS_PER_LAYOUT = 12
 _AGGREGATE_TYPE_KINDS = frozenset({
     "structure_type",
@@ -243,6 +245,11 @@ class _LookupBudgetExceeded(Exception):
     pass
 
 
+def _lookup_seconds(raw_core: Any) -> float:
+    configured = getattr(getattr(raw_core, "limits", None), "debug_lookup_seconds", None)
+    return COMPILED_DEBUG_LOOKUP_SECONDS if configured is None else float(configured)
+
+
 @contextmanager
 def _lookup_budget(gaps: list[str], seconds: float) -> Iterator[None]:
     """Leave the shard loop when its time budget runs out, naming the gap; other errors pass through."""
@@ -327,7 +334,7 @@ def build_compiled_debug_layouts(
     """Query accepted ``debug_symbols`` shards for compact first-party ``TYPE_LAYOUT`` and ``INLINE_FRAME`` facts.
 
     Enforces ``<= max_records`` (default 16) and ``<= max_bytes`` (default 2,048 UTF-8 JSON bytes) and takes
-    at most ``seconds`` (default ``COMPILED_DEBUG_LOOKUP_SECONDS``).
+    at most ``seconds`` (default: the core's ``debug_lookup_seconds``).
     A shard that cannot be opened, or a time budget that runs out, is named in ``gaps_out``; the facts found
     in the other shards are still returned.
     """
@@ -341,7 +348,7 @@ def build_compiled_debug_layouts(
     if not shards or not hasattr(raw_core, "_database"):
         return [], ()
     gaps = gaps_out if gaps_out is not None else []
-    seconds = COMPILED_DEBUG_LOOKUP_SECONDS if seconds is None else seconds
+    seconds = _lookup_seconds(raw_core) if seconds is None else seconds
     if isinstance(raw_core, WorkerRetrievalCore):
         try:
             records, identities, found_gaps = raw_core.run_read(

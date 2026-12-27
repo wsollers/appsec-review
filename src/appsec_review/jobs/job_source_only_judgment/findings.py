@@ -13,6 +13,7 @@ import json
 import re
 from typing import Any
 
+from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.jobs.accepted_review import open_source_context_core
 from appsec_review.jobs.artifacts import CLAIM_LEDGER, INDEPENDENT_CLUB_VERIFICATION, REVIEW_INDEX_MANIFEST
 from appsec_review.jobs.job_lean_finding_verification.candidates import normalize_target_path, parse_locator
@@ -214,7 +215,7 @@ def _entity_places(job: JobContext, drafts: Mapping[str, _Draft],
     found: dict[str, tuple[str, tuple[int, int] | None]] = {}
     failed: list[str] = []
     try:
-        core = open_source_context_core(job.run_root, manifest)
+        core = open_source_context_core(job.run_root, manifest, limits=retrieval_limits(job))
     except Exception as exc:  # noqa: BLE001  # a finding can be judged without its exact place
         gap(f"the places of the findings could not be resolved: {type(exc).__name__}")
         return {}

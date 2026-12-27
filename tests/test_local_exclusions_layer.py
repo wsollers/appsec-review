@@ -13,12 +13,14 @@ from appsec_review.config import (
     load_config,
     local_exclusions_keys,
 )
+from appsec_review.config.timeouts import SHARED_TIMEOUT_JOBS
 from appsec_review.config.operational import MaterialConfigurationChange, operational_changes
 from dataclasses import replace
 from appsec_review.jobs.cataloging import source_fingerprint
 from appsec_review.jobs.job_review_intake import build_job as build_intake
 from appsec_review.runtime.configuration import configuration_snapshot
 from appsec_review.runtime import GraphRunner
+from appsec_review.runtime.resume import job_config_sha256
 from tests.test_000_unit_environment_guard import offending_environment
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,6 +79,38 @@ def test_local_exclusions_rejects_disallowed_keys(tmp_path: Path) -> None:
         local_exclusions_keys({"jobs": {"job_codeql_analysis": {"exclusions": {"patterns": ["foo/**"]}}}})
     with pytest.raises(ValueError, match="may set only source_dispositions"):
         local_exclusions_keys({"jobs": {"job_inference_security_review": {"settings": {"enabled": False}}}})
+
+
+def test_a_host_sets_its_own_shared_timeouts(tmp_path: Path) -> None:
+    def load(text: str = "", profile: str = "copilot-prod-opus-5.6"):
+        path = tmp_path / "local.toml"
+        path.write_text(text, encoding="utf-8")
+        return load_config(ROOT / "appsec-review.toml", profile=profile, overlay="",
+                           exclusions=str(path) if text else "")
+
+    before = load()
+    after = load("[timeouts]\ndetailed_model_seconds = 2700\nstage_stall_seconds = 9000\n")
+
+    assert (after.timeouts.detailed_model_seconds, after.timeouts.stage_stall_seconds) == (2700, 9000)
+    assert after.timeouts.lookup_seconds == before.timeouts.lookup_seconds
+    club = after.job("job_independent_review_club").typed_settings
+    assert (club.stage_stall_seconds, club.worker_assignment_timeout_seconds) == (9000, 1200)
+    hunt = after.job("job_inference_security_review").typed_settings
+    assert (hunt.budgets.stage_stall_seconds, hunt.models["default"].timeout_seconds) == (9000, 2700)
+    layer = json.loads(after.resolved_json)["configuration_exclusions"]
+    assert layer["keys"] == ["timeouts.detailed_model_seconds", "timeouts.stage_stall_seconds"]
+
+    patterns = '[exclusions]\npatterns = ["third_party/**"]\n'
+    for text in ("", patterns):  # A run frozen without a layer, and one frozen with other host settings.
+        frozen, now = load(text), load(text + "[timeouts]\ndetailed_model_seconds = 2700\n")
+        assert operational_changes(json.loads(frozen.resolved_json), json.loads(now.resolved_json))
+    changed = {name for name in after.jobs if job_config_sha256(before, name) != job_config_sha256(after, name)}
+    assert changed and changed <= SHARED_TIMEOUT_JOBS
+
+    with pytest.raises(ValueError, match="rejected keys: club_seconds"):
+        load("[timeouts]\nclub_seconds = 5\n")
+    with pytest.raises(ValueError, match="must be shorter than stage_stall_seconds"):
+        load("[timeouts]\nstage_stall_seconds = 600\n")
 
 
 def test_local_exclusions_snapshot_freeze_intake_and_material_change_guard(tmp_path: Path) -> None:

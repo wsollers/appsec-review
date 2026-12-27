@@ -9,7 +9,6 @@ from __future__ import annotations
 from copy import deepcopy
 import hashlib
 from pathlib import Path
-import tomllib
 
 import pytest
 
@@ -29,6 +28,7 @@ from appsec_review.jobs.job_poc_generation.statuses import (
 from appsec_review.review.models import IntegrityError
 from appsec_review.storage import canonical_json
 from tests import poc_support
+from tests.config_support import toml_document
 from tests.fixtures.poc_generation import relay
 from tests.sanitizer_support import DockerFake
 
@@ -47,7 +47,7 @@ def inert_workspace_only(monkeypatch):
 
 
 def test_shipped_configuration_is_valid_and_declares_the_steps() -> None:
-    document = tomllib.loads((ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    document = toml_document(ROOT / "appsec-review.toml")
     job = document["jobs"]["job_poc_generation"]
     settings = PocGenerationSettings.from_mapping(job["settings"])
     assert type(settings.enabled) is bool

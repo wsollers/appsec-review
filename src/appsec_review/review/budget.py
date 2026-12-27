@@ -38,7 +38,7 @@ from __future__ import annotations
 import atexit
 from collections.abc import Callable, Iterable
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import datetime
 import hashlib
 import json
@@ -55,6 +55,7 @@ from appsec_review.config.inference_review import BudgetSettings
 from appsec_review.inference.errors import ExecutionContractError
 from appsec_review.inference.usage import Usage, token_count
 from appsec_review.review.models import Lane
+from appsec_review.stall import StallClock, work_finished
 from appsec_review.storage import FileLock, LockUnavailable, atomic_json, bounded_file_lock
 
 
@@ -68,7 +69,8 @@ _CEILINGS = (("model_turns", "max_model_turns"), ("input_tokens", "max_input_tok
              ("output_tokens", "max_output_tokens"), ("retrieval_queries", "max_retrieval_queries"))
 _TOKENS = ("input_tokens", "output_tokens", "cache_tokens")
 _KNOWN = (*USAGE_COUNTERS, "cache_tokens")
-_EXHAUSTION = {ceiling for _, ceiling in _CEILINGS} | {"budget_team_packages", "timeout_seconds"}
+_EXHAUSTION = {ceiling for _, ceiling in _CEILINGS} | {"budget_team_packages", "timeout_seconds",
+                                                      "stage_stall_seconds"}
 _LEGACY_FIELDS = {"schema", "limits", "started_at", "team_packages", "exhausted", *USAGE_COUNTERS}
 _LEGACY_PATH = re.compile(
     r"data/jobs/job_inference_security_review/attempts/attempt_[0-9]{4}/budget/budget\.json")
@@ -290,6 +292,11 @@ class JobBudget:
         if (timing_mode not in (None, "wall_clock_v1", "active_v2")
                 or _new_timing_mode not in ("wall_clock_v1", "active_v2")):
             raise ExecutionContractError("unsupported budget timing mode")
+        # Kept in memory: time in which the host slept is no stall. Several ledgers of one job may be open at once
+        # (one per lane); each has its clock, and ``work_finished`` moves them all.
+        self._stall = StallClock(
+            limits.stage_stall_seconds, time.monotonic if self._system_clock else self.clock
+        ) if limits.stage_stall_seconds else None
         self.timing_mode = timing_mode
         self._new_timing_mode = _new_timing_mode
         self._run_root = Path(_run_root).resolve() if _run_root is not None else None
@@ -444,7 +451,7 @@ class JobBudget:
     def _validate_base(self, state: Any) -> None:
         if not isinstance(state, dict) or state.get("schema") not in (BUDGET_SCHEMA, BUDGET_SCHEMA_V1):
             raise ExecutionContractError("unsupported job budget schema")
-        if json.dumps(state.get("limits"), sort_keys=True) != json.dumps(asdict(self.limits), sort_keys=True):
+        if json.dumps(state.get("limits"), sort_keys=True) != json.dumps(self.limits.recorded(), sort_keys=True):
             raise ValueError("job budget was opened with different limits")
         if (not _counts({k: state.get(k) for k in USAGE_COUNTERS}, USAGE_COUNTERS)
                 or not _counts(state.get("team_packages"), (lane.value for lane in Lane))
@@ -671,7 +678,7 @@ class JobBudget:
         else:
             state = {
                 "schema": BUDGET_SCHEMA,
-                "limits": asdict(self.limits),
+                "limits": self.limits.recorded(),
                 "started_at": now,
                 "team_packages": {lane.value: 0 for lane in Lane},
                 **{name: 0 for name in USAGE_COUNTERS},
@@ -791,9 +798,7 @@ class JobBudget:
             and sum(state["team_packages"].values()) >= self.limits.budget_team_packages
         ):
             return "budget_team_packages"
-        if self._elapsed(state, now) >= self.limits.timeout_seconds:
-            return "timeout_seconds"
-        return None
+        return self._time_exhausted(state, now)
 
     def _apply_in_memory_locked(
         self,
@@ -943,6 +948,20 @@ class JobBudget:
         return (self._active_seconds(state, now) if state["timing"]["mode"] == "active_v2"
                 else now - state["started_at"])
 
+    def _time_exhausted(self, state: dict[str, Any], now: float) -> str | None:
+        """The total limit when one is set, or the limit on the time in which nothing finished."""
+        if self.limits.timeout_seconds and self._elapsed(state, now) >= self.limits.timeout_seconds:
+            return "timeout_seconds"
+        if self._stall is not None and self._stall.expired():
+            return "stage_stall_seconds"
+        return None
+
+    def remaining_seconds(self) -> float:
+        """What is left of the total time; infinite without a total limit."""
+        if not self.limits.timeout_seconds:
+            return math.inf
+        return self.limits.timeout_seconds - (self.clock() - self.snapshot().started_at)
+
     def _update_exhaustion(self, state: dict[str, Any], now: float) -> None:
         if state["exhausted"] is not None:
             return
@@ -953,8 +972,8 @@ class JobBudget:
         if (self.limits.budget_team_packages != "all" and
                 sum(state["team_packages"].values()) >= self.limits.budget_team_packages):
             state["exhausted"] = "budget_team_packages"
-        elif self._elapsed(state, now) >= self.limits.timeout_seconds:
-            state["exhausted"] = "timeout_seconds"
+        else:
+            state["exhausted"] = self._time_exhausted(state, now)
 
     def _usage_exhaustion_from_totals(
         self, state: dict[str, Any], totals: tuple[dict[str, int], ...], now: float
@@ -963,9 +982,7 @@ class JobBudget:
         for counter, ceiling in _CEILINGS:
             if known[counter] + reserved.get(counter, 0) + liability.get(counter, 0) >= getattr(self.limits, ceiling):
                 return ceiling
-        if self._elapsed(state, now) >= self.limits.timeout_seconds:
-            return "timeout_seconds"
-        return None
+        return self._time_exhausted(state, now)
 
     def _usage_exhaustion(self, state: dict[str, Any], now: float) -> str | None:
         return self._usage_exhaustion_from_totals(state, self._totals(state), now)
@@ -1079,8 +1096,9 @@ class JobBudget:
             and sum(state["team_packages"].values()) >= self.limits.budget_team_packages
         ):
             return "budget_team_packages"
-        if self._elapsed(state, now) >= self.limits.timeout_seconds:
-            return "timeout_seconds"
+        exhausted = self._time_exhausted(state, now)
+        if exhausted is not None:
+            return exhausted
         if include_team_packages and state["exhausted"] is not None:
             return str(state["exhausted"])
         if not include_team_packages and state["exhausted"] is not None and state["exhausted"] != "budget_team_packages":
@@ -1120,6 +1138,9 @@ class JobBudget:
         if (any(type(usage[name]) is not int or usage[name] < 0 for name in ("model_turns", "retrieval_queries"))
                 or any(usage[name] is not None and token_count(usage[name]) is None for name in _TOKENS[:2])):
             raise ValueError("budget charges must be non-negative integers")
+
+        if model_turns or retrieval_queries:
+            work_finished()
 
         def mutate(state: dict[str, Any], sums: dict[str, Any], now: float) -> tuple[None, bool]:
             del sums, now
@@ -1167,7 +1188,7 @@ class JobBudget:
             known, _, reserved, liability, _, _ = self._totals_from_sums(state, sums)
             if not replay and any(state["direct_unknown"][name] for name in _TOKENS[:2]):
                 return None, False
-            if self._elapsed(state, now) >= self.limits.timeout_seconds:
+            if self._time_exhausted(state, now) is not None:
                 return None, False
             requested = {"model_turns": 1, "input_tokens": 0 if replay else input_tokens,
                          "output_tokens": 0 if replay else output_tokens, "retrieval_queries": 0}
@@ -1215,6 +1236,8 @@ class JobBudget:
         _identity(reservation_id, "reservation_id")
         if type(dispatched) is not bool:
             raise ExecutionContractError("dispatched must be boolean")
+        if isinstance(usage, Usage) and usage.unavailable_reason != "no_provider_response":
+            work_finished()
 
         def mutate(state: dict[str, Any], sums: dict[str, Any], now: float) -> tuple[None, bool]:
             del now

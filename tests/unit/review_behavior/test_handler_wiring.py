@@ -2,7 +2,6 @@
 import json
 from pathlib import Path
 from types import SimpleNamespace
-import tomllib
 
 import pytest
 
@@ -11,14 +10,16 @@ from appsec_review.jobs.job_inference_security_review import job
 from appsec_review.review import hunt_plan
 from appsec_review.review.lead_families import LeadCollection
 from appsec_review.review.packages import Assembly
+from tests.config_support import toml_document
 
 ROOT = Path(__file__).resolve().parents[3]
 
 
 @pytest.mark.parametrize("lane", ["lead", "hunt"])
 def test_real_assembly_handler_supplies_original_core_and_preserves_cutoff_sources(tmp_path, monkeypatch, lane):
-    with (ROOT / "appsec-review.toml").open("rb") as stream:
-        settings = parse_inference_review_settings(tomllib.load(stream)["jobs"]["job_inference_security_review"]["settings"])
+    settings = parse_inference_review_settings(
+        toml_document(ROOT / "appsec-review.toml")["jobs"]["job_inference_security_review"]["settings"]
+    )
     root = tmp_path / "run"
     unit_root = root / "data" / "unit"
     unit_root.mkdir(parents=True)

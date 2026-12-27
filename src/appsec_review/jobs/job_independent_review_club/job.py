@@ -10,6 +10,7 @@ from appsec_review.config.independent_club import (
     IndependentClubSettings,
     parse_independent_club_settings,
 )
+from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.indexing.store import accepted_handoff
 from appsec_review.interchange import ProducerStatus
 from appsec_review.jobs.artifacts import (
@@ -242,7 +243,7 @@ _REQUIRED_UPSTREAM: tuple[str, ...] = (
     "job_target_catalog",
     "job_target_analysis_plan",
 )
-_CLUB_RETRIEVAL_LIMITS = RetrievalLimits(timeout_ms=60_000)
+_CLUB_RETRIEVAL_LIMITS = retrieval_limits(None)
 
 
 def is_club_retrieval_shard_admissible(
@@ -366,7 +367,7 @@ def _open_club_retrieval_core(
         selection=scope.index_selection,
         read_view_sha256=scope.read_view_sha256,
         run_id=unit.job.run_id,
-        limits=_CLUB_RETRIEVAL_LIMITS,
+        limits=retrieval_limits(unit.job),
         log=log,
         **(lookup_workers or {}),
     )

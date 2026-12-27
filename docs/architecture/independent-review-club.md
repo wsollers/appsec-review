@@ -131,7 +131,7 @@ in `appsec-review/club-lead-reconciliation/1`), `ClubManager` resolves it autono
 
 1. **Admitted anchor available (`dispatched_depth1` -> `settled`):** if `depth == 0`, per-`(team_id, area_id)`
    quota (`max_autonomous_followups_per_team`, preventing early areas from starving later areas
-   claimed by the same team) and monotonic `club_deadline_seconds` remain, and
+   claimed by the same team) and the club's time remain (`stage_stall_seconds`), and
    `subject_anchor` resolves in the run's non-SAST `IndexSelection`, `ClubManager` issues one
    narrowly scoped depth-1 read and delivers the bounded rows to final Lead reconciliation,
    recording `resolved_citations` on `AutonomousFollowupRecord`. Any depth-2 request is

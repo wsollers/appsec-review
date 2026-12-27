@@ -46,6 +46,7 @@ from appsec_review.review.independent_club import (
 )
 from appsec_review.review.models import IntegrityError, Role
 from appsec_review.review.secret_redaction import redact_message, redact_prose_secrets
+from appsec_review.stall import StallClock
 
 CLUB_MANAGER_ROLE = "club_manager"
 _NS_PER_SECOND = 1_000_000_000
@@ -74,7 +75,8 @@ CREATE TABLE IF NOT EXISTS club_session (
     attempt_id TEXT NOT NULL,
     started_at_ns INTEGER NOT NULL,
     original_deadline_ns INTEGER NOT NULL,
-    club_deadline_seconds INTEGER NOT NULL CHECK (club_deadline_seconds >= 1),
+    club_deadline_seconds INTEGER NOT NULL CHECK (club_deadline_seconds >= 0),
+    stage_stall_seconds INTEGER NOT NULL DEFAULT 0 CHECK (stage_stall_seconds >= 0),
     worker_assignment_timeout_seconds INTEGER NOT NULL CHECK (worker_assignment_timeout_seconds >= 1),
     closed_at_ns INTEGER,
     inflight_count INTEGER NOT NULL DEFAULT 0 CHECK (inflight_count >= 0),
@@ -377,11 +379,17 @@ class ClubCoordinationStore:
         run_id: str,
         attempt_id: str,
         club_deadline_seconds: int = 1800,
+        stage_stall_seconds: int = 0,
         worker_assignment_timeout_seconds: int = 900,
         clock_ns: Callable[[], int] = time.monotonic_ns,
     ) -> None:
-        if type(club_deadline_seconds) is not int or club_deadline_seconds < 1:
-            raise ValueError("club_deadline_seconds must be a positive integer")
+        """Open the store of one attempt; a time limit of 0 is off, and at least one of the two is needed."""
+        for name, seconds in (("club_deadline_seconds", club_deadline_seconds),
+                              ("stage_stall_seconds", stage_stall_seconds)):
+            if type(seconds) is not int or seconds < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
+        if not club_deadline_seconds and not stage_stall_seconds:
+            raise ValueError("a club needs club_deadline_seconds or stage_stall_seconds")
         if type(worker_assignment_timeout_seconds) is not int or worker_assignment_timeout_seconds < 1:
             raise ValueError("worker_assignment_timeout_seconds must be a positive integer")
         self._db_path = Path(db_path)
@@ -410,6 +418,7 @@ class ClubCoordinationStore:
                     self._db_path.chmod(0o600)
             self._initialize_or_reload_session(
                 club_deadline_seconds=club_deadline_seconds,
+                stage_stall_seconds=stage_stall_seconds,
                 worker_assignment_timeout_seconds=worker_assignment_timeout_seconds,
             )
         except BaseException:
@@ -469,6 +478,7 @@ class ClubCoordinationStore:
         self,
         *,
         club_deadline_seconds: int,
+        stage_stall_seconds: int,
         worker_assignment_timeout_seconds: int,
     ) -> None:
         with self._write_tx() as conn:
@@ -490,10 +500,21 @@ class ClubCoordinationStore:
             }:
                 conn.execute("ALTER TABLE component_board ADD COLUMN source_ranges_json TEXT NOT NULL DEFAULT '[]'")
 
+            session_cols = {
+                str(col["name"])
+                for col in conn.execute("PRAGMA table_info(club_session)").fetchall()
+            }
+            if "stage_stall_seconds" not in session_cols:
+                conn.execute(
+                    "ALTER TABLE club_session ADD COLUMN stage_stall_seconds INTEGER NOT NULL DEFAULT 0"
+                )
+
             row = conn.execute("SELECT * FROM club_session WHERE session_id = 1").fetchone()
             if row is None:
                 now_ns = int(self._clock_ns())
-                original_deadline_ns = now_ns + club_deadline_seconds * _NS_PER_SECOND
+                original_deadline_ns = now_ns + _NS_PER_SECOND * min(
+                    seconds for seconds in (club_deadline_seconds, stage_stall_seconds) if seconds
+                )
                 id_key_hex = secrets.token_hex(32)
                 token_key_hex = secrets.token_hex(32)
                 conn.execute(
@@ -505,10 +526,11 @@ class ClubCoordinationStore:
                         started_at_ns,
                         original_deadline_ns,
                         club_deadline_seconds,
+                        stage_stall_seconds,
                         worker_assignment_timeout_seconds,
                         id_hmac_key_hex,
                         token_hmac_key_hex
-                    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         self._run_id,
@@ -516,14 +538,15 @@ class ClubCoordinationStore:
                         now_ns,
                         original_deadline_ns,
                         club_deadline_seconds,
+                        stage_stall_seconds,
                         worker_assignment_timeout_seconds,
                         id_key_hex,
                         token_key_hex,
                     ),
                 )
                 self._started_at_ns = now_ns
-                self._original_deadline_ns = original_deadline_ns
                 self._club_deadline_seconds = club_deadline_seconds
+                self._stage_stall_seconds = stage_stall_seconds
                 self._worker_assignment_timeout_seconds = worker_assignment_timeout_seconds
                 self._id_hmac_key = bytes.fromhex(id_key_hex)
                 self._token_hmac_key = bytes.fromhex(token_key_hex)
@@ -533,11 +556,24 @@ class ClubCoordinationStore:
                         "ClubCoordinationStore db_path belongs to a different run_id or attempt_id"
                     )
                 self._started_at_ns = int(row["started_at_ns"])
-                self._original_deadline_ns = int(row["original_deadline_ns"])
+                original_deadline_ns = int(row["original_deadline_ns"])
                 self._club_deadline_seconds = int(row["club_deadline_seconds"])
+                self._stage_stall_seconds = int(row["stage_stall_seconds"])
                 self._worker_assignment_timeout_seconds = int(row["worker_assignment_timeout_seconds"])
                 self._id_hmac_key = bytes.fromhex(row["id_hmac_key_hex"])
                 self._token_hmac_key = bytes.fromhex(row["token_hmac_key_hex"])
+            self._total_deadline_ns = (
+                self._started_at_ns + self._club_deadline_seconds * _NS_PER_SECOND
+                if self._club_deadline_seconds else None
+            )
+            self._stall = (
+                StallClock(
+                    self._stage_stall_seconds,
+                    clock=lambda: self._clock_ns() / _NS_PER_SECOND,
+                    remaining=(original_deadline_ns - int(self._clock_ns())) / _NS_PER_SECOND,
+                )
+                if self._stage_stall_seconds else None
+            )
 
     def close(self) -> None:
         with self._lock:
@@ -580,11 +616,35 @@ class ClubCoordinationStore:
 
     @property
     def original_deadline_ns(self) -> int:
-        return self._original_deadline_ns
+        """When the club ends: its total limit, or earlier when nothing finishes until the stall limit.
+
+        With a stall limit this moves on with every finished call, here and in the database column.
+        """
+        ends = [] if self._total_deadline_ns is None else [self._total_deadline_ns]
+        if self._stall is not None:
+            ends.append(round(self._stall.deadline() * _NS_PER_SECOND))
+        return min(ends)
+
+    def record_progress(self) -> None:
+        """Some work of the club finished, so the stall limit starts again."""
+        if self._stall is None:
+            return
+        self._stall.progress()
+        # The clock above decides. A busy database must not cost the answer that was just paid for; the next
+        # finished call writes the column again.
+        with contextlib.suppress(sqlite3.OperationalError), self._write_tx() as conn:
+            conn.execute(
+                "UPDATE club_session SET original_deadline_ns = ? WHERE session_id = 1",
+                (self.original_deadline_ns,),
+            )
 
     @property
     def club_deadline_seconds(self) -> int:
         return self._club_deadline_seconds
+
+    @property
+    def stage_stall_seconds(self) -> int:
+        return self._stage_stall_seconds
 
     @property
     def worker_assignment_timeout_seconds(self) -> int:
@@ -620,14 +680,25 @@ class ClubCoordinationStore:
         return self._session_counter("recipient_access_denials")
 
     def remaining_seconds(self) -> float:
-        remaining_ns = self._original_deadline_ns - int(self._clock_ns())
+        if self._stall is not None and self._stall.expired():
+            return 0.0
+        remaining_ns = self.original_deadline_ns - int(self._clock_ns())
         return max(0.0, remaining_ns / _NS_PER_SECOND)
 
     def is_expired(self) -> bool:
-        return int(self._clock_ns()) >= self._original_deadline_ns
+        return self.remaining_seconds() <= 0
+
+    def total_limit_reached(self) -> bool:
+        return self._total_deadline_ns is not None and int(self._clock_ns()) >= self._total_deadline_ns
 
     def effective_worker_timeout(self) -> int:
-        return min(self._worker_assignment_timeout_seconds, max(0, int(self.remaining_seconds())))
+        """The limit of one call: cut to what is left of the total limit, never to the stall limit."""
+        if self.is_expired():
+            return 0
+        if self._total_deadline_ns is None:
+            return self._worker_assignment_timeout_seconds
+        remaining_ns = self._total_deadline_ns - int(self._clock_ns())
+        return min(self._worker_assignment_timeout_seconds, max(0, int(remaining_ns / _NS_PER_SECOND)))
 
     def _derive_id(self, prefix: str, hex_chars: int, material: str) -> str:
         digest = hmac.new(self._id_hmac_key, material.encode("utf-8"), hashlib.sha256).hexdigest()
@@ -886,7 +957,7 @@ class ClubCoordinationStore:
                     "selection_reason": row["selection_reason"],
                     "claimed_at_ns": row["claimed_at_ns"],
                     "closed_at_ns": row["closed_at_ns"],
-                    "original_deadline_ns": self._original_deadline_ns,
+                    "original_deadline_ns": self.original_deadline_ns,
                     "remaining_seconds": rem_seconds,
                 })
                 result.append(entry)
@@ -2966,7 +3037,11 @@ class ClubCoordinationStore:
             else int(self._clock_ns())
         )
         started_ns = int(session["started_at_ns"])
-        deadline_ns = int(session["original_deadline_ns"])
+        deadline_ns = (
+            int(session["original_deadline_ns"])
+            if session["closed_at_ns"] is not None
+            else self.original_deadline_ns
+        )
         elapsed_ms = max(0, (end_ns - started_ns) // 1_000_000)
 
         teams_count = int(conn.execute("SELECT COUNT(*) FROM teams").fetchone()[0])
@@ -3078,6 +3153,7 @@ class ClubCoordinationStore:
                 int(session["closed_at_ns"]) if session["closed_at_ns"] is not None else None
             ),
             "club_deadline_seconds": int(session["club_deadline_seconds"]),
+            "stage_stall_seconds": int(session["stage_stall_seconds"]),
             "worker_assignment_timeout_seconds": int(session["worker_assignment_timeout_seconds"]),
             "club_elapsed_ms": elapsed_ms,
             "deadline_expired": end_ns >= deadline_ns,
@@ -3139,10 +3215,10 @@ class ClubCoordinationStore:
             conn.execute(
                 """
                 UPDATE club_session
-                   SET closed_at_ns = COALESCE(closed_at_ns, ?)
-                 WHERE session_id = 1
+                   SET closed_at_ns = ?, original_deadline_ns = ?
+                 WHERE session_id = 1 AND closed_at_ns IS NULL
                 """,
-                (now_ns,),
+                (now_ns, self.original_deadline_ns),
             )
             return self._build_summary(conn)
 

@@ -113,7 +113,7 @@ max_input_tokens = 64000
 max_output_tokens = 32000
 max_turns = 6
 max_queries = 4
-timeout_seconds = 600
+timeout_seconds = "quick_model"
 [jobs.job_remediation_planning.steps.load.tasks.verify_inputs]
 workers = 1
 [jobs.job_remediation_planning.steps.assess.tasks.propose]
@@ -127,7 +127,7 @@ workers = 1
 [jobs.job_remediation_validation.settings]
 enabled = true
 adapters = ["native_syntax"]
-command_timeout_seconds = 120
+command_timeout_seconds = "quick_tool"
 output_bytes = 65536
 [jobs.job_remediation_validation.settings.bounds]
 max_candidates = 16
@@ -150,7 +150,7 @@ max_input_tokens = 64000
 max_output_tokens = 8000
 max_turns = 2
 max_queries = 0
-timeout_seconds = 600
+timeout_seconds = "quick_model"
 [jobs.job_remediation_validation.steps.load.tasks.verify_inputs]
 workers = 1
 [jobs.job_remediation_validation.steps.assess.tasks.validate]

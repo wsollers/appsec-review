@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import Future
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import contextmanager, suppress
 from contextvars import Context, copy_context
 from dataclasses import dataclass, field
 from itertools import count
@@ -26,6 +26,7 @@ from typing import Any, TypeAlias
 
 from appsec_review.config.capacity import CapacitySettings
 from appsec_review.config.limits import AUTO, CountOrAuto
+from appsec_review.stall import provider_refusing
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 # ``(live, waiting) -> allowed``: how many workers a pool may have, given its live and queued work.
@@ -410,7 +411,7 @@ class Dispatcher:
             return result
 
     def _wait_while_paused(self, lane: _Lane, check_running: Callable[[], None]) -> None:
-        with _provider_refusing():
+        with provider_refusing():
             while True:
                 check_running()
                 with self._cond:
@@ -737,15 +738,6 @@ def _write_event(details: Mapping[str, Any]) -> None:
     PipelineLog(owner.run_root).write(
         EVENT, run_id=str(owner.actor.get("run_id", "-")), job_id=str(owner.actor.get("job_id", "-")),
         attempt_id=str(owner.actor.get("attempt_id", "-")), details=dict(details))
-
-
-def _provider_refusing() -> Any:
-    """A pause the provider asked for is not a stage that stopped working."""
-    try:
-        from appsec_review.stall import provider_refusing
-    except ModuleNotFoundError:
-        return nullcontext()
-    return provider_refusing()
 
 
 def _is_copilot(provider: str) -> bool:

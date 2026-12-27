@@ -5520,6 +5520,7 @@ class ClubManager:
             run_id=run_id,
             attempt_id=attempt_id,
             club_deadline_seconds=settings.club_deadline_seconds,
+            stage_stall_seconds=settings.stage_stall_seconds,
             worker_assignment_timeout_seconds=settings.worker_assignment_timeout_seconds,
             clock_ns=clock_ns,
         )
@@ -6810,6 +6811,7 @@ class ClubManager:
                     res = self._infer(request, timeout_seconds=clipped)
                     usage = Usage.from_result(res)
                     call_status = "succeeded"
+                    self._store.record_progress()
                     return usage.normalize(res)
                 except (TimeoutError, subprocess.TimeoutExpired, CellBudgetExceeded, ExecutionLimit) as exc:
                     call_status = "timed_out"
@@ -10430,6 +10432,11 @@ class ClubManager:
             with self._lock:
                 self._answering_message_ids.difference_update(claimed_msg_ids)
 
+    def _deadline_reason(self) -> str:
+        if self._store.stage_stall_seconds and not self._store.total_limit_reached():
+            return f"nothing finished in the club for {self._store.stage_stall_seconds} seconds"
+        return "club deadline reached"
+
     def _work_record(self, board: Sequence[Mapping[str, Any]], *, deadline_expired: bool) -> dict[str, Any]:
         """Account for every board area as closed, started but not closed, or never started."""
         budget = self._budget.exhausted_budget()
@@ -10437,7 +10444,7 @@ class ClubManager:
             limit_reached = self._area_limit_reached()
             failures = dict(self._area_failures)
         reason = (
-            "club deadline reached" if deadline_expired
+            self._deadline_reason() if deadline_expired
             else f"club budget {budget} used up" if budget
             else "configured area count reached" if limit_reached
             else "the club ended before the area was finished"
@@ -10578,6 +10585,7 @@ class ClubManager:
                 logical_participants_total=self._settings.logical_participants,
                 max_concurrent_inflight_observed=peak_observed,
                 club_deadline_seconds=self._settings.club_deadline_seconds,
+                stage_stall_seconds=self._settings.stage_stall_seconds,
                 club_elapsed_ms=int(summary["club_elapsed_ms"]),
                 deadline_expired=bool(summary["deadline_expired"]),
                 eligible_components_total=int(summary["eligible_components_total"]),

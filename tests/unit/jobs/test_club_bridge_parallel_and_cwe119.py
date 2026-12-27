@@ -10,7 +10,6 @@ from pathlib import Path
 import re
 import threading
 import time
-import tomllib
 from types import SimpleNamespace
 from typing import Any, Mapping
 
@@ -60,6 +59,7 @@ from appsec_review.review.models import (
 from appsec_review.review.scope import AcceptedScope, SourceFile
 from appsec_review.runtime.artifacts import flip_current_symlink, write_instance_status
 from appsec_review.storage import atomic_json, file_sha256
+from tests.config_support import toml_document
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SNAPSHOT = "a" * 64
@@ -373,7 +373,7 @@ def _build_fixture_in_dir(
         freshness={},
         gaps=(),
     )
-    raw_toml = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw_toml = toml_document(REPO_ROOT / "appsec-review.toml")
     base_settings = parse_inference_review_settings(raw_toml["jobs"]["job_inference_security_review"]["settings"])
     verifier_role = replace(base_settings.roles[Role.INDEPENDENT_VERIFIER], workers=verifier_workers)
     settings = replace(
@@ -452,6 +452,7 @@ def _labels_by_kind(req: ReviewModelRequest) -> dict[str, str]:
     return by_kind
 
 
+@pytest.mark.usefixtures("lookups_in_process")
 def test_parallel_club_bridge_verifiers_match_serial_bytes_and_preserve_canonical_r1_duplicate(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

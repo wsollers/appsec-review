@@ -197,7 +197,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.writer.max_output_tokens` | `32000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.writer.max_queries` | `4` | coverage | integer >=0; exact parser/cross-field bounds† |
 | `settings.writer.max_turns` | `6` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.writer.timeout_seconds` | `600` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.writer.timeout_seconds` | `"quick_model"` (900) | coverage | a [shared timeout](job-tuning.md#shared-timeouts) or a positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/config/remediation.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 
@@ -241,7 +241,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.bounds.max_workspace_bytes` | `1073741824` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_workspace_files` | `100000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
-| `settings.command_timeout_seconds` | `120` | execution | positive integer; exact parser/cross-field bounds† |
+| `settings.command_timeout_seconds` | `"quick_tool"` (300) | execution | a [shared timeout](job-tuning.md#shared-timeouts) or a positive integer; exact parser/cross-field bounds† |
 | `settings.max_checks` | `16` | coverage | 1..256; exact parser/cross-field bounds† |
 | `settings.max_command_tokens` | `64` | coverage | 1..512; exact parser/cross-field bounds† |
 | `settings.max_diff_preview_bytes` | `4000` | coverage | 256..262144; exact parser/cross-field bounds† |
@@ -251,7 +251,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.reviewer.max_output_tokens` | `8000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.reviewer.max_queries` | `0` | coverage | integer >=0; exact parser/cross-field bounds† |
 | `settings.reviewer.max_turns` | `2` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.reviewer.timeout_seconds` | `600` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.reviewer.timeout_seconds` | `"quick_model"` (900) | coverage | a [shared timeout](job-tuning.md#shared-timeouts) or a positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/config/remediation.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

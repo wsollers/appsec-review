@@ -11,13 +11,13 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
-import tomllib
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Sequence
 
 from appsec_review.jobs.job_language_build.native import _row
 from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds, BuildUnit, CompileCommand
 from appsec_review.jobs.job_poc_generation.settings import PocGenerationSettings
+from tests.config_support import toml_document
 from tests.fixtures.poc_generation import relay
 
 ROOT = Path(__file__).parents[1]
@@ -28,7 +28,7 @@ OBJECTS = ("build/CMakeFiles/relay.dir/src/packet.cpp.o", "build/CMakeFiles/rela
 
 
 def settings_table() -> dict[str, Any]:
-    return tomllib.loads((ROOT / "appsec-review.toml").read_text(encoding="utf-8"))["jobs"]["job_poc_generation"][
+    return toml_document(ROOT / "appsec-review.toml")["jobs"]["job_poc_generation"][
         "settings"]
 
 

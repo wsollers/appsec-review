@@ -15,6 +15,7 @@ model concurrency is the run-wide review-team semaphore. Ordinary failures becom
 """
 from __future__ import annotations
 
+from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.interchange import GapCode, ProducerStatus, bounded_gap_messages, producer_gap
 
 from collections import defaultdict
@@ -77,7 +78,7 @@ from appsec_review.retrieval.core import (
     RetrievalCore, RetrievalGap, RetrievalLimits, resolve_context_manifest, retrieval_caller,
 )
 
-_REVIEW_RETRIEVAL_LIMITS = RetrievalLimits(timeout_ms=60_000)
+_REVIEW_RETRIEVAL_LIMITS = retrieval_limits(None)
 from appsec_review.retrieval.observations import SEVERITY_ORDER
 from appsec_review.retrieval.workers import open_worker_core
 from appsec_review.review import hunt_plan, obligations, ship_block, tool_rules
@@ -497,7 +498,8 @@ def review_context(*, run_root: Path, run_id: str, attempt_root: Path, repositor
                    manifest_path: Path | None = None,
                    semaphore: ReviewTeamSemaphore | None = None,
                    lane_events: Mapping[Lane, threading.Event] | None = None,
-                   lookup_workers: Mapping[str, Any] | None = None) -> ReviewContext:
+                   lookup_workers: Mapping[str, Any] | None = None,
+                   limits: RetrievalLimits | None = None) -> ReviewContext:
     """Everything a lane needs: pinned retrieval core, guidance inputs, budget, semaphore, policy.
 
     ``lookup_workers``: ``workers_allowed``, ``on_lookup`` and ``stopping`` for ``open_worker_core``.
@@ -506,7 +508,7 @@ def review_context(*, run_root: Path, run_id: str, attempt_root: Path, repositor
     vocabulary, crosswalk = _taxonomy(root)
     registry = load_registry(root)
     core = open_worker_core(Path(run_root), manifest_sha256=manifest_sha256, manifest_path=manifest_path,
-                            limits=_REVIEW_RETRIEVAL_LIMITS, **(lookup_workers or {}))
+                            limits=limits or _REVIEW_RETRIEVAL_LIMITS, **(lookup_workers or {}))
     index_names = review_index_names(core.manifest["indexes"])
     query_sets = set(_read(Path(run_root), scope_out["artifact"])["query_sets"])
     resolved_semaphore = (
@@ -685,7 +687,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         core = open_worker_core(unit.job.run_root,
                                 manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
                                 manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
-                                limits=_REVIEW_RETRIEVAL_LIMITS)
+                                limits=retrieval_limits(unit.job))
         try:
             def read_excerpt(lead):
                 with retrieval_caller(job_id=JOB_ID, caller_kind="lead_triage", if_unset=True):
@@ -740,7 +742,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         core = open_worker_core(unit.job.run_root,
                                 manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
                                 manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
-                                limits=_REVIEW_RETRIEVAL_LIMITS)
+                                limits=retrieval_limits(unit.job))
         try:
             collection = sorted_collection(triaged_collection(unit, scope))
             package_settings = PackageSettings.from_review_settings(settings)
@@ -915,7 +917,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 unit.job.run_root,
                 manifest_sha256=accept_out["manifest_sha256"],
                 manifest_path=unit.job.run_root / accept_out["manifest_path"],
-                limits=_REVIEW_RETRIEVAL_LIMITS,
+                limits=retrieval_limits(unit.job),
             )
             try:
                 collection = triaged_collection(unit, scope)
@@ -1226,6 +1228,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             try:
                 try:
                     salvage_ctx = review_context(
+                        limits=retrieval_limits(unit.job),
                         run_root=run_root,
                         run_id=unit.job.run_id,
                         attempt_root=unit.job.attempt_root,
@@ -1289,6 +1292,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             salvage_reason: str | None = None
             try:
                 ctx = review_context(
+                    limits=retrieval_limits(unit.job),
                     run_root=run_root, run_id=unit.job.run_id, attempt_root=unit.job.attempt_root,
                     repository_root=repo(unit), settings=settings, infer=infer or _default_infer(),
                     manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
@@ -1408,7 +1412,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             with RetrievalCore(Path(unit.job.run_root).parent, unit.job.run_id,
                                manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"],
                                manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
-                               limits=_REVIEW_RETRIEVAL_LIMITS) as core:
+                               limits=retrieval_limits(unit.job)) as core:
                 with retrieval_caller(job_id=JOB_ID, caller_kind="claim_merge", if_unset=True):
                     for entity in affected:
                         try:
@@ -1465,7 +1469,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         with RetrievalCore(Path(unit.job.run_root).parent, scope.run_id,
                            manifest_sha256=scope.manifest_sha256,
                            manifest_path=scope.manifest_path,
-                           limits=_REVIEW_RETRIEVAL_LIMITS) as score_core:
+                           limits=retrieval_limits(unit.job)) as score_core:
             evidence = AcceptedEvidenceSource(score_core, scope)
             with retrieval_caller(job_id=JOB_ID, caller_kind="claim_scoring", if_unset=True):
                 document = stages.score_claims(adjudications["adjudications"], projection,
@@ -1483,6 +1487,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         scope = _scope(unit)
         packages = _read(unit.job.run_root, unit.output("packages.assemble_hunt_packages")["artifact"])
         return review_context(
+            limits=retrieval_limits(unit.job),
             run_root=unit.job.run_root, run_id=unit.job.run_id, attempt_root=unit.job.attempt_root,
             repository_root=repo(unit), settings=_settings(unit), infer=infer or _default_infer(),
             manifest_sha256=scope.manifest_sha256, packages_doc=packages,
@@ -1643,6 +1648,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         if projection["ledger_head_sha256"] != ledger["ledger_head_sha256"]:
             raise IntegrityError("bounded club claim projection disagrees with the sealed ledger head")
         ctx = review_context(
+            limits=retrieval_limits(unit.job),
             run_root=unit.job.run_root, run_id=unit.job.run_id, attempt_root=unit.job.attempt_root,
             repository_root=repo(unit), settings=settings, infer=infer or _default_infer(),
             manifest_sha256=scope.manifest_sha256, manifest_path=scope.manifest_path,

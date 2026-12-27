@@ -52,7 +52,7 @@ not override the settings or prove that worker grants, models and budgets were t
 | `job_final_publication_gate` | 1 | [final-report](final-report.md#tuning-and-whole-job-recovery-job_final_publication_gate) |
 | `job_final_report_publication` | 7 | [final-report](final-report.md#tuning-and-whole-job-recovery-job_final_report_publication) |
 | `job_image_pin_verification` | 0 | [image-pin-verification](image-pin-verification.md#tuning-and-whole-job-recovery-job_image_pin_verification) |
-| `job_inference_security_review` | 98 | [inference-security-review](../architecture/inference-security-review.md#tuning-and-whole-job-recovery-job_inference_security_review) |
+| `job_inference_security_review` | 99 | [inference-security-review](../architecture/inference-security-review.md#tuning-and-whole-job-recovery-job_inference_security_review) |
 | `job_language_build` | 12 | [language-build](language-build.md#tuning-and-whole-job-recovery-job_language_build) |
 | `job_model_connectivity` | 1 | [jobs-and-runtime](../architecture/jobs-and-runtime.md#tuning-and-whole-job-recovery-job_model_connectivity) |
 | `job_openvex_export` | 7 | [openvex-export](../architecture/openvex-export.md#tuning-and-whole-job-recovery-job_openvex_export) |
@@ -80,9 +80,65 @@ not override the settings or prove that worker grants, models and budgets were t
 | `job_threat_model_report` | 4 | [job_threat_model_report](job_threat_model_report.md) |
 | `job_tree_sitter_ast` | 11 | [tree-sitter-ast](tree-sitter-ast.md#tuning-and-whole-job-recovery-job_tree_sitter_ast) |
 
+## Shared timeouts
+
+`[timeouts]` in `appsec-review.toml` holds the time limits that the review, report and publication jobs
+share. A profile changes one in its own `[timeouts]` table; no job or role has to repeat it.
+
+| Knob | What it limits | Default | When to change it |
+| --- | --- | ---: | --- |
+| `quick_model_seconds` | One model call of a short task: triage, the club's readings, a challenge, a patch, a test, the judgment from source | 900 | Raise it for a model that thinks long before it answers. Lower it for a triage run in which a slow answer isn't worth waiting for |
+| `detailed_model_seconds` | One model call that hunts, verifies or plans | 1800 | As above. It must stay below `stage_stall_seconds` |
+| `lookup_seconds` | One query of the code index | 60 | Raise it when `retrieval query` events of a very large target end with `timeout` |
+| `quick_tool_seconds` | One compiler, kernel or debug-symbol command | 300 | Raise it when a check on a slow host ends with a timeout gap |
+| `long_tool_seconds` | One report rendering or the OpenVEX export | 1800 | Raise it when a very large report isn't finished in time |
+| `network_seconds` | One request to another host that isn't a model call | 60 | None of the jobs below makes such a request today. The limit is for the jobs that are converted later |
+| `stage_stall_seconds` | How long a review stage may run without finishing anything | 7200 | Raise it when one piece of work can take longer than two hours. It never ends a stage that keeps finishing work |
+
+The defaults are well above what two finished reviews needed (a small target on Haiku and a medium-sized one on Opus):
+the longest successful model call took 212 s, the longest lookup 36 s, the longest PDF 198 s, and 99 of 100
+model calls of the inference review took at most 126 s. Raising a limit costs nothing while calls answer;
+it only delays the moment at which a call that hangs is given up.
+
+These jobs take their limits from the table: `job_independent_review_club`, `job_inference_security_review`,
+`job_source_only_judgment`, `job_lean_finding_verification`, `job_poc_generation`, `job_remediation_planning`,
+`job_remediation_validation`, `job_detailed_finding_report`, `job_dossier_publication`, `job_openvex_export`
+and `job_final_report_publication`. All other jobs still state their own seconds.
+
+A setting of one of these jobs names its limit, for example `timeout_seconds = "detailed_model"`. A number in
+its place overrides the shared limit for that setting only. Such numbers remain where one setting really differs:
+
+- `job_independent_review_club` `deadlines.worker_assignment_timeout_seconds` is 1200, because one assignment
+  is several model calls.
+- `fast-triage` and `copilot-fast-triage` cap the inference review at 2700 s in total.
+
+**A stage ends when nothing finishes any more, not after a fixed time.** In the club and in the inference
+review, every model answer and every finished lookup, package or cell starts the time again. Errors and
+timeouts don't. Time in which the provider itself refuses calls doesn't count. When the time runs out, the
+stage starts no new work and records what is left as unfinished. A fixed limit for the whole stage is still
+possible: set `deadlines.club_deadline_seconds` or `budgets.timeout_seconds` to a number of seconds. Both
+are 0 by default, which means no such limit.
+
+**One host only.** The untracked `APPSEC_REVIEW_EXCLUSIONS_FILE` (`data/local-exclusions.toml`) takes a
+`[timeouts]` table as well, with any of the seven settings. It wins over the base file and the profile, but
+not over a number that a job setting states itself:
+
+```toml
+[timeouts]
+detailed_model_seconds = 2700
+lookup_seconds = 120
+```
+
+Keep `stage_stall_seconds` longer than all attempts of one model call together (attempts times
+`detailed_model_seconds`). Otherwise the last call of a stage can end the stage while it is still retried.
+
+A changed `[timeouts]` value is an operational change: a continued run accepts it and keeps its finished
+jobs. A frozen run configuration without the table is read with the defaults above. Waiting for a free place
+at the provider isn't part of a model call's limit.
+
 ## Global controls
 
-Exact global declarations cover runtime observation intervals; existing named Dagster
+Exact global declarations cover the [shared timeouts](#shared-timeouts) and runtime observation intervals; existing named Dagster
 pools and maximum concurrency; the four review resource capacities; reviewed target
 acquisition waits/parallelism/coverage ceilings; inventory file bytes; pre-review binary
 resource and analysis limits; universal retrieval-turn request, window, and structured

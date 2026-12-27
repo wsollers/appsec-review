@@ -8,7 +8,7 @@ own projection identity; it cannot change model-cell semantics or be changed by 
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 import math
@@ -230,6 +230,12 @@ class BudgetSettings:
     max_requests_per_turn: int = 32
     max_window_lines: int = 240
     page_size: int | None = None
+    # The stage ends when nothing has finished for this long; 0 leaves only the total cap ``timeout_seconds``.
+    stage_stall_seconds: int = 0
+
+    def recorded(self) -> dict[str, Any]:
+        """The limits as a ledger or a configuration records them; an unused stall limit is left out."""
+        return {name: value for name, value in asdict(self).items() if name != "stage_stall_seconds" or value}
 
     def __post_init__(self) -> None:
         for name, low, high in (
@@ -594,6 +600,8 @@ class InferenceSecurityReviewSettings:
         document = _jsonable(self)
         if self.budgets.page_size is None:
             del document["budgets"]["page_size"]
+        if not self.budgets.stage_stall_seconds:
+            del document["budgets"]["stage_stall_seconds"]
         if self.bounded_club is None:
             del document["bounded_club"]  # Keep pre-register configuration and semantic identities unchanged.
         return document
@@ -998,7 +1006,7 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
             "budget_team_packages", "max_model_turns", "max_input_tokens", "max_output_tokens",
             "max_retrieval_queries", "timeout_seconds",
         },
-        {"min_requests_per_turn", "max_requests_per_turn", "max_window_lines", "page_size"},
+        {"min_requests_per_turn", "max_requests_per_turn", "max_window_lines", "page_size", "stage_stall_seconds"},
     )
     min_requests_per_turn = _int(
         budgets_value.get("min_requests_per_turn", 1), f"{field}.min_requests_per_turn", 1, 128)
@@ -1022,12 +1030,15 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
         max_input_tokens=_int(budgets_value["max_input_tokens"], f"{field}.max_input_tokens"),
         max_output_tokens=_int(budgets_value["max_output_tokens"], f"{field}.max_output_tokens"),
         max_retrieval_queries=_int(budgets_value["max_retrieval_queries"], f"{field}.max_retrieval_queries"),
-        timeout_seconds=_int(budgets_value["timeout_seconds"], f"{field}.timeout_seconds"),
+        timeout_seconds=_int(budgets_value["timeout_seconds"], f"{field}.timeout_seconds", 0),
         min_requests_per_turn=min_requests_per_turn,
         max_requests_per_turn=max_requests_per_turn,
         max_window_lines=max_window_lines,
         page_size=budget_page_size,
+        stage_stall_seconds=_int(budgets_value.get("stage_stall_seconds", 0), f"{field}.stage_stall_seconds", 0),
     )
+    if not budgets.timeout_seconds and not budgets.stage_stall_seconds:
+        raise ValueError(f"{field} needs a timeout_seconds or a stage_stall_seconds above 0")
 
     field = f"{_PREFIX}.retry"
     retry_value = _table(settings["retry"], field, {"max_attempts", "retry_on_timeout", "retry_on_provider_error",
@@ -1050,6 +1061,10 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
         raise ValueError(f"{_PREFIX}.models must be a table with a default profile")
     models = {_str(name, f"{_PREFIX}.models profile name", _PROFILE): _model_profile(name, profile)
               for name, profile in sorted(models_value.items())}
+    slow = [name for name, profile in models.items() if profile.timeout_seconds >= budgets.stage_stall_seconds]
+    if budgets.stage_stall_seconds and slow:
+        raise ValueError(f"{_PREFIX}.models: timeout_seconds must be shorter than budgets.stage_stall_seconds: "
+                         + ", ".join(slow))
 
     roles_value = settings["roles"]
     if not isinstance(roles_value, Mapping):

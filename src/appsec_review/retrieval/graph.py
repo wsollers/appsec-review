@@ -23,7 +23,7 @@ from appsec_review.graph.contract import (
 )
 from appsec_review.retrieval._query_work import _QUERY, read_packed
 from appsec_review.retrieval.cpg_index import (
-    DiskCpgView, GraphLookupUnavailable, alternate_cpg_shards, open_graph_lookup,
+    ALTERNATE_CPG_SHARD_ID, DiskCpgView, GraphLookupUnavailable, alternate_cpg_shards, open_graph_lookup,
     reuse_verified_digest,
 )
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity, RelationKind, normalize_relative_path
@@ -752,7 +752,6 @@ QUERY_CALL_PATHS = "query_call_paths"
 @contextmanager
 def _accepted_graph(core: "RetrievalCore", deadline: float) -> Iterator[tuple[DiskCpgView | None, list[str]]]:
     """``(view or None, gaps)``: the accepted graph's lookup view and what its coverage leaves open."""
-    from appsec_review.jobs.job_code_graph_index.alternate_cpg import ALTERNATE_CPG_SHARD_ID
     from appsec_review.storage.validation import validation_scope
 
     gaps: list[str] = []

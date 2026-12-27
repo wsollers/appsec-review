@@ -5,7 +5,6 @@ from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
-import tomllib
 from typing import Any
 
 import pytest
@@ -42,6 +41,7 @@ from appsec_review.retrieval import (
 )
 from appsec_review.review.independent_club import COHORT_ID
 from appsec_review.storage import canonical_json, file_sha256
+from tests.config_support import toml_document
 
 ROOT = Path(__file__).resolve().parents[3]
 TAXONOMY_DIR = ROOT / "data" / "reference" / "taxonomy"
@@ -574,7 +574,7 @@ def test_club_manager_injects_module_binary_dissection_and_grants_citable_a_labe
         raw = json.dumps({"schema": request.schema, **proposal})
         return ModelResult(proposal=json.loads(raw), input_tokens=50, output_tokens=25, cache_tokens=0, raw_response=raw)
 
-    raw_cfg = tomllib.loads((ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw_cfg = toml_document(ROOT / "appsec-review.toml")
     settings = replace(
         parse_independent_club_settings(raw_cfg["jobs"]["job_independent_review_club"]["settings"]),
         teams=1,

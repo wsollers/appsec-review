@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import sqlite3
 import threading
-import tomllib
 from typing import Any
 
 import pytest
@@ -51,32 +50,15 @@ from appsec_review.review.independent_club import (
 )
 from appsec_review.review.models import IntegrityError
 from appsec_review.storage import canonical_json, file_sha256
+from tests.config_support import profile_settings
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SNAPSHOT = "d" * 64
 
 
 def _load_club_settings(*, with_astra: bool, teams: int) -> IndependentClubSettings:
-    base_raw = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))["jobs"][
-        "job_independent_review_club"
-    ]["settings"]
-    if with_astra:
-        hybrid_raw = tomllib.loads(
-            (REPO_ROOT / "profiles" / "copilot-prod-hybrid.toml").read_text(encoding="utf-8")
-        )["jobs"]["job_independent_review_club"]["settings"]
-        merged_raw = {
-            **base_raw,
-            **hybrid_raw,
-            "coordination": {**base_raw.get("coordination", {}), **hybrid_raw.get("coordination", {})},
-            "concurrency": {**base_raw.get("concurrency", {}), **hybrid_raw.get("concurrency", {})},
-            "models": {**base_raw.get("models", {}), **hybrid_raw.get("models", {})},
-            "roles": {**base_raw.get("roles", {}), **hybrid_raw.get("roles", {})},
-            "budgets": {**base_raw.get("budgets", {}), **hybrid_raw.get("budgets", {})},
-            "deadlines": {**base_raw.get("deadlines", {}), **hybrid_raw.get("deadlines", {})},
-        }
-    else:
-        merged_raw = dict(base_raw)
-    parsed = parse_independent_club_settings(merged_raw)
+    raw = profile_settings(REPO_ROOT, "copilot-prod-hybrid" if with_astra else "dev", "job_independent_review_club")
+    parsed = parse_independent_club_settings(raw)
     return replace(
         parsed,
         teams=teams,
@@ -834,6 +816,7 @@ def test_open_team_post_followup_consumes_cross_team_answer_and_rejects_sast_lea
         run_id=run_root.name,
         attempt_id="attempt_0001",
         club_deadline_seconds=settings.club_deadline_seconds,
+        stage_stall_seconds=settings.stage_stall_seconds,
         worker_assignment_timeout_seconds=settings.worker_assignment_timeout_seconds,
     ) as store:
         mgr_holder: list[ClubManager] = []

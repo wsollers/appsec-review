@@ -309,6 +309,18 @@ start_model_calls = 12           # calls per model at the start of a job
 host_memory_floor_mb = 4096      # available memory of the machine that new work never uses
 memory_reserve_mb = 1024         # kept free on top of that, and inside the container's own limit
 
+# Shared time limits in seconds; a profile may override them in its own [timeouts]. A job setting takes one by
+# name, for example timeout_seconds = "detailed_model"; a number there overrides it for that setting alone.
+# The analysis jobs still state their own numbers. docs/operations/job-tuning.md says when to change which.
+[timeouts]
+quick_model_seconds = 900        # one model call of a short task: triage, challenge, a patch, a test
+detailed_model_seconds = 1800    # one model call that hunts, verifies or plans
+lookup_seconds = 60              # one query of the code index
+quick_tool_seconds = 300         # one compiler, kernel or debug-symbol command
+long_tool_seconds = 1800         # one report rendering or export
+network_seconds = 60             # one request to another host that is not a model call
+stage_stall_seconds = 7200       # a review stage ends when none of its work has finished for this long
+
 # A request that a Copilot model refuses goes unchanged to these models, one call each, in this
 # order, until one answers. The model that refused is skipped. An empty list switches this off,
 # for example to compare models. Other providers and other errors are not affected.
@@ -3181,8 +3193,8 @@ workers = 2
 # Independent Review Club (docs/architecture/independent-review-club.md): autonomous, SAST-blind
 # code-dissection review cohort. Non-Copilot base and prod profiles run 2 teams (9 logical
 # participants including deterministic manager); Copilot profiles explicitly override teams = 4 (17
-# logical participants). Wall-clock deadline is 1800s across the club; worker assignments clip to
-# min(900s, remaining club time).
+# logical participants). The club has no limit on its total time: it ends when nothing has finished for
+# stage_stall_seconds. A club_deadline_seconds above 0 adds a cap on the total.
 [jobs.job_independent_review_club]
 name = "independent_review_club"
 workers = 1
@@ -3199,8 +3211,9 @@ blue_per_team = 1
 managers_per_club = 1
 
 [jobs.job_independent_review_club.settings.deadlines]
-club_deadline_seconds = 1800
-worker_assignment_timeout_seconds = 900
+club_deadline_seconds = 0     # 0: no limit on the total time, only the stall limit
+stage_stall_seconds = "stage_stall"
+worker_assignment_timeout_seconds = 1200     # one assignment is several model calls
 
 [jobs.job_independent_review_club.settings.concurrency]
 max_concurrent_inflight_calls = 4
@@ -3220,7 +3233,7 @@ max_input_tokens = 128000
 max_output_tokens = 32000
 max_queries = 40
 max_turns = 6
-timeout_seconds = 900
+timeout_seconds = "quick_model"
 thinking_min_output_tokens = 4096
 
 [jobs.job_independent_review_club.settings.budgets]
@@ -3412,7 +3425,8 @@ max_model_turns = 12000
 max_input_tokens = 480000000
 max_output_tokens = 48000000
 max_retrieval_queries = 40000
-timeout_seconds = 28800
+timeout_seconds = 0           # 0: no limit on the total time, only the stall limit
+stage_stall_seconds = "stage_stall"
 min_requests_per_turn = 1
 max_requests_per_turn = 32
 max_window_lines = 240
@@ -3434,7 +3448,7 @@ max_input_tokens = 128000
 max_output_tokens = 32000
 max_queries = 40
 max_turns = 4                 # review protocol v3 D11: a cell goes final by its fourth turn
-timeout_seconds = 600
+timeout_seconds = "detailed_model"
 thinking_min_output_tokens = 4096
 
 # Lead severity triage (settings.triage): one short, tool-free turn per batch of 20 leads. The same provider and
@@ -3448,7 +3462,7 @@ max_input_tokens = 64000
 max_output_tokens = 16000
 max_queries = 0
 max_turns = 1
-timeout_seconds = 600
+timeout_seconds = "quick_model"
 thinking_min_output_tokens = 4096
 
 # Independent verification on a second model (T-5055, owner decision 2026-11-16). With every role on one model,
@@ -3465,7 +3479,7 @@ max_input_tokens = 128000
 max_output_tokens = 32000
 max_queries = 40
 max_turns = 4
-timeout_seconds = 600
+timeout_seconds = "detailed_model"
 thinking_min_output_tokens = 4096
 
 # Hunting campaign planner (settings.hunting, T-5030): one tool-free turn plus one repair turn over the bounded
@@ -3479,7 +3493,7 @@ max_input_tokens = 128000
 max_output_tokens = 32000
 max_queries = 0
 max_turns = 2
-timeout_seconds = 900
+timeout_seconds = "detailed_model"
 thinking_min_output_tokens = 4096
 
 [jobs.job_inference_security_review.settings.roles.independent_verifier]
@@ -3849,7 +3863,7 @@ max_document_bytes = 33554432
 max_manifest_bytes = 134217728
 max_action_bytes = 8192
 max_identifier_bytes = 2048
-timeout_seconds = 1800
+timeout_seconds = "long_tool"
 
 [jobs.job_openvex_export.steps.load]
 workers = 1
@@ -3898,7 +3912,7 @@ max_input_tokens = 32000
 max_output_tokens = 8000
 max_queries = 8
 max_turns = 6
-timeout_seconds = 600
+timeout_seconds = "quick_model"
 
 [jobs.job_poc_generation.settings.roles.poc_writer]
 model_profile = "default"
@@ -3979,7 +3993,7 @@ control = ["abort", "exit", "_exit", "_Exit", "quick_exit", "atexit", "at_quick_
 # project's compile command is not replayed on it; every validated candidate is published as artifact_generated
 # with that reason. Initial operation: proof-of-trigger text and validation first, compilation later.
 compile_check = true
-command_timeout_seconds = 300
+command_timeout_seconds = "quick_tool"
 output_bytes = 8388608
 workspace_file_limit = 20000
 workspace_bytes_limit = 1073741824
@@ -4044,7 +4058,7 @@ workers = 1
 [jobs.job_source_only_judgment.settings]
 enabled = true
 parallel_findings = 8
-finding_timeout_seconds = 2400
+finding_timeout_seconds = 0   # 0: no total limit for a finding, only the limit of each call
 max_requests_per_turn = 8
 max_window_lines = 240
 max_search_matches = 60
@@ -4058,7 +4072,7 @@ max_input_tokens = 200000
 max_output_tokens = 32768
 max_queries = 64
 max_turns = 16
-timeout_seconds = 600
+timeout_seconds = "quick_model"
 
 [jobs.job_source_only_judgment.settings.retry]
 max_attempts = 2
@@ -4097,7 +4111,7 @@ memory_swap = "4g"
 lean_num_threads = 2
 lean_memory_mb = 3072
 lean_max_heartbeats = 200000
-command_timeout_seconds = 180
+command_timeout_seconds = "quick_tool"
 require_leanchecker = true
 enable_model_formulation = true
 
@@ -4109,7 +4123,7 @@ max_input_tokens = 128000
 max_output_tokens = 16384
 max_queries = 0
 max_turns = 2
-timeout_seconds = 240
+timeout_seconds = "quick_model"
 thinking_min_output_tokens = 2048
 
 [jobs.job_lean_finding_verification.settings.retry]
@@ -4171,7 +4185,7 @@ max_input_tokens = 64000
 max_output_tokens = 32000
 max_turns = 6
 max_queries = 4
-timeout_seconds = 600
+timeout_seconds = "quick_model"
 
 [jobs.job_remediation_planning.steps.load]
 workers = 1
@@ -4192,7 +4206,7 @@ workers = 1
 [jobs.job_remediation_validation.settings]
 enabled = true
 adapters = ["native_syntax"]
-command_timeout_seconds = 120
+command_timeout_seconds = "quick_tool"
 output_bytes = 65536
 
 [jobs.job_remediation_validation.settings.bounds]
@@ -4221,7 +4235,7 @@ max_input_tokens = 64000
 max_output_tokens = 8000
 max_turns = 2
 max_queries = 0
-timeout_seconds = 600
+timeout_seconds = "quick_model"
 
 [jobs.job_remediation_validation.steps.load]
 workers = 1
@@ -4253,7 +4267,7 @@ max_text_chars = 1800
 max_code_lines = 40
 max_code_chars = 4000
 image_tag = "appsec-review/tool-report-latex:1.0.0"
-render_timeout_seconds = 600
+render_timeout_seconds = "long_tool"
 
 [jobs.job_dossier_publication.steps.load]
 workers = 1
@@ -4286,7 +4300,7 @@ markdown_evidence_ids = 8
 markdown_gap_ids = 16
 render_pdf = true
 image_tag = "appsec-review/tool-report-latex:1.0.0"
-render_timeout_seconds = 600
+render_timeout_seconds = "long_tool"
 max_pdf_bytes = 67108864
 
 [jobs.job_final_report_publication.steps.load]
@@ -4318,7 +4332,7 @@ max_fanout_nodes = 12
 max_cfg_nodes = 14
 render_pdf = true
 image_tag = "appsec-review/tool-report-latex:1.0.0"
-render_timeout_seconds = 600
+render_timeout_seconds = "long_tool"
 max_pdf_bytes = 67108864
 
 [jobs.job_detailed_finding_report.steps.load]

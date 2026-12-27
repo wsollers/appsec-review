@@ -9,7 +9,6 @@ from pathlib import Path
 import runpy
 from types import SimpleNamespace
 from typing import Any, Mapping
-import tomllib
 
 import pytest
 
@@ -110,6 +109,7 @@ from appsec_review.runtime import Job, JobRunner, TargetAccess, Unit, oom_guard
 from appsec_review.runtime.oom_guard import FaultRecord, GuardedExecutionOutcome, sample_memory_telemetry
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from appsec_review.storage.validation_snapshot import SNAPSHOT_SCHEMA
+from tests.config_support import toml_document
 from tests.host_pins_support import fixture_bindings, fixture_preinstalled
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -562,7 +562,7 @@ def test_worker_pool_exits_before_finalize_and_seal_reuses_terminal_obligations(
         lambda coord, ps, handle: events.append(f"discover:{ps.work.package_id}"),
     )
 
-    raw_toml = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw_toml = toml_document(REPO_ROOT / "appsec-review.toml")
     settings = parse_inference_review_settings(raw_toml["jobs"]["job_inference_security_review"]["settings"])
     sem = CrossLaneTeamSemaphore.for_run(tmp_path / "run", 3, attempt_root=tmp_path / "att", poll_seconds=0.01)
     pkg_doc = {
@@ -708,7 +708,7 @@ def test_spool_requeues_orphans_and_writes_lane_completed_on_failure(
     assert requeue_orphaned_claimed_tickets(reopened) == 0
 
     # Verify _run_lane_scoped writes lane_<lane>_completed.json in finally even on degraded crash.
-    raw_toml = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw_toml = toml_document(REPO_ROOT / "appsec-review.toml")
     settings = parse_inference_review_settings(raw_toml["jobs"]["job_inference_security_review"]["settings"])
     att_root = tmp_path / "attempt_0001"
     signal_dir = att_root / "lanes"

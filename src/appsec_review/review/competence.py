@@ -152,7 +152,7 @@ def run_competence_case(
         if not budget.cell_launch_allowed():
             raise CellBudgetExceeded(f"job budget exhausted ({budget.usage_exhausted()})")
         remaining = min(deadline - time.monotonic(),
-                        settings.budgets.timeout_seconds - (budget.clock() - budget.snapshot().started_at))
+                        budget.remaining_seconds())
         estimate = (len(json.dumps(asdict(request))) + 3) // 4
         if remaining < 1 or estimate > profile.max_input_tokens:
             raise CellBudgetExceeded("request input or time budget")

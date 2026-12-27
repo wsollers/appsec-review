@@ -13,6 +13,8 @@ from dataclasses import dataclass
 import re
 from typing import Any, Protocol
 
+from appsec_review.config.timeouts import TimeoutSettings
+
 from .policy import ENTRY_NAMES, Violation
 from .settings import (
     Bounds,
@@ -147,7 +149,7 @@ def default_writer_settings() -> PocGenerationSettings:
                 max_output_tokens=8000,
                 max_queries=8,
                 max_turns=6,
-                timeout_seconds=600,
+                timeout_seconds=TimeoutSettings().quick_model_seconds,
             ),
         },
         writer_profile="default",
@@ -183,7 +185,7 @@ def default_writer_settings() -> PocGenerationSettings:
         ),
         build=BuildSettings(
             compile_check=False,
-            command_timeout_seconds=60,
+            command_timeout_seconds=TimeoutSettings().quick_tool_seconds,
             output_bytes=65536,
             workspace_file_limit=10000,
             workspace_bytes_limit=104857600,

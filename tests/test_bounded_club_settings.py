@@ -1,6 +1,5 @@
 from dataclasses import FrozenInstanceError
 from pathlib import Path
-import tomllib
 
 import pytest
 
@@ -10,6 +9,7 @@ from appsec_review.config.inference_review import (
 )
 from appsec_review.config.loader import overlay_capacity_keys, profile_override_keys
 from appsec_review.review.bounded_club_settings import MAX_ANCHORS, MAX_NOMINATIONS, MAX_QUESTIONS, parse_club_register
+from tests.config_support import toml_document
 
 
 OP = "asr:symbol:" + "1" * 64
@@ -65,9 +65,7 @@ def test_freezes_ordered_questions_and_every_original_nomination_before_capping(
 
 
 def test_owner_register_round_trips_only_when_present_and_participates_in_semantics():
-    source = Path(__file__).parents[1] / "appsec-review.toml"
-    with source.open("rb") as stream:
-        raw = tomllib.load(stream)["jobs"][JOB_ID]["settings"]
+    raw = toml_document(Path(__file__).parents[1] / "appsec-review.toml")["jobs"][JOB_ID]["settings"]
     previous = parse_frozen_inference_review_settings(raw)
     assert previous.bounded_club is None
     assert "bounded_club" not in previous.as_document()

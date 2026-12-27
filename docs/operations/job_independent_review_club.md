@@ -43,10 +43,10 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `board` | `board.assemble_board` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L460) |
-| `club` | `club.run_teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L487) |
-| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L569) |
-| `publication` | `publication.publish_ledger_and_timeline` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L553) |
+| `board` | `board.assemble_board` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L461) |
+| `club` | `club.run_teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L488) |
+| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L570) |
+| `publication` | `publication.publish_ledger_and_timeline` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_independent_review_club/job.py#L554) |
 
 ### Accepted input declarations
 
@@ -174,7 +174,7 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
       "provider": "claude-cli",
       "reasoning": "high",
       "thinking_min_output_tokens": 4096,
-      "timeout_seconds": 900
+      "timeout_seconds": "quick_model"
     }
   },
   "teams": 2
@@ -686,7 +686,9 @@ Source: [job handler](../../src/appsec_review/jobs/job_independent_review_club/j
      examples, and a gap counts the others.
    - **Skipped files.** Pure data tables and long static text without code are not reviewed. The board
      lists each of them with its number of lines and the reason (`skipped_sources`), and a gap names it.
-     A file with a function or a direct graph fact is never skipped.
+     A file with a function or a direct graph fact is never skipped. Code and build files that the source
+     policy leaves out (vendored, test, generated and other sources that aren't first party) are listed
+     with their `disposition`, and one gap per disposition states how many they are.
 4. Write `dissection-board.json` (`appsec-review/independent-club-board/1`) under
    `out/club_board_and_coverage/` with scope IDs, file manifests, source SHA-256 digests, and
    coverage dispositions. Zero eligible first-party areas yields `NOT_APPLICABLE`.

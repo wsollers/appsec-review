@@ -5,7 +5,6 @@ from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
-import tomllib
 from types import SimpleNamespace
 from typing import Any, Mapping
 
@@ -56,6 +55,7 @@ from appsec_review.review.models import CellStatus, Lane, Predicate, Role, Secur
 from appsec_review.review.scope import AcceptedScope, SourceFile
 from appsec_review.runtime.artifacts import flip_current_symlink, write_instance_status
 from appsec_review.storage import atomic_bytes, atomic_json, file_sha256
+from tests.config_support import toml_document
 from tests.test_retrieval_code_graph import RUN_ID as GRAPH_RUN_ID, SCOPE as GRAPH_SCOPE, build_graph_run
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -492,7 +492,7 @@ def _build_club_bridge_fixture(
         freshness={},
         gaps=(),
     )
-    raw_toml = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw_toml = toml_document(REPO_ROOT / "appsec-review.toml")
     base_settings = parse_inference_review_settings(raw_toml["jobs"]["job_inference_security_review"]["settings"])
     verifier_role = replace(base_settings.roles[Role.INDEPENDENT_VERIFIER], workers=1)
     settings = replace(
@@ -690,7 +690,7 @@ def test_bind_cell_core_and_cell_executor_clamp_query_code_graph_depth_above_gra
 def test_chains_cell_clamps_capability_max_depth_to_executable_graph_bound(tmp_path: Path) -> None:
     runs, ids = build_graph_run(tmp_path)
     core = RetrievalCore(runs, GRAPH_RUN_ID, graph_settings=GraphSettings(max_call_depth=3))
-    raw_toml = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw_toml = toml_document(REPO_ROOT / "appsec-review.toml")
     settings = parse_inference_review_settings(raw_toml["jobs"]["job_inference_security_review"]["settings"])
     settings_wide = replace(settings, packages=replace(settings.packages, max_depth=8))
     ctx = SimpleNamespace(
