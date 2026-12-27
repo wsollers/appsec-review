@@ -27,21 +27,27 @@ DATABASE_WORDS = frozenset({
     "database", "db", "dbh", "jdbc", "mysql", "mysqli", "odbc", "oracle", "pdo", "pgsql", "postgres", "postgresql",
     "pqxx", "psql", "soci", "sql", "sqlite", "sqlite3"})
 _STATEMENT_WORDS = frozenset({"statement", "stmt"})
-_WORD = re.compile(r"[A-Z]+(?![a-z])\d*|[A-Z]?[a-z]+\d*|\d+")
+# A string literal that begins like a statement.
+SQL_TEXT = re.compile(
+    r"\s*(?:L|u8|u|U)?(?:R\"[^(\"]*\(|\")\s*(?:SELECT\b|WITH\s|INSERT\s+(?:\w+\s+)*INTO\b|REPLACE\s+INTO\b|DELETE\s+FROM\b"
+    r"|UPDATE\s+\S+\s+SET\b|(?:CREATE|ALTER|DROP|TRUNCATE)\s+(?:\w+\s+)*(?:TABLE|INDEX|VIEW|TRIGGER)\b"
+    r"|BEGIN\b|COMMIT\b|ROLLBACK\b|PRAGMA\s)", re.IGNORECASE)
+WORD = re.compile(r"[A-Z]+(?![a-z])\d*|[A-Z]?[a-z]+\d*|\d+")
+_GROUPS = re.compile(r"<[^<>]*>|\([^()]*\)")
 
 
 def call_receiver(callee: str) -> tuple[str, ...]:
     """The last object the method is called on, with the scopes it is written with."""
-    parts = re.split(r"\.|->", re.sub(r"<[^<>]*>|\([^()]*\)", "", callee))
+    parts = re.split(r"\.|->", _GROUPS.sub("", callee))
     return tuple(scope for scope in (parts[-2].split("::") if len(parts) > 1 else parts[-1].split("::")[:-1]) if scope)
 
 
 def call_name(callee: str) -> str:
-    return re.split(r"\.|->|::", callee)[-1]
+    return re.split(r"\.|->|::", _GROUPS.sub("", callee))[-1]
 
 
 def receiver_words(callee: str) -> frozenset[str]:
-    return frozenset(word.lower() for scope in call_receiver(callee) for word in _WORD.findall(scope))
+    return frozenset(word.lower() for scope in call_receiver(callee) for word in WORD.findall(scope))
 
 
 def names_database(words: frozenset[str]) -> bool:
@@ -51,6 +57,8 @@ def names_database(words: frozenset[str]) -> bool:
 def is_sql_execution(callee: str) -> bool:
     """Whether a C or C++ call executes or prepares an SQL text."""
     name, member = call_name(callee), "." in callee or "->" in callee
+    if name.lower() not in SQL_CALL_NAMES:
+        return False
     if not member and name in SQL_FUNCTIONS or member and name in SQL_METHODS:
         return True
     words = receiver_words(callee)

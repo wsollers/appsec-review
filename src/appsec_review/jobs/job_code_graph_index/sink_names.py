@@ -10,55 +10,41 @@ from collections.abc import Callable
 import re
 
 from appsec_review.process_launch import WINDOWS_PROCESS_LAUNCHES
+from appsec_review.sql_execution import (
+    DATABASE_WORDS, WORD, call_name, call_receiver, is_sql_execution, names_database, receiver_words,
+)
 
 _SCRIPTS = frozenset({"javascript", "php", "python", "ruby"})
-_DATABASE = frozenset({
-    "database", "db", "dbh", "jdbc", "mysql", "mysqli", "odbc", "oracle", "pdo", "pgsql", "postgres", "postgresql",
-    "pqxx", "psql", "soci", "sql", "sqlite", "sqlite3"})
-# Of these, C and C++ programs have many that are no part of a database.
-_DATABASE_HANDLE = _DATABASE | {"conn", "connection", "cur", "cursor", "statement", "stmt"}
-_WORD = re.compile(r"[A-Z]+(?![a-z])\d*|[A-Z]?[a-z]+\d*|\d+")
+# C and C++ programs have many of these that are no part of a database.
+_DATABASE_HANDLE = DATABASE_WORDS | {"conn", "connection", "cur", "cursor", "statement", "stmt"}
 _HTTP_CLIENT = re.compile(r"(?:^|_)(?:https?|ssl)_?client_?$|^httplib$|(?:^|_)Https?Client$", re.IGNORECASE)
 
 
-def _receiver(callee: str) -> tuple[str, ...]:
-    """The last object the method is called on, with the scopes it is written with."""
-    parts = re.split(r"\.|->", re.sub(r"<[^<>]*>|\([^()]*\)", "", callee))
-    return (*(scope for scope in parts[-2].split("::") if scope),) if len(parts) > 1 else tuple(
-        scope for scope in parts[-1].split("::")[:-1] if scope)
-
-
-def _last(callee: str) -> str:
-    return re.split(r"\.|->|::", callee)[-1]
-
-
 def _is_database(callee: str, language: str) -> bool:
-    words = {word.lower() for scope in _receiver(callee) for word in _WORD.findall(scope)}
-    if any(word.startswith("sql") for word in words):
-        return True
-    if language == "cpp" and _last(callee) == "execute" and not words.isdisjoint({"statement", "stmt"}):
-        return True  # The database libraries write it in lower case.
-    return not words.isdisjoint(_DATABASE if language == "cpp" else _DATABASE_HANDLE | (
-        {"session", "engine"} if language == "python" else set()))
+    if language == "cpp":
+        return is_sql_execution(callee)
+    words = receiver_words(callee)
+    return names_database(words) or not words.isdisjoint(
+        _DATABASE_HANDLE | ({"session", "engine"} if language == "python" else set()))
 
 
 def _is_database_method(callee: str, language: str) -> bool:
-    return language == "java" or language == "cpp" and ("." in callee or "->" in callee)
+    return language == "java" or language == "cpp" and is_sql_execution(callee)
 
 
 def _is_process(callee: str, language: str) -> bool:
     if language == "cpp":
-        return "QProcess" in _receiver(callee)
-    words = [word.lower() for scope in _receiver(callee)[-1:] for word in _WORD.findall(scope)]
+        return "QProcess" in call_receiver(callee)
+    words = [word.lower() for scope in call_receiver(callee)[-1:] for word in WORD.findall(scope)]
     return words[-1:] in (["process"], ["proc"]) or words[-2:] == ["process", "builder"]
 
 
 def _is_http_client(callee: str, _language: str) -> bool:
-    return any(_HTTP_CLIENT.search(scope) for scope in _receiver(callee))
+    return any(_HTTP_CLIENT.search(scope) for scope in call_receiver(callee))
 
 
 def _is_c_function(callee: str, language: str) -> bool:
-    return language != "cpp" or "." not in callee and "->" not in callee and _receiver(callee) in ((), ("std",))
+    return language != "cpp" or "." not in callee and "->" not in callee and call_receiver(callee) in ((), ("std",))
 
 
 def _in(*languages: str) -> Callable[[str, str], bool]:
@@ -67,7 +53,7 @@ def _in(*languages: str) -> Callable[[str, str], bool]:
 
 def _is_global(callee: str, language: str) -> bool:
     return (language in {"", "javascript"}
-            and not set(_receiver(callee)) - {"globalThis", "self", "window"} and "." not in callee[:1])
+            and not set(call_receiver(callee)) - {"globalThis", "self", "window"} and "." not in callee[:1])
 
 
 def _names(names: str, flags: int = 0) -> re.Pattern[str]:
@@ -106,7 +92,7 @@ _CERTAIN: tuple[tuple[str, re.Pattern[str]], ...] = (
 # These need the evidence that the second value looks for.
 _WITH_EVIDENCE: tuple[tuple[str, re.Pattern[str], Callable[[str, str], bool]], ...] = (
     ("command_injection", _names("system|popen|execv|execve|execvp|execvpe|execl|execle|execlp", re.IGNORECASE),
-     lambda callee, language: _is_c_function(callee, language) and (language == "php" or _last(callee).islower())),
+     lambda callee, language: _is_c_function(callee, language) and (language == "php" or call_name(callee).islower())),
     ("command_injection", _names("|".join(sorted(WINDOWS_PROCESS_LAUNCHES))), _is_c_function),
     ("command_injection", _names("start", re.IGNORECASE), _is_process),
     ("command_injection", _names("Command::new", re.IGNORECASE), _in("rust")),
@@ -140,7 +126,7 @@ def sink_by_name(callee: str, language: str) -> tuple[str | None, bool]:
             if evidence(callee, language):
                 return sink_class, False
             named = True
-    if _QUERY.search(callee) and "db" in {word.lower() for scope in _receiver(callee) for word in _WORD.findall(scope)}:
+    if _QUERY.search(callee) and "db" in receiver_words(callee):
         return "sql_injection", False
     return None, named
 

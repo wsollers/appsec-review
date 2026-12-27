@@ -23,9 +23,7 @@ import re
 from typing import Mapping, Sequence
 
 from appsec_review.process_launch import PROCESS_LAUNCHES
-from appsec_review.sql_execution import (
-    SQL_CALL_NAMES, is_sql_execution, query_position,
-)
+from appsec_review.sql_execution import SQL_CALL_NAMES, SQL_TEXT, is_sql_execution, query_position
 
 
 LANGUAGE = "c-cpp"
@@ -110,10 +108,6 @@ _STREAM_STDERR = re.compile(r"\b(?:std\s*::\s*)?(?:cerr|clog)\b")
 _SQL_CALL = re.compile(r"\b(" + "|".join(sorted(SQL_CALL_NAMES)) + r")\s*(?:<[^<>(){};]*>\s*)?\(",
                        re.IGNORECASE)
 _WHOLE_LITERAL = re.compile(r"\s*(?:(?:L|u8|u|U)?R?\"[^\"]*\"\s*)+")
-_SQL_TEXT = re.compile(
-    r"\s*(?:L|u8|u|U)?(?:R\"[^(\"]*\(|\")\s*(?:SELECT\b|WITH\s|INSERT\s+(?:\w+\s+)*INTO\b|REPLACE\s+INTO\b|DELETE\s+FROM\b"
-    r"|UPDATE\s+\S+\s+SET\b|(?:CREATE|ALTER|DROP|TRUNCATE)\s+(?:\w+\s+)*(?:TABLE|INDEX|VIEW|TRIGGER)\b"
-    r"|BEGIN\b|COMMIT\b|ROLLBACK\b|PRAGMA\s)", re.IGNORECASE)
 _BUILD_CALLS = (r"(?:v?s[nw]*printf(?:_s)?|(?:str|wcs)n?(?:cat|cpy)(?:_s)?|strl(?:cat|cpy)|format_to(?:_n)?"
                 r"|mem(?:cpy|move))")
 
@@ -466,7 +460,7 @@ def _constant_query(raw: str, body: str, callee: str, arguments: Sequence[tuple[
         position = None
     if position is None:
         start, end = arguments[-1]
-        return bool(_WHOLE_LITERAL.fullmatch(body[start:end]) and _SQL_TEXT.match(raw[start:end].lstrip()))
+        return bool(_WHOLE_LITERAL.fullmatch(body[start:end]) and SQL_TEXT.match(raw[start:end].lstrip()))
     if len(arguments) <= position:
         return False
     start, end = arguments[position]

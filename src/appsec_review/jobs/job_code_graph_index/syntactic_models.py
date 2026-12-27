@@ -57,6 +57,7 @@ from appsec_review.retrieval.model import (
     canonical_json,
 )
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
+from appsec_review.sql_execution import SQL_TEXT, is_sql_execution, query_position
 
 SYNTACTIC_MODELS_RULE = "graph-syntactic-models/1"
 METHOD_SYNTACTIC_MODEL = "tree-sitter-model-exact"
@@ -176,11 +177,6 @@ _CPP_MEMORY_SINKS: Mapping[str, tuple[int, str, str, tuple[int, ...]]] = {
     "bcopy": (2, "CWE-805", "cpp.sink.api.bcopy", (0, 2)),
 }
 
-_CPP_SQL_FUNCTIONS = frozenset({
-    "sqlite3_exec", "sqlite3_prepare", "sqlite3_prepare_v2", "PQexec", "mysql_query", "mysql_real_query",
-    "mysql_stmt_prepare", "SQLExecDirect", "SQLExecDirectA", "SQLExecDirectW", "SQLPrepare", "SQLPrepareA", "SQLPrepareW",
-})
-_CPP_SQL_METHODS = frozenset({"executeQuery", "executeUpdate", "prepareStatement", "prepareCall"})
 _CPP_EXEC_SINKS: Mapping[str, tuple[int, str]] = {
     name: (position, f"cpp.sink.api.{launch_family(name)}") for name, position in PROCESS_LAUNCHES.items()
 }
@@ -1659,11 +1655,19 @@ def _extract_cpp_file(
             tvars = tuple(dict.fromkeys(v for s_i, e_i in call.args for v in _idents_in_range(tokens, s_i, e_i)))
             return (SinkClass.COMMAND_EXECUTION, "CWE-78", fn, rule_id, chosen_idx, op_s, op_e, tvars)
 
-        if call.args and fn in (_CPP_SQL_METHODS if call.is_member else _CPP_SQL_FUNCTIONS):
-            sql_idx = 1 if len(call.args) >= 2 and not call.is_member else 0
-            a_s, a_e = call.args[sql_idx]
-            op_s, op_e = (tokens[a_s].start_byte, tokens[a_e - 1].end_byte) if a_s < a_e else (call.start_byte, call.end_byte)
-            tvars = tuple(dict.fromkeys(_idents_in_range(tokens, a_s, a_e)))
+        if is_sql_execution(call.qualified_callee):
+            sql_idx = query_position(call.qualified_callee)
+            if sql_idx is None:  # A helper shows its query only if the call contains the text.
+                sql_idx = next((index for index, (a_s, a_e) in enumerate(call.args)
+                                if a_s < a_e and SQL_TEXT.match(tokens[a_s].text)), None)
+            elif call.args:
+                sql_idx = min(sql_idx, len(call.args) - 1)
+            else:  # A prepared statement was given its text before.
+                sql_idx = None
+            chosen = call.args if sql_idx is None else call.args[sql_idx:sql_idx + 1]
+            op_s, op_e = ((tokens[chosen[0][0]].start_byte, tokens[chosen[-1][1] - 1].end_byte)
+                          if chosen and chosen[0][0] < chosen[-1][1] else (call.start_byte, call.end_byte))
+            tvars = tuple(dict.fromkeys(v for a_s, a_e in chosen for v in _idents_in_range(tokens, a_s, a_e)))
             return (SinkClass.SQL_QUERY, "CWE-89", fn, f"cpp.sink.sql.{fn}", sql_idx, op_s, op_e, tvars)
 
         if not call.is_member and fn in {"malloc", "realloc", "alloca", "calloc"} and call.args:
