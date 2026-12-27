@@ -1514,11 +1514,19 @@ def _no_claim_infer(req: ReviewModelRequest, *, selected_area: str) -> ModelResu
     return ModelResult(proposal=json.loads(raw), input_tokens=40, output_tokens=20, raw_response=raw)
 
 
-def _run_board(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, areas: int, max_model_turns: int | None = None):
+def _run_board(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, areas: int, max_model_turns: int | None = None,
+               teams: int | str = 1, call_seconds: float = 0.0):
     import appsec_review.review.cells as cells_mod
 
     monkeypatch.setattr(cells_mod.time, "sleep", lambda _s: None)
-    settings = replace(_base_settings(teams=1, max_reanalysis_bounces=0), max_areas_per_run="all")
+    settings = replace(_base_settings(teams=1, max_reanalysis_bounces=0), max_areas_per_run="all", teams=teams)
+    if teams == "auto":
+        settings = replace(settings, max_concurrent_inflight_calls="auto")
+
+    def infer(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
+        threading.Event().wait(call_seconds)
+        return _no_claim_infer(req, selected_area="area:not-on-the-board")
+
     if max_model_turns is not None:
         settings = replace(settings, budgets=replace(settings.budgets, max_model_turns=max_model_turns))
     run_root = tmp_path / "runs" / "2026-12-26-9101"
@@ -1537,9 +1545,33 @@ def _run_board(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, areas: int, m
         settings=settings,
         scope=scope,
         core=core,
-        infer=lambda req, *, timeout_seconds: _no_claim_infer(req, selected_area="area:not-on-the-board"),
+        infer=infer,
         retry_backoff_seconds=(),
     ).run()
+
+
+@pytest.mark.parametrize(("areas", "first", "later", "teams"), [(6, 2, 4, (3, 4)), (2, 9, 9, (2,))],
+                         ids=["grows", "never-more-than-areas"])
+def test_club_teams_follow_the_dispatcher(tmp_path, monkeypatch, areas, first, later, teams) -> None:
+    from appsec_review.jobs.job_independent_review_club import manager
+
+    asked: list[int] = []
+
+    def slots(live: int, waiting: int) -> int:
+        asked.append(live)
+        return first if len(asked) == 1 else later
+
+    monkeypatch.setattr(manager, "model_slots", slots)
+    result = _run_board(tmp_path, monkeypatch, areas=areas, teams="auto", call_seconds=0.02)
+
+    work = result.board_document["work_accounting"]
+    assert (work["total"], work["done"], work["failed"], work["waiting"]) == (areas, areas, 0, 0)
+    assert result.accounting.teams_configured in teams
+    configured = result.accounting.teams_configured
+    assert result.accounting.logical_participants_total == _base_settings(
+        teams=1, max_reanalysis_bounces=0).participants_for(configured)
+    assert result.metrics_document["teams_configured"] == result.accounting.teams_configured
+    assert result.accounting.max_concurrent_inflight_observed >= 2
 
 
 def test_club_reviews_every_area_when_the_lead_never_selects_a_free_one(tmp_path, monkeypatch) -> None:

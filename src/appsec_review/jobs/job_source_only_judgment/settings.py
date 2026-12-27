@@ -7,6 +7,7 @@ from dataclasses import dataclass, fields
 from types import MappingProxyType
 from typing import Any
 
+from appsec_review.config.limits import CountOrAuto, parse_count_or_auto
 from appsec_review.config.timeouts import TimeoutSettings
 
 JOB_ID = "job_source_only_judgment"
@@ -56,7 +57,7 @@ class JudgeModel:
 @dataclass(frozen=True, slots=True)
 class SourceOnlyJudgmentSettings:
     enabled: bool = True
-    parallel_findings: int = 8
+    parallel_findings: CountOrAuto = 8
     # Total time for one finding; 0 allows every call its full limit.
     finding_timeout_seconds: int = 0
     max_requests_per_turn: int = 8
@@ -79,16 +80,20 @@ class SourceOnlyJudgmentSettings:
     def from_mapping(cls, raw: Mapping[str, Any] | None) -> SourceOnlyJudgmentSettings:
         data = {key: value for key, value in dict(raw or {}).items()
                 if key != "response_remediation_attempts"}
-        limits = {"parallel_findings": 16, "finding_timeout_seconds": 14_400, "max_requests_per_turn": 32,
+        limits = {"finding_timeout_seconds": 14_400, "max_requests_per_turn": 32,
                   "max_window_lines": 1000, "max_search_matches": 500, "max_listed_files": 2000}
-        unknown = set(data) - {"enabled", "models", "retry", *limits}
+        unknown = set(data) - {"enabled", "models", "retry", "parallel_findings", *limits}
         if unknown:
             raise ValueError(f"jobs.{JOB_ID}.settings has unknown keys: {', '.join(sorted(unknown))}")
         enabled = data.get("enabled", True)
         if type(enabled) is not bool:
             raise ValueError(f"jobs.{JOB_ID}.settings.enabled must be true or false")
-        chosen = {name: _integer(data[name], name, int(name != "finding_timeout_seconds"), high)
-                  for name, high in limits.items() if name in data}
+        chosen: dict[str, Any] = {
+            name: _integer(data[name], name, int(name != "finding_timeout_seconds"), high)
+            for name, high in limits.items() if name in data}
+        if "parallel_findings" in data:
+            chosen["parallel_findings"] = parse_count_or_auto(
+                data["parallel_findings"], f"jobs.{JOB_ID}.settings.parallel_findings", high=16)
         retry = _table(data.get("retry", {}), "retry", {"max_attempts", "backoff_seconds"})
         backoff = retry.get("backoff_seconds", (5,))
         if not isinstance(backoff, (list, tuple)) or len(backoff) > 10:

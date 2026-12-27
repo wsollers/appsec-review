@@ -687,7 +687,7 @@ one line that the step was switched off for this run.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `true` | Whether findings are judged |
-| `parallel_findings` | `8` | Findings judged at the same time |
+| `parallel_findings` | `8` (`"auto"` in `copilot-dev`) | Findings judged at the same time. `"auto"` follows the [shared dispatcher](job-tuning.md#how-many-calls-and-workers-run-at-once) |
 | `finding_timeout_seconds` | `0` | Time for one finding, over all of its calls. 0 = no such limit; each call still has the [shared timeout](job-tuning.md#shared-timeouts) `quick_model` |
 | `max_requests_per_turn` | `8` | Source requests the agent may make in one turn |
 | `max_window_lines` | `240` | Lines one request can read |

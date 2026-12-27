@@ -750,8 +750,8 @@ The [handler](../../src/appsec_review/jobs/job_poc_generation/job.py) uses the t
    via `ctx.inputs(...)`, `ctx.read_json_inputs(...)`, `ctx.sqlite_inputs(...)`, and
    `ctx.dir_inputs(...)` from `jobs/<upstream>/*/current/out/<artifact>/`. Missing required
    candidate fields are rejected rather than treated as an empty candidate list.
-2. Order confirmed candidates before supported candidates, then by claim ID. Plan the bounded
-   prefix (`max_candidates`) and retain every omitted claim. Record resolved `job_language_build`
+2. Order confirmed candidates before supported candidates, then by claim ID. Plan all of
+   them, or the first `max_candidates` when that is a number, and retain every omitted claim. Record resolved `job_language_build`
    `BUILD_WORKSPACES` / receipt identity when available.
 3. Write the immutable `inputs.json` snapshot into the attempt step directory and retain
    candidate-bound and build-availability reasons.

@@ -23,6 +23,7 @@ from pathlib import Path
 import shutil
 from typing import Any, Callable, Mapping, Sequence
 
+from appsec_review.config.limits import limit_count
 from appsec_review.container_runtime import BuildContainerExecutor, BuildProfile
 from appsec_review.indexing.store import accepted_handoff
 from appsec_review.jobs.accepted_review import (
@@ -59,6 +60,7 @@ from appsec_review.lean.consumer import load_lean_verification_context
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.packages import load_unit_context, merge_unit_context
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.capacity import CapacityExecutor, model_slots
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_json, canonical_json
 
@@ -144,7 +146,6 @@ def _sha(value: Any) -> str:
     return hashlib.sha256(canonical_json(value)).hexdigest()
 
 
-DEFAULT_MAX_CANDIDATES = 96
 _STATE_RANK: Mapping[str, int] = {"confirmed": 0, "supported": 1}
 _SEVERITY_RANK: Mapping[str, int] = {
     "critical": 0,
@@ -332,7 +333,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
         omitted: list[str] = []
         language_sha = None
         ordered = _order(verified.candidates, verified.findings)
-        for candidate in ordered[:settings.max_candidates]:
+        admitted = limit_count(settings.max_candidates, len(ordered))
+        for candidate in ordered[:admitted]:
             finding = verified.findings[candidate.finding_package_id]
             planned.append({
                 "candidate": _candidate_record(candidate),
@@ -340,7 +342,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
                     "finding_package_id", "sha256", "path", "title", "label", "lane", "state",
                     "missing_predicates")},
                 "package": dict(verified.package_records.get(candidate.package_id) or {}) or None})
-        omitted = [item.claim_id for item in ordered[settings.max_candidates:]]
+        omitted = [item.claim_id for item in ordered[admitted:]]
         if omitted:
             gaps.append(f"{GAP_CANDIDATE_BOUND}: {len(omitted)} candidates were not attempted because "
                         f"max_candidates is {settings.max_candidates}")
@@ -455,7 +457,12 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
                            "receipt": reference, "guidance_bundle_sha256": guidance.sha256,
                            "model": receipt["model"]}
 
-        results = dict(_pool(settings, pending, one))
+        if len(pending) > 1 and settings.workers > 1:
+            # Writers only wait for the model, so the dispatcher decides how many run; workers sizes the compile checks.
+            with CapacityExecutor(model_slots, thread_name_prefix="poc-gen") as pool:
+                results = dict(pool.map(one, pending))
+        else:
+            results = dict(_pool(settings, pending, one))
         return {"artifact": _write_json(unit, "write.json", {"schema": "appsec-review/poc-generation-write/1",
                                                              "entries": results}),
                 "answered": sum(1 for item in results.values() if item["outcome"] == "answered"),

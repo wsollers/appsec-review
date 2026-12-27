@@ -15,6 +15,7 @@ model concurrency is the run-wide review-team semaphore. Ordinary failures becom
 """
 from __future__ import annotations
 
+from appsec_review.config.limits import AUTO, CountOrAuto
 from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.interchange import GapCode, ProducerStatus, bounded_gap_messages, producer_gap
 
@@ -124,6 +125,8 @@ from .schemas import SchemaSet, SCHEMA_DIRECTORY
 from .teams import (
     WARRANTS_SCHEMA,
     CrossLaneTeamSemaphore,
+    OpenTeamSemaphore,
+    team_semaphore_for_run,
     PackageWork,
     ReviewContext,
     lane_failure,
@@ -514,7 +517,7 @@ def review_context(*, run_root: Path, run_id: str, attempt_root: Path, repositor
     resolved_semaphore = (
         semaphore
         if semaphore is not None
-        else CrossLaneTeamSemaphore.for_run(
+        else team_semaphore_for_run(
             Path(run_root),
             settings.teams.review_teams,
             attempt_root=Path(attempt_root),
@@ -577,14 +580,16 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
     cross_lane_semaphores: dict[Path, CrossLaneTeamSemaphore] = {}
 
     def _attempt_cross_lane_semaphore(
-        run_root: Path, attempt_root: Path, review_teams: int
+        run_root: Path, attempt_root: Path, review_teams: CountOrAuto
     ) -> CrossLaneTeamSemaphore:
         attempt_key = Path(attempt_root).resolve()
         with cross_lane_sem_lock:
             sem = cross_lane_semaphores.get(attempt_key)
-            if sem is None or sem.base_slots != int(review_teams):
-                sem = CrossLaneTeamSemaphore.for_run(
-                    Path(run_root), int(review_teams), attempt_root=Path(attempt_root)
+            matches = (isinstance(sem, OpenTeamSemaphore) if review_teams == AUTO
+                       else sem is not None and sem.base_slots == review_teams)
+            if not matches:
+                sem = team_semaphore_for_run(
+                    Path(run_root), review_teams, attempt_root=Path(attempt_root)
                 )
                 cross_lane_semaphores[attempt_key] = sem
             return sem

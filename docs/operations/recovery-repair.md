@@ -63,7 +63,7 @@ fingerprint changes cause whole-job recomputation, never partial or fallback out
   answer moves the deadline in `club_board.sqlite3`; failed calls and retries do not. Once it has
   passed, the attempt stays ended. `deadlines.club_deadline_seconds` is an optional fixed cap (`0` = none).
   `worker_assignment_timeout_seconds` (`1200`s) is shortened to the time that is left.
-  `concurrency.max_concurrent_inflight_calls` is a
+  `concurrency.max_concurrent_inflight_calls` (a number or `"auto"`) is a
   capacity-only bound (stripped from `semantic_club_settings_sha256`), whereas `teams`,
   `deadlines`, `coordination`, `models`, `roles`, and `budgets` are semantic and apply only to
   new attempts.

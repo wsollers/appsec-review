@@ -226,6 +226,25 @@ identity or output, so a run can continue on another machine.
 memory limits and CodeQL settings fit a machine, run
 [`scripts/host-limits.sh`](operator-scripts.md#host-limits).
 
+### Pools for model calls
+
+These pool sizes accept `"auto"`, which means the dispatcher decides. `copilot-dev` uses it for all five.
+A number keeps a fixed pool of that size.
+
+| Setting | With `"auto"` |
+|---|---|
+| `job_inference_security_review` `settings.teams.review_teams` | Each lane starts a package whenever a call can be made and no claim is waiting for its judges. The team lock files are not used. |
+| `job_independent_review_club` `settings.teams` | The club starts with as many teams as there may be calls (at most one per area) and adds one whenever capacity is free and an area is waiting. |
+| `job_independent_review_club` `settings.concurrency.max_concurrent_inflight_calls` | The club has no call limit of its own. |
+| `job_source_only_judgment` `settings.parallel_findings` | Findings judged at once. |
+| `job_lean_finding_verification` `settings.formulation_workers` | Obligation writers running at once. `settings.workers` still limits the Lean containers. |
+
+PoC writers, remediation planning and the remediation reviewers always follow the dispatcher. Their
+`workers` settings limit only local work: compile checks, patch application and sandbox runs.
+
+`max_candidates` of PoC generation, Lean finding verification and both remediation jobs is `"all"`. A number
+limits how many findings are worked on; the rest are recorded as omitted.
+
 ## Remaining material boundaries
 
 * CodeQL step/task workers remain fixed at one; use `settings.concurrency`. Structural

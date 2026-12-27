@@ -13,7 +13,9 @@ Provides two core primitives shared by ``job_inference_security_review`` and
    cooperating worker pools with priority feedback routing (in-flight ``ReanalysisTicket`` bounces
    and ``JudgeSettlementTicket`` items take priority ``0`` ahead of cold ``DiscoveryTicket`` items
    at priority ``1``) and exact active-work-unit reference counting so pools never deadlock and
-   never shut down prematurely while a bounce is in flight.
+   never shut down prematurely while a bounce is in flight. The pools have a fixed number of
+   workers, or follow free capacity (``slots``) and ask for more cold work while there is room
+   (``more_discovery``).
 """
 from __future__ import annotations
 
@@ -40,6 +42,7 @@ from appsec_review.review.models import (
     Predicate,
     Role,
 )
+from appsec_review.runtime.capacity import CapacityExecutor
 from appsec_review.storage.atomic import timed_fsync
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
@@ -56,6 +59,7 @@ _TOOL_OBS_TOKEN_RE = re.compile(r"asr:tool_observation:[0-9a-f]{16,64}", re.IGNO
 _ROLE_TOKENS: tuple[str, ...] = tuple(
     sorted({role.value for role in Role}, key=lambda s: (-len(s), s))
 )
+_SUPERVISE_SECONDS = 0.5
 _JSON_OPTS: dict[str, Any] = {"sort_keys": True, "separators": (",", ":"), "ensure_ascii": False}
 
 
@@ -667,13 +671,20 @@ class CooperatingStagePipeline:
     Locks are held strictly for microsecond O(1) heap push/pop and integer reference counting;
     optional ``AtomicMaildirSpool`` file handoffs, model inference, SQLite queries, and hashing
     execute completely outside every lock.
+
+    With ``slots`` the pools have no fixed size: before each unit starts, ``slots(live, waiting)``
+    says how many may run. While no cold work is queued and a thread is allowed,
+    ``more_discovery()`` is asked for another item; ``None`` means nothing to add right now, and
+    ends the run once no unit is left.
     """
 
     def __init__(
         self,
         *,
-        analysis_workers: int,
-        judging_workers: int,
+        analysis_workers: int | None = None,
+        judging_workers: int | None = None,
+        slots: Callable[[int, int], int] | None = None,
+        more_discovery: Callable[[], Any | None] | None = None,
         on_discovery: Callable[[Any, PipelineHandle], None],
         on_verify_refute: Callable[[Any, PipelineHandle], None],
         on_reanalysis: Callable[[Any, PipelineHandle], None] | None = None,
@@ -681,12 +692,21 @@ class CooperatingStagePipeline:
         spool: AtomicMaildirSpool | None = None,
         name_prefix: str = "coop",
     ) -> None:
-        if type(analysis_workers) is not int or analysis_workers < 1:
-            raise ValueError("analysis_workers must be >= 1")
-        if type(judging_workers) is not int or judging_workers < 1:
-            raise ValueError("judging_workers must be >= 1")
+        if slots is None:
+            if type(analysis_workers) is not int or analysis_workers < 1:
+                raise ValueError("analysis_workers must be >= 1")
+            if type(judging_workers) is not int or judging_workers < 1:
+                raise ValueError("judging_workers must be >= 1")
+            if more_discovery is not None:
+                raise ValueError("more_discovery needs slots")
+        elif analysis_workers is not None or judging_workers is not None:
+            raise ValueError("slots replaces analysis_workers and judging_workers")
         self.analysis_workers = analysis_workers
         self.judging_workers = judging_workers
+        self._slots = slots
+        self._more_discovery = more_discovery
+        self._executors: dict[str, CapacityExecutor] = {}
+        self._running_analysis = 0
         self._on_discovery = on_discovery
         self._on_reanalysis = on_reanalysis
         self._on_verify_refute = on_verify_refute
@@ -771,6 +791,13 @@ class CooperatingStagePipeline:
             target_heap = self._analysis_heap if pool == "analysis" else self._judging_heap
             heapq.heappush(target_heap, (priority, seq, env))
             self._cond.notify_all()
+        executor = self._executors.get(pool)
+        if executor is not None:
+            try:
+                # Not bound to this unit: the task takes the most urgent one when it starts.
+                executor.submit(self._run_most_urgent, pool).add_done_callback(self._task_ended)
+            except RuntimeError as error:
+                self._fail(error)
 
     def _pop_next(self, pool: Literal["analysis", "judging"]) -> _StageWorkEnvelope | None:
         with self._cond:
@@ -787,6 +814,11 @@ class CooperatingStagePipeline:
                 return None
             _, _, env = heapq.heappop(target_heap)
             return env
+
+    def judging_waiting(self) -> int:
+        """How many judging units are queued and not started."""
+        with self._cond:
+            return len(self._judging_heap)
 
     def _finish_unit(self, exc: BaseException | None = None) -> None:
         with self._cond:
@@ -805,29 +837,115 @@ class CooperatingStagePipeline:
             env = self._pop_next(pool)
             if env is None:
                 return
-            claimed: ClaimedSpoolTicket | None = None
-            exc_caught: BaseException | None = None
+            self._run_unit(env, handle, wid)
+
+    def _run_unit(self, env: _StageWorkEnvelope, handle: PipelineHandle, wid: str) -> None:
+        claimed: ClaimedSpoolTicket | None = None
+        exc_caught: BaseException | None = None
+        try:
+            if self.spool is not None and env.spool_ref is not None:
+                claimed = self.spool.claim_by_ref(env.spool_ref, worker_id=wid)
+            if env.kind == "discovery":
+                self._on_discovery(env.payload, handle)
+            elif env.kind == "reanalysis":
+                if self._on_reanalysis is None:
+                    raise RuntimeError("reanalysis ticket dispatched without on_reanalysis handler")
+                self._on_reanalysis(env.payload, handle)
+            elif env.kind == "verify_refute":
+                self._on_verify_refute(env.payload, handle)
+            elif env.kind == "judge_settle":
+                if self._on_judge_settle is None:
+                    raise RuntimeError("judge_settle ticket dispatched without on_judge_settle handler")
+                self._on_judge_settle(env.payload, handle)
+            if self.spool is not None and claimed is not None:
+                self.spool.complete(claimed)
+        except BaseException as exc:
+            exc_caught = exc
+        finally:
+            self._finish_unit(exc_caught)
+
+    # Pools that follow free capacity
+
+    def _fail(self, error: BaseException) -> None:
+        with self._cond:
+            if self._error is None:
+                self._error = error
+            self._cond.notify_all()
+
+    def _task_ended(self, future: Any) -> None:
+        # A task that never ran, for example without memory for its thread, leaves its unit queued.
+        if future.cancelled():
+            self._fail(RuntimeError("a queued unit was cancelled"))
+        elif (error := future.exception()) is not None:
+            self._fail(error)
+
+    def _run_most_urgent(self, pool: Literal["analysis", "judging"]) -> None:
+        with self._cond:
+            heap = self._analysis_heap if pool == "analysis" else self._judging_heap
+            if self._error is not None or not heap:
+                return
+            _, _, env = heapq.heappop(heap)
+            if pool == "analysis":
+                self._running_analysis += 1
+            self._cond.notify_all()
+        try:
+            self._run_unit(env, PipelineHandle(self), f"{pool}-{uuid4().hex[:12]}")
+        finally:
+            if pool == "analysis":
+                with self._cond:
+                    self._running_analysis -= 1
+                    self._cond.notify_all()
+
+    def _add_discovery(self, item: Any, spool_serializer: Callable[[Any], Mapping[str, Any]] | None) -> None:
+        spool_doc = spool_serializer(item) if (self.spool is not None and spool_serializer is not None) else None
+        self._enqueue(
+            pool="analysis",
+            kind="discovery",
+            priority=1,
+            payload=item,
+            bounce_index=0,
+            spool_payload=spool_doc,
+        )
+
+    def _supervise(self, spool_serializer: Callable[[Any], Mapping[str, Any]] | None) -> None:
+        """Until every unit is done: add cold work while a thread is allowed and none is queued."""
+        assert self._slots is not None
+        while True:
+            with self._cond:
+                if self._error is not None:
+                    return
+                pending = self._pending_units
+                live = self._running_analysis
+                queued = len(self._analysis_heap)
+            if self._more_discovery is not None and not queued:
+                if not pending or self._slots(live, 1) > live:
+                    item = self._more_discovery()
+                    if item is not None:
+                        self._add_discovery(item, spool_serializer)
+                        continue
+            if not pending:
+                return
+            with self._cond:
+                if self._error is None and self._pending_units:
+                    self._cond.wait(timeout=_SUPERVISE_SECONDS)
+
+    def _run_elastic(
+        self,
+        seeded: Sequence[Any],
+        spool_serializer: Callable[[Any], Mapping[str, Any]] | None,
+    ) -> None:
+        with (
+            CapacityExecutor(self._slots, thread_name_prefix=f"{self.name_prefix}-analysis") as analysis,
+            CapacityExecutor(self._slots, thread_name_prefix=f"{self.name_prefix}-judging") as judging,
+        ):
+            self._executors = {"analysis": analysis, "judging": judging}
             try:
-                if self.spool is not None and env.spool_ref is not None:
-                    claimed = self.spool.claim_by_ref(env.spool_ref, worker_id=wid)
-                if env.kind == "discovery":
-                    self._on_discovery(env.payload, handle)
-                elif env.kind == "reanalysis":
-                    if self._on_reanalysis is None:
-                        raise RuntimeError("reanalysis ticket dispatched without on_reanalysis handler")
-                    self._on_reanalysis(env.payload, handle)
-                elif env.kind == "verify_refute":
-                    self._on_verify_refute(env.payload, handle)
-                elif env.kind == "judge_settle":
-                    if self._on_judge_settle is None:
-                        raise RuntimeError("judge_settle ticket dispatched without on_judge_settle handler")
-                    self._on_judge_settle(env.payload, handle)
-                if self.spool is not None and claimed is not None:
-                    self.spool.complete(claimed)
-            except BaseException as exc:
-                exc_caught = exc
-            finally:
-                self._finish_unit(exc_caught)
+                for item in seeded:
+                    self._add_discovery(item, spool_serializer)
+                self._supervise(spool_serializer)
+            except BaseException as error:
+                self._fail(error)
+                raise
 
     def run(
         self,
@@ -837,19 +955,17 @@ class CooperatingStagePipeline:
     ) -> tuple[StageTransitionEvent, ...]:
         """Seed ``initial_discovery_items``, run both cooperating pools to quiescence, and return transitions."""
         seeded = list(initial_discovery_items)
-        if not seeded:
+        if not seeded and self._more_discovery is None:
             return ()
 
+        if self._slots is not None:
+            self._run_elastic(seeded, spool_serializer)
+            if self._error is not None:
+                raise self._error
+            return self.transitions()
+
         for item in seeded:
-            spool_doc = spool_serializer(item) if (self.spool is not None and spool_serializer is not None) else None
-            self._enqueue(
-                pool="analysis",
-                kind="discovery",
-                priority=1,
-                payload=item,
-                bounce_index=0,
-                spool_payload=spool_doc,
-            )
+            self._add_discovery(item, spool_serializer)
 
         with (
             PublicationThreadPoolExecutor(

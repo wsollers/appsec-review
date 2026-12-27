@@ -142,7 +142,8 @@ def run_remediation_case(
     findings = {item["finding_package_id"]: item for item in candidates}
     if finding_id not in findings:
         raise ValueError("competence finding is not in the accepted confirmed partition")
-    if finding_id not in {item["finding_package_id"] for item in candidates[:settings.bounds.max_candidates]}:
+    admitted = candidates[:settings.bounds.admitted(len(candidates))]
+    if finding_id not in {item["finding_package_id"] for item in admitted}:
         raise ValueError("competence finding exceeds the configured candidate bound")
     capture = _Capture(output, transport, live)
     finding = findings[finding_id]

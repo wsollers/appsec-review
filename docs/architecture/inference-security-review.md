@@ -850,8 +850,11 @@ capacity come separately from `judges_per_claim` and judge `workers`.
     effective guard or control (`blue_control`), the other seeks a reachability or configuration
     break (`blue_reachability`). The blues never see each other's output.
   - *The verifier* stays blind under [R6](#r6-independence).
-- **Concurrency.** `review_teams` (3 dev / 7 prod, including Copilot equivalents) is the number of
-  teams that may run at once within one run. A local overlay may lower it. Teams are slots in one application-owned
+- **Concurrency.** `review_teams` (3 dev / 7 prod, `"auto"` in `copilot-dev`) is the number of
+  teams that may run at once within one run. With `"auto"` the
+  [shared dispatcher](../operations/job-tuning.md#how-many-calls-and-workers-run-at-once) starts teams as
+  capacity allows, and the semaphore described here is not used.
+  A local overlay may lower it. With a number, teams are slots in one application-owned
   cross-process semaphore, built on the kernel file locks in `storage/lock.py` and held under the
   run's data directory. Both lane units acquire teams from it, so `review_teams = 1` means exactly
   one team in that run regardless of how many Dagster units are active. Concurrent runs have
@@ -1965,7 +1968,7 @@ or timeout setting is embedded in a prompt.
 - The lane A admission audit covers every lead family, including unknown severity. Lane B ranking,
   cutoff gaps, triage ordering and caps, and the unit × strategy × persona coverage matrix are
   exact.
-- The review-team semaphore admits at most `review_teams` concurrent teams across processes. The
+- With a number, the review-team semaphore admits at most `review_teams` concurrent teams across processes. The
   scheduler is fair-share and work-conserving. Changing `review_teams` changes no cell
   fingerprint.
 - A whole-lane failure publishes `DEGRADED` with gaps. `review_incomplete` is set above

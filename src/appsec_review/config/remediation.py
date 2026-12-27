@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass
 import hashlib
 from typing import Any, Mapping
 
+from appsec_review.config.limits import ALL, CountLimit, limit_count, parse_count_limit
 from appsec_review.storage import canonical_json
 
 
@@ -78,7 +79,7 @@ _REMEDIATION_BOUND_LIMITS: dict[str, tuple[int, int, int]] = {
 
 @dataclass(frozen=True, slots=True)
 class RemediationBounds:
-    max_candidates: int = 16
+    max_candidates: CountLimit = 16
     max_packages: int = 10_000
     max_source_files: int = 32
     max_source_bytes: int = 262_144
@@ -109,12 +110,21 @@ class RemediationBounds:
         if not isinstance(value, Mapping) or not (_REMEDIATION_REQUIRED_BOUNDS <= set(value) <= allowed):
             raise ValueError(f"remediation bounds must contain {sorted(_REMEDIATION_REQUIRED_BOUNDS)} "
                              f"and only {sorted(allowed)}")
-        parsed: dict[str, int] = {}
+        parsed: dict[str, Any] = {}
         for key, (default, low, high) in _REMEDIATION_BOUND_LIMITS.items():
-            parsed[key] = integer(value[key], key, high, low=low) if key in value else default
-        if parsed["max_candidates"] > parsed["max_packages"]:
+            if key not in value:
+                parsed[key] = default
+            elif key == "max_candidates":
+                parsed[key] = parse_count_limit(value[key], key, low, high)
+            else:
+                parsed[key] = integer(value[key], key, high, low=low)
+        if parsed["max_candidates"] != ALL and parsed["max_candidates"] > parsed["max_packages"]:
             raise ValueError("max_candidates cannot exceed max_packages")
         return cls(**parsed)
+
+    def admitted(self, total: int) -> int:
+        """How many of ``total`` confirmed findings are worked on."""
+        return limit_count(self.max_candidates, total)
 
 
 @dataclass(frozen=True, slots=True)

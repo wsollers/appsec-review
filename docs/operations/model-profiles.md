@@ -95,7 +95,7 @@ All eight `copilot-*` profiles (`copilot-dev`, `copilot-dev-astra-6.2`, `copilot
 OWASP `max_turns = 8`, inference `default.max_turns = 16`, `verifier.max_turns = 6`,
 `planner.max_turns = 2`, `triage.max_turns = 1`, PoC and remediation `writer.max_turns = 6`,
 remediation `reviewer.max_turns = 2`), exploration (`exploration_enabled = true`,
-`exploration_reserve = 20`), `review_teams = 7`, `max_active_claims = 1000`, and identical
+`exploration_reserve = 20`), `review_teams = 7` (`"auto"` in `copilot-dev`), `max_active_claims = 1000`, and identical
 aggregate inference-review ceilings:
 
 | Budget | Unchanged `dev` | All nine `copilot-*` profiles |
@@ -380,9 +380,9 @@ rejected with a message that names the key.
 | `jobs.job_inference_security_review.settings.red_output` | `max_result_bytes`, `max_proposals`, `max_obligations`, `max_taint_paths`, `max_path_nodes`, `max_chain_seeds`, `max_chain_steps`, `max_evidence_refs`, `max_evidence_requests`, `max_gaps`, `max_text_chars` |
 | `jobs.job_inference_security_review.settings.budgets` | `budget_team_packages` (positive integer or `"all"`), `max_model_turns`, `max_input_tokens`, `max_output_tokens`, `max_retrieval_queries`, `timeout_seconds`, `page_size` |
 | `jobs.job_inference_security_review.settings.lanes` | `exploration_enabled` (Boolean), `exploration_reserve` (positive integer) |
-| `jobs.job_inference_security_review.settings.teams` | `review_teams` (integer 1-64, capacity only) |
+| `jobs.job_inference_security_review.settings.teams` | `review_teams` (integer 1-64 or `"auto"`, capacity only) |
 | `jobs.job_inference_security_review.settings.rounds` | `max_active_claims` (integer 1-100,000), `selective_followup_enabled` (Boolean), `max_reanalysis_bounces` (integer 0-4) |
-| `jobs.job_independent_review_club.settings` | `enabled` (Boolean), `teams` (integer 1-16; `6` on `copilot-prod-neon`/`copilot-prod-hybrid`, `4` on single-family/legacy `copilot-*`, `2` on `dev`/`prod`/`wsollers1-dev`, disabled on `fast-triage`/`copilot-fast-triage`), `deadlines`, `concurrency`, `coordination` (including `max_reanalysis_bounces`), `models.<profile>`, `roles.<role>`, `budgets` |
+| `jobs.job_independent_review_club.settings` | `enabled` (Boolean), `teams` (integer 1-16 or `"auto"`; `"auto"` on `copilot-dev`, `6` on `copilot-prod-neon`/`copilot-prod-hybrid`, `4` on single-family/legacy `copilot-*`, `2` on `dev`/`prod`/`wsollers1-dev`, disabled on `fast-triage`/`copilot-fast-triage`), `deadlines`, `concurrency`, `coordination` (including `max_reanalysis_bounces`), `models.<profile>`, `roles.<role>`, `budgets` |
 
 Medium/low exploration is **on in `prod` and all nine `copilot-*` profiles**, and remains **off in
 `dev` and `wsollers1-dev`**. `prod` and all `copilot-*` files explicitly set `exploration_enabled = true` and

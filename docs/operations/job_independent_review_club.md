@@ -698,7 +698,8 @@ Source: [job handler](../../src/appsec_review/jobs/job_independent_review_club/j
 1. Initialize the deterministic Python `ClubManager` (`manager.py`) and `ClubCoordinationStore`
    (`coordination.py`, backed by `out/club_coordination_store/coordination.sqlite3` in WAL mode) to
    schedule `teams` (`2`) independent teams (`team_alpha`, `team_beta`) under an
-   `asyncio.Semaphore` enforcing `max_concurrent_inflight_calls` (`4`) and global call/token
+   semaphore enforcing `max_concurrent_inflight_calls` (`4`; none with `"auto"`, where the shared
+   dispatcher decides) and global call/token
    budgets.
 2. Have each [`club_team_lead`](../generated/guidance.md#roles-club_team_lead) frame the assigned
    `DissectionBoardScope`, then execute [`club_outside_in_reviewer`](../generated/guidance.md#roles-club_outside_in_reviewer)

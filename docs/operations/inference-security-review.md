@@ -382,9 +382,10 @@ Coverage is derived from hunt cells and their receipts, never from the plan.
 
 ## Capacity and local runs
 
-`[...settings.teams].review_teams` is **3 in dev/copilot-dev and 7 in all three production profiles**.
-It limits concurrent package-review teams within one run, not individual model calls or all runs
-on a host. The shipped team settings are `red_per_team = 1`, `blue_per_team = 1` and
+`[...settings.teams].review_teams` is **3 in dev, `"auto"` in copilot-dev and 7 in the production profiles**.
+A number limits concurrent package-review teams within one run, not individual model calls or all runs
+on a host. With `"auto"` the [shared dispatcher](job-tuning.md#how-many-calls-and-workers-run-at-once)
+starts another team whenever a model call can be made. The shipped team settings are `red_per_team = 1`, `blue_per_team = 1` and
 `verifier_per_team = 1`; widths are not logical task counts (see
 [effective assignments](#effective-production-assignments-and-bounds)). To run a single team locally without
 editing the checked-in file, supply a capacity overlay:
@@ -701,11 +702,12 @@ three logical tasks per admitted claim. The judge phase permits up to four worke
 Capacity overlays can change team/pool capacity but do not enable exploration. These descriptions
 preserve the existing typed configuration; they do not redefine worker settings as task counts.
 
-The two lane executors each have `review_teams` worker threads, but compete for the same
+With a number, the two lane executors each have `review_teams` worker threads, but compete for the same
 run-owned kernel-lock semaphore: they cannot each launch seven teams independently. One
 lane can use all seven slots when the other has no work. The Dagster pool stays at two
 lane units, not seven; the existing eight-unit job/executor bounds do not cap their internal
-model calls. The transport adds no lower application-wide call semaphore.
+model calls. The shared dispatcher can hold calls back when memory, load, rate limits or response times
+call for it.
 At full utilization, discovery permits up to 7 production / 3 development concurrent model calls;
 blue/verifier phases permit up to 14 / 6. Judge-heavy phases can reach 28 / 12 because each team can have four
 judges in flight. These are upper bounds, not always six simultaneous calls per team: phases

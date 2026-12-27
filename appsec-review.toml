@@ -3888,7 +3888,9 @@ workers = 1
 # still run manually with `appsec-review run job_poc_generation --run-id <id> --upstream-from-run`.
 # Its output is admitted into a disabled lane only by rerunning the gate with --admit-manual-poc.
 #
-# max_candidates bounds the candidates attempted (confirmed claims first). accepted_judge_verdicts are the
+# max_candidates bounds the candidates attempted (confirmed claims first); "all" attempts every one.
+# workers sizes the validation and compile checks; the shared dispatcher decides how many writers run.
+# accepted_judge_verdicts are the
 # judge verdicts a candidate may carry. bounds, policy and build are the closed lists and numbers the
 # validators and the compile check enforce; the allowlist wins over the denylist, and a call that is on
 # neither is refused. Model, reasoning and budgets for the poc_writer role live in settings.models.
@@ -3899,7 +3901,7 @@ workers = 1
 [jobs.job_poc_generation.settings]
 enabled = true
 workers = 10
-max_candidates = 96
+max_candidates = "all"
 # red_correct: the judge sided with the analyst. not_convened: no judge saw the claim (judge disabled or not
 # launched); partly/unresolved: confirmed by independent R5/R6 verifier without adverse judge refutation.
 accepted_judge_verdicts = ["red_correct", "not_convened", "partly", "unresolved"]
@@ -4103,7 +4105,7 @@ enabled = true
 tool_id = "tool-lean"
 workers = 2
 formulation_workers = 6
-max_candidates = 64
+max_candidates = "all"
 max_excerpt_lines = 240
 max_lean_module_bytes = 65536
 memory = "4g"
@@ -4158,7 +4160,7 @@ workers = 1
 enabled = true
 
 [jobs.job_remediation_planning.settings.bounds]
-max_candidates = 256
+max_candidates = "all"
 max_packages = 100000
 max_source_files = 8
 max_source_bytes = 262144
@@ -4210,7 +4212,7 @@ command_timeout_seconds = "quick_tool"
 output_bytes = 65536
 
 [jobs.job_remediation_validation.settings.bounds]
-max_candidates = 256
+max_candidates = "all"
 max_packages = 100000
 max_source_files = 8
 max_source_bytes = 262144

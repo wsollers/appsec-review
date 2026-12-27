@@ -291,6 +291,13 @@ def test_capacity_overlay_values_are_still_range_checked(tmp_path: Path) -> None
         _variant(tmp_path, overlay="[review_policy.resources]\nio_slots = 0\n")
 
 
+def test_capacity_overlay_can_leave_the_team_count_to_the_dispatcher(tmp_path: Path) -> None:
+    base = _variant(tmp_path / "base")
+    config = _variant(tmp_path / "overlaid", overlay=f"[jobs.{JOB}.settings.teams]\nreview_teams = \"auto\"\n")
+    assert _settings(config).teams.review_teams == "auto"
+    assert semantic_settings_sha256(_settings(config)) == semantic_settings_sha256(_settings(base))
+
+
 def test_capacity_overlay_sets_the_resource_budget(tmp_path: Path) -> None:
     base = _variant(tmp_path / "base")
     config = _variant(tmp_path / "overlaid", overlay="[review_policy.resources]\nio_slots = 8\n")
