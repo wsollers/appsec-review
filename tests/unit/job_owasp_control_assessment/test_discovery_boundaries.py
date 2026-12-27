@@ -182,3 +182,54 @@ def test_located_scanner_record_cannot_bypass_source_discovery_budget(accepted, 
     assert not values
     assert any("1 located non-subject record omitted" in gap for gap in gaps)
     assert boundary.reads == [("app.py", 1)]
+
+
+def test_subject_index_is_read_once_and_each_component_keeps_only_its_own_records(accepted, settings, monkeypatch):
+    names = ("alpha", "beta", "gamma")
+    sources = {f"{name}/app.py": SQL for name in names}
+    boundary = accepted(sources, hints=[(f"{name}/app.py", 1, 2) for name in names])
+    boundary.scope.components = tuple(Component(name, name, f"{name}-component") for name in names)
+    template = next(row for row in boundary.rows if row["kind"] == "symbol")
+    for name in names:
+        boundary.entities[f"{name}-component"] = {
+            "identity": f"{name}-component", "kind": "component", "index": "components",
+            "shard_id": "default", "payload": {"root": name, "component_id": name}, "location": None}
+    located = deepcopy(next(row for row in boundary.rows if row.get("location")
+                            and row["location"]["path"] == "beta/app.py"))
+    located.update(identity="beta-observation", kind="tool_observation", index="analysis")
+    broken = deepcopy(template)
+    broken.update(identity="gamma-broken")
+    broken["location"] = {**located["location"], "path": "gamma/app.py", "start_line": 0}
+    disputed = deepcopy(template)
+    disputed.update(identity="disputed", payload={"component_id": "foreign"})
+    fact = {"identity": "alpha-fact", "kind": "tool_observation", "index": "analysis", "shard_id": "default",
+            "location": None, "payload": {"component_id": "alpha", "result": {"binding": "unknown"}}}
+    boundary.rows.extend((located, broken, disputed, fact))
+    boundary.entities["alpha-fact"] = fact
+
+    scans = []
+    entities = boundary.scope.store.entities
+
+    def counted(shards, *, kinds=(), limit):
+        scans.append((kinds, limit))
+        return entities(shards, kinds=kinds, limit=limit)
+
+    boundary.scope.store.entities = counted
+    monkeypatch.setattr(evidence, "accept_manifest", lambda *args, **kwargs: boundary.scope)
+    monkeypatch.setattr(evidence, "EvidenceResolver", lambda *args, **kwargs: boundary.resolver)
+    result = evidence.accepted_inputs(boundary.resolver.core, settings, manifest_path=boundary.scope.manifest_path)
+
+    assert scans.count(((), settings.max_discovery_files * 8 + 1)) == 1
+    assert {item["component_id"]: item["paths"] for item in result["components"]} == {
+        name: [f"{name}/app.py"] for name in names}
+    categories = {name: [item["category"] for item in result["evidence"] if item["component_id"] == name]
+                  for name in names}
+    assert categories == {"alpha": ["source", "static_fact"], "beta": ["source"], "gamma": ["source"]}
+    selected = {name: [gap for gap in result["limitations"] if gap.startswith(f"{name}: ")] for name in names}
+    shared = "accepted index record has ambiguous or conflicting ownership; 1 record omitted"
+    assert selected == {
+        "alpha": [f"alpha: {shared}"],
+        "beta": [f"beta: {shared}", "beta: beta/app.py: 1 located non-subject record omitted; "
+                 "source evidence is selected through the bounded source inventory"],
+        "gamma": [f"gamma: {shared}", "gamma: accepted subject location is unresolved; 1 location omitted"],
+    }
