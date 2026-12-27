@@ -56,7 +56,7 @@ from __future__ import annotations
 from collections import Counter, OrderedDict, defaultdict
 from contextlib import closing
 import copy
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 import hashlib
 from itertools import zip_longest
@@ -4697,6 +4697,7 @@ def _merge_operation_signals(
     chunk: Sequence[ReviewUnit],
     merged_leads: Sequence[Lead],
     weights: RankWeights,
+    repeated: Collection[str] = frozenset(),
 ) -> tuple[Signal, ...]:
     merged: list[Signal] = []
     for template in chunk[0].signals:
@@ -4713,7 +4714,7 @@ def _merge_operation_signals(
             if template.value is None:
                 merged.append(template)
             else:
-                merged.append(lead_hints(merged_leads, weights))
+                merged.append(lead_hints(merged_leads, weights, repeated))
         else:
             vals = [
                 sig.value
@@ -4725,7 +4726,8 @@ def _merge_operation_signals(
     return tuple(merged)
 
 
-def _coalesce_operation_chunk(chunk: Sequence[ReviewUnit], settings: PackageSettings) -> ReviewUnit:
+def _coalesce_operation_chunk(chunk: Sequence[ReviewUnit], settings: PackageSettings,
+                              repeated: Collection[str] = frozenset()) -> ReviewUnit:
     if len(chunk) == 1:
         return chunk[0]
     from appsec_review.review.behavior import RULE as BEHAVIOR_RULE
@@ -4765,7 +4767,7 @@ def _coalesce_operation_chunk(chunk: Sequence[ReviewUnit], settings: PackageSett
     merged_ctx = tuple(ctx_by_key[key] for key in sorted(ctx_by_key))
     merged_paths = tuple(dict.fromkeys(path for unit in chunk for path in unit.paths))
     merged_sources = tuple(sorted({sid for unit in chunk for sid in unit.source_ids}))
-    merged_signals = _merge_operation_signals(chunk, merged_leads, settings.rank_weights)
+    merged_signals = _merge_operation_signals(chunk, merged_leads, settings.rank_weights, repeated)
     merged_key = _unit_key(base.component_id, base.trust_boundary_id, base.build_unit_id, merged_op_id)
     return replace(
         base,
@@ -4780,7 +4782,8 @@ def _coalesce_operation_chunk(chunk: Sequence[ReviewUnit], settings: PackageSett
     )
 
 
-def _coalesce_operation_units(units: Sequence[ReviewUnit], settings: PackageSettings) -> list[ReviewUnit]:
+def _coalesce_operation_units(units: Sequence[ReviewUnit], settings: PackageSettings,
+                              repeated: Collection[str] = frozenset()) -> list[ReviewUnit]:
     """Coalesce sibling single-function ``operation-*`` units in the same source file into cohesive Hunt units."""
     if settings.lead_cluster_lines == 0 or settings.max_operations_per_hunt_package <= 1:
         return list(units)
@@ -4823,14 +4826,14 @@ def _coalesce_operation_units(units: Sequence[ReviewUnit], settings: PackageSett
                 len(current_chunk) >= max_ops
                 or len(current_ctx_keys | unit_ctx_keys) > max_ctx
             ):
-                coalesced.append(_coalesce_operation_chunk(current_chunk, settings))
+                coalesced.append(_coalesce_operation_chunk(current_chunk, settings, repeated))
                 current_chunk = [unit]
                 current_ctx_keys = set(unit_ctx_keys)
             else:
                 current_chunk.append(unit)
                 current_ctx_keys |= unit_ctx_keys
         if current_chunk:
-            coalesced.append(_coalesce_operation_chunk(current_chunk, settings))
+            coalesced.append(_coalesce_operation_chunk(current_chunk, settings, repeated))
     coalesced.sort(key=lambda item: item.key)
     return coalesced
 
@@ -4867,11 +4870,12 @@ def rank_hunt_candidates(scope: AcceptedScope, settings: PackageSettings, collec
             context[(entry.role, entry.id)] = entry
         routed_units.append(replace(unit, signals=signals,
                                     context=tuple(context[key] for key in sorted(context))))
-    routed_units = _coalesce_operation_units(routed_units, settings)
+    repeated = frozenset(grouped_members(effective_collection.repeated_patterns))
+    routed_units = _coalesce_operation_units(routed_units, settings, repeated)
     ranked_units = (
         rank_units(routed_units, scanner_blind=True)
         if settings.hunt_scanner_blind
-        else rank_units(routed_units)
+        else rank_units(routed_units, repeated=repeated)
     )
     return HuntCandidates(ranked_units, tuple((*operation_gaps, *model_gaps)), model_identity)
 

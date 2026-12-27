@@ -21,7 +21,7 @@ already scoped by ``lead_families.scope_leads``.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 import math
 from typing import Any
@@ -32,6 +32,7 @@ from appsec_review.jobs.job_review_prioritization.composite import COMPOSITE_SCO
 from appsec_review.review.dispositions import FIRST_PARTY
 from appsec_review.review.lead_families import ADVISORY_FAMILIES, Lead, LeadCollection
 from appsec_review.review.ranking import DEFAULT_RANK_WEIGHTS, MAX_SIGNAL_POINTS, RankWeights
+from appsec_review.review.repeated_patterns import grouped_members
 from appsec_review.review.scope import AcceptedScope, ScopeGap
 from appsec_review.review.behavior import Operation, opportunity_sites
 
@@ -394,6 +395,8 @@ def build_units(scope: AcceptedScope, collection: LeadCollection, *, unit_max_fi
     build_units = {item.build_unit_id: item for item in scope.build_units}
     coverage_by_path, coverage_by_build, dependency_context = _engineering_context(scope)
 
+    repeated = frozenset(grouped_members(collection.repeated_patterns))
+
     units: list[ReviewUnit] = []
     keys = sorted(set(groups) | set(unlocated), key=lambda item: (item[0], item[1] or ""))
     for component_id, build_unit_id in keys:
@@ -440,7 +443,7 @@ def build_units(scope: AcceptedScope, collection: LeadCollection, *, unit_max_fi
                 signals.append(Signal(signal, max(values), None) if values
                                else Signal(signal, None, _no_value_reason(signal, history, members)))
             if lead_families_available:
-                signals.append(lead_hints(leads, weights))
+                signals.append(lead_hints(leads, weights, repeated))
             else:
                 signals.append(Signal("lead_hints", None, "producer_unavailable"))
             signals.extend(_advisory_signals(scope, leads, weights))
@@ -451,7 +454,8 @@ def build_units(scope: AcceptedScope, collection: LeadCollection, *, unit_max_fi
                 source_ids=tuple(sources), leads=tuple(leads),
                 context=tuple(unique[key] for key in sorted(unique)), signals=tuple(signals)))
     if operations:
-        units = _operation_units(scope, units, operations, model_context or {}, weights, rows, history)
+        units = _operation_units(scope, units, operations, model_context or {}, weights, rows, history,
+                                 repeated)
     units.sort(key=lambda item: item.key)
     return tuple(units)
 
@@ -465,7 +469,7 @@ def _no_value_reason(signal: str, history: HistoryCoverage, paths: Iterable[str]
 def _operation_units(scope: AcceptedScope, units: list[ReviewUnit], operations: tuple[Operation, ...],
                      model_context: Mapping[str, tuple[Mapping[str, Any], ...]],
                      weights: RankWeights, signal_rows: Mapping[str, list[dict[str, Any]]],
-                     history: HistoryCoverage) -> list[ReviewUnit]:
+                     history: HistoryCoverage, repeated: Collection[str] = frozenset()) -> list[ReviewUnit]:
     """Keep whole-file fallback coverage; allocate a located lead to at most one exact operation."""
     assigned: set[str] = set()
     result: list[ReviewUnit] = []
@@ -498,7 +502,7 @@ def _operation_units(scope: AcceptedScope, units: list[ReviewUnit], operations: 
                     [row for row in signal_rows["facets"] if row["path"] == operation.path], weights), None)
                                if signal.value is not None else signal)
             elif signal.signal == "lead_hints":
-                signals.append(lead_hints(leads, weights))
+                signals.append(lead_hints(leads, weights, repeated))
         signals.extend(_advisory_signals(scope, leads, weights))
         result.append(replace(
             base, key=_unit_key(base.component_id, boundary, base.build_unit_id, operation.operation_id),
@@ -518,20 +522,24 @@ def _operation_units(scope: AcceptedScope, units: list[ReviewUnit], operations: 
         signals = tuple(Signal("tag_density", min(weights.tag_density,
                         len(sites) * weights.tag_density // weights.tag_density_full_tags_per_file), None)
                         if signal.signal == "tag_density" and signal.value is not None
-                        else lead_hints(remaining_leads, weights)
+                        else lead_hints(remaining_leads, weights, repeated)
                         if signal.signal == "lead_hints" and signal.value is not None
                         else signal for signal in unit.signals)
         result.append(replace(unit, leads=remaining_leads, signals=signals))
     return result
 
 
-def lead_hints(leads: Iterable[Lead], weights: RankWeights = DEFAULT_RANK_WEIGHTS) -> Signal:
+def lead_hints(leads: Iterable[Lead], weights: RankWeights = DEFAULT_RANK_WEIGHTS,
+               repeated: Collection[str] = frozenset()) -> Signal:
     """The ``lead_hints`` signal: non-duplicate leads weighted by *effective* severity (reported when known, else
-    assessed), critical and high at ``lead_hint_high``, the sum capped at ``lead_hints_max``."""
+    assessed), critical and high at ``lead_hint_high``, the sum capped at ``lead_hints_max``.
+
+    ``repeated`` holds the members of repeated patterns. They earn no points: one rule that fires on the same code
+    shape at hundreds of sites says nothing about a single unit, and its representatives still count."""
     points = {"medium": weights.lead_hint_medium, "low": weights.lead_hint_low, "info": weights.lead_hint_info}
     total = 0
     for lead in leads:
-        if lead.duplicate_of is not None:
+        if lead.duplicate_of is not None or lead.observation_id in repeated:
             continue
         severity = lead.effective_severity
         total += weights.lead_hint_high if severity in _HIGH_HINTS else points.get(severity, 0)
@@ -549,14 +557,16 @@ def _blind_unit(unit: ReviewUnit) -> ReviewUnit:
     return replace(unit, signals=signals)
 
 
-def _rank_key(unit: ReviewUnit, *, scanner_blind: bool = False) -> tuple:
+def _rank_key(unit: ReviewUnit, *, scanner_blind: bool = False,
+              repeated: Collection[str] = frozenset()) -> tuple:
     """Total points, known signals, then the unit's own weight: lead count, distinct scanners, first path, operation
     line and finally the unit key, so equal scores never fall to the key alone (run 2026-11-16-0005: units 6-13 tied
     and the popen site fell below the cutoff)."""
     operation = unit.operation or {}
     line = operation.get("start_line") if isinstance(operation, Mapping) else None
-    lead_count = 0 if scanner_blind else len(unit.leads)
-    scanner_count = 0 if scanner_blind else len({lead.scanner for lead in unit.leads})
+    leads = () if scanner_blind else [lead for lead in unit.leads if lead.observation_id not in repeated]
+    lead_count = len(leads)
+    scanner_count = len({lead.scanner for lead in leads})
     # An operation unit precedes the whole-file fallback it was cut from when everything else ties.
     return (-unit.score, -unit.known_signals, -lead_count, -scanner_count,
             unit.paths[0] if unit.paths else "", (0, int(line)) if isinstance(line, int) else (1, 0), unit.key)
@@ -631,12 +641,13 @@ def _signal_rows(scope: AcceptedScope, weights: RankWeights = DEFAULT_RANK_WEIGH
     return rows
 
 
-def rank_units(units: Iterable[ReviewUnit], *, scanner_blind: bool = False) -> tuple[RankedUnit, ...]:
+def rank_units(units: Iterable[ReviewUnit], *, scanner_blind: bool = False,
+               repeated: Collection[str] = frozenset()) -> tuple[RankedUnit, ...]:
     """Deterministic rank: total available points, then count of known signals, then lead count, distinct scanners,
     first path, operation line and unit key (``_rank_key``). Under a hunting campaign plan the plan's area order
     stays primary (``review.hunt_plan.HuntSelection``); this rank orders within an area."""
     if not scanner_blind:
-        ordered = sorted(units, key=_rank_key)
+        ordered = sorted(units, key=lambda unit: _rank_key(unit, repeated=repeated))
         return tuple(RankedUnit(unit, position, len(ordered)) for position, unit in enumerate(ordered, 1))
     blinded = [_blind_unit(unit) for unit in units]
     ordered = sorted(blinded, key=lambda unit: _rank_key(unit, scanner_blind=True))

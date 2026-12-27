@@ -328,7 +328,8 @@ repeat one code pattern (`review/repeated_patterns.py`, `repeated-pattern/1`): t
 message template, and the same shape in the accepted source of how the named variable gets its value and is later
 dereferenced. A group needs at least 25 leads. Three to ten representatives, spread over directories and files and
 over the calls the values come from, stay ordinary leads. The other members form no lead-lane package; they fill
-only the room distinct leads leave on hunt menus, and `excluded-leads.json` lists each with its location, group
+only the room distinct leads leave on hunt menus, add nothing to a hunt unit's rank (no `lead_hints` points, not
+counted in the lead and scanner tie-breaks; the representatives still count), and `excluded-leads.json` lists each with its location, group
 and representative (`repeated_pattern`). A lead with a data flow, a counterexample or an unreadable source line is
 never grouped. Members are not labelled safe: SAST accounting records them as `incomplete:repeated_pattern`, and the
 gaps and the final report state "N further sites of the same pattern, not individually reviewed". No second pass

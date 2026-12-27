@@ -410,7 +410,7 @@ The three view bounds live next to the package bounds:
    Rank units by `review-unit-rank/5`: the sum of available signals
    in integer points 0–1000 (LPS, SII, hotspot, distinct invoked operation sites under the retained
    `tag_density` setting name, lead hints by effective severity (`lead_hint_high` for critical and high,
-   then medium/low/info),
+   then medium/low/info; members of a repeated pattern add none),
    `advisory_kev` = 250 when any advisory lead in the unit is KEV-listed, and `advisory_epss` =
    250 times the highest EPSS percentile), then the count of known signals, then the unit's lead count,
    distinct scanners, first path and operation line, then unit key. A
