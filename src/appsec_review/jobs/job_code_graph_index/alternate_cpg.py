@@ -93,7 +93,9 @@ from appsec_review.jobs.job_code_graph_index.flow_direction import (
     reported_direction,
     step_class,
 )
-from appsec_review.jobs.job_code_graph_index.function_identity import definition_key, same_definitions
+from appsec_review.jobs.job_code_graph_index.function_identity import (
+    between_functions, definition_key, same_definitions, standing_for,
+)
 from appsec_review.jobs.job_code_graph_index.path_selection import (
     FIRST_SUPPORT_RANK,
     MAX_CALLS,
@@ -135,6 +137,7 @@ from appsec_review.storage import atomic_json, file_sha256
 ALTERNATE_CPG_SCHEMA = "appsec-review/alternate-cpg/1"
 MAX_PATH_STATES = 1024
 MAX_PATH_FRONTIER = 1024
+MAX_NAMED_WITHOUT_PATH_BYTES = 900   # All gaps of the graph together have room for 3,800.
 MAX_TRAVERSAL_EDGES = 16384
 # In total, for the further sinks of all start functions when a build has to choose its stored paths.
 MAX_WIDE_PATH_STATES = 1_048_576
@@ -3560,7 +3563,7 @@ def synthesize_alternate_cpg(
                 location=route_loc,
             )
 
-    declared_functions: set[tuple[str, int]] = set()
+    declared_functions: dict[tuple[str, int], str] = {}
     if declared_entries:
         assert read_declared_source is not None
         resolver = DeclaredResolver(declared_entries, read_declared_source)
@@ -3575,7 +3578,7 @@ def synthesize_alternate_cpg(
                 if uncompiled_entries.isdisjoint(found.node_ids):
                     uncompiled_entries.add(found.node_ids[0])
                 continue
-            declared_functions.add((found.path, found.line))
+            declared_functions[found.path, found.line] = str(nodes_by_id[found.node_ids[0]]["name"])
             record = declared_record(declared_entries[found.entry], found.path, found.line)
             for fid in found.node_ids:
                 fn_n = nodes_by_id[fid]
@@ -4031,7 +4034,10 @@ def synthesize_alternate_cpg(
     )
     phases.stop()
     cpg_base["paths"] = precomputed_paths
-    cpg_base["gaps"] = bucket_call_site_coverage_gaps([*gaps, *traversal.get("gaps", ())])
+    with_path = {(path["declared_entry"]["path"], path["declared_entry"]["line"])
+                 for path in precomputed_paths if "declared_entry" in path}
+    cpg_base["gaps"] = bucket_call_site_coverage_gaps(
+        [*gaps, *traversal.get("gaps", ()), *_declared_without_path(declared_functions, with_path)])
     cpg_base["traversal"] = traversal
 
     semantic_edges = sum(
@@ -4047,12 +4053,29 @@ def synthesize_alternate_cpg(
         "entrypoints_linked": entrypoints_linked,
         "reachable_sink_paths_precomputed": len(precomputed_paths),
         **({"declared_entry_functions": len(declared_functions),
-            "declared_entry_functions_with_path": len({
-                (path["declared_entry"]["path"], path["declared_entry"]["line"])
-                for path in precomputed_paths if "declared_entry" in path})} if declared_entries else {}),
+            "declared_entry_functions_with_path": len(with_path)} if declared_entries else {}),
     }
     cpg_base["resolution_breakdown"] = resolution_breakdown
     return cpg_base
+
+
+def _declared_without_path(functions: Mapping[tuple[str, int], str], with_path: Collection[tuple[str, int]]) -> list[str]:
+    """One gap for the functions the operator listed that have no stored path. It names as many as there is room for."""
+    missing = [(place, name) for place, name in sorted(functions.items()) if place not in with_path]
+    if not missing:
+        return []
+    named: list[str] = []
+    room = MAX_NAMED_WITHOUT_PATH_BYTES
+    for (path, line), name in missing:
+        text = f"{name} ({path}:{line})"
+        room -= len(text.encode()) + 2
+        if room < 0:
+            break
+        named.append(text)
+    more = len(missing) - len(named)
+    return [f"alternate_cpg_declared_entry_without_path: {len(missing)} of {len(functions)} listed entry point "
+            "function(s) have no stored path to a sink: no path found, not assessed: " + ", ".join(named)
+            + (f"{', ' if named else ''}and {more} more, all with declared_entry_points in the graph" if more else "")]
 
 
 def _match_node_query(node: Mapping[str, Any], query: str) -> bool:
@@ -4082,6 +4105,8 @@ def _match_node_query(node: Mapping[str, Any], query: str) -> bool:
 
 INTERPROCEDURAL_EDGE_KINDS = frozenset({"CALLS", "TAINT_STEP", "FN_TO_SINK", "ENTRYPOINT_TO_FN"})
 _UNCOUNTED_HOP_KINDS = frozenset({"ENTRYPOINT_TO_FN", "FN_TO_SINK"})
+# In a path, the nodes an edge connects, where other nodes stand for their functions.
+MOVED_ENDS = ("edge_source_id", "edge_target_id")
 
 
 def _location_order(node_id: str, node: Mapping[str, Any]) -> tuple[str, int, str]:
@@ -4160,29 +4185,48 @@ class _MappingCpgView:
         self._order = sorted(self.nodes, key=lambda nid: _location_order(nid, self.nodes[nid]))
         self._rank = {nid: rank for rank, nid in enumerate(self._order)}
         self._cpg_edges = cpg.get("edges", ())
+        self._standing_for: dict[str, str] | None = None
         self._check_deadline = check_deadline
         self._interprocedural: dict[str, dict[str, list[Mapping[str, Any]]]] | None = None
         self._cross_language = False
         self.max_slice_depth = int(cpg.get("max_slice_depth", 16))
 
+    def _merge_functions(self, read: Callable[[str], Mapping[str, Any]]) -> dict[str, str]:
+        """Find the nodes of each definition. A function counts as the best entry point that one of them is."""
+        others = standing_for(((nid, node) for nid, node in self.nodes.items() if node["node_kind"] == "function"), read)
+        for node_id, first in others.items():
+            if node_id in self._entry_ranks:
+                self._entry_ranks[first] = min(self._entry_ranks[first], self._entry_ranks[node_id])
+        return others
+
+    def function_of(self, node_id: str, upcoming: Iterable[str] = ()) -> str:
+        """The node that stands for this node's definition; paths go from one such node to the next."""
+        if self._standing_for is None:
+            self._standing_for = self._merge_functions(self.nodes.__getitem__)
+        return self._standing_for.get(node_id, node_id)
+
     def _path_edges(self) -> Iterator[tuple[str, str, Mapping[str, Any]]]:
-        """The edges of paths. A data-flow step of an older graph gets the direction that the calls say it has."""
+        """The edges of paths, between functions.
+
+        A data-flow step of an older graph gets the direction that the calls say it has.
+        """
+        for source, target, edge in self._directed_edges():
+            source, target = self.function_of(source), self.function_of(target)
+            yield source, target, between_functions(edge, source, target)
+
+    def _directed_edges(self) -> Iterator[tuple[str, str, Mapping[str, Any]]]:
         unmarked = [(source, target) for source, target, edge in self._edges({FLOW_KIND}) if "flow_direction" not in edge]
         if not unmarked:
             yield from self._edges(INTERPROCEDURAL_EDGE_KINDS)
             return
-        keys = {definition_key(self.nodes[end]) for step in unmarked for end in step}
-        named: dict[tuple[str, str, str], list[Mapping[str, Any]]] = defaultdict(list)
-        for node in self.nodes.values():
-            if node["node_kind"] == "function" and definition_key(node) in keys:
-                named[definition_key(node)].append(node)
-        same = {node_id: group for nodes in named.values() for group in same_definitions(nodes) for node_id in group}
-        calls = FlowCalls(unmarked, lambda node_id: same.get(node_id, ()))
-        for _source, _target, edge in self._edges({"CALLS"}):
-            calls.add(edge)
+        whole = self.function_of
+        calls = FlowCalls(((whole(source), whole(target)) for source, target in unmarked), lambda _node_id: ())
+        for source, target, edge in self._edges({"CALLS"}):
+            calls.add({**edge, "source_id": whole(source), "target_id": whole(target)})
         for source, target, edge in self._edges(INTERPROCEDURAL_EDGE_KINDS):
             if edge["edge_kind"] == FLOW_KIND and "flow_direction" not in edge:
-                edge = {**edge, "flow_direction": calls.direction(source, target, line=int(edge.get("line") or 0))}
+                edge = {**edge, "flow_direction": calls.direction(whole(source), whole(target),
+                                                                  line=int(edge.get("line") or 0))}
             yield source, target, edge
 
     def path_graph(self) -> tuple[PathGraph, Sequence[str], Callable[[int], Mapping[str, Any]]]:
@@ -4234,6 +4278,9 @@ class _MappingCpgView:
                 node_language = str(node.get("language") or "unknown")
                 if language is None or node_language == language:
                     found[nid] = node_language
+        if query is not None:   # Then it may match another node of a function than the one that stands for it.
+            found.update({self.function_of(nid): node_language for nid, node_language in found.items()})
+            return Candidates(sorted(found.items(), key=lambda item: self._rank[item[0]]))
         if entrypoint_only and self.evidence_first:
             return Candidates(sorted(found.items(), key=lambda item: self._entry_ranks[item[0]]))
         return found
@@ -4341,7 +4388,7 @@ def _edge_mark(edge: Mapping[str, Any], target: Any) -> int:
 class _SpilledAdjacency:
     """``node id -> interprocedural edges`` in edge order; edge records are read when asked for."""
 
-    def __init__(self, nodes: Mapping[str, _PathNode], grouped: GroupedEdges, read: Callable[[int], dict[str, Any]]
+    def __init__(self, nodes: Mapping[str, _PathNode], grouped: GroupedEdges, read: Callable[[int], Mapping[str, Any]]
                  ) -> None:
         self._nodes, self._grouped, self._read = nodes, grouped, read
 
@@ -4367,10 +4414,12 @@ class _SpilledCpgView(_MappingCpgView):
         self.nodes: dict[str, _PathNode] = {}
         self._entry_ranks = {}
         remote = set()
-        for node_id, _handle, raw in nodes.raw_items():
+        places = array("Q")
+        for node_id, handle, raw in nodes.raw_items():
             if not node_id.startswith("cpg:blk:"):
                 node = decode_record(raw)
                 self.nodes[node_id] = _PathNode(node, len(self.nodes))
+                places.append(handle)
                 if node["is_entrypoint"]:
                     self._entry_ranks[node_id] = _entry_evidence_rank(node)
                     remote.add(_remote_function(node))
@@ -4379,6 +4428,11 @@ class _SpilledCpgView(_MappingCpgView):
             self._entry_ranks[node_id] = (2 if 2 < rank < FIRST_SUPPORT_RANK
                                           else min(rank, FIRST_SUPPORT_RANK))
         self._order = sorted(self.nodes, key=lambda nid: _location_order(nid, self.nodes[nid]))
+        self._standing_for = self._merge_functions(lambda node_id: nodes.read(places[self.nodes[node_id].position]))
+        self._ids = ids = list(self.nodes)
+        whole = array("I", range(len(ids)))
+        for node_id, first in self._standing_for.items():
+            whole[self.nodes[node_id].position] = self.nodes[first].position
         sources, targets, marks, handles = array("I"), array("I"), array("B"), array("Q")
         self._cross_language = False
         for _edge_id, handle, raw in edges.raw_items():
@@ -4388,20 +4442,21 @@ class _SpilledCpgView(_MappingCpgView):
                 continue
             source, target = self.nodes.get(edge["source_id"]), self.nodes.get(edge["target_id"])
             if source is not None and target is not None:
-                sources.append(source.position)
-                targets.append(target.position)
+                sources.append(whole[source.position])
+                targets.append(whole[target.position])
                 marks.append(_edge_mark(edge, target))
                 handles.append(handle)
                 self._cross_language |= source.language != target.language
-        self._read_edge = lambda number: edges.read(handles[number])
-        count = len(self.nodes)
+        self._read_edge = lambda number: between_functions(
+            edges.read(handles[number]), ids[sources[number]], ids[targets[number]])
+        count = len(ids)
         self._path_graph = PathGraph(count, sources, targets, marks, GroupedEdges(sources, count),
                                      GroupedEdges(targets, count))
         self._adjacent = {"forward": _SpilledAdjacency(self.nodes, self._path_graph.forward, self._read_edge),
                           "backward": _SpilledAdjacency(self.nodes, self._path_graph.backward, self._read_edge)}
 
     def path_graph(self) -> tuple[PathGraph, Sequence[str], Callable[[int], Mapping[str, Any]]]:
-        return self._path_graph, list(self.nodes), self._read_edge
+        return self._path_graph, self._ids, self._read_edge
 
     @property
     def cross_language_edge(self) -> bool:
@@ -4450,16 +4505,19 @@ def _path_steps(view: Any, node_id: str, direction: str, *, starts: Collection[s
     seen: set[tuple[Any, ...]] = set()
     for edge in sorted(view.interprocedural_edges(node_id, direction, upcoming), key=order):
         nid = str(edge[end])
-        if (nid if forward else node_id) not in targets:
+        if (nid if forward else node_id) in targets:
+            # Two nodes of one function can report the same call.
+            step: tuple[Any, ...] = ("goal", nid, str(edge.get("edge_kind") or ""), edge.get("line"),
+                                     _guard_signature(edge), step_class(edge))
+        else:
             if view.has_interprocedural(nid, direction) or (not forward and nid in starts):
                 follows = step_class(edge)
-                step: tuple[Any, ...] = ("mid", nid, _guard_signature(edge),
-                                         STEP_CALL if follows == STEP_UNKNOWN else follows)
+                step = "mid", nid, _guard_signature(edge), STEP_CALL if follows == STEP_UNKNOWN else follows
             else:
-                step = ("end", nid)
-            if step in seen:
-                continue
-            seen.add(step)
+                step = "end", nid
+        if step in seen:
+            continue
+        seen.add(step)
         steps.append(edge)
     return steps
 
@@ -4504,8 +4562,10 @@ def _search_paths(
         if stats["visited_states"] >= state_limit:
             cuts["work_limit"] += len(queue)
             break
-        stats["visited_states"] += 1
         curr_id, visited, node_chain, edge_chain, call_hops, bound = queue.popleft()
+        if not edge_chain and view.function_of(curr_id, (entry[0] for entry in queue)) != curr_id:
+            continue
+        stats["visited_states"] += 1
         if edge_chain and curr_id in goals:
             signature = tuple(str(e.get("edge_id")) for e in edge_chain)
             if signature not in seen_signatures:
@@ -4667,7 +4727,8 @@ def choose_path_chains(view: Any, chains: list[PathChain], *, entrypoint_only: b
     """
     if not stats["cuts"].keys() - {"hop_limit"}:
         return chains
-    starts = view.candidates(None, {"function"}, entrypoint_only=entrypoint_only)
+    starts = Candidates((nid, language) for nid, language in view.candidates(
+        None, {"function"}, entrypoint_only=entrypoint_only).items() if view.function_of(nid) == nid)
     targets = view.candidates(None, {"sink"})
     graph, ids, edge_at = view.path_graph()
     positions = dict(zip(ids, range(len(ids)), strict=True))
@@ -4731,6 +4792,7 @@ def interprocedural_path_record(nodes: Mapping[str, Mapping[str, Any]], node_cha
                 "source_name": str(s_n.get("name") or ""),
                 "target_id": str(edge["target_id"]),
                 "target_name": str(t_n.get("name") or ""),
+                **{key: str(edge[key]) for key in MOVED_ENDS if key in edge},
                 "edge_kind": str(edge.get("edge_kind") or "CALLS"),
                 **({"flow_direction": str(edge.get("flow_direction") or UNKNOWN)}
                    if edge.get("edge_kind") == FLOW_KIND else {}),

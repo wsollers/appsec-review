@@ -625,6 +625,16 @@
               "target_name": {
                 "type": "string"
               },
+              "edge_source_id": {
+                "description": "The node the edge starts at, if another node of the same definition stands for the function.",
+                "type": "string",
+                "minLength": 1
+              },
+              "edge_target_id": {
+                "description": "The node the edge leads to, if another node of the same definition stands for the function.",
+                "type": "string",
+                "minLength": 1
+              },
               "edge_kind": {
                 "type": "string"
               },

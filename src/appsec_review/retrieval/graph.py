@@ -901,7 +901,7 @@ def query_call_paths(
 ) -> dict[str, Any]:
     """Find bounded inter-procedural call/dataflow paths in the accepted ``alternate-cpg`` shard."""
     from appsec_review.jobs.job_code_graph_index.alternate_cpg import (
-        interprocedural_path_chains, interprocedural_path_record,
+        MOVED_ENDS, interprocedural_path_chains, interprocedural_path_record,
     )
 
     if isinstance(max_hops, bool) or not isinstance(max_hops, int) or not 1 <= max_hops <= 16:
@@ -949,8 +949,10 @@ def query_call_paths(
                 )
             page = chains[offset : offset + limit]
             walked = [edge for _, chain, _ in page for edge in chain]
-            # The search knows the direction of a data-flow step also where an older graph does not record it.
-            edges = iter([{**record, **{key: edge[key] for key in ("flow_direction",) if key in edge}}
+            # The search goes from function to function, not from node to node, and it knows the direction of a
+            # data-flow step also where an older graph does not record it.
+            searched = ("source_id", "target_id", "flow_direction", *MOVED_ENDS)
+            edges = iter([{**record, **{key: edge[key] for key in searched if key in edge}}
                           for edge, record in zip(walked, graph.full_edges(walked), strict=True)])
             results = [
                 interprocedural_path_record(graph.nodes, node_ids, [next(edges) for _ in chain], signature)

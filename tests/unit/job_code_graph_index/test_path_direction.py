@@ -8,6 +8,7 @@ import pytest
 
 from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
 from appsec_review.jobs.job_code_graph_index import path_selection as chosen
+from appsec_review.jobs.job_code_graph_index.cpg_spill import BucketSpill, SortedRecords, SpillArea
 from appsec_review.jobs.job_code_graph_index.flow_direction import (
     STEP_CALL,
     STEP_KEEP,
@@ -17,6 +18,7 @@ from appsec_review.jobs.job_code_graph_index.flow_direction import (
     reported_direction,
 )
 from appsec_review.jobs.job_code_graph_index.function_identity import same_definitions
+from tests.unit.job_code_graph_index.test_alternate_cpg import _validator
 from tests.unit.job_code_graph_index.test_graph_truth import _query_core, _wide
 
 LINES = {"handler": 1, "warn": 11, "copy_text": 21}
@@ -182,3 +184,83 @@ def test_nodes_are_one_definition_only_by_place_and_name():
     assert groups(whole, _node("declared", 4, 4)) == set()
     one, two = (_node(key, 10, 10, start_byte=start, end_byte=start + 20) for key, start in (("one", 0), ("two", 30)))
     assert groups(one, two, _node("name", 10, 10)) == set()
+
+
+def _split(cpg, *names):
+    """Store each of these functions twice, as two producers do: one node has the entry flag and the incoming edges,
+    the other one has the lines and the outgoing edges. Both have the calls."""
+    twins = {}
+    for node in [node for node in cpg["nodes"] if node["name"] in names]:
+        twin = {**node, "node_id": node["node_id"] + ":lines", "is_entrypoint": False}
+        node["end_line"] = node["start_line"]
+        cpg["nodes"].append(twin)
+        twins[node["node_id"]] = twin["node_id"]
+    for edge in [edge for edge in cpg["edges"] if edge["source_id"] in twins]:
+        if edge["edge_kind"] == "CALLS":
+            cpg["edges"].append({**edge, "edge_id": edge["edge_id"] + ":same"})
+        edge["source_id"] = twins[edge["source_id"]]
+    cpg["nodes"].sort(key=lambda node: node["node_id"])
+    cpg["edges"].sort(key=lambda edge: edge["edge_id"])
+    return twins
+
+
+def _stored_paths(root, cpg, **arguments):
+    """The paths of a build that keeps its records on disk."""
+    stored = {}
+    with SpillArea(root) as area:
+        for records, identity in (("nodes", "node_id"), ("edges", "edge_id")):
+            file = area.file()
+            spill = BucketSpill(file)
+            for record in cpg[records]:
+                spill.add(record[identity], record)
+            stored[records] = SortedRecords(file, spill)
+        view = alt._SpilledCpgView(stored["nodes"], stored["edges"], {})
+        return alt.find_interprocedural_paths(cpg, view=view, **arguments)
+
+
+@pytest.mark.parametrize("names", [("warn",), ("handler",), ("copy_text",), ("handler", "warn", "copy_text")])
+def test_a_function_stored_as_several_nodes_is_one_function_on_a_path(tmp_path, names):
+    cpg = _program(calls=[("handler", "warn"), ("warn", "copy_text")], entries=("handler",))
+    whole = _routes(cpg, alt.find_interprocedural_paths(cpg, entrypoint_only=True))
+    assert whole == {(("handler", "warn", "copy_text"), "calls")}
+
+    pairs = [set(pair) for pair in _split(cpg, *names).items()]
+    entries = {node["node_id"] for node in cpg["nodes"] if node["is_entrypoint"]}
+
+    core = _query_core(tmp_path, cpg)
+    for arguments in ({"entrypoint_only": True}, {"sink": "strcpy"}, {"source": "handler"}):
+        paths = alt.find_interprocedural_paths(cpg, **arguments)
+        assert _routes(cpg, paths) >= whole
+        # The second call edge does not add a second path.
+        assert len(paths) == len({(path["source_id"], *(hop["target_id"] for hop in path["hops"])) for path in paths})
+        for path in paths:
+            ends = [path["source_id"], *(hop["target_id"] for hop in path["hops"])]
+            assert [hop["source_id"] for hop in path["hops"]] == ends[:-1] and path["sink_id"] == ends[-1]
+            for hop in path["hops"]:
+                assert {hop["source_id"], hop.get("edge_source_id", hop["source_id"])} in ({hop["source_id"]}, *pairs)
+                assert {hop["target_id"], hop.get("edge_target_id", hop["target_id"])} in ({hop["target_id"]}, *pairs)
+        assert any(key in hop for path in paths for hop in path["hops"] for key in alt.MOVED_ENDS)
+        assert core.query_call_paths(**arguments)["results"] == paths
+    selected = alt.find_interprocedural_paths(cpg, entrypoint_only=True, wide=True)
+    assert _routes(cpg, selected) == whole and {path["source_id"] for path in selected} <= entries
+    assert _stored_paths(tmp_path, cpg, entrypoint_only=True, wide=True) == selected
+    assert not [error for path in selected for error in _validator().iter_errors(path)]
+
+
+def test_two_functions_with_one_name_stay_two_functions():
+    cpg = _program(calls=[("handler", "warn")], flow=("handler", "warn"), entries=("handler",))
+    nodes = {node["name"]: node for node in cpg["nodes"] if node["name"] in LINES}
+    nodes["copy_text"]["name"] = "warn"   # The function with the sink is now an overload of the one that is called.
+    assert alt.find_interprocedural_paths(cpg, entrypoint_only=True) == []
+    assert alt.find_interprocedural_paths(cpg, entrypoint_only=True, wide=True) == []
+
+
+def test_listed_entry_points_without_a_path_are_named_as_not_assessed():
+    functions = {("src/a.cpp", line): f"on_message_{line}" for line in range(1, 201)}
+    [gap] = alt._declared_without_path(functions, {("src/a.cpp", 1)})
+    assert gap.startswith("alternate_cpg_declared_entry_without_path: 199 of 200 listed entry point function(s) have no "
+                          "stored path to a sink: no path found, not assessed: on_message_2 (src/a.cpp:2), ")
+    named = gap.count("on_message_")
+    assert gap.endswith(f", and {199 - named} more, all with declared_entry_points in the graph")
+    assert named > 20 and len(gap) < 1200
+    assert alt._declared_without_path(functions, set(functions)) == []

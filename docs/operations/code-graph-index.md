@@ -200,6 +200,13 @@ primary graph's admissibility rules (T-5098/T-5099).
   no better one exists. The gap `alternate_cpg_flow_direction_unknown` counts these steps. Paths stored
   before these fields existed have no `path_kind` and can contain reversed steps. `query_call_paths` applies the
   same rules, also to such older graphs, where it works out the directions from the calls.
+- Two producers can store one function as two nodes, for example one with the calls and one with the sinks. A
+  path search, stored or live, treats all nodes of one definition as one function: same file, language and name,
+  overlapping lines, and qualified names that agree. Overloads, methods of other classes and a declaration in
+  another file stay separate. The function is an entry point if one of its nodes is. Paths name one node per
+  function; `edge_source_id` and `edge_target_id` of a hop give the nodes its edge really connects, if others.
+- `alternate_cpg_declared_entry_without_path` names the declared entry functions that have no stored path, as many
+  as fit, and counts the others. For them no path was found, which is no assessment of these functions.
 - At most 2000 paths are stored (`max_precomputed_paths`, at most 5000). If all of them fit, all are stored.
   Otherwise the room is shared out in rounds: each start function that reaches a sink gets one path before any
   gets a second one, with one path for each pair of start function and sink. The order in each round is:

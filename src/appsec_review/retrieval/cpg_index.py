@@ -557,7 +557,7 @@ class DiskCpgView:
         self._guards: dict[int, list[Any]] = {}
         self._seed_ranks: dict[str, int] = {}
         self._definitions: dict[str, tuple[str, ...]] = {}   # A node with all nodes of its definition, if several.
-        self._interprocedural: dict[str, dict[str, list[dict[str, Any]]]] = {"forward": {}, "backward": {}}
+        self._interprocedural: dict[str, dict[str, list[Mapping[str, Any]]]] = {"forward": {}, "backward": {}}
         self.nodes = _Nodes(database)
         self.max_slice_depth = int(meta["max_slice_depth"])
         self.cross_language_edge = bool(meta["cross_language_edge"])
@@ -591,9 +591,27 @@ class DiskCpgView:
             where.append("n.sink_class=?")
             values.append(sink_class)
         rows = read_packed(self._database, "n.rank, n.node_id, n.language", f"nodes n WHERE {' AND '.join(where)}", values)
-        return Candidates((node_id, found) for _rank, node_id, found in sorted(
-            (rank, node_id, str(found or "unknown")) for rank, node_id, found in rows)
-            if language is None or found == language)
+        found = {node_id: str(known or "unknown") for _rank, node_id, known in rows}
+        found = {node_id: known for node_id, known in found.items() if language is None or known == language}
+        self._load_definitions(found)
+        found.update({self.function_of(node_id): known for node_id, known in found.items()})
+        self.nodes.load(found)
+        return Candidates(sorted(found.items(), key=lambda item: self.nodes[item[0]]["rank"]))
+
+    def function_of(self, node_id: str, upcoming: Iterable[str] = ()) -> str:
+        if node_id not in self._definitions:
+            self._load_definitions(self._batch(node_id, upcoming, self._definitions))
+        return (self._definitions[node_id] or (node_id,))[0]
+
+    @staticmethod
+    def _batch(node_id: str, upcoming: Iterable[str], known: Collection[str]) -> list[str]:
+        batch = {node_id: None}
+        for other in upcoming:
+            if len(batch) >= _WALK_BATCH:
+                break
+            if other not in known:
+                batch[other] = None
+        return list(batch)
 
     def slice_seeds(self, *, criterion_node_id: str | None, path: str | None, line: int | None,
                     function_name: str | None, most: int | None = None
@@ -697,22 +715,28 @@ class DiskCpgView:
     def interprocedural_edges(self, node_id: str, direction: str,
                               upcoming: Iterable[str] = ()) -> Sequence[Mapping[str, Any]]:
         from appsec_review.jobs.job_code_graph_index.alternate_cpg import INTERPROCEDURAL_EDGE_KINDS
+        from appsec_review.jobs.job_code_graph_index.function_identity import between_functions
 
         known = self._interprocedural[direction]
         if node_id not in known:
-            batch = {node_id: None}
-            for other in upcoming:
-                if len(batch) >= _WALK_BATCH:
-                    break
-                if other not in known:
-                    batch[other] = None
-            found = self._edges(list(batch), direction, sorted(INTERPROCEDURAL_EDGE_KINDS))
+            batch = self._batch(node_id, upcoming, known)
+            self._load_definitions(batch)
+            nodes = {node: first for first in dict.fromkeys(map(self.function_of, batch))
+                     for node in self._definitions[first] or (first,)}
+            found = self._edges(list(nodes), direction, sorted(INTERPROCEDURAL_EDGE_KINDS))
             edges = [edge for part in found.values() for edge in part]
             self._load_guard_sets(edge["guard_set"] for edge in edges)
             for edge in edges:
                 edge["guard_dominators"] = [] if edge["guard_set"] is None else self._guards[edge["guard_set"]]
             self._mark_flow_directions([edge for edge in edges if edge["edge_kind"] == "TAINT_STEP"])
-            known.update(found)
+            self._load_definitions(edge[end] for edge in edges for end in ("source_id", "target_id"))
+            merged: dict[str, list[Mapping[str, Any]]] = {first: [] for first in nodes.values()}
+            for node, part in found.items():
+                merged[nodes[node]] += [between_functions(edge, self.function_of(edge["source_id"]),
+                                                          self.function_of(edge["target_id"])) for edge in part]
+            for part in merged.values():
+                part.sort(key=lambda edge: str(edge["edge_id"]))
+            known.update(merged)
         return known[node_id]
 
     def _mark_flow_directions(self, steps: Sequence[dict[str, Any]]) -> None:
@@ -742,7 +766,9 @@ class DiskCpgView:
 
     def _load_definitions(self, node_ids: Iterable[str]) -> None:
         """Find the other nodes of these nodes' functions, all of one file and name at once."""
-        from appsec_review.jobs.job_code_graph_index.function_identity import definition_key, same_definitions
+        from appsec_review.jobs.job_code_graph_index.function_identity import (
+            definition_key, same_definitions, shared_keys,
+        )
 
         missing = [node_id for node_id in dict.fromkeys(node_ids) if node_id not in self._definitions]
         self.nodes.load(missing)
@@ -758,12 +784,9 @@ class DiskCpgView:
             f"AND n.node_kind='function' AND n.path {_LISTED}",
             [*sorted({_key("x", name) for _path, name, _language in wanted}),
              json.dumps(sorted({path for path, _name, _language in wanted}))])
-        named: dict[tuple[str, str, str], list[str]] = defaultdict(list)
         self.nodes.load_ranks(row[0] for row in rows)
-        for node in map(self.nodes.at, sorted({row[0] for row in rows})):
-            if definition_key(node) in wanted:
-                named[definition_key(node)].append(node["node_id"])
-        shared = [node_ids for node_ids in named.values() if len(node_ids) > 1]
+        shared = shared_keys((node["node_id"], node) for node in map(self.nodes.at, sorted({row[0] for row in rows}))
+                             if definition_key(node) in wanted)
         full = self.full_nodes(node_id for node_ids in shared for node_id in node_ids)
         for ids in shared:
             for group in same_definitions(full[node_id] for node_id in ids):
@@ -777,7 +800,8 @@ class DiskCpgView:
                 self._guards[number] = json.loads(guards)
 
     def has_interprocedural(self, node_id: str, direction: str) -> bool:
-        return bool(self.nodes[node_id]["has_out" if direction == "forward" else "has_in"])
+        flag = "has_out" if direction == "forward" else "has_in"
+        return any(self.nodes[node][flag] for node in self._definitions.get(node_id) or (node_id,))
 
     def guard_dominators(self, node_ids: Sequence[str]) -> Iterator[tuple[str, Sequence[Any]]]:
         full = self.full_nodes(node_ids)
