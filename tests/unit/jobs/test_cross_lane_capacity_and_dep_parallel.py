@@ -43,6 +43,7 @@ from appsec_review.jobs.job_dependency_intelligence.native_sbom_contracts import
 )
 from appsec_review.jobs.job_dependency_intelligence.resolution import normalize_dependencies
 from appsec_review.jobs.job_dependency_intelligence.sbom import build_spdx
+from appsec_review.jobs.job_inference_security_review import teams as teams_module
 from appsec_review.jobs.job_inference_security_review.job import _taxonomy
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
 from appsec_review.jobs.job_inference_security_review.teams import (
@@ -478,6 +479,52 @@ def test_cross_lane_semaphore_reclaims_five_slots_for_seven_review_teams(
     finally:
         for cm in reversed(held_contexts):
             cm.__exit__(None, None, None)
+
+
+def test_two_waiters_that_first_see_the_sibling_marker_together_do_not_block_each_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt_root = tmp_path / "attempt_0001"
+    sem = CrossLaneTeamSemaphore(tmp_path / "teams", 1, attempt_root=attempt_root)
+    write_lane_completed_marker(attempt_root, Lane.LEAD)
+    both_hold_their_lock = threading.Barrier(2)
+    on_disk = teams_module.is_lane_completed_on_disk
+
+    def _read_marker(root: Path | None, lane: Lane | str) -> bool:
+        both_hold_their_lock.wait(timeout=5)
+        return on_disk(root, lane)
+
+    monkeypatch.setattr(teams_module, "is_lane_completed_on_disk", _read_marker)
+
+    def _boosted() -> bool:
+        return sem.is_sibling_completed(Lane.HUNT)
+
+    limiter = teams_module._DynamicStageLimiter(base_limit=1, boosted_limit=2, is_boosted=_boosted)
+    pipeline = teams_module.StreamingAdjudication(
+        analysis_workers=2, judging_workers=2, base_analysis_workers=1, base_judging_workers=1,
+        is_boosted=_boosted, on_discovery=lambda *_: None, on_verify_refute=lambda *_: None,
+    )
+    pipeline._enqueue(pool="analysis", kind="discovery", priority=1, payload="package", bounce_index=0)
+    sem.add_listener(limiter.notify)
+    sem.add_listener(pipeline.notify_boost)
+    done: list[str] = []
+
+    def _take_slot() -> None:
+        with limiter.slot():
+            done.append("slot")
+
+    def _take_unit() -> None:
+        assert pipeline._pop_elastic() is not None
+        done.append("unit")
+
+    threads = [threading.Thread(target=target, daemon=True) for target in (_take_slot, _take_unit)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=6)
+
+    assert sorted(done) == ["slot", "unit"]
+    assert limiter.current_limit() == 2
 
 
 def test_cross_lane_semaphore_dual_active_lanes_utilize_all_twelve_slots(
