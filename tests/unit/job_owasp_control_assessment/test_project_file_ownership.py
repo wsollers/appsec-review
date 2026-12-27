@@ -182,3 +182,15 @@ def test_one_index_location_past_the_end_of_its_source_is_omitted_and_counted(ac
     items, gaps = evidence.component_evidence(boundary.resolver, "api", boundary.files, settings)
     assert [item["reference"]["locator"]["lines"] for item in items] == [[1, 2]]
     assert any("ends after its verified source; 1 location omitted" in gap for gap in gaps)
+
+
+def test_shared_files_tag_records_reach_every_owner_within_the_component_cap(product, settings, monkeypatch):
+    shard = {"name": "tags", "shard_id": "default", "sha256": "5" * 64, "producer": {"job": "job_security_tagging"}}
+    rows = [{**tag("lib/x.py", "shared"), "identity": f"tag-{number}"} for number in range(3)]
+    boundary = product({"a/a.vcxproj": project("../lib/x.py"), "b/b.vcxproj": project("../lib/x.py"),
+                        "lib/x.py": SQL}, {"a": "a/a.vcxproj", "b": "b/b.vcxproj"}, rows=rows, shards=(shard,))
+    result = assess(boundary, replace(settings, max_evidence_per_component=2), monkeypatch)
+    for component in result["components"]:
+        assert [item["identity"] for item in component["routing_context"]] == ["tag-0", "tag-1"]
+        assert (f"{component['component_id']}: tag record cap reached; 1 file-level tag records omitted"
+                in result["limitations"])

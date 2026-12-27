@@ -309,6 +309,7 @@ class EvidenceResolver:
         self.core, self.scope = core, scope
         self.max_source_lines = max_source_lines
         self._subject_cache: dict[str, tuple[SourceSubject, ...]] = {}
+        self._parse_gap_cache: dict[tuple[str, str], tuple[str, ...]] = {}
         self._entity_cache: dict[str, tuple[Mapping[str, Any], tuple[Mapping[str, Any], ...]]] = {}
         self._subject_indexes: dict[tuple[int, tuple[Any, ...]], _SubjectIndex] = {}
         self._roots: dict[int, tuple[Any, dict[str, tuple[Any, ...]]]] = {}
@@ -640,6 +641,11 @@ class EvidenceResolver:
             self._subject_cache[sha] = parse_subjects(decode_source_text(data).text, language=language)
         return self._subject_cache[sha]
 
+    def _parse_gaps(self, text: str, sha: str, language: str) -> tuple[str, ...]:
+        if (sha, language) not in self._parse_gap_cache:
+            self._parse_gap_cache[sha, language] = parse_gaps(text, language=language)
+        return self._parse_gap_cache[sha, language]
+
     def materialize(self, identity: str, *, component_id: str,
                     locator: Mapping[str, Any] | None = None, max_lines: int | None = None) -> dict[str, Any]:
         max_lines = self.max_source_lines if max_lines is None else max_lines
@@ -909,7 +915,8 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
             gaps.append(f"{source.path}: accepted {LANGUAGE_LABELS[language]} source parse failure; "
                         "1 file omitted (subject count unknown)")
             continue
-        gaps.extend(f"{source.path}: {gap}" for gap in parse_gaps(text, language=language))
+        gaps.extend(f"{source.path}: {gap}"
+                    for gap in resolver._parse_gaps(text, location["file_sha256"], language))
         line_count = len(text.splitlines())
         verified_hints = []
         for sha256, start_line, end_line, end_column in hints.get(source.path, ()):
@@ -1074,6 +1081,9 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
     tag_limit = settings.max_tag_records
     tag_scan_complete = True
     ambiguous_routing = 0
+    # A shared file's record reaches every owner, so it is built once, and only while an owner has room.
+    omitted_tags: dict[str, int] = {}
+    file_tags: dict[str, int] = {}
     for number, row in enumerate(scope.store.entities(tag_shards, kinds=("tag_assignment",), limit=tag_limit + 1)):
         if number == tag_limit:
             tag_scan_complete = False
@@ -1086,8 +1096,19 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
         except ValueError:
             ambiguous_routing += 1
             continue
-        for owner in owners:
-            routes[owner].append({**_routing_record(row), "classifies_component": _classifying(row)})
+        classifying_row = _classifying(row)
+        keep = owners
+        if not classifying_row:
+            keep = tuple(owner for owner in owners
+                         if file_tags.get(owner, 0) < settings.max_evidence_per_component)
+            for owner in keep:
+                file_tags[owner] = file_tags.get(owner, 0) + 1
+            for owner in set(owners) - set(keep):
+                omitted_tags[owner] = omitted_tags.get(owner, 0) + 1
+        if keep:
+            record = {**_routing_record(row), "classifies_component": classifying_row}
+            for owner in keep:
+                routes[owner].append(dict(record))
     # Priority and graph rows are context for packages; their cap is a limitation, not a gap.
     context_shards = tuple(item for key, item in resolver.shards.items() if key[0] in _CONTEXT_INDEXES)
     scan_limit = settings.max_evidence_per_component * max(1, len(scope.components)) * 4
@@ -1103,9 +1124,11 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
         except ValueError:
             ambiguous_routing += 1
             continue
-        for owner in owners:
-            if len(context[owner]) <= settings.max_evidence_per_component:
-                context[owner].append(_routing_record(row))
+        keep = tuple(owner for owner in owners if len(context[owner]) <= settings.max_evidence_per_component)
+        if keep:
+            record = _routing_record(row)
+            for owner in keep:
+                context[owner].append(dict(record))
     if ambiguous_routing:
         limitations.append(
             "accepted routing record has ambiguous or conflicting ownership"
@@ -1171,10 +1194,8 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
         classifying_cap = min(settings.max_tag_records, _MAX_CLASSIFYING_TAGS_PER_COMPONENT)
         kept_classifying = classifying[:classifying_cap]
         dropped_classifying = max(0, len(classifying) - len(kept_classifying))
-        non_classifying = [item for item in routes[cid] if not item["classifies_component"]]
-        kept_non_classifying = non_classifying[:cap]
-        routing = kept_classifying + kept_non_classifying
-        omitted_non_classifying = len(non_classifying) - len(kept_non_classifying)
+        routing = kept_classifying + [item for item in routes[cid] if not item["classifies_component"]]
+        omitted_non_classifying = omitted_tags.get(cid, 0)
         if dropped_classifying:
             gaps.append(f"{cid}: tag record cap omitted {dropped_classifying} target class or facet records; "
                         "the component classification is unread")
