@@ -70,6 +70,22 @@ def snapshot_shape(snapshot) -> dict:
     }
 
 
+def changed_steps(parent: dict, current: dict, selected: set[str]) -> list[str]:
+    """Steps that differ between the parent's plan and the current one, all of which must run again.
+
+    A kept step must be the same in both plans. A step missing from the current plan is accepted only
+    when its whole job runs again, because nothing of that job is kept.
+    """
+    changed = sorted(key for key in parent.keys() | current.keys() if parent.get(key) != current.get(key))
+    kept = [key for key in changed
+            if key not in selected and (key in current or key.split("__", 1)[0] + "__begin" not in selected)]
+    if kept:
+        shown = ", ".join(kept[:10]) + (f" and {len(kept) - 10} more" if len(kept) > 10 else "")
+        raise ValueError(f"execution graph or I/O types changed in steps that would not run again: {shown}; "
+                         "inspect a new dependency plan")
+    return changed
+
+
 def retained_outputs(instance, snapshot, selected: set[str], known_state) -> list[dict]:
     handles = {
         handle for step in snapshot.steps if step.key in selected
@@ -339,24 +355,25 @@ def execute_request(request: dict) -> dict:
         old = instance.get_execution_plan_snapshot(parent.execution_plan_snapshot_id)
         full = location.get_execution_plan(
             remote_job, parent.run_config, step_keys_to_execute=None, known_state=None, instance=instance)
-        shape = snapshot_shape(old)
-        if shape != snapshot_shape(full.execution_plan_snapshot):
-            raise ValueError("execution graph or I/O types changed; inspect a new dependency plan")
+        current = full.execution_plan_snapshot
+        shape = snapshot_shape(current)
         dependencies = {
             step.key: {handle.step_key for item in step.inputs for handle in item.upstream_output_handles}
-            for step in old.steps
+            for step in current.steps
         }
         from_steps = list(request.get("from_steps") or ())
         selected = selected_steps(dependencies, request["from_job"],
                                   additional_jobs=request.get("additional_jobs", ()),
                                   from_steps=from_steps)
+        changed = changed_steps(snapshot_shape(old), shape, set(selected))
         stats = instance.get_run_step_stats(parent.run_id)
         outside_failures = [step.step_key for step in stats
-                            if step.status.value == "FAILURE" and step.step_key not in selected]
+                            if step.status.value == "FAILURE" and step.step_key in dependencies
+                            and step.step_key not in selected]
         if outside_failures:
             raise ValueError("other failed steps are outside the requested boundary: " + ", ".join(outside_failures))
         known = KnownExecutionState.build_for_reexecution(instance, parent)
-        outputs = retained_outputs(instance, old, set(selected), known)
+        outputs = retained_outputs(instance, current, set(selected), known)
         retained_attempt_root = None
         if from_steps:
             from appsec_review.runtime.artifacts import unit_step_dir
@@ -419,6 +436,8 @@ def execute_request(request: dict) -> dict:
             plan["additional_jobs"] = request["additional_jobs"]
         if from_steps:
             plan["from_steps"] = from_steps
+        if changed:
+            plan["changed_steps"] = changed
         plan["sha256"] = hashlib.sha256(canonical(plan)).hexdigest()
         if request["action"] == "preview":
             return plan

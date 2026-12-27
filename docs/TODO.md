@@ -517,6 +517,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5298 | [Support target text that is not UTF-8 in remediation patches and build descriptors](#t-5298-support-target-text-that-is-not-utf-8-in-remediation-patches-and-build-descriptors) | evidence | open |
 | T-5300 | [Answer CPG slice and call-path queries from the shard instead of memory](#t-5300-answer-cpg-slice-and-call-path-queries-from-the-shard-instead-of-memory) | graph | done (2026-12-26, fix/cpg-lookup-index) |
 | T-5301 | [Free the leases of a killed step process or stack](#t-5301-free-the-leases-of-a-killed-step-process-or-stack) | pipeline | open |
+| T-5302 | [Read the pages of a large shard's payload check in order](#t-5302-read-the-pages-of-a-large-shards-payload-check-in-order) | graph | open |
 | T-5303 | [Fit the memory per worker and the caps of 8 to measured runs](#t-5303-fit-the-memory-per-worker-and-the-caps-of-8-to-measured-runs) | pipeline | open |
 | T-5304 | [Size the pools whose worker count comes from the configuration](#t-5304-size-the-pools-whose-worker-count-comes-from-the-configuration) | pipeline | open |
 
@@ -6896,6 +6897,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Record which container an owner ran in. Before the first job of a run starts, free leases whose owner's container is confirmed gone and whose tool containers are confirmed stopped. Leave persistent leases and image builds to their own reconcilers.
 - **Done when:** a unit test kills a step process that holds a lease, and the next run frees it before its first job. A second shows that an owner in another, running container keeps its lease.
 - **Refs:** `src/appsec_review/runtime/resources.py`, `src/appsec_review/runtime/runner.py`, `docs/operations/recovery-repair.md`
+
+### T-5302 — Read the pages of a large shard's payload check in order
+
+- **State:** open
+- **Area:** graph
+- **Why:** the first payload check of a shard of about 40 GB is slow because one thread waits for one uncached 4 KB page at a time, about 1,600 reads per second. A larger SQLite page cache doesn't help enough: on a synthetic 2.4 GB shard it cut repeated reads from 13 to 1.7 GiB but the time by 14% at most. Validation receipts limit the cost to once per run.
+- **Scope:** look up the endpoints of relations that point outside the shard with an ordered join, or read the index pages in file order before the lookups. Keep the accept and reject results the same.
+- **Done when:** a unit test shows the same results as the present check on good and on corrupted shards, and a measurement on a shard larger than free memory shows a shorter first check.
+- **Refs:** `src/appsec_review/retrieval/index.py` (`_open_relations`, `_validate_payload_database`), `docs/architecture/indexing-and-query-reuse.md`
 
 ### T-5303 — Fit the memory per worker and the caps of 8 to measured runs
 

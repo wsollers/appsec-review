@@ -953,6 +953,9 @@ Instances write to `jobs/job_security_tagging/default/attempt_<NNNN>/out/` and a
 capability rules, crosswalk, component topology, and upstream shard digests. When
 `settings.collation.model_pass.enabled` is `false` (default), no model is dispatched; when enabled,
 `collation.model_pass` runs through the recorded inference transport after deterministic collation.
+Each step loads the whole accepted index. The first step of the run to check a large sealed shard leaves
+a [validation receipt](../architecture/indexing-and-query-reuse.md#shard-validation-receipts), and the
+other steps accept it or wait for the check in progress, so the index is not hashed again in every step.
 See [jobs and runtime](../architecture/jobs-and-runtime.md),
 [recovery and repair](recovery-repair.md), [job-local operational tuning](job-tuning.md), and
 [security-tagging](security-tagging.md#tuning-and-whole-job-recovery-job_security_tagging).

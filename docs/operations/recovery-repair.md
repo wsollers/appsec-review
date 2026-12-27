@@ -159,7 +159,10 @@ Before Dagster submission, the wrapper verifies the same application run (`runs/
 compatible frozen configuration and profile/overlay selection, stopped workers, and retained
 upstream `current` instances. It refuses missing upstream outputs, failed steps outside the selected
 boundary, or mismatched configuration, and never silently falls back to an unguarded whole-graph
-launch. Choose an upstream producer as `--restart-from-job` whenever its computed artifacts need
+launch. The execution graph may differ from the parent's only in steps that run again: a repair can add,
+remove or reconnect steps inside the restarted jobs, and the plan lists them as `changed_steps`. A
+change to any kept step is refused and the message names the step.
+Choose an upstream producer as `--restart-from-job` whenever its computed artifacts need
 repair; do not retain known-bad upstream outputs merely to save time.
 
 ## Development input overrides

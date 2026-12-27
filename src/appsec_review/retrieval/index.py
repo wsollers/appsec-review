@@ -30,7 +30,7 @@ from appsec_review.retrieval.model import (
     EntityRecord, RelationRecord, SourceLocation, canonical_json, sanitize_producer_data,
 )
 from appsec_review.retrieval import dfd_controls
-from appsec_review.storage import atomic_json, file_sha256
+from appsec_review.storage import atomic_json, file_sha256, platform_file_sha256
 from appsec_review.swift_policy import (
     is_swift_path, reject_swift_derived, swift_coverage_cell_is_gap, swift_enabled_from_run,
 )
@@ -1518,13 +1518,34 @@ def _verify_payload_publication(run_root: Path, identity: IndexIdentity) -> Path
 _SHARD_VALIDATION_WORKERS = 4
 _SHARD_MMAP_BYTES = 2 * 1024 ** 3
 
-_ShardPayload = tuple[tuple[str, str], Path, tuple[tuple[str, tuple[str, ...], str], ...]]
+_ExternalRelations = tuple[tuple[str, tuple[str, ...], str], ...]
+_ShardPayload = tuple[tuple[str, str], Path, _ExternalRelations]
 _ShardVerification = tuple[_ShardPayload, "ValidationContext | None"]
+
+
+@lru_cache(maxsize=1)
+def _payload_validator() -> str | None:
+    """The version of the payload check: a change to the code that decides it asks for a new check."""
+    from appsec_review import swift_policy
+    try:
+        return "/".join(("payload", "1", *(platform_file_sha256(Path(str(source)))
+                                           for source in (__file__, swift_policy.__file__))))
+    except (OSError, ValueError):
+        return None
+
+
+def _restored_relations(_sha256: str, result: Any) -> _ExternalRelations:
+    relations = tuple((relation_id, tuple(missing), shard_id) for relation_id, missing, shard_id in result)
+    if not all(isinstance(text, str) for relation_id, missing, shard_id in relations
+               for text in (relation_id, *missing, shard_id)):
+        raise ValueError("shard validation result is malformed")
+    return relations
 
 
 def _verified_shard_payload(run_root: Path, raw: Mapping[str, Any], manifest: Mapping[str, Any], *,
                             swift_enabled: bool) -> _ShardVerification:
     from appsec_review.observability.spans import count_work
+    from appsec_review.storage.shard_receipts import PAYLOAD, ShardCheck, checked_once
     from appsec_review.storage.validation import current_validation
     identity = IndexIdentity(**{**raw, "gaps": tuple(raw.get("gaps", ()))})
     candidate = _verify_payload_publication(run_root, identity)
@@ -1539,9 +1560,17 @@ def _verified_shard_payload(run_root: Path, raw: Mapping[str, Any], manifest: Ma
     validation = current_validation(run_root)
     if validation is not None and summary_key in validation.records:
         return (path_key, candidate, validation.records[summary_key]), validation
-    count_work("shard_validations")
-    with closing(connect_shard(f"file:{candidate.as_posix()}?mode=ro&immutable=1")) as database:
-        relations = _validate_payload_database(run_root, database, identity, manifest, swift_enabled=swift_enabled)
+
+    def validate() -> _ExternalRelations:
+        count_work("shard_validations")
+        with closing(connect_shard(f"file:{candidate.as_posix()}?mode=ro&immutable=1")) as database:
+            return _validate_payload_database(run_root, database, identity, manifest, swift_enabled=swift_enabled)
+
+    relations = checked_once(
+        ShardCheck(run_root, candidate, PAYLOAD, _payload_validator(), identity.sha256, {
+            "sha256": identity.sha256, "check": summary_key[1]},
+            None if validation is None else validation.verified_stamp(candidate, identity.sha256)),
+        validate, describe=lambda found: (identity.sha256, found), restore=_restored_relations)
     if validation is not None:
         validation.records[summary_key] = relations
     return (path_key, candidate, relations), validation
