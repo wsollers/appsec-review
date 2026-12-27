@@ -44,6 +44,7 @@ Codified, reusable prompt suite defining how the **Master Control Chat** orchest
 | `<RUNS_ROOT>` | Runs directory under owning checkout | `/home/wsollers/projects/appsec-review/runs` |
 | `<SSH_ALIAS>` | Configured OpenSSH alias to WSL/Linux host | `wsl-ubuntu` |
 | `<COORDINATOR_SESSION_ID>` | Parent session ID receiving milestone & terminal reports | `a0cfd60c-aeab-444a-a9f5-0715f657d70a` |
+| `<QUALITY_MONITOR_SESSION_ID>` | Quality monitor session ID, receiving suspected missing-data anomalies from the performance and fault monitors; start that monitor first | `UUID` |
 | `<ANSWER_KEY_DIR>` | Read-only ground-truth guide directory (when benchmarking known targets) | `/home/wsollers/projects/appsec-review-smoke-guide` |
 | `<BASELINE_RUN_IDS>` | Prior run IDs for stage-by-stage wall-clock & funnel comparison | `2026-12-08-0002, 2026-12-13-0002, 2026-12-16-0002` |
 
@@ -302,7 +303,8 @@ You are the **Performance Gains & Parallelization Wins Monitor** for live applic
    - **Model & Failover Scorecard:** Track every active and failover model (`gemini-4-neon`, `gemini-4-hydrogen`, `claude-sonnet-5.5`, `gpt-6.3-astra`, etc.) with exact counts (`fresh / reused / retry`), terminal status rates, timeout rate, hard HTTP-422 & soft HTTP-200 JSON cyber-refusal counts, failover rescue latency/success, `p50 / p95 / max` call latency, input/output/cache tokens, output tok/s, and **warm `CopilotClient` reuse rate (`client_reused`) broken down by job and step**.
    - **Container, Kernel I/O & Concurrency Headroom:** Sample `appsec-review-dagster-wsl-code-location-1` (and sibling services): `max_proc_fds` & `sum_fds` vs `RLIMIT_NOFILE` (`65,536`), `pids.current / pids.max` (`4,096`), cgroup `anon` RSS vs `memory.max` (`16 GiB`), `oom_kill`, active `copilot` CLI daemon count, per-thread CPU (`utime`/`stime`), `/proc/<pid>/io` (`rchar`, `syscr` syscall rates), `CrossLaneTeamSemaphore` lock-slot utilization, straggler units/batches/areas, and cold `multiprocessing.spawn` fan-out stagger.
    - **DAG & Intra-Job Serialization Audit:** Identify any remaining job-level `CONSUMES` / `schedule_after` edges or intra-job step barriers where ready work waited on non-essential predecessors.
-3. **5-Minute Schedule & Reporting Discipline:**
+3. **Separate Slow Work From Missing Work:** Record time, bytes read and items produced per scope or unit, not only per step. When one unit is far faster than its input size or its siblings, reads nothing or writes nothing, send the evidence to both `<COORDINATOR_SESSION_ID>` and the quality monitor `<QUALITY_MONITOR_SESSION_ID>`: it may be skipped work, not a speedup. State a suspected cause as a suspicion until it is checked against code and data.
+4. **5-Minute Schedule & Reporting Discipline:**
    - Check `get_session_automation` on your first turn; if not already scheduled, attach `save_session_automation(interval="minutes", every_minutes=5, prompt=<5-Minute Wake Prompt>)`.
    - Send concise, high-signal milestone updates via `send_session_message(session_id="<COORDINATOR_SESSION_ID>", ...)` on major stage completions, newly discovered bottlenecks, or health anomalies. Avoid noisy messages on unchanged quiet wakes.
    - **Terminal Requirement (Success OR Fault/Cancel):** As soon as `<EXACT_DAGSTER_UUID>` reaches a **confirmed terminal state** (`SUCCESS`, `COMPLETED_WITH_GAPS`, `FAILURE`, `CANCELED`, or `TIMED_OUT` positively bound to `<EXACT_DAGSTER_UUID>`):
@@ -318,7 +320,7 @@ You are the **Performance Gains & Parallelization Wins Monitor** for live applic
 ```markdown
 5-minute read-only poll for application run `<EXACT_APP_RUN_ID>` (Dagster `<EXACT_DAGSTER_UUID>`, profile `<PROFILE>`, frozen checkout `<OWNING_LINUX_CHECKOUT>` @ `<GIT_COMMIT>` via `ssh -o BatchMode=yes <SSH_ALIAS>`):
 1. Run `PYTHONPATH="$PWD/src" .venv/bin/python -m appsec_review.observability.monitor --runs-root <RUNS_ROOT> --run-id <EXACT_APP_RUN_ID> --dagster-run-id <EXACT_DAGSTER_UUID> --save` and `PYTHONPATH="$PWD/src" .venv/bin/python deploy/dagster/bin/ops.py review-status`, plus read-only container FD/RSS/PID/`/proc/<pid>/io` & SQLite (`?mode=ro`) concurrency checks on active steps.
-2. Record newly completed job wall-clock speedups vs `<BASELINE_RUN_IDS>`, model latencies/retries/failovers/warm-`CopilotClient` reuse, and any newly observed CPU/I/O/lock/straggler bottlenecks in your session `sql` ledger. Send a concise update to `<COORDINATOR_SESSION_ID>` only when a major stage completes or a new bottleneck/anomaly is observed.
+2. Record newly completed job wall-clock speedups vs `<BASELINE_RUN_IDS>`, model latencies/retries/failovers/warm-`CopilotClient` reuse, and any newly observed CPU/I/O/lock/straggler bottlenecks in your session `sql` ledger. Compare time, bytes read and items produced per scope. Send a concise update to `<COORDINATOR_SESSION_ID>` only when a major stage completes or a new bottleneck/anomaly is observed; send suspiciously fast, empty or uneven work to `<QUALITY_MONITOR_SESSION_ID>` as well.
 3. If `<EXACT_DAGSTER_UUID>` has reached a confirmed terminal state (`SUCCESS`, `COMPLETED_WITH_GAPS`, `FAILURE`, `CANCELED`, or `TIMED_OUT`), verify orphan step processes, send the complete **Final Performance Gains & Next Parallelization Wins Report** to `<COORDINATOR_SESSION_ID>`, and call `save_session_automation(clear=true)`.
 ```
 
@@ -364,6 +366,16 @@ You are the **Job-by-Job Quality, Data-Usage & Root-Cause Auditor** for live app
    - For **every missed/unconfirmed TP**: determine whether discovery (`Club` / `Lane A` / `Lane B` / `DepIntel`) missed it (and why) OR whether `Team Lead`, `Blue Refuter`, `Independent Verifier`, `Adjudication Judge`, or `R3..R7` rejected/downgraded it (citing exact cell/assignment ID, model, stances, and flawed reasoning).
    - For **every surviving FP / `FX-*`**: identify the originating scanner/hunter, the real dominating guard/invariant in code/assembly, and why `Blue`/`Verifier`/`Judge` failed to falsify it.
 
+#### Data Acceptance Checks (Every Newly Sealed Job)
+Record one pass/fail row per check in the session `sql` ledger. A sealed job is accepted only when all seven pass or each failure is explained from code.
+1. **Expected first:** Derive what should exist from the job's inputs and configuration (builds, languages, files, shards, producers) before reading its output. A previous attempt is a comparison, never the only yardstick: it can carry the same defect.
+2. **Split every total:** Break counts down by build/scope, language and producer. A zero, or a share far from the input's share or from a sibling scope, fails until the cause is found in code. Healthy totals hide an empty scope.
+3. **Reconcile:** `input = kept + omitted + failed`, with every omission recorded in `gaps.jsonl`. An unexplained difference is silent data loss.
+4. **Format:** The declared schema version is present, required fields are filled, paths and lines resolve to the target source, hashes match and the declared consumer can open it. Check a sample from each scope, not only the first rows.
+5. **Richness:** Measure how often the fields reviewers need are filled (caller, callee, location, build, flow steps, guard, version). Name any count that sits exactly on a configured limit.
+6. **Use:** Confirm the next job's accepted inputs contain this output for every scope that needs it.
+7. **Speed clue:** Treat work that finished far faster than its input size or its siblings as possibly skipped until its output proves otherwise.
+
 #### Mandate 2 — Data-Usage Audit & Root Cause of Unused or Misused Data ("Make Every Job Earn Its Position")
 For **every job** in the graph, audit `Declared Wiring` vs `Observed Runtime Usage`:
 1. **Quantify Actual Downstream Consumption:** Measure how many rows/entities from each producer actually enter `review_data_indexing` `precomputed` sets, `PackageView` (`review-package/7`), Hunt Club's `SAST-blind` context (`build_inline_binary_dissection_context`, `compiled_debug_layouts`, `dissection_scope`), ISR cell tool queries, OWASP/Threat Model, PoC, Remediation, and confirmed finding `evidence_refs`.
@@ -389,8 +401,9 @@ For **every job** in the graph, audit `Declared Wiring` vs `Observed Runtime Usa
 5-minute read-only progressive Job Quality, Data-Usage & Root-Cause audit for application run `<EXACT_APP_RUN_ID>` (Dagster `<EXACT_DAGSTER_UUID>`, profile `<PROFILE>`, frozen checkout `<OWNING_LINUX_CHECKOUT>` @ `<GIT_COMMIT>` via `ssh -o BatchMode=yes <SSH_ALIAS>`):
 1. Check `PYTHONPATH="$PWD/src" .venv/bin/python deploy/dagster/bin/ops.py review-status` and newly sealed `jobs/<job_id>/*/current/status.json` in `<RUNS_ROOT>/<EXACT_APP_RUN_ID>` (opening all SQLite DBs via `file:<path>?mode=ro`).
 2. Dispatch parallel read-only sub-agents (`task`) to audit newly sealed jobs in your session `sql` ledger: (a) verify output creation & AI inference quality + 62-item SAST Source Dossier & TP/FP root causes, and (b) trace downstream data usage to pinpoint `file:line` root causes of any unused ("Stranded Gold"), bloated, or misused data.
-3. Send a concise milestone highlight to `<COORDINATOR_SESSION_ID>` only when a major AI/review stage seals.
-4. Once `<EXACT_DAGSTER_UUID>` reaches a confirmed terminal state (`SUCCESS`, `COMPLETED_WITH_GAPS`, `FAILURE`, `CANCELED`, or `TIMED_OUT`), finish auditing all sealed and in-flight stages, send your complete **Job Quality, TP/FP Root-Cause & Unused/Misused Data Presentation** to `<COORDINATOR_SESSION_ID>`, and call `save_session_automation(clear=true)`.
+3. Apply all seven Data Acceptance Checks to each newly sealed job: expected first, split by scope/language/producer, reconcile, format, richness, use, speed clue. Follow up every anomaly the performance and fault monitors send you.
+4. Alert `<COORDINATOR_SESSION_ID>` at once when a check fails, with evidence, the `file:line` cause and a stop-or-continue recommendation. Otherwise send a concise highlight only when a major AI/review stage seals.
+5. Once `<EXACT_DAGSTER_UUID>` reaches a confirmed terminal state (`SUCCESS`, `COMPLETED_WITH_GAPS`, `FAILURE`, `CANCELED`, or `TIMED_OUT`), finish auditing all sealed and in-flight stages, send your complete **Job Quality, TP/FP Root-Cause & Unused/Misused Data Presentation** to `<COORDINATOR_SESSION_ID>`, and call `save_session_automation(clear=true)`.
 ```
 
 ---
@@ -426,9 +439,10 @@ You are the **Fault, OOM/Crash & Resilience Monitor** for live application run `
      * `TASK_FAILED`, `JOB_FAILED`, `ChildProcessCrashException` (`SIGKILL` `-9` / `137`), `MemoryError`, `OSError` (`EMFILE` / `ENOMEM`),
      * Model transport failures, timeouts, `ModelTokenCapExceeded`, hard HTTP-422 & soft HTTP-200 JSON cyber-refusals, and `gemini-4-hydrogen` failover invocations,
      * Retryable vs non-retryable `producer-gap/1` surges in `jobs/<job_id>/*/attempt_*/gaps.jsonl`.
-3. **Dead-Worker & Orphan-Process Watchdog:**
+3. **Quiet Failure Watch:** A successful step is not proof of work. On every newly sealed job, flag zero items attempted, a scope or language with no output, a new gap kind, a gap surge, placeholder output, or an input the job ignored. Send these to both `<COORDINATOR_SESSION_ID>` and `<QUALITY_MONITOR_SESSION_ID>`.
+4. **Dead-Worker & Orphan-Process Watchdog:**
    - Compare host `uptime -s` / kernel `boot_id` and active `ExecuteRun` / step worker PIDs inside `appsec-review-dagster-wsl-code-location-1` against Dagster's `STARTED` state so an orphaned `STARTED` run after a WSL/container restart is detected on the very first 5-minute wake (distinguishing a proved dead worker from quiet long-running work).
-4. **5-Minute Schedule & Terminal Presentation Mandate:**
+5. **5-Minute Schedule & Terminal Presentation Mandate:**
    - Check `get_session_automation` on Turn 1; if not already scheduled, attach `save_session_automation(interval="minutes", every_minutes=5, prompt=<5-Minute Wake Prompt>)`.
    - Send immediate high-priority alerts to `<COORDINATOR_SESSION_ID>` ONLY when a real fault, retry, OOM warning (`>80%` slice/container RAM), cyber-refusal, or dead-worker anomaly is detected (stay silent on healthy routine polls).
    - **Upon Crash OR Completion (`SUCCESS`, `COMPLETED_WITH_GAPS`, `FAILURE`, `CANCELED`, or `TIMED_OUT`):**
@@ -444,7 +458,7 @@ You are the **Fault, OOM/Crash & Resilience Monitor** for live application run `
 ```markdown
 5-minute read-only Fault, OOM/Crash & Resilience check for application run `<EXACT_APP_RUN_ID>` (Dagster `<EXACT_DAGSTER_UUID>`, profile `<PROFILE>`, frozen checkout `<OWNING_LINUX_CHECKOUT>` @ `<GIT_COMMIT>` via `ssh -o BatchMode=yes <SSH_ALIAS>`):
 1. Check `ops.py review-status`, `dmesg -T` OOM/signal events, systemd slice (`appsecreview.slice` & `appsecreview-services.slice`) + `code-location-1` memory/FD/PID/daemon headroom, live `ExecuteRun` worker PIDs (dead-worker check), and new `pipeline.jsonl` fault/quiesce/retry/degraded/error events.
-2. Log all observations in your session `sql` fault ledger. Send an immediate alert to `<COORDINATOR_SESSION_ID>` if any step/worker crashed, retried, hit `>80%` slice/container memory, or orphaned after a reboot.
+2. Log all observations in your session `sql` fault ledger. Send an immediate alert to `<COORDINATOR_SESSION_ID>` if any step/worker crashed, retried, hit `>80%` slice/container memory, or orphaned after a reboot. Report newly sealed jobs that did no work, or left a scope empty, to `<QUALITY_MONITOR_SESSION_ID>` too.
 3. Once `<EXACT_DAGSTER_UUID>` reaches a confirmed terminal state (`SUCCESS`, `COMPLETED_WITH_GAPS`, `FAILURE`, `CANCELED`, or `TIMED_OUT`), verify zero orphan processes survive, send your complete **Terminal Fault, Resilience & What-To-Fix Presentation** to `<COORDINATOR_SESSION_ID>`, and call `save_session_automation(clear=true)`.
 ```
 
