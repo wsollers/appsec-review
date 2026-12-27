@@ -49277,7 +49277,7 @@
     "src/appsec_review/jobs/job_security_tagging/pii.py": "fd3dbad48ebfd2b168c723aa4ca4ed1bbd1f38aa5c158ba9965411b003ceccce",
     "src/appsec_review/jobs/job_security_tagging/privacy_accessors.py": "c353d18bf3ee31b094ec90fe693b0d7d59874249d06b56a246585e59bf3d4669",
     "src/appsec_review/jobs/job_security_tagging/privacy_declarations.py": "8760f8a4e711a740bb542d5cb27fa1401bbc3c2cda4a07525de264b620072de0",
-    "src/appsec_review/jobs/job_security_tagging/producers.py": "84628f5576767432e1987181eff756fdee0755d952bbfbd03f2cfeb852959475",
+    "src/appsec_review/jobs/job_security_tagging/producers.py": "3d0bfbbf778f24aa88e7b2dedd50098155b022b14cb8155ef23104e1b4e74cfc",
     "src/appsec_review/jobs/job_security_tagging/taxonomy.py": "90fb3328ae6ac29b4ade53568957ee5e05de139e2b3d7e1e1b8f9630a500e7d3",
     "src/appsec_review/jobs/job_source_history_analysis/__init__.py": "fee2d61dd2d4ca87cfb06ee62d6e782ccb8b4b6582cc08f9c49af41e46a85bc3",
     "src/appsec_review/jobs/job_source_history_analysis/changelog.py": "244a2fe033486fb3c3922e98a654b49e533c4400747adbefca3bba59f0456cc8",

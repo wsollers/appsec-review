@@ -20,6 +20,7 @@ from appsec_review.jobs.cataloging import (
     MANIFEST_ECOSYSTEMS, MANIFEST_SUFFIX_ECOSYSTEMS, SOURCE_ECOSYSTEMS, manifest_ecosystem,
 )
 from appsec_review.jobs.component_ownership import Ownership, resolve_ownership
+from appsec_review.graph.analyzers import NO_ARGUMENT
 from appsec_review.graph.catalog import LANGUAGE_ALIASES
 from appsec_review.graph.contract import fact_identity, validate_payload
 from appsec_review.graph.crosscheck import SourceFile
@@ -492,10 +493,11 @@ def _graph_location(row: Row, snapshot: str, *, allow_line_native_identity: bool
             raise ValueError("operation class is missing")
         base_fields[field] = result[field]
     if row.kind == "sink_site":
-        argument = result.get("argument_index")
-        if type(argument) is not int or argument < -1:
+        argument = result["argument_index"]
+        if argument is not None and (type(argument) is not int or argument < NO_ARGUMENT):
             raise ValueError("sink argument index is invalid")
-        base_fields["argument_index"] = argument
+        # A call without a dangerous argument publishes null, but its identity is built with NO_ARGUMENT.
+        base_fields["argument_index"] = NO_ARGUMENT if argument is None else argument
     native = {"scope_id": row.payload["scope"]["scope_id"], "path": location.path,
               "start_byte": location.start_byte, "end_byte": location.end_byte, **base_fields}
     valid_identities = {fact_identity(row.kind, snapshot, native).value}
