@@ -933,6 +933,18 @@ def test_fp6_caller_bitmask_contradicts_and_tpc9_callee_handoff_qualification(tm
             cs_unmasked_loc,
         ).to_entity()
     )
+    for caller_sym, call_id, callee_sym in (
+        (sym_record_ring, cs_masked_id, sym_write_ring), (sym_call_unmasked, cs_unmasked_id, sym_write_unmasked),
+    ):
+        gb.add_relation(RelationRecord(IndexRelation.CONTAINS, caller_sym.value, call_id.value, True, 1.0))
+        gb.add_relation(RelationRecord(IndexRelation.CALLS, call_id.value, callee_sym.value, True, 1.0))
+    gb.add_entity(
+        EntityRecord(
+            LogicalIdentity.derive(EntityKind.CODEQL_DATABASE, SNAPSHOT, {"scope_id": SCOPE_ID}),
+            SCOPE_ID, f"c/c++ database {SCOPE_ID}", "",
+            {"scope_id": SCOPE_ID, "families": {"call_site": {"status": "complete", "facts": 2, "counts": {}}}},
+        )
+    )
 
     # TP-C9 sink_site (snprintf) + truncated_guards partial non-bounding guard_fact + caller binary_function
     snprintf_loc = _loc(store_file, "src/store.cpp", SNAPSHOT, 'snprintf(buf + off, cap - off, "metric.%s\\n", cur)')
@@ -994,6 +1006,7 @@ def test_fp6_caller_bitmask_contradicts_and_tpc9_callee_handoff_qualification(tm
     gb.add_relation(RelationRecord(IndexRelation.GUARDS, trunc_guard_id.value, snprintf_sink_id.value, True, 1.0))
     gb.add_coverage(f"graph:{SCOPE_ID}:guard_fact", "partial", trunc_guard_pl["gaps"][0])
     gb.add_coverage(f"graph:{SCOPE_ID}:range_fact", "complete", None)
+    gb.add_coverage(f"graph:{SCOPE_ID}:call_site", "complete", None)
 
     # Binary function shard for caller handle_request
     bs_p = run_root / "data/indices/build_security/bin.sqlite"
@@ -1018,7 +1031,7 @@ def test_fp6_caller_bitmask_contradicts_and_tpc9_callee_handoff_qualification(tm
 
     idx_identities = [
         IndexIdentity("source", "appsec-review/retrieval-index/2", src_b.build(), "a" * 64, src_shard_p.relative_to(run_root).as_posix(), {"job": "job_source_indexing"}),
-        IndexIdentity("graph", "appsec-review/retrieval-index/2", gb.build(), "b" * 64, graph_p.relative_to(run_root).as_posix(), {"job": "job_code_graph_index"}, (), "cpp"),
+        IndexIdentity("graph", "appsec-review/retrieval-index/2", gb.build(), "b" * 64, graph_p.relative_to(run_root).as_posix(), {"job": "job_code_graph_index", "family": "call_site", "scope_id": SCOPE_ID}, (), "cpp"),
         IndexIdentity("build_security", "appsec-review/retrieval-index/2", bsb.build(), "c" * 64, bs_p.relative_to(run_root).as_posix(), {"job": "job_post_build_security_assessment"}, (), "bin"),
     ]
     manifest_p = run_root / "data/indices/manifests/fp6-tpc9.json"
