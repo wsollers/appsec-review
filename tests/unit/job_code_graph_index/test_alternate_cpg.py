@@ -1842,6 +1842,94 @@ def test_spilled_build_publishes_the_same_bytes_as_the_in_memory_build(tmp_path:
     assert published[0] == published[1]
 
 
+def _graph_with_large_records() -> dict[str, Any]:
+    """A graph whose nodes and edges include records the index must shorten, in identity order."""
+    graph = synthesize_alternate_cpg(**_contradicted_calls(12, 3), target_snapshot=SNAPSHOT)
+    nodes, edges = list(graph["nodes"]), list(graph["edges"])
+    nodes[1] = {**nodes[1], "note": "n" * 9000}
+    nodes[4] = {**nodes[4], "note": {f"key {index}": 'quote " \\ \u00e9 \0' for index in range(300, 0, -1)}}
+    edges[2] = {**edges[2], "note": "e" * 9000}
+    edges[8] = {**edges[8], "note": {f"key {index}": "\U0001f600" * 3 for index in range(300, 0, -1)}}
+    edges[5] = {**edges[5], "target_id": "node:unknown"}
+    # Groups of several edges between two nodes: a few that differ, and more than the index keeps of a list.
+    for original, copies, changes in (
+        (edges[4], 3, [{"resolution_tier": "other"}, {"resolution_tier": "codeql_semantic", "path": "unknown"},
+                       {"evidence": [{"confidence": 0.25}, {"confidence": True}]}]),
+        (edges[6], 3, [{}]),
+        (edges[7], 600, [{"exact": False}, {}]),
+    ):
+        for index in range(copies):
+            edge_id = f"{original['edge_id'][:-6]}{index:06x}"
+            edges.append({**original, **changes[index % len(changes)], "edge_id": edge_id})
+    return {**graph, "nodes": nodes, "edges": sorted(edges, key=lambda edge: edge["edge_id"])}
+
+
+def _published(root: Path, graph: dict[str, Any], *, spilled: bool, shas: dict[str, str] | None = None) -> dict[Any, bytes]:
+    from appsec_review.jobs.job_code_graph_index.cpg_spill import BucketSpill, SortedRecords, SpillArea
+
+    unit = root / "data/unit"
+    unit.mkdir(parents=True)
+    graph = dict(graph)
+    with SpillArea(root) as area:
+        if spilled:
+            for records, identity in (("nodes", "node_id"), ("edges", "edge_id")):
+                file = area.file()
+                spill = BucketSpill(file)
+                for record in graph[records]:
+                    spill.add(record[identity], record)
+                graph[records] = SortedRecords(file, spill)
+        publish_alternate_cpg(root, unit, graph, job_id="job_code_graph_index", unit_id="u", file_shas=shas)
+    assert not [path for path in root.rglob("*") if path.name.startswith(".")]
+    return {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+
+def _two_record_writers(monkeypatch) -> None:
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
+
+    for name, value in {"_PARALLEL_NODES": 0, "_PARALLEL_EDGES": 0, "_NODE_BATCH": 3, "_EDGE_BATCH": 2}.items():
+        monkeypatch.setattr(alt, name, value)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot hand an open file to another process")
+def test_records_written_by_several_processes_are_the_same_bytes(tmp_path: Path, monkeypatch, reader_choices) -> None:
+    graph = _graph_with_large_records()
+    in_memory = _published(tmp_path / "memory", graph, spilled=False)
+    one = _published(tmp_path / "one", graph, spilled=True)
+    assert [workers for workers, _reason in reader_choices] == [1] * len(reader_choices)
+    reasons = [reason for _workers, reason in reader_choices]
+    assert reasons[0] == "the graph is held in memory"
+    assert "records are written before more processes would have started" in reasons[-1]
+    reader_choices.clear()
+    _two_record_writers(monkeypatch)
+    several = _published(tmp_path / "several", graph, spilled=True)
+    assert {workers for workers, _reason in reader_choices} == {2} and len(reader_choices) == len(reasons) // 2
+    assert in_memory == one == several and len(one) == 5
+    summary = json.loads(next(data for path, data in one.items() if path.name.endswith("summary.json")))
+    assert [gap for gap in summary["gaps"] if gap.startswith("alternate_cpg_projection_limited") and "count=5" in gap]
+
+
+@pytest.mark.parametrize("processes", (False, True))
+def test_a_node_with_two_source_identities_fails_the_publication(tmp_path: Path, monkeypatch, processes) -> None:
+    if processes:
+        if sys.platform == "win32":
+            pytest.skip("Windows cannot hand an open file to another process")
+        _two_record_writers(monkeypatch)
+    graph = _graph_with_large_records()
+    position, node = next((position, node) for position, node in enumerate(graph["nodes"]) if node.get("path"))
+    graph["nodes"][position] = {**node, "location": {"path": node["path"], "file_sha256": "a" * 64}}
+    with pytest.raises(IntegrityError, match="conflicting source identity"):
+        _published(tmp_path / "out", graph, spilled=True, shas={node["path"]: "b" * 64})
+
+
+def test_large_records_end_a_batch(monkeypatch) -> None:
+    from appsec_review.jobs.job_code_graph_index import alternate_cpg as alt
+
+    monkeypatch.setattr(alt, "_BATCH_BYTES", 10)
+    assert list(alt._batches([b"123456", b"123456", b"1", {}, {}], 3)) == [[b"123456", b"123456"], [b"1", {}, {}]]
+    assert list(alt._batches([(b"1234567890", None, None), (b"1", None, None)], 3)) == [
+        [(b"1234567890", None, None)], [(b"1", None, None)]]
+
+
 def _syntax_shards(root: Path, count: int, *, rows: int) -> list[dict[str, Any]]:
     """Analysis shards of functions, calls and other nodes; files are shared between shards."""
     from appsec_review.retrieval import EntityKind, EntityRecord, LogicalIdentity, SourceLocation

@@ -24,7 +24,8 @@ from __future__ import annotations
 
 from array import array
 from collections import Counter, defaultdict, deque
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, MutableMapping, Sequence
+from contextlib import closing
 from dataclasses import asdict, dataclass
 from functools import lru_cache, partial
 import gc
@@ -605,14 +606,19 @@ def _cpg_digest(prefix: str, payload: Mapping[str, Any]) -> str:
     return f"{prefix}:" + hashlib.sha256(canonical_json(payload)).hexdigest()[:24]
 
 
-def _is_fabricated_path_digest(digest: str, *, path: str = "", snapshot: str = "") -> bool:
+@lru_cache(maxsize=32768)
+def _path_digests(path: str, snapshot: str) -> frozenset[str]:
     candidates: set[str] = set()
     for p in (path, _safe_rel_path(path) if path else ""):
         if p and p != "unknown":
             candidates.add(hashlib.sha256(p.encode("utf-8")).hexdigest())
             if snapshot:
                 candidates.add(hashlib.sha256(f"{snapshot}:{p}".encode("utf-8")).hexdigest())
-    return digest in candidates
+    return frozenset(candidates)
+
+
+def _is_fabricated_path_digest(digest: str, *, path: str = "", snapshot: str = "") -> bool:
+    return digest in _path_digests(path, snapshot)
 
 
 def _verified_file_sha256(value: Any, *, path: str = "", snapshot: str = "") -> str | None:
@@ -4956,6 +4962,14 @@ def _add_ast_function(entry: dict[str, Any], row: Mapping[str, Any], fpath: str,
 # a new process first imports this package, which takes seconds; one process reads this much in about that time.
 _SHARD_READERS = 4
 _PARALLEL_READ_BYTES = 512 * 1024 * 1024
+# The same for the records of the finished graph: how many one process writes before others have started, and
+# how many of them one batch holds, which is about a quarter of a second of work. A batch also ends at
+# ``_BATCH_BYTES``, so that large records do not make a large batch.
+_PARALLEL_NODES = 20_000
+_PARALLEL_EDGES = 200_000
+_NODE_BATCH = 1024
+_EDGE_BATCH = 8192
+_BATCH_BYTES = 8 * 1024 * 1024
 
 
 class _TreeSitterFiles(Sequence[dict[str, Any]]):
@@ -5425,6 +5439,10 @@ def _attempt_segment(run_root: Path, unit_root: Path, attempt_id: str | None) ->
 _RETRIEVAL_CANONICAL_ENCODER = json.JSONEncoder(
     sort_keys=True, separators=(",", ":"), ensure_ascii=False,
 )
+# JSON text escapes control characters, so these two occur in it only as separators.
+_MARKED_JSON_ENCODER = json.JSONEncoder(sort_keys=True, separators=("\0", "\1"))
+# A JSON object with more than 200 keys is longer than this.
+_FEW_KEYS_JSON = 1600
 _MALLOC_TRIM_FN: Callable[[int], Any] | None = None
 _MALLOC_TRIM_RESOLVED = False
 
@@ -5524,17 +5542,15 @@ def _canonical_json_sha256(value: Any) -> str:
     return digest.hexdigest()
 
 
-def _atomic_jsonl(path: Path, records: Iterable[Mapping[str, Any]]) -> str:
-    """Stream JSONL lines atomically without overwriting conflicting existing bytes."""
+def _atomic_jsonl(path: Path, lines: Iterable[bytes]) -> str:
+    """Stream encoded JSONL lines atomically without overwriting conflicting existing bytes."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256()
     descriptor, temporary = tempfile.mkstemp(prefix=f".tmp-{uuid.uuid4().hex}-", dir=path.parent)
     try:
         with os.fdopen(descriptor, "wb") as stream:
-            for item in records:
-                obj = item if type(item) is dict else dict(item)
-                encoded = (json.dumps(obj, sort_keys=True) + "\n").encode("utf-8")
+            for encoded in lines:
                 digest.update(encoded)
                 stream.write(encoded)
             stream.flush()
@@ -5580,6 +5596,240 @@ def _first_per_key(spill: BucketSpill, file: SpillFile) -> Iterator[Any]:
             previous = key
             yield decode_record(raw)
     file.close()
+
+
+def _record_payload(
+    name: str, record: Any, encoded: str, label: str, gaps: _UniqueGaps | list[str], *, path_hint: str | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """The payload entry for ``record``, whose compact JSON with sorted keys is ``encoded``."""
+    if len(encoded) <= 8192 and sanitize_producer_data(encoded) == encoded:
+        return {name + "_json": encoded}, False
+    # An opaque JSON string is subject to the index's string limit/redaction. Use
+    # structured producer data rather than storing truncated, unparseable JSON.
+    bounded = sanitize_producer_data({name: record})[name]
+    limited = bounded != record
+    if limited:
+        site_txt = (
+            f"{path_hint} ({label})"
+            if path_hint and path_hint != "unknown"
+            else label
+        )
+        gaps.append(f"alternate_cpg_projection_limited: {site_txt}")
+        for item in bounded if isinstance(bounded, list) else [bounded]:
+            if isinstance(item, dict) and "exact" in item:
+                item["exact"] = False
+    return {name: bounded}, limited
+
+
+def _json_forms(record: Any) -> tuple[str, bytes]:
+    """``record`` with sorted keys, encoded once: as compact JSON, and as a line of a JSONL file."""
+    marked = _MARKED_JSON_ENCODER.encode(record)
+    line = marked.replace("\0", ", ").replace("\1", ": ") + "\n"
+    return marked.replace("\0", ",").replace("\1", ":"), line.encode("utf-8")
+
+
+def _node_key(node_id: str) -> bytes:
+    return hashlib.blake2b(node_id.encode("utf-8"), digest_size=16).digest()
+
+
+def _own_record(item: Any) -> dict[str, Any]:
+    """A record to change: from the scratch file of the build, or a copy of the caller's."""
+    return decode_record(item) if isinstance(item, bytes) else dict(item)
+
+
+def _enriched_node(
+    n: dict[str, Any], snapshot: str, shas: Mapping[str, str], cpg_settings: Mapping[str, Any], gaps: list[str],
+) -> tuple[bytes, EntityKind, str, bytes]:
+    """The JSONL line of a node, its kind, and the key and encoded record of its entity."""
+    ekind = _NODE_ENTITY_KIND.get(str(n["node_kind"]), EntityKind.AST_NODE)
+    lid = LogicalIdentity.derive(ekind, snapshot, {"cpg_node_id": str(n["node_id"])})
+    n["logical_id"] = lid.value
+
+    npath = str(n.get("path") or "unknown")
+    loc_obj: SourceLocation | None = None
+    if npath != "unknown":
+        try:
+            rel_p = normalize_relative_path(npath)
+            original = n.get("location") if isinstance(n.get("location"), Mapping) else {}
+            orig_sha = _verified_file_sha256(
+                original.get("file_sha256"), path=rel_p, snapshot=snapshot
+            )
+            cat_sha = _verified_file_sha256(
+                shas.get(rel_p), path=rel_p, snapshot=snapshot
+            )
+            if orig_sha and cat_sha and orig_sha != cat_sha:
+                raise IntegrityError(f"alternate CPG conflicting source identity: {rel_p}")
+            fsha = orig_sha or cat_sha
+            if not fsha:
+                raise ValueError("source_identity_unavailable")
+            sline = max(1, int(n.get("start_line") or 1))
+            eline = max(sline, int(n.get("end_line") or sline))
+            location_data: dict[str, Any] = dict(
+                target_snapshot=snapshot,
+                path=rel_p,
+                file_sha256=fsha,
+                start_byte=0,
+                end_byte=0,
+                start_line=sline,
+                end_line=eline,
+                start_column=1,
+                end_column=1,
+                producer_location={"node_id": str(n["node_id"])},
+                mapping_method="alternate-cpg-line-only",
+                confidence=0.5,
+                ambiguous=True,
+            )
+            has_byte_span = False
+            if original:
+                norm_orig = _source_location(original)
+                osb = norm_orig.get("start_byte")
+                oeb = norm_orig.get("end_byte")
+                if (
+                    isinstance(osb, int) and not isinstance(osb, bool)
+                    and isinstance(oeb, int) and not isinstance(oeb, bool)
+                    and 0 <= osb <= oeb
+                ):
+                    has_byte_span = oeb > osb or "start_byte" in original
+                    location_data["start_byte"] = osb
+                    location_data["end_byte"] = oeb
+                for k in ("start_line", "end_line", "start_column", "end_column"):
+                    val = norm_orig.get(k)
+                    if isinstance(val, int) and not isinstance(val, bool) and val >= 1:
+                        location_data[k] = val
+                if isinstance(norm_orig.get("producer_location"), Mapping):
+                    location_data["producer_location"] = dict(norm_orig["producer_location"])
+                if isinstance(norm_orig.get("mapping_method"), str) and norm_orig["mapping_method"]:
+                    location_data["mapping_method"] = norm_orig["mapping_method"]
+                conf_v = norm_orig.get("confidence")
+                if isinstance(conf_v, (int, float)) and not isinstance(conf_v, bool):
+                    location_data["confidence"] = float(conf_v)
+                if "ambiguous" in norm_orig:
+                    location_data["ambiguous"] = bool(norm_orig["ambiguous"])
+            loc_obj = SourceLocation(**location_data)
+            if not has_byte_span:
+                gaps.append(f"source_span_unavailable: {npath}:{sline}: line-only alternate projection")
+        except ValueError as exc:
+            loc_obj = None
+            gaps.append(f"source_identity_unavailable: {npath}:{n.get('start_line')}: {exc}")
+
+    encoded, line = _json_forms(n)
+    node_payload, _ = _record_payload("cpg_node", n, encoded, str(n["node_id"]), gaps, path_hint=npath)
+    payload = {
+        "schema": ALTERNATE_CPG_SCHEMA,
+        "cpg_record": "cpg_node",
+        "node_id": n["node_id"],
+        "node_kind": n["node_kind"],
+        "language": n["language"],
+        "path": npath,
+        "file_path": npath,
+        "start_line": n["start_line"],
+        "end_line": n["end_line"],
+        "function_id": n.get("function_id"),
+        "block_kind": n.get("block_kind"),
+        "guard_polarity": n.get("guard_polarity"),
+        "sink_class": n.get("sink_class"),
+        "is_entrypoint": n.get("is_entrypoint", False),
+        "resolution_tier": n["resolution_tier"],
+        **node_payload,
+        "cpg_settings": cpg_settings,
+    }
+    search_text = f"{n['node_kind']} {n['name']} {n.get('qualified_name', '')} {n['language']} {npath}"
+    record = EntityRecord(
+        identity=lid,
+        native_id=str(n["node_id"]),
+        name=str(n["name"]),
+        text=search_text[:512],
+        payload=_CompressedOneShotMapping(payload),
+        location=loc_obj,
+    )
+    return line, ekind, lid.value, encode_record(record)
+
+
+def _node_batch(
+    snapshot: str, shas: Mapping[str, str], cpg_settings: Mapping[str, Any], batch: Sequence[Any],
+) -> Iterator[tuple[bytes, list[tuple[bytes, EntityKind]], list[tuple[str, bytes]], list[str]]]:
+    """The lines, kinds, entities and gaps of some nodes. Uses nothing else, so any process can do it."""
+    lines, kinds, entities = [], [], []
+    gaps: list[str] = []
+    for item in batch:
+        n = _own_record(item)
+        line, kind, key, record = _enriched_node(n, snapshot, shas, cpg_settings, gaps)
+        lines.append(line)
+        kinds.append((_node_key(str(n["node_id"])), kind))
+        entities.append((key, record))
+    yield b"".join(lines), kinds, entities, gaps
+
+
+@lru_cache(maxsize=65536)
+def _node_identity(kind: EntityKind, snapshot: str, node_id: str) -> str:
+    return LogicalIdentity.derive(kind, snapshot, {"cpg_node_id": node_id}).value
+
+
+def _edge_batch(
+    snapshot: str, batch: Sequence[tuple[Any, EntityKind | None, EntityKind | None]],
+) -> Iterator[tuple[list[bytes], list[tuple[str, bytes]]]]:
+    """The lines of some edges, and the key and JSON of those between two known nodes, given their kinds."""
+    lines, grouped = [], []
+    for item, source_kind, target_kind in batch:
+        edge = _own_record(item)
+        line = (json.dumps(edge, sort_keys=True) + "\n").encode("utf-8")
+        lines.append(line)
+        if source_kind is not None and target_kind is not None:
+            source = _node_identity(source_kind, snapshot, str(edge["source_id"]))
+            target = _node_identity(target_kind, snapshot, str(edge["target_id"]))
+            rkind = _EDGE_RELATION_KIND.get(str(edge["edge_kind"]), RelationKind.FLOWS_TO)
+            # The shard keeps the first 200 keys of an object, so the order of keys matters only above that.
+            grouped.append((f"{rkind.value}\0{source}\0{target}", line if len(line) < _FEW_KEYS_JSON else
+                            json.dumps(edge, separators=(",", ":"), ensure_ascii=False).encode("utf-8")))
+    yield lines, grouped
+
+
+def _raw_records(records: Any, consume: bool) -> Iterator[Any]:
+    """Like :func:`_drain`, but records of the scratch file stay encoded."""
+    if isinstance(records, SortedRecords):
+        return (raw for _key, _handle, raw in records.raw_items())
+    return _drain(records, consume)
+
+
+def _record_writers(pool: str, records: Any, enough: int, batch: int) -> int:
+    """How many processes prepare the records; the pipeline log gets the count and the reason."""
+    count = len(records)
+    batches = -(-count // batch)
+    if not isinstance(records, SortedRecords):
+        reason: str | None = "the graph is held in memory"
+    elif count < enough:
+        reason = f"{count} records are written before more processes would have started"
+    else:
+        reason = no_reader_processes()
+    if reason is not None:
+        return host_sizing.one_worker(pool, host_sizing.READER_PROCESSES, batches, reason)
+    return host_sizing.workers(pool, host_sizing.READER_PROCESSES, batches,
+                               fixed=min(_SHARD_READERS, os.cpu_count() or 1))
+
+
+def _batches(items: Iterable[Any], most: int) -> Iterator[list[Any]]:
+    """The items in lists of ``most``, or fewer when their encoded records are large."""
+    batch: list[Any] = []
+    held = 0
+    for item in items:
+        batch.append(item)
+        raw = item[0] if isinstance(item, tuple) else item
+        held += len(raw) if isinstance(raw, bytes) else 0
+        if len(batch) >= most or held >= _BATCH_BYTES:
+            yield batch
+            batch, held = [], 0
+    if batch:
+        yield batch
+
+
+def _in_batches(
+    pool: str, work: Callable[[Any], Iterable[Any]], batches: Iterable[Any], area: SpillArea, workers: int,
+) -> Iterator[Any]:
+    """The results of ``work`` for each batch, in the order of the batches."""
+    if workers > 1:
+        yield from read_in_processes(work, batches, area, workers=workers, pool=pool)
+    else:
+        yield from itertools.chain.from_iterable(map(work, batches))
 
 
 def publish_alternate_cpg(
@@ -5640,148 +5890,28 @@ def publish_alternate_cpg(
     edge_groups = BucketSpill(group_file, _relation_group_bucket)
     relations = BucketSpill(relation_file)
 
-    def record_payload(
-        name: str, record: Any, label: str, *, path_hint: str | None = None,
-    ) -> tuple[dict[str, Any], bool]:
-        encoded = json.dumps(record, sort_keys=True, separators=(",", ":"))
-        if len(encoded) <= 8192 and sanitize_producer_data(encoded) == encoded:
-            return {name + "_json": encoded}, False
-        # An opaque JSON string is subject to the index's string limit/redaction. Use
-        # structured producer data rather than storing truncated, unparseable JSON.
-        bounded = sanitize_producer_data({name: record})[name]
-        limited = bounded != record
-        if limited:
-            site_txt = (
-                f"{path_hint} ({label})"
-                if path_hint and path_hint != "unknown"
-                else label
-            )
-            gaps.append(f"alternate_cpg_projection_limited: {site_txt}")
-            for item in bounded if isinstance(bounded, list) else [bounded]:
-                if isinstance(item, dict) and "exact" in item:
-                    item["exact"] = False
-        return {name: bounded}, limited
-
     node_kinds: dict[bytes, EntityKind] = {}
-
-    def _node_key(node_id: str) -> bytes:
-        return hashlib.blake2b(node_id.encode("utf-8"), digest_size=16).digest()
-
-    @lru_cache(maxsize=65536)
-    def _endpoint_identity(node_id: str) -> str | None:
-        kind = node_kinds.get(_node_key(node_id))
-        return None if kind is None else LogicalIdentity.derive(kind, snapshot, {"cpg_node_id": node_id}).value
 
     nodes_list: Any = cpg.pop("nodes", []) if can_consume else cpg.get("nodes", ())
 
-    def _iter_enriched_nodes() -> Iterable[dict[str, Any]]:
-        for raw_n in _drain(nodes_list, can_consume):
-            n = raw_n if (can_consume and type(raw_n) is dict) else dict(raw_n)
-            ekind = _NODE_ENTITY_KIND.get(str(n["node_kind"]), EntityKind.AST_NODE)
-            lid = LogicalIdentity.derive(ekind, snapshot, {"cpg_node_id": str(n["node_id"])})
-            node_kinds[_node_key(str(n["node_id"]))] = ekind
-            n["logical_id"] = lid.value
+    def _node_lines() -> Generator[bytes, None, None]:
+        work = partial(_node_batch, snapshot, dict(shas), cpg_settings)
+        workers = _record_writers("node-records", nodes_list, _PARALLEL_NODES, _NODE_BATCH)
+        batches = _batches(_raw_records(nodes_list, can_consume), _NODE_BATCH)
+        for lines, kinds, records, found in _in_batches("node-records", work, batches, scratch, workers):
+            node_kinds.update(kinds)
+            for key, record in records:
+                entities.add_raw(key, record)
+            for gap in found:
+                gaps.append(gap)
+            yield lines
 
-            npath = str(n.get("path") or "unknown")
-            loc_obj: SourceLocation | None = None
-            if npath != "unknown":
-                try:
-                    rel_p = normalize_relative_path(npath)
-                    original = n.get("location") if isinstance(n.get("location"), Mapping) else {}
-                    orig_sha = _verified_file_sha256(
-                        original.get("file_sha256"), path=rel_p, snapshot=snapshot
-                    )
-                    cat_sha = _verified_file_sha256(
-                        shas.get(rel_p), path=rel_p, snapshot=snapshot
-                    )
-                    if orig_sha and cat_sha and orig_sha != cat_sha:
-                        raise IntegrityError(f"alternate CPG conflicting source identity: {rel_p}")
-                    fsha = orig_sha or cat_sha
-                    if not fsha:
-                        raise ValueError("source_identity_unavailable")
-                    sline = max(1, int(n.get("start_line") or 1))
-                    eline = max(sline, int(n.get("end_line") or sline))
-                    location_data: dict[str, Any] = dict(
-                        target_snapshot=snapshot,
-                        path=rel_p,
-                        file_sha256=fsha,
-                        start_byte=0,
-                        end_byte=0,
-                        start_line=sline,
-                        end_line=eline,
-                        start_column=1,
-                        end_column=1,
-                        producer_location={"node_id": str(n["node_id"])},
-                        mapping_method="alternate-cpg-line-only",
-                        confidence=0.5,
-                        ambiguous=True,
-                    )
-                    has_byte_span = False
-                    if original:
-                        norm_orig = _source_location(original)
-                        osb = norm_orig.get("start_byte")
-                        oeb = norm_orig.get("end_byte")
-                        if (
-                            isinstance(osb, int) and not isinstance(osb, bool)
-                            and isinstance(oeb, int) and not isinstance(oeb, bool)
-                            and 0 <= osb <= oeb
-                        ):
-                            has_byte_span = oeb > osb or "start_byte" in original
-                            location_data["start_byte"] = osb
-                            location_data["end_byte"] = oeb
-                        for k in ("start_line", "end_line", "start_column", "end_column"):
-                            val = norm_orig.get(k)
-                            if isinstance(val, int) and not isinstance(val, bool) and val >= 1:
-                                location_data[k] = val
-                        if isinstance(norm_orig.get("producer_location"), Mapping):
-                            location_data["producer_location"] = dict(norm_orig["producer_location"])
-                        if isinstance(norm_orig.get("mapping_method"), str) and norm_orig["mapping_method"]:
-                            location_data["mapping_method"] = norm_orig["mapping_method"]
-                        conf_v = norm_orig.get("confidence")
-                        if isinstance(conf_v, (int, float)) and not isinstance(conf_v, bool):
-                            location_data["confidence"] = float(conf_v)
-                        if "ambiguous" in norm_orig:
-                            location_data["ambiguous"] = bool(norm_orig["ambiguous"])
-                    loc_obj = SourceLocation(**location_data)
-                    if not has_byte_span:
-                        gaps.append(f"source_span_unavailable: {npath}:{sline}: line-only alternate projection")
-                except ValueError as exc:
-                    loc_obj = None
-                    gaps.append(f"source_identity_unavailable: {npath}:{n.get('start_line')}: {exc}")
-
-            node_payload, _ = record_payload("cpg_node", n, str(n["node_id"]), path_hint=npath)
-            payload = {
-                "schema": ALTERNATE_CPG_SCHEMA,
-                "cpg_record": "cpg_node",
-                "node_id": n["node_id"],
-                "node_kind": n["node_kind"],
-                "language": n["language"],
-                "path": npath,
-                "file_path": npath,
-                "start_line": n["start_line"],
-                "end_line": n["end_line"],
-                "function_id": n.get("function_id"),
-                "block_kind": n.get("block_kind"),
-                "guard_polarity": n.get("guard_polarity"),
-                "sink_class": n.get("sink_class"),
-                "is_entrypoint": n.get("is_entrypoint", False),
-                "resolution_tier": n["resolution_tier"],
-                **node_payload,
-                "cpg_settings": cpg_settings,
-            }
-            search_text = f"{n['node_kind']} {n['name']} {n.get('qualified_name', '')} {n['language']} {npath}"
-            entities.add(lid.value, EntityRecord(
-                identity=lid,
-                native_id=str(n["node_id"]),
-                name=str(n["name"]),
-                text=search_text[:512],
-                payload=_CompressedOneShotMapping(payload),
-                location=loc_obj,
-            ))
-            yield n
+    def _publish_lines(path: Path, lines: Generator[bytes, None, None]) -> None:
+        with closing(lines):  # Ends the processes behind it, also after an error.
+            remember_digest(run_root, path, _atomic_jsonl(path, lines))
 
     with operation_phase("graph.node_records"):
-        remember_digest(run_root, nodes_path, _atomic_jsonl(nodes_path, _iter_enriched_nodes()))
+        _publish_lines(nodes_path, _node_lines())
     nodes_list = None
     if consume_cpg and isinstance(file_shas, MutableMapping):
         file_shas.clear()
@@ -5792,23 +5922,24 @@ def publish_alternate_cpg(
     # Group edges by (RelationKind, src_logical, dst_logical) so RelationRecord.relation_id never collides.
     edges_list: Any = cpg.pop("edges", []) if can_consume else cpg.get("edges", ())
 
-    def _iter_edges() -> Iterable[dict[str, Any]]:
-        for raw_e in _drain(edges_list, can_consume):
-            edge = raw_e if (can_consume and type(raw_e) is dict) else dict(raw_e)
-            src_lid = _endpoint_identity(str(edge["source_id"]))
-            dst_lid = _endpoint_identity(str(edge["target_id"]))
-            if src_lid is not None and dst_lid is not None:
-                rkind = _EDGE_RELATION_KIND.get(str(edge["edge_kind"]), RelationKind.FLOWS_TO)
-                edge_groups.add_raw(
-                    f"{rkind.value}\0{src_lid}\0{dst_lid}",
-                    json.dumps(edge, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
-                )
-            yield edge
+    def _edge_items(encoded: bool) -> Iterator[tuple[Any, EntityKind | None, EntityKind | None]]:
+        for item in _raw_records(edges_list, can_consume):
+            edge = decode_record(item) if isinstance(item, bytes) else item
+            yield (item if encoded else edge, node_kinds.get(_node_key(str(edge["source_id"]))),
+                   node_kinds.get(_node_key(str(edge["target_id"]))))
+
+    def _edge_lines() -> Generator[bytes, None, None]:
+        workers = _record_writers("edge-records", edges_list, _PARALLEL_EDGES, _EDGE_BATCH)
+        batches = _batches(_edge_items(workers > 1), _EDGE_BATCH)
+        for lines, grouped in _in_batches("edge-records", partial(_edge_batch, snapshot), batches, scratch, workers):
+            for key, record in grouped:
+                edge_groups.add_raw(key, record)
+            yield b"".join(lines)
 
     with operation_phase("graph.edge_records"):
-        remember_digest(run_root, edges_path, _atomic_jsonl(edges_path, _iter_edges()))
+        _publish_lines(edges_path, _edge_lines())
     edges_list = None
-    _endpoint_identity.cache_clear()
+    _node_identity.cache_clear()
     node_kinds.clear()
     if can_consume:
         _reclaim_heap()
@@ -5831,7 +5962,9 @@ def publish_alternate_cpg(
                     if isinstance(cval, (int, float)) and not isinstance(cval, bool):
                         min_ev_conf = min(min_ev_conf, max(0.0, float(cval)))
         edge_ph = next((str(e.get("path")) for e in elist if e.get("path") and e.get("path") != "unknown"), None)
-        edge_payload, limited = record_payload("cpg_edges", elist, f"{src_val}->{dst_val}", path_hint=edge_ph)
+        edge_payload, limited = _record_payload(
+            "cpg_edges", elist, json.dumps(elist, sort_keys=True, separators=(",", ":")), f"{src_val}->{dst_val}", gaps,
+            path_hint=edge_ph)
         exact = (not limited) and (not disputed) and all(bool(edge.get("exact")) for edge in elist)
         del elist
         rel_payload: dict[str, Any] = {
@@ -5866,14 +5999,15 @@ def publish_alternate_cpg(
 
     paths_list: Any = cpg.pop("paths", []) if can_consume else cpg.get("paths", ())
 
-    def _iter_paths() -> Iterable[dict[str, Any]]:
+    def _path_lines() -> Generator[bytes, None, None]:
         for raw_p in _drain(paths_list, can_consume):
             prec = raw_p if (can_consume and type(raw_p) is dict) else dict(raw_p)
             plid = LogicalIdentity.derive(
                 EntityKind.DATAFLOW_PATH, snapshot, {"cpg_path_id": str(prec["path_id"])}
             )
             path_ph = str(prec.get("source_path") or ((prec.get("hops") or [{}])[0].get("path") if prec.get("hops") else "") or "") or None
-            path_payload, _ = record_payload("cpg_path", prec, str(prec["path_id"]), path_hint=path_ph)
+            encoded, line = _json_forms(prec)
+            path_payload, _ = _record_payload("cpg_path", prec, encoded, str(prec["path_id"]), gaps, path_hint=path_ph)
             full_path_payload: Mapping[str, Any] = {
                 "schema": ALTERNATE_CPG_SCHEMA,
                 "cpg_record": "cpg_path",
@@ -5892,10 +6026,10 @@ def publish_alternate_cpg(
                 payload=_CompressedOneShotMapping(full_path_payload),
                 location=None,
             ))
-            yield prec
+            yield line
 
     with operation_phase("graph.path_records"):
-        remember_digest(run_root, paths_path, _atomic_jsonl(paths_path, _iter_paths()))
+        _publish_lines(paths_path, _path_lines())
     paths_list = None
     if can_consume:
         cpg.clear()

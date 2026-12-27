@@ -207,7 +207,7 @@ always runs:
 |---|---|---|---|
 | SQLite files, in threads | 256 MiB | 8 | checking index shards, reading them for the validation snapshot |
 | Hashing, in threads | 32 MiB | 8 | validation snapshot |
-| Reader processes | 512 MiB | 8 | alternate CPG readers |
+| Reader processes | 512 MiB | 8 | alternate CPG shard readers, node records, edge records |
 | Python code, in threads | 512 MiB | 4 | binary inspection |
 | Tool processes and containers | 512 MiB | 4 | Git readers, debug symbols, dossier and final report PDFs |
 
@@ -224,6 +224,11 @@ less to read, one process is done before the others would have started. On Windo
 The 512 MiB per reader process is also its limit, which the kernel enforces, so all readers together never
 hold more than the planned memory in the record below. Pages of the shard files do not count, because the
 system can drop them. The publishing process itself reads an item that needs more, and records that.
+
+The same kind of process prepares the node and edge records of the finished graph, from 20,000 nodes and
+200,000 edges on. A process gets one batch at a time: up to 1,024 nodes or 8,192 edges, or fewer once their
+records reach 8 MiB. The publishing process looks up edge ends and stores the results in order, so this part
+gains less than the number of processes suggests. The pools run one after the other, never together.
 
 The decision is a `WORKERS_CHOSEN` entry in the pipeline log ([telemetry](../architecture/telemetry.md#memory-and-worker-counts)).
 A worker count changes only the time a step takes. It is not part of a job's configuration, input
