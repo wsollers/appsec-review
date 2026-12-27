@@ -164,7 +164,7 @@ def test_job_registry_topology_and_contract_invariants(tmp_path: Path) -> None:
         "job_ci_configuration_analysis", "job_evidence_collection",
         "job_code_graph_index", "job_cpp_symbol_index", "job_svf_alias_analysis",
         "job_codeql_analysis", "job_clang_static_analysis", "job_cpp_compiled_analysis",
-        "job_binary_evidence_indexing",
+        "job_binary_evidence_indexing", "job_artifact_security_analysis",
     )
     assert {(item.job, item.name) for item in CONSUMES} == set(DECLARED_INPUTS)
     assert CATALOG in {item.job for item in CONSUMES if not item.optional}

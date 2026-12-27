@@ -377,9 +377,12 @@ def test_partial_upstream_and_bounds_emit_structured_producer_gaps() -> None:
 
     codes_and_scopes = {(g["code"], g["scope_id"]) for g in res.gaps}
     assert ("producer_reported_gap", "job_evidence_collection/static_tool_observations") in codes_and_scopes
-    assert ("truncated", "declarations.static_tool_observations.observation") in codes_and_scopes
-    assert ("truncated", "declarations.owasp.control-result") in codes_and_scopes
-    assert ("truncated", "declarations.max_declaration_records") in codes_and_scopes
+    # The two read settings are batch sizes: only the bound on published facts cuts, and it counts.
+    assert {scope for code, scope in codes_and_scopes if code == "truncated"} == {"declarations.max_declaration_records"}
+    assert any("were left out" in g["reason"] for g in res.gaps if g["code"] == "truncated")
+    read = {(row.producer, row.output_kind): row.records_read for row in res.ledger}
+    assert read[("job_evidence_collection", "static_tool_observations")] == 4
+    assert read[("job_owasp_control_assessment", "owasp_workbench")] == 3
 
 
 def test_extract_declarations_end_to_end_over_real_index_evidence_view_resolves_all_citations(tmp_path: Path) -> None:
@@ -420,3 +423,51 @@ def test_extract_declarations_end_to_end_over_real_index_evidence_view_resolves_
         res = extract_declarations(view, REF, Limits())
         assert res.facts
         assert all(view.resolves(ev) for fact in res.facts for ev in fact.evidence)
+
+
+def _claims(*results: dict) -> dict:
+    view = FakeEvidenceView().add_owasp("component-classification", _owasp_record(
+        "component-classification", "cls", {"component_id": "comp-a", "classifications": ["session"]}))
+    view.add_owasp("control-result", *(
+        _owasp_record("control-result", f"cr-{number}", {"control_id": f"V{number}", "row_id": f"row-{number}", "component_id": "comp-a", **row})
+        for number, row in enumerate(results)))
+    (fact,) = [item for item in extract_declarations(view, REF, Limits(max_owasp_records=1)).facts
+               if item.kind is FactKind.ASSUMPTION_HINT and item.native_identity[0] == "owasp_component_assumption"]
+    return dict(fact.attributes)
+
+
+def test_a_component_nobody_assessed_is_not_said_to_satisfy_its_controls() -> None:
+    unassessed = {"assessment_mode": "not_assessed", "control_status": "not_assessed"}
+    for rows in ((), (unassessed, unassessed)):
+        claim = _claims(*rows)
+        assert claim["declared_state"] == "unverified"
+        assert "was not assessed" in claim["statement"] and f"({len(rows)} control results" in claim["statement"]
+
+
+def test_a_component_satisfies_its_controls_only_when_every_result_says_so() -> None:
+    satisfied = {"assessment_mode": "independent", "control_status": "satisfied"}
+    ruled_out = {"assessment_mode": "independent", "control_status": "not_assessed", "applicability": "not_applicable"}
+    claim = _claims(satisfied, ruled_out)
+    assert claim["declared_state"] == "verified" and "satisfies applicable controls" in claim["statement"]
+    mixed = _claims(satisfied, {"assessment_mode": "independent", "control_status": "not_assessed"})
+    assert mixed["declared_state"] == "unverified"
+    assert "1 of 2 control results" in mixed["statement"] and "is not shown to satisfy" in mixed["statement"]
+
+
+def test_symbols_beyond_one_batch_give_the_facts_of_a_single_read() -> None:
+    view = FakeEvidenceView().add(*(
+        record("job_target_catalog", "declaration_symbols", "symbol", f"ent:{number:03d}",
+               {"qualified_name": f"net.mod{number % 3}.login_{number}", "symbol_kind": "function"},
+               name=f"login_{number}", at=span(f"net/mod{number % 3}.py", number + 1)) for number in range(40)))
+    once = extract_declarations(view, REF, Limits(max_evidence_refs_per_element=4))
+    batched = extract_declarations(view, REF, Limits(max_evidence_refs_per_element=4, max_query_rows=3))
+    assert once.facts and batched.facts == once.facts
+    assert not [gap for gap in batched.gaps if gap["code"] == "truncated"]
+    assert {row.records_read for row in batched.ledger if row.output_kind == "declaration_symbols"} == {40}
+
+
+def test_an_available_input_without_records_is_a_named_gap() -> None:
+    view = FakeEvidenceView().set_status("job_security_tagging", "tag_assignments", InputState.READ)
+    result = extract_declarations(view, REF, Limits())
+    assert [gap["code"] for gap in result.gaps if gap["scope_id"] == "job_security_tagging/tag_assignments"] == [
+        "empty_result"]

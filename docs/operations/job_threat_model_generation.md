@@ -37,16 +37,16 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `assembly` | `assembly.dfd` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L625) |
-| `assembly` | `assembly.pieces` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L642) |
-| `facts` | `facts.declarations` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L607) |
-| `facts` | `facts.interactions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L601) |
-| `facts` | `facts.structure` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L596) |
-| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L557) |
-| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L746) |
-| `publication` | `publication.render` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L730) |
-| `threats` | `threats.enumerate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L660) |
-| `validation` | `validation.resolve_citations` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L695) |
+| `assembly` | `assembly.dfd` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L643) |
+| `assembly` | `assembly.pieces` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L660) |
+| `facts` | `facts.declarations` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L625) |
+| `facts` | `facts.interactions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L619) |
+| `facts` | `facts.structure` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L614) |
+| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L572) |
+| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L764) |
+| `publication` | `publication.render` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L748) |
+| `threats` | `threats.enumerate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L678) |
+| `validation` | `validation.resolve_citations` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L713) |
 
 ### Accepted input declarations
 
@@ -78,6 +78,10 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_clang_static_analysis` | `clang_static_observations` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 | `job_owasp_control_assessment` | `owasp_workbench` | `appsec-review/owasp-index-shard/1` | current_out | required | reject |
 | `job_owasp_control_assessment` | `owasp_control_gaps` | `appsec-review/owasp-control-gap/1` | current_out | optional | gap |
+| `job_artifact_security_analysis` | `artifact_security_observations` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_language_build` | `language_build_receipts` | `appsec-review/language-build-handoff/2` | current_out | required | reject |
+| `job_codeql_analysis` | `codeql_plan_and_summary` | `appsec-review/codeql-analysis-handoff/1` | current_out | required | reject |
+| `job_codeql_analysis` | `codeql_database` | `appsec-review/codeql-database-dir/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -249,6 +253,26 @@ flowchart LR
   input_schema25["appsec-review/owasp-control-gap/1"]
   producer25 --> input25 --> job
   input25 -. schema .-> input_schema25
+  producer26["job_artifact_security_analysis"]
+  input26["artifact_security_observations"]
+  input_schema26["appsec-review/retrieval-index/2"]
+  producer26 --> input26 --> job
+  input26 -. schema .-> input_schema26
+  producer27["job_language_build"]
+  input27["language_build_receipts"]
+  input_schema27["appsec-review/language-build-handoff/2"]
+  producer27 --> input27 --> job
+  input27 -. schema .-> input_schema27
+  producer28["job_codeql_analysis"]
+  input28["codeql_plan_and_summary"]
+  input_schema28["appsec-review/codeql-analysis-handoff/1"]
+  producer28 --> input28 --> job
+  input28 -. schema .-> input_schema28
+  producer29["job_codeql_analysis"]
+  input29["codeql_database"]
+  input_schema29["appsec-review/codeql-database-dir/1"]
+  producer29 --> input29 --> job
+  input29 -. schema .-> input_schema29
   output0["generated_dfd"]
   output_schema0["appsec-review/generated-dfd/1"]
   job --> output0
@@ -300,9 +324,14 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
 1. In `load.accepted_inputs`, verify the four reference-data catalogs (`interaction-catalog.json`,
    `threat-templates.json`, `crosswalk.json`, `piece-taxonomy.json`) and require an authenticated
    evidence target snapshot. Record run/attempt/snapshot/reference/settings hashes in `origin`.
+   Then check that every upstream relation points at a record some input holds. A missing target
+   fails the step here, naming it, instead of failing publication at the end. This is why
+   `ARTIFACT_SECURITY_OBSERVATIONS` is an input: security tags may target its findings. The check
+   needs that shard and no lane reads it, so its absence is a ledger row and not a gap.
 2. Resolve declared read-only SQLite and JSON `Artifact`s from `jobs/<upstream>/*/current/out/<artifact>/`
    via `Job.consumes` (`BUILD_UNITS`, `COMPONENTS`, `SOURCE_FILES`, `DECLARATION_SYMBOLS`,
-   `TARGET_DOCUMENTS`, `ARTIFACT_CATALOG`, `BUILD_ACTIONS`, `CPP_BUILD_GRAPH`, `CODE_GRAPH_FACTS`,
+   `TARGET_DOCUMENTS`, `ARTIFACT_CATALOG`, `BUILD_ACTIONS`, `CPP_BUILD_GRAPH`,
+   `LANGUAGE_BUILD_RECEIPTS`, `CODEQL_PLAN_AND_SUMMARY`, `CODEQL_DATABASE`, `CODE_GRAPH_FACTS`,
    `TREE_SITTER_AST`, `PRIORITY_ITEMS`, `CLANGD_SYMBOLS`, `SVF_ALIAS_SETS`, `BINARY_FUNCTIONS`,
    `DEPENDENCY_CONTEXT`, `TAG_ASSIGNMENTS`, `CI_OBSERVATIONS`, `STATIC_TOOL_OBSERVATIONS`,
    `CODEQL_OBSERVATIONS`, `CLANG_STATIC_OBSERVATIONS`, `OWASP_WORKBENCH`, and optional siblings)
@@ -318,13 +347,25 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
 1. In `facts.structure`, hold the configured resource reservation while reading bounded catalog,
    artifact, and build SQLite shards (`max_query_rows = 50000`). Derive process/structure facts
    with bounded link traversal (`max_link_depth = 32`), provenance, input counts, and explicit
-   unknowns; do not infer deployed architecture merely from a directory name.
+   unknowns; do not infer deployed architecture merely from a directory name. A build that
+   CodeQL captured (a Windows script build has no `cpp_build_graph` and often no root) also gets its
+   CodeQL scope, joined through the build receipt and the CodeQL plan, and the list of target files
+   in the accepted database's source archive. The list is used only when its counts equal the
+   accepted CodeQL summary; otherwise the build has a `provenance_unavailable` gap. It says what the
+   build compiled, not which of its programs contains a file.
 2. In `facts.interactions`, read eligible graph entry/sink, guard/sanitizer, syntax-call
    (`max_callee_queries = 1024`), and priority-signal rows using the pinned interaction catalog.
-   Retain evidence basis and location limitations.
+   Retain evidence basis and location limitations. Languages are compared as families
+   (`indexing.matrix.canonical_language`), so a catalog name for `c` or `cpp` matches records stored
+   as `C`, `C++` or `C/C++`. One call that the graph, the syntax index and a review signal place at
+   the same bytes is one site with all their citations. Records are read to the end in batches of
+   `max_query_rows`, except syntax calls, where that is the limit for each callee name.
 3. In `facts.declarations`, read declared interfaces/documents (`max_declaration_records = 20000`),
-   symbols, dependency and SPDX context, security tags, OWASP control results/gaps
-   (`max_owasp_records = 16000`), and CI/static tool observations.
+   symbols, dependency and SPDX context, security tags, OWASP control results/gaps, and CI/static
+   tool observations. Every input is read to the end: `max_query_rows` and `max_owasp_records` are
+   batch sizes here, and `max_declaration_records` limits only the facts kept. A component is said
+   to satisfy its applicable controls only when every applicable result was assessed and satisfied;
+   when none was assessed, the assumption says so and stays `unverified`.
 4. Each lane reports only its own unavailable/partial inputs, truncations, empty result, and
    provenance/location gaps. Write immutable working references for later assembly.
 
@@ -335,9 +376,14 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
    (`max_external_entities = 400`), flows (`max_flows = 32000`), trust boundaries
    (`max_boundaries = 400`), entry points (`max_entry_points = 16000`), actors, assets, explicit
    `roles`, security `assumptions`, and unknowns.
-2. Apply deterministic identity/merge and bound rules, retaining stronger evidence first and
+2. Attribute each interaction site to processes by the most exact accepted evidence: a listed source
+   file, the build unit or CodeQL scope, the files of a captured build, then a source root. A site
+   known only by a build is attributed to every program of that build, with
+   `ownership = "build_unit"`. Count the sites with no owner and the sites shared by several programs
+   of one build in two gaps.
+3. Apply deterministic identity/merge and bound rules, retaining stronger evidence first and
    recording truncated populations instead of claiming a complete DFD.
-3. In `assembly.pieces`, partition the assembled model into bounded functional subsystem pieces
+4. In `assembly.pieces`, partition the assembled model into bounded functional subsystem pieces
    (such as authentication, API ingress, persistence, or build/CI) using `piece-taxonomy.json`,
    component/tag signals, and `max_pieces = 64` / `min_piece_elements = 1` when
    `emit_piece_models = true`.
@@ -440,10 +486,14 @@ repair upstream coverage. **Nonretryable does not mean advisory.** See
 | `input_unavailable` | Absent or disabled optional producer, or unregistered deployment inventory ([T-108](../TODO.md)) when `require_deployment_inventory = true`. |
 | `output_missing` | Declared producer `Artifact` published no material. |
 | `producer_reported_gap` | Upstream `Artifact` completed with partial coverage; readable, not complete. |
-| `truncated` | Named query, element/role/assumption/piece/threat/bundle bound, SVG/render node-edge limit, or `.tm7` export cap. |
-| `empty_result` | Fact lane read inputs but established no facts. |
-| `provenance_unavailable` | Structure names/paths were redacted or truncated by the index; affected processes are identified by record instead of name. |
-| `location_unresolved` | Fact lacks a usable location, or final cited record is demoted during citation validation. |
+| `truncated` | With the number left out where it is known: named query, element/role/assumption/piece/threat/bundle bound, SVG/render node-edge limit, or `.tm7` export cap. |
+| `empty_result` | Fact lane read inputs but established no facts, or a published input gave zero records. |
+| `provenance_unavailable` | Structure names/paths were redacted or truncated by the index; affected processes are identified by record instead of name. Also: the files a captured build compiled could not be established. |
+| `location_unresolved` | Fact lacks a usable location; interaction sites belong to no known process (`assembly.unowned_interactions`) or only to a build of several programs (`assembly.build_wide_interactions`); or final cited record is demoted during citation validation. |
+
+A step that faults is retried once. A second fault fails the job and stops the review
+(`Job.stop_on_fault`), so a failed publication is never sealed as `COMPLETED_WITH_GAPS` with nothing
+in it. Fix the cause and restart the job. This includes a second out-of-memory fault.
 
 Reference-data corruption, upstream shard tampering, malformed working records, core-bundle budget
 violations that fail validation, and non-reproducible renders abort the attempt before `current`

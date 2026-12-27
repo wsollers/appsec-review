@@ -323,7 +323,7 @@ def test_extract_interactions_emits_mitigation_hints_from_guards_sanitizers_and_
     assert identities == sorted(identities)
 
 
-def test_extract_interactions_records_truncation_gap_on_guard_queries() -> None:
+def test_extract_interactions_reads_every_guard_in_batches() -> None:
     rules = load_reference(ROOT)
     view = FakeEvidenceView().add(
         record(*GRAPH_INPUT, "guard", "guard:1", {"component_id": COMP, "verified": True}, at=span("src/a.c", 1)),
@@ -331,5 +331,5 @@ def test_extract_interactions_records_truncation_gap_on_guard_queries() -> None:
         record(*GRAPH_INPUT, "guard", "guard:3", {"component_id": COMP, "verified": True}, at=span("src/a.c", 3)),
     )
     result = extract_interactions(view, rules, Limits(max_query_rows=2))
-    trunc_scopes = {gap["scope_id"] for gap in result.gaps if gap["code"] == "truncated"}
-    assert "graph.guard" in trunc_scopes
+    assert not [gap for gap in result.gaps if gap["code"] == "truncated"]
+    assert result.ledger[0].records_read == 3

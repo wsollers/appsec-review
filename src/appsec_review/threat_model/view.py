@@ -8,7 +8,7 @@ so every lane reports absence the same way.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Mapping, Protocol
+from typing import Any, Iterator, Mapping, Protocol
 
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.threat_model.contract import EvidenceRecord, InputLedgerRow, InputState
@@ -30,6 +30,21 @@ class Page:
     truncated: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class CapturedBuild:
+    """What one accepted build is recorded to have compiled, from its captured CodeQL database.
+
+    ``scope_id`` is the CodeQL scope that read the capture, which code-graph records name.
+    ``paths`` are the target files in the capture; empty when the list could not be confirmed, and
+    ``problem`` then says why.
+    """
+    build_unit_id: str
+    scope_id: str | None
+    paths: tuple[str, ...] = ()
+    evidence: tuple[EvidenceRecord, ...] = ()
+    problem: str | None = None
+
+
 class EvidenceView(Protocol):
     def input_status(self, producer: str, output_kind: str) -> InputStatus:
         """State of a declared input; never raises for an absent optional producer."""
@@ -37,14 +52,24 @@ class EvidenceView(Protocol):
     def entities(self, producer: str, output_kind: str, kind: str, *, limit: int) -> Page:
         """Entities of one kind published by one producer output, in entity-id order."""
 
+    def entity_batches(self, producer: str, output_kind: str, kind: str, *,
+                       batch: int) -> Iterator[tuple[EvidenceRecord, ...]]:
+        """Every entity of one kind, at most ``batch`` at a time; nothing is left out."""
+
     def search_calls(self, name: str, *, limit: int, languages: tuple[str, ...] | None = None) -> Page:
         """Exact written-name calls, optionally language-bounded; unknown languages remain diagnostic."""
 
     def owasp_records(self, family: str, *, limit: int) -> Page:
         """Records from ``job_owasp_control_assessment/owasp_workbench`` shards by family."""
 
+    def owasp_batches(self, family: str, *, batch: int) -> Iterator[tuple[EvidenceRecord, ...]]:
+        """Every record of the family, at most ``batch`` at a time; nothing is left out."""
+
     def artifacts(self, producer: str, output_kind: str, *, limit: int) -> Page:
         """Artifact-level records published by one producer output, in entity-id order."""
+
+    def captured_builds(self) -> tuple[CapturedBuild, ...]:
+        """The accepted builds whose compiled sources CodeQL captured, in build-unit order."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,9 +113,20 @@ def open_input(view: EvidenceView, producer: str, output_kind: str, *, unit_id: 
     return OpenedInput(True, row, ())
 
 
-def truncated_gap(query: str, limit: int, *, unit_id: str) -> Mapping[str, Any]:
-    return producer_gap(GapCode.TRUNCATED, f"{query} reached its bound of {limit}; the result is not complete",
+def truncated_gap(query: str, limit: int, *, unit_id: str, dropped: int | None = None) -> Mapping[str, Any]:
+    counted = "" if dropped is None else f"; {dropped} were left out"
+    return producer_gap(GapCode.TRUNCATED,
+                        f"{query} reached its bound of {limit}; the result is not complete{counted}",
                         unit_id=unit_id, scope_id=query)
+
+
+def no_records_gap(row: InputLedgerRow, *, unit_id: str, detail: str = "") -> tuple[Mapping[str, Any], ...]:
+    """The gap of an input that was available but gave this lane no record; else nothing."""
+    if row.state not in {InputState.READ, InputState.PARTIAL} or row.records_read:
+        return ()
+    scope = f"{row.producer}/{row.output_kind}"
+    return (producer_gap(GapCode.EMPTY_RESULT, f"{scope} was published but 0 records were read from it{detail}",
+                         unit_id=unit_id, scope_id=scope),)
 
 
 def empty_gap(lane: str, *, unit_id: str) -> Mapping[str, Any]:

@@ -38,7 +38,7 @@ What the evidence supports today, by DFD element:
 
 | Element | Evidence on `main` today | Kind | Not available |
 | --- | --- | --- | --- |
-| Processes | Declared executable and library build points (`job_target_catalog` `build_units`); built executables and libraries (`job_artifact_indexing` `artifact_catalog`, `job_language_build` `build_actions`); link composition (`artifact_relationships` `LINKS_INTO`, `job_cpp_compiled_analysis` `cpp_build_graph`) | deterministic | Runtime role (daemon, command-line tool, test helper) |
+| Processes | Declared executable and library build points (`job_target_catalog` `build_units`); built executables and libraries (`job_artifact_indexing` `artifact_catalog`, `job_language_build` `build_actions`); link composition (`artifact_relationships` `LINKS_INTO`, `job_cpp_compiled_analysis` `cpp_build_graph`); what a build compiled (the source archive of its accepted CodeQL database) | deterministic | Runtime role (daemon, command-line tool, test helper) |
 | Entry points | Code graph `entry_point` facts with `source_class` remote, local_user, argv, environment, file, ipc, database (`job_code_graph_index`); tree-sitter call sites by written callee name (`job_tree_sitter_ast`, no build needed); prioritization `ingress` signals (`job_review_prioritization`) | deterministic | Graph facts exist only where CodeQL built a database and, by default, only near seeded finding locations. `accept`, `listen`, `bind`, `connect` and script loading are in no catalog. No job emits `surface:entry:*` tags (T-086) |
 | Declared interfaces | OpenAPI, AsyncAPI, protobuf and GraphQL operations with method, route and security state (`target_documents`, authority `declared`) | deterministic | Only when the target ships such a specification |
 | Data stores | Graph sink facts (`sql_query`, `path_access`), database source facts, dependency names (`job_dependency_intelligence` `dependency_context`) | deterministic | No functional category for a dependency (database, TLS, compression, scripting); no persistent-file inventory |
@@ -140,7 +140,9 @@ through `runtime.consume.accepted_upstream`, `indexing.store.open_shard` and
 | `job_target_catalog` | `handoff`, `components`, `build_units`, `target_documents`, `source_files`, `declaration_symbols` | envelope required, outputs optional (open question 1) | producer_evidence |
 | `job_tree_sitter_ast` | `tree_sitter_ast`, `tree_sitter_coverage` | optional | producer_evidence |
 | `job_artifact_indexing` | `artifact_catalog`, `artifact_relationships` | optional | producer_evidence |
-| `job_language_build` | `build_actions` | optional | producer_evidence |
+| `job_language_build` | `build_actions`, `language_build_receipts` | optional | producer_evidence |
+| `job_codeql_analysis` | `codeql_observations`, `codeql_plan_and_summary`, `codeql_database` | optional | producer_evidence |
+| `job_artifact_security_analysis` | `artifact_security_observations` | optional | producer_evidence |
 | `job_cpp_compiled_analysis` | `cpp_build_graph` | optional | producer_evidence |
 | `job_code_graph_index` | `code_graph_facts` | optional | producer_evidence |
 | `job_review_prioritization` | `priority_items` | optional | routing_context |
@@ -154,8 +156,9 @@ through `runtime.consume.accepted_upstream`, `indexing.store.open_shard` and
 Every optional input uses `MissingPolicy.GAP` and `CoveragePolicy.ALLOW_PARTIAL`. The catalog
 envelope is the one required input because an accepted-evidence job takes its target snapshot from
 its upstream handoffs, and the catalog is already in `WAVE1_REQUIRED`: a run without it does not
-exist. `job_source_history_analysis`, `job_change_context_analysis`, `job_codeql_analysis`
-observations and the build receipts are deliberately not inputs (section 13).
+exist. `job_source_history_analysis` and `job_change_context_analysis` are deliberately not inputs
+(section 13). The build receipts and the CodeQL plan and database say which files a build without a
+compile graph compiled; the artifact security findings are targets of security tags.
 
 ### 3.2 The deployment inventory is a separate job (T-108)
 
@@ -197,11 +200,11 @@ Each lane asks bounded questions of accepted index shards through one `EvidenceV
 (a thin wrapper over `RetrievalCore` built from the attempt's pinned input manifest with a shard
 filter restricted to the declared inputs):
 
-- graph facts: `find(kind="entry_point" | "sink_site" | "call_site", indexes=["graph"])`, paged
-  to `max_query_rows`;
+- graph facts: `find(kind="entry_point" | "sink_site" | "call_site", indexes=["graph"])`, read
+  to the end in batches of `max_query_rows`;
 - tree-sitter: full-text search of `call_expression` nodes by written callee name, one query per
   name in the interaction catalog (section 5.1), each paged to `max_query_rows`;
-- everything else: entity listings of one kind from one index.
+- everything else: entity listings of one kind from one index, read to the end in batches.
 
 A query that reaches its bound produces a `truncated` gap naming the query; the result is never
 presented as complete. Nothing walks the target directory.
@@ -370,7 +373,8 @@ format is the review's (`path:start-end#bstart-end@file_sha256`).
   otherwise `null`. There is one flow per process, peer and interaction, not one per call site:
   `attributes` carries `direction` (`inbound` or `outbound`), `site_count`, and `ownership`, the
   weakest rule that tied its sites to the process (`source_path`, `build_unit` or `source_root`),
-  so a reader can see when a flow rests on unit-wide attribution. The call sites themselves are
+  so a reader can see when a flow rests on unit-wide attribution. Sites with no owner, and sites
+  known only by a build of several programs, are each a counted `location_unresolved` gap. The call sites themselves are
   the `entry_points[]` of the threat model.
 - `boundaries[]`: `{id, kind, inside[], evidence[], basis}` with `kind` one of `network`,
   `file_content`, `local_user`, `launch_environment`, `process`, `deployment_exposure`,

@@ -140,6 +140,25 @@ def _resolve_component_id(
     return None
 
 
+def verify_upstream_relations(unit: UnitContext) -> None:
+    """Fail before any work if an input relation points at an entity no input holds.
+
+    Publication refuses such a manifest, so the job would otherwise do all its work first. The
+    check reuses the shard validation the later reads need anyway.
+    """
+    if getattr(unit.job, "input_manifest_path", None) is None:
+        return
+    path, sha256 = resolve_context_manifest(unit.job)
+    try:
+        load_verified_manifest(unit.job.run_root, path, sha256)
+    except ValueError as error:
+        if "relation closure mismatch" not in str(error):
+            raise
+        raise ValueError(
+            f"an accepted input relates to an entity that is in none of this job's inputs ({error}); "
+            "the job that published that entity is missing from CONSUMES or was replaced") from error
+
+
 def _resolve_upstream_manifest(
     unit: UnitContext,
     target_snapshot: str,

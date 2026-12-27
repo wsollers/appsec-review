@@ -142,9 +142,10 @@ def test_counts_match_the_documents() -> None:
     }
     assert result["counts"]["assets"] == 1
     assert (result["counts"]["processes"], result["counts"]["data_stores"], result["counts"]["external_entities"],
-            result["counts"]["flows"], result["counts"]["threats"], result["counts"]["gaps"]) == (2, 1, 3, 5, 3, 3)
+            result["counts"]["flows"], result["counts"]["threats"], result["counts"]["gaps"]) == (2, 1, 3, 5, 3, 4)
     assert {gap["scope_id"] for gap in result["gaps"]} == {
-        "job_artifact_indexing", "job_code_graph_index/code_graph_facts", "threats.max_threats"}
+        "job_artifact_indexing", "job_code_graph_index/code_graph_facts", "threats.max_threats",
+        "assembly.unowned_interactions"}
 
 
 def test_ledger_has_one_sorted_row_per_input_with_summed_records() -> None:
