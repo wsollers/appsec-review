@@ -82,7 +82,8 @@ reported.
 3. **Answer keys never reach a review host's disk.** They are fetched by the grader into memory by
    full commit and are never cloned, cached or copied into a run, a prompt or a document here.
 4. **One job at a time.** `stepwise.py next` runs one job. Nothing accepts a whole graph, and no
-   job is launched past a stop.
+   job is launched past a stop. `stepwise.py` does not start at present
+   ([T-5305](../TODO.md)), so a walk needs that repair first.
 5. **Checks are never weakened to pass.** No contract check, status vocabulary, gap rule, size
    bound or test assertion is relaxed, skipped or widened to get a job accepted. A bound that is
    wrong for the target is a decision for the user.
@@ -103,13 +104,14 @@ reported.
 
 A job is accepted only when all four are written in its record.
 
-- **A. Inputs.** The job consumed what its contract declares, from this run's accepted handoffs
-  and nothing else. Compare the claim's pinned upstream handoffs with the accepted pointers.
+- **A. Inputs.** The job consumed what its contract declares, from this run's completed upstream
+  jobs and nothing else. Compare the `upstream_attempts` in the attempt's `claim.json` with the
+  attempts that `jobs/<job>/<instance>/current` points at.
 - **B. Independent comparison.** The output agrees with a source of truth the job did not produce:
   the target's own files, `git ls-files`, a separate count, a tool's raw output, the host. State the
   quantity, the job's value and the independent value. A quantity that was not compared is listed
   under "Not verified", never implied.
-- **C. Gaps.** Every canonical gap record, read from the handoff's verified `outcomes` reference
+- **C. Gaps.** Every canonical gap record, read from the attempt's `gaps.jsonl`
   and not from repeated check strings, is grouped by cause. For each cause: is it true of the
   target, and is it on the walk's expected-gaps list? A cause that is not on the list stops the
   walk (section 6). A cause that is false of the target is a defect.

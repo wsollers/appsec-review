@@ -139,13 +139,13 @@ once per host, the first time the image is built there, and again after a re-loc
 files that no longer match first (the helpers produce what is missing and keep what exists), then
 verifies the result; bytes that no
 longer match mean the upstream moved, and re-locking is a reviewed edit, not something the launcher
-does. Five images have one: `tool-native-cpp`, `tool-report-latex`, `tool-cbmc` and `tool-svf` (`.deb` closures
+does. Six images have one: `tool-native-cpp`, `tool-report-latex`, `tool-cbmc`, `tool-lean` and `tool-svf` (`.deb` closures
 resolved against the Ubuntu **snapshot** service inside a pinned image by their `acquire_assets.sh`,
 with the host's CA bundle lent read-only; the lock URL is the archive root, which marks the artifact
 as not fetchable) and `tool-tree-sitter` (`acquire_assets.sh` downloads the two
 hash-locked wheels and runs `acquire_assets.py` in the pinned base for the grammar libraries; its lock
 has no `artifacts` list, the wheels and grammars themselves are the local files). The helpers may use
-the network; these five tool-image build steps do not. `tool-sqlite-fts` has no asset lock.
+the network; these six tool-image build steps do not. `tool-sqlite-fts` has no asset lock.
 
 ## Rule and query packs
 
@@ -172,7 +172,12 @@ not prove our queries still compile against the library the image ships. See
 
 `runtime-policy.toml` is the packaging acceptance boundary: no network, non-root UID/GID 10001,
 read-only root, all capabilities dropped, `no-new-privileges`, bounded CPU/memory/PIDs/time/output,
-a read-only target mount, and one writable scratch mount. Image definitions package tools only.
+a read-only target mount, and one writable scratch mount. The policy's values apply to
+every image, with one exception: an `[execution]` table in a `tool.toml` names other limits that a job may
+apply when it starts the tool. The jobs that share `jobs/cpp_index_scopes.py` apply the whole table (`tool-clangd-indexer`
+and `tool-clang-static-analysis`: 4 CPUs, 4 GiB, 512 PIDs, 900 seconds). `job_artifact_security_analysis`
+reads only its `timeout_seconds` (`tool-cve-bin-tool`: 1800) and uses the smaller of that value and its own
+`settings.timeout_seconds` (600 by default). Image definitions package tools only.
 Application jobs own arguments and translate tool output into findings.
 
 At application execution, `ContainerExecutor` uses the application's non-root numeric UID/GID

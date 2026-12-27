@@ -20,7 +20,7 @@ documentation reconciliation does not read an answer key or establish target acc
 | --- | --- | --- | --- |
 | Acceptance target `appsec-multi-vuln` | <https://github.com/wsollers/appsec-multi-vuln> | `targets/appsec-multi-vuln` | Dagster default (`APPSEC_REVIEW_TARGET`), target-reading tests |
 | Evaluator guide `appsec-multi-vuln-guide` (answer key, defect inventory) | the same owner's `appsec-multi-vuln-guide` repository | **outside** this repository; point `APPSEC_EVALUATOR_GUIDE` at it | Evaluation only |
-| **First-run acceptance target (T-057):** `appsec-multi-vuln` at tag `appsec-multi-vuln-c094-v1` = `bd69bfe83fec…` (`projects/native/case-094`) | the same remote; the tag is on `main`'s ancestry, and `main`'s tip (`42284599…` on 2026-11-08) carries a byte-identical `projects/native/case-094` | `targets/appsec-multi-vuln-c094`, checked out **at the tag** (`stepwise.py accept` requires `HEAD` = tag commit), so the pinned default target does not move | T-057 first run, `stepwise.py system --tag appsec-multi-vuln-c094-v1`, detector scoring with negative controls |
+| **First-run acceptance target (T-057):** `appsec-multi-vuln` at tag `appsec-multi-vuln-c094-v1` = `bd69bfe83fec…` (`projects/native/case-094`) | the same remote; the tag is on `main`'s ancestry, and `main`'s tip (`42284599…` on 2026-11-08) carries a byte-identical `projects/native/case-094` | `targets/appsec-multi-vuln-c094`, checked out **at the tag** (the answer key names that commit), so the pinned default target does not move | T-057 first run, `stepwise.py system --tag appsec-multi-vuln-c094-v1`, detector scoring with negative controls |
 | Public C corpus CASTLE-C250, blind tag `castle-c250-v1` | prepared from <https://github.com/CASTLE-Benchmark/CASTLE-Benchmark> at the commit in [`../../data/reference/castle/castle-c250.lock.json`](../../data/reference/castle/castle-c250.lock.json) by `python -m appsec_review.acceptance.castle prepare` | `targets/castle-c250` | Detector-scoring regression against the paper's numbers |
 | Build-topology fixture monorepo | committed at [`../../test/topology/monorepo/`](../../test/topology/monorepo/README.md) (46 small text files, byte-pinned by `MANIFEST.json`); copied out by `python -m appsec_review.acceptance.topology prepare --into targets/topology-monorepo` | `targets/topology-monorepo` | `tests/test_topology_fixture.py` (fast, no Docker) and live `appsec-review start --target targets/topology-monorepo`, scored with `... topology score --run <run>` against `test/topology/monorepo.expectations.json` ([task](../tasks/2026-11-07-topology-fixture-monorepo.md)) |
 | Freeciv at `b1b0768bfaca9b2fae68f9466defe1e80636e9fa` (whole repository; the parent of the fix for CVE-2026-90556, so that defect and CVE-2026-90557 are both present) | <https://github.com/freeciv/freeciv> | `targets/freeciv` | Job-by-job walk on a real game codebase; answers belong in the private `appsec-review-answers` repository, not here |
@@ -154,7 +154,7 @@ which all live in first-party code. The first smoke run under these settings dec
 budget now carries `inference_security_review` to completion (T-165 "Done when").
 
 Reading the graph scorecard. `job_code_graph_index` publishes
-`data/jobs/job_code_graph_index/attempts/<attempt>/steps/acceptance/tasks/publish_handoff/graph-quality-scorecard.txt`
+`jobs/job_code_graph_index/default/current/out/code_graph_scorecard/graph-quality-scorecard.txt`
 (and the JSON beside it; [code-graph index](code-graph-index.md#graph-quality-scorecard)); the report
 shows the same text under "Code-graph quality". Read it top down: the first lines count scopes,
 first-party functions, call sites agreed versus CodeQL-only, paths and how many are eligible, unclassified
@@ -187,8 +187,8 @@ empty code graph and no CodeQL leads.
 ### Scoring a smoke run (T-5019)
 
 `scripts/smoke-score.py` answers, for one completed run, "did it do the right thing and produce the right
-things". It reads only the run's published records under `runs/<run-id>/data/` (the accepted index set,
-each job's `latest.json` handoff and the attempt artifacts it binds, the review package assembly, the claim
+things". It reads only the run's published records under `runs/<run-id>/` (the accepted index set,
+each job's `current` attempt with its `status.json` and outputs, the review package assembly, the claim
 projection, the finding packages, the gate and report documents, the graph scorecard, the model-execution
 receipts and the review budget ledger), writes `data/verification/smoke-score.json`
 (schema id appsec-review/smoke-score/1, closed JSON schema `docs/schemas/smoke-score.schema.json`) and the one-screen
@@ -215,7 +215,7 @@ See the [scorecard guide](smoke-scorecard.md) for separately authorized renderin
 | `no_lead_outside_first_party` | no admitted lead, package scope or claim entity resolves to a `vendored`, `sdk`, `generated` or `test` path under the run's resolved `source_dispositions` (T-165) |
 | `classified_sink_paths_eligible` | every `dataflow_path` fact whose sink is classified is `direct_eligible` (T-5017); unclassified sinks are counted, not failed |
 | `scorecard_lists_first_party_functions_once` | `job_code_graph_index` published `graph-quality-scorecard.json` (T-5016), each first-party function appears once and the totals agree |
-| `jobs_terminal_status_tabulated` | every job directory has a readable handoff and every unit `terminal_status` is a `ProducerStatus` word; the table lists each job's completion status, duration, step and task times and declared gaps by code |
+| `jobs_terminal_status_tabulated` | every job directory has a readable completed attempt and every unit `terminal_status` is a `ProducerStatus` word; the table lists each job's completion status, duration, step and task times and declared gaps by code |
 
 With the key, every planted item (true-positive code, true-positive dependency, fixed code, fixed
 dependency, false positive) is matched by target-relative path plus line span, by the function's range from
@@ -231,7 +231,7 @@ reason names the refuting claims). Items are `not_evaluable` while the run has n
 give recall per true-positive class, the squelch and fixed rates, and precision as the share of reported
 findings that match a planted true positive, with the unmatched remainder counted separately; the
 `complexity` block compares the key's high-complexity function with the prioritization ranking. Time per
-job comes from the handoffs, the step `lifecycle.json` records and the task-receipt `status.json` records, model calls and
+job comes from each job's `status.json`, the step `lifecycle.json` records and the task-receipt `status.json` records, model calls and
 tokens from the `data/inference-executions/` receipts, and budget use from the review job's `budget.json`.
 
 The unit tests (`tests/unit/reporting/test_smoke_score.py`) build a synthetic run tree and a synthetic key;

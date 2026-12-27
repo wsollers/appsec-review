@@ -219,12 +219,14 @@ All cooperating offline claims and catalog changes must take the same `.retentio
 
 Accepted status records, immutable `jobs/` instance directories, audit roots, `run.json`
 (`appsec-review/run-metadata/1`), configuration, logs, build workspaces, active/leased/held runs
-and their transitive dependencies are retained. Known authoritative `jobs`, `data/jobs`, `data/build`,
+and their transitive dependencies are retained when the catalog gives them a role other than
+`artifact` or sets `retain`. Within a run, `data/jobs`, `data/build`,
 `data/logs`, `data/configuration`, `data/guidance` and `data/orchestration` paths are protected
-even if mislabelled. Reachability handles cycles and shared/cross-run objects once.
+even if mislabelled. The run's top-level `jobs/` directory, where current job outputs are, isn't on that
+list: mark its files with `retain` or another role, or an unreferenced one can be removed.
+Reachability handles cycles and shared/cross-run objects once.
 No dependency is deleted because it is old. Only unreferenced catalogued artifact **files**
-can be removed; run directories and `jobs/<job_id>/<instance>/attempt_NNNN/` forensic directories
-are untouched.
+can be removed; directories are untouched.
 
 Planning bounds: 1,000 roots, 10,000 objects, 20,000 directory entries, 16 MiB per object and
 64 MiB total object verification. Unknown files/roots, symlinks, hardlinks, nonregular files,

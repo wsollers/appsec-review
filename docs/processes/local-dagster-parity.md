@@ -8,7 +8,15 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Local and Dagster parity, one job at a time
 
-Status: approved 2026-10-18, with model replay (section 6).
+Status: approved 2026-10-18, with model replay (section 6). This is the design as approved. The code has
+changed since:
+
+- `deploy/dagster/bin/stepwise.py`, including `parity`, does not start at present ([T-5305](../TODO.md)).
+- A job no longer publishes `handoff.json` and `latest.json`. It publishes `status.json`, `gaps.jsonl` and
+  `out/` under `jobs/<job>/<instance>/current/`, and a later job reads its inputs from there. The
+  `appsec/upstream_handoffs` run tag is read by no job.
+- `appsec-review run JOB --run-id RUN --target PATH --upstream-from-run` runs a single job from the middle
+  of the graph, so item 5 under "What the code already establishes" is settled.
 
 ## Goal
 

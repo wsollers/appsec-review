@@ -39,9 +39,10 @@ entrypoints do not change the existing review status/watch or recovery commands.
 - Scripts print the selected operations before executing them. Displayed tool output
   (for example a failed model probe) has recognized token-like strings replaced by `[redacted]`;
   this is a bounded redaction filter, not a proof about every possible external diagnostic.
-  Five deployment settings are selected for carry-forward/reporting from the container environment
-  (`APPSEC_REVIEW_TARGET`, `APPSEC_REVIEW_CONFIG_OVERLAY`, `APPSEC_REVIEW_MODEL_RECORDING`,
-  `APPSEC_REVIEW_PROFILE`, `APPSEC_REVIEW_CBMC`).
+  Seven deployment settings are selected for carry-forward/reporting from the container environment
+  (`APPSEC_REVIEW_TARGET`, `APPSEC_REVIEW_PRODUCT`, `APPSEC_REVIEW_CONFIG_OVERLAY`,
+  `APPSEC_REVIEW_EXCLUSIONS_FILE`, `APPSEC_REVIEW_MODEL_RECORDING`, `APPSEC_REVIEW_PROFILE`,
+  `APPSEC_REVIEW_CBMC`).
 - Exit codes: `0` success, `1` the operation failed (or the final run status is not successful, or
   the stack is not healthy), `2` usage error, `3` refused by a safety rule, `4` nothing matched the
   id, target or file you named.
@@ -94,13 +95,14 @@ several sessions share one Docker daemon and one Dagster stack.
    cannot be queried, the script refuses too (it cannot prove nothing is running); with the stack
    down this check cannot query its runs; that does not independently prove descendant cleanup.
    `stack-start` on a running stack is not guarded unless it
-   would recreate containers (`--build`, or a changed `--target`/`--overlay`/`--recording`).
+   would recreate containers (`--build`, or a changed `--target`, `--overlay`, `--recording`, `--profile`,
+   `--cbmc` or `--no-cbmc`).
 2. **Own stack only.** The stack scripts and `review-start` refuse (exit 3) when the running
    containers were created from another checkout's compose files, because `lifecycle.py` would
    recreate them from this checkout's mounts. Run the scripts from the checkout that owns the stack.
 3. **Lifecycle only.** Stack changes call `deploy/dagster/bin/lifecycle.py`, which adds the provider
-   overlay (`compose.copilot.yaml` for all three `copilot-*` profiles; otherwise `compose.claude.yaml` on WSL and
-   Linux or `compose.windows.yaml` on Windows). The scripts
+   overlay (`compose.copilot.yaml` for every `copilot-*` profile; otherwise `compose.claude.yaml` on WSL and
+   Linux or `compose.windows.yaml` on Windows) and `compose.msvc.yaml` when `APPSEC_MSVC_CONTEXTS_DIR` is set. The scripts
    never run `docker compose` on `compose.yaml` alone. The only direct docker calls that change
    state are `docker exec ... dagster job launch` and, for `--purge-volumes`, removal of this
    project's own containers and volumes.
@@ -112,8 +114,8 @@ several sessions share one Docker daemon and one Dagster stack.
    not fall back to another tag or implicit build. Verification failure exits 3 before Compose. See
    [Signed image](../../deploy/dagster/README.md#signed-image).
 5. **No silent reverts.** Compose lets the shell override `.env`. `stack-restart`/`rebuild`/`start`
-   carry the running code-location's non-empty target, overlay and recording values forward and say so,
-   so a recreate never changes what a stack reviews. Change them only with the options below.
+   carry the seven deployment settings of the running code-location forward and say so,
+   so a recreate never changes what a stack reviews. A setting that is explicitly empty stays empty. Change them only with the options below.
 6. **Evidence.** `review-stop` and `review-stop-id` end runs with `recover_runs.py`, which writes
    `runs/metadata/dagster-recovery/<timestamp>.json`.
    They then remove the tool containers of processes that no longer exist and release their resource
@@ -147,21 +149,27 @@ After starting, `stack-start`, `stack-restart` and `stack-rebuild` report:
   `result-cache`, which is reported but never fails the check (reviews run uncached without it);
 - whether the code-location's `com.docker.compose.project.config_files` label lists the overlay file
   (a stack created without it cannot reach the model);
+- whether Dagster's error sensors (`wave1_canceled_state`, `wave1_failure_state`,
+  `wave1_step_failure_state`) are running; a stopped one is started. If that fails, the command exits 1.
+  `stack-restart --code-location-only` does this too, but does not probe the model;
 - a one-word `claude -p` probe inside the code-location container (`--no-probe` skips it). If the probe
   reports an expired or missing OAuth token the script says how to refresh it: on WSL and Linux, run
   `claude -p "ok"` on the host, which refreshes the shared `~/.claude` token that the stack mounts
   read-only; on a native Windows stack, sign in again inside the container with
   `claude auth login` as in the deployment README.
 
-For all six `copilot-*` profiles, the probe instead checks the dedicated Copilot login and configured model catalog,
+For every `copilot-*` profile, the probe instead checks the dedicated Copilot login and configured model catalog,
 without inference. It does not call Claude or borrow the GitHub CLI account. Follow the
 [separate-account setup](model-profiles.md#copilot-with-a-separate-github-identity) to sign in.
 
 `--target` takes a name under `targets/` or a container path (`/opt/app/targets/...`); `--overlay`
 takes a capacity overlay file under `test/acceptance` (or `none`); `--recording` is `reuse` (a restarted job
 uses the answers already paid for in the same run), `renew` (it asks everything again), `record`, `replay` or
-`off`, see [Reusing paid answers](recovery-repair.md#reusing-paid-answers-after-a-restart); `--profile` is `dev` (default), `prod`, `copilot-dev`, `copilot-prod`, `copilot-carbon-prod`,
-`copilot-prod-astra-6.2`, `copilot-prod-opus-5.5`, `copilot-dev-astra-6.2`, `copilot-dev-gemini`, `copilot-dev-opus-5.5` or `wsollers1-dev`. `--cbmc` and `--no-cbmc` (`-Cbmc` / `-NoCbmc`) set `APPSEC_REVIEW_CBMC=true|false` so the
+`off`, see [Reusing paid answers](recovery-repair.md#reusing-paid-answers-after-a-restart); `--profile` is one of the
+18 names in [`model-profiles.md`](model-profiles.md): `dev` (default), `prod`, `fast-triage`, `wsollers1-dev`, `copilot-dev`,
+`copilot-dev-astra-6.2`, `copilot-dev-gemini`, `copilot-dev-opus-5.5`, `copilot-fast-triage`, `copilot-prod`,
+`copilot-carbon-prod`, `copilot-prod-astra-6.2`, `copilot-prod-opus-5.5`, `copilot-prod-opus-5.6`, `copilot-prod-hybrid`,
+`copilot-prod-neon`, `copilot-prod-neon-hydrogen` or `copilot-prod-neon-no-build`. `--cbmc` and `--no-cbmc` (`-Cbmc` / `-NoCbmc`) set `APPSEC_REVIEW_CBMC=true|false` so the
 code-location includes or omits `job_cbmc_analysis` when compiling `wave1_review` (disabled by
 default). Together they set `APPSEC_REVIEW_TARGET`,
 `APPSEC_REVIEW_CONFIG_OVERLAY`, `APPSEC_REVIEW_MODEL_RECORDING`, `APPSEC_REVIEW_PROFILE` and
@@ -172,16 +180,14 @@ locally instead.
 
 The selected base/profile TOML owns model, reasoning and budget values; see
 [`model-profiles.md`](model-profiles.md). The stack scripts set the container's default profile:
-they print the selected profile (with model/limit notices for production and aggregate-budget
-notices for the four Copilot development profiles),
+they print the selected profile (with a notice for every profile except `dev` and `wsollers1-dev`),
 carry the running value over on a plain
 restart, and `stack-status` shows it. `review-start --profile X` and `--overlay F` choose the profile
 and capacity overlay for that one run (see below).
-PowerShell accepts the same nine names with `-Profile` on the same four scripts. The generic
-production notice still names Sonnet/Opus even though `prod` now selects Fable; it is not an
-authoritative model inventory. The Copilot catalog guard refuses any non-Copilot model, including
-the Claude profiles inherited by `copilot-dev`/`copilot-prod`. The three uniform comparison profiles bind
-all slots through Copilot; see the profile guide for their exact budgets and same-model warning.
+PowerShell accepts the same names with `-Profile` on the same scripts. The notice is a short
+text, not the model list: the one for `prod` still names Sonnet and Opus although `prod` now selects Fable.
+The Copilot catalog guard refuses any model that is not a Copilot model. See the profile guide for
+the exact models and budgets of each profile.
 
 ### Restart at a failed job
 
@@ -189,6 +195,9 @@ The Linux launcher accepts `--parent-run-id DAGSTER_UUID --restart-from-job JOB`
 `--run-id APPLICATION_RUN`. This uses native parent re-execution, selecting the entire named job
 and dependent steps while retaining successful upstream outputs. Plain `--run-id` is still a
 whole-graph submission, not a restart cursor.
+
+`--restart-from-job` can be given several times. `--restart-from-step STEP`, also repeatable, starts at
+one Dagster step instead of a whole job; it needs `--parent-run-id` and `--restart-from-job` as well.
 
 Preview with `--dry-run` first and inspect the selected/retained step counts. Use the terminal
 parent that actually produced the required outputs, not a guessed latest run or an unrelated
@@ -226,6 +235,10 @@ running `code-location` compiled `wave1_review` without `job_cbmc_analysis` and 
 `scripts/stack-restart.sh --cbmc` (`.\scripts\stack-restart.ps1 -Wsl -Cbmc`). Conversely, on a
 CBMC-enabled stack, `review-start --no-cbmc` runs per review without restarting the stack
 (`job_cbmc_analysis` short-circuits with `SKIPPED_POLICY`).
+
+`review-start --no-build` (`-NoBuild`) runs a source-only review: the target is not built, and the jobs that
+need a build are skipped by policy. The choice is recorded with the run (tag `appsec/no_build`), and a
+resumed run cannot be changed to it. The profile `copilot-prod-neon-no-build` always works this way.
 
 Some values stay fixed per container and are refused instead of silently ignored:
 
@@ -319,8 +332,8 @@ The deployment and selected profile must agree on the publication prefix.
 
 With the shipped base recipe (`[jobs.job_cbmc_analysis.settings] enabled = false`), preview
 the collection directly with `scripts/review-start.sh --profile dev --collection-only --dry-run`:
-that configuration has 34 jobs through publication, versus 46 in the default review. When CBMC
-is enabled (`--cbmc`, `APPSEC_REVIEW_CBMC=true`, or `enabled = true` in TOML), the 47-job
+that configuration has 33 jobs through publication, versus 49 in the default review. When CBMC
+is enabled (`--cbmc`, `APPSEC_REVIEW_CBMC=true`, or `enabled = true` in TOML), the 50-job
 review includes `job_cbmc_analysis` and `--collection-only` refuses `job_cbmc_analysis`.
 `--collection-only` never silently disables CBMC; choose the intended CBMC setting explicitly.
 
@@ -427,7 +440,7 @@ them; it never changes a running stack. Profile and capacity overlay can instead
 
 | Script | Purpose |
 | --- | --- |
-| `review-start [--target T] [--profile P] [--overlay F] [--recording M] [--run-id ID] [--parent-run-id UUID --restart-from-job JOB] [--stop-on-first-error] [--no-probe] [--id-wait S] [--dry-run] [--force]` | Launch `wave1_review` and return at once. Prints the Dagster run id, the application run id (read back from `runs/<run_id>/run.json` (`appsec-review/run-metadata/1`) for up to `--id-wait` seconds, default 60, else "pending") and the URL. `--profile`/`--overlay` select this run's profile and capacity overlay ([per run](#per-run-profile-and-overlay)); `--target`/`--recording` must match the container. `--run-id` resumes an existing application run (`runs/<run_id>/run.json` must exist) and cannot be combined with first-error mode; pairing `--parent-run-id` and `--restart-from-job` prepares a topological directory restart from `JOB` forward ([recovery](recovery-repair.md)). Refuses when the stack is down, an image pin has moved, CodeQL is enabled without an image builder and the inventory image lacks a matching `preinstalled_runtimes` entry, a run is active (unless `--force`), the selected resource budget differs from an active run's or lease's (even with `--force`), the host is below a required [host capacity](#per-run-profile-and-overlay) (even with `--force`), or, last and before anything is recorded, the selected profile's model login does not answer the probe (even with `--force`; `--no-probe` skips the probe, `--dry-run` does not run it). |
+| `review-start [--target T] [--profile P] [--overlay F] [--recording M] [--compiler-target clang\|msvc] [--collection-only] [--no-build] [--cbmc\|--no-cbmc] [--run-id ID] [--parent-run-id UUID --restart-from-job JOB... [--restart-from-step STEP...]] [--stop-on-first-error] [--no-probe] [--id-wait S] [--dry-run] [--force]` | Launch `wave1_review` and return at once. Prints the Dagster run id, the application run id (read back from `runs/<run_id>/run.json` (`appsec-review/run-metadata/1`) for up to `--id-wait` seconds, default 60, else "pending") and the URL. `--profile`/`--overlay` select this run's profile and capacity overlay ([per run](#per-run-profile-and-overlay)); `--target`/`--recording` must match the container. `--run-id` resumes an existing application run (`runs/<run_id>/run.json` must exist) and cannot be combined with first-error mode; pairing `--parent-run-id` and `--restart-from-job` prepares a topological directory restart from `JOB` forward ([recovery](recovery-repair.md)). Refuses when the stack is down, an image pin has moved, CodeQL is enabled without an image builder and the inventory image lacks a matching `preinstalled_runtimes` entry, a run is active (unless `--force`), the selected resource budget differs from an active run's or lease's (even with `--force`), the host is below a required [host capacity](#per-run-profile-and-overlay) (even with `--force`), or, last and before anything is recorded, the selected profile's model login does not answer the probe (even with `--force`; `--no-probe` skips the probe, `--dry-run` does not run it). |
 | `review-watch [--run ID] [--once] [--interval S]` | Poll the GraphQL API. Prints one line when each job starts (`[ 12.3 min] started codeql_analysis (14/33 jobs)`), one line per failed step, and a final line. Works for any run, whoever started it; `--run` takes a Dagster uuid or an application run id; without it the active run (else the latest). Exit 0 for `SUCCESS`, 1 for `FAILURE`/`CANCELED`. `--once` prints a snapshot and exits. |
 | `review-status [--limit N]` | Recent runs with status, application run id, start and duration, and for each active run its started and finished jobs and current steps. |
 | `review-stop [--now] [--yes] [--reason TEXT] [--dry-run]` | End the current review: lists every non-terminal run, then terminates them through `recover_runs.py`. Default policy `SAFE_TERMINATE`; `--now` uses `MARK_AS_CANCELED_IMMEDIATELY`, which marks runs canceled without waiting (their tool containers may keep running). Needs `--yes` when more than one run is affected. Nothing active is a no-op, exit 0. |
@@ -465,7 +478,7 @@ scripts/review-start.sh --run-id 2026-11-11-0001 \
 ```
 
 For direct CLI execution without Dagster, run
-`appsec-review start --run-id <run-id> --restart-from-job <job_id> --target <path>`. Upstream of
+`appsec-review resume --run-id <run-id> --restart-from-job <job_id> --target <path>`. Upstream of
 `<job_id>`, existing `jobs/<upstream>/*/current` symlinks are kept intact (`REUSE`) when
 `current/status.json` (`appsec-review/instance-status/1`) has a reusable terminal status
 (`SUCCEEDED`, `COMPLETED_WITH_GAPS`, or `NOT_APPLICABLE`). At `<job_id>` and its transitive DAG
@@ -473,11 +486,17 @@ descendants (derived from `Job.consumes` and `schedule_after`), `current` symlin
 (`RUN`) while leaving historical `attempt_0001`, `attempt_0002`, ... directories intact on disk for
 forensics, preventing downstream jobs from reading stale outputs.
 
-Read-only monitoring and reporting entrypoints (`appsec-review monitor`, `scripts/smoke-score.py`,
-`scripts/cell-outcomes.py`, and `scripts/live-run-report.py`) inspect `runs/<run-id>/run.json`
+Read-only monitoring and reporting entrypoints (`python -m appsec_review.observability.monitor`,
+`scripts/smoke-score.py`, `scripts/cell-outcomes.py`, and `scripts/live-run-report.py`) inspect `runs/<run-id>/run.json`
 (`appsec-review/run-metadata/1`) and
 `runs/<run-id>/jobs/<job_id>/<instance>/current/{status.json,gaps.jsonl,out/<artifact_name>/}`
 (`appsec-review/instance-status/1`) directly.
+
+**`review-recover` cannot resume a run made by the current code; use `review-restart`.** It looks for
+finished jobs in `data/jobs/<job>/latest.json`, which jobs no longer write, so it reports that nothing
+is reusable and prints the command for a fresh review. Its later steps would fail as well: the stop probe
+does not load and the CLI has no `admit-repair` command ([T-5305](../TODO.md)).
+The rest of this section describes what the script was built to do.
 
 `review-recover <run-id>` is the wrapper around stop verification and whole-run resume. It adds no
 authority: each step is the existing check, it refuses for the existing reasons, and the first
@@ -489,8 +508,8 @@ forced past a refusal, and no step is implied by an earlier one succeeding.
 | 1 | Lists the run's recorded Dagster dispatches (runs tagged with the application run, plus any recorded attempt dispatches), then the active-run guard. | A dispatch of this run is not terminal (never overridden by `--force`), a recorded dispatch is unknown to Dagster, Dagster cannot be queried, or another review is active (`--force` overrides only that last case, as on `review-start`). |
 | 2 | `review_run.py reconcile` logic for this run's `SUBMITTED` submission intent. | The intent is `UNCERTAIN`, belongs to a dispatch that is not this run's, or reconciliation itself refuses (not terminal, identity mismatch, endpoint). The intent is retained; an unreconciled submission still blocks every launch. |
 | 3 | The stop-verification probe inside the code-location container, for every dispatch, under the run's resume lock. | Any dispatch is absent, foreign, non-terminal or has a live or unknown worker; a registered worker or retained lease remains; the probe fails or does not cover a dispatch. A failed step is not proof that a worker stopped. |
-| 4 | Recovery planning in the code-location container under the run's recorded profile and overlay, summarizing reusable completed `jobs/<job_id>/*/current` instances (`REUSE`), jobs scheduled to execute (`RUN`), and any refusal reasons. | Recovery planning refuses or finds an inadmissible configuration change. |
-| 5 | One confirmation, then `review-start --run-id <run-id>` with all of its guards (submission identity, image pins, resource budget, model login). | The confirmation is declined or absent, or `review-start` refuses. |
+| 4 | `plan-repair` in the code-location container under the run's recorded profile and overlay. It summarizes reusable completed `jobs/<job_id>/*/current` instances (`REUSE`), jobs scheduled to execute (`RUN`), and any refusal reasons, and writes the plan to `repair-plan-<sha>.json`. | Recovery planning refuses or finds an inadmissible configuration change. |
+| 5 | One confirmation, then `admit-repair` with exactly that plan, then `review-start --run-id <run-id>` with all of its guards (submission identity, image pins, resource budget, model login). | The confirmation is declined or absent, the plan no longer matches, or `review-start` refuses. |
 
 - `--yes` (`-Yes`) pre-confirms step 5. `--force` never confirms anything.
 - `--dry-run` performs the read-only part of steps 1 and 2 (it can refuse), prints the ordered
@@ -502,6 +521,7 @@ forced past a refusal, and no step is implied by an earlier one succeeding.
   fresh review and exits 0 without launching it.
 - A stepwise walk (`runs/metadata/stepwise/<run-id>/state.json`) is refused: recover it serially
   with `stepwise.py recover`, because a whole-graph resume would bypass its job-by-job acceptance.
+  `stepwise.py` does not start at present ([T-5305](../TODO.md)).
 - A refusal after step 2 leaves the submission reconciled and after step 3 leaves the stop receipts;
   running the script again repeats every check.
 
@@ -518,7 +538,7 @@ scripts/review-restart.sh --run-id 2026-11-11-0001 --update    # do it, on the l
 | Situation | Command |
 | --- | --- |
 | A fix is ready and the same run must continue, whether it is still active or has ended | `review-restart` |
-| The run has ended, the stack already runs the code you want, and you want the recovery planner to decide what is reused and to resume the whole graph | `review-recover` |
+| The run has ended, the stack already runs the code you want, and you want to resume the whole graph with the finished jobs reused | `review-start --run-id ID` |
 | You want to choose the parent run and the restart jobs yourself | `review-start --parent-run-id UUID --restart-from-job JOB` |
 | The configuration (profile, overlay, compiler target) or the target must change | a fresh `review-start` |
 
@@ -787,8 +807,8 @@ Options: `--from STEP` (start there, run the rest), `--only STEP`, `--jobs N` (d
 `--docker-context NAME` (default `default`),
 `--capacity NAME` (`-Capacity NAME`; checks the host against `deploy/dagster/capacity/NAME.toml`; default:
 `APPSEC_REVIEW_CAPACITY` in `deploy/dagster/.env`, else no capacity check),
-`--private-key PATH`, `--host-label NAME` (used in the two commit messages; default: the hostname),
-`--dry-run`. The script makes at most two commits and never pushes. The PowerShell twin always runs the
+`--private-key PATH`, `--host-label NAME` (used in the commit message; default: the hostname),
+`--dry-run`. The script makes at most one commit, the new trust anchor of the `key` step, and never pushes. The PowerShell twin always runs the
 bash twin inside WSL on Windows, because the review host is WSL.
 
 ```bash
@@ -839,5 +859,5 @@ order of the container and Dagster calls, each refusal stopping the sequence, th
 the dry run; for `review-restart` they check the choice of restart jobs, the order (the error-state run
 ends before the reload), the refusals before the stop, continuing after a failed step, and that the dry
 run changes nothing. The tests never touch the real stack, and they do not exercise the real
-recovery planner or stop verifier, which have their own unit tests
-(`tests/test_repair_admission.py`, `tests/test_stepwise_rewind.py`).
+recovery planner or stop verifier. The planner has its own unit tests
+(`tests/test_repair_admission.py`).

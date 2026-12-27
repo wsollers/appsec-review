@@ -9,19 +9,29 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 # Runtime model profiles
 
 **Selection:** set `APPSEC_REVIEW_PROFILE=prod`, or use `--profile prod` on the stack and review
-scripts (`-Profile prod` in PowerShell). The default is `dev`; the ten full-scale `copilot-*` profiles (`copilot-dev`, `copilot-dev-astra-6.2`,
-`copilot-dev-gemini`, `copilot-dev-opus-5.5`, `copilot-prod`, `copilot-carbon-prod`,
-`copilot-prod-astra-6.2`, `copilot-prod-opus-5.5`, `copilot-prod-neon`, and `copilot-prod-hybrid`) run with
-prod-level per-call token limits (`800,000` input / `256,000` output on the single-family and `copilot-prod`/`copilot-dev` profiles; standard-tier `<=200,000` in / `32,768` out on `gemini-4-neon`, `<=200,000` in / `64,000` out on `claude-sonnet-5.5` and `<=256,000` in / `128,000` out on `gpt-6.3-astra` in `copilot-prod-neon` and `copilot-prod-hybrid`), timeouts (`300-360s` in `copilot-prod-neon` / `copilot-prod-hybrid`; `900-2,400s` on single-family prod, see [shared timeouts](job-tuning.md#shared-timeouts)),
-multi-turn bounds, exploration lane, `7` review teams (`6` Independent Review Club teams in `copilot-prod-neon` and `copilot-prod-hybrid`, `4` in the eight single-family/legacy `copilot-*` profiles, and `2` in `dev`, `prod`, and `wsollers1-dev`), `1,000` active claims, `"all"` team packages,
-and high aggregate AI budgets (`10,000,000,000` input / `1,000,000,000` output tokens);
+scripts (`-Profile prod` in PowerShell). The default is `dev`. The thirteen full-scale `copilot-*` profiles
+(every `copilot-*` profile except `copilot-fast-triage`) use:
+
+- per-call token limits of `800,000` input / `256,000` output in `copilot-dev`, `copilot-prod` and the six
+  single-model profiles. The profiles with `neon` or `hybrid` in their name and `copilot-prod-opus-5.6` stay
+  in the standard tier: `200,000` / `32,768` (`gemini-4-neon`, `gemini-4-hydrogen`, `claude-opus-5.6`),
+  `200,000` / `64,000` (`claude-sonnet-5.5`) and `256,000` / `128,000` (`gpt-6.3-astra`)
+- one call lasts at most `300-360s` in the `neon` and `hybrid` profiles, `480s` in `copilot-prod-opus-5.6`
+  and `900-2,400s` in the others (see [shared timeouts](job-tuning.md#shared-timeouts))
+- `7` review teams, and `"auto"` in `copilot-dev`. `dev` and `wsollers1-dev` have `3`, `prod` has `7`,
+  the fast-triage profiles have `4`
+- Independent Review Club teams: `6` in the `neon` and `hybrid` profiles and `copilot-prod-opus-5.6`,
+  `"auto"` in `copilot-dev`, `4` in the other `copilot-*` profiles, `2` in `dev`, `prod` and `wsollers1-dev`
+- the exploration lane, `1,000` active claims, `"all"` team packages, and aggregate AI budgets of
+  `10,000,000,000` input / `1,000,000,000` output tokens
+
 `wsollers1-dev` inherits the base configuration and sets WSOLLERS1's OWASP control-assessment turn
 and token budgets while keeping `-dev` operational override eligibility; and `fast-triage` plus
 `copilot-fast-triage` bound `job_inference_security_review` to 45 minutes (`2,700s`), `1,500` turns
 and `50,000,000` aggregate tokens (`45M` input + `5M` output) with `job_independent_review_club`
 disabled (`enabled = false`) and non-conflict judging disabled (`when = "conflict"`,
 `r3_tiebreak_enabled = false`) while preserving distinct-model verification.
-These eighteen names are the accepted profiles. Nothing selects a production profile implicitly.
+There are eighteen accepted names: `dev` (no file) and the seventeen files in `profiles/`. Nothing selects a production profile implicitly.
 The stack's profile is the container default, set when its containers are created. `review-start
 --profile` selects another profile of the same provider family for one run without a restart (see
 [per-run profile and overlay](operator-scripts.md#per-run-profile-and-overlay)); switching between the
@@ -57,10 +67,10 @@ prod stack to dev the same way.
 
 | Profile | Source | Models | Limits |
 | --- | --- | --- | --- |
-| `dev` (default) | `appsec-review.toml` exactly as checked in | Haiku 5.5 for primary workers; Sonnet 5.5 for the inference verifier and hunt planner, all through Claude CLI | development limits in the base file |
+| `dev` (default) | `appsec-review.toml` exactly as checked in | Haiku 5.5 for primary workers; Sonnet 5.5 for the inference verifier, the hunt planner and the source-only judgment; Sonnet 4.6 for the Lean proof writer; all through Claude CLI | development limits in the base file |
 | `prod` | `profiles/prod.toml` merged over `appsec-review.toml` | `claude-fable-5-2` through Claude CLI for discovery, planning, OWASP, PoC and `strong` judging; `claude-sonnet-5-5` (`blue`) for `blue_team_refuter`; `claude-opus-5-5` (`verifier`) for `independent_verifier` | large token limits and budgets; distinct-model verification (`ship_blocking` and chain `weakest_link_verifier` eligible) |
 | `fast-triage` | [`profiles/fast-triage.toml`](../../profiles/fast-triage.toml) merged over `appsec-review.toml` | `claude-fable-5-2` discovery/writer/judge, `claude-sonnet-5-5` `blue_team_refuter`/reviewers, and `claude-opus-5-5` `independent_verifier` through Claude CLI | fast 45-minute (`2,700s`), `1,500`-turn, `50M`-token (`45M` in / `5M` out) inference ceiling, `4` teams, `40` packages, `job_independent_review_club` disabled (`enabled = false`), `when = "conflict"` (`r3_tiebreak_enabled = false`) |
-| `copilot-dev` | `profiles/copilot-dev.toml` merged over `appsec-review.toml` | Haiku 5.5 through Copilot for overridden profiles; inherited inference `planner` and `verifier` still use Claude CLI/Sonnet | prod-like per-call token/timeout/turn limits (`800k`/`256k`, `900-1800s`; `200k`/`64k` club), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets; not an entirely Copilot-resolved configuration |
+| `copilot-dev` | `profiles/copilot-dev.toml` merged over `appsec-review.toml` | Haiku 5.5 through Copilot for overridden profiles; inherited inference `planner` and `verifier` still use Claude CLI/Sonnet | prod-like per-call token/timeout/turn limits (`800k`/`256k`, `900-1800s`; `200k`/`64k` club), exploration, review teams, club teams and club calls all `"auto"`, `"all"` packages and `10B`/`1B` aggregate AI budgets; not an entirely Copilot-resolved configuration |
 | `copilot-dev-astra-6.2` | [`profiles/copilot-dev-astra-6.2.toml`](../../profiles/copilot-dev-astra-6.2.toml) merged over `appsec-review.toml` | `copilot-sdk` / `gpt-6.2-astra` / `high` for every configured model slot | prod-like per-call token/timeout/turn limits (`800k`/`256k`, `900-1800s`; `400k`/`128k` club), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
 | `copilot-dev-gemini` | [`profiles/copilot-dev-gemini.toml`](../../profiles/copilot-dev-gemini.toml) merged over `appsec-review.toml` | `copilot-sdk` / `gemini-4-carbon` / `high` for every configured model slot | prod-like per-call token/timeout/turn limits (`800k`/`256k`, `900-1800s`; `400k`/`128k` club), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
 | `copilot-dev-opus-5.5` | [`profiles/copilot-dev-opus-5.5.toml`](../../profiles/copilot-dev-opus-5.5.toml) merged over `appsec-review.toml` | `copilot-sdk` / `claude-opus-5.5` / `high` for every configured model slot | prod-like per-call token/timeout/turn limits (`800k`/`256k`, `900-1800s`), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
@@ -68,9 +78,9 @@ prod stack to dev the same way.
 | `copilot-carbon-prod` | `profiles/copilot-carbon-prod.toml` merged over `appsec-review.toml` | Gemini 4 Carbon through Copilot (`gemini-4-carbon`) at `high` reasoning across all jobs and roles, including `strong` | prod-like per-call token/timeout/turn limits (`800k`/`256k`, `900-2400s`), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
 | `copilot-prod-astra-6.2` | `profiles/copilot-prod-astra-6.2.toml` merged over `appsec-review.toml` | GPT 6.2 Astra through Copilot (`gpt-6.2-astra`) at `high` reasoning across all jobs and roles, including `strong` | prod-like per-call token/timeout/turn limits (`800k`/`256k`, `900-2400s`), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
 | `copilot-prod-opus-5.5` | `profiles/copilot-prod-opus-5.5.toml` merged over `appsec-review.toml` | Claude Opus 5.5 through Copilot (`claude-opus-5.5`) at `high` reasoning across all jobs and roles, including `strong` | prod-like per-call token/timeout/turn limits (`800k`/`256k`, `900-2400s`), exploration, `7` teams, `"all"` packages and `10B`/`1B` aggregate AI budgets |
-| `copilot-prod-opus-5.6` | [`profiles/copilot-prod-opus-5.6.toml`](../../profiles/copilot-prod-opus-5.6.toml) merged over `appsec-review.toml` | Controlled Wave-7 production counterpart to `copilot-prod-neon-hydrogen`: `claude-opus-5.6` through Copilot across every primary, analytical, reviewer, Club, PoC, remediation, and Lean role (`high` on analytical/adversarial/verifier/judge/reviewer/PoC/Lean; `medium` on build, OWASP `direct` worker, triage, hunt `planner`, Club `fast`, and remediation writer; `<=200k` in / `32,768` out, `480s`) with `gemini-4-hydrogen` (`high`) on `models.fallback` for timeouts and the [refusal list](#when-a-copilot-model-refuses) for refused requests | `max_attempts = 3`, `require_distinct_model_for_ship_blocking = false`, `7` review teams, `6` club teams (`max_concurrent_inflight_calls = 12`, 100% allocated to `claude-opus-5.6`), `max_reanalysis_bounces = 1`, Lean `max_candidates = 300`, `"all"` packages, `10B` in / `1B` out (`page_size = 25`) budgets |
-| `copilot-prod-neon` | [`profiles/copilot-prod-neon.toml`](../../profiles/copilot-prod-neon.toml) merged over `appsec-review.toml` | Tri-family Copilot production profile: `gemini-4-neon` (`high` on discovery, `inside_out`, reconciliation, conflict-gated `adjudication_judge` with `r3_tiebreak_enabled = true`, and PoC; `medium` on hunt `planner`, OWASP `direct` assessment with `800`-line bounds, and remediation writing; `<=200k` in / `32,768` out, `300-360s`, 3-tier timeout ladder with `gemini-4-hydrogen` `high` on Attempt 3); `claude-sonnet-5.5` (`high`, `<=200k` in / `64,000` out, `360s`) on 3rd-family blind `independent_verifier` (`ship_blocking` eligible across both Neon & Astra origins); `gpt-6.3-astra` (`high`, `<=256k` in / `128k` out, `300-360s`) on target/build planning, post-build, SCA, triage, Club Turn-0 framing & `outside_in`, Blue falsification, and remediation/OWASP review | tight per-call timeouts (`300-360s`, `1200s` club workers), `selective_followup_enabled = true`, `max_reanalysis_bounces = 2` (ISR + Club), consolidated `red_output` (`196,608` bytes, `16` proposals, `128` obligations), `max_concurrent_inflight_calls = 28`, exploration, `7` review teams (`14` club teams), `"all"` packages and `10B` in / `1B` out (`page_size = 100`) budgets |
-| `copilot-prod-neon-hydrogen` | [`profiles/copilot-prod-neon-hydrogen.toml`](../../profiles/copilot-prod-neon-hydrogen.toml) merged over `appsec-review.toml` | Astra-free Copilot production profile: `gemini-4-neon` across every AI-calling role (`high` on discovery, `inside_out`, reconciliation, Blue, blinded `independent_verifier`, conflict-gated `adjudication_judge`, OWASP/remediation reviewers, target planning, post-build, SCA, and PoC; `medium` on build repair, OWASP `direct` worker, Club `outside_in`, triage, hunt `planner`, and remediation writer; `<=200k` in / `32,768` out, `300-360s`) with automatic `gemini-4-hydrogen` (`high`) failover on Attempt-3 deliberation timeouts (`models.fallback = gemini-4-hydrogen` verified at intake preflight) and the [refusal list](#when-a-copilot-model-refuses) for refused requests | `max_attempts = 3` (ISR + PoC + Club + remediation + `retries = 2` on all 5 single-model jobs), `require_distinct_model_for_ship_blocking = false`, `7` review teams, `6` club teams (`max_concurrent_inflight_calls = 12`, 100% allocated to `gemini-4-neon`), `max_reanalysis_bounces = 1`, `"all"` packages, `10B` in / `1B` out (`page_size = 100`) budgets |
+| `copilot-prod-opus-5.6` | [`profiles/copilot-prod-opus-5.6.toml`](../../profiles/copilot-prod-opus-5.6.toml) merged over `appsec-review.toml` | Controlled production counterpart to `copilot-prod-neon-hydrogen`: `claude-opus-5.6` through Copilot across every primary, analytical, reviewer, Club, PoC, remediation, and Lean role (`high` on analytical/adversarial/verifier/judge/reviewer/PoC/Lean; `medium` on build, OWASP `direct` worker, triage, hunt `planner`, Club `fast`, and remediation writer; `<=200k` in / `32,768` out, `480s`) with `gemini-4-hydrogen` (`high`) on `models.fallback` for timeouts and the [refusal list](#when-a-copilot-model-refuses) for refused requests | `max_attempts = 3`, `require_distinct_model_for_ship_blocking = false`, `7` review teams, `6` club teams (`max_concurrent_inflight_calls = 12`, 100% allocated to `claude-opus-5.6`), `max_reanalysis_bounces = 1`, Lean `max_candidates = 300`, `"all"` packages, `10B` in / `1B` out (`page_size = 25`) budgets |
+| `copilot-prod-neon` | [`profiles/copilot-prod-neon.toml`](../../profiles/copilot-prod-neon.toml) merged over `appsec-review.toml` | Tri-family Copilot production profile: `gemini-4-neon` (`high` on discovery, `inside_out`, reconciliation, conflict-gated `adjudication_judge` with `r3_tiebreak_enabled = true`, and PoC; `medium` on hunt `planner`, OWASP `direct` assessment with `800`-line bounds, and remediation writing; `<=200k` in / `32,768` out, `300-360s`, 3-tier timeout ladder with `gemini-4-hydrogen` `high` on Attempt 3); `claude-sonnet-5.5` (`high`, `<=200k` in / `64,000` out, `360s`) on 3rd-family blind `independent_verifier` (`ship_blocking` eligible across both Neon & Astra origins); `gpt-6.3-astra` (`high`, `<=256k` in / `128k` out, `300-360s`) on target/build planning, post-build, SCA, triage, Club Turn-0 framing & `outside_in`, Blue falsification, and remediation/OWASP review | tight per-call timeouts (`300-360s`, `1200s` club workers), `selective_followup_enabled = true`, `max_reanalysis_bounces = 2` (ISR + Club), consolidated `red_output` (`196,608` bytes, `16` proposals, `128` obligations), `max_concurrent_inflight_calls = 14`, exploration, `7` review teams (`6` club teams), `"all"` packages and `10B` in / `1B` out (`page_size = 100`) budgets |
+| `copilot-prod-neon-hydrogen` | [`profiles/copilot-prod-neon-hydrogen.toml`](../../profiles/copilot-prod-neon-hydrogen.toml) merged over `appsec-review.toml` | Astra-free Copilot production profile: `gemini-4-hydrogen` (`high`) on the blinded `independent_verifier` and the OWASP reviewer, so that verification runs on another model; `gemini-4-neon` on every other AI-calling role (`high` on discovery, `inside_out`, reconciliation, Blue, conflict-gated `adjudication_judge`, remediation reviewer, target planning, post-build, SCA, and PoC; `medium` on build repair, OWASP `direct` worker, Club `outside_in`, triage, hunt `planner`, and remediation writer; `<=200k` in / `32,768` out, `300-360s`) with automatic `gemini-4-hydrogen` (`high`) failover on Attempt-3 deliberation timeouts (`models.fallback = gemini-4-hydrogen` verified at intake preflight) and the [refusal list](#when-a-copilot-model-refuses) for refused requests | `max_attempts = 3` (inference review and PoC; `retries = 2` on the 5 single-model jobs), `require_distinct_model_for_ship_blocking = true`, `7` review teams, `6` club teams (`max_concurrent_inflight_calls = 12`, 100% allocated to `gemini-4-neon`), `max_reanalysis_bounces = 1`, Lean `max_candidates = 300`, `"all"` packages, `10B` in / `1B` out (`page_size = 25`) budgets |
 | `copilot-prod-neon-no-build` | [`profiles/copilot-prod-neon-no-build.toml`](../../profiles/copilot-prod-neon-no-build.toml) merged over `appsec-review.toml` | Controlled source-only A/B counterpart to `copilot-prod-neon` (`[build_capture] mode = "disabled"`, equivalent to `--profile copilot-prod-neon --no-build`) | Identical model routing, limits, team capacity and budgets to `copilot-prod-neon`, with target builds, compiler-artifact collection, sanitizer rebuilds and build-mode CodeQL policy-disabled (`SKIPPED_POLICY`) while source-only scanners and source-mode CodeQL run unchanged |
 | `copilot-prod-hybrid` | [`profiles/copilot-prod-hybrid.toml`](../../profiles/copilot-prod-hybrid.toml) merged over `appsec-review.toml` | Tri-family Copilot production alias sharing the same `gemini-4-neon` + `claude-sonnet-5.5` (`independent_verifier`) + `gpt-6.3-astra` routing and Hydrogen rescue behavior as `copilot-prod-neon` | identical timeouts (`300-360s`), `red_output`, `selective_followup_enabled = true`, `max_reanalysis_bounces = 2`, `14` club inflight, `7` review / `6` club teams, `"all"` packages and `10B` in / `1B` out (`page_size = 100`) budgets |
 | `copilot-fast-triage` | [`profiles/copilot-fast-triage.toml`](../../profiles/copilot-fast-triage.toml) merged over `appsec-review.toml` | Role-specialized Copilot fast-triage hybrid: `gemini-4-carbon` on discovery, OWASP worker, PoC/remediation writing and conflict-gated `adjudication_judge` (`when = "conflict"`, `r3_tiebreak_enabled = false`); distinct `gpt-6.3-astra` on planning, build, post-build, SCA, triage, `blue_team_refuter`, `independent_verifier` (`ship_blocking` eligible), and blinded review | fast 45-minute (`2,700s`), `1,500`-turn, `50M`-token (`45M` in / `5M` out) inference ceiling, `4` teams, `40` packages, `exploration_enabled = false`, `selective_followup_enabled = false`, `max_reanalysis_bounces = 0`, `job_independent_review_club` disabled (`enabled = false`) |
@@ -94,7 +104,7 @@ profile, the first check keeps the base limits (128000 input and 32000 output to
 The base has no optional `strong` profile; these comparisons do not introduce one or remap roles.
 The actual resolved `configured_models` inventory is checked in offline regressions.
 
-All eight `copilot-*` profiles (`copilot-dev`, `copilot-dev-astra-6.2`, `copilot-dev-gemini`,
+These eight `copilot-*` profiles (`copilot-dev`, `copilot-dev-astra-6.2`, `copilot-dev-gemini`,
 `copilot-dev-opus-5.5`, `copilot-prod`, `copilot-carbon-prod`, `copilot-prod-astra-6.2` and `copilot-prod-opus-5.5`) share prod-like per-call limits
 (`max_input_tokens = 800000`, `max_output_tokens = 256000`, `timeout_seconds = 900..2400`,
 OWASP `max_turns = 8`, inference `default.max_turns = 16`, `verifier.max_turns = 6`,
@@ -103,7 +113,7 @@ remediation `reviewer.max_turns = 2`), exploration (`exploration_enabled = true`
 `exploration_reserve = 20`), `review_teams = 7` (`"auto"` in `copilot-dev`), `max_active_claims = 1000`, and identical
 aggregate inference-review ceilings:
 
-| Budget | Unchanged `dev` | All nine `copilot-*` profiles |
+| Budget | Unchanged `dev` | All thirteen full-scale `copilot-*` profiles |
 | --- | --- | --- |
 | `max_input_tokens` | 480,000,000 | 10,000,000,000 |
 | `max_output_tokens` | 48,000,000 | 1,000,000,000 |
@@ -124,9 +134,11 @@ These are ceilings, not targets. Host resource pools, role assignments (except `
 `dev` and `prod` are unchanged. Old `copilot-dev` and `copilot-prod` keep their inherited Claude
 `planner`/`verifier` slots as the known [T-5270](../TODO.md) limitation.
 
-**Independent Review Club team counts and benchmark parity:** `copilot-prod-hybrid` sets
-`[jobs.job_independent_review_club.settings] teams = 6` (`25` logical participants), the other
-eight `copilot-*` profiles set `teams = 4` (`17` logical participants), and
+**Independent Review Club team counts and benchmark parity:** `copilot-prod-hybrid`, the three
+`copilot-prod-neon*` profiles and `copilot-prod-opus-5.6` set
+`[jobs.job_independent_review_club.settings] teams = 6` (`25` logical participants). `copilot-prod`,
+`copilot-carbon-prod`, `copilot-prod-astra-6.2`, `copilot-prod-opus-5.5` and the three uniform comparison
+profiles set `teams = 4` (`17` logical participants). `copilot-dev` sets `"auto"`.
 `appsec-review.toml` (`dev`), `profiles/prod.toml`, and `profiles/wsollers1-dev.toml` set
 `teams = 2` (`9` logical participants). The three uniform Copilot comparison profiles share
 `teams = 4` and matching club budgets so model-family comparisons among them run at equal
@@ -175,18 +187,18 @@ all these model profiles. Non-Copilot `dev` and `wsollers1-dev` retain finite pa
 
 In `copilot-prod`, the independent verifier and adjudication judge use `strong` (`claude-opus-5.5`); primary workers
 use `claude-sonnet-5.5`, preserving distinct-model verification. Inference-review ceilings across
-all `copilot-*` profiles are 100,000 model turns, 10,000,000,000 input tokens, 1,000,000,000 output
-tokens, 400,000 retrieval queries and 86,400 seconds. These are limits, not consumption targets.
+the full-scale `copilot-*` profiles are 100,000 model turns, 10,000,000,000 input tokens, 1,000,000,000 output
+tokens and 400,000 retrieval queries, with no cap on the total time. These are limits, not consumption targets.
 
-`prod` and all nine `copilot-*` profiles set `budgets.budget_team_packages = "all"` and
+`prod` and the thirteen full-scale `copilot-*` profiles set `budgets.budget_team_packages = "all"` and
 `rounds.max_active_claims = 1000`. There is no separate package-count budget, but package launches
 are bounded by claim capacity: every launched package receives at least one claim slot.
 When packages exceed 1,000, fair-share allocation across both lanes selects launches and records
 explicit cutoffs for the rest. For example, queues of 485 lead and 114 hunt packages admit all
 599 with nonzero allocations, not 100 per lane. This does not
 guarantee completion: token, turn, query, time, per-cell and concurrency safeguards remain in force,
-and exhaustion still records explicit gaps. `dev` and `wsollers1-dev` keep the 200-package ceiling
-and 500-claim cap.
+and exhaustion still records explicit gaps. `dev` and `wsollers1-dev` keep the 200-package ceiling,
+with a claim cap of 10,000. The fast-triage profiles have 40 packages and 200 claims.
 All use fair-share allocation. Existing runs retain their frozen settings; changing these profiles does not
 alter historical runs.
 
@@ -371,36 +383,46 @@ take precedence. Hall 5000, Zarathustra and unrecognized hosts retain the existi
 the capacity overlay controls resources, not model budgets.
 
 A profile file may set only the keys below. Anything else, a wrong type or an empty table is
-rejected with a message that names the key.
+rejected with a message that names the key. Where a limit takes a time class by name, for example
+`timeout_seconds = "quick_model"`, a profile may use the name too.
 
 | Table | Allowed keys |
 | --- | --- |
+| `timeouts` | every [shared timeout](job-tuning.md#shared-timeouts) |
+| `capacity` | every `[capacity]` key of `appsec-review.toml` |
+| `inference` | `refusal_fallback_models` |
+| `turn_limits` | `min_requests_per_turn`, `max_requests_per_turn`, `max_window_lines`, `response_remediation_attempts` |
+| `build_capture` | `mode` |
+| `jobs.job_source_only_judgment.settings` | `enabled`, `parallel_findings` (a number or `"auto"`), `finding_timeout_seconds`, and the review model keys below for `models.default` |
+| `jobs.job_lean_finding_verification.settings` | `enabled`, `max_candidates` (a number or `"all"`), `max_excerpt_lines`, `formulation_workers` (a number or `"auto"`), `retry`, and the review model keys below for `models.<profile>` |
+| `jobs.job_lean_formalization.settings`, `jobs.job_cbmc_analysis.settings` | `enabled` |
 | `jobs.<job>.settings.model` for `job_target_analysis_plan`, `job_project_build`, `job_post_build_security_assessment`, `job_dependency_intelligence`, `job_owasp_control_assessment` | `provider`, `model`, `reasoning`, `max_input_tokens`, `max_output_tokens`, `timeout_seconds`, `retries` |
-| `jobs.job_owasp_control_assessment.settings` | `max_turns`, `max_queries`, `max_source_lines`, `max_evidence_per_component`, `max_subjects_per_control`, `review_flow` (`staged` or `direct`, shared by assessor and blinded reviewer) |
+| `jobs.job_owasp_control_assessment.settings` | `max_turns`, `max_queries`, `max_source_lines`, `max_evidence_per_component`, `max_subjects_per_control`, `max_batch_size`, `max_obligations_per_batch`, `max_obligations_per_part`, `review_flow` (`staged` or `direct`, shared by assessor and blinded reviewer) |
 | `jobs.job_owasp_control_assessment.settings.models.reviewer` (only this named profile) | `provider`, `model`, `reasoning`, `max_input_tokens`, `max_output_tokens`, `timeout_seconds`, `retries` |
 | `jobs.job_inference_security_review.settings.models.<profile>` (created or updated) | `provider`, `model`, `reasoning`, `max_input_tokens`, `max_output_tokens`, `max_queries`, `max_turns`, `timeout_seconds`, `thinking_min_output_tokens` |
 | `jobs.job_poc_generation.settings.models.<profile>` (existing profiles only) | `provider`, `model`, `reasoning`, `max_input_tokens`, `max_output_tokens`, `max_queries`, `max_turns`, `timeout_seconds`, `thinking_min_output_tokens` |
 | `jobs.job_remediation_planning.settings.writer`, `jobs.job_remediation_validation.settings.reviewer` | `provider`, `model`, `reasoning`, `max_input_tokens`, `max_output_tokens`, `max_queries`, `max_turns`, `timeout_seconds`, `thinking_min_output_tokens` |
+| `jobs.job_inference_security_review.settings.retry`, `jobs.job_poc_generation.settings.retry` | `max_attempts`, `retry_on_timeout`, `retry_on_provider_error`, `retry_on_invalid_output` |
+| `jobs.job_inference_security_review.settings.verification` | `require_distinct_model_for_ship_blocking` |
 | `jobs.job_inference_security_review.settings.roles.<role>` (the role must exist in the base) | `model_profile` (plus `when` and `r3_tiebreak_enabled` on `adjudication_judge`) |
 | `jobs.job_inference_security_review.settings.red_output` | `max_result_bytes`, `max_proposals`, `max_obligations`, `max_taint_paths`, `max_path_nodes`, `max_chain_seeds`, `max_chain_steps`, `max_evidence_refs`, `max_evidence_requests`, `max_gaps`, `max_text_chars` |
-| `jobs.job_inference_security_review.settings.budgets` | `budget_team_packages` (positive integer or `"all"`), `max_model_turns`, `max_input_tokens`, `max_output_tokens`, `max_retrieval_queries`, `timeout_seconds`, `page_size` |
+| `jobs.job_inference_security_review.settings.budgets` | `budget_team_packages` (positive integer or `"all"`), `max_model_turns`, `max_input_tokens`, `max_output_tokens`, `max_retrieval_queries`, `timeout_seconds`, `stage_stall_seconds`, `page_size` |
 | `jobs.job_inference_security_review.settings.first_check` | `enabled`, `admit_true_but_harmless`, `admit_undecided`, `admit_not_real`, `outage_fallback_model`, `check_admitted` (`none`, `assessed`, `all`), `batch_size`, `model_profile`, `max_function_lines`, `max_excerpt_lines`, `max_context_lines` |
 | `jobs.job_inference_security_review.settings.lanes` | `exploration_enabled` (Boolean), `exploration_reserve` (positive integer) |
 | `jobs.job_inference_security_review.settings.teams` | `review_teams` (integer 1-64 or `"auto"`, capacity only) |
 | `jobs.job_inference_security_review.settings.rounds` | `max_active_claims` (integer 1-100,000), `selective_followup_enabled` (Boolean), `max_reanalysis_bounces` (integer 0-4) |
-| `jobs.job_independent_review_club.settings` | `enabled` (Boolean), `teams` (integer 1-16 or `"auto"`; `"auto"` on `copilot-dev`, `6` on `copilot-prod-neon`/`copilot-prod-hybrid`, `4` on single-family/legacy `copilot-*`, `2` on `dev`/`prod`/`wsollers1-dev`, disabled on `fast-triage`/`copilot-fast-triage`), `deadlines`, `concurrency`, `coordination` (including `max_reanalysis_bounces`), `models.<profile>`, `roles.<role>`, `budgets` |
+| `jobs.job_independent_review_club.settings` | `enabled` (Boolean), `teams` (integer 1-16 or `"auto"`; the values per profile are listed above; the club is disabled on `fast-triage`/`copilot-fast-triage`), `deadlines`, `concurrency`, `coordination` (including `max_reanalysis_bounces`), `models.<profile>`, `roles.<role>`, `budgets` |
 
-Medium/low exploration is **on in `prod` and all nine `copilot-*` profiles**, and remains **off in
-`dev` and `wsollers1-dev`**. `prod` and all `copilot-*` files explicitly set `exploration_enabled = true` and
+Medium/low exploration is **on in `prod` and the thirteen full-scale `copilot-*` profiles**, and **off in
+`dev`, `wsollers1-dev` and the two fast-triage profiles**. The profiles that use it set `exploration_enabled = true` and
 `exploration_reserve = 20`: bounded otherwise-unadmitted medium/low packages alternate between
 severities, in identity order within each severity, with unused slots going to the other population.
 When both are plentiful this selects 10 medium and 10 low; launch-time cutoffs preserve the same
 alternation (medium first for a single-slot tie). This is not exhaustive coverage of both severities.
 Informational leads and unknown-severity handling do not change. The shipped base now limits
 reviews to one round (`max_rounds = 1`, `stable_rounds_required = 1`), inherited by every profile;
-the optional later-round machinery does not imply that a second round runs. The coverage settings use 7 production / 3 development concurrent
-teams and raises production active-claim capacity to 1,000 (dev stays 500), with fair launch
-cutoffs instead of zero-claim reviews. All other model, usage, and round limits are retained.
+the optional later-round machinery does not imply that a second round runs. Launch cutoffs are fair:
+a package is left out with a record instead of starting with no claims.
 See the [resolved comparison and cutoff policy](inference-security-review.md#resolved-coverage-limits-and-cutoffs)
 and [effective assignments](inference-security-review.md#effective-production-assignments-and-bounds)
 for providers, models, personas, skills, pools, and residual gaps. Existing runs retain frozen
@@ -424,14 +446,16 @@ than being inferred from this core-family summary.
 | OWASP worker `model` | `claude-fable-5-2` | high | 200000 | 32000 | 600 |
 | OWASP blinded `models.reviewer` | `claude-fable-5-2` | high | 200000 | 32000 | 600 |
 | `job_project_build` | `claude-fable-5-2` | medium | 128000 | 16000 | 600 |
-| inference review `models.default` | `claude-fable-5-2` | high | 200000 | 64000 | 1800 |
-| inference review `models.triage` | `claude-fable-5-2` | medium | 64000 | 16000 | 600 |
+| inference review `models.default` | `claude-fable-5-2` | high | 200000 | 64000 | 2400 |
+| inference review `models.triage` | `claude-fable-5-2` | medium | 64000 | 16000 | 900 |
 | inference review `models.first_check` | `claude-haiku-5-5` | medium | 128000 | 32000 | 900 |
-| inference review `models.planner` | `claude-fable-5-2` | high | 200000 | 32000 | 1200 |
-| inference review `models.blue` | `claude-sonnet-5-5` | high | 128000 | 32000 | 600 |
-| inference review `models.verifier` | `claude-opus-5-5` | high | 128000 | 32000 | 600 |
+| inference review `models.planner` | `claude-fable-5-2` | high | 200000 | 32000 | 2400 |
+| inference review `models.blue` | `claude-sonnet-5-5` | high | 128000 | 32000 | 900 |
+| inference review `models.verifier` | `claude-opus-5-5` | high | 128000 | 32000 | 2400 |
 | inference review `models.strong` | `claude-fable-5-2` | high | 200000 | 64000 | 2400 |
-| PoC generation `models.default` | `claude-fable-5-2` | high | 200000 | 32000 | 600 |
+| PoC generation `models.default` | `claude-fable-5-2` | high | 200000 | 32000 | 900 |
+| source-only judgment `models.default` | `claude-fable-5-2` | high | 200000 | 64000 | 900 |
+| Lean proof writer `models.default` | `claude-fable-5-2` | high | 200000 | 32000 | 900 |
 
 OWASP is enabled by default in all shipped profiles. Its separate job-level `settings.enabled = false`
 opts out before a run is frozen; selecting a model profile does not override that gate.
@@ -452,13 +476,17 @@ The distinct-model requirement remains enabled. `dev` binds the independent veri
 while primary workers use Haiku. `prod` and `fast-triage` bind `blue_team_refuter` to `claude-sonnet-5-5` (`blue`)
 and `independent_verifier` to `claude-opus-5-5` (`verifier`) against `claude-fable-5-2` discovery (`model_distinct == True`
 and chain `weakest_link_verifier` eligible). `copilot-prod` binds the verifier/judge to Opus `strong`, distinct
-from its Sonnet primary workers, `copilot-prod-neon` and `copilot-prod-hybrid` bind `independent_verifier` to
+from its Sonnet primary workers, `copilot-prod-neon-hydrogen` binds `independent_verifier` to
+`gemini-4-hydrogen` against `gemini-4-neon` discovery, `copilot-prod-neon`, `copilot-prod-neon-no-build` and
+`copilot-prod-hybrid` bind `independent_verifier` to
 3rd-family `claude-sonnet-5.5` (`verifier`) against `gemini-4-neon` and `gpt-6.3-astra` discovery
 (`model_distinct == True`, enabling `ship_blocking` across both Club and Lane A/B claims while keeping
 `adjudication_judge` on `gemini-4-neon` `strong`), and `copilot-fast-triage` binds `independent_verifier` to
 `gpt-6.3-astra` (`verifier`) against `gemini-4-carbon` primary discovery (`model_distinct == True`). In
 contrast, `copilot-carbon-prod`, `copilot-prod-astra-6.2`, and `copilot-prod-opus-5.5` bind
-`strong` to the same model as their primary workers. All three uniform Copilot comparison profiles (`copilot-dev-astra-6.2`, `copilot-dev-gemini` and
+`strong` to the same model as their primary workers. `copilot-prod-opus-5.6` also verifies with the model
+that wrote the claim, and is the only profile that sets `require_distinct_model_for_ship_blocking = false`:
+its confirmed ship-blocking results are not independent-model confirmation. All three uniform Copilot comparison profiles (`copilot-dev-astra-6.2`, `copilot-dev-gemini` and
 `copilot-dev-opus-5.5`) keep the base `verifier` assignment and select one uniform model across all slots. A different profile name or blinded request does
 not supply model distinctness: otherwise ship-blocking candidates remain
 `ship_blocking_pending_distinct_verification`, and a weakest-link chain verification requiring
@@ -467,10 +495,10 @@ distinctness cannot launch. No profile name alone certifies a finding.
 ## Visibility and safety
 
 - The active profile is printed by `stack-start`, `stack-restart`, `stack-rebuild` and `review-start`,
-  and shown by `stack-status`. Copilot development profiles print their aggregate-budget notice;
-  the comparison notices name their exact model family. All three production profiles print a notice. The Carbon notice names
-  Gemini; the current generic notice still says Sonnet/Opus even for `prod`. Read the resolved
-  model declarations above rather than treating that notice as the actual model selection.
+  and shown by `stack-status`. Every profile except `dev` and `wsollers1-dev` also prints a notice that
+  names its models. That text is written by hand and is wrong for some profiles: `prod` and `copilot-prod`
+  print the same Sonnet/Opus text, although `prod` uses Fable. Read the table above
+  rather than treating the notice as the actual model selection.
 - `review-start --profile X` runs that review under X (tag `appsec/profile=X`) when X is in the running
   code location's provider family. A Claude/Copilot family switch is refused with exit 3, printing the
   `scripts/stack-restart --profile X` command. Without `--profile` a resumed run keeps its recorded
@@ -493,7 +521,8 @@ The model contract (`stepwise.py model-contract` and `system`) records the profi
 run in `model-contract.json` (`profile`; a contract without one was recorded under `dev`).
 `system` prints the run's profile and reports `profile mismatch` as a model-contract input problem,
 which fails the system verdict, when the run's profile differs from the contract's. Record a
-separate contract for `prod`; do not compare a `prod` run with the `dev` contract.
+separate contract for `prod`; do not compare a `prod` run with the `dev` contract. Neither command can
+be used at present, because `stepwise.py` does not start ([T-5305](../TODO.md)).
 
 ## A work account whose model names differ
 

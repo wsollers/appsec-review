@@ -21,11 +21,11 @@ You are walking **one job**, `<JOB_ID>`, of the appsec-review application-securi
 into the enforced test tiers. This is deferred item T-113 in `docs/TODO.md`. Read, in this order,
 before touching anything:
 
-1. `AGENTS.md` (repository rules; the "Verification" and "Workspace hygiene" sections bind you).
+1. `AGENTS.md` (repository rules; the "Requested verification" and "Workspace hygiene" sections bind you).
 2. `docs/architecture/testing.md`: "Tiers", "The `tests/unit/` tier", "The test-tier walk".
 3. `docs/processes/job-pass-checklist.md` (what a job's tests must cover).
-4. The job: `src/appsec_review/jobs/<JOB_ID>/` (`job.py`, `datasets.py`, every step module), and
-   the entry for `<JOB_ID>` in `tests/job-test-map.json`.
+4. The job: `src/appsec_review/jobs/<JOB_ID>/` (`job.py` and every step module), its artifacts in
+   `src/appsec_review/jobs/artifacts.py`, and the entry for `<JOB_ID>` in `tests/job-test-map.json`.
 5. The finished examples: `tests/unit/job_third_party_data_sync/` and `tests/unit/job_project_build/`.
 
 ### Where to work
@@ -48,7 +48,7 @@ before touching anything:
 - **Integration** (`tests/integration/<JOB_ID>/`): may run Docker, tools and models against
   fixtures; 300 s budget; run only when named with `--allow-heavy`.
 - **Acceptance** (`tests/acceptance/<JOB_ID>/`): the job live on Dagster, one job at a time with
-  per-job validation (the stepwise process). The former live tier folds in here. You do not run it.
+  per-job validation. The former live tier folds in here. You do not run it.
 
 ### What "walked" means for `<JOB_ID>`
 
@@ -57,12 +57,11 @@ before touching anything:
    keep (code-level, under 10 s, no engine, no graph run), replace (it runs a job graph, an engine,
    a model, the network, or takes over 10 s), or move (integration-shaped as it stands). Treat
    every existing test as suspect; read it before deciding.
-2. **Identify the inputs and outputs.** From `datasets.py`: every `InputRequirement` in `CONTRACT`
-   (upstream job, dataset, schema, availability, missing policy) and every `DATASETS` declaration
-   (output kind, step, schema, artifact globs, disposition). From `job.py`: every file the handlers
-   read from `unit.job.run_root`, the target or the repository, and every file they write (artifacts,
-   handoffs, metadata). Write `tests/unit/<JOB_ID>/test_contract.py` that pins all of it, and
-   checks that each published document lands inside its declared artifact glob and carries its
+2. **Identify the inputs and outputs.** From `job.py`: every `Artifact` in `CONSUMES` (upstream job,
+   name, schema, whether it is optional) and in `PRODUCES` (kind, step, schema, pattern,
+   disposition), every other file the handlers read from the target or the repository, and every
+   file they write. Write `tests/unit/<JOB_ID>/test_contract.py` that pins all of it, and
+   checks that each published document lands inside its declared `Artifact` pattern and carries its
    declared schema id.
 3. **Write the code-level tests** in `tests/unit/<JOB_ID>/` (one file per concern; a package
    `__init__.py`): the unit graph (unit ids, dependencies, output validators and their schemas),

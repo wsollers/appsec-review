@@ -102,6 +102,9 @@ the [acceptance criteria](../plans/windows-msvc-build.md). Verify:
 Use `enabled = false` alone to turn the feature off for new runs. Linux native
 and managed .NET jobs retain their existing profiles. Solution-wide builds,
 Win32/ARM64, legacy VCBuild, dependency downloads, arbitrary batch commands,
-ASan runtime testing and Windows CodeQL tracing are not part of this milestone.
+ASan runtime testing and Windows CodeQL tracing are not part of this executor.
+For a solution or another build that needs its own script, use a
+[Windows build script](job_project_build.md#windows-build-script-declarations-and-imported-codeql-runs);
+it also captures a CodeQL database.
 The [developer canary runner](../architecture/windows-host-runner.md) is a
 separate diagnostic and must not be used as evidence of pipeline acceptance.

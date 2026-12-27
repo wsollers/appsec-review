@@ -13,7 +13,9 @@ re-verifies every accepted job there, job by job through the report, under
 [`AGENTS.md`](../../AGENTS.md), the [testing architecture](../architecture/testing.md#working-loop)
 and the [walk charter](walk-charter.md). It adds no rule of its own; where it differs from those
 documents, they win. The run starts first: unit tests are for a defect found on the way, not a
-gate. Fill the values in the first block and delete this header before pasting.
+gate. Fill the values in the first block and delete this header before pasting. Do not use the
+prompt yet: `stepwise.py`, which steps 3 and 4 need, does not start at present
+([T-5305](../TODO.md)).
 
 ---
 
@@ -68,8 +70,8 @@ every later command; run ids roll with the UTC date. Preserve the old run and it
 patch frozen files to make a repair admit.
 
 **4. One job at a time, under the charter.** For each job: record the expected duration first
-(charter section 10), run `next`, run the four checks (inputs consumed from this run's accepted
-handoffs; independent comparison against a source the job did not produce; every canonical gap
+(charter section 10), run `next`, run the four checks (inputs consumed from this run's completed
+upstream jobs; independent comparison against a source the job did not produce; every canonical gap
 grouped by cause against the walk's expected list; baseline), write the job's record under
 `docs/tasks/`, and accept with `stepwise.py accept --app-run RUN --job JOB --tag <NEW_TAG>
 --target-tag <TARGET_TAG>` only if all four hold and every gap cause is on the expected list. Jobs
@@ -80,8 +82,8 @@ the documents. Say in the record when time was lost to something other than the 
 
 **5. Repair a defect only when one blocks the job in hand.** A defect inside the job in hand with no
 contract or default change is repaired in the working loop: a regression that fails first, the
-root-cause fix, the affected unit tests, then `recover`, `plan-repair`, `admit-repair` and a
-replay with preserved keys; record it. Unit tests follow the testing doc: the smallest relevant
+root-cause fix, the affected unit tests, then `appsec-review plan-repair` to see what would run again
+and `scripts/review-restart.sh --run-id RUN` to restart the same run at that job; record it. Unit tests follow the testing doc: the smallest relevant
 files, collection inspected first, then `.venv/bin/python deploy/dagster/bin/ops.py run-tests
 --expect-tests N --parallel --test-workers 8 --shuffle-seed <seed> --strict -- <exact files>`
 (`scripts/run-tests.sh` for multi-file or long runs), its own `--basetemp` under `test/tmp/`,

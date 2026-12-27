@@ -11,6 +11,10 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 Test tiers, the unit harness and the standards shared by every tier are in
 [`../architecture/testing.md`](../architecture/testing.md).
 
+`deploy/dagster/bin/stepwise.py`, which this page uses to accept, seed, compare and score runs, does not
+start at present ([T-5305](../TODO.md)). The funnel and the detector score work without it
+([reading the per-defect funnel](../operations/acceptance-funnel.md)).
+
 ## The requirement
 
 Each job must produce a *correct* result for its inputs. Not a result of the right shape, not a

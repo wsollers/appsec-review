@@ -79,8 +79,11 @@ severity its author gives it, a category and a one-line reason; then add the sam
 remove one, delete both. No code changes. A test compares the two, and an id that a pack does not contain
 has no effect.
 
-Changing the level or a language's list makes that language's query sets run again on the next execution
-of the job. Databases are reused, and other languages' results are not affected.
+Changing the level or a language's list changes which rules run on the next execution of the job. Database
+identities do not depend on the rules, but a new attempt still creates its databases and runs its queries
+again. Only the authorized
+[predecessor database path](performance-assurance.md#explicit-predecessor-database-reuse) reuses databases
+from an earlier run.
 
 ## What the record shows
 

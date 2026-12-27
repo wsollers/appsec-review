@@ -10,7 +10,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 
 This is a recipe, not a redistributable image. It requires a dedicated, licensed
 Windows container host with Hyper-V isolation, a compatible Windows Server Core
-LTSC 2022 **amd64 manifest digest**, and an approved offline **Visual Studio 2022
+LTSC 2022 or LTSC 2025 **amd64 manifest digest**, and an approved offline **Visual Studio 2022
 Build Tools (v143)** layout. No installer, layout, certificate, image pin, SDK or
 Microsoft binary belongs in Git. Do not send this context to a public or shared
 builder/cache or publish the image. `COPY layout/` retains licensed material in
@@ -54,6 +54,18 @@ $manifest = 'D:\sealed\layout.manifest.json'
 (Get-FileHash -LiteralPath $manifest).Hash.ToLowerInvariant()
 ```
 
+The layout may contain a `certificates` directory, for a base image that lacks the
+trust roots needed to check Microsoft signatures offline. `provision.ps1` installs
+them before it runs the installer:
+
+- `certificates\*.cer`: root certificates. Only the two Microsoft roots whose
+  thumbprints are pinned in `provision.ps1` are accepted; any other file stops the build.
+- `certificates\intermediates\*.cer`: intermediate certificates. Each must chain to
+  one of those two roots.
+- `certificates\crls\*.crl`: revocation lists, added to the machine stores.
+
+Add these files before the inventory above is made, because the manifest covers them too.
+
 ### Build privately; read the actual pins without launching a target
 
 On the commissioned daemon pre-stage the exact approved MCR base by digest.
@@ -73,7 +85,7 @@ $tag = 'audit-buildenv-msvc:local' # local private name; no push step
 $ctx = 'D:\private-build\msvc-context' # NEW directory, outside Git, restricted to operator
 $layout = 'D:\sealed\vs2022-layout'
 $sdk = 'Microsoft.VisualStudio.Component.Windows11SDK.22621'
-if ($base -cnotmatch '\Amcr\.microsoft\.com/windows/servercore:ltsc2022@sha256:[0-9a-f]{64}\z' -or
+if ($base -cnotmatch '\Amcr\.microsoft\.com/windows/servercore:ltsc(2022|2025)@sha256:[0-9a-f]{64}\z' -or
     $manifestPin -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Supply approved immutable identities' }
 New-Item -ItemType Directory -Path $ctx -ErrorAction Stop | Out-Null
 foreach ($name in @('.dockerignore','Dockerfile','worker.ps1','toolchain.ps1','ProjectInput.cs','provision.ps1')) {

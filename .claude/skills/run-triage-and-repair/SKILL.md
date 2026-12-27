@@ -23,8 +23,9 @@ unrelated validation. Do not execute the manual command examples just because th
 
 ## Procedure
 
-1. **Identify the failure.** Record the exact application run ID, job ID, attempt ID, accepted
-   handoff/manifest hashes if present, target identity and application revision. Record a Dagster
+1. **Identify the failure.** Record the exact application run ID, job ID, instance and attempt, what
+   the job's `current` link points at and its `status.json` if present, target identity and
+   application revision. Record a Dagster
    dispatch UUID separately; it is not an application run ID. Distinguish a rejected framework
    attempt from accepted output with coverage gaps. Missing logs, failed producers and unaccepted
    manifests are named gaps, never clean results. Use resolving source lines and run-owned
@@ -58,22 +59,23 @@ unrelated validation. Do not execute the manual command examples just because th
    `main` and run `deploy/dagster/bin/lifecycle.py reload` only at an explicit run/epoch boundary
    when no Dagster run is `STARTED`. Compare the deployed job/task scripts, application release,
    image IDs, runner source, resolved configuration and declared component releases with the tested
-   implementation. [Job.identities](../../../src/appsec_review/runtime/job.py) uses the per-job
-   release or `platform`, plus `validation`; it does not fingerprint edited Python source. Missing
-   declarations disable reuse, not safety checks. Never claim an unchanged release proves new code
-   is deployed. Verify an actual supported script mount before reloading only affected application
-   processes; if scripts are baked in, report the rebuild coupling. Keep active-run source fixed
-   and do not mount the whole application to invent hot reload.
+   implementation. The [resume planner](../../../src/appsec_review/runtime/resume.py) compares the
+   job's configuration, target fingerprint, input identity and upstream attempts; it does not look at
+   edited Python source, so a completed job is kept after a code change unless you restart from it.
+   Never claim an unchanged release proves new code is deployed. The checkout is mounted into the
+   stack, so a code change needs a reload and never an image rebuild. Keep active-run source fixed.
 6. **Prepare the admitted restart.** Inspect the existing
    [resume planner](../../../src/appsec_review/runtime/resume.py), exact target/configuration and
    invalidation closure. The commands below are templates using operator-supplied identities.
    `plan-resume` dispatches no jobs, but may append a `RESUME_PLANNED` log event; it is not a
-   mutation-free read. `--force-from` selects a registered, enabled graph job and invalidates
-   downstream work; it does not waive custody or configuration checks.
+   mutation-free read. `--restart-from-job` (alias `--force-from`) selects a registered, enabled graph
+   job and invalidates downstream work; it does not waive custody or configuration checks.
+   `plan-repair` takes the same option and is read-only: it lists the jobs that run again and the jobs
+   that are kept.
 
 ```text
 appsec-review --config appsec-review.toml logs --run-id RUN_ID --job JOB_ID --attempt ATTEMPT_ID
-appsec-review --config appsec-review.toml plan-resume --run-id RUN_ID --target TARGET_PATH --force-from job_language_build
+appsec-review --config appsec-review.toml plan-resume --run-id RUN_ID --target TARGET_PATH --restart-from-job job_language_build
 ```
 
 7. **Only after authorization and admission, resume.** The designated operator checks that no
@@ -82,11 +84,15 @@ appsec-review --config appsec-review.toml plan-resume --run-id RUN_ID --target T
    manual live operation, not an instruction to execute it now:
 
 ```text
-appsec-review --config appsec-review.toml resume --run-id RUN_ID --target TARGET_PATH --force-from job_language_build
+appsec-review --config appsec-review.toml resume --run-id RUN_ID --target TARGET_PATH --restart-from-job job_language_build
 ```
 
    The [public CLI](../../../src/appsec_review/cli.py) also supports an explicit configured
-   `--system` instead of `--target`. For a Dagster targeted whole-job restart via [review-start.sh](../../../scripts/review-start.sh),
+   `--system` instead of `--target`. For a review on the Dagster stack, first use
+   [review-restart.sh](../../../scripts/review-restart.sh) with `--run-id RUN_ID`: it stops the run,
+   reloads the code, chooses the failed jobs or the ones you name, and restarts the same run
+   ([operator scripts](../../../docs/operations/operator-scripts.md)). `review-recover` cannot recover
+   a run made by current code ([T-5305](../../../docs/TODO.md)). For a Dagster targeted whole-job restart via [review-start.sh](../../../scripts/review-start.sh),
    always supply both `--parent-run-id <DAGSTER_UUID>` and `--restart-from-job <JOB_ID>`
    (`ops.py` rejects `--restart-from-job` without `--parent-run-id`). Do not guess a target, choose a latest run, fabricate an
    accepted pointer, overwrite old artifacts or loop indefinitely. If the frozen configuration
@@ -95,7 +101,8 @@ appsec-review --config appsec-review.toml resume --run-id RUN_ID --target TARGET
 
 ## Current limitations
 
-There is no generic `restart`, `repair` or source-hot-reload command in this CLI. Recipe-specific
+There is no generic `restart`, `repair` or source-hot-reload command in this CLI; a restart on the
+stack goes through `scripts/review-restart.sh`. Recipe-specific
 `build-failure-context` writes an immutable context, `replay-build-recipe` executes a detached
 trial and `promote-build-recipe` selects a verified trial for production reexecution; none is a
 read-only recovery plan or an automatic waiver to run a model/container. See the

@@ -135,7 +135,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-113 | [Walk every job into tests/unit with code-level tests under the enforced tier](#t-113-walk-every-job-into-testsunit-with-code-level-tests-under-the-enforced-tier) | testing | in-progress |
 | T-114 | [Declare the debug-symbol decision dataset with the schema the job writes](#t-114-declare-the-debug-symbol-decision-dataset-with-the-schema-the-job-writes) | binary | done (2026-11-13, 9c41d5e45f8bbcc5bb473db52b4cf72c0507fa16) |
 | T-115 | [Record code-graph live verification in fixture provenance and test it against the lock](#t-115-record-code-graph-live-verification-in-fixture-provenance-and-test-it-against-the-lock) | graph | open |
-| T-116 | [Make the code-graph docs name all eight pinned export packs](#t-116-make-the-code-graph-docs-name-all-eight-pinned-export-packs) | graph | open |
+| T-116 | [Make the code-graph docs name all eight pinned export packs](#t-116-make-the-code-graph-docs-name-all-eight-pinned-export-packs) | graph | done (2026-12-27, branch docs/sync-2026-12-27) |
 | T-117 | [Fix the stale image_id comments in appsec-review.toml (not during an active walk)](#t-117-fix-the-stale-image_id-comments-in-appsec-reviewtoml-not-during-an-active-walk) | images | open |
 | T-118 | [Run and record the JavaScript/TypeScript graph-export live tier](#t-118-run-and-record-the-javascripttypescript-graph-export-live-tier) | codeql | open |
 | T-119 | [Run and record the C# graph-export live tier](#t-119-run-and-record-the-c-graph-export-live-tier) | codeql | open |
@@ -520,6 +520,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5302 | [Read the pages of a large shard's payload check in order](#t-5302-read-the-pages-of-a-large-shards-payload-check-in-order) | graph | open |
 | T-5303 | [Fit the memory per worker and the caps of 8 to measured runs](#t-5303-fit-the-memory-per-worker-and-the-caps-of-8-to-measured-runs) | pipeline | open |
 | T-5304 | [Size the pools whose worker count comes from the configuration](#t-5304-size-the-pools-whose-worker-count-comes-from-the-configuration) | pipeline | open |
+| T-5305 | [Read current job outputs in the stepwise and verification tools](#t-5305-read-current-job-outputs-in-the-stepwise-and-verification-tools) | testing | open |
 
 ## Active entries
 
@@ -2196,7 +2197,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 ### T-116 — Make the code-graph docs name all eight pinned export packs
 
-- **State:** open
+- **State:** done (2026-12-27, branch docs/sync-2026-12-27)
 - **Area:** graph
 - **Why:** `docs/architecture/indexing-and-query-reuse.md` (line 509) and `docs/operations/review-data-indexing.md` (line 326) say only C/C++ has a graph export pack. `containers/tools/codeql/assets.lock.json` `export_query_packs` pins cpp, csharp, go, java, javascript, python, ruby and rust, and `appsec-review.toml` configures all eight.
 - **Scope:** rewrite the two passages to the per-language table of `code-graph-precomputation.md` section 8 (pinned, live-recorded, hand-authored, deferred). Documentation only; `appsec-review.toml` is not touched here (T-117).
@@ -6926,6 +6927,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Accept `workers = "auto"` for steps that run independent tool containers or SQLite readers, resolve it when the step starts, and keep the word, not the number, in the resolved configuration. Leave steps with one unit, steps whose order matters and pools of model calls as they are. Parsing in Python threads stays at 4 or less, because more threads used no more than one core.
 - **Done when:** a run configured with `"auto"` has the same job configuration hashes on two machines with different worker counts, and a run frozen before the change still restarts.
 - **Refs:** `src/appsec_review/config/loader.py`, `src/appsec_review/config/operational.py`, `src/appsec_review/runtime/oom_guard.py`, `src/appsec_review/runtime/host_sizing.py`
+
+### T-5305 — Read current job outputs in the stepwise and verification tools
+
+- **State:** open
+- **Area:** testing
+- **Why:** jobs publish under `jobs/<job>/<instance>/current/` and no longer write `data/jobs/<job>/latest.json` or `handoff.json`, but three operator tools still depend on them. `stepwise.py` does not start at all: `stepwise_rewind.py` imports `tagged_upstream_handoffs`, which `orchestration/topology.py` no longer has, and `tests/test_operator_scripts.py` hides this with a stand-in. `verify.py --run-id` reads the old pointers. `review-recover` finds no accepted job in a run made by current code, imports the same broken module and calls `admit-repair`, a CLI command that does not exist.
+- **Scope:** Read `jobs/<job>/<instance>/current/status.json` and `out/` in `stepwise.py`, `stepwise_rewind.py`, `verify.py` and the `review-recover` part of `ops.py`, and remove the `appsec/upstream_handoffs` run tag, which no job reads. Decide whether `review-recover` is repaired or removed in favour of `review-restart`. Most of `src/appsec_review/acceptance/` already reads the current layout.
+- **Done when:** `stepwise.py --help` runs, a unit test takes a run in the current layout through its check and the normalized comparison without a stand-in for the topology module, `verify.py --run-id` accepts such a run, and `review-recover` works on such a run or is removed.
+- **Refs:** `deploy/dagster/bin/stepwise.py`, `deploy/dagster/bin/stepwise_rewind.py`, `deploy/dagster/bin/verify.py`, `deploy/dagster/bin/ops.py`, `tests/test_operator_scripts.py`, `docs/operations/operator-scripts.md`, `docs/processes/local-dagster-parity.md`
 
 ## Legacy backlog
 

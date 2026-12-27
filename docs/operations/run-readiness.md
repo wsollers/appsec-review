@@ -60,7 +60,7 @@ protocol not available` inside WSL:
 
 | Change | Action | Rebuild? |
 | --- | --- | --- |
-| Compatible source-only change in the release closure | `lifecycle.py reload`, then `plan-repair` / `admit-repair` / `resume` | no |
+| Compatible source-only change in the release closure | `scripts/review-restart.sh --run-id RUN`, which reloads the stack and restarts the same run | no |
 | Configuration, host pins, or schema/contract change | reload and start a fresh authorized run; preserve the old run | no |
 | `deploy/dagster/requirements*.txt`, a provider CLI pin, `src/appsec_review/signing/*` (the verifier) | `scripts/stack-rebuild` | application image only |
 | A tool image recipe: its `Dockerfile`, `tool.toml`, `assets.lock.json`, catalog tag | `containers/build-all.sh build <id> --replace-pinned <id>`, `smoke <id>`, re-pin, re-sign | that tool image only |
@@ -130,8 +130,8 @@ why; steps 6–8 are run by hand.
    ```
 
    The updater validates the full effective configuration before publication. It never rewrites
-   recipe files or an existing run. A changed binding requires a fresh run; source-only repair
-   admission does not waive frozen-configuration identity. `run-readiness pin` makes no Git commit.
+   recipe files or an existing run. A changed binding requires a fresh run, because a restart
+   of the same run keeps that run's frozen configuration. `run-readiness pin` makes no Git commit.
 5. **Compile the CodeQL query packs** into the shared cache the runs mount
    (`docs/operations/codeql-analysis.md`, "Compiling CodeQL queries"); a first run without it stalls
    cold in `job_codeql_analysis` with no error to read.
@@ -145,7 +145,7 @@ why; steps 6–8 are run by hand.
    `docs/operations/test-targets.md`). Its key is `test/acceptance/appsec-multi-vuln-c094-v1/expectations.toml`
    (seven defects, seven paired negative controls), verified on 2026-11-08 at the tag and at `main`'s tip
    (`42284599…`), whose `projects/native/case-094` tree is byte-identical to the tag's; the checkout is
-   still the tag, because `stepwise.py accept` requires the target's `HEAD` to equal the tag's commit.
+   still the tag, because the answer key names that commit.
    The first runs use this target only. CASTLE waits for a working loop.
 
    ```bash
@@ -177,16 +177,20 @@ why; steps 6–8 are run by hand.
    `scripts/stack-restart.sh --code-location-only` is the reload. `--recording record` keeps the model
    exchanges of the first runs for replay; `off` is the default when nothing is carried. Ubuntu has no
    `python` command: use `.venv/bin/python` (or `python3`) for every script here.
-8. **Gate run.**
+8. **Gate run.** Start the first review and look at its first two jobs, `job_model_connectivity` and
+   `job_image_pin_verification`:
 
    ```bash
-   .venv/bin/python deploy/dagster/bin/stepwise.py init --target /opt/app/targets/appsec-multi-vuln-c094
-   .venv/bin/python deploy/dagster/bin/stepwise.py next     # job_model_connectivity
-   .venv/bin/python deploy/dagster/bin/stepwise.py next     # job_image_pin_verification
+   scripts/review-start.sh --target appsec-multi-vuln-c094
+   cat runs/RUN_ID/jobs/job_model_connectivity/default/current/status.json
+   cat runs/RUN_ID/jobs/job_image_pin_verification/default/current/status.json
    ```
 
    These two jobs have been through the job pass (`docs/tasks/2026-11-08-job-pass-01-…`, `…-02-…`) and
-   are the two whose verdict on the host can be trusted. **Readiness is done when both accept.**
+   are the two whose verdict on the host can be trusted. **Readiness is done when both have
+   `terminal_status` `SUCCEEDED`.** The run then goes on with the rest of the review; stop it with
+   `scripts/review-stop.sh` if you only wanted the check. `stepwise.py`, which ran one job at a time for
+   this step, does not start at present ([T-5305](../TODO.md)).
 
 ## Out of scope
 

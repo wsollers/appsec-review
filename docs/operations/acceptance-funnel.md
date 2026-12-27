@@ -8,6 +8,11 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Reading the per-defect funnel
 
+`stepwise.py` does not start at present ([T-5305](../TODO.md)). Until it is repaired, use the
+`python -m appsec_review.acceptance.funnel` and `python -m appsec_review.acceptance.scoring` commands on this
+page: they read runs made by current code and print the same lines. What the page says about
+`stepwise.py system` and about accepting jobs one by one applies once the tool is repaired.
+
 After a model-backed run, `stepwise.py system --tag appsec-multi-vuln-c094-v1 [--app-run ID]` (or
 `--tag cpp-multivuln-v1` for the historical local corpus) prints the answer-key
 lines and then the funnel: one line per seeded defect with the furthest stage it reached and why it stopped,
@@ -33,7 +38,7 @@ PYTHONPATH=src python -m appsec_review.acceptance.funnel --run <run id> --expect
 | --- | --- |
 | `no_tool_observation`, `file_not_in_catalog` | the deterministic producers (the answer key already fails these) |
 | `no_lead_at_location`, `package_not_selected_*` | lead generation and package selection, not the model |
-| `red_cells_invalid:schema_error` | model output the cell executor could not parse or admit; see first-attempt parse rate and the cell receipts under `data/jobs/job_inference_security_review/cells/` |
+| `red_cells_invalid:schema_error` | model output the cell executor could not parse or admit; see first-attempt parse rate and the cell receipts in the output of `job_inference_security_review` (`jobs/job_inference_security_review/default/current/`) |
 | `red_cells_timed_out:budget_gap` | the per-cell token cap or deadline; compare `calls_per_cell` and retrieval counts |
 | `retrieval_all_denied:<code>` | the retrieval authority rejected every lookup; the aggregate lists denials by code |
 | `red_no_claim` | the cells worked and found nothing to claim at the location |
