@@ -59,6 +59,23 @@ class Row:
     location: Mapping[str, Any] | None
 
 
+_SOURCE = "json_extract({}.payload_json, '$.syntax.source_identity')"
+# ``syntax_lookup`` starts with the source file, so the calls are looked up file by file. The list of files comes from
+# the index as well: each step jumps to the next one, and the last row is NULL, for nodes that name no file.
+_INDEXED_WRITTEN_CALLS = f"""e.identity IN (
+    WITH RECURSIVE sources(source) AS (
+        SELECT (SELECT {_SOURCE.format("n")} FROM entities n INDEXED BY syntax_lookup WHERE n.kind = 'ast_node'
+                AND {_SOURCE.format("n")} IS NOT NULL ORDER BY 1 LIMIT 1)
+        UNION ALL
+        SELECT (SELECT {_SOURCE.format("n")} FROM entities n INDEXED BY syntax_lookup WHERE n.kind = 'ast_node'
+                AND {_SOURCE.format("n")} > sources.source ORDER BY 1 LIMIT 1)
+        FROM sources WHERE sources.source IS NOT NULL)
+    SELECT c.identity FROM sources CROSS JOIN entities c INDEXED BY syntax_lookup WHERE c.kind = 'ast_node'
+    AND {_SOURCE.format("c")} IS sources.source
+    AND json_extract(c.payload_json, '$.syntax.category') = 'call_expression'
+    AND json_extract(c.payload_json, '$.syntax.written_name') IN ({{}}))"""
+
+
 class AcceptedIndexes:
     """The accepted manifest for one run, excluding any earlier tag shards."""
 
@@ -99,12 +116,18 @@ class AcceptedIndexes:
     def written_calls(self, identity: Mapping[str, Any], names: tuple[str, ...], limit: int) -> tuple[list[Row], bool]:
         """Bound the matching syntax calls, not every identifier or every node in the syntax tree."""
         placeholders = ",".join("?" for _ in names)
-        return self._rows(identity, "e.kind = 'ast_node' AND "
+        with self._open(identity) as database:
+            indexed = database.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'syntax_lookup'").fetchone() is not None
+        # ``+`` keeps SQLite from walking every node in identity order to look for these few.
+        return self._rows(identity, _INDEXED_WRITTEN_CALLS.format(placeholders) if indexed else
+                          "e.kind = 'ast_node' AND "
                           "json_extract(e.payload_json, '$.syntax.category') = 'call_expression' AND "
-                          f"json_extract(e.payload_json, '$.syntax.written_name') IN ({placeholders})", names, limit)
+                          f"json_extract(e.payload_json, '$.syntax.written_name') IN ({placeholders})", names, limit,
+                          order="+e.identity" if indexed else "e.identity")
 
     def _rows(self, identity: Mapping[str, Any], predicate: str, values: tuple[str, ...],
-              limit: int) -> tuple[list[Row], bool]:
+              limit: int, *, order: str = "e.identity") -> tuple[list[Row], bool]:
         with self._open(identity) as database:
             hits = database.execute(
                 "SELECT e.identity, e.kind, e.native_id, e.name, e.payload_json, l.path, l.file_sha256, "
@@ -112,7 +135,7 @@ class AcceptedIndexes:
                 "l.target_snapshot, l.mapping_method, l.confidence "
                 ", l.ambiguous, l.producer_location_json "
                 f"FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                f"WHERE {predicate} ORDER BY e.identity LIMIT ?", (*values, limit + 1)).fetchall()
+                f"WHERE {predicate} ORDER BY {order} LIMIT ?", (*values, limit + 1)).fetchall()
         rows = []
         for value in hits[:limit]:
             location = None
