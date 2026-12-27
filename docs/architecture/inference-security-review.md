@@ -318,7 +318,8 @@ The lead-lane assembly task also publishes `excluded-leads.json` beside `lead-pa
 (`review/excluded_leads.py`, `inference-review-excluded-leads/1`): every lead the manifest did not admit to
 lane A, with its scanner, rule, location, reported, assessed (with the assessment's source) and effective
 severity, the admission basis, the reason (a scope exclusion such as `vendored` or `stylistic`,
-`first_check_rated_below_vetting`, `first_check_does_not_look_real`, `first_check_true_but_harmless`, or where the
+`first_check_rated_below_vetting`, `first_check_not_reachable`, `first_check_no_input_path`,
+`first_check_does_not_look_real`, `first_check_true_but_harmless`, or where the
 settings keep them out `first_check_undecided`; without a first check
 `outside_admission_policy`, `unassessed_unknown`, or the exploration cutoff), and whether a lane B hunt menu
 still lists it, so an operator can tell "reported medium, assessed high, admitted" from "reported medium,
@@ -721,7 +722,10 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
   unassessed leads too. Every lead in scope then gets a
   [first check](../operations/lead-severity-triage.md#first-check-of-every-lead), which rates it. A rating below
   the vetting setting sets the lead aside (`first_check_rated_below_vetting`), also when these rules admit it for its
-  severity. Of the leads left out by these rules, one that looks real is
+  severity. The leads that would still get a package then pass the
+  [reachability step](filtered-issue-stream.md) (`review/lead_gate.py`): one that no untrusted input reaches is set
+  aside as `first_check_not_reachable` or, if a model answered part of the question, `first_check_no_input_path`.
+  Of the leads left out by the admission rules, one that looks real is
   admitted with the reason `first_check_looks_real`, one that is right without a visible effect with
   `first_check_true_but_harmless`, one without a judgement with `first_check_undecided`, `first_check_no_source` or
   `first_check_unchecked`; the others carry the result as `residual_coverage`, or are admitted with

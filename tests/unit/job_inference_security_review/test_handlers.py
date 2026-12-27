@@ -16,6 +16,8 @@ from appsec_review.jobs.job_inference_security_review.audit import AuditInputs
 from appsec_review.inference import ModelResult
 from appsec_review.jobs.job_inference_security_review.job import JOB_ID, PRODUCES, TOPOLOGY, _read, build_job
 from appsec_review.observability import EventLog
+from appsec_review.reachability.published import PublishedStores
+from appsec_review.reachability.store import Builder, Function, Root
 from appsec_review.retrieval.core import resolve_accepted_manifest
 from appsec_review.retrieval.worker_process import open_retrieval_core
 from appsec_review.review.decision_audit.publication import AuditUnavailable
@@ -500,6 +502,49 @@ def test_first_check_admits_what_looks_real_and_records_the_rest(_index_template
     assert {entry["residual_coverage"] for lead_id, entry in admission.items()
             if rows.get(lead_id, {}).get("state") == "does_not_look_real"} == {"first_check_does_not_look_real"}
     assert triage["terminal_status"] == "COMPLETED_WITH_GAPS" and triage["first_check"] == block["counts"]
+
+
+def test_the_program_store_decides_which_rated_leads_get_a_package(_index_template, tmp_path, monkeypatch) -> None:
+    """The gate in the running job: a lead in a function that no input reaches is recorded, not packaged."""
+    monkeypatch.setattr("appsec_review.jobs.job_inference_security_review.job.open_worker_core", open_retrieval_core)
+    config_path, run_root = _clone_workspace(_index_template.base, _index_template.run_id, tmp_path)
+    ids = _index_template.ids
+    base = _fast_settings(load_config(config_path).job(JOB_ID).typed_settings)
+    settings = replace(base, lanes=replace(base.lanes, lead_admission=("critical", "high")),
+                       first_check=FirstCheckSettings(True, 4, model_profile="triage"),
+                       reach_judgments=replace(base.reach_judgments, enabled=False))
+    other_roles = _fast_infer(ScriptedInfer({"ids": ids}))
+
+    def infer(request, *, timeout_seconds):
+        if request.role != FIRST_CHECKER:
+            return other_roles(request, timeout_seconds=timeout_seconds)
+        return ModelResult({"schema": FIRST_CHECK_RESULT, "items": [
+            {"lead_id": finding["lead_id"], "evidence": ["O1"], "reason": "Judged from the observation.", "answer": "looks_real",
+             "severity": "high", "ceiling": None, "lines": []} for finding in request.task_input["findings"]]})
+
+    def admitted(*functions, attempt):
+        store = tmp_path / f"{attempt}.sqlite"
+        with Builder(store, build="server", producer="test") as builder:
+            builder.add_functions(Function(name, name, path, 1, 100_000, True, False) for name, path in functions)
+            builder.add_roots([Root("main", "main")])
+            builder.finish(complete=True)
+        monkeypatch.setattr("appsec_review.jobs.job_inference_security_review.job.published_stores",
+                            lambda *_roots: PublishedStores((store,), ({"path": store.name},)))
+        job = build_job(infer=infer, repository_root=ROOT)
+        job_ctx = _make_job_ctx(run_root, config_path, _index_template.run_id, job, typed_settings=settings, attempt_id=attempt)
+        outputs: dict[str, dict] = {}
+        for uid in EARLY_UNITS[:5]:
+            outputs[uid] = _run_unit(job, job_ctx, uid, outputs)
+        manifest = _read(job_ctx.run_root, outputs["packages.assemble_lead_packages"]["artifact"])
+        packaged = {ids["sast_critical"] for package in manifest["packages"] if package["lane"] == "lead"
+                    and ids["sast_critical"] in json.dumps(_read(job_ctx.run_root, package))}
+        return next(row for row in manifest["admission"] if row["lead_id"] == ids["sast_critical"]), packaged
+
+    lead, packaged = admitted(("main", "server.cpp"), attempt="attempt-other")
+    assert lead["status"] == "admitted" and packaged
+
+    lead, packaged = admitted(("main", "server.cpp"), ("unused", "native/src/parse.c"), attempt="attempt-unused")
+    assert (lead["status"], lead["residual_coverage"]) == ("not_admitted", "first_check_not_reachable") and not packaged
 
 
 def test_late_synthesis_and_publication_units_execute_directly(_early_units_template, tmp_path, monkeypatch) -> None:

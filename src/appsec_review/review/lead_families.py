@@ -271,6 +271,8 @@ FIRST_CHECK_ADMITTED = "admitted_without_check"     # admission took the lead, a
 FIRST_CHECK_RATED = "admitted_rated"                # admission took the lead, and its rating does not speak against it
 FIRST_CHECK_UNRATED = "admitted_unrated"            # admission took the lead, and it has no usable rating
 FIRST_CHECK_RATED_BELOW = "rated_below_vetting"     # rated below what job.vetting reviews; not a verdict on its truth
+FIRST_CHECK_NOT_REACHABLE = "not_reachable"         # goes on by its rating, but no untrusted input reaches it
+FIRST_CHECK_NO_INPUT_PATH = "set_aside_by_model"    # the same, and a model answered part of that question
 FIRST_CHECK_LOOKS_REAL = "looks_real"
 FIRST_CHECK_HARMLESS = "true_but_harmless"          # the remark is right, without an effect on security or stability
 FIRST_CHECK_HARMLESS_SET_ASIDE = "true_but_harmless_not_admitted"   # the same, and admit_true_but_harmless is off
@@ -281,7 +283,7 @@ FIRST_CHECK_NO_SOURCE = "no_source"                 # undecided, and the lead po
 FIRST_CHECK_SET_ASIDE = "undecided_not_admitted"    # undecided with its code shown whole, and admit_undecided is off
 FIRST_CHECK_UNCHECKED = "unchecked"                 # no valid answer or no readable source; never a rejection
 FIRST_CHECK_STATES = (FIRST_CHECK_ADMITTED, FIRST_CHECK_RATED, FIRST_CHECK_UNRATED, FIRST_CHECK_RATED_BELOW,
-                      FIRST_CHECK_LOOKS_REAL, FIRST_CHECK_HARMLESS,
+                      FIRST_CHECK_NOT_REACHABLE, FIRST_CHECK_NO_INPUT_PATH, FIRST_CHECK_LOOKS_REAL, FIRST_CHECK_HARMLESS,
                       FIRST_CHECK_HARMLESS_SET_ASIDE, FIRST_CHECK_REJECTED, FIRST_CHECK_REJECTED_ADMITTED,
                       FIRST_CHECK_UNDECIDED, FIRST_CHECK_NO_SOURCE, FIRST_CHECK_SET_ASIDE, FIRST_CHECK_UNCHECKED)
 # Why the first check admits a lead: the report holds, nobody could tell, or the settings want the rejected ones too.
@@ -293,9 +295,13 @@ FIRST_CHECK_REASONS = {FIRST_CHECK_LOOKS_REAL: "first_check_looks_real",
                        FIRST_CHECK_UNCHECKED: "first_check_unchecked"}
 # Residual coverage of a checked lead that gets no package (package manifest ``admission[]``).
 FIRST_CHECK_RESIDUALS = {FIRST_CHECK_RATED_BELOW: "first_check_rated_below_vetting",
+                         FIRST_CHECK_NOT_REACHABLE: "first_check_not_reachable",
+                         FIRST_CHECK_NO_INPUT_PATH: "first_check_no_input_path",
                          FIRST_CHECK_HARMLESS_SET_ASIDE: "first_check_true_but_harmless",
                          FIRST_CHECK_REJECTED: "first_check_does_not_look_real",
                          FIRST_CHECK_SET_ASIDE: "first_check_undecided"}
+# Left out by the filter before vetting: its severity, or no untrusted input reaches it. No admission rule undoes that.
+SET_ASIDE_BY_GATE = frozenset({FIRST_CHECK_RATED_BELOW, FIRST_CHECK_NOT_REACHABLE, FIRST_CHECK_NO_INPUT_PATH})
 
 
 @dataclass(frozen=True, slots=True)

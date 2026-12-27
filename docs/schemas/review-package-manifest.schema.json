@@ -156,6 +156,8 @@
               "first_check_does_not_look_real",
               "first_check_undecided",
               "first_check_rated_below_vetting",
+              "first_check_not_reachable",
+              "first_check_no_input_path",
               "outside_review_scope"
             ]
           },

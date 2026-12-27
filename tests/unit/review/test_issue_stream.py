@@ -64,8 +64,9 @@ def test_a_rating_says_of_every_score_what_the_scorer_says() -> None:
             record = gate_record("a", rating=rating, vetting=vetting)
             assert (record.outcome == "passed") is rating.reaches(vetting) is in_scope(score, vetting)
             by_range = status == UNSCORED or vetting.admits(floor, ceiling)
-            assert (KEPT_FOR_TYPE in record.marks) is (goes_on and not by_range)
-            kept += goes_on and not by_range
+            for_type = goes_on and critical_type is not None and not by_range
+            assert (KEPT_FOR_TYPE in record.marks) is (for_type and status == SCORED)
+            kept += for_type
     assert kept
 
 

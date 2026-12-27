@@ -51,6 +51,8 @@ class SastIncompleteReason(StrEnum):
     FIRST_CHECK_NOT_REAL = "first_check_does_not_look_real"
     FIRST_CHECK_UNDECIDED = "first_check_undecided"
     FIRST_CHECK_RATED_BELOW = "first_check_rated_below_vetting"
+    FIRST_CHECK_NOT_REACHABLE = "first_check_not_reachable"
+    FIRST_CHECK_NO_INPUT_PATH = "first_check_no_input_path"
     BUDGET_DEFERRED = "budget_deferred"
     PACKAGE_UNLINKED = "package_unlinked"
     CELL_BLOCKED = "cell_blocked"

@@ -86,8 +86,8 @@ class Rating:
     ``basis`` is ``model``, or ``cvss`` for a published CVSS score that no model judged. ``lines`` are the source
     lines (``path:line``) that the model named for its rating. ``cause`` is a short code for why there is no rating.
 
-    ``critical_type`` is the usually critical weakness type of an issue that a model rated below the setting. With
-    ``goes_on`` it is vetted all the same.
+    ``critical_type`` is the usually critical weakness type of an issue that a model rated below the setting.
+    ``goes_on``: vetted all the same, for that type or because a rule admits the lead whatever its severity.
     """
 
     floor: str | None = None
@@ -137,7 +137,7 @@ class Rating:
 
     def kept_for_type(self, vetting: VettingSettings) -> bool:
         """Whether only the weakness type keeps the issue in vetting."""
-        return self.goes_on and not vetting.admits(self.floor, self.ceiling)
+        return self.goes_on and self.critical_type is not None and not vetting.admits(self.floor, self.ceiling)
 
     def view(self) -> dict[str, Any]:
         return {"floor": self.floor, "ceiling": self.ceiling, "model": self.model, "reason": self.reason,

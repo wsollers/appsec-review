@@ -91,6 +91,9 @@ model = "gemini-4-hydrogen"
 [jobs.job_inference_security_review.settings.first_check]
 outage_fallback_model = "claude-haiku-5.5"
 
+[jobs.job_inference_security_review.settings.reach_judgments]
+outage_fallback_model = "claude-haiku-5.5"
+
 [jobs.job_inference_security_review.settings.models.planner]
 max_input_tokens = 800000
 max_output_tokens = 256000

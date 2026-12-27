@@ -447,8 +447,8 @@ def test_a_profile_sets_what_the_first_check_admits_and_its_second_model(tmp_pat
     assert semantic_settings_sha256(dev) != semantic_settings_sha256(changed)
 
     copilot = _review(load_config(ROOT / "appsec-review.toml", profile="copilot-dev"))
-    assert (copilot.models["first_check"].model, copilot.first_check.outage_fallback_model) == (
-        "gemini-4-hydrogen", "claude-haiku-5.5")
+    assert (copilot.models["first_check"].model, copilot.first_check.outage_fallback_model,
+            copilot.reach_judgments.outage_fallback_model) == ("gemini-4-hydrogen", *["claude-haiku-5.5"] * 2)
 
 
 def test_a_profile_sets_the_batches_and_the_model_of_the_score_before_vetting(tmp_path) -> None:

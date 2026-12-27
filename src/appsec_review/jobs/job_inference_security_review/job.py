@@ -82,6 +82,7 @@ from appsec_review.retrieval.core import (
 
 _REVIEW_RETRIEVAL_LIMITS = retrieval_limits(None)
 from appsec_review.retrieval.observations import SEVERITY_ORDER
+from appsec_review.reachability.published import published_stores
 from appsec_review.retrieval.workers import open_worker_core
 from appsec_review.review import hunt_plan, obligations, ship_block, tool_rules
 from appsec_review.review.adjudication import summarize_blue_adjudication
@@ -91,10 +92,14 @@ from appsec_review.review.sast_accounting import build_sast_alert_accounting
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.identity import sha256_hex
+from appsec_review.review.issue_gate import IssueGate, ReachStep
 from appsec_review.review.issue_stream import LANES as ISSUE_LANES, RECORDS_FILE, merge_records, read_records
 from appsec_review.review.lead_families import collect_leads, with_triage
-from appsec_review.review.lead_first_check import first_check_states, load_first_check_guidance, run_first_check
+from appsec_review.review.lead_first_check import (
+    first_check_gaps, first_check_states, load_first_check_guidance, run_first_check,
+)
 from appsec_review.review.lead_first_check_sources import AcceptedLookSources, secret_paths
+from appsec_review.review.lead_gate import gate_leads
 from appsec_review.storage.shared import PublicationThreadPoolExecutor, SharedArtifacts
 from appsec_review.review.lead_triage import (
     assessments_from_document, disabled_document, handoff_summary, load_triage_guidance,
@@ -110,6 +115,7 @@ from appsec_review.review.packages import (
 from appsec_review.review.packages import (
     GraphContext, admission_reasons, admitted_leads, rank_hunt_candidates, sorted_collection,
 )
+from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
 from appsec_review.review.references import load_cwe_reference
 from appsec_review.review.result_cache import cache_from_settings
 from appsec_review.review.scoring.cwe_impact import ImpactCatalog
@@ -609,6 +615,49 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         with cross_lane_sem_lock:
             cross_lane_semaphores.pop(Path(attempt_root).resolve(), None)
 
+    issue_gates_lock = threading.Lock()
+    issue_gates: dict[Path, IssueGate] = {}
+
+    def _attempt_issue_gate(unit: UnitContext) -> IssueGate | None:
+        """The gate every issue passes before vetting. One per attempt: the leads, both lanes and the club share it.
+        ``None`` when the run's ``[vetting]`` table filters nothing."""
+        vetting = unit.job.config.vetting
+        if not vetting.filters:
+            return None
+        attempt_key = Path(unit.job.attempt_root).resolve()
+        with issue_gates_lock:
+            if attempt_key not in issue_gates:
+                issue_gates[attempt_key] = _open_issue_gate(unit, vetting)
+            return issue_gates[attempt_key]
+
+    def _open_issue_gate(unit: UnitContext, vetting: Any) -> IssueGate:
+        settings, scope = _settings(unit), _scope(unit)
+        stores = published_stores(unit.job.run_root, unit.job.metadata_root)
+
+        def open_sources():
+            core = open_worker_core(unit.job.run_root, manifest_sha256=scope.manifest_sha256,
+                                    manifest_path=scope.manifest_path, limits=retrieval_limits(unit.job))
+            return _function_sources(core, collect_leads(scope, filters=settings.lead_filters)), core.close
+
+        step = ReachStep(
+            settings=settings, infer=infer or _default_infer(), repository_root=repo(unit),
+            schemas=SchemaSet(repo(unit) / SCHEMA_DIRECTORY), shared=SharedArtifacts.for_job(unit.job), slots=slots,
+            cache=Path(unit.job.attempt_root) / "issue-gate" / "sweeps", open_sources=open_sources,
+            pin=lambda guidance: pin_bundle(unit.job.run_root, guidance.bundle, files={"prompt.md": guidance.text}),
+            calls_settle=not stores.gaps)
+        return IssueGate(unit.job.attempt_root, vetting=vetting, stores=stores, judge=step,
+                         record=unit.job.events.write, close=step.close)
+
+    def _function_sources(core: RetrievalCore, collection) -> AcceptedFunctionSources:
+        return AcceptedFunctionSources(core, job_id=JOB_ID, secret_paths=secret_paths(
+            (*collection.leads, *(item.lead for item in collection.excluded))))
+
+    def _cleanup_issue_gate(attempt_root: Path) -> None:
+        with issue_gates_lock:
+            gate = issue_gates.pop(Path(attempt_root).resolve(), None)
+        if gate is not None:
+            gate.close()
+
     def _cleanup_club_preverify(attempt_root: Path) -> None:
         with club_preverify_lock:
             entry = club_preverify_futures.pop(Path(attempt_root).resolve(), None)
@@ -687,18 +736,21 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
     # triage -------------------------------------------------------------------------------------
     def triage_leads(unit: UnitContext) -> Mapping[str, Any]:
         """Audited severity for leads the scanner left unknown (``review/lead_triage.py``), then the first check and
-        rating of every lead before it can get a package (``review/lead_first_check.py``).
+        rating of every lead before it can get a package (``review/lead_first_check.py``). A lead rated severe enough
+        also has to pass reachability (``review/lead_gate.py``); without the first check no lead is filtered here,
+        only the claims about it later.
 
         An undecided lead stays unknown, a lead without an answer is recorded as such and still reviewed, each with a
-        named gap. Only a first-check model that cannot be reached fails the job (``LeadCheckOutageError``),
+        named gap. Only a model that cannot be reached fails the job (``LeadCheckOutageError``),
         before the reviews are paid for. ``lead_slots`` says how many reads and model calls either part may have in
         flight.
         """
-        settings = _settings(unit)
+        settings, gate = _settings(unit), _attempt_issue_gate(unit)
+        gaps = list(gate.stores.gaps) if gate is not None else []
         if not settings.triage.enabled and not settings.first_check.enabled:
             document = disabled_document(settings.triage)
             return {"artifact": _write(unit, "lead-triage.json", document, artifact=LEAD_TRIAGE), "enabled": False,
-                    "counts": document["counts"], "gaps": [], "terminal_status": "SUCCEEDED"}
+                    "counts": document["counts"], "gaps": gaps, "terminal_status": _status(gaps)}
         scope = _scope(unit)
         collection = collect_leads(scope, filters=settings.lead_filters)
         turn = {
@@ -713,7 +765,6 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                 manifest_path=unit.job.run_root / unit.output("scope.accept_manifest")["manifest_path"],
                                 limits=retrieval_limits(unit.job))
         document: dict[str, Any] = disabled_document(settings.triage)
-        gaps: list[str] = []
         try:
             def read_excerpt(lead):
                 with retrieval_caller(job_id=JOB_ID, caller_kind="lead_triage", if_unset=True):
@@ -736,7 +787,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             if settings.first_check.enabled:
                 checked = first_check(unit, collection, document, core, turn)
                 document["first_check"] = checked.document
-                gaps.extend(checked.gaps)
+                if gate is not None:
+                    gate_leads(gate, collection.leads, checked.document, facts=_function_sources(core, collection).facts)
+                gaps.extend(first_check_gaps(checked.document))
                 unit.job.events.write(
                     "INFERENCE_REVIEW_LEADS_FIRST_CHECKED", **checked.document["counts"],
                     critical_types_set_aside=checked.document["critical_types_set_aside"])
@@ -2070,6 +2123,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         finally:
             _cleanup_club_preverify(context.attempt_root)
             _cleanup_cross_lane_semaphore(context.attempt_root)
+            _cleanup_issue_gate(context.attempt_root)
 
     return Job(
         JOB_ID,

@@ -28,7 +28,7 @@ from appsec_review.storage.shared import publication_scope_for_owner
 from .issue_stream import REACHABILITY_STATES, IssueGateWriter, IssueRecord, Rating, Reachability, decide
 from .lead_first_check import OUTAGE_LEADS, REACHED, UNAVAILABLE, LeadCheckOutageError
 from .lead_triage import OVERLOADED
-from .reach_outside_evidence import C_FAMILY
+from .reach_outside_evidence import C_FAMILY, NOT_INPUT
 
 #: ``judge(stores, items, output)`` decides one line per item in ``output`` and returns the step's summary.
 Judge = Callable[[Sequence[Path], Sequence[Mapping[str, Any]], Path], Mapping[str, Any]]
@@ -42,6 +42,8 @@ STORE_MISSING = "program_store_missing"
 SWITCHED_OFF = "reachability_not_required"
 #: An issue with several places is as reachable as the best of them.
 BEST = ("reachable", "model_judged", "unknown", "set_aside_by_model", "not_reachable")
+#: Hard-coded credentials and keys do harm without any input, so no path to them is asked for.
+SECRETS = frozenset({"CWE-259", "CWE-321", "CWE-798"})
 #: Seconds to wait before a pass that got no answer at all is tried again.
 PAUSES = (10, 60)
 #: So many questions in a row without an answer are no outage yet: one that no model can answer must not stop the job.
@@ -134,10 +136,10 @@ class IssueGate:
             NO_STORE if self._judge is None or not self.stores.paths else None)
         if reason is not None:
             return {issue.issue_id: Reachability("unknown", reasons=(reason,)) for issue in issues}
-        asked = {issue.issue_id: _asked(issue) for issue in issues}
+        asked = {issue.issue_id: _asked(issue) for issue in issues if not _is_secret(issue)}
         found = self._ask({key: item for group in asked.values() for key, item in group.items()})
-        return {issue: min((found[key] for key in group), key=lambda item: BEST.index(item.state))
-                for issue, group in asked.items()}
+        return {issue.issue_id: Reachability("unknown", reasons=(NOT_INPUT,)) if issue.issue_id not in asked else
+                min((found[key] for key in asked[issue.issue_id]), key=lambda item: BEST.index(item.state)) for issue in issues}
 
     def _ask(self, asked: Mapping[Key, Asked]) -> Mapping[Key, Reachability]:
         ticket, leader = _Ticket(asked), False
@@ -242,6 +244,10 @@ def _unreached(summary: Mapping[str, Any]) -> int:
 def _silent(summary: Mapping[str, Any]) -> int:
     """How many questions a pass asked in vain, if none got an answer."""
     return 0 if sum(summary["answers"].values()) else _unreached(summary)
+
+
+def _is_secret(issue: ScoredIssue) -> bool:
+    return issue.facts.get("family") == "secret" or not SECRETS.isdisjoint(issue.weaknesses)
 
 
 def _asked(issue: ScoredIssue) -> dict[Key, Asked]:

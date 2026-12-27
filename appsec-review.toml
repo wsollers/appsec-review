@@ -3831,6 +3831,7 @@ max_leads = 60
 # look before the packages are built: does the report hold, and how bad is it if it is true. A lead rated below
 # job.vetting gets no package and keeps a row with its rating; a lead without a usable rating stays in. That goes for the
 # leads that lead_admission takes by severity too, but not for those of the KEV rule and the exploration reserve.
+# With vetting.reachable_only, a lead that would get a package but that no untrusted input reaches gets none either.
 # Among the leads they all leave out, looks_real is admitted with the reason first_check_looks_real, true_but_harmless
 # stays out unless it is rated at a vetted level or has no rating, does_not_look_real stays out, and needs_more_context
 # gets one second look at more accepted source. A lead that stays undecided is admitted
@@ -3843,7 +3844,7 @@ max_leads = 60
 # admit_undecided = false keeps out the undecided leads whose own code was shown whole; undecided leads without
 # source, or with only a part of it, are always admitted. admit_not_real = true treats the does_not_look_real leads
 # like the others, with the reason first_check_does_not_look_real. enabled = false: no look and no rating, so
-# lead_admission alone decides.
+# lead_admission alone decides, and reachability is only checked later, for the claims that come out of the packages.
 # outage_fallback_model answers the remaining leads when the profile's model cannot be reached any more; a refusal or
 # a rate limit is no outage. "" = none: the job stops, and a restart asks only for the leads without an answer.
 [jobs.job_inference_security_review.settings.first_check]
@@ -3870,7 +3871,8 @@ batch_size = 20
 # scope only: does this function hand untrusted input on, can this call happen. A yes keeps an item in with the basis
 # "model_judged". A no counts only when a second, independent answer agrees and both cite source lines; everything else
 # leaves the item unknown and in scope. max_function_lines: a longer function is shown in part, and a no about it doesn't
-# count. outage_fallback_model as above; "" = none, and unanswered questions leave their items in scope.
+# count. A single unanswered question leaves its items in scope. outage_fallback_model as above: when no model can be
+# reached, the job stops instead of vetting everything. enabled = false: no questions, only the program store decides.
 [jobs.job_inference_security_review.settings.reach_judgments]
 enabled = true
 batch_size = 10

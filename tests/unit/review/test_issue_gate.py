@@ -349,3 +349,13 @@ def test_an_outage_in_the_second_step_stops_the_job_too(tmp_path) -> None:
     with pytest.raises(LeadCheckOutageError):
         gate(tmp_path / "attempt", given.step, stores=given.stores, pause=lambda _seconds: None).settle("hunt", "p", [
             scored({**SCRIPT_READ, "item": f"s{n}", "statement": f"Path {n} is opened."}) for n in range(SILENT_QUESTIONS + 1)])
+
+
+@pytest.mark.parametrize(("weakness", "facts"), [
+    ("CWE-798", {}), ("CWE-321", {}), ("CWE-259", {}), ("CWE-200", {"family": "secret"})])
+def test_a_secret_is_not_asked_about_and_goes_on(tmp_path, weakness, facts) -> None:
+    """A credential in the source is exposed to whoever has the source: no input has to reach it."""
+    secret = replace(issue("key", "not_reachable"), weaknesses=(weakness,), facts=facts)
+    records = gate(tmp_path, judge := Judge()).settle("lead", "", [secret, issue("dead", "not_reachable")], scope=LEAD_SCOPE)
+    assert outcomes(records) == {"key": "passed", "dead": "not_reachable"} and len(judge.asked[0]) == 1
+    assert records["key"].reachability.state == "unknown" and records["key"].reachability.reasons

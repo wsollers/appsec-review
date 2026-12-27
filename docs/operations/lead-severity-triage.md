@@ -138,6 +138,8 @@ leaves it open, a range:
 | --- | --- | --- |
 | `looks_real` | the evidence supports the report, and an effect on security or stability is plausible | admitted to lane A with the reason `first_check_looks_real`; reported and assessed severity stay as they are |
 | `rated_below_vetting` | the rating does not reach the vetting setting, whether admission takes the lead or not | `not_admitted`, `residual_coverage: first_check_rated_below_vetting`; no lead package |
+| `not_reachable` | the lead would get a package, but no untrusted input reaches its place in the program | `not_admitted`, `residual_coverage: first_check_not_reachable`; the row keeps its earlier state as `first_check_state` |
+| `set_aside_by_model` | the same, and a model answered part of the question | `not_admitted`, `residual_coverage: first_check_no_input_path` |
 | `true_but_harmless` | the report is right, but the model sees nothing that follows from it; the rating reaches the setting or there is none | admitted with the reason `first_check_true_but_harmless` |
 | `true_but_harmless_not_admitted` | the report is right, nothing follows from it, and the rating is below the setting; or `admit_true_but_harmless = false` while all levels are vetted | `not_admitted`, `residual_coverage: first_check_true_but_harmless` |
 | `does_not_look_real` | the evidence shown speaks against it; for a serious report two conversations say so | `not_admitted`, `residual_coverage: first_check_does_not_look_real` |
@@ -169,7 +171,8 @@ set a lead aside (`review/issue_scores.py`, shared with the
 - A lead that is admitted because it is KEV-listed (`kev_listed`) or through the exploration reserve
   (`exploration_reserve`) is rated for the record and keeps its admission.
 
-An admitted lead never loses its package because the model doubts the report; only the rating can do that.
+An admitted lead never loses its package because the model doubts the report; only the rating and the reachability step
+can do that.
 
 A lead that admission leaves out and that doesn't look real stays out whatever its rating is. When a tool, the CWE or
 the CERT tag says critical or high (for a library vulnerability its CVSS score), that takes the same answer from a
