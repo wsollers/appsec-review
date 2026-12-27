@@ -1,11 +1,13 @@
 """Semantic dossier producer: accepted review/producers -> protected immutable documents -> handoff."""
 from __future__ import annotations
 
+from functools import partial
 import hashlib
 from pathlib import Path
 import time
 from typing import Any, Callable, Mapping
 
+from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.jobs.accepted_review import (
     AUDIT_SOURCE_ARTIFACTS,
     SOURCE_CONTEXT_ARTIFACTS,
@@ -112,8 +114,8 @@ def _accepted_review(root: Path, schemas: SchemaSet, *, max_packages: int):
     return load_accepted_review(root, schemas, max_packages=max_packages, include_decision_audit=True)
 
 
-def _core(root: Path, manifest: Mapping[str, str]):
-    return open_source_context_core(root, manifest)
+def _core(root: Path, manifest: Mapping[str, str], limits: Any = None):
+    return open_source_context_core(root, manifest, limits=limits)
 
 
 def _poc(document: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
@@ -260,7 +262,6 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
     if isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1:
         raise ValueError("max_workers must be a positive integer")
     review_loader = review_loader or _accepted_review
-    core_factory = core_factory or _core
     renderer = renderer or render_dossier
 
     def repo(unit: UnitContext) -> Path:
@@ -356,7 +357,8 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
         selected, capped = admitted[:settings.max_dossiers], admitted[settings.max_dossiers:]
         unit.job.events.write("DOSSIER_BATCH_PLANNED", admitted=len(admitted), selected=len(selected),
                               omitted=len(capped), max_dossiers=settings.max_dossiers)
-        core = core_factory(root, document["source_manifest"]) if selected else None
+        open_core = core_factory or partial(_core, limits=retrieval_limits(unit.job))
+        core = open_core(root, document["source_manifest"]) if selected else None
         lean_view = load_lean_verification_context(root) if selected else None
         limits = DossierLimits(settings.max_text_chars, settings.max_code_lines, settings.max_code_chars,
                                settings.max_evidence_rows, settings.max_source_excerpts)

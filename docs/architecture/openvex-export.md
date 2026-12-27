@@ -532,7 +532,7 @@ max_document_bytes = 33554432
 max_manifest_bytes = 134217728
 max_action_bytes = 8192
 max_identifier_bytes = 2048
-timeout_seconds = 1800
+timeout_seconds = "long_tool"   # a shared timeout, 1800 s
 
 [jobs.job_openvex_export.steps.load]
 workers = 1
@@ -885,7 +885,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.max_identifier_bytes` | `2048` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_manifest_bytes` | `134217728` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_packages` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.timeout_seconds` | `1800` | execution | positive integer; exact parser/cross-field bounds† |
+| `settings.timeout_seconds` | `"long_tool"` (1800) | execution | a [shared timeout](../operations/job-tuning.md#shared-timeouts) or a positive integer; exact parser/cross-field bounds† |
 
 † The [executing job/parser](../../src/appsec_review/jobs/job_openvex_export/contracts.py) remains the bounds authority, including hard maxima, numeric types and cross-field checks; compatibility never widens it. A type-only range in this table is not permission to bypass stricter parser limits.
 

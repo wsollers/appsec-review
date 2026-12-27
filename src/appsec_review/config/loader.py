@@ -21,6 +21,7 @@ from .banned_functions import BannedFunctions, parse_banned_functions
 from .efficacy_report import EfficacyReportSettings, parse_efficacy_report
 from .telemetry_report import TelemetryReportSettings, parse_telemetry_report
 from .inference_settings import InferenceSettings, parse_inference_settings
+from .timeouts import TimeoutSettings, apply_shared_timeouts, names_timeout_class, parse_timeouts
 from .turn_limits import TurnLimitSettings, parse_turn_limits
 from .capacity import CapacitySettings, parse_capacity
 from .limits import parse_count_limit
@@ -792,6 +793,8 @@ class JobConfig:
     build_outputs: BuildOutputPolicy | None = None
     # Development-profile-only input overrides (config/development.py); None in every other profile.
     development: JobDevelopment | None = None
+    # The run's shared limits, for calls that have no setting of their own (config/timeouts.py).
+    timeouts: TimeoutSettings = TimeoutSettings()
 
     def __post_init__(self) -> None:
         if not re.fullmatch(r"job_[a-z][a-z0-9_]*", self.job_id):
@@ -900,7 +903,7 @@ PROFILE_REVIEW_MODEL_KEYS: Mapping[str, type] = MappingProxyType({
     "max_queries": int, "max_turns": int, "timeout_seconds": int, "thinking_min_output_tokens": int})
 PROFILE_BUDGET_KEYS: tuple[str, ...] = (
     "budget_team_packages", "max_model_turns", "max_input_tokens", "max_output_tokens",
-    "max_retrieval_queries", "timeout_seconds", "page_size")
+    "max_retrieval_queries", "timeout_seconds", "stage_stall_seconds", "page_size")
 
 
 def resolve_profile_name(profile: str | None = None) -> str:
@@ -949,6 +952,7 @@ class AppConfig:
     build_workspaces: BuildWorkspacePolicy = BuildWorkspacePolicy()
     turn_limits: TurnLimitSettings = TurnLimitSettings()
     capacity: CapacitySettings = CapacitySettings()
+    timeouts: TimeoutSettings = TimeoutSettings()
     inference: InferenceSettings = InferenceSettings()
     host_pins: HostPins | None = None
 
@@ -1002,12 +1006,14 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                 parse_count_limit(value, f"configuration profile {field}.{key}")
                 continue
             kind = kinds[key]
+            if kind is int and names_timeout_class(field.split(".")[1] if "." in field else "", key, value):
+                continue
             if type(value) is not kind or (kind is str and not value.strip()) or (kind is int and value < 0):
                 raise ValueError(f"configuration profile {field}.{key} must be a "
                                  f"{'non-empty string' if kind is str else 'Boolean' if kind is bool else 'non-negative integer'}")
         return [f"{field}.{key}" for key in values]
 
-    root = table(document, "", {"jobs", "build_capture", "turn_limits", "capacity", "inference"})
+    root = table(document, "", {"jobs", "build_capture", "turn_limits", "capacity", "timeouts", "inference"})
     keys: list[str] = []
     if "build_capture" in root:
         bc_table = table(root["build_capture"], "build_capture", {"mode"})
@@ -1033,6 +1039,8 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
     if "capacity" in root:
         parse_capacity(root["capacity"])
         keys += [f"capacity.{key}" for key in root["capacity"]]
+    if "timeouts" in root:
+        keys += typed(root["timeouts"], "timeouts", dict.fromkeys(TimeoutSettings().view(), int))
     if "inference" in root:
         table(root["inference"], "inference", {"refusal_fallback_models"})
         parse_inference_settings(root["inference"])
@@ -1141,7 +1149,8 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                 keys += typed(
                     settings["deadlines"],
                     f"{field}.settings.deadlines",
-                    {"club_deadline_seconds": int, "worker_assignment_timeout_seconds": int},
+                    {"club_deadline_seconds": int, "worker_assignment_timeout_seconds": int,
+                     "stage_stall_seconds": int},
                 )
             if "concurrency" in settings:
                 keys += typed(
@@ -1283,6 +1292,8 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
         base_table(("turn_limits",)).update(profile["turn_limits"])
     if "capacity" in profile:
         base_table(("capacity",)).update(profile["capacity"])
+    if "timeouts" in profile:
+        base_table(("timeouts",)).update(profile["timeouts"])
     if "inference" in profile:
         base_table(("inference",)).update(profile["inference"])
     for job_id, job in profile.get("jobs", {}).items():
@@ -1755,10 +1766,10 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
 
     if not isinstance(document, Mapping) or not document:
         raise ValueError("local exclusions document must be a non-empty table")
-    unknown_top = set(document) - {"exclusions", "jobs"}
+    unknown_top = set(document) - {"exclusions", "jobs", "timeouts"}
     if unknown_top:
         raise ValueError(
-            "local exclusions may only set [exclusions], supported [jobs.<job>.exclusions], "
+            "local exclusions may only set [exclusions], [timeouts], supported [jobs.<job>.exclusions], "
             "[jobs.job_inference_security_review.settings.source_dispositions], and "
             "[jobs.job_source_history_analysis.settings.filters]; rejected: "
             + ", ".join(sorted(str(k) for k in unknown_top))
@@ -1781,6 +1792,16 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
             if not isinstance(classes, list) or not classes or not all(isinstance(item, Mapping) for item in classes):
                 raise ValueError("local exclusions [[exclusions.asset_classes]] must be a non-empty list of tables")
             keys.add("exclusions.asset_classes")
+    if "timeouts" in document:
+        table = document["timeouts"]
+        if not isinstance(table, Mapping) or not table:
+            raise ValueError("local exclusions [timeouts] must be a non-empty table")
+        # The values are checked with the other layers' ones, in parse_timeouts.
+        unknown_timeouts = set(table) - set(TimeoutSettings.__dataclass_fields__)
+        if unknown_timeouts:
+            raise ValueError("local exclusions [timeouts] rejected keys: "
+                             + ", ".join(sorted(str(k) for k in unknown_timeouts)))
+        keys.update(f"timeouts.{key}" for key in table)
     if "jobs" in document:
         jobs = document["jobs"]
         if not isinstance(jobs, Mapping) or not jobs:
@@ -1959,6 +1980,11 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                     by_name[cname] = len(cur_classes)
                     cur_classes.append(cloned)
             base_exc["asset_classes"] = cur_classes
+    if "timeouts" in exclusions_doc:
+        base_timeouts = document.setdefault("timeouts", {})
+        if not isinstance(base_timeouts, dict):
+            raise ValueError("[timeouts] must be a table")
+        base_timeouts.update(exclusions_doc["timeouts"])
     if "jobs" in exclusions_doc:
         if "jobs" not in document and set(exclusions_doc["jobs"]) <= {"job_results_repository_push"}:
             document["jobs"] = {}
@@ -2204,6 +2230,8 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         exclusions_record = {"layer": EXCLUSIONS_LAYER, "path": str(exclusions_source),
                              "sha256": exclusions_sha256, "keys": list(exclusions_keys),
                              "document": exclusions_document}
+    timeouts = parse_timeouts(document.get("timeouts"))
+    apply_shared_timeouts(document, timeouts)
     _validate_runtime_job_guards(document)
     if _snapshot is None:
         pins = host_pins if isinstance(host_pins, HostPins) else load_host_pins(repository_root, host_pins)
@@ -2349,6 +2377,8 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
     capacity = parse_capacity(document.get("capacity"))
     if "capacity" in document:
         resolved_document["capacity"] = capacity.view()
+    if "timeouts" in document:
+        resolved_document["timeouts"] = timeouts.view()
     inference = parse_inference_settings(document.get("inference"))
     if "inference" in document:
         resolved_document["inference"] = inference.view()
@@ -2838,6 +2868,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
             inventory_max_file_bytes=inventory_file_bytes,
             build_outputs=build_output_policy if job_id in BUILD_OUTPUT_JOBS else None,
             development=development,
+            timeouts=timeouts,
         )
     tagging_job = jobs.get("job_security_tagging")
     if tagging_job is not None:
@@ -2994,6 +3025,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         signing=signing,
         turn_limits=turn_limits,
         capacity=capacity,
+        timeouts=timeouts,
         inference=inference,
         host_pins=pins,
     )

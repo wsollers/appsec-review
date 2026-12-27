@@ -30,6 +30,7 @@ from .cppcheck import CppcheckProfile, parse_cppcheck_profile
 from .efficacy_report import EfficacyReportSettings, parse_efficacy_report
 from .signing import SigningConfig, parse_signing
 from .inference_settings import InferenceSettings, parse_inference_settings
+from .timeouts import TimeoutSettings, parse_timeouts
 from .turn_limits import TurnLimitSettings, parse_turn_limits
 from .capacity import CapacitySettings, parse_capacity
 
@@ -47,6 +48,7 @@ __all__ = [
     "parse_bounded_settings", "parse_proposal_bounds",
     "InferenceSettings", "parse_inference_settings",
     "TurnLimitSettings", "parse_turn_limits", "CapacitySettings", "parse_capacity",
+    "TimeoutSettings", "parse_timeouts",
     "BuildSelectionPolicy", "parse_build_selection",
     "BuildWorkspacePolicy", "parse_build_workspaces",
     "CbmcSettings", "CompilerTarget", "COMPILER_TARGET_TAG", "CBMC_TAG", "NO_BUILD_TAG",

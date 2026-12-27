@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 import re
 import runpy
-import tomllib
 from types import SimpleNamespace
 from typing import Any
 
@@ -75,6 +74,7 @@ from appsec_review.review.lead_triage import (
 from appsec_review.review.lead_triage_settings import TriageSettings
 from appsec_review.review.models import CellStatus, ClaimState, Lane, Role
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
+from tests.config_support import toml_document
 from tests.unit.review.test_team_contracts import EXPECTED_DEFAULT_SEMANTIC_SHA256
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -93,7 +93,7 @@ def test_copilot_prod_neon_hydrogen_profile_sizing_preflight_and_operator_parity
     assert dev_isr.retry.max_attempts == 2
     assert dev_isr.verification.require_distinct_model_for_ship_blocking is True
 
-    raw_doc = tomllib.loads((REPO_ROOT / "profiles" / "copilot-prod-neon-hydrogen.toml").read_text(encoding="utf-8"))
+    raw_doc = toml_document(REPO_ROOT / "profiles" / "copilot-prod-neon-hydrogen.toml")
     override_keys = set(profile_override_keys(raw_doc))
     assert "jobs.job_inference_security_review.settings.retry.max_attempts" in override_keys
     assert (

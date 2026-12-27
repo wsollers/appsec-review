@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import subprocess
-import tomllib
 from typing import Any
 
 import pytest
@@ -40,6 +39,7 @@ from appsec_review.review.hunt_plan import (
 from appsec_review.review.hunt_plan_settings import BriefBounds, HuntingSettings
 from appsec_review.review.independence import ActorRecord, model_distinct
 from appsec_review.review.models import Role
+from tests.config_support import toml_document
 
 ROOT = Path(__file__).resolve().parents[3]
 SCHEMAS = SchemaSet(ROOT / "docs" / "schemas" / "inference-security-review")
@@ -157,8 +157,7 @@ def test_copilot_prod_hybrid_routes_hunt_planner_to_astra_and_preserves_distinct
     )
     assert planner.max_input_tokens == 200_000
     assert planner.max_output_tokens == 32_768
-    assert planner.timeout_seconds == triage.timeout_seconds == 300
-    assert planner.timeout_seconds <= 300
+    assert planner.timeout_seconds == triage.timeout_seconds == 360
     assert planner.max_turns <= 2
     assert planner.max_queries == 0
 
@@ -196,7 +195,7 @@ def test_copilot_prod_hybrid_routes_hunt_planner_to_astra_and_preserves_distinct
 def test_copilot_prod_hybrid_job_budget_and_page_size_prevent_exhaustion_and_page_cap(
     tmp_path: Path,
 ) -> None:
-    hybrid_doc = tomllib.loads((ROOT / "profiles" / "copilot-prod-hybrid.toml").read_text(encoding="utf-8"))
+    hybrid_doc = toml_document(ROOT / "profiles" / "copilot-prod-hybrid.toml")
     raw_budgets = hybrid_doc["jobs"]["job_inference_security_review"]["settings"]["budgets"]
     assert raw_budgets["max_output_tokens"] == 1_000_000_000
     assert raw_budgets["page_size"] == 100
@@ -245,7 +244,7 @@ def test_copilot_prod_hybrid_job_budget_and_page_size_prevent_exhaustion_and_pag
 def test_all_profiles_cumulative_job_budgets_exceed_ten_times_single_call_model_caps(
     profile_name: str,
 ) -> None:
-    profile_doc = tomllib.loads((ROOT / "profiles" / f"{profile_name}.toml").read_text(encoding="utf-8"))
+    profile_doc = toml_document(ROOT / "profiles" / f"{profile_name}.toml")
     if any(
         isinstance(job_doc, dict) and "development" in job_doc
         for job_doc in profile_doc.get("jobs", {}).values()

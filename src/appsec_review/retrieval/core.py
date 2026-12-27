@@ -57,6 +57,7 @@ from appsec_review.retrieval.router import (
     summarize_shard_coverage_gaps,
 )
 from appsec_review.retrieval.source_text import SourceEncodingError, decode_source_text
+from appsec_review.stall import work_finished
 from appsec_review.storage import RunStore, file_sha256
 
 if TYPE_CHECKING:  # pragma: no cover - graph.contract imports retrieval.model, so it is loaded lazily
@@ -240,6 +241,7 @@ class RetrievalLimits:
     max_depth: int = 8
     timeout_ms: int = 2_000
     max_excerpt_bytes: int | None = None
+    debug_lookup_seconds: int | None = None  # debug symbol layouts of one package (debug_symbols/inlining.py)
 
 
 class RetrievalGap(RuntimeError):
@@ -1927,6 +1929,8 @@ class RetrievalCore:
                         "truncated": timed_out, "coverage_gaps": [str(exc)] if timed_out else []})
             raise
         else:
+            if work.response.get("status") != "timeout":
+                work_finished()
             self._audit(work, parent, filters, work.response, duration_ms=work.duration_ms,
                         result_count=work.result_count)
         finally:

@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import FrozenInstanceError, asdict
 import json
 from pathlib import Path
-import tomllib
 
 import pytest
 
@@ -15,6 +14,7 @@ from appsec_review.config.inference_review import (
     semantic_settings_sha256,
     semantic_settings_view,
 )
+from tests.config_support import toml_document
 
 ROOT = Path(__file__).resolve().parents[3]
 FIELD = "jobs.job_inference_security_review.settings.decision_audit"
@@ -29,7 +29,7 @@ BOUNDS = (
 
 
 def _raw_settings():
-    return tomllib.loads((ROOT / "appsec-review.toml").read_text())[
+    return toml_document(ROOT / "appsec-review.toml")[
         "jobs"]["job_inference_security_review"]["settings"]
 
 

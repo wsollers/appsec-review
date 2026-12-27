@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 import re
 from typing import Any
 
+from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.interchange import ProducerStatus
 from appsec_review.jobs.accepted_review import open_source_context_core
 from appsec_review.jobs.artifacts import (
@@ -510,7 +511,8 @@ def _resolve_missing_entity_locations(
     resolved_map: dict[str, tuple[str, tuple[int, int] | None, str | None]] = {}
     core = None
     try:
-        core = open_source_context_core(job_ctx.run_root, manifest_arg)
+        core = open_source_context_core(job_ctx.run_root, manifest_arg,
+                                        limits=retrieval_limits(job_ctx))
         for eid in wanted[:4096]:
             try:
                 resp = core.find(identity=eid, limit=1)

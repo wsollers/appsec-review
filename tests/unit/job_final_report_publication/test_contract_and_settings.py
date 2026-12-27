@@ -72,7 +72,7 @@ def test_settings_parse_bounds_identity_and_reject_invalid_mappings() -> None:
                 FinalReportSettings.from_mapping(payload)
 
     base = {"enabled": True, "markdown_evidence_ids": 8, "markdown_gap_ids": 16, **PDF}
-    for key, bad_bounds in (("render_timeout_seconds", (0, 601, True, "600", None)),
+    for key, bad_bounds in (("render_timeout_seconds", (0, 28801, True, "600", None)),
                             ("max_pdf_bytes", (0, 67108865, False, 1.0, None))):
         for bad_bound in bad_bounds:
             with pytest.raises(ValueError, match=f"{key} must be an integer in"):

@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-import tomllib
 from types import SimpleNamespace
 from typing import Any, Mapping
 
@@ -71,6 +70,7 @@ from appsec_review.review.package_view import build_view
 from appsec_review.review.scope import AcceptedScope, SourceFile
 from appsec_review.runtime.artifacts import flip_current_symlink, write_instance_status
 from appsec_review.storage import atomic_json, file_sha256
+from tests.config_support import toml_document
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SNAPSHOT = "a" * 64
@@ -386,7 +386,7 @@ def _build_club_bridge_fixture(
         freshness={},
         gaps=(),
     )
-    raw_toml = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw_toml = toml_document(REPO_ROOT / "appsec-review.toml")
     settings = parse_inference_review_settings(raw_toml["jobs"]["job_inference_security_review"]["settings"])
     schemas = SchemaSet(REPO_ROOT / SCHEMA_DIRECTORY)
 

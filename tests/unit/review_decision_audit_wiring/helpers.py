@@ -4,7 +4,6 @@ from dataclasses import asdict
 import json
 from pathlib import Path
 from types import SimpleNamespace
-import tomllib
 
 from appsec_review.config import JobConfig
 from appsec_review.config.inference_review import (
@@ -19,6 +18,7 @@ from appsec_review.review.identity import sha256_hex
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.runtime import JobContext, UnitContext
 from appsec_review.storage import canonical_json, file_sha256
+from tests.config_support import toml_document
 
 ROOT = Path(__file__).resolve().parents[3]
 REVIEW_JOB = "job_inference_security_review"
@@ -41,7 +41,7 @@ def events():
 
 def context_fixture(tmp_path, *, enabled=True, absent=False):
     root = tmp_path / "run-wiring"
-    settings = deepcopy(tomllib.loads((ROOT / "appsec-review.toml").read_text())["jobs"][REVIEW_JOB]["settings"])
+    settings = deepcopy(toml_document(ROOT / "appsec-review.toml")["jobs"][REVIEW_JOB]["settings"])
     if absent:
         settings.pop("decision_audit")
     else:

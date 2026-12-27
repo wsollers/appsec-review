@@ -5,7 +5,6 @@ import copy
 from pathlib import Path
 import threading
 import time
-import tomllib
 
 import pytest
 
@@ -45,13 +44,14 @@ from appsec_review.review.streaming_pipeline import (
     sanitize_reanalysis_questions,
 )
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
+from tests.config_support import toml_document
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-EXPECTED_DEFAULT_SEMANTIC_SHA256 = "70a8320bae626be177d172531f59d51163f6add6e966af3b9fc02998ca4bc856"
+EXPECTED_DEFAULT_SEMANTIC_SHA256 = "4b231dc5e5a5ee79878cbfc27312d7c9ae8622eaed77f3a4ea131c3890639c3c"
 
 
 def test_max_reanalysis_bounces_preserves_default_semantic_hashes_and_enables_hybrid_profile() -> None:
-    raw_doc = tomllib.loads((REPO_ROOT / "appsec-review.toml").read_text(encoding="utf-8"))
+    raw_doc = toml_document(REPO_ROOT / "appsec-review.toml")
     raw_isr = copy.deepcopy(raw_doc["jobs"]["job_inference_security_review"]["settings"])
     raw_club = copy.deepcopy(raw_doc["jobs"]["job_independent_review_club"]["settings"])
 
@@ -85,7 +85,7 @@ def test_max_reanalysis_bounces_preserves_default_semantic_hashes_and_enables_hy
         with pytest.raises(ValueError, match="max_reanalysis_bounces"):
             parse_inference_review_settings(bad_raw)
 
-    hybrid_doc = tomllib.loads((REPO_ROOT / "profiles" / "copilot-prod-hybrid.toml").read_text(encoding="utf-8"))
+    hybrid_doc = toml_document(REPO_ROOT / "profiles" / "copilot-prod-hybrid.toml")
     keys = profile_override_keys(hybrid_doc)
     assert "jobs.job_inference_security_review.settings.rounds.max_reanalysis_bounces" in keys
     assert "jobs.job_independent_review_club.settings.coordination.max_reanalysis_bounces" in keys

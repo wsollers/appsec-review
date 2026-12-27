@@ -255,6 +255,10 @@ def _club_deployment_tuple(
     return (t_val, p_val, d_val)
 
 
+def _club_limit_text(deadline_seconds: object) -> str:
+    return "no total limit" if deadline_seconds == 0 else f"{deadline_seconds}s deadline"
+
+
 def _club_deployment_tag(
     teams: int | None,
     participants: int | None,
@@ -262,7 +266,7 @@ def _club_deployment_tag(
 ) -> str:
     t_txt = f"{teams}t" if teams is not None else "?t"
     p_txt = f"{participants}p" if participants is not None else "?p"
-    d_txt = f"{deadline_seconds}s" if deadline_seconds is not None else "?s"
+    d_txt = "?s" if deadline_seconds is None else f"{deadline_seconds}s" if deadline_seconds else "nolimit"
     return f"{t_txt}/{p_txt}/{d_txt}"
 
 
@@ -2152,7 +2156,7 @@ def build_model_comparison_document(
         irc_note = (
             f", club_profile=({irc_g.get('teams_configured')} teams, "
             f"{irc_g.get('logical_participants_total')} participants, "
-            f"{irc_g.get('club_deadline_seconds')}s deadline)"
+            f"{_club_limit_text(irc_g.get('club_deadline_seconds'))})"
             if irc_g is not None
             else ""
         )

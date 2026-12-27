@@ -159,7 +159,7 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
       "model": "claude-sonnet-5-5",
       "provider": "claude-cli",
       "reasoning": "high",
-      "timeout_seconds": 600
+      "timeout_seconds": "quick_model"
     }
   },
   "retry": {
@@ -688,7 +688,7 @@ one line that the step was switched off for this run.
 | --- | --- | --- |
 | `enabled` | `true` | Whether findings are judged |
 | `parallel_findings` | `8` | Findings judged at the same time |
-| `finding_timeout_seconds` | `2400` | Time for one finding, over all of its calls |
+| `finding_timeout_seconds` | `0` | Time for one finding, over all of its calls. 0 = no such limit; each call still has the [shared timeout](job-tuning.md#shared-timeouts) `quick_model` |
 | `max_requests_per_turn` | `8` | Source requests the agent may make in one turn |
 | `max_window_lines` | `240` | Lines one request can read |
 | `max_search_matches` | `60` | Matches one search returns |

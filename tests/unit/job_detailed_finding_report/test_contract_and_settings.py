@@ -118,7 +118,7 @@ def test_settings_defaults_bounds_identity_and_invalid_inputs() -> None:
             with pytest.raises(ValueError, match=f"{node_key} must be an integer in \\[3, 64\\]"):
                 DetailedFindingReportSettings.from_mapping({**base, node_key: bad_val})
 
-    for bad_timeout in (0, 601, True, "600", None):
+    for bad_timeout in (0, 28801, True, "600", None):
         with pytest.raises(ValueError, match="render_timeout_seconds must be an integer in"):
             DetailedFindingReportSettings.from_mapping({**base, "render_timeout_seconds": bad_timeout})
 

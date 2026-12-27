@@ -48,7 +48,7 @@ class RemediationModel:
                    integer(body["max_output_tokens"], "max_output_tokens", 1_000_000),
                    integer(body["max_turns"], "max_turns", 20),
                    integer(body["max_queries"], "max_queries", 100, low=0),
-                   integer(body["timeout_seconds"], "timeout_seconds", 7200))
+                   integer(body["timeout_seconds"], "timeout_seconds", 14_400))
 
 
 _REMEDIATION_REQUIRED_BOUNDS = {

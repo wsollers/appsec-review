@@ -648,7 +648,7 @@ def _independent_review_club(inputs: TelemetryInputs) -> tuple[Block, ...]:
     elapsed_ms = _number(section.get("club_elapsed_ms"))
     deadline_s = _number(section.get("club_deadline_seconds"))
     deadline_ms = deadline_s * 1000.0 if deadline_s is not None else None
-    deadline_display = (
+    deadline_display = "no total limit" if deadline_s == 0 else (
         f"{fmt.duration(deadline_ms)} ({fmt.count(deadline_s)}s)"
         if deadline_s is not None
         else fmt.UNAVAILABLE
