@@ -723,7 +723,7 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
 
 [lead_triager](../../generated/guidance.md#roles-lead_triager) uses
 [generalist](../../generated/guidance.md#personas-generalist) for unknown-severity routing;
-[lead_first_checker](../../generated/guidance.md#roles-lead_first_checker) takes the first look at the leads admission leaves out.
+[lead_first_checker](../../generated/guidance.md#roles-lead_first_checker) takes the first look at leads before the full review.
 [red_team_analyst](../../generated/guidance.md#roles-red_team_analyst) uses the package's routed
 persona/stack for lead lenses; [hypothesis_hunter](../../generated/guidance.md#roles-hypothesis_hunter)
 uses deterministic strategy/persona panel pairs for hunts. Selection follows accepted CWE/tags,

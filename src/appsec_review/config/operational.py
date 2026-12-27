@@ -273,6 +273,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'admit_true_but_harmless'), category='coverage', value_type='boolean'),
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'admit_undecided'), category='coverage', value_type='boolean'),
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'batch_size'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'check_admitted'), category='coverage', value_type='first_check_admitted'),
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'enabled'), category='coverage', value_type='boolean'),
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'max_context_lines'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'max_excerpt_lines'), category='coverage', value_type='positive_integer'),
@@ -903,6 +904,7 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str] = {
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'admit_true_but_harmless'): True,
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'admit_not_real'): False,
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'outage_fallback_model'): "",
+    ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'check_admitted'): "none",
 }
 
 
@@ -960,6 +962,7 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             "admit_undecided": True,
             "admit_not_real": False,
             "outage_fallback_model": "",
+            "check_admitted": "none",
             "batch_size": 10,
             "model_profile": "first_check",
             "max_function_lines": 160,
@@ -988,6 +991,9 @@ def _valid_operational_value(setting: OperationalSetting, value: Any) -> bool:
     if setting.value_type == "codeql_query_level":
         from appsec_review.codeql.query_policy import LEVELS
         return isinstance(value, str) and value.upper() in LEVELS
+    if setting.value_type == "first_check_admitted":
+        from appsec_review.review.lead_triage_settings import CHECK_ADMITTED
+        return isinstance(value, str) and value in CHECK_ADMITTED
     if setting.value_type == "identifier_or_empty" and value == "":
         return True
     if setting.value_type in {"identifier", "identifier_or_empty"}:

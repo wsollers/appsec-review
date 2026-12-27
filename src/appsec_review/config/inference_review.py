@@ -539,7 +539,7 @@ class InferenceSecurityReviewSettings:
     verification: VerificationSettings = VerificationSettings()
     # Lead severity triage (``settings.triage``, review/lead_triage.py); semantic. Absent means off.
     triage: TriageSettings = TriageSettings()
-    # First check of the leads admission leaves out (``settings.first_check``, review/lead_first_check.py);
+    # First check of leads before the full review (``settings.first_check``, review/lead_first_check.py);
     # semantic. Absent means off.
     first_check: FirstCheckSettings = FirstCheckSettings()
     # Hunting campaign planner (``settings.hunting``, review/hunt_plan.py; T-5030 first piece); semantic. Absent
@@ -659,6 +659,8 @@ def semantic_settings_view(settings: InferenceSecurityReviewSettings) -> dict[st
         for name in ("admit_not_real", "outage_fallback_model"):
             if not getattr(settings.first_check, name):
                 del document["first_check"][name]
+        if settings.first_check.check_admitted == "none":
+            del document["first_check"]["check_admitted"]
     judge = settings.roles.get(Role.ADJUDICATION_JUDGE)
     if isinstance(judge, JudgeSettings) and not judge.r3_tiebreak_enabled:
         document["roles"][Role.ADJUDICATION_JUDGE.value].pop("r3_tiebreak_enabled", None)

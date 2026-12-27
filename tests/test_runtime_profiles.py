@@ -357,6 +357,7 @@ BAD = [
     (f"[jobs.{JOB}.settings.first_check]\nadmit_everything = true\n", "first_check.*admit_everything"),
     (f"[jobs.{JOB}.settings.first_check]\nadmit_not_real = 'yes'\n", "first_check.*admit_not_real"),
     (f"[jobs.{JOB}.settings.first_check]\noutage_fallback_model = 'two words'\n", "first_check.*outage_fallback_model"),
+    (f"[jobs.{JOB}.settings.first_check]\ncheck_admitted = 'most'\n", "first_check.*check_admitted"),
     (f"[jobs.{JOB}.settings.budgets]\n", "non-empty table"),
     ("", "non-empty table"),
 ]
@@ -438,6 +439,12 @@ def test_a_profile_sets_what_the_first_check_admits_and_its_second_model(tmp_pat
     # The defaults leave the hash of the settings as it was before these existed.
     assert not {"admit_not_real", "outage_fallback_model"} & set(semantic_settings_view(dev)["settings"]["first_check"])
     assert semantic_settings_sha256(dev) != semantic_settings_sha256(changed)
+
+    unchecked = replace(dev, first_check=replace(dev.first_check, check_admitted="none"))
+    assert "check_admitted" not in semantic_settings_view(unchecked)["settings"]["first_check"]
+    assert semantic_settings_sha256(dev) != semantic_settings_sha256(unchecked)
+    neon = _review(load_config(ROOT / "appsec-review.toml", profile="copilot-prod-neon")).first_check
+    assert neon == replace(dev.first_check, admit_true_but_harmless=False)
 
     copilot = _review(load_config(ROOT / "appsec-review.toml", profile="copilot-dev"))
     assert (copilot.models["first_check"].model, copilot.first_check.outage_fallback_model) == (

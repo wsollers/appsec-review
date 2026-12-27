@@ -3465,7 +3465,7 @@ max_turns = 1
 timeout_seconds = "quick_model"
 thinking_min_output_tokens = 4096
 
-# First check (settings.first_check): one short, tool-free turn per batch of leads admission leaves out. Its own
+# First check (settings.first_check): one short, tool-free turn per batch of leads before the full review. Its own
 # profile, so the model can change without touching the severity turns; it stays cheap in every tier.
 # max_queries must stay 0: the first check grants no retrieval.
 [jobs.job_inference_security_review.settings.models.first_check]
@@ -3630,6 +3630,10 @@ max_leads = 60
 # admit_undecided = false keeps out the undecided leads whose own code was shown whole; undecided leads without
 # source, or with only a part of it, are always admitted. admit_not_real = true admits the does_not_look_real leads
 # too, with the reason first_check_does_not_look_real. enabled = false leaves all those leads out unseen, as before.
+# check_admitted names the leads that admission takes and that get the same look first: "assessed" = those admitted only
+# by their assessed severity (a rule table or CWE class) although their scanner reported a known, lower one; "all" =
+# every admitted lead that is not KEV-listed; "none" = none of them. The answer decides as for the others, and
+# would_admit in their row keeps the reasons for which admission would have taken them.
 # outage_fallback_model answers the remaining leads when the profile's model cannot be reached any more; a refusal or
 # a rate limit is no outage. "" = none: the job stops, and a restart asks only for the leads without an answer.
 [jobs.job_inference_security_review.settings.first_check]
@@ -3638,6 +3642,7 @@ admit_true_but_harmless = true
 admit_undecided = true
 admit_not_real = false
 outage_fallback_model = ""
+check_admitted = "assessed"
 batch_size = 10
 model_profile = "first_check"
 max_function_lines = 160

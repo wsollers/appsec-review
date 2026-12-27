@@ -379,15 +379,22 @@ def test_a_run_frozen_without_the_first_check_continues_with_it_and_can_switch_i
 
     # A run frozen before these existed behaves like their defaults; only another value is a change.
     for name, value in (("admit_true_but_harmless", False), ("admit_not_real", True),
-                        ("outage_fallback_model", "claude-haiku-5.5")):
+                        ("outage_fallback_model", "claude-haiku-5.5"), ("check_admitted", "all")):
         earlier, changed = deepcopy(after), deepcopy(after)
         del earlier["jobs"]["job_inference_security_review"]["settings"]["first_check"][name]
-        assert operational_changes(earlier, after) == []
+        # The shipped check_admitted is not what a run without it did, so such a run takes it as a coverage change.
+        assert [(item["path"][-1], item["category"]) for item in operational_changes(earlier, after)] == (
+            [(name, "coverage")] if name == "check_admitted" else [])
         changed["jobs"]["job_inference_security_review"]["settings"]["first_check"][name] = value
         for frozen in (earlier, after, before):
             assert ("coverage", name) in {
                 (item["category"], item["path"][-1]) for item in operational_changes(frozen, changed)}
         assert [item["path"][-1] for item in operational_changes(changed, after)] == [name]       # and back
+
+    unknown = deepcopy(after)
+    unknown["jobs"]["job_inference_security_review"]["settings"]["first_check"]["check_admitted"] = "most"
+    with pytest.raises(ValueError):
+        operational_changes(after, unknown)
 
     switched = deepcopy(after)
     model = switched["jobs"]["job_inference_security_review"]["settings"]["models"]["first_check"]

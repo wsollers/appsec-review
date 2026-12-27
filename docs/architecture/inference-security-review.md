@@ -681,13 +681,15 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
   admission list and `excluded-leads.json` carry both severities beside every lead. An unknown lead without
   an assessment is not admitted: the manifest records it with `residual_coverage: unassessed_unknown` and a
   `lead_admission` skipped gap, and it reaches lane B through its unit. Adding `unknown` to the policy admits
-  unassessed leads too. Every lead these rules leave out gets a
+  unassessed leads too. Every lead these rules leave out, and every lead that only its assessed severity admits
+  (`first_check.check_admitted`), gets a
   [first check](../operations/lead-severity-triage.md#first-check-of-the-leads-left-out); one that looks real is
   admitted with the reason `first_check_looks_real`, one that is right without a visible effect with
   `first_check_true_but_harmless`, one without a judgement with `first_check_undecided`, `first_check_no_source` or
   `first_check_unchecked`; the others carry the result as `residual_coverage`, or are admitted with
   `first_check_does_not_look_real` where `first_check.admit_not_real` is set. The members of a repeated pattern are
-  not checked: they follow their representatives, which are. Admission applies to **every** lead family:
+  not checked: they follow their representatives, which are. A lead that was checked although its severity qualifies
+  has both reasons when it passes, and only the `residual_coverage` when it does not. Admission applies to **every** lead family:
   - source SAST;
   - CodeQL;
   - artifact scanners;
@@ -2835,6 +2837,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.first_check.admit_true_but_harmless` | `true` | coverage | true/false |
 | `settings.first_check.admit_undecided` | `true` | coverage | true/false |
 | `settings.first_check.batch_size` | `10` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.first_check.check_admitted` | `assessed` | coverage | `none`, `assessed` or `all`; absent in an older run means `none` |
 | `settings.first_check.enabled` | `true` | coverage | true/false |
 | `settings.first_check.max_context_lines` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.first_check.max_excerpt_lines` | `80` | coverage | positive integer; exact parser/cross-field bounds† |
