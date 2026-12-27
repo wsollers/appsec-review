@@ -235,6 +235,9 @@ primary graph's admissibility rules (T-5098/T-5099).
   log or an allocation, does not fill the list. The gaps `path_limit`, `start_path_limit`,
   `work_limit`, `hop_limit` and `alternate_cpg_paths_not_followed` count what was left out. Interactive
   `query_call_paths` lookups keep location order and their own limits.
+- Tree-sitter calls follow [the rules below](#how-a-call-gets-its-target). A closure gets a `REFERENCES`
+  edge with the subtype `lambda_defined_in` from the function that contains it. It says where the closure
+  is written, not that it runs: it may run later, or never. Its tier is `syntactic_fallback`.
 - clangd variable symbols stay non-call symbols. `REFERENCES` stays a reference; only `CALLS`
   contributes invocation reachability, and each available occurrence keeps its producer location.
   Missing occurrences, unresolved overloads and ambiguous enclosing/guard contexts are gaps.
@@ -279,6 +282,45 @@ Python traversal, and forward cut gaps and truncation even when no path was foun
 pagination cannot enlarge the traversal beyond 1,024 nodes. Legacy shards without saved limits
 remain readable using the pre-existing query bounds; missing evidence qualifiers are never treated
 as exactness.
+
+### How a call gets its target
+
+If CodeQL, clangd or SCIP resolved the call at that place, the edge goes to their target and no name is
+tried. This also holds when their target is outside the project, such as a library function.
+
+Every other Tree-sitter call gets its target by the first of these rules that fits. The rule is stored as
+`call_resolution` in the evidence of the `CALLS` edge and of the `ARG_TO_PARAM` edges that follow it. An edge
+that a compiler producer also reports keeps that producer's evidence and has no `call_resolution`.
+
+| `call_resolution` | The target is |
+|---|---|
+| `compiler` | the one a compiler producer named for this place |
+| `qualified` | the function in the class or namespace written before the name; `std::` never leads to a project function outside `std` |
+| `own_class` | a function of the calling function's class, or of its nearest base class that has one |
+| `receiver_type` | a function of the class of the object: a parameter, local variable, field, cast, smart pointer, or the value of another call |
+| `constructor` | a constructor, for `new X(...)`, `X(...)` and a declared variable; never a function that only has that name |
+| `same_file` | a function of the same file |
+| `free_function` | a free function in one of the enclosing namespaces |
+| `name_only` | a function with the same name, and nothing else in the source supports it |
+
+- C and C++ use all rules. Other languages use the own class, the written class or module, the same file
+  and the name. A call on an object never leads to a free function in C++.
+- A candidate that can't take the number of arguments is left out. Default values and variable argument
+  lists count. An unknown number of parameters leaves nothing out.
+- A candidate that no build compiles together with the calling file is left out when build membership is
+  known for both files. So the Windows, Linux and other versions of one function don't compete.
+- The limit of four applies last, and to different functions. Several nodes of one function, and all
+  instances of one template, count once, and a call never gets two edges to the same function. A call that
+  still has more than four gets no edge. `syntactic_call_candidates_omitted` counts those calls for each
+  calling function, and `alternate_cpg_unlinked_calls` counts them all.
+- `name_only` edges have `name_only: true` in their evidence and the tier `syntactic_fallback`. They are
+  often right, but they are guesses: check the source before you rely on one. `alternate_cpg_name_only_calls`
+  counts them.
+- In `a.b().c()` the call is to `c`, and the return type written for `b` gives the class. If that type isn't
+  known, the edge is `name_only`. A call whose text can't be split safely keeps the name that the syntax
+  facts give.
+- A route whose handler name fits functions in several files gets no guessed handler. `ambiguous_route_handler`
+  names the route.
 
 ## Units
 

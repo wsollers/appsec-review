@@ -246,6 +246,13 @@ cross-checks, source identities and occurrence spans remain attached. Non-call s
 `REFERENCES` are not invocation edges. Qualified functions, overload signatures and translation-unit
 identities are not merged by nearby line numbers.
 
+A call that CodeQL, clangd or SCIP resolved keeps that target, also when the target lies outside the
+project. Only the other Tree-sitter calls are matched to a function by what the source says: the written
+qualifier, the class of the calling function and its bases, the type of the receiver, constructors,
+enclosing namespaces and the number of arguments. Each such edge records which rule linked it. A call that
+only its name connects to a function is marked `name_only` and has the tier `syntactic_fallback`. See
+[how a call gets its target](../operations/code-graph-index.md#how-a-call-gets-its-target).
+
 The job precomputes bounded entry-to-sink paths (default 10 call hops; maximum 16) and exposes
 on-demand backward/forward program slices. Traversals bound states, frontier and edge inspections
 separately from output limits; cut branches are gaps, not evidence that no path exists.

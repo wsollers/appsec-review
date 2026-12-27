@@ -303,6 +303,10 @@ flowchart LR
    nodes, semantic edges, syntactic fallback edges, linked entry points and precomputed sink paths
    from the original graph-family fact count.
 
+   Calls that a compiler producer resolved keep its target. The others are matched by qualifier, class,
+   receiver type and argument count; a link that rests on the name alone is marked `name_only`. See
+   [how a call gets its target](../../operations/code-graph-index.md#how-a-call-gets-its-target).
+
    The build verifies every accepted CFG artifact first, then assembles one source file at a time.
    Nodes, edges and the sort runs behind the published order are kept in unlinked scratch files
    under the unit directory and the temporary directory, so memory follows the compact symbol and call

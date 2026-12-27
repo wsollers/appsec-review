@@ -56,7 +56,7 @@ _LAST_NAME = re.compile(rf"({_NAME})\s*{_TEMPLATE}?$")
 _RETURNED = re.compile(rf"({_TYPE})\s*(?:const\s*)?([*&]*)\s*$")
 _STATIC_CALL = re.compile(rf"((?:{_NAME}\s*{_TEMPLATE}?\s*::\s*)+){_NAME}\s*\([^()]*\)\s*(?:->|\.)$")
 _CLASS = re.compile(
-    r"\b(?:class|struct|union)\s+(?:(?:alignas\s*\([^)]*\)|\[\[[^\]]*\]\]|__\w+\s*\([^)]*\)|"
+    r"(?<!enum )(?<!enum\t)\b(?:class|struct|union)\s+(?:(?:alignas\s*\([^)]*\)|\[\[[^\]]*\]\]|__\w+\s*\([^)]*\)|"
     r"[A-Z_][A-Z0-9_]*(?:\([^)]*\))?)\s+)*"
     rf"({_NAME}(?:::{_NAME})*)\s*{_TEMPLATE}?\s*(?:final\s*|sealed\s*|abstract\s*)*(?::(?!:)([^{{}};]*))?\{{")
 _NAMESPACE = re.compile(rf"\bnamespace\s*((?:{_NAME}(?:\s*::\s*{_NAME})*)?)\s*\{{")
@@ -946,9 +946,10 @@ class CallTargets:
             elif cast := _NAMED_CAST.search(head):
                 written = cast.group(1)
             elif called := _LAST_NAME.search(head):
-                if head[:called.start()].rstrip().endswith((".", "->")) or called.group(1) not in self._types.bases:
+                before, made = head[:called.start()].rstrip(), called.group(1) in self._types.bases
+                if not made or before.endswith((".", "->", "::")):
                     written = self._returned(text, called.group(1), called.start(1), path, caller, depth)
-                else:
+                if made and not written and not before.endswith((".", "->")):
                     written = called.group(1)
         elif last := re.search(rf"({_NAME})$", text):
             before = text[:last.start()].rstrip()
@@ -967,9 +968,12 @@ class CallTargets:
         links = self._match_cpp(shape, name, self._named("cpp", name), path, caller, depth + 1)
         kinds = {header.returns for one in links.targets for fid in one.ids if (header := self._headers.get(fid))}
         kind = kinds.pop() if len(kinds) == 1 and links.how != NAME_ONLY else ""
+        inherited = shape.form == "qualified" and any(
+            one.owner and one.owner[-1:] != shape.qualifier[-1:] for one in links.targets)
         if kind and shape.form == "qualified" and re.fullmatch(rf"{_NAME}\*?", kind) and not (
-                self._types.class_of(kind, followed=False) or kind.rstrip("*") in self._types.aliases):
-            # A parameter of a template, as in ``X::get()`` that comes from ``Singleton<X>``: the class it was called on
+                self._types.class_of(kind, followed=False) or (kind.rstrip("*") in self._types.aliases and not inherited)):
+            # A parameter of a template, or its other name there, as in ``X::get()`` that comes from ``Singleton<X>``:
+            # the class it was called on
             return next(iter(self._types.behind("::".join(shape.qualifier))), "") + "*" * kind.endswith("*")
         return kind
 
