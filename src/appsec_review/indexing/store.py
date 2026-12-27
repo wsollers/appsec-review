@@ -886,6 +886,25 @@ _THIRD_PARTY_SQL_EXPR = (
     + ")"
 )
 
+_SYNTAX_NODES_PAGE = 20_000
+# "+" and CROSS JOIN fix the plan: the locations are read once in entity order, which needs no sort, with one
+# entity lookup for each match. A page comes back as one JSON text because each row fetched takes the interpreter
+# lock again, which makes several scanning threads slower than one.
+_SYNTAX_NODES_SQL = """
+SELECT json_group_array(json(node)) FROM (
+    SELECT json_array(l.entity_id, e.name, json_extract(e.payload_json, '$.named'), l.path, l.file_sha256,
+                      l.start_byte, l.end_byte, l.start_line, l.end_line, l.start_column, l.end_column) AS node
+    FROM locations l CROSS JOIN entities e ON e.identity = l.entity_id
+    WHERE l.entity_id > ? AND e.kind = 'ast_node' AND (
+        (+l.path, l.start_line) IN (
+            SELECT json_extract(file.value, '$[0]'), line.value
+            FROM json_each(?) file, json_each(file.value, '$[1]') line)
+        OR (+l.path, l.start_byte, l.end_byte) IN (
+            SELECT json_extract(file.value, '$[0]'), json_extract(span.value, '$[0]'), json_extract(span.value, '$[1]')
+            FROM json_each(?) file, json_each(file.value, '$[1]') span))
+    ORDER BY l.entity_id LIMIT ?)
+"""
+
 
 class ShardSet:
     """A fixed list of accepted shards with bounded, deterministic row iteration."""
@@ -1006,6 +1025,26 @@ class ShardSet:
                         remaining -= 1
                         if remaining <= 0:
                             return
+
+    def syntax_nodes(self, shard: Mapping[str, Any], lines: Mapping[str, Iterable[int]],
+                     spans: Mapping[str, Iterable[tuple[int, int]]]) -> Iterator[list[Any]]:
+        """Yield the syntax nodes of one shard, by identity, on a start line or byte span asked for per file.
+
+        A node is ``[identity, type, named, path, file_sha256, start_byte, end_byte, start_line, end_line,
+        start_column, end_column]``. SQLite compares every location; only the matches are handed to Python.
+        """
+        with closing(self._open_shard(shard)) as database:
+            paths = [row[0] for row in database.execute("SELECT DISTINCT path FROM locations")]
+            wanted = [json.dumps([[path, sorted(keys[path])] for path in paths if path in keys])
+                      for keys in (lines, spans)]
+            if wanted == ["[]", "[]"]:
+                return
+            last, nodes = "", [[]] * _SYNTAX_NODES_PAGE
+            while len(nodes) == _SYNTAX_NODES_PAGE:
+                nodes = json.loads(database.execute(
+                    _SYNTAX_NODES_SQL, (last, *wanted, _SYNTAX_NODES_PAGE)).fetchone()[0])
+                yield from nodes
+                last = nodes[-1][0] if nodes else last
 
     def relations(self, shards: Iterable[Mapping[str, Any]], *, kinds: Sequence[str] = ()) -> Iterator[dict[str, Any]]:
         for shard in sorted(shards, key=shard_key):
