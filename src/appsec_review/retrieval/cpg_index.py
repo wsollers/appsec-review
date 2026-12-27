@@ -35,6 +35,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from .core import RetrievalCore
 
 FORMAT = "appsec-review/graph-lookup/1"
+ALTERNATE_CPG_SHARD_ID = "alternate-cpg"
 # Only ends a build that hangs. The time a build needs grows with the graph and must never refuse one.
 PREPARE_SECONDS = 7 * 24 * 3600
 # Rows per statement, and the most parameters SQLite accepts in one.
@@ -116,8 +117,6 @@ class LookupKind:
 
 
 def alternate_cpg_shards(core: "RetrievalCore") -> list[Mapping[str, Any]]:
-    from appsec_review.jobs.job_code_graph_index.alternate_cpg import ALTERNATE_CPG_SHARD_ID
-
     return [shard for shard in core.indexes.get("analysis", ())
             if str(shard.get("shard_id", "")) == ALTERNATE_CPG_SHARD_ID
             or (shard.get("producer") or {}).get("kind") == "alternate_cpg"]
@@ -167,6 +166,9 @@ def prepare_graph_lookup(core: "RetrievalCore") -> None:
     """Make the lookup index of this run's graph available, building it if no process has yet."""
     shards = alternate_cpg_shards(core)
     if shards:
+        # Importing it takes seconds. Done here, lookup workers forked from this process share it.
+        from appsec_review.jobs.job_code_graph_index import alternate_cpg  # noqa: F401
+
         prepare_lookup(core, shards, GRAPH_LOOKUP)
 
 

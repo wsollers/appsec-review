@@ -452,6 +452,7 @@ def _labels_by_kind(req: ReviewModelRequest) -> dict[str, str]:
     return by_kind
 
 
+@pytest.mark.usefixtures("lookups_in_process")
 def test_parallel_club_bridge_verifiers_match_serial_bytes_and_preserve_canonical_r1_duplicate(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
