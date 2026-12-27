@@ -89,25 +89,31 @@ Instances used near another seed stay in the export, because they lie within one
   `tier` and `entity_kind`. The legacy `observation_id` field holds that entity's resolving identity;
   structural sources are not tool observations merely because that field keeps its old name.
 * Reported flows: a path finding's own location is where the data ends up, so seeding only that
-  location can leave the functions where outside data enters beyond the exported depth, and the
-  export then lists no sources and no paths. For critical and high path findings in this scope's own
-  CodeQL shards, the steps of the first reported flow that lie in the scope are therefore seed
-  candidates too, with tier `flow_step`, in at most half of `seed_limit` (the flow places). All other
-  findings share the remaining places. Only the CodeQL export does this; other seeded producers are
-  unchanged.
-  * Places of one flow: its source, its sink, and each step between that is in another file than, or
-    more than 20 lines from, the places already taken, at most 8 in all and evenly spread when there
-    are more. SARIF does not name the function of a step, so distance stands in for a change of
-    function. A flow gets all its places or none; a location chosen for another flow costs nothing.
-    Seeding the two ends alone is not enough: the paths query stops at every function outside the
-    neighborhood, so at depth 1 two seeds connect only when at most two functions lie between them.
-  * Outside input first: half of the flow places are reserved for flows that start outside the program
-    (network, files, other processes, environment, registry, command line). First-party flows come
-    first, then one flow of every distinct source location before a second flow of any. Without this,
-    severe flows that start inside the program can use every place and leave the export no paths.
-  * The rest by severity: all flows not yet chosen then compete for every flow place still free,
-    first-party first, then by severity, then taking turns between rules. Places the reserved share
-    did not use are therefore not lost. Places left after that go to the other steps of chosen flows.
+  location can leave the functions where data enters beyond the exported depth, and the export then
+  has no source row and no path for it. The flows of the path findings in this scope's own CodeQL
+  shards are therefore seed candidates too, ranked like their finding. Only the CodeQL export does
+  this; other seeded producers are unchanged.
+  * Ends first: the first step (source) and last step (sink) of every critical and high flow, tier
+    `flow_step`, take places before any other seed. A finding can have several flows with different
+    starts; the first flow of every finding comes before further ones. If only one place is free, one
+    end is still seeded. With very many severe flows this leaves few or no places for other findings.
+  * Outside input first: half of `seed_limit` is reserved for the ends of flows that start outside the
+    program (network, files, other processes, environment, registry, command line). First-party flows
+    come first, then one flow of every distinct source location before a second flow of any. All other
+    ends follow, first-party first, then by severity, then taking turns between rules. Reserved places
+    that are not used are not lost.
+  * The way between: when every end has a place, flows in the same order also get the steps between
+    their ends, in at most half of the places still free. These are the steps that are in another file
+    than, or more than 20 lines from, the places already taken, at most 8 places per flow with its ends,
+    evenly spread when there are more. SARIF does not name the function of a step, so distance stands
+    in for a change of function. A flow gets all of these or none. The paths query stops at every
+    function outside the neighborhood, so at depth 1 two seeded ends connect only when at most two
+    functions lie between them; a longer flow without these places has its source and sink rows but no
+    path.
+  * The ends of medium and lower flows are ordinary seeds with their finding's severity and share the
+    remaining places with all other findings.
+  * Ends that get no place are counted by severity in the gap `flow_ends_left_out: N of M ends of
+    reported flows were not seeded (critical a of b, high c of d, ...)`.
   * A flow starts outside when the result message names user or untrusted input or what it was "read
     by", when the linked source text names an outside channel or a modeled `external` source, when
     the source step is a known input call or `argv`, or when the rule's CWE tags describe injection
@@ -140,8 +146,8 @@ Instances used near another seed stay in the export, because they lie within one
   project-source graph facts; the same path rule governs seed resolution.
 * Normalization: a seed is the pair of lines `[start_line, end_line]` of the location (a point has
   `start_line == end_line`). Duplicates collapse. Order is deterministic (path, start, end). When
-  more than `seed_limit` distinct seeds exist, first-party code precedes tests and vendored code,
-  then the highest severity wins. Seeds of equal severity take turns between folders, then files,
+  more than `seed_limit` distinct seeds exist, the ends of critical and high flows come first (above);
+  among the rest, first-party code precedes tests and vendored code, then the highest severity wins. Seeds of equal severity take turns between folders, then files,
   then lines, so folders that sort first cannot use up the limit. The dropped count is the gap
   `seed_limit_exceeded: N of M seeds dropped`, and `selection_by_folder` in the ledger lists each
   folder's candidates and selected seeds. Cppcheck parse failures (such as `unknownMacro`) and

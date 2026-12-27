@@ -138,10 +138,12 @@
                     "enum": [
                       "FormattingFunction",
                       "AllocationFunction",
+                      "HeuristicAllocationFunction",
                       "ArrayFunction.output",
                       "CommandExecutionFunction",
                       "RemoteFlowSinkFunction",
-                      "ArrayExprWrite"
+                      "ArrayExprWrite",
+                      "NewArrayExpr"
                     ]
                   }
                 }

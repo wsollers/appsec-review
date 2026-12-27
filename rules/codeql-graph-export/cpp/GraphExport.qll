@@ -286,6 +286,10 @@ module GraphExport {
     or
     name = "read" and arg = 1
     or
+    name = "ReadFile" and arg = 1
+    or
+    name = "ReadFileEx" and arg = 1
+    or
     name = "recv" and arg = 1
     or
     name = "recvfrom" and arg = 1
@@ -330,6 +334,11 @@ module GraphExport {
       or
       call.getTarget().(AllocationFunction).getSizeArg() = arg and model = "AllocationFunction"
       or
+      // A project allocator, recognized by its name, pointer result and only unsigned parameter.
+      not call.getTarget() instanceof AllocationFunction and
+      call.getTarget().(HeuristicAllocationFunction).getSizeArg() = arg and
+      model = "HeuristicAllocationFunction"
+      or
       call.getTarget().(ArrayFunction).hasArrayOutput(arg) and model = "ArrayFunction.output"
       or
       exists(FunctionInput input |
@@ -347,9 +356,10 @@ module GraphExport {
   }
 
   /**
-   * A sink candidate: `sinkExpr` (a call or an array write) uses `operand` at argument `arg`
-   * (-1 when the operand is not a call argument). `model` is "api" for a catalog API match,
-   * otherwise the CodeQL model class; `api` is the target's name ("" for an array write).
+   * A sink candidate: `sinkExpr` (a call, an array write or a `new[]`) uses `operand` at argument
+   * `arg` (-1 when the operand is not a call argument). `model` is "api" for a catalog API match,
+   * otherwise the CodeQL model class; `api` is the target's name ("" for an array write or `new[]`).
+   * The operand of a `new[]` is its element count, which exists only when it is not a constant.
    */
   predicate sink(Expr sinkExpr, Expr operand, int arg, string model, string api) {
     inSource(sinkExpr) and
@@ -366,6 +376,11 @@ module GraphExport {
       |
         operand = write.getArrayOffset() and arg = -1 and model = "ArrayExprWrite" and api = ""
       )
+      or
+      operand = sinkExpr.(NewArrayExpr).getExtent() and
+      arg = -1 and
+      model = "NewArrayExpr" and
+      api = ""
     )
   }
 
@@ -403,7 +418,7 @@ module GraphExport {
    * parameter position), or "expression".
    */
   private predicate nodeShape(DataFlow::Node n, string kind, string api, int index) {
-    exists(Call call | n.asExpr() = call |
+    exists(Call call | n.asExpr() = call or n.asIndirectExpr() = call |
       kind = "return_value" and api = call.getTarget().getName() and index = -1
     )
     or
@@ -415,12 +430,31 @@ module GraphExport {
       kind = "parameter" and api = "" and index = p.getIndex()
     )
     or
-    not exists(Call call | n.asExpr() = call) and
+    not exists(Call call | n.asExpr() = call or n.asIndirectExpr() = call) and
     not exists(n.asDefiningArgument()) and
     not exists(n.asParameter(_)) and
     kind = "expression" and
     api = "" and
     index = -1
+  }
+
+  /** `n` stands for code: an expression, the data a call returns, a parameter or a written argument. */
+  private predicate codeNode(DataFlow::Node n) {
+    inSource(n.asExpr()) or
+    inSource(n.asIndirectExpr().(Call)) or
+    inSource(n.asParameter(_)) or
+    inSource(n.asDefiningArgument())
+  }
+
+  /**
+   * The code node of a modeled source. A source that CodeQL defines in a data extension (the Windows
+   * calls `ReadFile` and `MapViewOfFile`, for example) is a node of the model, not of the program; its
+   * data enters the program one local step later, at the call's result or written argument.
+   */
+  private DataFlow::Node sourceCodeNode(FlowSource modeled) {
+    codeNode(modeled) and result = modeled
+    or
+    not codeNode(modeled) and DataFlow::localFlowStep(modeled, result) and codeNode(result)
   }
 
   /**
@@ -430,12 +464,14 @@ module GraphExport {
   predicate source(
     DataFlow::Node n, string model, string sourceType, string kind, string api, int index
   ) {
-    (inSource(n.asExpr()) or inSource(n.asParameter(_)) or inSource(n.asDefiningArgument())) and
+    codeNode(n) and
     exportedNode(n) and
     (
-      model = modelClass(n) and
-      sourceType = n.(FlowSource).getSourceType() and
-      nodeShape(n, kind, api, index)
+      exists(FlowSource modeled | n = sourceCodeNode(modeled) |
+        model = modelClass(modeled) and
+        sourceType = modeled.getSourceType() and
+        nodeShape(n, kind, api, index)
+      )
       or
       not n instanceof FlowSource and
       model = "api" and

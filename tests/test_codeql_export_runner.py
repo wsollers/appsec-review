@@ -573,6 +573,21 @@ def _classify(kind: str, row: dict) -> str:
     return next((tier[0][class_key] for tier in tiers if tier), "unclassified")
 
 
+@pytest.mark.parametrize("kind, row, expected", [
+    ("sinks", {"api": "Pool_Alloc", "argument_index": 0, "model": "HeuristicAllocationFunction"}, "allocation_size"),
+    ("sinks", {"api": "", "argument_index": -1, "model": "NewArrayExpr"}, "allocation_size"),
+    # A file read is local input even where CodeQL's own model only says "external".
+    ("sources", {"api": "ReadFile", "index": 1, "model": "LocalFlowSource", "source_type": "external",
+                 "declared_in": "fileapi.h"}, "file"),
+    ("sources", {"api": "ReadFile", "index": 1, "model": "LocalFlowSource", "source_type": "external",
+                 "declared_in": "my_io.h"}, "local_user"),
+    ("sources", {"api": "WinHttpReadData", "index": 1, "model": "RemoteFlowSource", "source_type": "external",
+                 "declared_in": "winhttp.h"}, "remote"),
+])
+def test_project_allocators_and_modeled_reads_are_classified(kind: str, row: dict, expected: str) -> None:
+    assert _classify(kind, row) == expected
+
+
 # --------------------------------------------------------------------------- recordings
 
 

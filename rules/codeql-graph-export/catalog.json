@@ -1,6 +1,6 @@
 {
   "schema": "appsec-review/graph-catalog/1",
-  "revision": 4,
+  "revision": 5,
   "attacker_reachable_sources": [
     "argv",
     "environment",
@@ -380,6 +380,22 @@
           "cwe_family": "CWE-789"
         },
         {
+          "rule_id": "cpp.sink.model.heuristicallocationfunction",
+          "match": {
+            "model": "HeuristicAllocationFunction"
+          },
+          "sink_class": "allocation_size",
+          "cwe_family": "CWE-789"
+        },
+        {
+          "rule_id": "cpp.sink.model.newarrayexpr",
+          "match": {
+            "model": "NewArrayExpr"
+          },
+          "sink_class": "allocation_size",
+          "cwe_family": "CWE-789"
+        },
+        {
           "rule_id": "cpp.sink.model.arrayfunction.output",
           "match": {
             "model": "ArrayFunction.output"
@@ -460,6 +476,30 @@
             "declared_in": [
               "corecrt_io.h",
               "unistd.h"
+            ],
+            "index": 1
+          },
+          "source_class": "file"
+        },
+        {
+          "rule_id": "cpp.source.api.readfile",
+          "match": {
+            "api": "ReadFile",
+            "declared_in": [
+              "fileapi.h",
+              "winbase.h"
+            ],
+            "index": 1
+          },
+          "source_class": "file"
+        },
+        {
+          "rule_id": "cpp.source.api.readfileex",
+          "match": {
+            "api": "ReadFileEx",
+            "declared_in": [
+              "fileapi.h",
+              "winbase.h"
             ],
             "index": 1
           },
