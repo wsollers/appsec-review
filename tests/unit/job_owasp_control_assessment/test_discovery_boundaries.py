@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -78,12 +79,24 @@ def test_index_scan_bound_is_explicit_and_does_not_remove_fallback(accepted, set
     assert any("index scan cap reached" in gap and "count unknown" in gap for gap in gaps)
 
 
-def test_ambiguous_source_ownership_cannot_create_subject(accepted, settings):
-    boundary = accepted({"app.py": SQL})
+def test_source_shared_by_components_at_one_root_is_assessed_under_each(accepted, settings, monkeypatch):
+    boundary = accepted({"app.py": SQL}, hints=(("app.py", 1, 2),))
     boundary.scope.components += (Component("other", ".", "other-component"),)
-    values, gaps = select(boundary, settings)
-    assert not values and not boundary.reads
-    assert any("ambiguous source ownership" in gap for gap in gaps)
+    boundary.scope.build_units = tuple(
+        SimpleNamespace(build_unit_id=name, root=".") for name in ("first-solution", "second-solution"))
+    monkeypatch.setattr(evidence, "accept_manifest", lambda *args, **kwargs: boundary.scope)
+    monkeypatch.setattr(evidence, "EvidenceResolver", lambda *args, **kwargs: boundary.resolver)
+    component = boundary.entities["component"]
+    boundary.entities["other-component"] = {
+        **component, "identity": "other-component",
+        "payload": {**component["payload"], "component_id": "other"}}
+    result = evidence.accepted_inputs(boundary.resolver.core, settings,
+                                      manifest_path=boundary.scope.manifest_path)
+    assert [item["component_id"] for item in result["evidence"]] == ["api", "other"]
+    assert [item["paths"] for item in result["components"]] == [["app.py"], ["app.py"]]
+    assert all(any("1 source file shared with other components" in text for text in item["limitations"])
+               for item in result["components"])
+    assert not any("ambiguous" in text for text in result["limitations"])
 
 
 def test_unresolved_source_owner_cannot_create_subject(accepted, settings):

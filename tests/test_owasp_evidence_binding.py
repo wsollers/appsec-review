@@ -364,7 +364,7 @@ def test_structured_check_resolves_original_accepted_record_and_pointer(publicat
 
 
 @pytest.mark.parametrize("flavor", [
-    "component", "build", "mapping", "shared", "declared-build", "declared-shared",
+    "mapping", "shared", "declared-build", "declared-shared",
     "unknown-build", "unknown-component",
 ])
 def test_ambiguous_shared_and_conflicting_ownership_fails_closed(publication, flavor):
@@ -382,20 +382,36 @@ def test_ambiguous_shared_and_conflicting_ownership_fails_closed(publication, fl
     else:
         bound = resolver(publication)
         identity = publication.ids[PATH]
-        if flavor == "component":
-            bound.scope = replace(bound.scope, components=(*bound.scope.components,
-                replace(bound.scope.components[0], component_id="component:other", root="svc")))
-        elif flavor == "build":
-            bound.scope = replace(bound.scope, build_units=(*bound.scope.build_units,
-                replace(next(item for item in bound.scope.build_units if item.root == "svc"),
-                        build_unit_id="another-unit")))
-        elif flavor == "mapping":
+        if flavor == "mapping":
             source(publication, loc=location(publication, ambiguous=True))
             bound = resolver(publication)
         else:
             identity = publication.ids[".github/workflows/ci.yml"]
     with pytest.raises(ValueError, match="ambiguous|no component ownership|disagrees|unknown"):
         bound.materialize(identity, component_id=COMPONENT)
+
+
+def test_source_in_a_folder_shared_by_projects_binds_to_each_of_them(publication):
+    """Two projects and two build files in one folder must not make its sources unusable."""
+    item = record(publication, EntityKind.SYMBOL, "foreign-build",
+                  {"component_id": COMPONENT, "build_unit_id": "native-main"}, location(publication))
+    foreign = publish(publication, "analysis", "foreign-build", [item], job="job_tree_sitter_ast")
+    bound = resolver(publication)
+    original = next(item for item in bound.scope.build_units if item.root == "svc")
+    bound.scope = replace(
+        bound.scope,
+        components=(*bound.scope.components,
+                    replace(bound.scope.components[0], component_id="component:other", root="svc")),
+        build_units=(*bound.scope.build_units, replace(original, build_unit_id="another-unit")))
+    for component_id in (COMPONENT, "component:other"):
+        value = bound.materialize(publication.ids[PATH], component_id=component_id)
+        assert value["reference"]["component_id"] == component_id
+        assert value["reference"]["build_unit_id"] is None
+        assert bound.resolve(value["reference"], component_id=component_id) == value
+    with pytest.raises(ValueError, match="different or unresolved component"):
+        bound.materialize(publication.ids[PATH], component_id="component:absent")
+    with pytest.raises(ValueError, match="build unit disagrees"):
+        bound.materialize(foreign, component_id=COMPONENT)
 
 
 def test_authentic_unrelated_same_component_reference_resolves_but_does_not_prove_entailment(publication):
