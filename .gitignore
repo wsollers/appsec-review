@@ -28,6 +28,7 @@
 # Operator-edited development input-override copies (config/development.py); host-local.
 /data/development/
 *.jsonl
+!/src/appsec_review/library_reachability/fix_commits.jsonl
 !schemas/**/*.jsonl
 # licensed inputs (MSVC headers/libs) are mounted, never committed
 /msvc/

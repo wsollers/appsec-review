@@ -592,7 +592,8 @@
         "tests/unit/test_library_reachability.py",
         "tests/unit/test_library_reachability_evidence.py",
         "tests/unit/test_library_reachability_rules.py",
-        "tests/unit/test_library_reachability_walk.py"
+        "tests/unit/test_library_reachability_walk.py",
+        "tests/unit/test_library_reachability_workers.py"
       ],
       "integration": [],
       "acceptance": [],
