@@ -146,10 +146,9 @@ These profiles and legacy `copilot-dev` have the approved 4× aggregate AI budge
 per-call limits and development host capacity. Same-model ship-blocking findings
 remain pending distinct verification; selecting a comparison profile does not weaken assurance.
 
-All three production profiles use the `"all"` package budget rather than the dev
-200-package ceiling (800 for Copilot development), but launch allocation is still capped by
-1,000 active-claim slots (500 for all development profiles).
-Token, turn, query, time and concurrency limits also apply. Production enables medium/low lead
+The production and Copilot profiles use the `"all"` package budget rather than the dev 200-package ceiling, so
+every package is reviewed. Their explicit token, turn and query totals and the per-call limits also apply;
+`dev` and `copilot-dev` set those totals to `"all"`. Production enables medium/low lead
 exploration with reserve 20; development leaves it off. See [model profiles](model-profiles.md) for exact
 limits and distinct-model verification behavior.
 

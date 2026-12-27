@@ -52,6 +52,7 @@ from appsec_review.review import ship_block
 from appsec_review.review.ship_block import ShipBlockInputs, ShipBlockSettings
 from appsec_review.review.warrants import PredicateWarrant
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
+from appsec_review.storage.atomic import atomic_chunks
 
 from appsec_review.review.finding_severity import resolve_finding_chain_severity
 
@@ -115,9 +116,9 @@ TRANSITION_PATHS: Mapping[ClaimState, tuple[ClaimState, ...]] = {
 
 def merge_verified(paths: Sequence[Path]) -> MergedLedger:
     """Merge shards in two enumeration orders; differing heads are a non-deterministic merge."""
+    backward = merge_shards(list(reversed(paths))).identity()  # not both merges in memory at once
     forward = merge_shards(paths)
-    backward = merge_shards(list(reversed(paths)))
-    if forward.head != backward.head or forward.events != backward.events:
+    if forward.identity() != backward:
         raise IntegrityError("non-deterministic ledger merge")
     return forward
 
@@ -503,6 +504,7 @@ def apply_policy(merged: Mapping[str, Any], projection: Projection, ledger_path:
                     and cell.claim_id is not None
                     and cell.status is CellStatus.SUCCEEDED):
                 verifier_cells_by_claim[cell.claim_id].add(cell.cell_id)
+    resolved_sca_tiers = sca_tiers if sca_tiers is not None else claim_sca_tiers(merged, package_documents)
     for claim_id, view in projection.claims.items():          # canonical claim id order
         round_index = merged.get("claim_rounds", {}).get(claim_id, 0)
         verifiers = merged["independence"].get(claim_id, [])
@@ -518,11 +520,6 @@ def apply_policy(merged: Mapping[str, Any], projection: Projection, ledger_path:
         verifier_gap = None
         if not independent and merged["verifier_gaps"].get(claim_id):
             verifier_gap = gap_from_json(merged["verifier_gaps"][claim_id][0])
-        resolved_sca_tiers = (
-            dict(sca_tiers)
-            if sca_tiers is not None
-            else claim_sca_tiers(merged, package_documents)
-        )
         claim_sca_tier = resolved_sca_tiers.get(claim_id)
         claim_rels = projection.relations.get(claim_id, ())
         effective_ind = independent
@@ -1209,6 +1206,16 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
     judge_cells = judge_cells_by_claim(projection)
     for claim_id, cells in judge_cells.items():
         claim_gaps[claim_id].extend(gap_id for cell in cells for gap_id in cell.gap_ids)
+    # Looked up per claim: a run has thousands of findings and may have far more chains than findings.
+    chains_of_claim: dict[str, set[str]] = defaultdict(set)
+    for chain_id, chain in projection.attack_chains.items():
+        if chain.decision is not None and chain.decision.status.value in ("confirmed", "qualified_supported"):
+            for component in chain.proposal.components:
+                chains_of_claim[component.claim_id].add(chain_id)
+    records_of_claim: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for record in chain_records or ():
+        for claim_id in dict.fromkeys(record.get("component_claim_ids") or record.get("step_claim_ids") or ()):
+            records_of_claim[claim_id].append(record)
     written = []
     for record in adjudications:
         state = ClaimState(record["state"])
@@ -1251,17 +1258,11 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
         decision = ship_block.decide(inputs, ship_block_settings, require_distinct_model=require_distinct_model)
         judged = projection.judge_verdicts.get(claim.claim_id, ())
         judge = finding_judge(judged)
-        active_chains = sorted({
-            chain_id
-            for chain_id, chain in projection.attack_chains.items()
-            if chain.decision is not None
-            and chain.decision.status.value in ("confirmed", "qualified_supported")
-            and claim.claim_id in (item.claim_id for item in chain.proposal.components)
-        })[:32]
+        active_chains = sorted(chains_of_claim.get(claim.claim_id, ()))
         chain_sev = resolve_finding_chain_severity(
             claim.claim_id,
             standalone_severity=inputs.technical_severity,
-            chain_records=chain_records or (),
+            chain_records=records_of_claim.get(claim.claim_id, ()),
         ) if chain_records else None
         raw_title = f"{claim.security_predicate} ({claim.weakness_cwe or 'unmapped weakness'})".strip()
         bounded_title = (raw_title[:200].rstrip() if raw_title else "security_finding (unmapped weakness)") or "security_finding"
@@ -1306,7 +1307,7 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
         body["statement_disagreement"] = statement_disagreement
         if active_chains and chain_sev is not None and chain_sev.composed_severity is not None:
             body["composed_severity"] = chain_sev.composed_severity
-            body["chain_boundary_crossings"] = [dict(item) for item in chain_sev.chain_boundary_crossings][:32]
+            body["chain_boundary_crossings"] = [dict(item) for item in chain_sev.chain_boundary_crossings]
         package = {**body, "finding_package_id": make_id("finding_package", 1, body)}
         schemas.validate("finding-package", package)
         path = Path(out_dir) / f"{package['finding_package_id']}.json"
@@ -2045,7 +2046,8 @@ def build_handoff(*, run_id: str, manifest_sha256: str, configuration_sha256: st
 def shard_records(run_root: Path, paths: Sequence[Path]) -> list[dict[str, Any]]:
     records = []
     for path in sorted(paths, key=lambda item: item.as_posix()):
-        rows = sum(1 for _ in Path(path).read_bytes().splitlines())
+        with Path(path).open("rb") as stream:
+            rows = sum(1 for _ in stream)
         records.append({"path": Path(path).resolve().relative_to(Path(run_root).resolve()).as_posix(),
                         "schema": EVENT_SCHEMA, "sha256": file_sha256(path), "rows": rows})
     return records
@@ -2053,7 +2055,7 @@ def shard_records(run_root: Path, paths: Sequence[Path]) -> list[dict[str, Any]]
 
 def write_ledger(merged: MergedLedger, projection: Projection, out_dir: Path) -> dict[str, Any]:
     ledger = Path(out_dir) / "claim-ledger.jsonl"
-    atomic_bytes(ledger, b"".join(canonical_json(event) for event in merged.events))
+    atomic_chunks(ledger, map(canonical_json, merged.events))
     projection_path = Path(out_dir) / "projection.json"
     atomic_bytes(projection_path, canonical_json(projection.to_json()))
     head = {"schema": "appsec-review/claim-ledger-head/1", "ledger_head_sha256": merged.head,

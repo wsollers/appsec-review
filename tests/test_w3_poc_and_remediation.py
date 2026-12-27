@@ -211,14 +211,16 @@ def _projected_finding(
 
 
 # ---------------------------------------------------------------------------
-# 1. DU-15: Severity-first poc_candidates ordering before any max_candidates cap
+# 1. DU-15: Severity-first poc_candidates ordering, every candidate planned
 # ---------------------------------------------------------------------------
 
 
-def test_poc_candidates_sort_severity_first_before_max_candidates_cap(tmp_path: Path) -> None:
-    cfg = load_config(REPO_ROOT / "appsec-review.toml", profile="dev", overlay="")
-    assert cfg.job("job_poc_generation").settings["max_candidates"] == "all"
-
+@pytest.mark.parametrize("max_candidates,planned", [(3, 3), ("all", 8)], ids=["integer", "all"])
+def test_poc_candidates_sort_severity_first_before_max_candidates_cap(
+    tmp_path: Path, max_candidates: int | str, planned: int
+) -> None:
+    configured = load_config(REPO_ROOT / "appsec-review.toml", profile="dev", overlay="")
+    assert configured.job("job_poc_generation").settings["max_candidates"] == "all"
     raw_entries = [
         _poc_candidate_entry("0", state="confirmed"),  # low -> after critical/high/medium
         _poc_candidate_entry("1", state="confirmed"),  # info/unknown -> last among confirmed
@@ -266,7 +268,7 @@ def test_poc_candidates_sort_severity_first_before_max_candidates_cap(tmp_path: 
         package_records={},
     )
     settings_table = copy.deepcopy(poc_support.settings_table())
-    settings_table["max_candidates"] = 3
+    settings_table["max_candidates"] = max_candidates
     fake_builds = AcceptedBuilds(
         run_root, loader=lambda _r: {"receipts": [], "language_build_handoff_sha256": "e" * 64}
     )
@@ -289,8 +291,9 @@ def test_poc_candidates_sort_severity_first_before_max_candidates_cap(tmp_path: 
         )
         out = load_unit.handler(unit_ctx)
     inputs_doc = read_bound_json(run_root, out["artifact"])
-    assert [row["candidate"]["claim_id"][6] for row in inputs_doc["planned"]] == ["f", "d", "c"]
-    assert [cid[6] for cid in inputs_doc["omitted"]] == ["2", "0", "1", "a", "b"]
+    order = ["f", "d", "c", "2", "0", "1", "a", "b"]
+    assert [row["candidate"]["claim_id"][6] for row in inputs_doc["planned"]] == order[:planned]
+    assert [cid[6] for cid in inputs_doc["omitted"]] == order[planned:]
 
 
 # ---------------------------------------------------------------------------

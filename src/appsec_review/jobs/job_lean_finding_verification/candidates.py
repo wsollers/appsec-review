@@ -514,7 +514,7 @@ def _resolve_missing_entity_locations(
     try:
         core = open_source_context_core(job_ctx.run_root, manifest_arg,
                                         limits=retrieval_limits(job_ctx))
-        for eid in wanted[:4096]:
+        for eid in wanted:
             try:
                 resp = core.find(identity=eid, limit=1)
             except Exception:  # noqa: BLE001
@@ -810,7 +810,8 @@ def _build_candidates(
     formalization_usable: bool,
     formalization_degraded_reason: str | None,
     unit_id: str,
-) -> list[CandidateFinding]:
+) -> tuple[list[CandidateFinding], list[str]]:
+    """The candidates to verify in rank order, and the claim ids an integer ``max_candidates`` leaves waiting."""
     unresolved_entities: set[str] = set()
     staged: list[dict[str, Any]] = []
 
@@ -1104,9 +1105,8 @@ def _build_candidates(
             unit_id=unit_id,
             category="capacity_cap",
         )
-        candidates = candidates[:admitted]
 
-    return candidates
+    return candidates[:admitted], [candidate.claim_id for candidate in candidates[admitted:]]
 
 
 def select_candidates_unit(
@@ -1249,7 +1249,7 @@ def select_candidates_unit(
 
     coverage_by_path = index_coverage_files(cov_doc)
     upstream_review_handoff, raw_items = _raw_candidates_from_inputs(job_ctx, unit_id=unit.unit_id)
-    candidates = _build_candidates(
+    candidates, omitted_claims = _build_candidates(
         job_ctx,
         raw_items,
         coverage_by_path,
@@ -1267,6 +1267,7 @@ def select_candidates_unit(
         "upstream_review_handoff": upstream_review_handoff,
         "upstream_formalization_summary": upstream_form_ref,
         "candidates": [cand.to_dict() for cand in candidates],
+        "omitted_claims": omitted_claims,
     }
     sel_path = unit.unit_root / "selection.json"
     atomic_json(sel_path, selection_doc)

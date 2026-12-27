@@ -496,6 +496,12 @@ def test_poc_candidates_finding_packages_and_build_handoff_remediate_and_isolate
     assert len(deduped_handoff["finding_packages"]) == 1
     assert len(col_rems) == 2
 
+    many = {**handoff, "gap_ids": [f"gap-{number:064x}" for number in range(100_001)],
+            "possible_duplicates": [[f"claim-{number:064x}", "claim-" + "f" * 64] for number in range(10_001)]}
+    kept, col_rems = verify_and_remediate_handoff_collections(many)
+    assert (len(kept["gap_ids"]), len(kept["possible_duplicates"]), col_rems) == (100_001, 10_001, [])
+    assert not SCHEMAS.errors("handoff", kept)
+
 
 def test_build_dossier_and_job_dossier_publication_remediate_missing_projection_relations(
     tmp_path: Path,

@@ -1326,8 +1326,8 @@ Before lane assembly, `packages.plan_hunt_campaign` builds a bounded attack-surf
 accepted scope, leads, functions and entry points. A tool-free planner assigns missions and
 priorities within the configured area/agent budget. Invalid, empty or unavailable plans fall
 back to deterministic rank with `hunt_plan_unavailable:<code>`. The accepted plan orders hunt
-selection in both lane manifests; `hunt_max_units` still caps packages, and unassigned/not-reached
-areas remain coverage gaps. A mission is routing context, never evidence or a retrieval grant.
+selection in both lane manifests; units outside every reached area are hunted after it, and only an
+integer `hunt_max_units` leaves units out, as waiting with a coverage gap. A mission is routing context, never evidence or a retrieval grant.
 
 1. In `packages.assemble_lead_packages` and `packages.assemble_hunt_packages`, assemble the
    same accepted scope into separate lane manifests and select each lane's packages. Operation

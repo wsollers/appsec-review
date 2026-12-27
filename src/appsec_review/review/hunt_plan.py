@@ -12,14 +12,17 @@ honest:
   double assignment is refused with feedback and, on the last turn, salvaged by assignment order and recorded;
 * an identity the brief did not list is refused with feedback and, on the last turn, dropped from the area
   (never the area itself) and recorded;
-* agent counts are clamped to the configured ``agents`` of ``settings.hunting``; areas beyond that budget or
-  its ``max_areas`` stay in the
-  plan in priority order as ``not_reached``;
+* agent counts are clamped to the configured ``agents`` of ``settings.hunting``; with an integer ``max_areas``
+  the areas beyond it (or beyond the agent budget) stay in the plan in priority order as ``not_reached``, with
+  ``"all"`` every area is reached;
+* one brief shows a bounded part of the surface. A larger surface is planned in as many briefs as it needs
+  (:func:`build_briefs`), highest priority first, one planner turn each, and merged into one plan;
 * a plan that assigns nothing, or fails validation on both turns, falls back to the rank selection with the
   named gap ``hunt_plan_unavailable:<code>``.
 
 The validated plan is a run-owned artifact beside the hunt packages; :class:`HuntSelection` turns it into the
-hunt lane's unit order and the campaign record every hunt package carries. Coverage stays derived from read
+hunt lane's unit order and the campaign record every hunt package carries. The plan orders and focuses the hunt,
+it removes nothing: a unit outside every reached area is hunted after the planned ones, in rank order. Coverage stays derived from read
 receipts and cells, never from the plan: the plan says where hunters were sent, not what they read.
 
 The brief is routing context: file paths, function names and lines, graph class names and tag ids from accepted
@@ -36,6 +39,7 @@ import re
 import subprocess
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from appsec_review.config.limits import ALL, CountLimit, limit_count
 from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded, ProviderError,
@@ -70,6 +74,8 @@ from appsec_review.review.units import (
     resolve_configured_hunt_units,
     select_hunts,
 )
+from appsec_review.runtime.work_accounting import account
+from appsec_review.runtime.work_batches import Slots, default_slots, run_batches
 
 RESULT_SCHEMA = "appsec-review/hunting-campaign-plan/1"
 BRIEF_SCHEMA = "appsec-review/hunting-campaign-brief/1"
@@ -80,6 +86,7 @@ TASK = "hunt_campaign_plan"
 FALLBACK_GAP = "hunt_plan_unavailable"
 STATUS_PLANNED, STATUS_FALLBACK, STATUS_DISABLED = "planned", "fallback", "disabled"
 AREA_REACHED, AREA_NOT_REACHED = "reached", "not_reached"
+UNPLANNED_AREA = "_unplanned"      # never a planner's area id: those start with a letter
 MAX_MISSION_CHARS = 2000
 MAX_TEXT_CHARS = 2400
 MISSION_CHARS = MAX_MISSION_CHARS
@@ -377,42 +384,159 @@ def _file_priority(
             -functions_in.get(item.path, 0), item.path)
 
 
-def build_brief(inputs: BriefInputs, bounds: BriefBounds, *, agents: int, max_areas: int,
-                hunt_max_units: int, max_mission_chars: int = MAX_MISSION_CHARS) -> Brief:
-    """The deterministic, bounded brief: a pure function of the inputs and the bounds."""
+@dataclass(frozen=True, slots=True)
+class BriefPart:
+    """The slice of the surface one of several briefs lists; the parts are disjoint in functions and entry points."""
+
+    number: int
+    count: int
+    files: tuple[FileFact, ...]
+    functions: tuple[FunctionFact, ...]
+    entry_points: tuple[EntryFact, ...]
+    first_labels: tuple[int, int, int]      # the first F, N and E number, so labels stay unique over the parts
+
+
+def _files_with_signal(inputs: BriefInputs, functions_in: Mapping[str, int],
+                       entries_in: Mapping[str, int]) -> list[FileFact]:
+    """The files a brief lists, in planning order.
+
+    A file with no signal at all (no complexity or hotspot points, no lead, no function, no entry point, no facet
+    or threat tag) is routing noise for the planner: counted, never listed.
+    """
     blind = bool(inputs.scanner_blind)
-    functions_in: Counter = Counter(item.path for item in inputs.functions)
-    entries_in: Counter = Counter(item.path for item in inputs.entry_points if item.path)
-    # A file with no signal at all (no complexity or hotspot points, no lead, no function, no entry point, no facet
-    # or threat tag) is routing noise for the planner: counted, never listed.
     with_signal = [item for item in inputs.files
                    if item.lps is not None or item.hotspot is not None or functions_in.get(item.path) or entries_in.get(item.path)
                    or (not blind and (item.admitted_leads or item.excluded_leads or item.other_leads))
                    or item.facets or item.threat_tags]
-    ordered_files = sorted(with_signal, key=lambda item: _file_priority(item, functions_in, entries_in, scanner_blind=blind))
-    listed_files = ordered_files[:bounds.max_files]
-    file_label = {item.path: f"F{number}" for number, item in enumerate(listed_files, 1)}
+    return sorted(with_signal, key=lambda item: _file_priority(item, functions_in, entries_in, scanner_blind=blind))
+
+
+def _function_priority(item: FunctionFact, *, scanner_blind: bool) -> tuple:
+    return (-item.entries, -item.sinks, 0 if scanner_blind else -item.leads, item.path, item.line, item.identity)
+
+
+def _has_leads(item: FileFact) -> bool:
+    return bool(item.admitted_leads + item.excluded_leads + item.other_leads)
+
+
+def _brief_parts(inputs: BriefInputs, bounds: BriefBounds) -> list[BriefPart]:
+    """Every file with signal, function and entry point in consecutive parts that each fit one brief."""
+    blind = bool(inputs.scanner_blind)
+    functions_of: dict[str, list[FunctionFact]] = defaultdict(list)
+    for function in sorted(inputs.functions, key=lambda item: _function_priority(item, scanner_blind=blind)):
+        functions_of[function.path].append(function)
+    entries_of: dict[str, list[EntryFact]] = defaultdict(list)
+    for entry in inputs.entry_points:
+        entries_of[entry.path or ""].append(entry)
+    parts: list[tuple[list[FileFact], list[FunctionFact], list[EntryFact]]] = []
+    files: list[FileFact] = []
+    functions: list[FunctionFact] = []
+    entries: list[EntryFact] = []
+    lead_rows = 0
+
+    def close() -> None:
+        nonlocal files, functions, entries, lead_rows
+        parts.append((files, functions, entries))
+        files, functions, entries, lead_rows = [], [], [], 0
+
+    counts = ({path: len(rows) for path, rows in functions_of.items()},
+              {path: len(rows) for path, rows in entries_of.items()})
+    for item in _files_with_signal(inputs, *counts):
+        own_functions, own_entries = functions_of.get(item.path, []), entries_of.get(item.path, [])
+        lead_row = int(not blind and _has_leads(item))
+        if files and (len(files) >= bounds.max_files or bounds.max_leads and lead_rows + lead_row > bounds.max_leads
+                      or len(functions) + len(own_functions) > bounds.max_functions
+                      or len(entries) + len(own_entries) > bounds.max_functions):
+            close()
+        while True:
+            # Only a file that is larger than a whole brief is listed again in the next one.
+            files.append(item)
+            lead_rows += lead_row
+            functions.extend(own_functions[:bounds.max_functions])
+            entries.extend(own_entries[:bounds.max_functions])
+            own_functions, own_entries = own_functions[bounds.max_functions:], own_entries[bounds.max_functions:]
+            if not own_functions and not own_entries:
+                break
+            close()
+    if files:
+        close()
+    result: list[BriefPart] = []
+    first = (1, 1, 1)
+    for number, (part_files, part_functions, part_entries) in enumerate(parts, 1):
+        result.append(BriefPart(number, len(parts), tuple(part_files), tuple(part_functions), tuple(part_entries), first))
+        first = (first[0] + len(part_files), first[1] + len(part_functions), first[2] + len(part_entries))
+    return result
+
+
+def build_briefs(inputs: BriefInputs, bounds: BriefBounds, *, agents: int, max_areas: CountLimit,
+                 hunt_max_units: CountLimit, max_mission_chars: int = MAX_MISSION_CHARS) -> tuple[Brief, ...]:
+    """The briefs that together show the planner the whole surface: one when it fits the bounds, else as many as needed.
+
+    An integer ``max_areas`` is the total of the campaign, so each of several planners is told its share.
+    """
+    options: dict[str, Any] = {"agents": agents, "hunt_max_units": hunt_max_units, "max_mission_chars": max_mission_chars}
+    whole = build_brief(inputs, bounds, max_areas=max_areas, **options)
+    parts = _brief_parts(inputs, bounds)
+    if len(parts) <= 1:
+        return (whole,)
+    share = ALL if max_areas == ALL else -(-max_areas // len(parts))
+    briefs = tuple(build_brief(inputs, bounds, max_areas=share, part=part, **options) for part in parts)
+    account("hunt_brief", (*(f"function:{item.identity}" for item in inputs.functions),
+                           *(f"entry_point:{item.identity}" for item in inputs.entry_points if item.path)),
+            done=[f"{kind}:{item.identity}" for brief in briefs
+                  for kind, listed in (("function", brief.functions), ("entry_point", brief.entry_points))
+                  for item in listed.values()])
+    return briefs
+
+
+def build_brief(inputs: BriefInputs, bounds: BriefBounds, *, agents: int, max_areas: CountLimit,
+                hunt_max_units: CountLimit, max_mission_chars: int = MAX_MISSION_CHARS,
+                part: BriefPart | None = None) -> Brief:
+    """One deterministic, bounded brief: a pure function of the inputs and the bounds.
+
+    Without ``part`` it lists the head of the surface and counts the rest as omitted; :func:`build_briefs` covers
+    all of it.
+    """
+    blind = bool(inputs.scanner_blind)
+    functions_in: Counter = Counter(item.path for item in inputs.functions)
+    entries_in: Counter = Counter(item.path for item in inputs.entry_points if item.path)
+    with_signal = _files_with_signal(inputs, functions_in, entries_in)
+    first_file, first_function, first_entry = part.first_labels if part is not None else (1, 1, 1)
+    listed_files = list(part.files) if part is not None else with_signal[:bounds.max_files]
+    file_label = {item.path: f"F{number}" for number, item in enumerate(listed_files, first_file)}
     listed_paths = set(file_label)
-    candidate_functions = sorted((item for item in inputs.functions if item.path in listed_paths),
-                                 key=lambda item: (-item.entries, -item.sinks, 0 if blind else -item.leads,
-                                                   item.path, item.line, item.identity))
+    candidate_functions = (
+        list(part.functions) if part is not None
+        else sorted((item for item in inputs.functions if item.path in listed_paths),
+                    key=lambda item: _function_priority(item, scanner_blind=blind)))
     listed_functions = sorted(candidate_functions[:bounds.max_functions],
                               key=lambda item: (item.path, item.line, item.identity))
-    function_label = {item.identity: f"N{number}" for number, item in enumerate(listed_functions, 1)}
-    listed_entries = sorted((item for item in inputs.entry_points if item.path in listed_paths),
+    function_label = {item.identity: f"N{number}" for number, item in enumerate(listed_functions, first_function)}
+    listed_entries = sorted(part.entry_points if part is not None
+                            else (item for item in inputs.entry_points if item.path in listed_paths),
                             key=lambda item: (item.path or "", item.line or 0, item.identity))[:bounds.max_functions]
-    entry_label = {item.identity: f"E{number}" for number, item in enumerate(listed_entries, 1)}
-    ranked_units = sorted(inputs.units, key=lambda item: (item.position, item.key))
-    unit_label = {item.key: f"U{number}" for number, item in enumerate(ranked_units, 1)}
+    entry_label = {item.identity: f"E{number}" for number, item in enumerate(listed_entries, first_entry)}
+    all_units = sorted(inputs.units, key=lambda item: (item.position, item.key))
+    unit_label = {item.key: f"U{number}" for number, item in enumerate(all_units, 1)}
+    ranked_units = (all_units if part is None
+                    else [item for item in all_units if not listed_paths.isdisjoint(item.paths)])
+    rank_cutoff = limit_count(hunt_max_units, len(all_units))
     lead_rows = ([] if blind else sorted(({"file": file_label[item.path], "admitted": item.admitted_leads,
                          "excluded": item.excluded_leads, "other": item.other_leads}
-                        for item in listed_files if item.admitted_leads + item.excluded_leads + item.other_leads),
+                        for item in listed_files if _has_leads(item)),
                        key=lambda row: (-row["admitted"], -row["other"], -row["excluded"], row["file"])))
     files_per_component = Counter(item.component_id for item in listed_files)
+    unplaced_entries = sum(1 for item in inputs.entry_points if item.path is None)
+    in_other_briefs = {"files": len(with_signal) - len(listed_files),
+                       "functions": len(inputs.functions) - len(listed_functions),
+                       "entry_points": len(inputs.entry_points) - len(listed_entries) - unplaced_entries,
+                       "candidate_units": len(all_units) - len(ranked_units)}
     document = {
         "schema": BRIEF_SCHEMA, "run_id": inputs.run_id, "manifest_sha256": inputs.manifest_sha256,
         "untrusted": UNTRUSTED_NOTICE,
         "budget": {"agents": agents, "max_areas": max_areas, "hunt_max_units": hunt_max_units},
+        **({"part": {"number": part.number, "of": part.count, "in_other_briefs": in_other_briefs}}
+           if part is not None else {}),
         "components": [{"component_id": component, "root": root,
                         "files": files_per_component[component]}
                        for component, root in inputs.components],
@@ -437,20 +561,25 @@ def build_brief(inputs: BriefInputs, bounds: BriefBounds, *, agents: int, max_ar
         "candidate_units": [{"id": unit_label[item.key], "rank": item.position, "score": item.score,
                              "files": [file_label[path] for path in item.paths if path in file_label],
                              "lines": [item.operation[1], item.operation[2]] if item.operation else None,
-                             "leads": item.lead_count, "hunted_by_rank": item.position <= hunt_max_units}
+                             "leads": item.lead_count, "hunted_by_rank": item.position <= rank_cutoff}
                             for item in ranked_units],
-        "omitted": {"files": len(with_signal) - len(listed_files),
+        # What no brief lists. A part omits nothing: the rest of the surface is in the other parts.
+        "omitted": {"files": 0 if part is not None else in_other_briefs["files"],
                     "files_without_signal": len(inputs.files) - len(with_signal),
-                    "functions": len(candidate_functions) - len(listed_functions)
-                    + sum(1 for item in inputs.functions if item.path not in listed_paths),
-                    "entry_points": len(inputs.entry_points) - len(listed_entries),
+                    "functions": 0 if part is not None else in_other_briefs["functions"],
+                    "entry_points": unplaced_entries + (0 if part is not None else in_other_briefs["entry_points"]),
                     "lead_density_rows": max(0, len(lead_rows) - bounds.max_leads)},
         "answer": {
             "schema": RESULT_SCHEMA,
             "rules": [
                 "Every N and E id of this brief appears in exactly one area or in unassigned with a reason.",
                 "Reference files, functions and entry points only by the F, N and E ids of this brief.",
-                f"At most {agents} concurrent agents per area and at most {max_areas} areas (up to {hunt_max_units} hunt units); priority 1 is hunted first.",
+                f"At most {agents} concurrent agents per area and "
+                + ("as many areas as the surface needs" if max_areas == ALL else f"at most {max_areas} areas")
+                + (" (every hunt unit is hunted)" if hunt_max_units == ALL else f" (up to {hunt_max_units} hunt units)")
+                + "; priority 1 is hunted first.",
+                *(["This brief is one part of the surface: plan only what it lists; the other parts are planned separately."]
+                  if part is not None else []),
                 f"weakness_classes use the closed security_predicate vocabulary; mission is at most {max_mission_chars} characters.",
             ],
             "weakness_classes": [item.value for item in SecurityPredicate],
@@ -460,7 +589,7 @@ def build_brief(inputs: BriefInputs, bounds: BriefBounds, *, agents: int, max_ar
     return Brief(document, {file_label[item.path]: item for item in listed_files},
                  {function_label[item.identity]: item for item in listed_functions},
                  {entry_label[item.identity]: item for item in listed_entries},
-                 {unit_label[item.key]: item for item in inputs.units})
+                 {unit_label[item.key]: item for item in ranked_units})
 
 
 # ---------------------------------------------------------------------------------------------- validation
@@ -626,6 +755,7 @@ def validate_plan(proposal: Any, brief: Brief, settings: HuntingSettings | None 
     budget_doc = brief.document.get("budget") if isinstance(brief.document, Mapping) else None
     raw_max_units = budget_doc.get("hunt_max_units") if isinstance(budget_doc, Mapping) else None
     hunt_max_units = raw_max_units if type(raw_max_units) is int and raw_max_units >= 0 else None
+    max_areas = effective.max_areas
     unit_budget = (
         min(len(brief.units), hunt_max_units)
         if brief.units and hunt_max_units is not None
@@ -633,10 +763,14 @@ def validate_plan(proposal: Any, brief: Brief, settings: HuntingSettings | None 
         if brief.units
         else hunt_max_units
         if hunt_max_units is not None
-        else effective.max_areas
+        else limit_count(max_areas, len(resolved))
     )
-    multi_wave = unit_budget > effective.agents
-    area_limit = min(effective.max_areas, unit_budget) if multi_wave else effective.max_areas
+    # A brief that shows a part of the surface lists only the units of that part: the campaign, not this brief,
+    # decides how many areas are reached, as it does without an area limit.
+    whole_campaign = max_areas == ALL or (isinstance(brief.document, Mapping) and "part" in brief.document)
+    multi_wave = whole_campaign or unit_budget > effective.agents
+    area_limit = (limit_count(max_areas, len(resolved)) if whole_campaign
+                  else min(max_areas, unit_budget) if multi_wave else max_areas)
     remaining = effective.agents
     final: list[dict[str, Any]] = []
     for index, area in enumerate(resolved):
@@ -650,7 +784,7 @@ def validate_plan(proposal: Any, brief: Brief, settings: HuntingSettings | None 
             remaining -= granted
         if granted != requested:
             notes.append(f"clamped: area {area['area_id']} asked for {requested} agents and receives {granted} "
-                         f"(budget {effective.agents}, max_areas {effective.max_areas})")
+                         f"(budget {effective.agents}, max_areas {max_areas})")
         final.append({
             "area_id": str(area["area_id"]), "title": _short(area["title"], 120),
             "mission": _short(area["mission"], max_mission_chars), "weakness_classes": list(area["weakness_classes"]),
@@ -713,7 +847,8 @@ def build_request(brief: Brief, *, guidance: PlannerGuidance, profile: Any, sett
         "task": TASK,
         "untrusted": UNTRUSTED_NOTICE,
         "brief": brief_doc,
-        "answer": {"schema": RESULT_SCHEMA, "agents": effective.agents, "max_areas": effective.max_areas},
+        "answer": {"schema": RESULT_SCHEMA, "agents": effective.agents,
+                   "max_areas": effective.max_areas},
         "capability_limits": {
             "max_mission_chars": effective.max_mission_chars,
             "max_text_chars": effective.max_text_chars,
@@ -1072,6 +1207,118 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
     return PlannerOutcome(document, turn)
 
 
+def run_planner_batches(briefs: Sequence[Brief], *, settings: HuntingSettings, profile: Any,
+                        infer: Callable[..., Any], guidance: PlannerGuidance, schemas: Any,
+                        cell_id: str = "hunt-planner", slots: Slots = default_slots,
+                        **options: Any) -> PlannerOutcome:
+    """One planner run per brief, merged into one campaign; a single brief is planned exactly as :func:`run_planner`.
+
+    ``slots(live, waiting)`` is asked before each further batch starts (``runtime/work_batches.py``).
+
+    A failed batch never drops its part of the surface: its files, functions and entry points are recorded as
+    unassigned, and their units are hunted after the planned areas.
+    """
+    if len(briefs) == 1:
+        return run_planner(briefs[0], settings=settings, profile=profile, infer=infer, guidance=guidance,
+                           schemas=schemas, cell_id=cell_id, **options)
+
+    def planned(number: int, brief: Brief) -> PlannerOutcome:
+        share = replace(settings, max_areas=brief.document["budget"]["max_areas"])
+        return run_planner(brief, settings=share, profile=profile, infer=infer, guidance=guidance, schemas=schemas,
+                           cell_id=f"{cell_id}-b{number:03d}", **options)
+
+    outcomes = run_batches(briefs, planned, slots=slots, name="hunt-planner")
+    return PlannerOutcome(_merge_plans(briefs, [outcome.document for outcome in outcomes], settings=settings,
+                                       profile=profile, guidance=guidance),
+                          sum(outcome.model_calls for outcome in outcomes))
+
+
+def _merge_plans(briefs: Sequence[Brief], documents: Sequence[Mapping[str, Any]], *, settings: HuntingSettings,
+                 profile: Any, guidance: PlannerGuidance) -> dict[str, Any]:
+    """One ``hunt-plan/1`` document of several planner batches, areas in batch order (highest risk first)."""
+    areas: list[dict[str, Any]] = []
+    unassigned: list[dict[str, Any]] = []
+    gaps: list[str] = []
+    notes: list[str] = []
+    attempts: list[dict[str, Any]] = []
+    batches: list[dict[str, Any]] = []
+    failed: dict[str, str] = {}
+    done: list[str] = []
+    used_ids: set[str] = set()
+    for number, (brief, document) in enumerate(zip(briefs, documents, strict=True), 1):
+        plan, tag = document["plan"], f"b{number:03d}"
+        batches.append({"number": number, "status": document["status"], "gap": document["gap"],
+                        "fingerprint": document["fingerprint"], **document["brief"]})
+        attempts.extend({"batch": number, **attempt} for attempt in document["attempts"])
+        if plan is None:
+            reason = f"planner_batch_failed:{document['gap']}"
+            for kind, listed in (("function", brief.functions), ("entry_point", brief.entry_points), ("file", brief.files)):
+                for label, item in listed.items():
+                    if kind != "file":
+                        failed[f"{kind}:{item.identity}"] = reason
+                    unassigned.append({"id": label, "identity": item.identity, "path": item.path,
+                                       "line": getattr(item, "line", None), "reason": reason})
+            continue
+        for area in plan["areas"]:
+            stem, area_id, suffix = f"{tag}-{area['area_id']}"[:48], "", 1
+            while not area_id or area_id in used_ids:
+                area_id = stem if suffix == 1 else f"{stem[:44]}-{suffix}"
+                suffix += 1
+            used_ids.add(area_id)
+            areas.append({**area, "area_id": area_id, "priority": len(areas) + 1})
+            done.extend(f"function:{item['identity']}" for item in area["functions"])
+            done.extend(f"entry_point:{item['identity']}" for item in area["entry_points"])
+        listed_kind = {**{label: "function" for label in brief.functions},
+                       **{label: "entry_point" for label in brief.entry_points}}
+        for item in plan["unassigned"]:
+            unassigned.append(dict(item))
+            if item["id"] in listed_kind:
+                done.append(f"{listed_kind[item['id']]}:{item['identity']}")
+        gaps.extend(f"{tag}: {gap}" for gap in plan["gaps"])
+        notes.extend(f"{tag}: {note}" for note in plan["notes"])
+    if settings.max_areas != ALL:
+        reached = 0
+        for area in areas:
+            if area["status"] == AREA_REACHED:
+                reached += 1
+                if reached > settings.max_areas:
+                    area.update(status=AREA_NOT_REACHED, agents=0)
+    accounting = account(
+        "hunt_plan",
+        [f"{kind}:{item.identity}" for brief in briefs
+         for kind, listed in (("function", brief.functions), ("entry_point", brief.entry_points))
+         for item in listed.values()],
+        done=done, failed=failed)
+    failed_batches = [item for item in batches if item["status"] != STATUS_PLANNED]
+    planned = len(failed_batches) < len(batches)
+    gap = None
+    if failed_batches:
+        reasons = ", ".join(f"{item['number']} ({item['gap']})" for item in failed_batches[:8])
+        more = f" and {len(failed_batches) - 8} more" if len(failed_batches) > 8 else ""
+        gap = (str(failed_batches[0]["gap"]) if not planned else
+               f"hunt_plan_incomplete: {len(failed_batches)} of {len(batches)} planner batches failed: {reasons}{more}; "
+               "their units are hunted after the planned areas")
+    plan_record = {"rule": CAMPAIGN_RULE, "areas": areas, "unassigned": unassigned, "gaps": gaps, "notes": notes}
+    fingerprint = sha256_hex({"batches": [item["fingerprint"] for item in batches], "hunting": settings.record()})
+    counts: Counter = Counter()
+    for item in batches:
+        counts.update({key: value for key, value in item["counts"].items() if key != "omitted_files_without_signal"})
+    counts["omitted_files_without_signal"] = briefs[0].counts["omitted_files_without_signal"]
+    counts["units"] = len({label for brief in briefs for label in brief.units})
+    counts["files"] = len({item.path for brief in briefs for item in brief.files.values()})
+    summary = _summary(ValidatedPlan(tuple(areas), tuple(unassigned), tuple(gaps), tuple(notes)) if planned else None)
+    return {
+        "schema": ARTIFACT_SCHEMA, "status": STATUS_PLANNED if planned else STATUS_FALLBACK,
+        "plan_id": f"plan-{sha256_hex({'fingerprint': fingerprint, 'plan': plan_record})}" if planned else None,
+        "fingerprint": fingerprint, "gap": gap, "hunting": settings.record(),
+        "brief": {"schema": BRIEF_SCHEMA, "sha256": sha256_hex([item["sha256"] for item in batches]),
+                  "counts": dict(counts), "batches": batches},
+        "guidance_bundle_sha256": guidance.bundle_sha256,
+        "model_profile": profile_record(settings.planner_profile, profile),
+        "attempts": attempts, "plan": plan_record if planned else None, "summary": summary, "accounting": accounting,
+    }
+
+
 # -------------------------------------------------------------------------------------------- selection
 
 def _site_in_unit(unit: UnitFact | Any, path: str | None, line: int | None, *, operation: Mapping[str, Any] | None,
@@ -1089,9 +1336,11 @@ class HuntSelection:
 
     A unit belongs to the reached area that holds most of its functions and entry points (ties go to the higher
     priority), else to the first area naming one of its files. Units are hunted in area priority order, then by
-    rank; ``hunt_max_units`` caps the packages after the plan. Every unit left out carries a named reason:
-    ``not_reached:<area>`` (the area is beyond the agent budget), ``unassigned`` (its members were set aside by
-    the plan), ``not_in_plan`` (nothing of it was in the brief or the plan) or ``beyond_hunt_max_units:<area>``.
+    rank. The units no reached area holds are hunted after them, in rank order and without a campaign record: the
+    plan decides the order and the focus, never what is left out. Only an integer ``hunt_max_units`` leaves a unit
+    out, with a named reason: ``not_reached:<area>`` (the area is beyond the area or agent budget), ``unassigned``
+    (its members were set aside by the plan), ``not_in_plan`` (nothing of it was in the brief or the plan) or
+    ``beyond_hunt_max_units:<area>``.
     """
 
     def __init__(self, document: Mapping[str, Any]) -> None:
@@ -1132,6 +1381,10 @@ class HuntSelection:
         self._unassigned_by_path: dict[str, list[int | None]] = defaultdict(list)
         for path, line in self.unassigned_sites:
             self._unassigned_by_path[path].append(line)
+        reached_paths = {path for aid, paths in self._paths_by_area.items()
+                         if self.areas[aid]["status"] == AREA_REACHED for path in paths}
+        self._unplanned_paths = ({path for paths in self._paths_by_area.values() for path in paths}
+                                 | set(self._unassigned_by_path)) - reached_paths
 
     def _members(self, unit: Any) -> Counter:
         found: Counter = Counter()
@@ -1199,8 +1452,11 @@ class HuntSelection:
         self,
         item: RankedUnit,
         primary_area: str,
-    ) -> list[tuple[str, RankedUnit]]:
-        """Split a multi-file fallback unit across every reached planned area represented in its paths."""
+    ) -> list[tuple[str | None, RankedUnit]]:
+        """Split a multi-file fallback unit across every reached planned area represented in its paths.
+
+        The files the plan set aside or did not reach become a part of their own, without an area.
+        """
         unit = item.unit
         if unit.operation is not None or len(unit.paths) <= 1 or not is_dataclass(unit):
             return [(primary_area, item)]
@@ -1210,7 +1466,8 @@ class HuntSelection:
             for aid in sorted(self.areas, key=lambda k: int(self.areas[k]["priority"]))
             if self.areas[aid]["status"] == AREA_REACHED and (self._paths_by_area[aid] & unit_path_set)
         ]
-        if len(reached_areas) <= 1:
+        unplanned = tuple(path for path in unit.paths if path in self._unplanned_paths)
+        if len(reached_areas) <= 1 and not unplanned:
             return [(primary_area, item)]
         if primary_area not in reached_areas:
             reached_areas.insert(0, primary_area)
@@ -1236,7 +1493,8 @@ class HuntSelection:
                     effective_paths[companion_owner].add(p)
                     claimed_any.add(p)
 
-        unclaimed_paths = [p for p in unit.paths if p not in claimed_any]
+        unplanned = tuple(path for path in unplanned if path not in claimed_any)
+        unclaimed_paths = [p for p in unit.paths if p not in claimed_any and p not in unplanned]
         sub_paths_by_area: dict[str, tuple[str, ...]] = {}
         for aid in reached_areas:
             owned = [p for p in unit.paths if p in effective_paths[aid]]
@@ -1249,11 +1507,11 @@ class HuntSelection:
             lpath = getattr(lead, "path", None)
             owner_area = next(
                 (aid for aid in reached_areas if lpath is not None and lpath in effective_paths[aid]),
-                primary_area,
+                UNPLANNED_AREA if lpath is not None and lpath in unplanned else primary_area,
             )
-            leads_by_area[owner_area].append(lead)
+            leads_by_area.setdefault(owner_area, []).append(lead)
 
-        partitions: list[tuple[str, RankedUnit]] = []
+        partitions: list[tuple[str | None, RankedUnit]] = []
         for aid in reached_areas:
             sub_paths = sub_paths_by_area[aid]
             if not sub_paths:
@@ -1266,18 +1524,22 @@ class HuntSelection:
                 leads=tuple(leads_by_area[aid]),
             )
             partitions.append((aid, RankedUnit(sub_unit, item.position, item.unit_count)))
+        if unplanned and partitions:
+            rest = replace(unit, key=f"{unit.key}@area:{UNPLANNED_AREA}", paths=unplanned,
+                           leads=tuple(leads_by_area.get(UNPLANNED_AREA, ())))
+            partitions.append((None, RankedUnit(rest, item.position, item.unit_count)))
         return partitions or [(primary_area, item)]
 
     def select(
         self,
         ranked: Iterable[RankedUnit],
-        hunt_max_units: int,
+        hunt_max_units: CountLimit,
         *,
         unit_keys: Sequence[str] = (),
         scanner_blind: bool = False,
     ) -> tuple[tuple[RankedUnit, ...], tuple[ScopeGap, ...], dict[str, str], dict[str, str]]:
-        """(hunted units in campaign order, gaps, unit_key -> area_id, unit_key -> reason)."""
-        if hunt_max_units < 0:
+        """(hunted units in campaign order, gaps, unit_key -> area_id, unit_key -> reason a unit is not hunted)."""
+        if hunt_max_units != ALL and hunt_max_units < 0:
             raise ValueError("hunt_max_units must not be negative")
         ordered = sorted(ranked, key=lambda item: item.position)
         if scanner_blind and any(
@@ -1311,15 +1573,22 @@ class HuntSelection:
         assignments = {}
         reasons = {}
         chosen: list[tuple[int, int, RankedUnit]] = []
+        leftover: list[RankedUnit] = []
         for item in ordered:
             area_id, reason = self.area_of(item.unit)
             if area_id is None:
+                leftover.append(item)
                 reasons[item.unit.key] = str(reason)
                 continue
             for part_area, part_item in self._partition_multi_area_unit(item, area_id):
+                if part_area is None:
+                    leftover.append(part_item)
+                    reasons[part_item.unit.key] = "unassigned"
+                    continue
                 chosen.append((int(self.areas[part_area]["priority"]), part_item.position, part_item))
                 assignments[part_item.unit.key] = part_area
         chosen.sort(key=lambda entry: (entry[0], entry[1]))
+        hunt_max_units = limit_count(hunt_max_units, len(chosen) + len(leftover))
         if len(chosen) <= hunt_max_units:
             selected_entries = chosen
             overflow_entries: list[tuple[int, int, RankedUnit]] = []
@@ -1343,7 +1612,10 @@ class HuntSelection:
                 key=lambda entry: (entry[0], entry[1]),
             )
             overflow_entries = rest_entries[quota_left:]
-        hunted = tuple(entry[2] for entry in selected_entries)
+        room = hunt_max_units - len(selected_entries)
+        hunted = (*(entry[2] for entry in selected_entries), *leftover[:room])
+        for item in leftover[:room]:
+            del reasons[item.unit.key]
         for _priority, _position, item in overflow_entries:
             reasons[item.unit.key] = f"beyond_hunt_max_units:{assignments.pop(item.unit.key)}"
         gaps = tuple(ScopeGap("lane_b_hunt", key, "skipped",
@@ -1383,7 +1655,7 @@ def handoff_summary(document: Mapping[str, Any]) -> dict[str, Any]:
 
 def select_units(
     ranked: Iterable[RankedUnit | ReviewUnit],
-    hunt_max_units: int,
+    hunt_max_units: CountLimit,
     *,
     selection: HuntSelection | Mapping[str, Any] | None = None,
     admitted_ids: Iterable[str] = frozenset(),
@@ -1391,7 +1663,7 @@ def select_units(
     scanner_blind: bool = False,
 ) -> tuple[tuple[RankedUnit, ...], tuple[ScopeGap, ...], dict[str, str], dict[str, str]]:
     """Select hunt units with fixed ``unit_keys`` precedence, campaign plan selection, or rank fallback."""
-    if hunt_max_units < 0:
+    if hunt_max_units != ALL and hunt_max_units < 0:
         raise ValueError("hunt_max_units must not be negative")
     items = list(ranked)
     if items and isinstance(items[0], ReviewUnit):
@@ -1506,7 +1778,7 @@ __all__ = [
     "ARTIFACT_SCHEMA", "BRIEF_SCHEMA", "CAMPAIGN_RULE", "FALLBACK_GAP", "RESULT_SCHEMA", "ROLE", "TASK",
     "Brief", "BriefInputs", "EntryFact", "FileFact", "FunctionFact", "HuntCohort", "HuntPlanInputs",
     "HuntScopeAccounting", "HuntSelection", "PlannerGuidance", "PlannerOutcome", "UnitFact", "ValidatedPlan",
-    "build_brief", "build_hunt_scope_accounting", "build_request", "disabled_document", "gather_inputs",
-    "handoff_summary", "load_planner_guidance", "run_planner", "select_units", "selection_from_document",
+    "build_brief", "build_briefs", "build_hunt_scope_accounting", "build_request", "disabled_document", "gather_inputs",
+    "handoff_summary", "load_planner_guidance", "run_planner", "run_planner_batches", "select_units", "selection_from_document",
     "validate_plan",
 ]

@@ -237,7 +237,7 @@ def test_remediation_is_confirmed_only_and_stays_assurance_labelled(seeded):
 
 @pytest.mark.parametrize("disposition", ["assessed", "capped"])
 def test_chain_projection_retains_actual_artifact_qualifications_and_identity(seeded, disposition):
-    from appsec_review.jobs.job_dossier_publication.job import _chains
+    from appsec_review.jobs.job_dossier_publication.job import _ChainRows, _chains
     from appsec_review.reporting.dossiers import build_dossier
 
     chain_id = "chain-" + "c" * 64
@@ -254,7 +254,7 @@ def test_chain_projection_retains_actual_artifact_qualifications_and_identity(se
         "chain_id": chain_id, "status": "qualified_supported", "limitations": limitations,
         "component_claim_ids": [seeded.source["finding"]["claim_id"]],
         "disposition": disposition, "artifact": artifact}]}}
-    projected = _chains(seeded.root, document, seeded.source["finding"], settings())
+    projected = _chains(seeded.root, _ChainRows(document), seeded.source["finding"], settings())
     assert projected == [{"chain_id": chain_id, "status": "qualified_supported",
                           "objective": objective, "qualifications": limitations}]
     model = build_dossier(kind="confirmed_finding", chains=projected, **seeded.source)

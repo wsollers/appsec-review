@@ -269,6 +269,11 @@ class AcceptedScope:
     def build_unit_for(self, path: str | None) -> BuildUnit | None:
         return _longest(path, self.build_units, lambda item: item.root)
 
+    def build_unit_ids_for(self, path: str | None) -> frozenset[str]:
+        """Every build unit whose root contains the path; two build units can share one root (``.``)."""
+        return frozenset() if path is None else frozenset(
+            item.build_unit_id for item in self.build_units if _under(path, item.root))
+
     def source_for(self, path: str | None) -> SourceFile | None:
         if path is None:
             return None

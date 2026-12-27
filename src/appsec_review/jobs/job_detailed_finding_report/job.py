@@ -960,9 +960,6 @@ def _render_detailed_pdf(
     if tex != render_detailed_latex(report, template_dir=template):
         raise IntegrityError("detailed finding report LaTeX rendering is not deterministic")
     assert_no_redaction_markers(tex.decode("utf-8"), artifact_name=TEX_NAME)
-    if len(tex) > settings.max_pdf_bytes:
-        raise IntegrityError("detailed finding report LaTeX exceeds max_pdf_bytes")
-
     atomic_bytes(output / TEX_NAME, tex)
     files: dict[str, Any] = {"latex": artifact_ref(root, output / TEX_NAME), "pdf": None}
     gaps: list[str] = []
@@ -977,6 +974,10 @@ def _render_detailed_pdf(
     if not settings.render_pdf:
         status = "not_rendered"
         gaps.append("detailed_finding_report_pdf_disabled_by_policy")
+    elif len(tex) > settings.max_pdf_bytes:
+        status = "render_failed"
+        gaps.append(f"detailed_finding_report_pdf_render_failed: the LaTeX has {len(tex)} bytes, "
+                    f"more than max_pdf_bytes={settings.max_pdf_bytes}; the other report formats are complete")
     else:
         status = "render_failed"
         inputs, scratch = output / "input", output / "scratch"

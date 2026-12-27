@@ -294,7 +294,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
         root, review = unit.job.run_root, document["review"]
         row = {"finding": item["finding"], "status": Status.MANUAL_VALIDATION_REQUIRED.value,
                "validation": None, "reason": "validation_candidate_bound_reached", "gap_ids": []}
-        if index >= configured.bounds.admitted(len(document["planning"]["items"])):
+        if not configured.bounds.admits(index):
             row["gap_ids"] = [f"remediation_validation:{item['finding']['claim_id']}:candidate_bound_reached"]
             return row
         if item["plan"] is None:
@@ -673,7 +673,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
 
         actionable_indices = [
             index for index, item in enumerate(items)
-            if index < configured.bounds.admitted(len(items)) and item["plan"] is not None
+            if configured.bounds.admits(index) and item["plan"] is not None
         ]
         proposal_indices = [
             index for index in actionable_indices
@@ -779,7 +779,7 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                 started = time.monotonic()
                 row = {"finding": item["finding"], "status": Status.MANUAL_VALIDATION_REQUIRED.value,
                        "validation": None, "reason": "validation_candidate_bound_reached", "gap_ids": []}
-                if index >= configured.bounds.admitted(len(items)):
+                if not configured.bounds.admits(index):
                     row["gap_ids"] = [
                         f"remediation_validation:{item['finding']['claim_id']}:candidate_bound_reached"
                     ]

@@ -100,16 +100,16 @@ All eight `copilot-*` profiles (`copilot-dev`, `copilot-dev-astra-6.2`, `copilot
 OWASP `max_turns = 8`, inference `default.max_turns = 16`, `verifier.max_turns = 6`,
 `planner.max_turns = 2`, `triage.max_turns = 1`, PoC and remediation `writer.max_turns = 6`,
 remediation `reviewer.max_turns = 2`), exploration (`exploration_enabled = true`,
-`exploration_reserve = 20`), `review_teams = 7` (`"auto"` in `copilot-dev`), `max_active_claims = 1000`, and identical
-aggregate inference-review ceilings:
+`exploration_reserve = 20`), `review_teams = 7` (`"auto"` in `copilot-dev`), `max_active_claims = 1000`, and these
+aggregate inference-review totals (`"all"` follows the queued work and never ends the stage):
 
-| Budget | Unchanged `dev` | All nine `copilot-*` profiles |
+| Budget | `dev` and `copilot-dev` | The other `copilot-*` profiles |
 | --- | --- | --- |
-| `max_input_tokens` | 480,000,000 | 10,000,000,000 |
-| `max_output_tokens` | 48,000,000 | 1,000,000,000 |
-| `max_model_turns` | 12,000 | 100,000 |
-| `max_retrieval_queries` | 40,000 | 400,000 |
-| `budget_team_packages` | 200 | `"all"` |
+| `max_input_tokens` | `"all"` | 10,000,000,000 |
+| `max_output_tokens` | `"all"` | 1,000,000,000 |
+| `max_model_turns` | `"all"` | 100,000 |
+| `max_retrieval_queries` | `"all"` | 400,000 |
+| `budget_team_packages` | 200 in `dev`, `"all"` in `copilot-dev` | `"all"` |
 | `timeout_seconds` | 0 (no cap on the total time) | 0 (no cap on the total time) |
 
 **Output limit of Opus:** Claude Opus 5.5 and 5.6 always get 32,000 output tokens per reply, whatever
@@ -174,20 +174,16 @@ substitute a model. `copilot-carbon-prod` and the three uniform comparison profi
 all these model profiles. Non-Copilot `dev` and `wsollers1-dev` retain finite package caps (`200`).
 
 In `copilot-prod`, the independent verifier and adjudication judge use `strong` (`claude-opus-5.5`); primary workers
-use `claude-sonnet-5.5`, preserving distinct-model verification. Inference-review ceilings across
-all `copilot-*` profiles are 100,000 model turns, 10,000,000,000 input tokens, 1,000,000,000 output
-tokens, 400,000 retrieval queries and 86,400 seconds. These are limits, not consumption targets.
+use `claude-sonnet-5.5`, preserving distinct-model verification. `copilot-dev` sets no total for
+the inference review. The other `copilot-*` profiles stop at 100,000 model turns, 10,000,000,000 input tokens,
+1,000,000,000 output tokens or 400,000 retrieval queries. These are limits, not consumption targets.
 
 `prod` and all nine `copilot-*` profiles set `budgets.budget_team_packages = "all"` and
-`rounds.max_active_claims = 1000`. There is no separate package-count budget, but package launches
-are bounded by claim capacity: every launched package receives at least one claim slot.
-When packages exceed 1,000, fair-share allocation across both lanes selects launches and records
-explicit cutoffs for the rest. For example, queues of 485 lead and 114 hunt packages admit all
-599 with nonzero allocations, not 100 per lane. This does not
-guarantee completion: token, turn, query, time, per-cell and concurrency safeguards remain in force,
-and exhaustion still records explicit gaps. `dev` and `wsollers1-dev` keep the 200-package ceiling
-and 500-claim cap.
-All use fair-share allocation. Existing runs retain their frozen settings; changing these profiles does not
+`rounds.max_active_claims = 1000`. There is no package-count budget; `max_active_claims` only limits how many
+claims a lane holds open at a time and refuses none. Every package of both lanes is launched, highest risk
+first. This does not guarantee completion: explicit token, turn and query totals, the per-cell limits and the
+stall clock remain in force, and what they leave out is recorded as a gap. `dev` and `wsollers1-dev` keep the
+200-package ceiling, divided between the lanes by fair share. Existing runs retain their frozen settings; changing these profiles does not
 alter historical runs.
 
 Use the dedicated login below, verify the authenticated account and enabled exact model IDs,
@@ -388,7 +384,7 @@ rejected with a message that names the key.
 | `jobs.job_remediation_planning.settings.writer`, `jobs.job_remediation_validation.settings.reviewer` | `provider`, `model`, `reasoning`, `max_input_tokens`, `max_output_tokens`, `max_queries`, `max_turns`, `timeout_seconds`, `thinking_min_output_tokens` |
 | `jobs.job_inference_security_review.settings.roles.<role>` (the role must exist in the base) | `model_profile` (plus `when` and `r3_tiebreak_enabled` on `adjudication_judge`) |
 | `jobs.job_inference_security_review.settings.red_output` | `max_result_bytes`, `max_proposals`, `max_obligations`, `max_taint_paths`, `max_path_nodes`, `max_chain_seeds`, `max_chain_steps`, `max_evidence_refs`, `max_evidence_requests`, `max_gaps`, `max_text_chars` |
-| `jobs.job_inference_security_review.settings.budgets` | `budget_team_packages` (positive integer or `"all"`), `max_model_turns`, `max_input_tokens`, `max_output_tokens`, `max_retrieval_queries`, `timeout_seconds`, `page_size` |
+| `jobs.job_inference_security_review.settings.budgets` | `budget_team_packages`, `max_model_turns`, `max_input_tokens`, `max_output_tokens`, `max_retrieval_queries` (each a positive integer or `"all"`), `timeout_seconds`, `page_size` |
 | `jobs.job_inference_security_review.settings.first_check` | `enabled`, `admit_true_but_harmless`, `admit_undecided`, `admit_not_real`, `outage_fallback_model`, `batch_size`, `model_profile`, `max_function_lines`, `max_excerpt_lines`, `max_context_lines` |
 | `jobs.job_inference_security_review.settings.lanes` | `exploration_enabled` (Boolean), `exploration_reserve` (positive integer) |
 | `jobs.job_inference_security_review.settings.teams` | `review_teams` (integer 1-64 or `"auto"`, capacity only) |
@@ -404,8 +400,7 @@ alternation (medium first for a single-slot tie). This is not exhaustive coverag
 Informational leads and unknown-severity handling do not change. The shipped base now limits
 reviews to one round (`max_rounds = 1`, `stable_rounds_required = 1`), inherited by every profile;
 the optional later-round machinery does not imply that a second round runs. The coverage settings use 7 production / 3 development concurrent
-teams and raises production active-claim capacity to 1,000 (dev stays 500), with fair launch
-cutoffs instead of zero-claim reviews. All other model, usage, and round limits are retained.
+teams; `max_active_claims` only sets how many claims a lane holds open at a time. All other model, usage, and round limits are retained.
 See the [resolved comparison and cutoff policy](inference-security-review.md#resolved-coverage-limits-and-cutoffs)
 and [effective assignments](inference-security-review.md#effective-production-assignments-and-bounds)
 for providers, models, personas, skills, pools, and residual gaps. Existing runs retain frozen

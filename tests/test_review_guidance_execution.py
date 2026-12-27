@@ -246,31 +246,6 @@ def test_production_exploration_is_scheduled_with_follow_up_rounds(prepared, pro
     assert {item["round"] for item in lane["capabilities"]} == {0, 1}
 
 
-def test_production_all_packages_keeps_the_shared_active_claim_bound(tmp_path, monkeypatch):
-    from appsec_review.jobs.job_inference_security_review import teams
-
-    settings = load_config(ROOT / "appsec-review.toml", profile="prod").job(JOB).typed_settings
-    counts = {Lane.LEAD: 485, Lane.HUNT: 114}
-    assigned = {}
-
-    def record_allocation(ctx, work, *, launch, not_launched_reason):
-        assert launch
-        assigned[work.package_id] = work.active_claim_limit
-        return teams.TeamResult(work.package_id, work.lane, work.unit_key, launched=True)
-
-    monkeypatch.setattr(teams, "run_team", record_allocation)
-    for lane, count in counts.items():
-        packages = [PackageWork(f"{lane.value}-{index:04d}", lane, "a" * 64, {}, (index, str(index)),
-                                "fixture", (), None) for index in range(count)]
-        result = run_lane(SimpleNamespace(settings=settings), lane, packages,
-                          other_lane_count=sum(counts.values()) - count,
-                          ledger_path=tmp_path / lane.value / "ledger.jsonl",
-                          stream=f"{lane.value}_review.teams", signal_dir=tmp_path / "signals")
-        assert len(result["launched"]) == count
-    assert sum(assigned.values()) == settings.rounds.max_active_claims == 1000
-    assert all(value >= 1 for value in assigned.values())
-
-
 @pytest.mark.parametrize(("old", "new"), [
     ("exploration_enabled = false", 'exploration_enabled = "true"'),
     ("exploration_reserve = 1", "exploration_reserve = false"),
@@ -350,12 +325,14 @@ def test_variant_dispatch_requires_r5_r6_confirmed_seed(prepared):
     assert known == []
 
 
-def test_round_cutoff_active_claim_limit_and_budget_are_honest(prepared):
-    ctx = prepared.context(prepared.infer, rounds=replace(prepared.settings.rounds, max_rounds=1))
-    work = replace(prepared.work("hunt", "sast_critical"), active_claim_limit=1)
-    result = run_team(ctx, work, launch=True)
-    assert len(result.claims) == 1
-    assert any(gap.reason == "max_active_claims" for gap in result.gaps)
+def test_every_claim_is_judged_whatever_the_window_and_the_batch_size(prepared):
+    ctx = prepared.context(prepared.infer, rounds=replace(prepared.settings.rounds, max_rounds=1, max_active_claims=1),
+                           lanes=replace(prepared.settings.lanes, hunt_max_claims_per_package=1))
+    result = run_team(ctx, prepared.work("hunt", "sast_critical"), launch=True)
+    assert len(result.claims) > 1
+    assert {row["decision"] for row in result.triage if row["claim_id"]} == {"admitted"}
+    assert set(result.judging) == {claim.claim_id for claim in result.claims}
+    assert not any("max_active_claims" in gap.reason or "claims per package" in gap.reason for gap in result.gaps)
     assert result.rounds[-1]["stop_reason"] == "max_rounds"
     assert any(gap.reason == "follow_up_cutoff:max_rounds" for gap in result.gaps)
     assert any(gap.reason == "cross_package_and_cross_lane_variant_seeds_unavailable" for gap in result.gaps)

@@ -340,6 +340,33 @@ def test_monitor_shows_lane_costs_growing_while_calls_finish(tmp_path: Path) -> 
     assert ": $30.00+ = " in render_report(poll_run(tmp_path))
 
 
+def test_monitor_shows_the_findings_and_pairs_for_attack_chains_while_packages_finish(tmp_path: Path) -> None:
+    log = PipelineLog(tmp_path)
+
+    def settle(lane: str, done: int, *found: tuple[str, str, list[str]], attempt: str = "attempt_0001") -> str:
+        rows = [{"claim_id": claim, "predicate": predicate, "state": "supported", "executables": executables}
+                for claim, predicate, executables in found]
+        log.write("INFERENCE_REVIEW_PACKAGE_SETTLED", run_id=tmp_path.name, job_id="job_inference_security_review",
+                  attempt_id=attempt, step_id=f"{lane}_review",
+                  details={"lane": lane, "package_id": f"p{done}", "packages_done": done, "packages_total": 9,
+                           "findings": len(rows), "new_findings": rows})
+        return next(line for line in render_report(poll_run(tmp_path)).splitlines()
+                    if line.startswith("Findings for attack chains so far"))
+
+    assert "Findings for attack chains" not in render_report(poll_run(tmp_path))
+    leak = ("leak", "info_disclosure", ["unit:game"])
+    overflow = ("overflow", "memory_corruption", ["unit:game", "unit:server"])
+    assert settle("lead", 1, leak).endswith(": 1 = 0 pairs; lead_review 1 (1 of 9 packages done)")
+    assert ": 2 = 1 pairs; lead_review 1 (1 of 9 packages done), hunt_review 1 (1 of 9 packages done)" in settle(
+        "hunt", 1, overflow)
+    # The same finding from the other lane counts once; one in an unrelated executable pairs with nothing.
+    line = settle("hunt", 2, leak, ("tool", "memory_corruption", ["unit:tool"]))
+    assert ": 3 = 1 pairs; " in line and "hunt_review 3 (2 of 9 packages done)" in line
+    # A new attempt starts its lane from the beginning.
+    assert ": 1 = 0 pairs; lead_review 1 (1 of 9 packages done), hunt_review 0 (1 of 9" in settle(
+        "hunt", 1, attempt="attempt_0002")
+
+
 def test_empty_or_partial_run_preserves_none_never_fabricates_zero(tmp_path: Path) -> None:
     empty_run = tmp_path / "run-empty"
     empty_run.mkdir()

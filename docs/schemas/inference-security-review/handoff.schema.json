@@ -275,7 +275,7 @@
           }
         }
       },
-      "maxItems": 4096,
+      "maxItems": 10000000,
       "uniqueItems": true
     },
     "finding_packages": {
@@ -296,13 +296,13 @@
           }
         }
       },
-      "maxItems": 10000,
+      "maxItems": 10000000,
       "uniqueItems": true
     },
     "remediation_intake": {
       "description": "Decision 4: confirmed finding packages only; the sole input of remediation planning.",
       "type": "array",
-      "maxItems": 10000,
+      "maxItems": 10000000,
       "uniqueItems": true,
       "items": {
         "type": "object",
@@ -341,7 +341,7 @@
     "verification_backlog": {
       "description": "Decision 4: supported finding packages, labelled unconfirmed; never remediation input.",
       "type": "array",
-      "maxItems": 10000,
+      "maxItems": 10000000,
       "uniqueItems": true,
       "items": {
         "type": "object",
@@ -551,7 +551,7 @@
           }
         }
       },
-      "maxItems": 10000,
+      "maxItems": 10000000,
       "uniqueItems": true
     },
     "gap_ids": {
@@ -559,7 +559,7 @@
       "items": {
         "$ref": "common.schema.json#/$defs/gap_id"
       },
-      "maxItems": 100000,
+      "maxItems": 10000000,
       "uniqueItems": true
     },
     "package_manifest_sha256": {
@@ -593,7 +593,7 @@
     },
     "possible_duplicates": {
       "type": "array",
-      "maxItems": 10000,
+      "maxItems": 10000000,
       "uniqueItems": true,
       "items": {
         "type": "array",
@@ -607,7 +607,7 @@
     },
     "poc_candidates": {
       "type": "array",
-      "maxItems": 10000,
+      "maxItems": 10000000,
       "uniqueItems": true,
       "items": {
         "$ref": "common.schema.json#/$defs/poc_candidate"

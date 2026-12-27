@@ -416,8 +416,8 @@ The three view bounds live next to the package bounds:
    distinct scanners, first path and operation line, then unit key. A
    missing signal is `unknown` with reason `producer_unavailable`, `no_record` or
    `feed_unavailable`, never zero; a unit without advisory leads scores a true zero for both
-   advisory signals. The top `hunt_max_units` units receive hunt
-   packages; every other unit is a `skipped` gap with reason `below_hunt_cutoff`. A hunt menu
+   advisory signals. With `hunt_max_units = "all"` every unit receives hunt packages in this
+   order; under an integer every unit beyond it is a `skipped` gap with reason `below_hunt_cutoff`. A hunt menu
    lists every lead of its unit by reported severity then identity, and embeds no source or raw
    scanner output. Menus split into numbered partitions by `hunt_menu_partition_size` and then
    by `max_package_bytes`; `next_partition` names the following partition key. Context beyond

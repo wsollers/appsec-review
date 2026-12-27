@@ -69,6 +69,9 @@ class Scope:
     def build_unit_for(self, path):
         return self.build_units[0] if self.source_for(path) else None
 
+    def build_unit_ids_for(self, path):
+        return frozenset({item.build_unit_id for item in self.build_units}) if self.source_for(path) else frozenset()
+
     def shard_sha256(self, shard):
         return shard["sha256"]
 

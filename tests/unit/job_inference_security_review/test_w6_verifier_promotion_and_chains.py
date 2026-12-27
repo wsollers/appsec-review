@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 import uuid
 
 import pytest
@@ -26,7 +26,7 @@ from appsec_review.config.inference_review import (
 )
 from appsec_review.config.run_selection import PROFILE_TAG, RunConfigurations
 from appsec_review.guidance.compose import load_registry
-from appsec_review.inference import ModelResult
+from appsec_review.inference import ModelResult, recording
 import appsec_review.inference.execution as execution_mod
 from appsec_review.jobs.job_inference_security_review import chains, teams
 from appsec_review.jobs.job_inference_security_review.job import _taxonomy, load_persona_covers
@@ -59,6 +59,7 @@ from appsec_review.review.identity import make_id
 from appsec_review.review.independence import ActorRecord
 from appsec_review.review.ledger import LedgerWriter, merge_shards, project
 from appsec_review.review.models import (
+    GapClass,
     CellRecord,
     CellStatus,
     Claim,
@@ -141,6 +142,7 @@ def _build_env(
     infer_fn: Callable[..., ModelResult],
     target_root: Path | None = None,
     same_model_verifier_with_fallback: bool = False,
+    more_findings: int = 0,
 ) -> tuple[ReviewContext, dict[str, str], tuple[Claim, ...], Path, Any, list[dict[str, Any]]]:
     run_root = root / "runs" / RUN_ID
     target = target_root if target_root is not None else (root / "target")
@@ -151,6 +153,8 @@ def _build_env(
         ("int_c", "calc_len_overflow", "src/length.cpp", SecurityPredicate.INTEGER_ERROR, "CWE-190"),
         ("corrupt_d", "write_slot_overflow", "src/slot.cpp", SecurityPredicate.MEMORY_CORRUPTION, "CWE-787"),
         ("uaf_e", "reuse_freed_ctx", "src/ctx.cpp", SecurityPredicate.USE_AFTER_FREE, "CWE-416"),
+        *((f"login_{number}", f"skip_login_{number}", f"src/login_{number}.cpp", SecurityPredicate.AUTHN_BYPASS,
+           "CWE-287") for number in range(more_findings)),
     )
     for _key, _sym, rel, _pred, _cwe in spec_rows:
         src_file = target / rel
@@ -239,7 +243,7 @@ def _build_env(
 
     compile_rows = [
         {
-            "argv_sha256": f"{idx:x}" * 64,
+            "argv_sha256": f"{idx:064x}",
             "tool_kind": "compiler",
             "tool": "clang++",
             "inputs": [{"workspace_path": rel, "sha256": hashlib.sha256(rel.encode()).hexdigest(), "mapping": "exact-workspace-path"}],
@@ -405,26 +409,25 @@ def test_copilot_prod_neon_hydrogen_profile_verifier_distinct_and_run_configurat
     assert decision_pending.status is ship_block.ShipBlockStatus.PENDING_DISTINCT_VERIFICATION
 
 
-def test_poc_generation_workers_10_and_decision_audit_256_mib_bounds(tmp_path: Path) -> None:
+def test_poc_generation_workers_10_and_decision_audit_input_bounds(tmp_path: Path) -> None:
     cfg = load_config(ROOT / "appsec-review.toml", profile="copilot-prod-neon-hydrogen", overlay="")
     poc_settings = PocGenerationSettings.from_mapping(cfg.job("job_poc_generation").settings)
     assert poc_settings.workers == 10
 
     isr = cfg.job(INFERENCE_JOB_ID).typed_settings
     assert isinstance(isr, InferenceSecurityReviewSettings)
-    assert isr.decision_audit.max_input_bytes == 268_435_456
-    assert DecisionAuditSettings().max_input_bytes == 268_435_456
+    assert isr.decision_audit.max_input_bytes == DecisionAuditSettings().max_input_bytes == 1 << 36
 
     field = "jobs.job_inference_security_review.settings.decision_audit"
     base_audit = asdict(DecisionAuditSettings())
-    accepted_512m = DecisionAuditSettings.from_mapping(
-        {**base_audit, "enabled": True, "max_input_bytes": 536_870_912},
+    largest = DecisionAuditSettings.from_mapping(
+        {**base_audit, "enabled": True, "max_input_bytes": 1 << 40},
         field,
     )
-    assert accepted_512m.max_input_bytes == 536_870_912
+    assert largest.max_input_bytes == 1 << 40
     with pytest.raises(ValueError, match="max_input_bytes must be an integer"):
         DecisionAuditSettings.from_mapping(
-            {**base_audit, "enabled": True, "max_input_bytes": 536_870_913},
+            {**base_audit, "enabled": True, "max_input_bytes": (1 << 40) + 1},
             field,
         )
 
@@ -615,7 +618,7 @@ def test_teams_promoted_for_distinct_promotes_same_model_verifier_to_fallback(tm
 def test_attack_chains_telemetry_attribution_and_parallel_compose_determinism(tmp_path: Path) -> None:
     shared_target = tmp_path / "shared_target"
 
-    def _run_flow(mode_root: Path, *, compose_workers: int) -> dict[str, Any]:
+    def _run_flow(mode_root: Path, *, slots: Any) -> dict[str, Any]:
         composer_tracker = _ConcurrencyTracker()
         holder: dict[str, Any] = {}
 
@@ -631,9 +634,11 @@ def test_attack_chains_telemetry_attribution_and_parallel_compose_determinism(tm
                     batch_rank = holder["claim_ids"].index(first_from) if first_from in holder["claim_ids"] else 0
                     time.sleep(0.02 * max(0, 4 - batch_rank))
                     candidates: list[dict[str, Any]] = []
-                    for pair in pairs[:2]:
-                        left_id = pair["from_claim_id"]
-                        right_id = pair["to_claim_id"]
+                    own = [(pair["from_claim_id"], pair["to_claim_id"]) for pair in pairs]
+                    shown = {component["claim_id"] for component in payload["components"]}
+                    of_another_batch = sorted(pair for pair in holder["global_pairs"].difference(own)
+                                              if shown.issuperset(pair))
+                    for left_id, right_id in [*own, *of_another_batch[:1]]:
                         candidates.append(
                             {
                                 "objective": f"Compose {left_id[:12]} -> {right_id[:12]}",
@@ -646,22 +651,6 @@ def test_attack_chains_telemetry_attribution_and_parallel_compose_determinism(tm
                                 ],
                                 "prerequisites": ["authenticated session"],
                                 "rationale": "Deterministic batch candidate",
-                            }
-                        )
-                    c0, c3 = holder["claim_ids"][0], holder["claim_ids"][3]
-                    if (c0, c3) in holder["global_pairs"]:
-                        candidates.append(
-                            {
-                                "objective": f"Shared cross-batch {c0[:12]} -> {c3[:12]}",
-                                "component_claim_ids": [c0, c3],
-                                "edges": [
-                                    {
-                                        "output_entity": holder["claim_entity"][c0],
-                                        "input_entity": holder["claim_entity"][c3],
-                                    }
-                                ],
-                                "prerequisites": ["shared"],
-                                "rationale": "Cross-batch duplicate check",
                             }
                         )
                     return _turn_final({"candidates": candidates, "gaps": [f"batch_note:{len(pairs)}"]})
@@ -683,7 +672,8 @@ def test_attack_chains_telemetry_attribution_and_parallel_compose_determinism(tm
             holder["claim_ids"] = [c.claim_id for c in claims_tuple]
             holder["claim_entity"] = {c.claim_id: c.affected_entities[0] for c in claims_tuple}
             predicates = {c.claim_id: c.security_predicate.value for c in claims_tuple}
-            holder["global_pairs"] = set(policy.order_pairs(sorted(predicates), predicates, []))
+            holder["global_pairs"] = set(policy.PlausiblePairs(
+                sorted(predicates), predicates, [], dict.fromkeys(predicates, (0, 0))))
             assert len(holder["global_pairs"]) >= 6
 
             attempt_root = ctx.receipts_root.parent
@@ -710,7 +700,7 @@ def test_attack_chains_telemetry_attribution_and_parallel_compose_determinism(tm
                 out_dir=unit_dir / "proposals",
                 ledger_path=compose_shard,
                 stream="attack_chains.compose_candidates",
-                max_workers=compose_workers,
+                slots=slots,
                 batch_pairs=2,
             )
             refuted = chains.challenge(
@@ -721,7 +711,7 @@ def test_attack_chains_telemetry_attribution_and_parallel_compose_determinism(tm
                 out_dir=out_dir,
                 ledger_path=refute_shard,
                 stream="attack_chains.refute_edges",
-                max_workers=compose_workers,
+                slots=slots,
             )
             verified = chains.challenge(
                 ctx,
@@ -731,7 +721,7 @@ def test_attack_chains_telemetry_attribution_and_parallel_compose_determinism(tm
                 out_dir=out_dir,
                 ledger_path=verify_shard,
                 stream="attack_chains.verify_weakest_links",
-                max_workers=compose_workers,
+                slots=slots,
             )
 
             ent0 = claims_tuple[0].affected_entities[0]
@@ -800,8 +790,8 @@ def test_attack_chains_telemetry_attribution_and_parallel_compose_determinism(tm
         finally:
             ctx.core.close()
 
-    serial = _run_flow(tmp_path / "serial", compose_workers=1)
-    parallel = _run_flow(tmp_path / "parallel", compose_workers=4)
+    serial = _run_flow(tmp_path / "serial", slots=None)
+    parallel = _run_flow(tmp_path / "parallel", slots=lambda live, waiting: 4)
 
     assert serial["composer_calls"] >= 3
     assert serial["composer_max_concurrent"] == 1
@@ -849,7 +839,7 @@ def test_single_batch_compose_runs_inline_without_thread_pool(
     def _forbid_pool(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("single-batch compose must execute inline without PublicationThreadPoolExecutor")
 
-    monkeypatch.setattr(chains, "PublicationThreadPoolExecutor", _forbid_pool)
+    monkeypatch.setattr("appsec_review.runtime.work_batches.PublicationThreadPoolExecutor", _forbid_pool)
     ctx, _ents, _claims, _shard, proj, adj = _build_env(
         tmp_path,
         infer_fn=lambda _r, *, timeout_seconds: _turn_final({"candidates": [], "gaps": []}),
@@ -867,3 +857,283 @@ def test_single_batch_compose_runs_inline_without_thread_pool(
         assert "no_meaningful_chain_candidates_proposed" in single_out["gaps"]
     finally:
         ctx.core.close()
+
+
+@pytest.mark.parametrize("max_expansions", [3, "all"])
+def test_every_eligible_pair_is_composed_or_counted_as_waiting(tmp_path: Path, max_expansions: int | str) -> None:
+    composed_pairs: list[tuple[str, str]] = []
+
+    def _record_pairs(request: Any, *, timeout_seconds: int) -> ModelResult:
+        composed_pairs.extend((pair["from_claim_id"], pair["to_claim_id"])
+                              for pair in request.task_input["input"]["admitted_pairs"])
+        return _turn_final({"candidates": [], "gaps": []})
+
+    ctx, _entities, _claims, _shard, projection, adjudications = _build_env(tmp_path, infer_fn=_record_pairs)
+    try:
+        bounds = replace(ctx.settings.attack_chains, max_expansions=max_expansions)
+        ctx.settings = replace(ctx.settings, attack_chains=bounds)
+        composed = chains.compose(ctx, projection, adjudications, out_dir=tmp_path / "proposals",
+                                  ledger_path=tmp_path / "compose.jsonl",
+                                  stream="attack_chains.compose_candidates", slots=None, batch_pairs=2)
+    finally:
+        ctx.core.close()
+
+    work, eligible = composed["work_accounting"], composed["exploration"]["eligible"]
+    assert eligible > 3 and work["total"] == eligible == work["done"] + work["waiting"]
+    assert len(composed_pairs) == len(set(composed_pairs)) == work["done"]
+    left_over = 0 if max_expansions == "all" else eligible - 3
+    assert (work["waiting"], work["complete"]) == (left_over, not left_over)
+    assert [gap for gap in composed["gaps"] if gap.startswith("attack_chain_pairs_unfinished")] == (
+        [f"attack_chain_pairs_unfinished: 0 failed and {left_over} waiting of {eligible}: "
+         f"beyond max_expansions=3 ({left_over})"] if left_over else [])
+
+
+def test_the_shipped_configuration_composes_every_pair_past_the_former_limit_of_100(tmp_path: Path) -> None:
+    composed_pairs: list[tuple[str, str]] = []
+
+    def _record_pairs(request: Any, *, timeout_seconds: int) -> ModelResult:
+        composed_pairs.extend((pair["from_claim_id"], pair["to_claim_id"])
+                              for pair in request.task_input["input"]["admitted_pairs"])
+        return _turn_final({"candidates": [], "gaps": []})
+
+    shipped = load_config(ROOT / "appsec-review.toml", profile="copilot-dev", overlay="").job(INFERENCE_JOB_ID)
+    limits = shipped.typed_settings.attack_chains
+    assert limits.max_expansions == AttackChainSettings().max_expansions == "all"
+    ctx, _entities, _claims, _shard, projection, adjudications = _build_env(
+        tmp_path, infer_fn=_record_pairs, more_findings=12)
+    try:
+        ctx.settings = replace(ctx.settings, attack_chains=replace(
+            ctx.settings.attack_chains, max_expansions=limits.max_expansions))
+        composed = chains.compose(ctx, projection, adjudications, out_dir=tmp_path / "proposals",
+                                  ledger_path=tmp_path / "compose.jsonl", stream="attack_chains.compose_candidates")
+    finally:
+        ctx.core.close()
+
+    work = composed["work_accounting"]
+    assert len(composed_pairs) == len(set(composed_pairs)) == work["done"] == work["total"] > 100
+    assert (work["failed"], work["waiting"], work["complete"]) == (0, 0, True)
+    assert composed["exploration"]["eligible"] == work["total"]
+
+
+def test_a_long_queue_of_pairs_is_worked_through_while_few_batches_exist_at_a_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # scripts/attack-chain-load.py runs the same stage with 1.6 million pairs.
+    slots, made, held = 2, 0, []
+    composed_pairs: list[tuple[str, str]] = []
+    first: list[Any] = []
+    run_cell, batches_of, record = chains._run_cell, chains._composer_batches, chains._record
+
+    def _made(*args: Any) -> Any:
+        nonlocal made
+        for batch in batches_of(*args):
+            made += 1
+            yield batch
+
+    def _answered(ctx: Any, cell: Any, *args: Any, **kwargs: Any) -> None:
+        composed_pairs.extend((pair["from_claim_id"], pair["to_claim_id"])
+                              for pair in cell.spec.task_input["admitted_pairs"])
+        if not first:
+            run_cell(ctx, cell, *args, **kwargs)
+            first.append(cell)
+        cell.record, cell.outcome = replace(first[0].record, cell_id=cell.cell_id), first[0].outcome
+
+    def _recorded(writer: Any, cell: Any) -> None:
+        held.append(made - len(held))
+        record(writer, cell)
+
+    ctx, _entities, _claims, _shard, projection, adjudications = _build_env(
+        tmp_path, infer_fn=lambda _request, *, timeout_seconds: _turn_final({"candidates": [], "gaps": []}),
+        more_findings=65)
+    monkeypatch.setattr(chains, "_composer_batches", _made)
+    monkeypatch.setattr(chains, "_run_cell", _answered)
+    monkeypatch.setattr(chains, "_record", _recorded)
+    try:
+        ctx.settings = replace(ctx.settings, attack_chains=replace(ctx.settings.attack_chains, max_expansions="all"))
+        composed = chains.compose(ctx, projection, adjudications, out_dir=tmp_path / "proposals",
+                                  ledger_path=tmp_path / "compose.jsonl", stream="attack_chains.compose_candidates",
+                                  slots=lambda _live, _waiting: slots, batch_pairs=50)
+    finally:
+        ctx.core.close()
+
+    work = composed["work_accounting"]
+    assert len(composed_pairs) == len(set(composed_pairs)) == work["done"] == work["total"] > 4000
+    assert (work["failed"], work["waiting"], work["complete"]) == (0, 0, True)
+    assert len(held) == made > 80 and max(held) <= 4 * slots + 1
+
+
+def test_the_pairs_a_full_reply_leaves_out_are_composed_again_until_none_is_left(tmp_path: Path) -> None:
+    asked: list[list[tuple[str, str]]] = []
+    entity_of: dict[str, str] = {}
+
+    def _one_candidate_at_a_time(request: Any, *, timeout_seconds: int) -> ModelResult:
+        pairs = [(pair["from_claim_id"], pair["to_claim_id"]) for pair in request.task_input["input"]["admitted_pairs"]]
+        asked.append(pairs)
+        left, right = pairs[0]
+        return _turn_final({"candidates": [{
+            "component_claim_ids": [left, right], "objective": f"{left} then {right}", "prerequisites": [],
+            "rationale": "Example",
+            "edges": [{"output_entity": entity_of[left], "input_entity": entity_of[right]}]}], "gaps": []})
+
+    ctx, _entities, claims, _shard, projection, adjudications = _build_env(tmp_path, infer_fn=_one_candidate_at_a_time)
+    entity_of.update({claim.claim_id: claim.affected_entities[0] for claim in claims})
+    try:
+        ctx.settings = replace(ctx.settings, attack_chains=replace(
+            ctx.settings.attack_chains, max_expansions="all", max_candidates_per_composition=1))
+        units = ctx.receipts_root.parent / "units"
+        composed = chains.compose(ctx, projection, adjudications, out_dir=units / "proposals",
+                                  ledger_path=units / "compose.jsonl", stream="attack_chains.compose_candidates",
+                                  slots=lambda live, waiting: 4, batch_pairs=3)
+    finally:
+        ctx.core.close()
+
+    eligible = composed["exploration"]["eligible"]
+    assert eligible > 3 and len({pairs[0] for pairs in asked}) == len(asked) == eligible
+    assert composed["accounting"]["proposed"] == eligible
+    assert composed["work_accounting"]["done"] == eligible and composed["work_accounting"]["complete"]
+
+
+def _many_findings(count: int) -> tuple[dict[str, str], dict[str, tuple[int, int]]]:
+    """The predicate and the risk of ``count`` findings, about as mixed as a review's."""
+    kinds = [item.value for item in SecurityPredicate]
+    digests = {f"claim-{digest.hex()}": digest for digest in
+               (hashlib.sha256(str(number).encode()).digest() for number in range(count))}
+    return ({cid: kinds[digest[0] % len(kinds)] for cid, digest in digests.items()},
+            {cid: (int(digest[1] % 3 > 0), digest[2] % 4) for cid, digest in digests.items()})
+
+
+def _composer_requests(predicates: Mapping[str, str], risk: Mapping[str, tuple[int, int]],
+                       hints: Sequence[Sequence[str]] = (), size: int = 25) -> list[tuple[Any, ...]]:
+    """What sets one composer request apart from the others: its name, pairs, hints and the states of its findings."""
+    pairs = policy.PlausiblePairs(risk, predicates, hints, risk)
+    ends = chains._batch_ends(pairs, len(pairs), size)
+    batches = list(chains._composer_batches(pairs, ends, [{"component_claim_ids": list(hint)} for hint in hints],
+                                            sorted(risk), pairs, 8))
+    assert [pair for batch in batches for pair in batch.own] == list(pairs)
+    assert [place for batch in batches for place in batch.places] == list(range(len(pairs)))
+    lengths = [len(batch.places) for batch in batches]
+    assert max(lengths) <= 2 * size and min(lengths[:-1]) >= (size + 1) // 2
+    assert 0.8 * size < len(pairs) / len(batches) < 1.2 * size
+    assert len({batch.identity for batch in batches}) == len(batches)
+    for hint in hints:
+        first = tuple(hint[:2])
+        assert [first in batch.own for batch in batches if batch.seed_hints
+                and list(hint) in [item["component_claim_ids"] for item in batch.seed_hints]] == [True]
+    return [(batch.identity, batch.admitted_pairs, tuple(tuple(hint["component_claim_ids"]) for hint in batch.seed_hints),
+             tuple(risk[cid] for cid in batch.component_ids)) for batch in batches]
+
+
+def test_one_changed_finding_leaves_nine_of_ten_composer_requests_as_they_were() -> None:
+    predicates, risk = _many_findings(900)
+    ordered = sorted(risk)
+    head = next(iter(policy.PlausiblePairs(risk, predicates, (), risk)))
+    before = set(_composer_requests(predicates, risk, [head]))
+    changed = next(cid for cid in ordered[len(ordered) // 3:] if cid not in head
+                   and any(policy.plausible_predicate_pair(predicates[cid], other) for other in predicates.values()))
+
+    gone = _composer_requests(predicates, {cid: place for cid, place in risk.items() if cid != changed}, [head])
+    other_state = _composer_requests(
+        predicates, {**risk, changed: (1 - risk[changed][0], risk[changed][1])}, [head])
+
+    assert len(before) > 1000
+    assert sum(request in before for request in gone) >= 0.9 * len(gone)
+    assert sum(request in before for request in other_state) >= 0.9 * len(other_state)
+
+
+@pytest.mark.parametrize("size", [1, 2, 3])
+def test_small_composer_batches_hold_every_pair_once(size: int) -> None:
+    pairs = [(str(number), str(number + 1)) for number in range(500)]
+    ends = list(chains._batch_ends(pairs, 499, size))
+    lengths = [end - start for start, end in zip([0, *ends], ends)]
+    assert ends[-1] == sum(lengths) == 499
+    assert max(lengths) <= (2 * size if size > 1 else 1) and min(lengths[:-1]) >= (size + 1) // 2
+
+
+def test_a_new_adjudication_of_the_same_findings_asks_the_composer_the_same(tmp_path: Path) -> None:
+    def _requests(attempt: int) -> list[str]:
+        asked: list[str] = []
+
+        def _keep_request(request: Any, *, timeout_seconds: int) -> ModelResult:
+            asked.append(recording.request_key(request)[0])
+            return _turn_final({"candidates": [], "gaps": []})
+
+        ctx, _entities, _claims, _shard, projection, adjudications = _build_env(
+            tmp_path / str(attempt), infer_fn=_keep_request, target_root=tmp_path / "target")
+        ids = {record["claim_id"]: make_id("adjudication", 1, {"claim_id": record["claim_id"], "attempt": attempt})
+               for record in adjudications}
+        try:
+            ctx.settings = replace(ctx.settings, attack_chains=replace(
+                ctx.settings.attack_chains, max_expansions="all"))
+            units = ctx.receipts_root.parent / "units"
+            composed = chains.compose(
+                ctx, projection, [{**record, "adjudication_id": ids[record["claim_id"]]} for record in adjudications],
+                out_dir=units / "proposals", ledger_path=units / "compose.jsonl",
+                stream="attack_chains.compose_candidates", slots=None, batch_pairs=2)
+        finally:
+            ctx.core.close()
+        assert composed["work_accounting"]["complete"]
+        return asked
+
+    first = _requests(1)
+    assert len(first) == len(set(first)) > 2 and _requests(2) == first
+
+
+def test_pairs_of_batches_that_never_start_are_waiting_wherever_the_batches_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, _entities, _claims, _shard, projection, adjudications = _build_env(
+        tmp_path, more_findings=6,
+        infer_fn=lambda _request, *, timeout_seconds: _turn_final({"candidates": [], "gaps": []}))
+    asked: list[int] = []
+    run_cell = chains._run_cell
+
+    def _budget_for_three(ctx: Any, cell: Any, *args: Any, **kwargs: Any) -> None:
+        if len(asked) == 3:
+            cell.record, _gap = teams._not_launched(cell, "job budget exhausted (max_model_turns)", GapClass.CHAIN_GAP)
+            return
+        asked.append(len(cell.spec.task_input["admitted_pairs"]))
+        run_cell(ctx, cell, *args, **kwargs)
+
+    monkeypatch.setattr(chains, "_run_cell", _budget_for_three)
+    try:
+        ctx.settings = replace(ctx.settings, attack_chains=replace(ctx.settings.attack_chains, max_expansions="all"))
+        composed = chains.compose(ctx, projection, adjudications, out_dir=tmp_path / "proposals",
+                                  ledger_path=tmp_path / "compose.jsonl", stream="attack_chains.compose_candidates",
+                                  slots=None, batch_pairs=4)
+    finally:
+        ctx.core.close()
+
+    work = composed["work_accounting"]
+    assert len(set(asked)) > 1 and work["total"] > 2 * sum(asked)
+    assert (work["done"], work["failed"], work["waiting"]) == (sum(asked), 0, work["total"] - sum(asked))
+
+
+def test_a_used_up_budget_leaves_the_remaining_pairs_waiting_by_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, _entities, _claims, _shard, projection, adjudications = _build_env(
+        tmp_path, infer_fn=lambda _request, *, timeout_seconds: _turn_final({"candidates": [], "gaps": []}))
+    launched: list[str] = []
+    run_cell = chains._run_cell
+
+    def _budget_for_one(ctx: Any, cell: Any, *args: Any, **kwargs: Any) -> None:
+        launched.append(cell.cell_id)
+        if len(launched) == 1:
+            run_cell(ctx, cell, *args, **kwargs)
+        else:
+            cell.record, _gap = teams._not_launched(cell, "job budget exhausted (max_model_turns)", GapClass.CHAIN_GAP)
+
+    monkeypatch.setattr(chains, "_run_cell", _budget_for_one)
+    try:
+        ctx.settings = replace(ctx.settings, attack_chains=replace(ctx.settings.attack_chains, max_expansions="all"))
+        composed = chains.compose(ctx, projection, adjudications, out_dir=tmp_path / "proposals",
+                                  ledger_path=tmp_path / "compose.jsonl", stream="attack_chains.compose_candidates",
+                                  slots=None, batch_pairs=1)
+    finally:
+        ctx.core.close()
+
+    work, exploration = composed["work_accounting"], composed["exploration"]
+    assert len(launched) == 2 and exploration["eligible"] > 2          # no cell for every batch that cannot start
+    assert (work["done"], work["waiting"]) == (1, exploration["eligible"] - 1) and not work["complete"]
+    assert exploration["frontier_truncated"] and exploration["remaining"] == work["waiting"]
+    assert any(gap.startswith("attack_chain_pairs_unfinished: 0 failed and") for gap in composed["gaps"])

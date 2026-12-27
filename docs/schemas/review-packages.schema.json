@@ -1921,7 +1921,24 @@
         "artifact_ids": {
           "$ref": "#/$defs/inference_identities"
         },
-        "operation": {"$ref": "#/$defs/behavior_operation"}
+        "operation": {"$ref": "#/$defs/behavior_operation"},
+        "source_windows": {
+          "description": "The source lines a hunt package shows. Together the packages of the hunted units show every line of the units' program source. Absent on packages assembled before source was assigned, and when no accepted source could be read.",
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source_id", "path", "start_line", "end_line", "function"],
+            "properties": {
+              "source_id": {"type": "string", "minLength": 1},
+              "path": {"type": "string", "minLength": 1},
+              "start_line": {"type": "integer", "minimum": 1},
+              "end_line": {"type": "integer", "minimum": 1},
+              "function": {"type": ["string", "null"]}
+            }
+          }
+        }
       }
     },
     "inference_rank": {

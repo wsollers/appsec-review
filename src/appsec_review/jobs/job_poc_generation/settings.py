@@ -251,9 +251,13 @@ class PocGenerationSettings:
                               if "execute_in_sandbox" in top else False)
         sandbox_timeout_seconds = (_int(top["sandbox_timeout_seconds"], "sandbox_timeout_seconds", low=1, high=600)
                                    if "sandbox_timeout_seconds" in top else 30)
+        try:
+            max_candidates = parse_count_limit(top["max_candidates"], "max_candidates", high=100_000)
+        except ValueError as exc:
+            raise _fail(str(exc)) from exc
         return cls(
             _bool(top["enabled"], "enabled"), _int(top["workers"], "workers", high=64),
-            parse_count_limit(top["max_candidates"], "max_candidates", high=100_000), verdicts, models, str(role["model_profile"]),
+            max_candidates, verdicts, models, str(role["model_profile"]),
             _int(retry["max_attempts"], "retry.max_attempts", high=5),
             _bool(retry["retry_on_timeout"], "retry.retry_on_timeout"),
             _bool(retry["retry_on_provider_error"], "retry.retry_on_provider_error"),

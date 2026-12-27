@@ -7,10 +7,12 @@ policy ``attack-chain-continuity/2``). Source prose, seed edges and model stance
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import asdict, dataclass, replace
+from itertools import islice
 import json
 import re
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Container, Iterable, Iterator, Mapping, Sequence
 
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.independence import ActorRecord, model_distinct
@@ -294,31 +296,101 @@ def challenge_identity(chain_id: str, kind: str, actor: ActorRecord) -> str:
     return _id("chain_challenge", {"chain_id": chain_id, "kind": kind, "actor": document(actor)})
 
 
-def order_pairs(ids: Sequence[str], predicates: Mapping[str, str],
-                hints: Sequence[Sequence[str]]) -> list[tuple[str, str]]:
-    """Ordered component pairs for the composer: seed-hint pairs, then plausibly chaining predicate pairs,
-    then the remaining lexicographic pairs. Every ordered pair of distinct ids appears exactly once."""
-    known = set(ids)
-    ordered: list[tuple[str, str]] = []
-    seen: set[tuple[str, str]] = set()
+Pair = tuple[str, str]
 
-    def add(pair: tuple[str, str]) -> None:
-        if pair[0] != pair[1] and pair[0] in known and pair[1] in known and pair not in seen:
-            seen.add(pair)
-            ordered.append(pair)
 
-    for hint in hints:
-        for pair in zip(hint, hint[1:]):
-            add(pair)
-    for left in ids:
-        successors = CHAINING_PREDICATES.get(predicates.get(left, ""), frozenset())
-        for right in ids:
-            if successors is None or predicates.get(right, "") in successors:
-                add((left, right))
-    for left in ids:
-        for right in ids:
-            add((left, right))
-    return ordered
+def plausible_pair_count(findings: Iterable[tuple[str, Iterable[str] | None]]) -> int:
+    """How many ordered pairs ``PlausiblePairs`` makes of findings given as ``(predicate, executables)``.
+
+    Two findings pair when their predicates can chain and they share an executable; ``None`` shares one with
+    everything. Counted by groups of equal findings, so thousands of findings cost a few thousand comparisons.
+    """
+    groups = Counter((predicate, None if executables is None else frozenset(executables))
+                     for predicate, executables in findings)
+    return sum(
+        count * (groups[right] - (left == right))
+        for left, count in groups.items() for right in groups
+        if plausible_predicate_pair(left[0], right[0])
+        and (left[1] is None or right[1] is None or not left[1].isdisjoint(right[1])))
+
+
+class PlausiblePairs:
+    """Every ordered pair of findings worth composing, once and highest risk first, made while it is read.
+
+    The pairs a seed hint names come first, then the pairs whose predicates can chain; both parts have the highest
+    risk first. ``risk`` holds ``(unconfirmed, severity place)`` per finding, lower for a higher risk: pairs of two
+    confirmed findings come before pairs of one, those with the higher severities first, equal ones by their ids.
+    ``related(left, right)`` tells whether evidence can join the two at all. Only the findings and the named pairs
+    are held, never the list, which has close to a million pairs for a few thousand findings.
+    """
+
+    def __init__(self, ids: Iterable[str], predicates: Mapping[str, str], hints: Iterable[Sequence[str]],
+                 risk: Mapping[str, tuple[int, int]], related: Callable[[str, str], bool] | None = None) -> None:
+        self._ids, self._predicates, self._risk, self._related = sorted(ids), predicates, risk, related
+        named = dict.fromkeys(pair for hint in hints for pair in zip(hint, hint[1:])
+                              if pair[0] != pair[1] and pair[0] in risk and pair[1] in risk and self._joined(pair))
+        #: The pairs seed hints name, with their places at the head of the order.
+        self.named: dict[Pair, int] = {pair: place for place, pair in enumerate(sorted(named, key=self._pair_risk))}
+        by_predicate: dict[str, dict[tuple[int, int], list[str]]] = {}
+        for item in self._ids:
+            by_predicate.setdefault(predicates[item], {}).setdefault(risk[item], []).append(item)
+        self._followers: dict[str, dict[tuple[int, int], list[str]]] = {}
+        for left in by_predicate:
+            groups: dict[tuple[int, int], list[str]] = {}
+            for right, members in by_predicate.items():
+                if plausible_predicate_pair(left, right):
+                    for place, items in members.items():
+                        groups.setdefault(place, []).extend(items)
+            self._followers[left] = {place: sorted(items) for place, items in groups.items()}
+        self._count: int | None = None
+
+    def _pair_risk(self, pair: Pair) -> tuple[int, int]:
+        left, right = self._risk[pair[0]], self._risk[pair[1]]
+        return left[0] + right[0], left[1] + right[1]
+
+    def _joined(self, pair: Pair) -> bool:
+        return self._related is None or self._related(*pair)
+
+    def __iter__(self) -> Iterator[Pair]:
+        yield from self.named
+        places = set(self._risk[item] for item in self._ids)
+        for unconfirmed, severity in sorted({(a[0] + b[0], a[1] + b[1]) for a in places for b in places}):
+            for left in self._ids:
+                own = self._risk[left]
+                for right in self._followers[self._predicates[left]].get((unconfirmed - own[0], severity - own[1]), ()):
+                    if left != right and (left, right) not in self.named and self._joined((left, right)):
+                        yield left, right
+
+    def __len__(self) -> int:
+        if self._count is None:
+            self._count = sum(1 for _pair in self)
+        return self._count
+
+    def __contains__(self, pair: object) -> bool:
+        if pair in self.named:
+            return True
+        return (isinstance(pair, tuple) and len(pair) == 2 and pair[0] != pair[1]
+                and pair[0] in self._risk and pair[1] in self._risk
+                and plausible_predicate_pair(self._predicates[pair[0]], self._predicates[pair[1]])
+                and self._joined(pair))
+
+    def _key(self, pair: Pair) -> tuple[Any, ...]:
+        return (0, self.named[pair]) if pair in self.named else (1, self._pair_risk(pair), pair)
+
+    def head(self, count: int) -> Container[Pair]:
+        """The first ``count`` pairs, to ask whether a pair is among them."""
+        if count >= len(self):
+            return self
+        return _Head(self, self._key(next(islice(self, count - 1, None))))
+
+
+@dataclass(frozen=True, slots=True)
+class _Head:
+    pairs: PlausiblePairs
+    last: tuple[Any, ...]
+
+    def __contains__(self, pair: object) -> bool:
+        return pair in self.pairs and self.pairs._key(pair) <= self.last  # type: ignore[arg-type]
 
 
 def derived_evidence(edge: Edge, derivation: Derivation) -> dict[Dimension, ContinuityEvidence]:

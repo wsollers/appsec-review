@@ -90,7 +90,8 @@
     },
     "files": {
       "type": "object",
-      "propertyNames": {"enum": ["gaps.jsonl", "corroborating_findings.jsonl", "unit_context.jsonl"]},
+      "propertyNames": {"enum": ["gaps.jsonl", "corroborating_findings.jsonl", "unit_context.jsonl",
+                                 "function_source.jsonl"]},
       "additionalProperties": {
         "type": "object",
         "additionalProperties": false,
@@ -239,14 +240,14 @@
       }
     },
     "source_row": {
-      "description": "A span of accepted source text. A slice row shows only the dataflow slice's lines, with elision markers, and maps each shown line to its reasons.",
+      "description": "A span of accepted source text. A slice row shows only the dataflow slice's lines, with elision markers, and maps each shown line to its reasons. A unit row is one of the source windows a hunt package is assigned.",
       "type": "object",
       "additionalProperties": false,
       "required": ["label", "ref", "role", "path", "lines", "file_sha256", "truncated", "text"],
       "properties": {
         "label": {"type": "string", "pattern": "^S[1-9][0-9]*$"},
         "ref": {"type": "string", "minLength": 1},
-        "role": {"type": "string", "pattern": "^(function|slice|cited_source|member|type:.+)$"},
+        "role": {"type": "string", "pattern": "^(function|slice|cited_source|member|unit|type:.+)$"},
         "path": {"type": "string", "minLength": 1},
         "lines": {"type": "string", "pattern": "^[1-9][0-9]*-[1-9][0-9]*$"},
         "file_sha256": {"type": "string", "pattern": "^([0-9a-f]{64})?$"},

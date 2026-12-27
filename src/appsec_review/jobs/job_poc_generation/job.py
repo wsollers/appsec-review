@@ -62,6 +62,7 @@ from appsec_review.review.packages import load_unit_context, merge_unit_context
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.capacity import CapacityExecutor, model_slots
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
+from appsec_review.runtime.work_accounting import account, unfinished_gap
 from appsec_review.storage import atomic_json, canonical_json
 
 from . import buildcheck, inputs as review_inputs, sandbox
@@ -563,7 +564,14 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
         if bound_review is None or bound_review[1] != document["upstream"]["review_job_handoff"]:
             raise IntegrityError("accepted review changed during PoC production")
         rows = read_bound_json(run_root, unit.output("package.files")["artifact"])["entries"]
+        written = read_bound_json(run_root, unit.output("write.poc_writer")["artifact"])["entries"]
         candidates = [rows[item["candidate"]["claim_id"]] for item in document["planned"]]
+        unwritten = {claim: "the writer produced no usable answer" for claim, entry in written.items()
+                     if entry["outcome"] not in ("answered", "declined")}
+        work = account("poc_candidates",
+                       [*(item["candidate"]["claim_id"] for item in document["planned"]), *document["omitted"]],
+                       done=[claim for claim in rows if claim not in unwritten], failed=unwritten,
+                       waiting={claim: GAP_CANDIDATE_BOUND for claim in document["omitted"]})
         counts: dict[str, int] = {status: 0 for status in STATUSES}
         for row in candidates:
             counts[row["status"]] += 1
@@ -574,13 +582,16 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
                             f"(see candidate gaps): {row['gaps'][0]}"[:300])
             elif row["status"] in GAP_STATUSES:
                 gaps.append(f"{row['claim_id']}: {row['status']}: {row['reason']}"[:300])
+        unfinished = unfinished_gap(work)
+        if unfinished is not None:
+            gaps.append(unfinished)
         summary = {
             "schema": POC_GENERATION_SCHEMA, "run_id": document["run_id"], "upstream": document["upstream"],
             **nonexecution_assurance(),
             "execution_policy": "nothing is linked into an executable and nothing is run",
             "settings_sha256": settings.settings_sha256(),
             "counts": {"candidates": len(candidates), "omitted": len(document["omitted"]), "by_status": counts},
-            "candidates": candidates, "omitted_claims": document["omitted"], "gaps": gaps}
+            "candidates": candidates, "omitted_claims": document["omitted"], "work_accounting": work, "gaps": gaps}
         errors = SchemaSet(services.repo(unit) / SCHEMA_ROOT).errors("poc-generation", summary)
         if errors:
             raise IntegrityError(f"PoC summary does not satisfy its schema: {'; '.join(errors[:3])}")
@@ -613,7 +624,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
         Unit("compile.build_check", compile_step, ("plan.briefs", "validate.policy")),
         Unit("package.files", package, ("load.verify_inputs", "plan.briefs", "write.poc_writer", "validate.policy",
                                          "compile.build_check")),
-        Unit("publish.publish_handoff", publish, ("load.verify_inputs", "package.files")),
+        Unit("publish.publish_handoff", publish, ("load.verify_inputs", "write.poc_writer", "package.files")),
     )
     implementation = None
     return Job(

@@ -52,6 +52,7 @@ from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import iter_instance_gaps
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.runtime.job import JobContext
+from appsec_review.runtime.work_accounting import account, unfinished_gap
 from appsec_review.storage import atomic_json
 
 from .candidates import CandidateFinding, run_relative_ref, select_candidates_unit
@@ -117,16 +118,10 @@ def _resolve_settings(job_ctx: JobContext) -> LeanFindingVerificationSettings:
 
 def _collect_recorded_gaps(job_ctx: JobContext, extra_gaps: list[str] | tuple[str, ...] = ()) -> list[str]:
     job_ctx.close_gap_streams()
-    collected: list[str] = []
-    for gap_obj in iter_instance_gaps(job_ctx.attempt_root):
-        msg = str(getattr(gap_obj, "reason", None) or getattr(gap_obj, "message", "")).strip()[:512]
-        if msg and msg not in collected:
-            collected.append(msg)
-    for raw_g in extra_gaps:
-        msg = str(raw_g).strip()[:512]
-        if msg and msg not in collected:
-            collected.append(msg)
-    return collected[:256]
+    messages = [str(getattr(gap, "reason", None) or getattr(gap, "message", ""))
+                for gap in iter_instance_gaps(job_ctx.attempt_root)]
+    messages += map(str, extra_gaps)
+    return [message for message in dict.fromkeys(text.strip()[:512] for text in messages) if message]
 
 
 def _build_and_write_summary(
@@ -140,6 +135,7 @@ def _build_and_write_summary(
     modeled_candidates_count: int,
     items: list[dict[str, Any]],
     gaps: list[str],
+    work: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     run_root = Path(job_ctx.run_root).resolve()
     corroborated = sum(
@@ -192,8 +188,9 @@ def _build_and_write_summary(
             "witnesses_count": witnesses,
             "gaps_count": len(gaps),
         },
-        "items": items[:10000],
-        "gaps": [str(g)[:512] for g in gaps[:256]],
+        "items": items,
+        "gaps": [str(g)[:512] for g in gaps],
+        **({"work_accounting": dict(work)} if work is not None else {}),
     }
     errors = validate_lean_document(
         "lean-finding-verification-summary.schema.json",
@@ -386,6 +383,19 @@ def build_job(
                 for g in u_out.get("gaps") or ():
                     if isinstance(g, str) and g not in unit_level_gaps:
                         unit_level_gaps.append(g)
+        selected = [str(item["claim_id"]) for item in sel_doc.get("candidates") or ()]
+        omitted = [str(claim) for claim in sel_doc.get("omitted_claims") or ()]
+        answered = {str(item["claim_id"]) for item in items}
+        work = account(
+            "lean_candidates",
+            [*selected, *omitted],
+            done=answered,
+            failed={claim: "no verification result" for claim in selected if claim not in answered},
+            waiting={claim: "max_candidates" for claim in omitted},
+        )
+        unfinished = unfinished_gap(work)
+        if unfinished is not None:
+            unit_level_gaps.append(unfinished)
         all_gaps = _collect_recorded_gaps(job_ctx, unit_level_gaps)
 
         formalization_status = str(
@@ -421,6 +431,7 @@ def build_job(
             modeled_candidates_count=modeled_count,
             items=items,
             gaps=all_gaps,
+            work=work,
         )
         return {
             "schema": LEAN_FINDING_VERIFICATION_JOB_SCHEMA,

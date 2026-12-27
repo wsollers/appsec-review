@@ -26,8 +26,7 @@ from tests.unit.review_decision_audit_wiring.helpers import HASH, verified_docum
 
 ROOT = Path(__file__).resolve().parents[3]
 SCHEMAS = ROOT / "docs" / "schemas" / "final-report"
-ADMITTED_CHAINS = json.loads((SCHEMAS / "common.schema.json").read_text())[
-    "$defs"]["attachments"]["properties"]["attack_chains"]["maxItems"]
+MANY_CHAINS = 11_000  # past the former ceilings of 10,000 chains and 10,076 named gaps
 
 
 def _report(verified):
@@ -60,7 +59,7 @@ def test_absent_certified_reachability_is_unknown_not_a_measured_zero(tmp_path, 
     assert ">None<" not in html
 
 
-@pytest.mark.parametrize("chain_count", [245, 1001, ADMITTED_CHAINS])
+@pytest.mark.parametrize("chain_count", [245, 1001, MANY_CHAINS])
 def test_every_admitted_active_chain_and_severity_gap_remains_representable(chain_count):
     verified = verified_document()
     members = [row["claim_id"] for row in verified["packages"]]

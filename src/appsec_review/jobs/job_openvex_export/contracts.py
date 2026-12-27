@@ -42,9 +42,9 @@ VALIDATION_PROFILE = "appsec-review/openvex-export-validation/1"
 METRICS_SCHEMA = "appsec-review/openvex-metrics/1"
 MAX_JSON_DEPTH = 32
 DEFAULT_PACKAGES = 100000
-DEFAULT_BINDINGS = 300000
-DEFAULT_DOCUMENT_BYTES = 33554432
-DEFAULT_MANIFEST_BYTES = 134217728
+DEFAULT_BINDINGS = 3000000
+DEFAULT_DOCUMENT_BYTES = 536870912
+DEFAULT_MANIFEST_BYTES = 1073741824
 DEFAULT_ACTION_BYTES = 8192
 DEFAULT_IDENTIFIER_BYTES = 2048
 DEFAULT_TIMEOUT_SECONDS = TimeoutSettings().long_tool_seconds
@@ -768,11 +768,11 @@ SCHEMA_SHA256: Mapping[str, str] = MappingProxyType({
     "common.schema.json": "060ac005dd0c3355a501bed53d83e30343c90e06b914a56a4d83c2d4fcae0f57",
     "manifest.schema.json": "d3dee03c80e79a632d57095e6e7550abcf884d54217b27dd3af1de872f73f1f9",
     "result.schema.json": "b5321b7f4e736e55149ca3fce67b073c460e1f3473fc9b45eb40c0db0ace018a",
-    "../final-report/common.schema.json": "5a81b5d22f8b55c5261e9b00b683f313a66e30f4263412815c2e22c70129add5",
+    "../final-report/common.schema.json": "760e72f05394555b87096aab72311eb30a29f2783421b02798a869cfff077211",
     "../final-report/final-publication-gate.schema.json":
-        "14b45f53dbde7265573137bbe1b458e167f9e298953c67a4510475e9241af252",
+        "9b0f659636a27b9ddc0e9a1e3e4d8370e685d0acb3d1aa8a44ed302e7b9dc9d0",
     "../final-report/final-report.schema.json":
-        "1b1bf3fcc75285dec35691899fe37134005c37698833a5786f559250f12331a2",
+        "85f71d5194017c5b4dd9f7b0b26057443421f814eececdd8a72d0cb508fe1dc3",
     "upstream/openvex-v0.2.0.schema.json": UPSTREAM_SCHEMA_SHA256,
 })
 VALIDATION_PROFILE_SHA256 = domain_sha256("openvex-validation-profile/1", {

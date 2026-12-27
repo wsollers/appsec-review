@@ -50,6 +50,7 @@ import re
 import sqlite3
 from typing import Any
 
+from appsec_review.config.limits import ALL
 from appsec_review.interchange import ProducerStatus
 from appsec_review.review.adjudication import classify_blue_claim
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
@@ -1511,9 +1512,9 @@ def model_calls(run: RunData) -> dict[str, Any]:
             budget = {"path": run.rel(budget_path), "exhausted": _string(state.get("exhausted")),
                       "usage": {name: int(state.get(name) or 0) for name in
                                 ("model_turns", "input_tokens", "output_tokens", "retrieval_queries")},
-                      "limits": {name: int(limits[name]) for name in
+                      "limits": {name: limits[name] for name in
                                  ("max_model_turns", "max_input_tokens", "max_output_tokens", "max_retrieval_queries")
-                                 if isinstance(limits.get(name), int)},
+                                 if type(limits.get(name)) is int or limits.get(name) == ALL},
                       "team_packages": {str(k): int(v) for k, v in sorted((state.get("team_packages") or {}).items())}}
     return {"receipts": receipts, "by_job": dict(sorted(by_job.items())), "review_budget": budget}
 

@@ -382,7 +382,7 @@
                 "limits": {
                   "type": "object",
                   "additionalProperties": {
-                    "type": "integer"
+                    "anyOf": [{"type": "integer"}, {"const": "all"}]
                   }
                 },
                 "team_packages": {

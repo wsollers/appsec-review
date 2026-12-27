@@ -108,7 +108,7 @@ def test_invalid_context_limit_fails():
 def test_candidate_threat_cap_counts_omitted_questions_not_findings():
     joined, gaps = project(model_documents(threat_count=3), limit=1)
     assert len(next(iter(joined.values()))[0]["threat_ids"]) == 1
-    assert any("2 candidate threat references omitted" in gap.reason for gap in gaps)
+    assert any("of 3 candidate threat references shown" in gap.reason for gap in gaps)
 
 
 def test_context_union_is_bounded_across_original_anchors():
@@ -116,7 +116,7 @@ def test_context_union_is_bounded_across_original_anchors():
     joined, gaps = project_model(*model_documents(2, split_anchors=True), run_id="fixture", snapshot=SNAPSHOT,
                                 operations=operations, resolve=lambda _: True, limit=1)
     assert len(next(iter(joined.values()))) == 1
-    assert any("1 generated contexts omitted" in gap.reason for gap in gaps)
+    assert any("generated contexts shown" in gap.reason for gap in gaps)
 
 
 def test_generated_unknowns_remain_explicit_coverage_limits():

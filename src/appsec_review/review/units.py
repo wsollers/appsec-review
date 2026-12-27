@@ -26,6 +26,7 @@ from dataclasses import dataclass, replace
 import math
 from typing import Any
 
+from appsec_review.config.limits import ALL, CountLimit, limit_count
 from appsec_review.retrieval.model import LogicalIdentity
 from appsec_review.jobs.job_review_prioritization.composite import COMPOSITE_SCORE_IDENTITY
 from appsec_review.review.dispositions import FIRST_PARTY
@@ -657,18 +658,19 @@ def resolve_configured_hunt_units(
 
 def select_hunts(
     ranked: Iterable[RankedUnit | ReviewUnit],
-    hunt_max_units: int,
+    hunt_max_units: CountLimit,
     *,
     admitted_ids: Iterable[str] = frozenset(),
     lead_hints: Any = None,
     scanner_blind: bool = False,
     unit_keys: Sequence[str] = (),
 ) -> Any:
-    """Top units by rank receive hunt packages unless ``unit_keys`` fixes an explicit human-scoped batch."""
+    """Every unit, or the top ``hunt_max_units`` by rank, unless ``unit_keys`` fixes an explicit human-scoped batch."""
     del admitted_ids, lead_hints
-    if hunt_max_units < 0:
+    if hunt_max_units != ALL and hunt_max_units < 0:
         raise ValueError("hunt_max_units must not be negative")
     items = list(ranked)
+    hunt_max_units = limit_count(hunt_max_units, len(items))
     if items and isinstance(items[0], ReviewUnit):
         review_units: list[ReviewUnit] = items  # type: ignore[assignment]
         if unit_keys:

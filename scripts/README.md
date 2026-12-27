@@ -133,6 +133,12 @@ a run that is still in its lanes (cells of an unsealed lane appear as `unattribu
 `data/verification/cell-outcomes.json` and `.txt` only with `--write`. Its numbers describe the run's spend,
 never the target (T-5028).
 
+`scripts/attack-chain-load.py --findings 2462 --work-dir test/tmp/<new-name> [--slots 8] [--batch-pairs 25]
+[--chain-every N] [--stub-cells]` works an attack chain queue of that many findings through the real stage with a stub
+in place of the model and prints one JSON line per step: pairs, batches, seconds, peak memory and files written. It
+makes no model call. `--chain-every N` lets every Nth batch answer with a chain; `--stub-cells` leaves out receipts,
+budget and event log, which makes millions of pairs practical.
+
 `scripts/live-run-report.py --run-id <run-id> [--runs-root <dir>] [--host 127.0.0.1] [--port 8765] [--top-n 10] [--refresh-seconds 300] [--export-html <path>]` serves a read-only nested dossier-style HTML web page for an active or completed review run over stdlib HTTP with an automatic 5-minute (`300` s) browser refresh, or writes a single HTML snapshot with `--export-html`. It displays dispatch status, nested wave and job progress, summary stats (`# findings` and wall/model performance metrics), and the top `N` ranked findings, rendering a slanted diagonal `N/A` watermark when `# findings` is `0`. It reads run artifacts strictly read-only and refuses `--export-html` paths inside the run directory.
 
 ## CodeQL

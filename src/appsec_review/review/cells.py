@@ -2600,6 +2600,10 @@ def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCa
     for key in ("file", "count", "next_offset"):
         if key in response:
             bounded[key] = response[key]
+    if "file" in response and not withheld and len(bounded["results"]) < (raw_count or 0):
+        # The page was cut to the byte cap: the next one starts at the first row left out, not after the page. A
+        # single row over the cap is named as the oversized item and passed over.
+        bounded["next_offset"] = int(response["offset"]) + max(1, len(bounded["results"]))
     call.update(status="timeout" if response.get("status") == "timeout" else "executed",
                 duration_ms=response.get("duration_ms"), gaps_truncated=bounded["gaps_truncated"],
                 oversized_item=bounded.get("oversized_item"), narrowing_hint_emitted="narrowing_hint" in bounded,
@@ -2680,7 +2684,8 @@ def _expand(spec: CellSpec, attempt: _Attempt, capability: CellCapability, core:
         if page is None:
             raise LookupError("the package has no such file")
         return {"results": page["rows"], "coverage_gaps": [], "truncated": page["next_offset"] is not None,
-                "file": page["file"], "count": page["count"], "next_offset": page["next_offset"]}, []
+                "file": page["file"], "count": page["count"], "offset": page["offset"],
+                "next_offset": page["next_offset"]}, []
     ref = str(parameters["ref"])
     results: list[dict[str, Any]] = []
     gaps: list[str] = []

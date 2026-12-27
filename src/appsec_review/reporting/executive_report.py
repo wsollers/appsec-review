@@ -58,6 +58,7 @@ RENDERER = "appsec-review/executive-report/1"
 TITLE = "Application security review"
 SUBTITLE = "Technical report"
 NOT_CLEAN = "This is a limit of the review, never evidence that the target is clean."
+MAX_PRINTED_GAP_IDS = 10_000
 POLICY_STATEMENT = (
     "Generated proof-of-concept code and regression tests were compiled only and never executed. "
     "Compilation is not runtime proof; a failed or missing PoC does not contradict a finding, "
@@ -712,7 +713,10 @@ def _coverage_blocks(report: Mapping[str, Any], dossiers: Sequence[BoundDossier]
         if row["limitation_id"] == "compile_only_nonexecution" else row["statement"]))
               for row in report["limitations"]
               if row["kind"] == "notice"]
-    items.append(Para("Recorded gap identifiers: " + (", ".join(report.get("gap_ids") or ()) or "none")))
+    gap_ids = list(report.get("gap_ids") or ())
+    items.append(Para("Recorded gap identifiers: " + (", ".join(gap_ids[:MAX_PRINTED_GAP_IDS]) or "none") + (
+        f" (the first {MAX_PRINTED_GAP_IDS} of {len(gap_ids)}; all of them are in final-report.json)"
+        if len(gap_ids) > MAX_PRINTED_GAP_IDS else "")))
     items.append(Para(f"{sum(row.document is not None for row in dossiers)} of {len(dossiers)} "
                       "gate-certified dossier documents verified against the gate's hashes and were read."))
     items += [Para(row.gap) for row in dossiers if row.gap]

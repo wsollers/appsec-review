@@ -1,6 +1,7 @@
 """Wave-4 Stream 1 unit regressions: M2-12, M2-14, M2-15, and M2-10."""
 from __future__ import annotations
 
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -183,16 +184,29 @@ def test_m2_12_poc_candidate_schema_and_source_defaults_accept_unresolved(tmp_pa
     adj_rec = stages.adjudication_json(adjudicate(claim, rels, verifier_independent=True, scope_entities={sym}))
     findings_dir = tmp_path / "findings"
     findings_dir.mkdir()
+    verification = {"independence": {claim.claim_id: [{"independent": True, "provider_distinct": True, "verifier_model_distinct": True, "review_id": "review-" + "4" * 64}]}}
     findings = stages.finding_packages(
         proj,
         [adj_rec],
-        {"independence": {claim.claim_id: [{"independent": True, "provider_distinct": True, "verifier_model_distinct": True, "review_id": "review-" + "4" * 64}]}},
+        verification,
         [],
         manifest_sha256="a" * 64,
         out_dir=findings_dir,
         schemas=SCHEMAS,
     )
     assert len(findings) == 1 and findings[0]["judge_verdict"] == "unresolved"
+
+    status = SimpleNamespace(status=SimpleNamespace(value="confirmed"))
+    chains_of_claim = {f"chain-{number:064x}": SimpleNamespace(
+        decision=status, proposal=SimpleNamespace(components=(SimpleNamespace(claim_id=claim.claim_id),)))
+        for number in range(40)}
+    chained_dir = tmp_path / "chained"
+    chained_dir.mkdir()
+    (chained,) = stages.finding_packages(
+        replace(proj, attack_chains=chains_of_claim), [adj_rec], verification, [],
+        manifest_sha256="a" * 64, out_dir=chained_dir, schemas=SCHEMAS)
+    listed = json.loads((chained_dir / chained["file"]).read_text(encoding="utf-8"))["attack_chains"]
+    assert listed == sorted(chains_of_claim)
 
     cands = stages.poc_candidates(
         findings,

@@ -359,11 +359,12 @@ def _club_finding_projection(
     return {k: raw_proj[k] for k in FINDING_PROJECTION_KEYS}
 
 
-@pytest.mark.parametrize("max_candidates", [1, 2], ids=["cap-1", "cap-2"])
+@pytest.mark.parametrize("max_candidates,planned", [(1, 1), (2, 2), ("all", 6)], ids=["cap-1", "cap-2", "all"])
 def test_end_to_end_standard_and_promoted_club_projections_order_critical_to_unrated(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    max_candidates: int,
+    max_candidates: int | str,
+    planned: int,
 ) -> None:
     """RMP-01 end-to-end: real project_finding + promoted Club findings prove critical > high > chain > medium > low > unrated."""
     from appsec_review.jobs.job_inference_security_review import independent_club_bridge
@@ -538,16 +539,16 @@ def test_end_to_end_standard_and_promoted_club_projections_order_critical_to_unr
         False, False, True, False, False, False,
     ]
     assert [item["selected"] for item in ranking["items"]] == [
-        idx < max_candidates for idx in range(len(expected_order))
+        idx < planned for idx in range(len(expected_order))
     ]
 
     summary = read_bound_json(env.root, result["outputs"]["acceptance.publish_handoff"]["artifact"])
     assert [row["finding"]["finding_package_id"] for row in summary["items"]] == expected_order
     assert [row["status"] for row in summary["items"]] == [
-        "proposal_generated" if idx < max_candidates else "capped"
+        "proposal_generated" if idx < planned else "capped"
         for idx in range(len(expected_order))
     ]
-    assert len(writer.requests) == max_candidates
+    assert len(writer.requests) == planned
 
 
 def test_plural_scores_remediation_priority_and_state_ordering() -> None:

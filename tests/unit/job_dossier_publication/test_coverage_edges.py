@@ -484,7 +484,7 @@ def test_inputs_error_branches_and_validation_chain_audit_paths(tmp_path: Path, 
     assert rem_rows == []
     rem_rows_match = dossier_job._remediation(env.root, doc_silent, env.binding["finding_package_id"], cfg)
     assert len(rem_rows_match) == 2
-    chain_rows = dossier_job._chains(env.root, doc_silent, env.source["finding"], cfg)
+    chain_rows = dossier_job._chains(env.root, dossier_job._ChainRows(doc_silent), env.source["finding"], cfg)
     assert len(chain_rows) == 1 and chain_rows[0]["chain_id"] == "ch-match"
 
     # Non-confirmed finding rejected when remediation producer references it
@@ -607,16 +607,16 @@ def test_dossier_settings_supports_large_projection_artifacts() -> None:
 
     cfg = load_config(ROOT / "appsec-review.toml")
     parsed = DossierPublicationSettings.from_mapping(cfg.job(JOB_ID).settings)
-    assert parsed.max_artifact_bytes == 134_217_728
+    assert parsed.max_artifact_bytes == 68_719_476_736
     upper = DossierPublicationSettings.from_mapping({
         **cfg.job(JOB_ID).settings,
-        "max_artifact_bytes": 268_435_456,
+        "max_artifact_bytes": 1 << 40,
     })
-    assert upper.max_artifact_bytes == 268_435_456
+    assert upper.max_artifact_bytes == 1 << 40
     with pytest.raises(ValueError, match="max_artifact_bytes"):
         DossierPublicationSettings.from_mapping({
             **cfg.job(JOB_ID).settings,
-            "max_artifact_bytes": 268_435_457,
+            "max_artifact_bytes": (1 << 40) + 1,
         })
 
 

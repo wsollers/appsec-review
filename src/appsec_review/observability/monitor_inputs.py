@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 from typing import Any, Mapping, Sequence
@@ -52,7 +53,8 @@ def read_bytes(root: Path, relative: str, *, limit: int = MAX_JSON_BYTES,
     if resolved_root not in path.resolve().parents:
         raise ValueError("run artifact escapes root")
     with path.open("rb") as stream:
-        data = stream.read(limit + 1)
+        # Asking for the whole allowance would reserve that much memory whatever the file holds.
+        data = stream.read(min(limit, max(MAX_JSON_BYTES, os.fstat(stream.fileno()).st_size)) + 1)
     if len(data) > limit:
         raise ValueError("run artifact exceeds read bound")
     if expected_size is not None and (type(expected_size) is not int or len(data) != expected_size):

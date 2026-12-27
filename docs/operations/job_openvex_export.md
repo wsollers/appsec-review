@@ -291,7 +291,7 @@ See the [handler](../../src/appsec_review/jobs/job_openvex_export/job.py),
    `max_total_input_bytes` settings remain in frozen configurations, but do not reject larger
    upstream `Artifact` files; hash-only inventory checks stream bytes rather than holding whole
    artifacts in memory. AAA-scale package and binding ceilings (`max_packages = 100000`,
-   `max_bindings = 300000`), deadlines, and output-size limits still apply without silently
+   `max_bindings = 3000000`), deadlines, and output-size limits still apply without silently
    skipping packages to make the export fit.
 3. Verify and copy the pinned offline schema resources, upstream lock and license into this
    attempt, writing `openvex_verified_inputs` under

@@ -367,7 +367,7 @@ def test_lane_dispatch_and_shared_reservations_follow_profile(tmp_path, monkeypa
 # ------------------------------------------------------------------------------------------------ triage
 
 
-def test_hunt_triage_orders_by_direct_support_then_claim_id_and_caps(prepared) -> None:
+def test_hunt_triage_orders_by_direct_support_then_claim_id_and_admits_every_claim(prepared) -> None:
     def quick_verifier(request, *, timeout_seconds):
         if request.role == "blue_team_refuter":
             return ScriptedInfer._final({"stance": "unresolved", "why": NARRATIVES["blue-guard"]})
@@ -387,23 +387,21 @@ def test_hunt_triage_orders_by_direct_support_then_claim_id_and_caps(prepared) -
     result = run_team(ctx, prepared.work("hunt", "sast_critical"), launch=True)
     decisions = [item for item in result.triage if item["decision"] != "rejected"]
     admitted = [item for item in decisions if item["decision"] == "admitted"]
-    over = [item for item in decisions if item["decision"] == "over_cap"]
-    assert len(admitted) == prepared.settings.lanes.hunt_max_claims_per_package == 2
-    assert [item["claim_id"] for item in admitted] == sorted(item["claim_id"] for item in admitted)
-    assert min(item["support"] for item in admitted) >= max(item["support"] for item in over) and len(over) == 1
+    # More claims than hunt_max_claims_per_package: the number sizes a batch, it refuses nothing.
+    assert decisions == admitted and len(admitted) == 3 > prepared.settings.lanes.hunt_max_claims_per_package
+    assert admitted == sorted(admitted, key=lambda item: (-item["support"], item["claim_id"]))
     rejected = [item for item in result.triage if item["decision"] == "rejected"]
     assert rejected == [{"cell_id": rejected[0]["cell_id"], "claim_ref": "h3", "claim_id": None,
                          "decision": "rejected", "reason": "closed_vocabulary"}]
     gaps = {(gap.gap_class, gap.subject_id) for gap in result.gaps}
-    assert (GapClass.BUDGET_GAP, over[0]["claim_id"]) in gaps
+    assert not any(cls is GapClass.BUDGET_GAP for cls, _ in gaps)
     assert any(cls is GapClass.EVIDENCE_GAP and subject.startswith("hypothesis:") for cls, subject in gaps)
-    # Over-cap and rejected hypotheses get no review cells and no relations; every claim is proposed.
+    # A rejected hypothesis gets no review cells and no relations; every claim is proposed.
     assert {claim.claim_id for claim in result.claims} == {item["claim_id"] for item in decisions}
-    assert over[0]["claim_id"] not in {relation.claim_id for relation in result.relations}
     reviewed = {record.claim_id for record in result.cells if record.claim_id}
     assert reviewed == {item["claim_id"] for item in admitted}
     roles = sorted(record.role.value for record in result.cells)
-    assert roles.count("blue_team_refuter") == 4 and roles.count("independent_verifier") == 2
+    assert roles.count("blue_team_refuter") == 6 and roles.count("independent_verifier") == 3
     assert len({(record.persona, record.task) for record in result.cells if record.role is Role.HYPOTHESIS_HUNTER}) == 3
 
 

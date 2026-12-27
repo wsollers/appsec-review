@@ -495,6 +495,10 @@ def verify_attachments(run_root: Path, review: Mapping[str, Any], *, repository_
             for item in exploration["frontier"]), "attack chain exploration is unbounded or belongs to another review")
         identities = set()
         projected = []
+        members: dict[str, list[str]] = {}
+        for package in findings.values():
+            for chain_id in package["attack_chains"]:
+                members.setdefault(chain_id, []).append(package["claim_id"])
         for row in rows:
             require(row["chain_id"] not in identities and set(row["component_claim_ids"]) <= claim_ids and
                     len(row["component_claim_ids"]) >= 2, "attack chain components or identity are inconsistent")
@@ -508,9 +512,8 @@ def verify_attachments(run_root: Path, review: Mapping[str, Any], *, repository_
                     and [item["claim_id"] for item in artifact["proposal"]["components"]] == row["component_claim_ids"],
                     "attack chain artifact disagrees with manifest")
             bind_tree(run_root, artifact, bindings)
-            for package in findings.values():
-                if row["chain_id"] in package["attack_chains"]:
-                    require(package["claim_id"] in row["component_claim_ids"], "finding asserts unrelated chain membership")
+            require(all(claim_id in row["component_claim_ids"] for claim_id in members.get(row["chain_id"], ())),
+                    "finding asserts unrelated chain membership")
             projected.append({key: row[key] for key in ("chain_id", "status", "component_claim_ids", "artifact", "disposition")}
                              | {"gap_count": len(row["limitations"])})
         bind_tree(run_root, manifest, bindings)

@@ -764,14 +764,21 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
   weight before its key, after `/4` added the `facets` signal (`facet_exposure`, `facet_trust`;
   [collation pass](collation-pass.md)).
 
-  With `settings.hunting` disabled, the top `hunt_max_units` units, by rank then `package_id`, receive hunt
-  packages and every other unit is a `coverage_gap` with reason `below_hunt_cutoff`. With it enabled (the
-  default), the hunting campaign plan (`review/hunt_plan.py`, `packages.plan_hunt_campaign`; review protocol
-  v3 section 4, T-5030) selects and orders the hunted units by its areas, `hunt_max_units` caps the packages
-  after the plan, each hunt package carries its area's mission as `campaign_area`, and an unhunted unit's
-  gap names the plan's reason (`not_reached:<area>`, `unassigned`, `not_in_plan`,
-  `beyond_hunt_max_units:<area>`); a plan that is empty or fails validation twice falls back to the rank with
-  the gap `hunt_plan_unavailable:<code>`.
+  `lanes.hunt_max_units` is `"all"` in the shipped configuration: every review unit is hunted, highest risk first.
+  With `settings.hunting` disabled the order is the rank, then `package_id`. With it enabled (the default), the
+  hunting campaign plan (`review/hunt_plan.py`, `packages.plan_hunt_campaign`; review protocol v3 section 4,
+  T-5030) orders the units by its areas, each planned hunt package carries its area's mission as
+  `campaign_area`, and the units the plan does not reach follow in rank order. One planner request covers one
+  brief; a surface larger than `hunting.brief_bounds` gets further briefs, each with its own request. A plan that is
+  empty or fails validation twice falls back to the rank with the gap `hunt_plan_unavailable:<code>`; when that
+  happens to one of several briefs the gap is `hunt_plan_incomplete`. An integer `hunt_max_units` is a deliberate
+  cut: each unit beyond it is a gap `beyond_hunt_max_units:<area>` (`below_hunt_cutoff` without a plan) and counts
+  as waiting in the lane's accounting.
+
+  The program source of a hunted unit is split at function boundaries (`review/source_windows.py`) into as many
+  packages as `packages.max_view_source_lines` and half of `packages.max_view_bytes` require, so each non-blank line
+  of the unit is shown in one of its packages. Each package names its share ("source share 2 of 3 of this unit").
+  What a lead's view does not show of the lead's own function is in the package's `function_source.jsonl`.
 - **Panel.** Each hunt package's configured red cells use distinct (strategy, persona) pairs. They are
   chosen by `hunt-panel/1` from the unit's tag cloud and from the data sources available.
 - **Strategies.** Strategies are task prompts, not roles; the red role is always
@@ -874,21 +881,21 @@ Budgets are expressed per lane in team-packages, with cell-level caps beneath th
 
 - A positive integer `budget_team_packages` is the job total. `lead_budget_share` (default 0.5)
   splits it between the lanes, and unused share flows to the other lane as described above.
-  `budget_team_packages = "all"` removes that package-count budget but not the finite active-claim
-  ceiling. If package allocations exceed `max_active_claims`, fair-share/work-conserving allocation
-  is applied under the claim cap before launching teams; every allocated package receives at
-  least one claim slot and omitted packages record explicit budget gaps instead of running with
-  zero slots. `prod` and `copilot-prod` select `"all"` and 1,000 active claims; `dev`
-  and `copilot-dev` retain 200 packages and 500 active claims. Unused claim allocations are not
-  recycled; per-package caps remain 3 lead / 5 hunt. The run-wide budget counts every launched package.
+  `budget_team_packages = "all"` removes that budget: every package of both lanes is reviewed. `prod` and the
+  `copilot-*` profiles select `"all"`; the base recipe keeps 200, and packages beyond it end with a budget gap.
+- `max_active_claims` never refuses a claim. It is the number of claims a lane may hold open while it judges
+  them; with that many open, no new package starts until some are judged.
+  `lead_max_claims_per_package` and `hunt_max_claims_per_package` are batch sizes: the best supported claims of a
+  package are judged first and its further claims follow behind the first batches of the other packages.
 - Each cell is bounded by its model profile's turn, token, query, and timeout caps from
   [R2](#r2-worker-transport-and-bounded-retrieval-loop).
-- `max_model_turns` and the token totals govern atomic launch admission, including in-flight
-  reservations and conservative unknown-usage liabilities. They are not hard billed-cost
-  guarantees: provider overruns are retained as actual spend. Reaching a ceiling stops new team
-  launches; queued packages end `not_launched` with a `budget_gap`. Cumulative budgets survive
-  runtime attempts. New budgets measure active cell execution; historical wall-clock budgets
-  keep their original semantics. See [shared bounded execution](bounded-worker-execution.md).
+- `max_model_turns`, `max_input_tokens`, `max_output_tokens` and `max_retrieval_queries` are `"all"` in the base
+  recipe and `copilot-dev`: they follow the queued work and never end the stage. As integers they govern atomic launch
+  admission, including in-flight reservations and conservative unknown-usage liabilities. They are not hard
+  billed-cost guarantees: provider overruns are retained as actual spend. Reaching a ceiling stops new team launches;
+  queued packages end `not_launched` with a `budget_gap`. Cumulative budgets survive runtime attempts. New budgets
+  measure active cell execution; historical wall-clock budgets keep their original semantics. See [shared bounded
+  execution](bounded-worker-execution.md).
 
 ### Parallel lanes, rounds, and determinism
 
@@ -1299,8 +1306,8 @@ workers = 8
 [jobs.job_inference_security_review.settings.rounds]
 max_rounds = 3
 stable_rounds_required = 1
-max_active_claims = 500
-max_attack_chains = 50
+max_active_claims = 500          # claims a lane holds open at a time, not a cap
+max_attack_chains = "all"
 
 [jobs.job_inference_security_review.settings.teams]
 review_teams = 3                 # dev; prod profile sets 7; capacity only, not fingerprinted
@@ -1314,7 +1321,7 @@ lead_admission_basis = "either"  # reported | assessed | either: which severity 
 lead_admission_kev = true        # KEV-listed advisory leads enter lane A whatever their severity
 lead_budget_share = 0.5          # unused share flows to the other lane
 lead_max_claims_per_package = 3
-hunt_max_units = 50
+hunt_max_units = "all"
 hunt_max_claims_per_package = 5
 hunt_panel_rule = "hunt-panel/1"
 incomplete_gap_ratio = 0.25      # above this, the handoff is marked review_incomplete
@@ -1362,10 +1369,10 @@ native_severities = ["style", "performance", "portability", "information"]
 
 [jobs.job_inference_security_review.settings.budgets]
 budget_team_packages = 200       # dev: split by lead_budget_share; prod profiles use "all"
-max_model_turns = 12000
-max_input_tokens = 60000000
-max_output_tokens = 6000000
-max_retrieval_queries = 40000
+max_model_turns = "all"          # or an integer: an explicit ceiling, what it leaves is recorded as waiting
+max_input_tokens = "all"
+max_output_tokens = "all"
+max_retrieval_queries = "all"
 stage_stall_seconds = "stage_stall"   # ends when nothing has finished for this long (7200 s)
 timeout_seconds = 0              # a cap on the total time; 0 = none
 
@@ -1653,8 +1660,8 @@ For every ordered edge `A -> B`, application validation requires:
    configuration coexist in the observed environment.
 
 An absent continuity predicate is never filled by narrative. It either creates an evidence request
-or keeps the chain qualified/insufficient. Candidate chains are bounded by configured active-claim,
-link, edge, and maximum-chain counts and deduplicated by canonical identity.
+or keeps the chain qualified/insufficient. Candidate chains are bounded by the configured number
+of links, and by explicit pair or chain counts where a configuration sets them, and deduplicated by canonical identity.
 
 Each candidate fans out to an independent refutation cell. The refuter receives the normalized
 chain, component claim packages, original evidence, and continuity obligations, but not the
@@ -1872,7 +1879,7 @@ Errors are split so operators can distinguish an incomplete review from a compro
 | `poc_policy_gap` | no authorization/image/isolation, unsafe side effect, real credential/service required | denied/unsafe/unavailable status |
 | `poc_execution_gap` | harness failure, ambiguous signal, resource limit, cleanup failure | verification failed or integrity failure if cleanup cannot be established |
 | `chain_gap` | missing continuity dimension, cap exceeded, composer/refuter failure, temporal/config ambiguity | qualified/insufficient/refuted chain; never confirmed |
-| `budget_gap` | token/query/cost/time/round/active-claim cap | degraded terminal accounting with unreviewed ids |
+| `budget_gap` | token/query/cost/time/round cap | degraded terminal accounting with unreviewed ids |
 | `publication_error` | non-exact accounting, unverified shard, concurrent publisher, handoff mismatch | fail publication; accepted pointer unchanged |
 
 Free-text error details are bounded and redacted. Machine decisions use only the taxonomy and typed
@@ -2798,22 +2805,22 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `[global] turn_limits.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.attack_chains.max_candidates_per_composition` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.attack_chains.max_evidence_per_obligation` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.attack_chains.max_expansions` | `100` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.attack_chains.max_expansions` | `"all"` | coverage | `"all"` or a positive integer; exact parser/cross-field bounds† |
 | `settings.attack_chains.max_links` | `6` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.attack_chains.max_result_bytes` | `65536` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.budgets.budget_team_packages` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.budgets.max_input_tokens` | `480000000` | coverage | 1..2000000; cross-field checks apply |
-| `settings.budgets.max_model_turns` | `12000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.budgets.max_output_tokens` | `48000000` | coverage | 1..1000000; cross-field checks apply |
+| `settings.budgets.max_input_tokens` | `"all"` | coverage | `"all"` or a positive integer; exact parser/cross-field bounds† |
+| `settings.budgets.max_model_turns` | `"all"` | coverage | `"all"` or a positive integer; exact parser/cross-field bounds† |
+| `settings.budgets.max_output_tokens` | `"all"` | coverage | `"all"` or a positive integer; exact parser/cross-field bounds† |
 | `settings.budgets.max_requests_per_turn` | `32` | coverage | 1..100; >=min_requests_per_turn |
-| `settings.budgets.max_retrieval_queries` | `40000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.budgets.max_retrieval_queries` | `"all"` | coverage | `"all"` or a positive integer; exact parser/cross-field bounds† |
 | `settings.budgets.max_window_lines` | `240` | coverage | 10..2000; cross-field checks apply |
 | `settings.budgets.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.budgets.stage_stall_seconds` | `"stage_stall"` (7200) | coverage | a [shared timeout](../operations/job-tuning.md#shared-timeouts) or a number of seconds; 0 = off |
 | `settings.budgets.timeout_seconds` | `0` | coverage | 0..86400 seconds; 0 = no cap on the total time |
-| `settings.decision_audit.max_input_bytes` | `67108864` | coverage | 4096..67108864; cross-field checks apply |
+| `settings.decision_audit.max_input_bytes` | `68719476736` | coverage | 4096..1099511627776; cross-field checks apply |
 | `settings.decision_audit.max_page_size` | `200` | coverage | 1..100; cross-field checks apply |
-| `settings.decision_audit.max_records` | `100000` | coverage | 1..1000000; cross-field checks apply |
+| `settings.decision_audit.max_records` | `100000000` | coverage | 1..1000000000; cross-field checks apply |
 | `settings.decision_audit.page_size` | `50` | coverage | 1..200; cross-field checks apply |
 | `settings.decision_audit.shard_bytes` | `8388608` | coverage | 4096..8388608; cross-field checks apply |
 | `settings.decision_audit.shard_records` | `5000` | coverage | 1..5000; cross-field checks apply |
@@ -2831,11 +2838,11 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.hunting.brief_bounds.max_files` | `120` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.hunting.brief_bounds.max_functions` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.hunting.brief_bounds.max_leads` | `60` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.hunting.max_areas` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.hunting.max_areas` | `"all"` | coverage | `"all"` or a positive integer; exact parser/cross-field bounds† |
 | `settings.hunting.max_mission_chars` | `2000` | coverage | 64..16000; cross-field checks apply |
 | `settings.hunting.max_text_chars` | `2400` | coverage | 64..16000; cross-field checks apply |
 | `settings.lanes.hunt_max_claims_per_package` | `5` | coverage | 1..100; cross-field checks apply |
-| `settings.lanes.hunt_max_units` | `10` | coverage | 0..100000; cross-field checks apply |
+| `settings.lanes.hunt_max_units` | `"all"` | coverage | `"all"` or 0..100000; cross-field checks apply |
 | `settings.lanes.lead_max_claims_per_package` | `3` | coverage | 1..100; cross-field checks apply |
 | `settings.models.default.max_input_tokens` | `128000` | coverage | 1..2000000; cross-field checks apply |
 | `settings.models.default.max_output_tokens` | `32000` | coverage | 1..1000000; cross-field checks apply |
@@ -2867,12 +2874,12 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.models.verifier.max_turns` | `4` | coverage | 1..1000; cross-field checks apply |
 | `settings.models.verifier.timeout_seconds` | `"detailed_model"` (1800) | coverage | a [shared timeout](../operations/job-tuning.md#shared-timeouts) or 1..86400 seconds |
 | `settings.packages.caller_depth` | `2` | coverage | 1..4; cross-field checks apply |
-| `settings.packages.max_behavior_artifact_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.packages.max_behavior_artifact_bytes` | `"all"` | coverage | `"all"` or a positive integer; exact parser/cross-field bounds† |
 | `settings.packages.max_callers` | `16` | coverage | 1..1000; cross-field checks apply |
 | `settings.packages.max_context_entries` | `64` | coverage | 1..10000; cross-field checks apply |
 | `settings.packages.max_depth` | `4` | coverage | 1..8; cross-field checks apply |
 | `settings.packages.max_memory_context_entries` | `24` | coverage | 1..1000; cross-field checks apply |
-| `settings.packages.max_operation_records` | `2000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.packages.max_operation_records` | `"all"` | coverage | `"all"` or a positive integer; exact parser/cross-field bounds† |
 | `settings.packages.max_package_bytes` | `65536` | coverage | 1..16777216; cross-field checks apply |
 | `settings.packages.max_page_size` | `20` | coverage | 1..100; cross-field checks apply |
 | `settings.packages.max_pages` | `5` | coverage | 1..100; cross-field checks apply |
@@ -2902,8 +2909,8 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.roles.adjudication_judge.max_why_chars` | `600` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.roles.adjudication_judge.workers` | `4` | execution | 1..64; cross-field checks apply |
 | `settings.roles.independent_verifier.workers` | `4` | execution | 1..64; cross-field checks apply |
-| `settings.rounds.max_active_claims` | `500` | coverage | 1..100000; cross-field checks apply |
-| `settings.rounds.max_attack_chains` | `50` | coverage | 0..10000; cross-field checks apply |
+| `settings.rounds.max_active_claims` | `10000` | coverage | 1..100000; cross-field checks apply |
+| `settings.rounds.max_attack_chains` | `"all"` | coverage | `"all"` or a non-negative integer (0 disables the stage); cross-field checks apply |
 | `settings.rounds.max_rounds` | `1` | coverage | 1..16; cross-field checks apply |
 | `settings.triage.batch_size` | `20` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.triage.max_excerpt_lines` | `24` | coverage | positive integer; exact parser/cross-field bounds† |

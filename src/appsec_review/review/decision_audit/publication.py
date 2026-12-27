@@ -172,7 +172,8 @@ class BoundReader:
                 info = os.fstat(stream.fileno())
                 if not stat.S_ISREG(info.st_mode):
                     raise IntegrityError("audit input is not a regular file")
-                data = stream.read(self.remaining + 1)
+                # A read of the whole allowance would reserve that much memory before the first byte.
+                data = stream.read(min(self.remaining, info.st_size) + 1)
         if len(data) > self.remaining:
             raise AuditUnavailable("max_input_bytes")
         if hashlib.sha256(data).hexdigest() != digest:

@@ -194,19 +194,47 @@ def test_hunt_view_labels_the_unit_leads_sinks_and_entries(graph) -> None:
     for package in operations:
         operation = package["scope"]["operation"]
         operation_view = build_view(package, core, LIMITS)
-        [span] = operation_view.document["source"]
-        assert span["role"] == "cited_source" and span["text"]
+        [span] = [row for row in operation_view.document["source"] if row["path"] == operation["path"]]
+        assert span["role"] == "unit" and span["text"] and not span["truncated"]
         assert span["ref"] == operation["source_id"]
         assert span["file_sha256"] == operation["file_sha256"]
+        first, last = map(int, span["lines"].split("-"))
+        assert first <= operation["start_line"] and operation["end_line"] <= last
+        assert any("source share 1 of 1" in item["text"] for item in operation_view.document["material_gaps"])
         assert operation_view.labels[span["label"]] == operation["source_id"]
         assert set(operation_view.labels.values()) <= set(package["retrieval"]["entity_ids"])
     view = build_view(hunt, core, LIMITS)
     assert [item["label"] for item in view.document["leads"]][:2] == ["L1", "L2"]
     assert [view.labels[item["label"]] for item in view.document["leads"]] == [
         item["observation_id"] for item in hunt["lead_menu"]]
-    assert not view.document["source"]
     refs = set(view.labels.values())
     assert {ids["sink_strcpy"], ids["entry_s"]} <= refs
+    # The packages together show every line of the unit's source; only operations of one function repeat it.
+    shown = {(row["path"], int(text.split("|")[0])) for item in hunts
+             for row in build_view(item, core, LIMITS).document["source"] for text in row["text"]}
+    assert not {(row["path"], int(text.split("|")[0])) for row in view.document["source"] for text in row["text"]} & {
+        (row["path"], int(text.split("|")[0])) for item in operations
+        for row in build_view(item, core, LIMITS).document["source"] for text in row["text"]}
+    for path in {path for path, _line in shown}:
+        text = (fixture.target / path).read_text(encoding="utf-8").splitlines()
+        assert {line for name, line in shown if name == path} >= {
+            number for number, line in enumerate(text, 1) if line.strip()}
+
+
+def test_the_part_of_the_leads_function_a_view_has_no_room_for_is_in_its_function_source_file(graph) -> None:
+    fixture, _ids, assembly, core = graph
+    package = _package(assembly, fixture, "sast_critical")   # no graph symbol names its function
+    whole = build_view(package, core, LIMITS)
+    [every] = [row for row in whole.document["source"] if row["role"] == "function"]
+    assert not whole.files.get("function_source.jsonl")
+    view = build_view(package, core, ViewLimits(48 * 1024, 2, 6))
+    [part] = [row for row in view.document["source"] if row["role"] == "function"]
+    rest = view.files["function_source.jsonl"]
+    assert len(part["text"]) == 2 and any(text.startswith("3| ") for text in part["text"]) and part["truncated"]
+    assert sorted([*part["text"], *(text for row in rest for text in row["text"])]) == every["text"]
+    [gap] = [item["text"] for item in view.document["material_gaps"] if "are not shown here" in item["text"]]
+    assert gap.startswith(f"{len(every['text']) - 2} of {len(every['text'])} lines of p are not shown here (lines ")
+    assert view.document["files"]["function_source.jsonl"]["count"] == len(rest)
 
 
 def test_material_gap_rule_keeps_package_scoped_gaps_inline() -> None:

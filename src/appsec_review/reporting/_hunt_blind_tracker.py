@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from appsec_review.review.budget_archive import settled_calls
 from appsec_review.review.claims import normalize_claim, normalize_cwe
 from appsec_review.review.models import Lane
 
@@ -731,19 +732,9 @@ def _collect_lane_llm_calls(
         if (isr_att.is_sealed or include_inflight)
         else None
     )
-    settlements = budget_doc.get("settlements") if isinstance(budget_doc, Mapping) else None
-    if isinstance(settlements, Mapping) and settlements:
-        for s_entry in settlements.values():
-            if not isinstance(s_entry, Mapping) or not s_entry.get("dispatched", True):
-                continue
-            owner = str((s_entry.get("reservation") or {}).get("owner_id") or "")
-            m = _CELL_OWNER_RE.search(owner)
-            if not m:
-                continue
-            cell_id = m.group(1)
-            usage = s_entry.get("usage") if isinstance(s_entry.get("usage"), Mapping) else {}
-            in_tok = int(usage.get("input_tokens") or 0)
-            out_tok = int(usage.get("output_tokens") or 0)
+    calls = _settled_cell_calls(budget_doc, isr_att.attempt_dir / "budget")
+    if calls is not None:
+        for cell_id, in_tok, out_tok in calls:
             if cell_id in lead_cell_ids:
                 counts["lead_review"] += 1
                 counts["lead_input_tokens"] += in_tok
@@ -763,6 +754,26 @@ def _collect_lane_llm_calls(
                 counts["hunt_review"] += t_cnt
 
     return counts
+
+
+def _settled_cell_calls(ledger: Any, root: Path) -> list[tuple[str, int, int]] | None:
+    """Cell, input and output tokens of every settled call, or ``None`` without a complete ledger."""
+    if not isinstance(ledger, Mapping):
+        return None
+    calls: list[tuple[str, int, int]] = []
+    settled = False
+    try:
+        for entry in settled_calls(ledger, root):
+            settled = True
+            if not isinstance(entry, Mapping) or not entry.get("dispatched", True):
+                continue
+            found = _CELL_OWNER_RE.search(str((entry.get("reservation") or {}).get("owner_id") or ""))
+            if found:
+                usage = entry.get("usage") if isinstance(entry.get("usage"), Mapping) else {}
+                calls.append((found.group(1), int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return calls if settled else None
 
 
 def _build_enclosing_symbol_lookup(

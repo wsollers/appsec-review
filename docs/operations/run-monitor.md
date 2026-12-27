@@ -112,6 +112,14 @@ status command, names its observation time and resolves conflicting evidence exp
   and the review waits for nothing. Prices are the rate card in `observability/funnel.py`, not a bill,
   for the model that answered. All attempts of the run count; calls still running do not. A `+` means
   that some calls reported no usage or have no price, so the real cost is higher.
+- "Findings for attack chains so far" shows, while leads and hunts are still running, how many findings attack
+  chain pairing would get now and how many pairs they make. It is `effectiveness_funnel.costs.inference_findings`
+  in the JSON. Each review package that has ended logs one `INFERENCE_REVIEW_PACKAGE_SETTLED` event with its
+  findings (claim, predicate, executables) and the lane's running count; the monitor merges the lanes, so a
+  finding reported twice counts once, and applies the pairing rule of the composer. The number is final when
+  every lane shows all its packages as done. The result can still differ slightly: findings refuted by dependency
+  facts or moved to another package are only sorted out when the lanes are merged, and pairs named by a
+  reviewer's hint are added.
 - Input/output/cache/reasoning usage is included only when explicitly measured as nonnegative
   integers. Missing values remain null with measured/missing counts and reasons. `known_sum` is
   a lower bound whenever calls or usage are incomplete; zero is not manufactured for no measurements.

@@ -39,7 +39,7 @@ many writer and reviewer calls run at once. `steps.assess.workers` of validation
 work on a patch: workspace copy, application, compile and sandbox. An item keeps its workspace copy on disk
 while it waits for its reviewer, but gives its worker slot to the next one.
 
-Every confirmed intake item has exactly one terminal row, including work beyond a numeric `max_candidates`;
+Every confirmed intake item has exactly one terminal row, including work beyond an integer `max_candidates`;
 supported findings never enter planning, even if a PoC compiled. Rows carry
 `finding: {claim_id, finding_package_id, sha256}`, status, artifact ref or null, reason and gaps.
 Summaries use `schema`, `run_id`, `upstream`, `items`, `gaps`; the handoff binds summary hash,
@@ -142,7 +142,7 @@ as worker guidance. These are provenance records, not dossier raw-prompt payload
 | Settings | Current defaults |
 | --- | --- |
 | Both `.settings.enabled` | `true` for new configurations; never retroactively changes frozen runs. |
-| Shared `.bounds` | 256 candidates, 100000 packages, 8 source files / 262144 source bytes, 4 patch files / 64000 patch bytes, 262144 bytes/file, 32 edits/list items, 4000 text chars, 100000 workspace files / 1073741824 bytes. |
+| Shared `.bounds` | `max_candidates = "all"` (an integer leaves the rest as `capped` rows), 100000 packages, 8 source files / 262144 source bytes, 4 patch files / 64000 patch bytes, 262144 bytes/file, 32 edits/list items, 4000 text chars, 100000 workspace files / 1073741824 bytes. |
 | Planning `.writer` | 64000 input / 32000 output tokens, 6 turns, 4 queries, 600 seconds. |
 | Validation `.reviewer` | 64000 input / 8000 output tokens, 2 turns, 0 queries, 600 seconds. |
 | Validation adapters / execution bounds | `["native_syntax"]` (or `[]` for selected static checks only), 120 seconds/command, 65536 retained diagnostic bytes. |
@@ -184,7 +184,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `[global] turn_limits.max_requests_per_turn` | `24` | coverage | 1..100; >=min_requests_per_turn |
 | `[global] turn_limits.max_window_lines` | `240` | coverage | 10..2000 |
 | `[global] turn_limits.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
-| `settings.bounds.max_candidates` | `"all"` | coverage | positive integer or `"all"`; exact parser/cross-field bounds† |
+| `settings.bounds.max_candidates` | `"all"` | coverage | `"all"` or a positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_edits` | `32` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_file_bytes` | `262144` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_id_items` | `128` | coverage | 1..1000; exact parser/cross-field bounds† |
@@ -234,7 +234,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `[global] turn_limits.max_requests_per_turn` | `24` | coverage | 1..100; >=min_requests_per_turn |
 | `[global] turn_limits.max_window_lines` | `240` | coverage | 10..2000 |
 | `[global] turn_limits.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
-| `settings.bounds.max_candidates` | `"all"` | coverage | positive integer or `"all"`; exact parser/cross-field bounds† |
+| `settings.bounds.max_candidates` | `"all"` | coverage | `"all"` or a positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_file_bytes` | `262144` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_id_items` | `128` | coverage | 1..1000; exact parser/cross-field bounds† |
 | `settings.bounds.max_list_items` | `32` | coverage | positive integer; exact parser/cross-field bounds† |

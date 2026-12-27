@@ -466,8 +466,8 @@ remains an integrity failure. T-146/T-076 own the wider actionability brief.
 - Each decision has at most 2,000 characters of protected explanation and 256 inline
   relation/request references. Excess references use hash-bound continuation shards
   and explicit omission counts in bounded views, not silent truncation.
-- Typed `decision_audit` defaults bound unique input bytes to 64 MiB and records to
-  100,000. The frozen setting, not a local capacity overlay or today's configuration,
+- Typed `decision_audit` defaults bound unique input bytes to 64 GiB and records to
+  100,000,000, which only stops a damaged input. The frozen setting, not a local capacity overlay or today's configuration,
   controls the sidecar. Missing inputs or exhausted publication capacity produce a
   reasoned unavailable descriptor, not a successful empty audit.
 - Readers authenticate the descriptor, full frozen configuration and original scope/

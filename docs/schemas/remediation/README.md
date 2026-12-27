@@ -17,7 +17,7 @@ repository_root=...)` exposes `load.verify_inputs`, `assess.propose`, and
 verifier and admits exactly the confirmed `remediation_intake` partition. Supported findings,
 including supported findings with compile-checked PoCs, never enter planning.
 
-Before applying `max_candidates` (`"all"` or a number), planning orders the confirmed population by accepted technical
+Before applying an integer `max_candidates`, planning orders the confirmed population by accepted technical
 severity, chain-priority context and explicit reachability, with stable finding/claim tie breaks.
 `priority-ranking.json` (`remediation-priority-ranking/2`) records selected and capped items.
 An unrated accepted policy value stays unknown; independent score-provider dimensions are not

@@ -104,6 +104,13 @@ class RemediationBounds:
         if self.min_requests_per_turn > self.max_requests_per_turn:
             raise ValueError("min_requests_per_turn cannot exceed max_requests_per_turn")
 
+    def admits(self, index: int) -> bool:
+        return self.max_candidates == ALL or index < self.max_candidates
+
+    def admitted(self, total: int) -> int:
+        """How many of ``total`` confirmed findings are worked on."""
+        return limit_count(self.max_candidates, total)
+
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> RemediationBounds:
         allowed = set(_REMEDIATION_BOUND_LIMITS)
@@ -112,19 +119,11 @@ class RemediationBounds:
                              f"and only {sorted(allowed)}")
         parsed: dict[str, Any] = {}
         for key, (default, low, high) in _REMEDIATION_BOUND_LIMITS.items():
-            if key not in value:
-                parsed[key] = default
-            elif key == "max_candidates":
-                parsed[key] = parse_count_limit(value[key], key, low, high)
-            else:
-                parsed[key] = integer(value[key], key, high, low=low)
+            check = parse_count_limit if key == "max_candidates" else integer
+            parsed[key] = check(value[key], key, high=high, low=low) if key in value else default
         if parsed["max_candidates"] != ALL and parsed["max_candidates"] > parsed["max_packages"]:
             raise ValueError("max_candidates cannot exceed max_packages")
         return cls(**parsed)
-
-    def admitted(self, total: int) -> int:
-        """How many of ``total`` confirmed findings are worked on."""
-        return limit_count(self.max_candidates, total)
 
 
 @dataclass(frozen=True, slots=True)

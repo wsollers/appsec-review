@@ -440,8 +440,7 @@ def _support(relations: list[EvidenceRelation]) -> int:
     return len({item.predicate for item in relations if item.kind is RelationKind.SUPPORTS and satisfies(item)})
 
 
-@pytest.mark.parametrize("active_claim_limit", [1, 2])
-def test_triage_orders_graph_cited_hypotheses_above_prose(graph_run, active_claim_limit) -> None:
+def test_triage_orders_graph_cited_hypotheses_above_prose(graph_run) -> None:
     from appsec_review.jobs.job_inference_security_review import teams
     runs, ids = graph_run
     core = RetrievalCore(runs, RUN_ID)
@@ -461,13 +460,12 @@ def test_triage_orders_graph_cited_hypotheses_above_prose(graph_run, active_clai
     ctx = SimpleNamespace(settings=SimpleNamespace(lanes=SimpleNamespace(hunt_max_claims_per_package=1,
                                                                          lead_max_claims_per_package=1)),
                           resolves=lambda identity: True)
-    work = SimpleNamespace(lane=Lane.HUNT, package_id="hunt-" + "1" * 64,
-                           active_claim_limit=active_claim_limit, round_index=0)
+    work = SimpleNamespace(lane=Lane.HUNT, package_id="hunt-" + "1" * 64, round_index=0)
     result = teams.TeamResult(work.package_id, Lane.HUNT, None)
     admitted = teams._triage(ctx, work, [prose, graph], result)
-    assert [item["claim"].claim_id for item in admitted] == [graph["claim"].claim_id]
+    assert [item["claim"].claim_id for item in admitted] == [graph["claim"].claim_id, prose["claim"].claim_id]
     decisions = {item["claim_id"]: (item["decision"], item["support"]) for item in result.triage}
-    assert decisions == {graph["claim"].claim_id: ("admitted", 3), prose["claim"].claim_id: ("over_cap", 0)}
+    assert decisions == {graph["claim"].claim_id: ("admitted", 3), prose["claim"].claim_id: ("admitted", 0)}
 
 
 def test_registry_grants_query_code_graph_to_exactly_the_review_roles() -> None:

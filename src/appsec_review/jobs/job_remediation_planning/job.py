@@ -152,7 +152,6 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
         document = loaded(unit)
         review = document["review"]
         candidates = list(document["candidates"])
-        admitted = configured.bounds.admitted(len(candidates))
         builds = (builds_factory or optional_builds)(root)
         proposals_dir = unit.job.output_dir(REMEDIATION_PROPOSALS)
         from appsec_review.inference import infer as default_infer
@@ -160,7 +159,7 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
         relations_by_index: dict[int, list[dict[str, Any]]] = {}
         eligible_indices: list[int] = []
         for index, finding in enumerate(candidates):
-            if index < admitted:
+            if configured.bounds.admits(index):
                 relations = evidence_relations(root, review, finding)
                 relations_by_index[index] = relations
                 if relations:
@@ -322,7 +321,7 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
                 gap_ids: list[str] = []
                 row = {"finding": identity, "status": "insufficient_evidence", "plan": None,
                        "reason": "", "gap_ids": gap_ids}
-                if index >= admitted:
+                if not configured.bounds.admits(index):
                     row.update(status="capped", reason="candidate_bound_reached")
                 else:
                     row["reason"] = "confirmed_finding_has_no_resolving_evidence"

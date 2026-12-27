@@ -14,7 +14,7 @@ from appsec_review.review.models import IntegrityError
 SCHEMA = "appsec-review/hunter-activity/1"
 MAX_IDS = 128
 _NUMBERS = {"limit", "depth", "offset", "line", "start_line", "end_line", "context_lines"}
-_FILES = {"gaps.jsonl", "corroborating_findings.jsonl", "unit_context.jsonl"}
+_FILES = {"gaps.jsonl", "corroborating_findings.jsonl", "unit_context.jsonl", "function_source.jsonl"}
 _GAPS = {"missing", "skipped", "failed", "unavailable", "partial", "stale", "ambiguous", "truncated", "unresolved"}
 
 

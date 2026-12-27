@@ -111,7 +111,7 @@ def test_dev_is_the_default_and_keeps_todays_values(monkeypatch) -> None:
     assert review.models["verifier"].model == "claude-sonnet-5-5"
     assert review.models["verifier"].model != review.models["default"].model
     assert review.models["planner"].model == "claude-sonnet-5-5"
-    assert review.budgets.max_model_turns == 12000
+    assert review.budgets.max_model_turns == "all"
     assert (review.budgets.timeout_seconds, review.budgets.stage_stall_seconds) == (0, 7200)
 
 
@@ -459,6 +459,21 @@ def test_profile_rejects_invalid_package_budget(tmp_path, value) -> None:
     path = _checkout(tmp_path, profile_text=f"[jobs.{JOB}.settings.budgets]\nbudget_team_packages = {value}\n")
     with pytest.raises(ValueError, match="budgets.budget_team_packages"):
         load_config(path, profile="prod")
+
+
+@pytest.mark.parametrize("name", ["max_model_turns", "max_input_tokens", "max_output_tokens", "max_retrieval_queries"])
+def test_profile_budget_counts_take_a_ceiling_or_all(tmp_path, name) -> None:
+    path = _checkout(tmp_path)
+
+    def budget(value: str):
+        (tmp_path / "profiles" / "prod.toml").write_text(f"[jobs.{JOB}.settings.budgets]\n{name} = {value}\n",
+                                                         encoding="utf-8")
+        return getattr(_review(load_config(path, profile="prod")).budgets, name)
+
+    assert (budget('"all"'), budget("5000000")) == ("all", 5000000)
+    for value in ('"ALL"', "true", "0", "-1"):
+        with pytest.raises(ValueError, match=name):
+            budget(value)
 
 
 def test_typed_validation_still_runs_after_the_merge(tmp_path: Path) -> None:

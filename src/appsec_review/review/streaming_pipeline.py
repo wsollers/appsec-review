@@ -47,6 +47,7 @@ from appsec_review.storage.atomic import timed_fsync
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 MAILDIR_TICKET_SCHEMA = "appsec-review/streaming-stage-ticket/1"
+MAX_TICKET_PRIORITY = 99        # two digits in the ticket file name
 REANALYSIS_TICKET_SCHEMA = "appsec-review/reanalysis-ticket/1"
 
 _STAGE_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -159,8 +160,8 @@ class AtomicMaildirSpool:
         ticket_key: str | None = None,
     ) -> SpoolTicketRef:
         """Write a private temp ticket and atomically ``os.replace`` into ``<stage>_inbox/``."""
-        if type(priority) is not int or not 0 <= priority <= 99:
-            raise ValueError("ticket priority must be an integer in [0, 99]")
+        if type(priority) is not int or not 0 <= priority <= MAX_TICKET_PRIORITY:
+            raise ValueError(f"ticket priority must be an integer in [0, {MAX_TICKET_PRIORITY}]")
         inbox_dir, _, _ = self._ensure_stage(stage)
         seq = next(self._seq)
         uid = uuid4().hex
@@ -637,12 +638,14 @@ class PipelineHandle:
         payload: Any,
         *,
         bounce_index: int = 0,
+        batch: int = 0,
         spool_payload: Mapping[str, Any] | None = None,
     ) -> None:
+        """``batch`` 0 goes first; later batches of a package follow the first batch of every package."""
         self._pipeline._enqueue(
             pool="judging",
             kind="verify_refute",
-            priority=1,
+            priority=min(MAX_TICKET_PRIORITY, 1 + batch),
             payload=payload,
             bounce_index=bounce_index,
             spool_payload=spool_payload,

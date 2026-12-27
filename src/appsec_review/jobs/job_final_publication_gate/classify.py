@@ -9,7 +9,7 @@ be verified. Claim states and ship-block statuses are never recomputed or change
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Collection, Iterable, Mapping, Sequence
 
 from appsec_review.interchange import ProducerGap
 from appsec_review.review.accounting import describe_incomplete
@@ -79,15 +79,13 @@ def decision_audit_summary(audit: AcceptedAudit | None, handoff_sha256: str) -> 
             "incomplete_populations": sorted(incomplete)}
 
 
-def withheld_reasons(package: Mapping[str, Any], attachments: Mapping[str, Any]) -> list[str]:
+def withheld_reasons(package: Mapping[str, Any], *, poc_outcomes: Collection[tuple[Any, Any, Any]],
+                     chain_ids: Collection[str]) -> list[str]:
     reasons = []
-    if package["poc"] is not None and not any(
-            row["finding_package_id"] == package["finding_package_id"] and
-            row["status"] == package["poc"]["status"] and row["result_id"] == package["poc"]["result_id"]
-            for row in attachments.get("poc_generation", ())):
+    poc = package["poc"]
+    if poc is not None and (package["finding_package_id"], poc["status"], poc["result_id"]) not in poc_outcomes:
         reasons.append("poc_outcome_unavailable")
-    chains = {row["chain_id"] for row in attachments.get("attack_chains", ())}
-    if not set(package["attack_chains"]) <= chains:
+    if not all(chain_id in chain_ids for chain_id in package["attack_chains"]):
         reasons.append("attack_chain_unavailable")
     return reasons
 
@@ -97,10 +95,13 @@ def bucket_packages(packages: Sequence[Mapping[str, Any]], partition: Mapping[st
                     ) -> list[dict[str, Any]]:
     """Place every package in exactly one bucket; a package the handoff did not partition is an error."""
     confirmed, supported = set(partition["confirmed"]), set(partition["supported"])
+    poc_outcomes = {(row["finding_package_id"], row["status"], row["result_id"])
+                    for row in attachments.get("poc_generation", ())}
+    chain_ids = {row["chain_id"] for row in attachments.get("attack_chains", ())}
     placed = []
     for package in sorted(packages, key=lambda item: item["finding_package_id"]):
         identity = package["finding_package_id"]
-        reasons = withheld_reasons(package, attachments)
+        reasons = withheld_reasons(package, poc_outcomes=poc_outcomes, chain_ids=chain_ids)
         if reasons:
             bucket = "withheld"
         elif identity in confirmed and package["state"] == "confirmed":

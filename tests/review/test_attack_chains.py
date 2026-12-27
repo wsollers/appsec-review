@@ -341,16 +341,39 @@ def test_chain_guidance_is_bounded_question_data_not_new_authority():
         assert parse_task(path.read_text(encoding="utf-8"), tools=load_tool_names(ROOT), expected_id=name)
 
 
-def test_order_pairs_puts_seed_hints_then_chaining_predicates_then_the_rest():
+def test_plausible_pairs_come_once_with_the_seed_hints_and_the_highest_risk_first():
     ids = ["claim-a", "claim-b", "claim-c", "claim-d"]
     predicates = {"claim-a": "memory_corruption", "claim-b": "info_disclosure", "claim-c": "path_traversal",
                   "claim-d": "memory_corruption"}
-    ordered = chain.order_pairs(ids, predicates, [["claim-d", "claim-a"], ["claim-d", "claim-zzz"]])
-    assert ordered[0] == ("claim-d", "claim-a")                       # the admitted seed hint first
-    chaining = {("claim-b", "claim-a"), ("claim-b", "claim-d"),      # leak into memory corruption
-                ("claim-c", "claim-a"), ("claim-c", "claim-b"), ("claim-c", "claim-d")}   # file control into anything
-    assert set(ordered[1:1 + len(chaining)]) == chaining
-    assert len(ordered) == len(set(ordered)) == 12 and all(left != right for left, right in ordered)
+    risk = {"claim-a": (1, 0), "claim-b": (0, 1), "claim-c": (0, 3), "claim-d": (0, 0)}  # (unconfirmed, severity)
+    pairs = chain.PlausiblePairs(ids, predicates, [["claim-a", "claim-d"], ["claim-d", "claim-zzz"]], risk)
+    ordered = list(pairs)
+    assert ordered == [
+        ("claim-a", "claim-d"),                                                       # the admitted seed hint
+        ("claim-b", "claim-d"), ("claim-c", "claim-d"), ("claim-c", "claim-b"),       # confirmed, severest first
+        ("claim-b", "claim-a"), ("claim-c", "claim-a")]                               # one finding is not confirmed
+    every = [(left, right) for left in ids for right in ids]
+    assert len(pairs) == 6 and {pair for pair in every if pair in pairs} == set(ordered)
+    for count in range(1, 7):
+        head = pairs.head(count)
+        assert [pair for pair in ordered if pair in head] == ordered[:count]
+        assert not [pair for pair in every if pair in head and pair not in ordered]
+
+
+def test_the_pair_count_from_findings_alone_equals_the_pairs_that_are_made():
+    draw = random.Random(7)
+    kinds = ["memory_corruption", "info_disclosure", "path_traversal", "integer_error", "use_after_free", "other"]
+    executables = {f"claim-{index:03d}": draw.choice([None, [], ["unit:a"], ["unit:b"], ["unit:a", "unit:b"]])
+                   for index in range(120)}
+    predicates = {item: draw.choice(kinds) for item in executables}
+
+    def related(left: str, right: str) -> bool:
+        one, other = executables[left], executables[right]
+        return one is None or other is None or bool(set(one) & set(other))
+
+    pairs = chain.PlausiblePairs(executables, predicates, [], dict.fromkeys(executables, (0, 0)), related)
+    count = chain.plausible_pair_count((predicates[item], executables[item]) for item in executables)
+    assert count == len(pairs) == len(set(pairs)) > 1000
 
 
 def _derived_proposal(tmp_path, right_path: str):

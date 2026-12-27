@@ -442,8 +442,9 @@ def test_qualified_chain_is_certified_without_unconditional_withholding(fixture)
     result = fixture.verify("attack_chains")
     assert result["attachments"]["attack_chains"][0]["status"] == "qualified_supported"
     assert result["capabilities"]["attack_chains"]["disposition"] == "GAP"
+    chain_ids = {row["chain_id"] for row in result["attachments"]["attack_chains"]}
     for row in fixture.review["packages"]:
-        assert withheld_reasons({**row, "poc": None}, result["attachments"]) == []
+        assert withheld_reasons({**row, "poc": None}, poc_outcomes=(), chain_ids=chain_ids) == []
 
 
 @pytest.mark.parametrize("mutate", [

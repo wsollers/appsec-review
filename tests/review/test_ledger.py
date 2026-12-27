@@ -7,6 +7,7 @@ import random
 from hypothesis import HealthCheck, given, settings, strategies as st
 import pytest
 
+from appsec_review.review import ledger as ledger_module
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.ledger import (
     EventKind, EvidenceRequestOutcome, LEGAL_TRANSITIONS, LedgerWriter, check_transition, merge_shards, project,
@@ -92,6 +93,18 @@ def test_writer_seals_verifiable_chain(tmp_path: Path) -> None:
     assert events[0]["prev_event_sha256"] is None
     assert all(event["event_id"].startswith("event-") for event in events)
     assert verify_chain(paths[0], expected_head=sha256_hex(events[-1])) == events
+
+
+def test_a_shard_larger_than_the_memory_buffer_has_the_same_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (tmp_path / "small").mkdir()
+    in_memory, claims = write_sample(tmp_path)
+    monkeypatch.setattr(ledger_module, "_SPOOL_BYTES", 64)
+    on_disk, _ = write_sample(tmp_path / "small")
+    assert claims
+    assert [path.read_bytes() for path in on_disk] == [path.read_bytes() for path in in_memory]
+    assert merge_shards(on_disk).identity() == merge_shards(reversed(in_memory)).identity()
 
 
 def test_request_question_and_specialist_survive_ledger_projection(tmp_path: Path) -> None:

@@ -51,10 +51,11 @@ named gap; a membership or integrity failure raises :class:`IntegrityError`.
 """
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from contextlib import closing
 import copy
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 import hashlib
 from itertools import zip_longest
@@ -63,6 +64,7 @@ from pathlib import Path, PurePosixPath
 import re
 from typing import Callable, Any
 
+from appsec_review.config.limits import CountLimit, parse_count_limit
 from appsec_review.debug_symbols.filtering import (
     is_stdlib_or_compiler_symbol,
     is_system_or_builtin_path,
@@ -75,7 +77,7 @@ from appsec_review.review.artifact_context import ArtifactContext
 from appsec_review.review.bounded_analysis import BoundedAnalysisContext
 from appsec_review.graph.svf_crosscheck import function_tail
 from appsec_review.indexing.store import ShardSet, shard_key
-from appsec_review.retrieval.model import LogicalIdentity
+from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 from appsec_review.retrieval.observations import REPORTED_SEVERITIES, SEVERITY_ORDER
 from appsec_review.review import advisories as advisory_reference
 from appsec_review.review.dispositions import DISPOSITION_RULE, FIRST_PARTY
@@ -110,7 +112,11 @@ from appsec_review.review.slicing.registry import (
     validate_names as validate_slice_strategies,
 )
 from appsec_review.review.slicing.sources import AcceptedSliceSources, UnavailableSliceSources
-from appsec_review.review.slicing.spans import Header as SpanHeader, resolve as resolve_function_span
+from appsec_review.review.slicing.spans import Header as SpanHeader, function_extents, resolve as resolve_function_span
+from appsec_review.review.source_windows import (
+    SourceBudget, SourceText, SourceWindow, UnitSource, UnitWindows, assign as assign_windows, holds_program,
+    never_shown,
+)
 from appsec_review.review.units import (
     CUTOFF_REASON, RANK_RULE, ContextEntry, RankedUnit, ReviewUnit, Signal, _priority_score, _unit_key,
     build_units, context_entry, lead_hints, rank_units, select_hunts,
@@ -247,7 +253,7 @@ class PackageSettings:
     admit_kev: bool = True
     exploration_enabled: bool = False
     exploration_reserve: int = 1
-    hunt_max_units: int = 8
+    hunt_max_units: CountLimit = 8
     hunt_scanner_blind: bool = False
     hunt_unit_keys: tuple[str, ...] = ()
     hunt_menu_partition_size: int = _DEFAULT_HUNT_MENU_PARTITION_SIZE
@@ -267,9 +273,13 @@ class PackageSettings:
     slice_strategies: tuple[str, ...] = DEFAULT_SLICE_STRATEGIES
     max_slice_lines: int = 120
     max_slice_lines_per_function: int = 40
+    # What one package view holds. A hunt unit's program source is split into packages of this many lines, and of
+    # half the bytes: the other half is left to the facts (review.source_windows).
+    max_view_source_lines: int = 800
+    max_view_bytes: int = 72 * 1024
     rank_weights: RankWeights = DEFAULT_RANK_WEIGHTS   # lane B rank weights (``settings.ranking``)
-    max_operation_records: int = 2000
-    max_behavior_artifact_bytes: int = 8 * 1024 * 1024
+    max_operation_records: CountLimit = 2000
+    max_behavior_artifact_bytes: CountLimit = 8 * 1024 * 1024
     max_leads_per_package: int = DEFAULT_MAX_LEADS_PER_PACKAGE
     max_operations_per_hunt_package: int = DEFAULT_MAX_OPERATIONS_PER_HUNT_PACKAGE
     hunt_max_menu_partitions: int | None = None
@@ -291,13 +301,12 @@ class PackageSettings:
         if type(self.exploration_reserve) is not int or self.exploration_reserve < 1:
             raise ValueError("exploration_reserve must be a positive integer")
         for name in ("hunt_menu_partition_size", "unit_max_files", "max_context_entries", "max_package_bytes",
-                     "max_memory_context_entries", "max_callers", "max_operation_records",
-                     "max_behavior_artifact_bytes"):
+                     "max_memory_context_entries", "max_callers", "max_view_source_lines", "max_view_bytes"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} must be a positive integer")
-        if isinstance(self.hunt_max_units, bool) or not isinstance(self.hunt_max_units, int) or self.hunt_max_units < 0:
-            raise ValueError("hunt_max_units must be a non-negative integer")
+        for name, low in (("hunt_max_units", 0), ("max_operation_records", 1), ("max_behavior_artifact_bytes", 1)):
+            parse_count_limit(getattr(self, name), name, low)
         if not isinstance(self.hunt_scanner_blind, bool):
             raise ValueError("hunt_scanner_blind must be a Boolean")
         if isinstance(self.hunt_unit_keys, (str, bytes)) or not isinstance(self.hunt_unit_keys, Iterable):
@@ -340,6 +349,10 @@ class PackageSettings:
     @property
     def slice_budget(self) -> SliceBudget:
         return SliceBudget(self.max_slice_lines, self.max_slice_lines_per_function)
+
+    @property
+    def source_budget(self) -> SourceBudget:
+        return SourceBudget(self.max_view_source_lines, self.max_view_bytes // 2)
 
     @classmethod
     def from_review_settings(cls, settings: Any) -> "PackageSettings":
@@ -1813,6 +1826,10 @@ class _Call:
     line: int | None
     shard_sha256: str
     summary: str = ""
+    placed: bool = True                # the caller is known to enclose the line (not a whole translation unit)
+    joined: bool = False               # a side was joined to an accepted symbol by name, see _joined_calls
+    callers: tuple[str, ...] = ()      # every symbol either side stands for (overloads share a qualified name)
+    callees: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1888,6 +1905,7 @@ class GraphContext:
         self.locations: dict[str, dict[str, Any]] = {}
         store = scope.store
         family_names = {item.value for item in Family}
+        calls: list[tuple[_Call, str, str, bool]] = []
         for shard in sorted(shards, key=shard_key):
             sha = scope.shard_sha256(shard)
             producer = shard.get("producer") or {}
@@ -1934,10 +1952,10 @@ class GraphContext:
                     call = _Call(str(row["identity"]), _identity_or_none(caller.get("symbol")),
                                  function_tail(caller.get("display")), _identity_or_none(callee.get("symbol")),
                                  function_tail(callee.get("display")), str(path) if path else None,
-                                 int(line) if line else None, sha, summarize_fact(kind, payload))
-                    self.calls.append(call)
-                    if path and line:
-                        self.enclosing[(str(path), int(line))].add((call.caller_symbol, call.caller_name))
+                                 int(line) if line else None, sha, summarize_fact(kind, payload),
+                                 (row.get("location") or {}).get("mapping_method") != "ir-translation-unit")
+                    calls.append((call, str(caller.get("display") or ""), str(callee.get("display") or ""),
+                                  callee.get("dispatch") == "secondary_only"))
                 elif kind == "sink_site" and path and line:
                     function = result.get("enclosing_function") or {}
                     self.enclosing[(str(path), int(line))].add(
@@ -1957,13 +1975,21 @@ class GraphContext:
                                            frozenset(scope_ids), state, reason))
         for items in self.symbols_by_path.values():
             items.sort(key=lambda item: (item.line, item.identity))
+        self.calls = list(self._joined_calls(calls))
         self.calls_by_id = {call.identity: call for call in self.calls}
         self.calls_by_callee_symbol: dict[str, list[_Call]] = defaultdict(list)
         self.calls_by_callee_name: dict[str, list[_Call]] = defaultdict(list)
+        self.calls_by_caller_symbol: dict[str, list[_Call]] = defaultdict(list)
+        self.calls_by_caller_name: dict[str, list[_Call]] = defaultdict(list)
         for call in self.calls:
-            if call.callee_symbol:
-                self.calls_by_callee_symbol[call.callee_symbol].append(call)
+            for symbol in call.callees:
+                self.calls_by_callee_symbol[symbol].append(call)
             self.calls_by_callee_name[call.callee_name].append(call)
+            for symbol in call.callers:
+                self.calls_by_caller_symbol[symbol].append(call)
+            self.calls_by_caller_name[call.caller_name].append(call)
+            if call.path and call.line and call.placed:
+                self.enclosing[(call.path, call.line)].add((call.caller_symbol, call.caller_name))
         for relation in store.relations(shards, kinds=("DERIVED_FROM",)):
             source = self.facts.get(str(relation["source_id"]))
             if (source is not None and source.kind == "dataflow_path"
@@ -1980,6 +2006,51 @@ class GraphContext:
                 self.by_sink[fact.sink].append(fact)
             if fact.path and fact.line:
                 self.at_line[(fact.path, fact.line)].append(fact)
+        self.entry_functions = {fact.function for fact in self.facts.values()
+                                if fact.function and fact.kind == "entry_point" and self._attacker_entry(fact)}
+        self.sink_functions = {fact.function for fact in self.facts.values()
+                               if fact.function and fact.kind == "sink_site"}
+
+    def _joined_calls(self, rows: Iterable[tuple[_Call, str, str, bool]]) -> Iterator[_Call]:
+        """The call sites with each side named by the accepted function symbols it stands for.
+
+        CodeQL, clangd, tree-sitter and LLVM IR give one function separate identities, so a call site a second
+        producer adds names functions no accepted symbol row has. Such a side is joined by qualified name; a caller
+        named only by its class or by a syntax node is the nearest preceding definition of that class in the file. A
+        joined side counts as a match by name. A qualified name no accepted symbol has stays foreign, because its
+        unqualified tail would match every method of that name. A call site another producer already reports (same
+        line, caller and callee) is listed once.
+        """
+        by_name: dict[str, list[_Symbol]] = defaultdict(list)
+        for symbol in sorted(self.symbols.values(), key=lambda item: item.identity):
+            by_name[symbol.name].append(symbol)
+
+        def joined(symbol: str | None, display: str) -> tuple[str | None, tuple[str, ...]]:
+            if symbol is None or symbol in self.symbols:
+                return symbol, (symbol,) if symbol else ()
+            found = tuple(item.identity for item in by_name.get(display, ()))
+            if found:
+                return found[0], found
+            foreign = "::" in display or LogicalIdentity.parse(symbol).kind is EntityKind.SYMBOL
+            return (symbol, (symbol,)) if foreign else (None, ())
+        listed: set[tuple[str | None, int | None, str, str]] = set()
+        for call, caller, callee, secondary in sorted(rows, key=lambda row: (row[3], row[0].identity)):
+            caller_symbol, callers = joined(call.caller_symbol, caller)
+            callee_symbol, callees = joined(call.callee_symbol, callee)
+            placed = call.placed
+            if secondary and placed and caller_symbol not in self.symbols:
+                placed, near = False, self._preceding(call.path, call.line)
+                if near and (not caller or near.name.startswith(f"{caller}::")):
+                    caller_symbol, callers = near.identity, (near.identity,)
+            name = function_tail(self.symbols[caller_symbol].name) if caller_symbol in self.symbols else call.caller_name
+            joins = (caller_symbol, callee_symbol) != (call.caller_symbol, call.callee_symbol)
+            call = replace(call, caller_symbol=caller_symbol, callee_symbol=callee_symbol, caller_name=name,
+                           joined=joins, callers=callers, callees=callees, placed=placed)
+            site = (call.path, call.line, call.caller_name, call.callee_name)
+            if secondary and call.line and site in listed:
+                continue
+            listed.add(site)
+            yield call
 
     def applying(self, build_unit_id: str | None, paths: Iterable[str]) -> list[_GraphShard]:
         members = set(paths)
@@ -2038,9 +2109,9 @@ class GraphContext:
                     entries.append(context_entry(fact.identity, GRAPH_ROLES[fact.kind], fact.shard_sha256))
             if path.sink:
                 sinks.add(path.sink)
-        for fact in sorted(self.facts.values(), key=lambda item: item.identity):
-            if fact.kind in {"guard_fact", "range_fact"} and fact.sink in sinks:
-                entries.append(context_entry(fact.identity, GRAPH_ROLES[fact.kind], fact.shard_sha256))
+        for fact in sorted((fact for sink in sinks for fact in self.by_sink.get(sink, ())
+                            if fact.kind in {"guard_fact", "range_fact"}), key=lambda item: item.identity):
+            entries.append(context_entry(fact.identity, GRAPH_ROLES[fact.kind], fact.shard_sha256))
         return entries
 
     def lead_site(self, lead: Lead) -> tuple[frozenset[str], frozenset[str]]:
@@ -2070,75 +2141,79 @@ class GraphContext:
                       key=lambda fact: (self.entry_rank(fact), fact.line or 0, fact.identity))
 
     def enclosing_functions(self, path: str | None, line: int | None) -> set[tuple[str | None, str]]:
-        """(symbol, unqualified name) of the functions graph facts place on one source line."""
+        """(symbol, unqualified name) of the functions graph facts place on one source line.
+
+        A name without a symbol is dropped when a fact on the line names the same function with its symbol."""
         if not path or not line:
             return set()
-        return {item for item in self.enclosing.get((str(path), int(line)), set()) if item[1]}
+        found = {item for item in self.enclosing.get((str(path), int(line)), set()) if item[1]}
+        named = {name for symbol, name in found if symbol}
+        return {(symbol, name) for symbol, name in found if symbol or name not in named}
+
+    def _matching_calls(self, frontier: Iterable[tuple[str | None, str]], *, callers: bool) -> list[tuple[_Call, bool]]:
+        """Call sites into (``callers``) or out of ``frontier``, each with whether it matched by name only.
+
+        A call matches by symbol, or by unqualified name when the call or the function has no symbol. The calls from
+        functions holding an attacker-driven entry point (or into functions holding a sink) come first, then the
+        symbol matches, then by identity, so a bounded list keeps the calls that matter most.
+        """
+        by_symbol, by_name, important = (
+            (self.calls_by_callee_symbol, self.calls_by_callee_name, self.entry_functions) if callers else
+            (self.calls_by_caller_symbol, self.calls_by_caller_name, self.sink_functions))
+        found = {call.identity: (call, call.joined) for symbol, _name in frontier if symbol
+                 for call in by_symbol.get(symbol, ())}
+        for symbol, name in frontier:
+            for call in by_name.get(name, ()):
+                if not symbol or (call.callee_symbol if callers else call.caller_symbol) is None:
+                    found.setdefault(call.identity, (call, True))
+        return sorted(found.values(), key=lambda item: (
+            (item[0].caller_symbol if callers else item[0].callee_symbol) not in important, item[1], item[0].identity))
+
+    def _reach(self, functions: Iterable[tuple[str | None, str]], *, callers: bool, depth: int
+               ) -> Iterable[tuple[int, _Call, bool]]:
+        """(level, call site, matched by name) breadth-first from ``functions`` to ``depth`` levels."""
+        frontier = {(symbol, name) for symbol, name in functions if name}
+        seen, taken = set(frontier), set()
+        for level in range(1, depth + 1):
+            following: set[tuple[str | None, str]] = set()
+            for call, named in self._matching_calls(frontier, callers=callers):
+                if call.identity in taken:
+                    continue
+                taken.add(call.identity)
+                yield level, call, named
+                far = ((call.caller_symbol, call.caller_name) if callers else (call.callee_symbol, call.callee_name))
+                if far[1] and far not in seen:
+                    seen.add(far)
+                    following.add(far)
+            if not following:
+                return
+            frontier = following
 
     def callers(self, functions: Iterable[tuple[str | None, str]], *, depth: int, limit: int
                 ) -> tuple[list[ContextEntry], int, bool]:
         """``call_site`` facts reaching ``functions``, breadth-first to ``depth``, at most ``limit``.
 
-        A call matches by callee symbol when both sides have one, and otherwise by unqualified name
-        (``secondary_only`` facts from SVF or clangd carry no callee symbol). Returns the entries in
-        (depth, identity) order, the number of matches beyond ``limit``, and whether any match was by
-        name, which a caller of this method reports as an ambiguity gap.
+        The callers from functions an attacker drives directly come first within a level (:meth:`_matching_calls`).
+        Returns the entries, the number of matches beyond ``limit``, and whether any match was by name, which a
+        caller of this method reports as an ambiguity gap.
         """
-        frontier = {(symbol, name) for symbol, name in functions if name}
-        seen_functions = set(frontier)
-        chosen: list[ContextEntry] = []
-        taken: set[str] = set()
-        omitted = 0
-        by_name = False
-        for _level in range(depth):
-            symbols = {symbol for symbol, _name in frontier if symbol}
-            names = {name for _symbol, name in frontier}
-            unsymbolled = {name for symbol, name in frontier if not symbol}
-            matches = []
-            for call in self.calls:
-                if call.identity in taken:
-                    continue
-                if call.callee_symbol is not None and call.callee_symbol in symbols:
-                    matches.append(call)
-                elif call.callee_name in (names if call.callee_symbol is None else unsymbolled):
-                    matches.append(call)
-                    by_name = True
-            matches.sort(key=lambda item: item.identity)
-            next_frontier: set[tuple[str | None, str]] = set()
-            for call in matches:
-                taken.add(call.identity)
-                if len(chosen) < limit:
-                    chosen.append(context_entry(call.identity, CALLER_ROLE, call.shard_sha256))
-                else:
-                    omitted += 1
-                caller = (call.caller_symbol, call.caller_name)
-                if call.caller_name and caller not in seen_functions:
-                    seen_functions.add(caller)
-                    next_frontier.add(caller)
-            if not next_frontier:
-                break
-            frontier = next_frontier
-        return chosen, omitted, by_name
+        found = list(self._reach(functions, callers=True, depth=depth))
+        return ([context_entry(call.identity, CALLER_ROLE, call.shard_sha256) for _level, call, _named in found[:limit]],
+                max(0, len(found) - limit), any(named for _level, _call, named in found))
 
-    def unit_context(self, paths: Iterable[str], budget: int) -> tuple[list[ContextEntry], int]:
-        """Sink and entry-point identities in ``paths``, round-robin by (role, class), bounded."""
+    def unit_context(self, paths: Iterable[str], budget: int) -> tuple[list[ContextEntry], list[ContextEntry]]:
+        """Sink and entry-point identities in ``paths``, round-robin by (role, class): the first ``budget``, the rest."""
         members = set(paths)
         buckets: dict[tuple[str, str], list[_Fact]] = defaultdict(list)
         for fact in self.facts.values():
             if fact.kind in {"sink_site", "entry_point"} and fact.path in members:
                 buckets[(GRAPH_ROLES[fact.kind], fact.klass or "unclassified")].append(fact)
         queues = [sorted(buckets[key], key=lambda item: item.identity) for key in sorted(buckets)]
-        total = sum(len(queue) for queue in queues)
+        ordered = [context_entry(fact.identity, GRAPH_ROLES[fact.kind], fact.shard_sha256)
+                   for depth in range(max(map(len, queues), default=0))
+                   for queue in queues if depth < len(queue) for fact in (queue[depth],)]
         budget = max(0, budget)
-        chosen: list[ContextEntry] = []
-        depth = 0
-        while len(chosen) < budget and any(depth < len(queue) for queue in queues):
-            for queue in queues:
-                if depth < len(queue) and len(chosen) < budget:
-                    fact = queue[depth]
-                    chosen.append(context_entry(fact.identity, GRAPH_ROLES[fact.kind], fact.shard_sha256))
-            depth += 1
-        return chosen, total - len(chosen)
+        return ordered[:budget], ordered[budget:]
 
 
     # -- package neighborhood (package-neighborhood/3) --------------------------------------------------
@@ -2153,57 +2228,23 @@ class GraphContext:
         direct = sorted(symbol for symbol, _name in self.enclosing_functions(path, line) if symbol in self.symbols)
         if direct:
             return self.symbols[direct[0]], "enclosing_fact_on_line"
-        best = None
-        for item in self.symbols_by_path.get(str(path), ()):
-            if item.line <= int(line):
-                best = item
-            else:
-                break
+        best = self._preceding(path, line)
         return (best, "nearest_preceding_definition") if best else (None, "none")
+
+    def _preceding(self, path: str | None, line: int | None) -> _Symbol | None:
+        """The last function defined at or before ``line`` in ``path``."""
+        items = self.symbols_by_path.get(str(path), ())
+        position = bisect_right(items, int(line or 0), key=lambda item: item.line)
+        return items[position - 1] if position else None
 
     def _walk(self, functions: Iterable[tuple[str | None, str]], *, direction: str, depth: int, limit: int
               ) -> tuple[list[NeighborhoodRow], int, bool]:
         """Call sites reaching (``callers``) or leaving (``callees``) ``functions``, breadth-first to ``depth``."""
-        frontier = {(symbol, name) for symbol, name in functions if name}
-        seen_functions = set(frontier)
-        taken: set[str] = set()
-        rows: list[NeighborhoodRow] = []
-        omitted, by_name = 0, False
+        found = list(self._reach(functions, callers=direction == "callers", depth=depth))
         role = "caller" if direction == "callers" else "callee"
-        for level in range(1, depth + 1):
-            symbols = {symbol for symbol, _name in frontier if symbol}
-            names = {name for _symbol, name in frontier}
-            unsymbolled = {name for symbol, name in frontier if not symbol}
-            matches = []
-            for call in self.calls:
-                if call.identity in taken:
-                    continue
-                if direction == "callers":
-                    near_symbol, near_name = call.callee_symbol, call.callee_name
-                else:
-                    near_symbol, near_name = call.caller_symbol, call.caller_name
-                if near_symbol is not None and near_symbol in symbols:
-                    matches.append(call)
-                elif near_name in (names if near_symbol is None else unsymbolled):
-                    matches.append(call)
-                    by_name = True
-            matches.sort(key=lambda item: item.identity)
-            following: set[tuple[str | None, str]] = set()
-            for call in matches:
-                taken.add(call.identity)
-                if len(rows) < limit:
-                    rows.append(NeighborhoodRow(call.identity, role, call.summary, call.line, {"depth": level}))
-                else:
-                    omitted += 1
-                far = ((call.caller_symbol, call.caller_name) if direction == "callers"
-                       else (call.callee_symbol, call.callee_name))
-                if far[1] and far not in seen_functions:
-                    seen_functions.add(far)
-                    following.add(far)
-            if not following:
-                break
-            frontier = following
-        return rows, omitted, by_name
+        return ([NeighborhoodRow(call.identity, role, call.summary, call.line, {"depth": level})
+                 for level, call, _named in found[:limit]],
+                max(0, len(found) - limit), any(named for _level, _call, named in found))
 
     def entry_chain(self, functions: Iterable[tuple[str | None, str]], depth: int
                     ) -> tuple[list[NeighborhoodRow], list[NeighborhoodRow], bool, bool]:
@@ -2399,7 +2440,10 @@ class GraphContext:
                 return next(key for key in functions if key[1] == name), True
             return None, False
         hops: list[tuple[int, int, _Call]] = []
-        for call in self.calls:
+        candidates = {call.identity: call for symbol, name in functions
+                      for call in (*self.calls_by_caller_symbol.get(symbol or "", ()),
+                                   *self.calls_by_caller_name.get(name, ()))}
+        for call in candidates.values():
             caller, caller_named = on_path(call.caller_symbol, call.caller_name)
             callee, callee_named = on_path(call.callee_symbol, call.callee_name)
             if caller is None or callee is None:
@@ -2443,12 +2487,17 @@ class GraphContext:
         for section in NEIGHBORHOOD_SECTIONS:
             record[section] = [row.record() for row in rows[section]]
             context.extend(self._fact_entry(row) for row in rows[section])
-        dropped = {key: value for key, value in omitted.items() if value}
-        if dropped:
-            gaps.append(ScopeGap("code_graph_neighborhood", subject, "truncated",
-                                 "neighborhood rows exceeded the code-graph bounds and were omitted: "
-                                 + ", ".join(f"{key}={value}" for key, value in sorted(dropped.items()))))
+        gaps.extend(self._bound_gap(subject, rows, omitted))
         return record, context, gaps
+
+    @staticmethod
+    def _bound_gap(subject: str, rows: Mapping[str, Sequence[Any]], omitted: Mapping[str, int]) -> list[ScopeGap]:
+        """The gap that says how many rows of each bounded section are shown out of how many were found."""
+        cut = [f"{section} {len(rows[section])} of {len(rows[section]) + omitted[section]}"
+               for section in sorted(rows) if omitted.get(section)]
+        return [ScopeGap("code_graph_neighborhood", subject, "truncated",
+                         f"neighborhood rows shown of those found: {', '.join(cut)}; the others exceed the code-graph "
+                         "bounds and are available through query_code_graph")] if cut else []
 
     def slice_paths(self, paths: Iterable[str]) -> list[tuple[str, dict[str, Any]]]:
         """``(identity, {"result", "gaps"})`` path payloads for ``slicing.anchors.build_request``; bare guard
@@ -2569,11 +2618,7 @@ class GraphContext:
                 context.append(context_entry(row.ref, row.role, fact.shard_sha256 if fact else
                                              self.calls_by_id[row.ref].shard_sha256 if row.ref in self.calls_by_id
                                              else None))
-        dropped = {key: value for key, value in omitted.items() if value}
-        if dropped:
-            gaps.append(ScopeGap("code_graph_neighborhood", subject, "truncated",
-                                 "neighborhood rows exceeded the code-graph bounds and were omitted: "
-                                 + ", ".join(f"{key}={value}" for key, value in sorted(dropped.items()))))
+        gaps.extend(self._bound_gap(subject, rows, omitted))
         return record, context, gaps
 
     def unit_neighborhood(self, entries: Iterable[ContextEntry], depth: int) -> dict[str, Any]:
@@ -3129,6 +3174,7 @@ class _Assembler:
         self.scope = scope
         self.admitted_ids: frozenset[str] = frozenset(admitted_ids)
         self._source_text_cache: dict[str, tuple[tuple[str, ...], str] | None] = {}
+        self.unit_windows: dict[str, UnitWindows] = {}
         self.slice_strategies = load_slice_strategies(settings.slice_strategies)
         if slice_sources is None:
             try:
@@ -3515,8 +3561,10 @@ class _Assembler:
 
     @staticmethod
     def trim_gaps(family: str, subject: str, context: Counter, rows: Counter, breached: Counter, *,
-                  control_tier: int = 0) -> list[ScopeGap]:
-        """The package's record of what the byte trim removed and why, one ``truncated`` gap per kind."""
+                  control_tier: int = 0, kept_context: int = 0,
+                  neighborhood: Mapping[str, Any] | None = None) -> list[ScopeGap]:
+        """The package's record of what the byte trim removed and why, one ``truncated`` gap per kind. ``kept_context``
+        and ``neighborhood`` are what is left, so that each gap says how many were cut out of how many."""
         def breakdown(counter: Counter) -> str:
             return ", ".join(f"{key}={counter[key]}" for key in sorted(counter))
         gaps: list[ScopeGap] = []
@@ -3528,12 +3576,14 @@ class _Assembler:
         if context:
             total = sum(context.values())
             gaps.append(ScopeGap(family, subject, "truncated",
-                                 f"{total} context entr{'y' if total == 1 else 'ies'} omitted to respect "
+                                 f"{total} of {total + kept_context} context entries omitted to respect "
                                  f"max_package_bytes, tags and precomputed signals first (by role: {breakdown(context)})"))
         if rows:
             total = sum(rows.values())
+            kept = sum(len((neighborhood or {}).get(section) or ()) for section in NEIGHBORHOOD_SECTIONS)
+            kept += sum(len(function["lines"]) for function in ((neighborhood or {}).get("slice") or {}).get("functions", ()))
             gaps.append(ScopeGap("code_graph_neighborhood", subject, "truncated",
-                                 f"{total} neighborhood row(s) or slice line(s) omitted to respect max_package_bytes "
+                                 f"{total} of {total + kept} neighborhood rows and slice lines omitted to respect max_package_bytes "
                                  f"after the context (by section: {breakdown(rows)})"))
         if breached:
             gaps.append(ScopeGap("code_graph_neighborhood", subject, "truncated",
@@ -3618,13 +3668,13 @@ class _Assembler:
         ctrl_id = str((assessment or {}).get("control_identity", "")) if isinstance(assessment, Mapping) else ""
         return (base_rank, tier, entry.role, ctrl_id, entry.id)
 
-    def _cap(self, context: Iterable[ContextEntry], subject: str, producer: str
-             ) -> tuple[list[ContextEntry], int, list[ScopeGap]]:
+    def _cap(self, context: Iterable[ContextEntry]) -> tuple[list[ContextEntry], list[ContextEntry]]:
+        """The ``max_context_entries`` entries a package embeds and the others, each strongest role first."""
         unique = {(item.role, item.id): item for item in context}
         ordered = sorted(unique.values(), key=self._context_order)
         bound = self.settings.max_context_entries
         if len(ordered) <= bound:
-            return ordered, 0, []
+            return ordered, []
         # Preserve representation from every context role under pressure. In particular, a large
         # dependency inventory must not consume the whole budget before its Scorecard seeds are
         # admitted. Within the control role, assessed/source-backed evidence precedes declarations.
@@ -3637,10 +3687,16 @@ class _Assembler:
                 if depth < len(bucket) and len(balanced) < bound:
                     balanced.append(bucket[depth])
             depth += 1
-        omitted = len(ordered) - bound
-        return balanced, omitted, [ScopeGap(producer, subject, "truncated",
-                                                   f"{omitted} context entr{'y' if omitted == 1 else 'ies'} "
-                                                   f"exceeded max_context_entries={bound}")]
+        chosen = {(entry.role, entry.id) for entry in balanced}
+        return balanced, [entry for entry in ordered if (entry.role, entry.id) not in chosen]
+
+    def _cap_gap(self, producer: str, subject: str, shown: Sequence[ContextEntry], rest: Sequence[ContextEntry],
+                 where: str) -> ScopeGap:
+        roles = Counter(entry.role for entry in rest)
+        return ScopeGap(producer, subject, "truncated",
+                        f"{len(shown)} of {len(shown) + len(rest)} context entries shown "
+                        f"(max_context_entries={self.settings.max_context_entries}); {where}; not shown by role: "
+                        + ", ".join(f"{role}={count}" for role, count in sorted(roles.items())))
 
     def _build(self, *, kind: str, lead_family: str | None, scope_record: Mapping[str, Any],
                partition: tuple[int, int], rank: Mapping[str, Any] | None, menu: list[tuple[Lead, str, str | None]],
@@ -3844,16 +3900,30 @@ class _Assembler:
         context.extend(bounded_entries)
         context_gaps.extend(bounded_gaps)
         functions: set[tuple[str | None, str]] = {(None, name) for name in memory.functions}
+        inferred: set[str] = set()
         for member in leads:
-            functions |= self.graph.enclosing_functions(member.path, member.start_line)
+            enclosing = self.graph.enclosing_functions(member.path, member.start_line)
+            if not enclosing:
+                placed, _basis = self.graph.function_at(member.path, member.start_line)
+                if placed is not None:
+                    enclosing = {(placed.identity, function_tail(placed.name))}
+                    inferred.add(placed.name)
+            functions |= enclosing
         if functions:
             callers, caller_omitted, by_name = self.graph.callers(
                 functions, depth=self.settings.caller_depth, limit=self.settings.max_callers)
             context.extend(callers)
             if caller_omitted:
                 context_gaps.append(ScopeGap(CALLER_PRODUCER, partition_key, "truncated",
-                                             f"{caller_omitted} caller call site(s) exceeded max_callers="
-                                             f"{self.settings.max_callers}"))
+                                             f"{len(callers)} of {len(callers) + caller_omitted} caller call sites "
+                                             f"shown (max_callers={self.settings.max_callers}), those from functions "
+                                             "an attacker drives directly first; the others are available through "
+                                             "query_code_graph mode=callers"))
+            if inferred:
+                context_gaps.append(ScopeGap(CALLER_PRODUCER, partition_key, "ambiguous",
+                                             "no accepted fact names the function enclosing the lead's line; the "
+                                             "callers are those of the nearest preceding definition: "
+                                             + ", ".join(sorted(inferred))[:400]))
             if by_name:
                 context_gaps.append(ScopeGap(CALLER_PRODUCER, partition_key, "ambiguous",
                                              "some callers were matched by unqualified function name because a "
@@ -3865,7 +3935,10 @@ class _Assembler:
                                          "are not listed"))
         families, graph_shards, graph_gaps = (self.graph.families(unit_id, paths, partition_key)
                                               if not binary_only else ([], [], []))
-        capped, omitted, gaps = self._cap(context, partition_key, lead.family)
+        capped, beyond = self._cap(context)
+        omitted = len(beyond)
+        gaps = [self._cap_gap(lead.family, partition_key, capped, beyond,
+                              "graph rows among the others are available through query_code_graph")] if beyond else []
         neighborhood, nb_entries, nb_gaps = self.merged_neighborhood(
             [self.lead_neighborhood(member, partition_key, unit_id) for member in leads], members, partition_key)
         sca_corrob_rows, sca_corrob_entries = self.sca_reachability.corroboration_for_leads(leads)
@@ -3960,7 +4033,8 @@ class _Assembler:
                 [
                     *gaps,
                     *self.trim_gaps(
-                        lead.family, partition_key, trimmed_context, trimmed_rows, breached, control_tier=control_tier
+                        lead.family, partition_key, trimmed_context, trimmed_rows, breached, control_tier=control_tier,
+                        kept_context=len(capped), neighborhood=neighborhood,
                     ),
                 ],
                 partition_key,
@@ -4137,20 +4211,20 @@ class _Assembler:
         return final_groups, built_packages
 
     # Lane B ---------------------------------------------------------------------------------------
-    def unit_context_document(self, unit: Any, context: list[ContextEntry], *,
+    def unit_context_document(self, unit: Any, context: Sequence[ContextEntry], *,
+                              rest: Sequence[ContextEntry] = (), unlisted_leads: Iterable[str] = (),
                               scanner_blind: bool = False) -> UnitContext:
         """The unit-wide material of one hunted unit, published once and referenced by every partition.
 
         ``entity_ids`` are the identities every partition of the unit grants: the unit's source files,
         its context entries and the resolved underlying evidence of context-level control assessments.
+        ``context`` are the entries the packages embed too, ``rest`` those beyond ``max_context_entries``: the
+        document lists both, so nothing of the unit is missing from it. ``unlisted_leads`` are the scanner leads the
+        menu has no room for: their identities are granted, so retrieval returns them.
         """
         if scanner_blind:
-            context = [
-                item for item in context
-                if item.kind != "tool_observation" and not item.id.startswith("asr:tool_observation:")
-            ]
-        assessments = [item.control_assessment for item in context if item.control_assessment is not None]
-        underlying = [item for assessment in assessments for item in assessment["evidence"] if item["resolved"]]
+            context, rest = ([item for item in items if item.kind != "tool_observation"
+                              and not item.id.startswith("asr:tool_observation:")] for items in (context, rest))
         facets = self.unit_facets(unit.component_id, unit.source_ids, unit.paths)
         op_anchors = (
             [str(aid) for aid in (unit.operation.get("anchor_ids") or ())]
@@ -4168,31 +4242,119 @@ class _Assembler:
             source_ids=unit_debug_sids,
             paths=unit_debug_paths,
         )
-        entity_ids = sorted({*unit.source_ids, *op_anchors, *(item.id for item in context),
-                             *(item["source_identity"] for item in underlying),
-                             *(identity for row in facets["tags"] for identity in row["entity_ids"]),
-                             *unit_debug_ids})
-        if scanner_blind:
-            entity_ids = [identity for identity in entity_ids if not identity.startswith("asr:tool_observation:")]
+        unit_ids = {*unit.source_ids, *op_anchors, *unit_debug_ids, *unlisted_leads,
+                    *(identity for row in facets["tags"] for identity in row["entity_ids"])}
+
         # Pure content, with no run or manifest identity: the same accepted facts give the same document
         # and reference in any run. The hunt body that references it pins run_id and manifest_sha256.
-        has_control = any(item.control_assessment is not None for item in context)
-        control_tier = 0
-        while True:
-            document = {
+        def content(entries: Sequence[ContextEntry], tier: int) -> dict[str, Any]:
+            underlying = (item["source_identity"] for entry in entries if entry.control_assessment is not None
+                          for item in entry.control_assessment["evidence"] if item["resolved"])
+            entity_ids = sorted({*unit_ids, *(item.id for item in entries), *underlying})
+            if scanner_blind:
+                entity_ids = [identity for identity in entity_ids if not identity.startswith("asr:tool_observation:")]
+            return {
                 "schema": UNIT_CONTEXT_SCHEMA, "assembly_rule": ASSEMBLY_RULE, "unit_key": unit.key,
                 "scope": {"component_id": unit.component_id, "trust_boundary_id": unit.trust_boundary_id,
                           "build_unit_id": unit.build_unit_id, "source_ids": list(unit.source_ids)},
-                "context": [_context_entry_record(item, control_tier) for item in context],
+                "context": [_context_entry_record(item, tier) for item in entries],
                 "facets": facets,
                 "entity_ids": entity_ids,
             }
-            encoded = canonical_json(document)
-            if len(encoded) <= self.settings.max_package_bytes or not has_control or control_tier >= MAX_CONTROL_ASSESSMENT_TIER:
-                break
+
+        # The byte bound compacts control assessments by the embedded entries alone; the rest never makes them shorter.
+        has_control = any(item.control_assessment is not None for item in context)
+        control_tier = 0
+        while (has_control and control_tier < MAX_CONTROL_ASSESSMENT_TIER
+               and len(canonical_json(content(context, control_tier))) > self.settings.max_package_bytes):
             control_tier += 1
+        document = content([*context, *rest], control_tier)
+        encoded = canonical_json(document)
         validate_schema(UNIT_CONTEXT_SCHEMA_FILE, document, "package unit context")
         return UnitContext(unit.key, document, encoded)
+
+    def assign_source(self, hunted: Sequence[RankedUnit]) -> None:
+        """Give every program source line of the hunted units' files to one of their packages.
+
+        A unit about operations shows the functions around their sites; a unit about files shows all the rest of its
+        files, those with the most severe leads first. Only units that are hunted count, so what a unit below the
+        ceiling would have shown stays with the unit that covers its file.
+        """
+        if not isinstance(self.slice_sources, AcceptedSliceSources) or not hunted:
+            return
+        identities = {item.path: item.identity for item in self.scope.source_files}
+
+        def text_of(path: str) -> SourceText | None:
+            loaded = self._source_lines_for_consolidation(path)
+            if loaded is None or path not in identities:
+                return None
+            starts = [(symbol.line, symbol.name) for symbol in self.graph.symbols_by_path.get(path, ())]
+            return SourceText(path, identities[path], loaded[0],
+                              function_extents(loaded[0], path, starts or None), self.settings.source_budget)
+
+        def sites_of(operation: Mapping[str, Any]) -> dict[str, tuple[int, ...]]:
+            sites: dict[str, set[int]] = defaultdict(set)
+            for identity in operation.get("anchor_ids") or ():
+                fact = self.graph.facts.get(str(identity))
+                if fact is not None and fact.path and fact.line:
+                    sites[fact.path].add(int(fact.line))
+            if not sites:
+                sites[str(operation["path"])] |= {int(operation["start_line"]), int(operation["end_line"])}
+            return {path: tuple(sorted(lines)) for path, lines in sites.items()}
+
+        sources = []
+        for item in hunted:
+            unit = item.unit
+            files = [path for path in unit.paths if holds_program(path) and not never_shown(path)]
+            if unit.operation is not None:
+                sources.append(UnitSource(unit.key, tuple(files), sites_of(unit.operation)))
+                continue
+            severity: dict[str, int] = {}
+            for lead in unit.leads:
+                if lead.path:
+                    group = _source_group(lead.path)
+                    severity[group] = min(SEVERITY_ORDER[lead.reported_severity],
+                                          severity.get(group, len(SEVERITY_ORDER)))
+            files.sort(key=lambda path: (severity.get(_source_group(path), len(SEVERITY_ORDER)),
+                                         _source_group(path), path))
+            sources.append(UnitSource(unit.key, tuple(files)))
+        self.unit_windows = assign_windows(sources, text_of, self.settings.source_budget)
+
+    def _source_gaps(self, unit: ReviewUnit, windows: UnitWindows) -> list[ScopeGap]:
+        """What of the unit's files none of its packages shows."""
+        gaps = []
+        if windows.without_source:
+            gaps.append(ScopeGap("lane_b_hunt", unit.key, "unavailable",
+                                 f"{len(windows.without_source)} of {len(unit.paths)} files of this unit could not be "
+                                 f"read, their source is not shown: {_named(windows.without_source)}"))
+        withheld = [path for path in unit.paths if never_shown(path)]
+        if withheld:
+            gaps.append(ScopeGap("lane_b_hunt", unit.key, "skipped",
+                                 f"{len(withheld)} of {len(unit.paths)} files of this unit are instructions for coding "
+                                 "agents or evaluation material and are never shown"))
+        other = [path for path in unit.paths if not holds_program(path) and not never_shown(path)]
+        if other:
+            kinds = Counter(PurePosixPath(path).suffix.lower() or PurePosixPath(path).name for path in other)
+            gaps.append(ScopeGap(
+                "lane_b_hunt", unit.key, "skipped",
+                f"{len(other)} of {len(unit.paths)} files of this unit hold data, documentation or configuration and "
+                "are not shown (" + _named([f"{kind} {count}" for kind, count in kinds.most_common()], 12)
+                + "); read_excerpt reads them"))
+        return gaps
+
+    @staticmethod
+    def _windows_gap(unit: ReviewUnit, windows: UnitWindows, index: int) -> ScopeGap:
+        """States a package's share of the unit's source, so that no package reads as the whole unit."""
+        shown = windows.packages[index] if windows.packages else ()
+        lines = sum(item.end_line - item.start_line + 1 for item in shown)
+        text = (f"source share {index + 1} of {max(1, len(windows.packages))} of this unit: {lines} lines in "
+                f"{len({item.path for item in shown})} files, every one of them to be reviewed here")
+        if unit.operation is not None:
+            text += "; the rest of the file is not part of this unit"
+        elif windows.lines_elsewhere:
+            text += (f"; {windows.lines_elsewhere} further lines of the unit's files are shown in the packages about "
+                     "single operations")
+        return ScopeGap("lane_b_hunt", unit.key, "partial", text)
 
     def hunts(self, ranked: RankedUnit, campaign: Mapping[str, Any] | None = None, *,
               scanner_blind: bool = False) -> list[Package]:
@@ -4208,15 +4370,25 @@ class _Assembler:
         if outside or outside_sources:
             raise IntegrityError(f"hunt unit {unit.key} reaches outside the first-party scope: leads={outside[:5]} "
                                  f"sources={outside_sources[:5]}")
-        menu = [] if scanner_blind else all_leads
         max_menu_parts = self.settings.effective_hunt_max_menu_partitions
         part_size = int(self.settings.hunt_menu_partition_size)
-        omitted_menu_leads = 0
+        # One share of the unit's source per package, and the leads next to the source they point at.
+        unit_windows = self.unit_windows.get(unit.key)
+        shares: list[tuple[SourceWindow, ...] | None] = [None]
+        if unit_windows is not None:
+            shares = list(unit_windows.packages) or [()]
+        menus: list[list] = [[] for _ in shares]
+        for item in [] if scanner_blind else all_leads:
+            menus[_share_of(item[0], shares)].append(item)
+        omitted_menu_leads = [0] * len(shares)
+        unlisted_leads: list[str] = []
         menu_cap_gaps: list[ScopeGap] = []
-        if not scanner_blind and max_menu_parts > 0 and len(menu) > part_size * max_menu_parts:
-            limit = part_size * max_menu_parts
+        limit = part_size * max_menu_parts
+        for index, found in enumerate(menus):
+            if max_menu_parts <= 0 or len(found) <= limit:
+                continue
             prioritized = sorted(
-                menu,
+                found,
                 key=lambda item: (
                     item[0].observation_id in self.admitted_ids,
                     item[0].duplicate_of is not None,
@@ -4224,19 +4396,22 @@ class _Assembler:
                     item[0].observation_id,
                 ),
             )
-            omitted_menu_leads = len(menu) - limit
-            menu = sorted(
+            omitted_menu_leads[index] = len(found) - limit
+            unlisted_leads.extend(item[0].observation_id for item in prioritized[limit:])
+            menus[index] = sorted(
                 prioritized[:limit],
                 key=lambda item: (SEVERITY_ORDER[item[0].reported_severity], item[0].observation_id),
             )
+        menu = [item for found in menus for item in found]
+        if unlisted_leads:
             menu_cap_gaps.append(
                 ScopeGap(
                     "lane_b_hunt",
                     unit.key,
                     "truncated",
-                    f"{omitted_menu_leads} hunt lead_menu hint(s) omitted beyond "
-                    f"hunt_max_menu_partitions={max_menu_parts} (partition_size={part_size}) to avoid "
-                    "redundant unit re-hunting; lane A lead packages remain lossless",
+                    f"{len(menu)} of {len(all_leads)} scanner leads of this unit shown "
+                    f"(hunt_max_menu_partitions={max_menu_parts}, partition_size={part_size}), those without a lead "
+                    "package of their own first; the others are available through query_observations by path",
                 )
             )
         unit_base_context: Sequence[ContextEntry] = unit.context
@@ -4254,7 +4429,7 @@ class _Assembler:
             ]
         bound = self.settings.max_context_entries
         budget = bound - len({(item.role, item.id) for item in unit_base_context})
-        graph_context, graph_omitted = ([], 0) if unit.operation else self.graph.unit_context(unit.paths, budget)
+        graph_context, graph_rest = ([], []) if unit.operation else self.graph.unit_context(unit.paths, budget)
         bounded_entries, bounded_gaps = (
             ([], []) if scanner_blind else self.bounded_analysis.for_leads([item[0] for item in menu])
         )
@@ -4270,17 +4445,22 @@ class _Assembler:
                 and not item.id.startswith("asr:tool_observation:")
                 and item.role not in {"bounded_analysis", "corroboration", "duplicate_of"}
             )
-        context, omitted, unit_gaps = self._cap(raw_candidates, unit.key, "lane_b_hunt")
+        embedded, beyond = self._cap(raw_candidates)
+        context = list({(item.role, item.id): item for item in (*embedded, *graph_rest, *beyond)}.values())
+        beyond = context[len(embedded):]
+        unit_gaps = [self._cap_gap("lane_b_hunt", unit.key, embedded, beyond,
+                                   "unit_context.jsonl lists all of them")] if beyond else []
         unit_gaps.extend(menu_cap_gaps)
+        if unit_windows is not None:
+            unit_gaps.extend(self._source_gaps(unit, unit_windows))
+        else:
+            unit_gaps.append(ScopeGap("lane_b_hunt", unit.key, "unavailable",
+                                      f"the source of this unit's {len(unit.paths)} files is not divided over its "
+                                      "packages: no accepted source could be read"))
         unit_gaps.extend(self.document_gaps)
-        if graph_omitted:
-            omitted += graph_omitted
-            unit_gaps.append(ScopeGap(GRAPH_PRODUCER, unit.key, "truncated",
-                                      f"{graph_omitted} graph context entr{'y' if graph_omitted == 1 else 'ies'} "
-                                      f"exceeded max_context_entries={bound}"))
         families, graph_shards, graph_gaps = self.graph.families(unit.build_unit_id, unit.paths, unit.key)
         graph_scopes = self.graph.scopes(unit.build_unit_id, unit.paths)
-        neighborhood = self.graph.unit_neighborhood(context, self.graph_settings.max_call_depth)
+        neighborhood = self.graph.unit_neighborhood(embedded, self.graph_settings.max_call_depth)
         hunt_build = next((b for p in unit.paths if (b := self.build_context.summary(p)) is not None), None)
         hunt_hardening = self.artifacts.hardening_for(build_unit_id=unit.build_unit_id)
         if hunt_build is not None:
@@ -4325,16 +4505,20 @@ class _Assembler:
         # The unit-wide material is published once (T-5000); every partition references it by hash, so
         # the byte cap below applies to the partition's own body and a menu of N leads yields
         # ceil(N / hunt_menu_partition_size) packages unless one partition's own leads exceed the cap.
-        unit_context = self.unit_context_document(unit, context, scanner_blind=scanner_blind)
+        unit_context = self.unit_context_document(unit, embedded, rest=beyond, unlisted_leads=unlisted_leads,
+                                                  scanner_blind=scanner_blind)
         self.unit_contexts[unit.key] = unit_context
 
-        def render(chunk: list, number: int, count: int) -> tuple[str, bytes, list[ScopeGap]]:
+        def render(chunk: list, number: int, count: int, share: int, omitted: int
+                   ) -> tuple[str, bytes, list[ScopeGap]]:
             key = f"{unit.key}#{number:05d}"
             following = f"{unit.key}#{number + 1:05d}" if number + 1 < count else None
             _, chunk_bounded_gaps = ([], []) if scanner_blind else self.bounded_analysis.for_leads(
                 [lead for lead, *_ in chunk]
             )
             base_gaps = [*unit_gaps, *chunk_bounded_gaps, *graph_gaps, *missing]
+            if unit_windows is not None:
+                base_gaps.insert(0, self._windows_gap(unit, unit_windows, share))
             if scanner_blind:
                 base_gaps = [gap for gap in base_gaps if not gap.scope.startswith("asr:tool_observation:")]
             part_scope = {
@@ -4343,8 +4527,9 @@ class _Assembler:
                     {identity for lead, *_ in chunk for identity, role in lead.related if role == "artifact"}
                 ),
             }
-            chunk_omitted = omitted_menu_leads if (not scanner_blind and number + 1 == count) else 0
-            part_truncation = {"omitted_leads": chunk_omitted, "omitted_context": omitted, "next_partition": following}
+            if (windows := shares[share]) is not None:
+                part_scope["source_windows"] = [item.record() for item in windows]
+            part_truncation = {"omitted_leads": omitted, "omitted_context": 0, "next_partition": following}
             package_id, body = self._build(
                 kind="hunt", lead_family=None, scope_record=part_scope,
                 partition=(number, count), rank=rank, menu=chunk, context=context, obligations=OBLIGATIONS["hunt"],
@@ -4388,7 +4573,8 @@ class _Assembler:
                 else:
                     break
                 trim_extra = self.trim_gaps(
-                    "lane_b_hunt", key, Counter(), trimmed_rows, Counter(), control_tier=part_control_tier
+                    "lane_b_hunt", key, Counter(), trimmed_rows, Counter(), control_tier=part_control_tier,
+                    neighborhood=part_nb,
                 )
                 if trimmed_campaign:
                     trim_extra.append(ScopeGap(
@@ -4409,26 +4595,27 @@ class _Assembler:
                 return package_id, body, trim_extra
             return package_id, body, []
 
-        def split(chunk: list) -> list[list]:
-            _identity, body, _trim_extra = render(chunk, 99_997, 99_999)  # include the non-final continuation pointer
+        def split(chunk: list, share: int) -> list[list]:
+            # include the non-final continuation pointer
+            _identity, body, _trim_extra = render(chunk, 99_997, 99_999, share, omitted_menu_leads[share])
             if len(body) <= self.settings.max_package_bytes:
                 return [chunk]
             if len(chunk) <= 1:
                 raise IntegrityError(f"hunt partition of {unit.key} exceeds max_package_bytes with a single lead; "
                                      "the membership gate is blocked")
             middle = len(chunk) // 2
-            return split(chunk[:middle]) + split(chunk[middle:])
+            return split(chunk[:middle], share) + split(chunk[middle:], share)
 
-        if scanner_blind:
-            chunks: list[list] = [[]]
-        else:
-            size = int(self.settings.hunt_menu_partition_size)
-            chunks = [chunk for offset in range(0, max(1, len(menu)), size)
-                      for chunk in split(menu[offset:offset + size])]
+        chunks: list[tuple[list, int, int]] = []         # leads, source share, leads of the share left out
+        for share, found in enumerate(menus):
+            parts = [[]] if scanner_blind else [chunk for offset in range(0, max(1, len(found)), part_size)
+                                                for chunk in split(found[offset:offset + part_size], share)]
+            chunks.extend((chunk, share, 0) for chunk in parts[:-1])
+            chunks.append((parts[-1], share, omitted_menu_leads[share]))
         self.extra_gaps.extend((*unit_gaps, *bounded_gaps))
         packages = []
-        for number, chunk in enumerate(chunks):
-            package_id, body, trim_extra = render(chunk, number, len(chunks))
+        for number, (chunk, share, omitted) in enumerate(chunks):
+            package_id, body, trim_extra = render(chunk, number, len(chunks), share, omitted)
             if len(body) > self.settings.max_package_bytes:
                 raise IntegrityError(f"hunt partition of {unit.key} exceeds max_package_bytes after numbering")
             self.extra_gaps.extend(trim_extra)
@@ -4437,6 +4624,28 @@ class _Assembler:
                                     unit_context))
         work_finished()
         return packages
+
+
+def _source_group(path: str) -> str:
+    """A header and its implementation belong together."""
+    return str(PurePosixPath(path).with_suffix(""))
+
+
+def _named(items: Sequence[str], limit: int = 5) -> str:
+    text = ", ".join(items[:limit])
+    return f"{text} and {len(items) - limit} more" if len(items) > limit else text
+
+
+def _share_of(lead: Lead, shares: Sequence[Sequence[SourceWindow] | None]) -> int:
+    """The share that shows the lead's line, else the first one that shows its file, else the first."""
+    line, near = lead.start_line, None
+    for index, windows in enumerate(shares):
+        for window in windows or ():
+            if window.path == lead.path:
+                if line is not None and window.start_line <= line <= window.end_line:
+                    return index
+                near = index if near is None else near
+    return near or 0
 
 
 def audit_membership(collection: LeadCollection, packages: Iterable[Package],
@@ -4490,7 +4699,7 @@ def audit_hunts(hunted: Iterable[RankedUnit], packages: Iterable[Package], *,
                 by_unit[str(package.unit_key)].append(package)
         for item in hunted:
             found_pkgs = by_unit.pop(item.unit.key, [])
-            if len(found_pkgs) != 1 or found_pkgs[0].lead_ids:
+            if not found_pkgs or any(package.lead_ids for package in found_pkgs):
                 raise IntegrityError(f"scanner-blind lane B hunt membership failed for {item.unit.key}")
         if by_unit:
             raise IntegrityError(f"hunt packages exist for units that were not selected: {sorted(by_unit)[:5]}")
@@ -4650,6 +4859,7 @@ def _coalesce_operation_chunk(chunk: Sequence[ReviewUnit], settings: PackageSett
         for mc in op.get("model_context", ()):
             mc_copy = dict(mc)
             mc_by_hash.setdefault(sha256_hex(mc_copy), mc_copy)
+    unshown_contexts = max(0, len(mc_by_hash) - settings.max_context_entries)
     merged_op: dict[str, Any] = {
         "schema": str(ops[0]["schema"]),
         "authority": "routing_context",
@@ -4665,7 +4875,9 @@ def _coalesce_operation_chunk(chunk: Sequence[ReviewUnit], settings: PackageSett
         "classes": sorted({str(cls) for op in ops for cls in op.get("classes", ())}),
         "questions": sorted({str(q) for op in ops for q in op.get("questions", ())}),
         "model_context": [mc_by_hash[k] for k in sorted(mc_by_hash)][: settings.max_context_entries],
-        "limitations": list(ops[0].get("limitations", ())),
+        "limitations": [*ops[0].get("limitations", ()),
+                        *([f"{settings.max_context_entries} of {len(mc_by_hash)} generated-model contexts of these "
+                           "operations are shown."] if unshown_contexts else [])],
     }
     leads_by_id = {lead.observation_id: lead for unit in chunk for lead in unit.leads}
     merged_leads = tuple(leads_by_id[lid] for lid in sorted(leads_by_id))
@@ -4875,6 +5087,7 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
         hunted, cutoff_gaps = select_hunts(ranked, settings.hunt_max_units)
         hunt_areas = {}
         hunt_gaps = {gap.scope: CUTOFF_REASON for gap in cutoff_gaps}
+    assembler.assign_source(hunted)
     for item in hunted:
         packages.extend(assembler.hunts(
             item,

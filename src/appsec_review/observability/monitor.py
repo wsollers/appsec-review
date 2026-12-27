@@ -600,6 +600,7 @@ def _safe_effectiveness_funnel(
                 "by_model": [],
                 "by_job": [],
                 "inference_lanes": [],
+                "inference_findings": None,
             },
             "scanner_matrix": [],
             "stages": dict.fromkeys(FUNNEL_STAGE_ORDER, None),
@@ -844,6 +845,12 @@ def render_report(report: Mapping[str, Any]) -> str:
             lines.append(
                 f"Inference review cost so far, rate-card est, all attempts: {dollars(lanes)} = "
                 + ", ".join(f"{row['lane']} {dollars([row])} ({row['dispatched_calls']} calls)" for row in lanes)
+            )
+        if found := f_costs.get("inference_findings"):
+            lines.append(
+                f"Findings for attack chains so far: {found['findings']} = {found['attack_chain_pairs']} pairs; "
+                + ", ".join(f"{row['lane']} {row['findings']} ({row['packages_done']} of {row['packages_total']} "
+                            "packages done)" for row in found["lanes"])
             )
     lines.append("Delta: " + json.dumps(report["delta"], sort_keys=True))
     gaps = sorted(set(list(report["gaps"]) + list(state["gaps"]) + list(report["models"]["gaps"])

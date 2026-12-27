@@ -436,7 +436,9 @@ def test_triage_enabled_and_lane_exception_records_lane_failure(_index_template,
     )
     lead_out = _run_unit(job, job_ctx, "lead_review.teams", outputs)
     assert lead_out["terminal_status"] == "COMPLETED_WITH_GAPS"
-    assert lead_out["gaps"] == [f"lead: {pkg_count} gaps"]
+    assert lead_out["gaps"] == [f"lead: {pkg_count} gaps",
+                                f"lead_packages_unfinished: {pkg_count} failed and 0 waiting of {pkg_count}: "
+                                f"lane failure: OSError ({pkg_count})"]
     assert _read(job_ctx.run_root, lead_out["artifact"])["counts"]["gaps"] == pkg_count
 
 

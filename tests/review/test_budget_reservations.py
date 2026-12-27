@@ -15,12 +15,13 @@ from appsec_review.inference.errors import ExecutionContractError
 from appsec_review.inference.request import ModelResult
 from appsec_review.inference.usage import Usage
 from appsec_review.review.budget import BUDGET_DIRECTORY, BUDGET_SCHEMA, BUDGET_SCHEMA_V1, JobBudget
+from appsec_review.review.budget_archive import part_path, settled_calls
 
 
 _CONTEXT = multiprocessing.get_context("fork" if "fork" in multiprocessing.get_all_start_methods() else "spawn")
 
 
-def _limits(**overrides: int) -> BudgetSettings:
+def _limits(**overrides: object) -> BudgetSettings:
     return BudgetSettings(**{"budget_team_packages": "all", "max_model_turns": 20,
                              "max_input_tokens": 1000, "max_output_tokens": 500,
                              "max_retrieval_queries": 20, "timeout_seconds": 1000, **overrides})
@@ -719,3 +720,117 @@ def test_default_system_clock_clamps_bounded_wall_clock_slew_without_failing(
     now[0] -= 61.0
     with pytest.raises(ExecutionContractError, match="regressed"):
         budget.snapshot()
+
+
+_ALL = {name: "all" for name in ("max_model_turns", "max_input_tokens", "max_output_tokens", "max_retrieval_queries")}
+
+
+def test_budget_counts_at_all_follow_the_queue_and_never_end_the_stage(tmp_path: Path) -> None:
+    budget = JobBudget(tmp_path, _limits(**_ALL, timeout_seconds=0, stage_stall_seconds=1000))
+    for name in ("input_tokens", "output_tokens"):
+        budget.charge(model_turns=10**7, retrieval_queries=10**8, **{name: 10**14})
+    first, second = _reserve(budget, input_tokens=10**12), _reserve(budget, "attempt-2", output_tokens=10**12)
+    budget.settle_call(first, usage=Usage(None, None, None))
+    assert budget.can_reserve_call(input_tokens=10**12, output_tokens=10**12)
+    assert budget.can_launch() and budget.cell_launch_allowed()
+    snapshot = budget.snapshot()
+    assert snapshot.exhausted is None and snapshot.model_turns == 2 * 10**7 + 1
+    assert JobBudget(tmp_path, budget.limits).settle_call(second, usage=Usage(10**14, 10**14, 0)) is None
+
+
+def _work(budgets: list[JobBudget], owners: range, now: list[float]) -> None:
+    for number in owners:
+        budget, owner = budgets[number % len(budgets)], f"owner-{number}"
+        budget.resume_execution(owner)
+        for _ in range(2):
+            identifier = _reserve(budget, owner)
+            now[0] += 1.0
+            budget.settle_call(identifier, usage=Usage(10, 3, None if number == 1 else 1))
+        budget.pause_execution(owner, cessation_evidence=f"cells/{owner}")
+        now[0] += 0.5
+
+
+def test_closed_rows_leave_the_ledger_and_every_count_stays(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(budget_module, "ROWS_PER_PART", 5)
+    now, limits = [1000.0], _limits(max_model_turns=60, max_input_tokens=10_000, max_output_tokens=5_000)
+    lanes = [JobBudget(tmp_path, limits, clock=lambda: now[0], _new_timing_mode="active_v2") for _ in range(2)]
+    lanes[0].resume_execution("long-owner")
+    held = _reserve(lanes[0], "long-owner")
+    _work(lanes, range(10), now)
+
+    state = _state(lanes[0])
+    assert len(state["settlements"]) + len(state["ceased_owners"]) < 5 and state["archive"]["parts"] >= 5
+    assert held in state["reservations"] and "long-owner" in state["timing"]["owners"]
+    reopened = JobBudget(tmp_path, limits, clock=lambda: now[0])
+    for budget in (*lanes, reopened):
+        snapshot = budget.snapshot()
+        assert (snapshot.model_turns, snapshot.input_tokens, snapshot.output_tokens) == (20, 200, 60)
+        assert (snapshot.unknown_usage["cache_tokens"], snapshot.live_reservations) == (2, 1)
+        assert snapshot.active_execution_seconds == pytest.approx(25.0)
+    calls = [(call["reservation"]["owner_id"], call["usage"]["input_tokens"]) for call in settled_calls(state, tmp_path)]
+    assert sorted(calls) == sorted((f"owner-{number}", 10) for number in range(10) for _ in range(2))
+
+
+def test_a_sealed_row_still_answers_repeated_and_conflicting_reports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(budget_module, "ROWS_PER_PART", 3)
+    now = [1000.0]
+    budget = JobBudget(tmp_path, _limits(), clock=lambda: now[0], _new_timing_mode="active_v2")
+    _work([budget], range(3), now)
+    sealed = json.loads(part_path(tmp_path, 1).read_text(encoding="utf-8"))
+    identifier, before = next(iter(sealed["settlements"])), _state(budget)
+    for ledger in (budget, JobBudget(tmp_path, budget.limits, clock=lambda: now[0])):
+        ledger.settle_call(identifier, usage=Usage(10, 3, 1))
+        ledger.pause_execution("owner-0", cessation_evidence="cells/owner-0")
+        with pytest.raises(ExecutionContractError):
+            ledger.settle_call(identifier, usage=Usage(11, 3, 1))
+        with pytest.raises(ExecutionContractError):
+            ledger.pause_execution("owner-0", cessation_evidence="cells/other")
+        with pytest.raises(ExecutionContractError):
+            ledger.resume_execution("owner-0")
+        with pytest.raises(ExecutionContractError):
+            ledger.reserve_call(owner_id="owner-0", input_tokens=1, output_tokens=1)
+    assert _state(budget)["settlements"] == before["settlements"] and budget.snapshot().model_turns == 6
+
+
+def test_a_part_whose_ledger_was_never_written_is_written_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(budget_module, "ROWS_PER_PART", 4)
+    now, publish = [1000.0], budget_module._publish_private_bytes
+    budget = JobBudget(tmp_path, _limits(), clock=lambda: now[0], _new_timing_mode="active_v2")
+
+    def stop_after_the_part(path: Path, content: bytes):
+        if part_path(tmp_path, 1).exists():
+            raise OSError("the process died here")
+        return publish(path, content)
+
+    monkeypatch.setattr(budget_module, "_publish_private_bytes", stop_after_the_part)
+    with pytest.raises(OSError, match="died"):
+        _work([budget], range(3), now)
+    monkeypatch.setattr(budget_module, "_publish_private_bytes", publish)
+    orphan = part_path(tmp_path, 1).read_bytes()
+    assert "archive" not in _state(budget)
+
+    again = JobBudget(tmp_path, budget.limits, clock=lambda: now[0])
+    turns = again.snapshot().model_turns
+    _work([again], range(5, 8), now)
+    assert part_path(tmp_path, 1).read_bytes() != orphan
+    assert JobBudget(tmp_path, budget.limits, clock=lambda: now[0]).snapshot().model_turns == turns + 6
+
+
+@pytest.mark.parametrize("damage", ["changed", "missing"])
+def test_a_damaged_sealed_part_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str) -> None:
+    monkeypatch.setattr(budget_module, "ROWS_PER_PART", 3)
+    now = [1000.0]
+    budget = JobBudget(tmp_path, _limits(), clock=lambda: now[0], _new_timing_mode="active_v2")
+    _work([budget], range(3), now)
+    part = part_path(tmp_path, 1)
+    content = part.read_text(encoding="utf-8")
+    part.unlink()
+    if damage == "changed":
+        assert '"input_tokens":10,' in content
+        part.write_text(content.replace('"input_tokens":10,', '"input_tokens":1,'), encoding="utf-8")
+    with pytest.raises(ExecutionContractError):
+        JobBudget(tmp_path, budget.limits, clock=lambda: now[0]).snapshot()

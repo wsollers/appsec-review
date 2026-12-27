@@ -602,7 +602,6 @@ def test_worker_pool_exits_before_finalize_and_seal_reuses_terminal_obligations(
         Lane.HUNT,
         [work],
         launches=1,
-        package_allocation_lane=1,
         spool_root=tmp_path / "spool",
     )
     assert len(results) == 1

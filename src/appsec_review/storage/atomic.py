@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
-from typing import Any
+from typing import Any, Iterable
 
 from appsec_review.fault_context import activity
 
@@ -48,6 +48,11 @@ def canonical_json_sha256(value: Any) -> str:
 
 
 def atomic_bytes(path: Path, payload: bytes) -> None:
+    atomic_chunks(path, (payload,))
+
+
+def atomic_chunks(path: Path, chunks: Iterable[bytes]) -> None:
+    """:func:`atomic_bytes` for content too large to hold in memory at once."""
     path = Path(path)
     with activity("file.open_temporary", path=path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -56,7 +61,7 @@ def atomic_bytes(path: Path, payload: bytes) -> None:
         descriptor, temporary = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
     try:
         with activity("file.write_temporary", path=path), os.fdopen(descriptor, "wb") as stream:
-            stream.write(payload)
+            stream.writelines(chunks)
             stream.flush()
             timed_fsync(stream.fileno())
         with activity("file.publish_replace", path=path):

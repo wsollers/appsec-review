@@ -492,7 +492,9 @@ def test_hunt_plan_file_level_unassigned_avoids_id_echo_bloat_and_preserves_sele
             3,
         ),
     )
-    hunted, gaps, areas, reasons = selection.select(ranked, hunt_max_units=10)
+    hunted, gaps, areas, reasons = selection.select(ranked, hunt_max_units="all")
+    assert [u.unit.key for u in hunted] == ["unit:session", "unit:diag"] and not gaps
+    hunted, gaps, areas, reasons = selection.select(ranked, hunt_max_units=1)
     assert [u.unit.key for u in hunted] == ["unit:session"]
     assert areas == {"unit:session": "ingress"}
     assert reasons == {"unit:diag": "unassigned"}

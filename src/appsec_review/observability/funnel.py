@@ -256,6 +256,10 @@ def _iter_jsonl_safe(run_root: Path, path: Path, *, max_lines: int = _MAX_LOG_LI
     return _gen()
 
 
+_MODEL_CALL = "MODEL_CALL_COMPLETED"
+_PACKAGE_SETTLED = "INFERENCE_REVIEW_PACKAGE_SETTLED"
+
+
 def _event_log_candidates(run_root: Path) -> tuple[Path, ...]:
     return (
         run_root / "data" / "logs" / "pipeline.jsonl",
@@ -266,14 +270,14 @@ def _event_log_candidates(run_root: Path) -> tuple[Path, ...]:
     )
 
 
-def _collect_model_call_events(run_root: Path) -> list[dict[str, Any]] | None:
-    """Every ``MODEL_CALL_COMPLETED`` event of the run, or ``None`` if no event log is readable.
+def _collect_events(run_root: Path, *names: str) -> dict[str, list[dict[str, Any]]] | None:
+    """Every event of the run with one of these names, or ``None`` if no event log is readable.
 
     ``_MAX_LOG_LINES`` does not apply here: a large review logs more lines than that, and a cut-off
-    log would understate the cost without saying so. Only model-call lines are parsed.
+    log would understate the cost without saying so. Only lines with one of the names are parsed.
     """
     readable = False
-    events: list[dict[str, Any]] = []
+    events: dict[str, list[dict[str, Any]]] = {name: [] for name in names}
     for log_path in _event_log_candidates(run_root):
         resolved = _safe_resolve_under(run_root, log_path)
         if resolved is None or not resolved.is_file():
@@ -281,14 +285,14 @@ def _collect_model_call_events(run_root: Path) -> list[dict[str, Any]] | None:
         try:
             with resolved.open("r", encoding="utf-8", errors="replace") as handle:
                 for raw_line in handle:
-                    if "MODEL_CALL_COMPLETED" not in raw_line:
+                    if not any(name in raw_line for name in names):
                         continue
                     try:
                         record = json.loads(raw_line)
                     except ValueError:
                         continue
-                    if isinstance(record, dict) and record.get("event_type") == "MODEL_CALL_COMPLETED":
-                        events.append(record)
+                    if isinstance(record, dict) and record.get("event_type") in events:
+                        events[record["event_type"]].append(record)
         except OSError:
             return None
         readable = True
@@ -297,8 +301,8 @@ def _collect_model_call_events(run_root: Path) -> list[dict[str, Any]] | None:
 
 def run_model_costs(run_root: Path) -> dict[str, Any] | None:
     """Rate-card cost of every model call the run has logged so far; ``None`` if no log is readable."""
-    events = _collect_model_call_events(Path(os.path.abspath(run_root)))
-    return None if events is None else estimate_model_costs(events)
+    events = _collect_events(Path(os.path.abspath(run_root)), _MODEL_CALL)
+    return None if events is None else estimate_model_costs(events[_MODEL_CALL])
 
 
 def _collect_run_events(run_root: Path) -> list[dict[str, Any]]:
@@ -1078,6 +1082,34 @@ def inference_lane_costs(
         costs = estimate_model_costs(lane_events, price_overrides=price_overrides)
         rows.append({"lane": lane, **{name: costs[name] for name in fields}})
     return rows
+
+
+def inference_findings_so_far(events: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """The findings that attack chain pairing would get now, and the number of pairs they make.
+
+    ``events`` are the run's ``INFERENCE_REVIEW_PACKAGE_SETTLED`` events, one per review package that has ended;
+    of each lane only its latest attempt counts. A finding that several packages report counts once. ``None``
+    before the first package has ended.
+    """
+    from appsec_review.review.attack_chains import plausible_pair_count
+
+    by_lane: dict[str, list[Mapping[str, Any]]] = {}
+    for event in events:
+        if event.get("job_id") == INFERENCE_REVIEW_JOB and isinstance(event.get("details"), Mapping):
+            by_lane.setdefault(str(event["details"].get("lane")), []).append(event)
+    lanes, findings = [], {}
+    for lane, lane_events in sorted(by_lane.items(), reverse=True):
+        attempt = max(str(event.get("attempt_id")) for event in lane_events)
+        details = [event["details"] for event in lane_events if str(event.get("attempt_id")) == attempt]
+        found = {row["claim_id"]: (row["predicate"], row["executables"])
+                 for item in details for row in item["new_findings"]}
+        findings.update(found)
+        lanes.append({"lane": f"{lane}_review", "attempt_id": attempt,
+                      "packages_done": max(item["packages_done"] for item in details),
+                      "packages_total": max(item["packages_total"] for item in details), "findings": len(found)})
+    if not lanes:
+        return None
+    return {"lanes": lanes, "findings": len(findings), "attack_chain_pairs": plausible_pair_count(findings.values())}
 
 
 def _count_instance_gaps(run_root: Path, attempt_dir: Path, status_doc: Mapping[str, Any] | None) -> tuple[int, str | None]:
@@ -1926,13 +1958,15 @@ def compute_run_funnel(
             capped_remediation = report_only["truncation_and_exclusions"].get("capped_remediation_candidates")
 
     timing = _compute_timing_section(run_root, events, dependencies)
-    model_calls = _collect_model_call_events(run_root) or []
+    review_events = _collect_events(run_root, _MODEL_CALL, _PACKAGE_SETTLED) or {}
+    model_calls = review_events.get(_MODEL_CALL, [])
     costs = estimate_model_costs(
         model_calls,
         confirmed_findings=stages["confirmed_findings"],
         price_overrides=price_overrides,
     )
     costs["inference_lanes"] = inference_lane_costs(model_calls, price_overrides=price_overrides)
+    costs["inference_findings"] = inference_findings_so_far(review_events.get(_PACKAGE_SETTLED, []))
     stage_rows, conversions = _build_conversions_and_rows(stages, sub_metrics)
 
     truncation_and_exclusions: dict[str, Any] = {
@@ -2366,6 +2400,7 @@ __all__ = [
     "compute_report_funnel",
     "compute_run_funnel",
     "estimate_model_costs",
+    "inference_findings_so_far",
     "inference_lane_costs",
     "is_non_scanner_tool_id",
     "render_funnel_markdown_section",

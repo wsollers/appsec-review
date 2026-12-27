@@ -1,14 +1,20 @@
 """Bounded multi-finding attack-chain composition, independent challenges and path verification."""
 from __future__ import annotations
 
+from array import array
+from bisect import bisect_right
+from collections import deque
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
+from hashlib import blake2b
+from itertools import islice
 import json
 from pathlib import Path
 import threading
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Container, Iterable, Iterator, Mapping, Sequence
 
 from appsec_review.config.inference_review import JOB_ID
+from appsec_review.config.limits import ALL, limit_count
 from appsec_review.graph.contract import MAX_TOOL_DEPTH
 from appsec_review.jobs.completion_contracts import ATTACK_CHAIN_MANIFEST_SCHEMA
 from appsec_review.retrieval.core import retrieval_caller
@@ -23,6 +29,7 @@ from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.independence import ActorRecord
 from appsec_review.review.ledger import LedgerWriter, Projection
 from appsec_review.review.models import (
+    CellStatus,
     ChainStatus,
     ClaimState,
     ContinuityDimension,
@@ -34,15 +41,17 @@ from appsec_review.review.models import (
     make_gap,
 )
 from appsec_review.review.native_continuity import NativeLinkFacts
+from appsec_review.runtime.long_queue import LongQueue, PlaceAccounting
+from appsec_review.runtime.work_accounting import account, unfinished_gap
+from appsec_review.runtime.work_batches import Slots, default_slots, drain_queue
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
-from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from . import finding_paths
 from .teams import (
     ReviewContext,
     _Cell,
     _actor,
-    _await_ordered,
+    _mark_aborted,
     _not_launched,
     _resolve_ctx_remediation_attempts,
     _run,
@@ -55,9 +64,13 @@ TASKS = {
     "weakest_link_verifier": ("chain_weakest_link_verifier", Role.INDEPENDENT_VERIFIER, "chain-challenge-result"),
 }
 MAX_CONTINUITY_QUERIES = 16
-MAX_COMPOSE_WORKERS = 8
+#: Gap texts the attack-chain manifest schema admits.
+MAX_CHAIN_GAPS = 256
+#: Unfinished items a stage document names; its counts cover all of them.
+MAX_UNFINISHED_ROWS = 1000
 DEFAULT_COMPOSE_BATCH_PAIRS = 25
-MAX_CHALLENGE_WORKERS = 4
+#: Place of a severity in the risk order; one without a rating comes last.
+_SEVERITY_PLACE = {name: place for place, name in enumerate(("critical", "high", "medium", "low"))}
 _DEFAULT_TASK_IDS = {
     "composer": "compose_candidates",
     "refuter": "refute_edges",
@@ -167,24 +180,26 @@ def _entity_location(ctx: Any, identity: str) -> Mapping[str, Any] | None:
     return loc if isinstance(loc, Mapping) else None
 
 
-def _pair_shares_native_executable(
-    ctx: Any,
-    projection: Projection,
-    left_id: str,
-    right_id: str,
-    facts: NativeLinkFacts,
-) -> bool:
-    left_paths = [
-        loc["path"]
-        for ref in projection.claims[left_id].claim.affected_entities
-        if isinstance((loc := _entity_location(ctx, ref)), Mapping) and isinstance(loc.get("path"), str) and loc["path"]
-    ]
-    right_paths = [
-        loc["path"]
-        for ref in projection.claims[right_id].claim.affected_entities
-        if isinstance((loc := _entity_location(ctx, ref)), Mapping) and isinstance(loc.get("path"), str) and loc["path"]
-    ]
-    return any(facts.derive(lp, rp).established for lp in left_paths for rp in right_paths)
+def _executables(ctx: Any, claim: Any, facts: NativeLinkFacts) -> frozenset[tuple[str, str]]:
+    """The ``(build unit, binary)`` pairs the claim's code links into; two claims with a common one share it."""
+    locations = (_entity_location(ctx, ref) for ref in claim.affected_entities)
+    paths = {loc["path"] for loc in locations if loc and isinstance(loc.get("path"), str) and loc["path"]}
+    return frozenset((unit.build_unit_id, binary) for unit in facts.units for path in paths
+                     for binary in unit.binaries(path))
+
+
+def load_pairing_facts(ctx: Any) -> NativeLinkFacts | None:
+    """The build facts that decide which findings share an executable, loaded once per context."""
+    derived = ctx.settings.attack_chains.derived_continuity
+    return _native_facts(ctx) if policy.SAME_NATIVE_EXECUTABLE in derived else None
+
+
+def pairing_executables(ctx: Any, claim: Any) -> list[str] | None:
+    """The executables ``compose`` compares to pair this claim with others; ``None`` when any two can be paired."""
+    if ctx.settings.attack_chains.continuity_producers:
+        return None
+    facts = load_pairing_facts(ctx)
+    return [] if facts is None else sorted(f"{unit}:{binary}" for unit, binary in _executables(ctx, claim, facts))
 
 
 def _derive(ctx: Any, edge: policy.Edge) -> policy.Edge:
@@ -503,6 +518,11 @@ def _load_component_severities(ctx: Any, explicit: Mapping[str, str] | None) -> 
     return resolved
 
 
+def _component_risk(state: str, severity: str | None) -> tuple[int, int]:
+    """``(unconfirmed, severity place)``, lower for a higher risk."""
+    return int(state != ClaimState.CONFIRMED.value), _SEVERITY_PLACE.get(severity or "", len(_SEVERITY_PLACE))
+
+
 @dataclass(frozen=True, slots=True)
 class _ComposeBatch:
     identity: str
@@ -510,73 +530,113 @@ class _ComposeBatch:
     admitted_pairs: tuple[tuple[str, str], ...]
     seed_hints: tuple[dict[str, Any], ...]
     candidate_limit: int
+    #: Places in the queue of the batch's own pairs, which come first in ``admitted_pairs``; the others only
+    #: complete a seed hint and belong to another batch.
+    places: tuple[int, ...]
+
+    @property
+    def own(self) -> tuple[tuple[str, str], ...]:
+        return self.admitted_pairs[:len(self.places)]
 
 
-def _partition_composer_batches(
-    admitted_pairs: Sequence[tuple[str, str]],
-    bounded_hints: Sequence[dict[str, Any]],
-    ids: Sequence[str],
-    *,
-    assess_limit: int,
-    batch_pairs: int,
-) -> list[_ComposeBatch]:
-    eff_batch_pairs = max(1, int(batch_pairs))
-    if len(admitted_pairs) <= eff_batch_pairs:
-        return [
-            _ComposeBatch(
-                identity="attack-chain-composition",
-                component_ids=tuple(ids),
-                admitted_pairs=tuple(admitted_pairs),
-                seed_hints=tuple(bounded_hints),
-                candidate_limit=assess_limit,
-            )
-        ]
+def _pair_id(pair: tuple[str, str]) -> str:
+    return f"{pair[0]}>{pair[1]}"
 
-    raw_chunks = [
-        list(admitted_pairs[offset : offset + eff_batch_pairs])
-        for offset in range(0, len(admitted_pairs), eff_batch_pairs)
-    ]
-    n_batches = len(raw_chunks)
-    admitted_set = set(admitted_pairs)
-    chunk_hints: list[list[dict[str, Any]]] = [[] for _ in range(n_batches)]
-    for hint in bounded_hints:
-        seq = hint["component_claim_ids"]
-        h_pairs = [pair for pair in zip(seq, seq[1:]) if pair in admitted_set]
-        target_idx = next(
-            (idx for idx, chunk in enumerate(raw_chunks) if any(pair in chunk for pair in h_pairs)),
-            0,
-        )
-        chunk_hints[target_idx].append(hint)
-        for pair in h_pairs:
-            if pair not in raw_chunks[target_idx]:
-                raw_chunks[target_idx].append(pair)
 
-    if assess_limit >= n_batches:
-        base_lim, rem_lim = divmod(assess_limit, n_batches)
-        limits_per_batch = [base_lim + (1 if idx < rem_lim else 0) for idx in range(n_batches)]
-    else:
-        limits_per_batch = [1 for _ in range(n_batches)]
+def _bounded_gaps(gaps: Iterable[str], chain_gaps: Iterable[str] = ()) -> list[str]:
+    """The manifest holds ``MAX_CHAIN_GAPS`` texts, a stage's own before those of single chains; the last one
+    counts those that do not fit."""
+    stage = sorted({text[:2000] for text in gaps if text},
+                   key=lambda text: (not text.startswith("attack_chain_"), text))
+    texts = list(dict.fromkeys([*stage, *sorted({text[:2000] for text in chain_gaps if text})]))
+    if len(texts) <= MAX_CHAIN_GAPS:
+        return sorted(texts)
+    kept = MAX_CHAIN_GAPS - 1
+    return sorted([*texts[:kept], f"{kept} of {len(texts)} attack-chain gaps listed"])
 
-    batches: list[_ComposeBatch] = []
-    for idx in range(n_batches):
-        b_pairs = tuple(raw_chunks[idx])
-        b_hints = tuple(chunk_hints[idx])
-        b_claim_set = {
-            cid for left, right in b_pairs for cid in (left, right)
-        } | {
-            cid for hint in b_hints for cid in hint["component_claim_ids"]
-        }
-        b_ids = tuple(cid for cid in ids if cid in b_claim_set)
-        batches.append(
-            _ComposeBatch(
-                identity=f"attack-chain-composition:{idx:04d}",
-                component_ids=b_ids,
-                admitted_pairs=b_pairs,
-                seed_hints=b_hints,
-                candidate_limit=limits_per_batch[idx],
-            )
-        )
-    return batches
+
+def _hint_pairs(hint: Mapping[str, Any]) -> list[tuple[str, str]]:
+    steps = hint["component_claim_ids"]
+    return list(zip(steps, steps[1:]))
+
+
+def _batch_ends(pairs: Iterable[tuple[str, str]], count: int, size: int) -> array[int]:
+    """Where each batch of the first ``count`` pairs ends: about ``size`` pairs long, twice that at most.
+
+    A pair's own hash ends a batch, not its place in the queue. A finding that appears, disappears or changes its
+    state between two attempts then changes the batches around its pairs only, and the recorded answers to all the
+    others still fit.
+    """
+    shortest = (size + 1) // 2
+    ends, start = array("Q"), 0
+    for place, (left, right) in enumerate(islice(pairs, count), 1):
+        length = place - start
+        if length >= 2 * size or length >= shortest and not int.from_bytes(
+                blake2b(f"{left}>{right}".encode(), digest_size=4).digest(), "big") % (size - shortest + 1):
+            ends.append(place)
+            start = place
+    if start < count:
+        ends.append(count)
+    return ends
+
+
+def _composer_batches(pairs: policy.PlausiblePairs, ends: Sequence[int], hints: Sequence[dict[str, Any]],
+                      ids: Sequence[str], admitted: Container[tuple[str, str]],
+                      candidate_limit: int) -> Iterator[_ComposeBatch]:
+    """The batches that stop at ``ends``, each pair in exactly one, made while the pairs are read.
+
+    ``candidate_limit`` bounds one batch's reply, not their sum. A seed hint goes to the batch of its first pair.
+    A batch is named after its pairs, because its name is part of the request.
+    """
+    if len(ends) == 1:
+        yield _ComposeBatch("attack-chain-composition", tuple(ids), tuple(islice(pairs, ends[0])), tuple(hints),
+                            candidate_limit, tuple(range(ends[0])))
+        return
+    placed: dict[int, list[dict[str, Any]]] = {}
+    for hint in hints:
+        first = min(pairs.named[pair] for pair in _hint_pairs(hint) if pair in admitted)
+        placed.setdefault(bisect_right(ends, first), []).append(hint)
+    ordered, start = iter(pairs), 0
+    for index, end in enumerate(ends):
+        own = tuple(islice(ordered, end - start))
+        name = sha256_hex(own)[:16]
+        yield _compose_batch(f"attack-chain-composition:{name}", own, range(start, end), placed.pop(index, ()),
+                             admitted, candidate_limit)
+        start = end
+
+
+def _compose_batch(identity: str, own: Sequence[tuple[str, str]], places: Iterable[int],
+                   hints: Sequence[dict[str, Any]], admitted: Container[tuple[str, str]],
+                   candidate_limit: int) -> _ComposeBatch:
+    """The batch over ``own`` pairs, with the other admitted pairs its hints need and only the findings they name."""
+    pairs = dict.fromkeys([*own, *(pair for hint in hints for pair in _hint_pairs(hint) if pair in admitted)])
+    named = {cid for pair in pairs for cid in pair} | {cid for hint in hints for cid in hint["component_claim_ids"]}
+    return _ComposeBatch(identity, tuple(sorted(named)), tuple(pairs), tuple(hints), candidate_limit, tuple(places))
+
+
+def _follow_ups(batch: _ComposeBatch, candidates: Sequence[Mapping[str, Any]],
+                admitted: Container[tuple[str, str]]) -> list[_ComposeBatch]:
+    """The batches for the pairs a full reply left no room for; none when it used every pair or has a single one."""
+    used = {pair for candidate in candidates if isinstance(steps := candidate.get("component_claim_ids"), list)
+            and all(isinstance(step, str) for step in steps) for pair in zip(steps, steps[1:])}
+    left = [(pair, place) for pair, place in zip(batch.own, batch.places) if pair not in used]
+    if not left or len(batch.places) == 1:
+        return []
+    half = (len(left) + 1) // 2
+    parts = [left] if len(left) < len(batch.places) else [left[:half], left[half:]]
+    follow_ups = []
+    for number, part in enumerate(parts, 1):
+        own = [pair for pair, _place in part]
+        hints = [hint for hint in batch.seed_hints if set(own).intersection(_hint_pairs(hint))]
+        follow_ups.append(_compose_batch(f"{batch.identity}.{number}", own, [place for _pair, place in part], hints,
+                                         admitted, batch.candidate_limit))
+    return follow_ups
+
+
+def _recorded(work: Mapping[str, Any]) -> dict[str, Any]:
+    """The accounting as the stage's document holds it: every count, and the first unfinished items by name."""
+    return {**work, "unfinished": work["unfinished"][:MAX_UNFINISHED_ROWS],
+            "unfinished_total": len(work["unfinished"])}
 
 
 def compose(
@@ -591,14 +651,17 @@ def compose(
     extra_verifier_claims: set[str] | frozenset[str] | None = None,
     component_severities: Mapping[str, str] | None = None,
     component_units: Mapping[str, str] | None = None,
-    max_workers: int = MAX_COMPOSE_WORKERS,
+    slots: Slots | None = default_slots,
     batch_pairs: int = DEFAULT_COMPOSE_BATCH_PAIRS,
 ) -> dict[str, Any]:
-    """Verify cited per-finding paths and compose multi-finding attack-chain candidates when continuity exists."""
+    """Verify cited per-finding paths and compose multi-finding attack-chain candidates when continuity exists.
+
+    Every plausible pair is queued, highest risk first, and composed in batches until the queue is empty.
+    ``slots`` decides how many batches run side by side; ``None`` runs them on this thread.
+    """
     bounds = ctx.settings.attack_chains
     paths, gaps = [], set()
     entity_cache: dict[tuple[Any, ...], Any] = {}
-    limit = min(ctx.settings.rounds.max_attack_chains, bounds.max_candidates_per_composition)
     for record in sorted(adjudications, key=lambda item: item["claim_id"]):
         if record["state"] not in {ClaimState.SUPPORTED.value, ClaimState.CONFIRMED.value}:
             continue
@@ -619,9 +682,6 @@ def compose(
         if not candidates:
             gaps.add("reported_findings_without_cited_graph_path")
         for relation in sorted(candidates, key=lambda r: r.relation_id):
-            if len(paths) >= limit:
-                gaps.add("reported_finding_path_assessment_limit")
-                break
             path = finding_paths.assess(
                 ctx, record, claim, relation,
                 counted=relation.relation_id in counted, counter_ids=counter, cache=entity_cache,
@@ -684,13 +744,14 @@ def compose(
     )
     exploration: dict[str, Any] = {
         "expanded": 0,
-        "limit": bounds.max_expansions,
+        "limit": 1 if bounds.max_expansions == ALL else bounds.max_expansions,
         "frontier": [],
         "frontier_truncated": False,
+        "eligible": 0,
+        "remaining": 0,
     }
     writer = LedgerWriter(ledger_path, stream)
-    assess_limit = min(ctx.settings.rounds.max_attack_chains, bounds.max_candidates_per_composition)
-    if len(components) < 2 or assess_limit <= 0:
+    if len(components) < 2 or ctx.settings.rounds.max_attack_chains == 0:
         return _finish(
             writer,
             {
@@ -720,25 +781,16 @@ def compose(
 
     ids = sorted(components)
     predicates = {cid: projection.claims[cid].claim.security_predicate.value for cid in ids}
-    hint_sequences = [hint["component_claim_ids"] for hint in hints]
-    seed_pairs = {pair for seq in hint_sequences for pair in zip(seq, seq[1:])}
-    ordered_pairs = policy.order_pairs(ids, predicates, hint_sequences)
-    same_exec_pairs: dict[tuple[str, str], bool] = {}
-    eligible_pairs: list[tuple[str, str]] = []
-    for left, right in ordered_pairs:
-        if (left, right) not in seed_pairs and not policy.plausible_predicate_pair(predicates[left], predicates[right]):
-            continue
-        same_exec = (
-            _pair_shares_native_executable(ctx, projection, left, right, native_facts)
-            if native_facts is not None
-            else False
-        )
-        if not has_producers and not same_exec:
-            continue
-        same_exec_pairs[(left, right)] = same_exec
-        eligible_pairs.append((left, right))
+    severities = _load_component_severities(ctx, component_severities)
+    risk = {cid: _component_risk(components[cid].state.value, severities.get(cid)) for cid in ids}
+    executables = ({cid: _executables(ctx, projection.claims[cid].claim, native_facts) for cid in ids}
+                   if native_facts is not None else dict.fromkeys(ids, frozenset()))
+    pairs = policy.PlausiblePairs(
+        ids, predicates, [hint["component_claim_ids"] for hint in hints], risk,
+        None if has_producers else lambda left, right: not executables[left].isdisjoint(executables[right]))
+    eligible = len(pairs)
 
-    if not eligible_pairs:
+    if not eligible:
         return _finish(
             writer,
             {
@@ -751,51 +803,37 @@ def compose(
             },
         )
 
-    admitted_pairs = eligible_pairs[: bounds.max_expansions]
-    frontier = [
-        {"from_claim_id": left, "to_claim_id": right}
-        for left, right in eligible_pairs[bounds.max_expansions : bounds.max_expansions + 1]
-    ]
-    exploration = {
-        "expanded": len(admitted_pairs),
-        "limit": bounds.max_expansions,
-        "frontier": frontier,
-        "frontier_truncated": bool(frontier),
-    }
-    if frontier:
-        gaps.add("max_expansions reached; unexplored frontier is not a count of all possible paths")
-
+    pair_count = limit_count(bounds.max_expansions, eligible)
+    admitted = pairs.head(pair_count)
+    usable = [hint for hint in hints if any(pair in admitted for pair in _hint_pairs(hint))]
+    if len(usable) < len(hints):
+        gaps.add(f"{len(hints) - len(usable)} of {len(hints)} seed hints name no pair of findings that is composed")
     environment = str(ctx.core.manifest["target_snapshot"])
-    bounded_hints = hints[: bounds.max_candidates_per_composition]
-    batches = _partition_composer_batches(
-        admitted_pairs,
-        bounded_hints,
-        ids,
-        assess_limit=assess_limit,
-        batch_pairs=batch_pairs,
-    )
-    entities = tuple(
-        sorted({ref for cid in ids for ref in projection.claims[cid].claim.affected_entities})
-    )
-    components_doc = [
-        {
-            **policy.request_component(components[cid]),
-            "affected_entities": list(projection.claims[cid].claim.affected_entities),
-            "security_predicate": predicates[cid],
-            "weakness_cwe": projection.claims[cid].claim.weakness_cwe,
-        }
-        for cid in ids
-    ]
-    cells: list[_Cell] = []
-    for batch in batches:
+    batch_size = max(1, int(batch_pairs))
+    ends = [pair_count] if pair_count <= batch_size else _batch_ends(pairs, pair_count, batch_size)
+    queue = LongQueue(_composer_batches(pairs, ends, usable, ids, admitted,
+                                        bounds.max_candidates_per_composition), len(ends))
+    assess_limit = ctx.settings.rounds.max_attack_chains
+
+    def prepare(batch: _ComposeBatch) -> _Cell:
+        entities = tuple(sorted({ref for cid in batch.component_ids
+                                 for ref in projection.claims[cid].claim.affected_entities}))
         batch_inputs = {
             "environment": environment,
-            "components": components_doc,
+            "components": [
+                {
+                    **policy.request_component(components[cid]),
+                    "affected_entities": list(projection.claims[cid].claim.affected_entities),
+                    "security_predicate": predicates[cid],
+                    "weakness_cwe": projection.claims[cid].claim.weakness_cwe,
+                }
+                for cid in batch.component_ids
+            ],
             "admitted_pairs": [
                 {
                     "from_claim_id": left,
                     "to_claim_id": right,
-                    "same_native_executable": same_exec_pairs[(left, right)],
+                    "same_native_executable": bool(executables[left] & executables[right]),
                 }
                 for left, right in batch.admitted_pairs
             ],
@@ -804,43 +842,17 @@ def compose(
             "candidate_limit": batch.candidate_limit,
             "max_links": max_links,
         }
-        cells.append(_cell(ctx, "composer", batch_inputs, entities, batch.identity))
-
-    step_id, task_id = _telemetry_ids("composer", stream)
-    worker_limit = max(1, min(int(max_workers), MAX_COMPOSE_WORKERS))
-    composer_profile = ctx.settings.profile_for(TASKS["composer"][1])
-    validate_composer = lambda res: ctx.schemas.errors("chain-composer-result", res)  # noqa: E731
-    if not composer_profile.enabled or len(cells) <= 1 or worker_limit <= 1:
-        for cell in cells:
-            _run_cell(ctx, cell, validate_composer, step_id=step_id, task_id=task_id)
-    else:
-        semaphore = getattr(ctx, "semaphore", None)
-        gate = semaphore.acquire(Lane.HUNT) if semaphore is not None else nullcontext()
-        with gate:
-            with PublicationThreadPoolExecutor(
-                max_workers=min(worker_limit, len(cells)),
-                thread_name_prefix="chain-composer",
-            ) as pool:
-                futures = [
-                    pool.submit(
-                        _run_cell,
-                        ctx,
-                        cell,
-                        validate_composer,
-                        acquire_semaphore=False,
-                        step_id=step_id,
-                        task_id=task_id,
-                    )
-                    for cell in cells
-                ]
-                _await_ordered(futures, ctx=ctx)
+        return _cell(ctx, "composer", batch_inputs, entities, batch.identity)
 
     expected: dict[str, str] = {}
     records: list[dict[str, Any]] = []
-    admitted_pair_set = set(admitted_pairs)
     seen: set[str] = set()
     any_succeeded = False
-    for cell in cells:
+    pair_work = PlaceAccounting("attack_chain_pairs", eligible)
+    pair_work.settle(range(pair_count, eligible), "waiting", f"beyond max_expansions={bounds.max_expansions}")
+
+    def finish(batch: _ComposeBatch, cell: _Cell) -> None:
+        nonlocal any_succeeded
         _record(writer, cell)
         expected[cell.cell_id] = Lane.HUNT.value
         if cell.outcome and cell.outcome.result is not None:
@@ -848,6 +860,16 @@ def compose(
             result = cell.outcome.result
             gaps.update(g for g in result.get("gaps", ()) if isinstance(g, str) and g)
             raw_candidates = list(result["candidates"])
+            again: set[int] = set()
+            if len(raw_candidates) >= batch.candidate_limit:
+                follow_ups = _follow_ups(batch, raw_candidates, admitted)
+                queue.extend(follow_ups)
+                again = {place for item in follow_ups for place in item.places}
+                if not follow_ups:
+                    gaps.add(f"{batch.identity}: the reply is full with {len(raw_candidates)} candidates "
+                             f"(max_candidates_per_composition={batch.candidate_limit}); its "
+                             f"{len(batch.places)} pairs may form more chains")
+            pair_work.settle((place for place in batch.places if place not in again), "done")
             accounting["proposed"] += len(raw_candidates)
             composer_actor = _actor(cell)
             for candidate in raw_candidates:
@@ -864,7 +886,7 @@ def compose(
                     or not isinstance(objective, str)
                     or not 1 <= len(objective) <= 1000
                     or any(cid not in components for cid in ordered)
-                    or any(pair not in admitted_pair_set for pair in zip(ordered, ordered[1:]))
+                    or any(pair not in admitted for pair in zip(ordered, ordered[1:]))
                     or not _valid_candidate_edges(projection, ordered, edge_values)
                 ):
                     accounting["rejected"] += 1
@@ -889,7 +911,7 @@ def compose(
                     gaps.add("candidate_rejected:invalid_proposal_contract")
                     continue
                 seen.add(chain_id)
-                is_capped = accounting["assessed"] >= assess_limit
+                is_capped = assess_limit != ALL and accounting["assessed"] >= assess_limit
                 if not is_capped:
                     resolved = [_resolve(ctx, edge, environment) for edge in edges]
                     edges = tuple(item[0] for item in resolved)
@@ -902,15 +924,54 @@ def compose(
                 writer.propose_chain(proposal, artifact)
                 records.append(
                     {
-                        "proposal": policy.document(proposal),
+                        "chain_id": chain_id,
+                        "components": [{"claim_id": part.claim_id, "state": part.state.value} for part in parts],
+                        "requires_extra_verifier": proposal.requires_extra_verifier,
                         "artifact": policy.document(artifact),
                         "disposition": "capped" if is_capped else "assessed",
                     }
                 )
         else:
             assert cell.record is not None
+            reason = f"composition {cell.record.status.value}"
             gaps.add(f"composition:{cell.record.status.value}")
+            if cell.record.status is CellStatus.NOT_LAUNCHED:
+                # No later batch can be launched either: name their pairs instead of a cell for each batch.
+                for item in (batch, *queue.follow_ups):
+                    pair_work.settle(item.places, "waiting", reason)
+                made = len(ends) - queue.unmade
+                pair_work.settle(range(ends[made - 1] if made else 0, pair_count), "waiting", reason)
+                queue.clear()
+            else:
+                pair_work.settle(batch.places, "failed", reason)
 
+    step_id, task_id = _telemetry_ids("composer", stream)
+    if len(ends) == 1 or not ctx.settings.profile_for(TASKS["composer"][1]).enabled:
+        slots = None
+    semaphore = getattr(ctx, "semaphore", None)
+    with semaphore.acquire(Lane.HUNT) if semaphore is not None else nullcontext():
+        drain_queue(
+            queue, prepare,
+            lambda cell: _run_cell(ctx, cell, lambda res: ctx.schemas.errors("chain-composer-result", res),
+                                   acquire_semaphore=False, step_id=step_id, task_id=task_id),
+            finish, slots=slots, name="chain-composer", failed=lambda: _mark_aborted(ctx))
+
+    work, unfinished = pair_work.close(map(_pair_id, pairs), rows=MAX_UNFINISHED_ROWS)
+    next_pair = pair_work.first("waiting")
+    exploration = {
+        "expanded": work["done"] + work["failed"],
+        "limit": eligible if bounds.max_expansions == ALL else bounds.max_expansions,
+        "frontier": [] if next_pair is None else [
+            {"from_claim_id": left, "to_claim_id": right} for left, right in islice(pairs, next_pair, next_pair + 1)],
+        "frontier_truncated": next_pair is not None,
+        "eligible": eligible,
+        "remaining": work["waiting"],
+    }
+    if unfinished:
+        gaps.add(unfinished)
+    if accounting["capped"]:
+        gaps.add(f"{accounting['capped']} of {len(records)} attack-chain candidates were not assessed "
+                 f"(max_attack_chains={ctx.settings.rounds.max_attack_chains})")
     accounting["admitted"] = len(records)
     if any_succeeded and not records:
         gaps.add("no_meaningful_chain_candidates_proposed")
@@ -920,7 +981,6 @@ def compose(
     if not bounds.continuity_producers:
         gaps.add("no_commissioned_native_continuity_producer; source narratives cannot prove chain continuity")
 
-    severities = _load_component_severities(ctx, component_severities)
     component_meta = {
         cid: {
             "severity": severities.get(cid),
@@ -931,13 +991,13 @@ def compose(
         }
         for cid in ids
     }
-    bounded_gaps = sorted({g[:2000] for g in gaps if g})[:256]
     return _finish(
         writer,
         {
             "finding_paths": paths,
-            "candidates": sorted(records, key=lambda item: item["proposal"]["chain_id"]),
-            "gaps": bounded_gaps,
+            "work_accounting": work,
+            "candidates": sorted(records, key=lambda item: item["chain_id"]),
+            "gaps": _bounded_gaps(gaps),
             "accounting": accounting,
             "exploration": exploration,
             "expected_cells": expected,
@@ -955,8 +1015,9 @@ def challenge(
     out_dir: Path,
     ledger_path: Path,
     stream: str,
-    max_workers: int = MAX_CHALLENGE_WORKERS,
+    slots: Slots | None = default_slots,
 ) -> dict[str, Any]:
+    """Challenge every composed chain, highest risk first; ``slots`` as in :func:`compose`."""
     if kind not in {"refuter", "weakest_link_verifier"}:
         raise IntegrityError("unknown chain challenge kind")
     writer = LedgerWriter(ledger_path, stream)
@@ -981,18 +1042,21 @@ def challenge(
 
     results: list[dict[str, Any]] = []
     expected: dict[str, str] = {}
-    prior = (
-        {item["chain_id"]: policy.challenge_from_json(item) for item in previous["challenges"]}
-        if previous
-        else {}
-    )
-    plans: list[_ChallengePlan] = []
-    for entry in composition["candidates"]:
-        proposal = policy.proposal_from_json(read_artifact(ctx.run_root, entry["artifact"]))
-        if proposal != policy.proposal_from_json(entry["proposal"]):
-            raise IntegrityError("chain proposal artifact and composition output disagree")
-        if kind == "weakest_link_verifier" and not proposal.requires_extra_verifier:
-            continue
+    prior = {item["chain_id"]: item for item in previous["challenges"]} if previous else {}
+    meta = composition.get("component_meta") or {}
+
+    def chain_risk(entry: Mapping[str, Any]) -> tuple[int, float, str]:
+        parts = [_component_risk(part["state"], (meta.get(part["claim_id"]) or {}).get("severity"))
+                 for part in _summary(entry)["components"]]
+        return (sum(part[0] for part in parts), sum(part[1] for part in parts) / len(parts),
+                _summary(entry)["chain_id"])
+
+    queued = sorted((entry for entry in composition["candidates"]
+                     if kind != "weakest_link_verifier" or _summary(entry)["requires_extra_verifier"]), key=chain_risk)
+
+    def prepare(entry: Mapping[str, Any]) -> _ChallengePlan:
+        # One proposal at a time: thousands of them don't fit into memory together.
+        proposal, capped = _proposal(ctx, entry), entry["disposition"] == "capped"
         if kind == "weakest_link_verifier":
             neutral = {
                 "chain_id": proposal.chain_id,
@@ -1019,11 +1083,11 @@ def challenge(
         )
         peers = [proposal.composer]
         if kind == "weakest_link_verifier" and proposal.chain_id in prior:
-            peers.append(prior[proposal.chain_id].actor)
+            peers.append(_challenge(ctx, prior[proposal.chain_id]).actor)
         cell = _cell(ctx, kind, inputs, entities, proposal.chain_id, peers=peers)
         independent = policy.independent(_actor(cell), peers, distinct_model=(kind == "weakest_link_verifier"))
         reason: str | None = None
-        if entry["disposition"] == "capped":
+        if capped:
             reason = "max_attack_chains"
         elif not independent:
             reason = "independence_not_established"
@@ -1049,42 +1113,13 @@ def challenge(
                 return errors
 
             validate_fn = validate
-        plans.append(_ChallengePlan(proposal, inputs, cell, tuple(peers), independent, reason, validate_fn))
+        return _ChallengePlan(proposal, inputs, cell, tuple(peers), independent, reason, validate_fn)
 
-    launchable = [plan for plan in plans if plan.reason is None]
-    worker_limit = max(1, min(int(max_workers), MAX_CHALLENGE_WORKERS))
-    step_id, task_id = _telemetry_ids(kind, stream)
-    if launchable:
-        any_enabled = any(
-            (plan.cell.profile_override if plan.cell.profile_override is not None else ctx.settings.profile_for(TASKS[kind][1])).enabled
-            for plan in launchable
-        )
-        if not any_enabled or len(launchable) <= 1 or worker_limit <= 1:
-            for plan in launchable:
-                _run_cell(ctx, plan.cell, plan.validate, step_id=step_id, task_id=task_id)
-        else:
-            semaphore = getattr(ctx, "semaphore", None)
-            gate = semaphore.acquire(Lane.HUNT) if semaphore is not None else nullcontext()
-            with gate:
-                with PublicationThreadPoolExecutor(
-                    max_workers=min(worker_limit, len(launchable)),
-                    thread_name_prefix=f"chain-{kind}",
-                ) as pool:
-                    futures = [
-                        pool.submit(
-                            _run_cell,
-                            ctx,
-                            plan.cell,
-                            plan.validate,
-                            acquire_semaphore=False,
-                            step_id=step_id,
-                            task_id=task_id,
-                        )
-                        for plan in launchable
-                    ]
-                    _await_ordered(futures, ctx=ctx)
+    done: list[str] = []
+    failed: dict[str, str] = {}
+    waiting: dict[str, str] = {}
 
-    for plan in plans:
+    def finish(_entry: Mapping[str, Any], plan: _ChallengePlan) -> None:
         proposal = plan.proposal
         inputs = plan.inputs
         cell = plan.cell
@@ -1156,15 +1191,64 @@ def challenge(
             tuple(sorted({g[:2000] for g in challenge_gaps if g})[:256]),
         )
         writer.challenge_chain(item)
-        results.append(policy.document(item))
+        document = policy.document(item)
+        reference = _write(ctx, ledger_path.parent / "challenges" / f"{item.challenge_id}.json", document)
+        results.append({**{key: value for key, value in document.items() if key not in {"edges", "gaps"}},
+                        "gap_count": len(item.gaps), "artifact": policy.document(reference)})
+        if cell.outcome and cell.outcome.result is not None:
+            done.append(proposal.chain_id)
+        elif reason == "max_attack_chains" or (reason is None and cell.record.status is CellStatus.NOT_LAUNCHED):
+            waiting[proposal.chain_id] = reason or f"{kind} {cell.record.status.value}"
+        else:
+            failed[proposal.chain_id] = reason or f"{kind} {cell.record.status.value}"
 
-    result = {"challenges": sorted(results, key=lambda item: item["challenge_id"]), "expected_cells": expected}
+    step_id, task_id = _telemetry_ids(kind, stream)
+
+    def run(plan: _ChallengePlan) -> None:
+        if plan.reason is None:
+            _run_cell(ctx, plan.cell, plan.validate, acquire_semaphore=False, step_id=step_id, task_id=task_id)
+
+    if sum(entry["disposition"] != "capped" for entry in queued) <= 1:
+        slots = None
+    semaphore = getattr(ctx, "semaphore", None)
+    with semaphore.acquire(Lane.HUNT) if semaphore is not None else nullcontext():
+        drain_queue(deque(queued), prepare, run, finish, slots=slots, name=f"chain-{kind}",
+                    failed=lambda: _mark_aborted(ctx))
+
+    work = account(f"attack_chain_{kind}s", (_summary(entry)["chain_id"] for entry in queued), done=done,
+                   failed=failed, waiting=waiting)
+    result = {"challenges": sorted(results, key=lambda item: item["challenge_id"]), "expected_cells": expected,
+              "work_accounting": _recorded(work)}
+    if gap := unfinished_gap(work):
+        result["gaps"] = [gap]
     if kind == "weakest_link_verifier":
         assert previous is not None
         manifest = _publish(ctx, composition, previous, result, out_dir=out_dir, writer=writer)
         result["attack_chain_manifest"] = policy.document(_write(ctx, out_dir / "manifest.json", manifest))
         result["gaps"] = manifest["gaps"]
     return _finish(writer, result)
+
+
+def _summary(entry: Mapping[str, Any]) -> Mapping[str, Any]:
+    """A composed candidate's identity, components and required checks; older documents hold the whole proposal."""
+    if "proposal" not in entry:
+        return entry
+    proposal = policy.proposal_from_json(entry["proposal"])
+    return {"chain_id": proposal.chain_id, "requires_extra_verifier": proposal.requires_extra_verifier,
+            "components": [{"claim_id": part.claim_id, "state": part.state.value} for part in proposal.components]}
+
+
+def _proposal(ctx: ReviewContext, entry: Mapping[str, Any]) -> policy.Proposal:
+    proposal = policy.proposal_from_json(read_artifact(ctx.run_root, entry["artifact"]))
+    if (proposal != policy.proposal_from_json(entry["proposal"]) if "proposal" in entry
+            else proposal.chain_id != entry["chain_id"]):
+        raise IntegrityError("chain proposal artifact and composition output disagree")
+    return proposal
+
+
+def _challenge(ctx: ReviewContext, item: Mapping[str, Any]) -> policy.Challenge:
+    """A challenge of an earlier stage, whose document holds it whole or by reference."""
+    return policy.challenge_from_json(item if "artifact" not in item else read_artifact(ctx.run_root, item["artifact"]))
 
 
 def _publish(
@@ -1176,18 +1260,19 @@ def _publish(
     out_dir: Path,
     writer: LedgerWriter,
 ) -> dict[str, Any]:
-    records = [
-        policy.challenge_from_json(item)
-        for document in (refutations, verifications)
-        for item in document["challenges"]
-    ]
+    by_chain: dict[str, list[Mapping[str, Any]]] = {}
+    for stage in (refutations, verifications):
+        for item in stage["challenges"]:
+            by_chain.setdefault(item["chain_id"], []).append(item)
     items: list[dict[str, Any]] = []
-    gaps: list[str] = list(composition.get("gaps", ()))
+    gaps: list[str] = [*composition.get("gaps", ()), *refutations.get("gaps", ()), *verifications.get("gaps", ())]
+    chain_gaps: list[str] = []
     meta_map = composition.get("component_meta") or {}
     for entry in composition["candidates"]:
-        proposal = policy.proposal_from_json(read_artifact(ctx.run_root, entry["artifact"]))
+        proposal = _proposal(ctx, entry)
         challenges = tuple(
-            sorted((item for item in records if item.chain_id == proposal.chain_id), key=lambda item: item.challenge_id)
+            sorted((_challenge(ctx, item) for item in by_chain.get(proposal.chain_id, ())),
+                   key=lambda item: item.challenge_id)
         )
         status, limitations = policy.decide(proposal, challenges)
         boundary_counted = all(
@@ -1224,7 +1309,7 @@ def _publish(
         if status in {ChainStatus.CONFIRMED, ChainStatus.QUALIFIED_SUPPORTED} and any(
             step.standalone_severity is None for step in step_findings
         ):
-            gaps.append(f"chain_component_severity_missing:{proposal.chain_id}")
+            chain_gaps.append(f"chain_component_severity_missing:{proposal.chain_id}")
         crossing_docs = [item.to_json() for item in crossings]
         artifact = {
             "schema": policy.CHAIN_SCHEMA,
@@ -1263,7 +1348,7 @@ def _publish(
             writer.record_gap(
                 make_gap(GapClass.CHAIN_GAP, proposal.chain_id, f"{status.value}:{';'.join(limitations)}")
             )
-            gaps.append(f"{proposal.chain_id}:{status.value}")
+            chain_gaps.append(f"{proposal.chain_id}:{status.value}")
         items.append(
             {
                 "chain_id": proposal.chain_id,
@@ -1284,13 +1369,12 @@ def _publish(
         or counters["proposed"] != counters["admitted"] + counters["rejected"] + counters["deduplicated"]
     ):
         raise IntegrityError("attack-chain candidate accounting is not exact")
-    bounded_gaps = sorted({g[:2000] for g in gaps if g})[:256]
     manifest = {
         "schema": ATTACK_CHAIN_MANIFEST_SCHEMA,
         "run_id": ctx.run_id,
         "finding_paths": list(composition.get("finding_paths", ())),
         "items": items,
-        "gaps": bounded_gaps,
+        "gaps": _bounded_gaps(gaps, chain_gaps),
         "accounting": dict(counters),
         "exploration": dict(composition["exploration"]),
     }
@@ -1360,6 +1444,7 @@ def verify_publication(run_root: Path, projection: Projection, reference: Mappin
                 or pin["relation_id"] in seen):
             raise IntegrityError("finding path does not match the adjudicated ledger citation")
         seen.add(pin["relation_id"])
+    composers: set[ActorRecord] = set()
     for item in manifest["items"]:
         view = projection.attack_chains[item["chain_id"]]
         proposal = policy.proposal_from_json(read_artifact(run_root, policy.document(view.proposal_artifact)))
@@ -1376,7 +1461,10 @@ def verify_publication(run_root: Path, projection: Projection, reference: Mappin
                 or item.get("composed_severity") != artifact["assessment"].get("composed_severity")
                 or item.get("chain_boundary_crossings", []) != artifact["assessment"].get("chain_boundary_crossings", [])):
             raise IntegrityError("attack-chain manifest, artifact and ledger decision disagree")
-        _verify_actor_receipt(run_root, projection, proposal.composer, "composer", "succeeded", None, schemas, receipts_root=receipts_root)
+        if proposal.composer not in composers:  # one composer cell proposes many chains
+            _verify_actor_receipt(run_root, projection, proposal.composer, "composer", "succeeded", None, schemas,
+                                  receipts_root=receipts_root)
+            composers.add(proposal.composer)
         for challenge in view.challenges:
             receipt = _verify_actor_receipt(run_root, projection, challenge.actor, challenge.kind,
                                             challenge.status, challenge.receipt, schemas, receipts_root=receipts_root)

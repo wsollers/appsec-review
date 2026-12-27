@@ -125,8 +125,9 @@ load.verify_inputs -> plan.briefs -> write.poc_writer -> validate.policy -> comp
 ```
 
 1. **`load.verify_inputs`** re-verifies the accepted review directly with the shared reader and reads
-   `poc_candidates`. Confirmed claims are attempted first, in claim-id order. With a numeric `max_candidates` the rest are named
-   in the gap `candidate_bound_reached`.
+   `poc_candidates`. Confirmed claims are attempted first, in claim-id order, all of them with
+   `max_candidates = "all"`. Beyond an integer the rest are named in the gap `candidate_bound_reached` and count as
+   waiting in the summary's `work_accounting`.
 2. **`plan.briefs`** decides what can be attempted and builds each brief from the finding package, the `poc_basis` with
    its entity identities resolved in the labelled package view, the declarations at the sink, the safe build facts of the
    translation unit that contains the sink and the closed limits the validators enforce. A candidate that cannot be
@@ -319,7 +320,7 @@ bound by an earlier accepted attempt.
 | --- | --- |
 | `enabled` | membership in the automatic graph; `true` for new configurations |
 | `workers` | validations and compile checks at the same time; the [shared dispatcher](job-tuning.md#how-many-calls-and-workers-run-at-once) decides how many writers run |
-| `max_candidates` | candidates attempted per run: `"all"` (default) or a number |
+| `max_candidates` | candidates attempted per run: `"all"` or a positive integer |
 | `accepted_judge_verdicts` | verdicts a candidate may carry; `["red_correct", "not_convened"]` |
 | `models.<profile>`, `roles.poc_writer.model_profile` | provider, model, reasoning, token, query, turn and timeout limits of the writer |
 | `retry` | `max_attempts` and which failures are retried |
@@ -390,7 +391,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.build.output_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.build.workspace_bytes_limit` | `1073741824` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.build.workspace_file_limit` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_candidates` | `"all"` | coverage | positive integer or `"all"`; exact parser/cross-field bounds† |
+| `settings.max_candidates` | `"all"` | coverage | `"all"` or a positive integer; exact parser/cross-field bounds† |
 | `settings.models.default.max_input_tokens` | `32000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.models.default.max_output_tokens` | `8000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.models.default.max_queries` | `8` | coverage | integer >=0; exact parser/cross-field bounds† |

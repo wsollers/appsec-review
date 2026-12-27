@@ -120,6 +120,7 @@ from appsec_review.runtime import Artifact, DispatchClass, Job, TargetAccess, Un
 from appsec_review.runtime.artifacts import unit_step_dir
 from appsec_review.runtime.capacity import Slots, model_slots
 from appsec_review.runtime.units import UnitContext
+from appsec_review.runtime.work_accounting import WorkAccountingError, account, unfinished_gap
 from appsec_review.storage import atomic_json, bounded_file_lock, canonical_json, file_sha256
 
 from . import audit, bounded_publication, chains, stages
@@ -562,8 +563,12 @@ def _required(handler: Callable[[UnitContext], Mapping[str, Any]]) -> Callable[[
 
 
 def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path | None = None,
-              lead_slots: Slots = model_slots) -> Job:
-    """Build the job; ``infer`` and ``repository_root`` are injectable for acceptance tests."""
+              lead_slots: Slots = model_slots, slots: Slots = model_slots) -> Job:
+    """Build the job; ``infer`` and ``repository_root`` are injectable for acceptance tests.
+
+    ``slots(live, waiting)`` says how many batches of the hunt planner or of the attack-chain stages may run at the
+    moment, ``lead_slots`` the same for the first check and the second look.
+    """
 
     def repo(unit: UnitContext) -> Path:
         return Path(repository_root or unit.job.repository_root).resolve()
@@ -762,10 +767,11 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
     def plan_hunt_campaign(unit: UnitContext) -> Mapping[str, Any]:
         """The hunting campaign plan (``review/hunt_plan.py``; review protocol v3 section 4, T-5030).
 
-        One bounded, tool-free planner turn over the attack-surface brief the application builds from accepted
-        data; the validated plan orders both lanes' hunt selection. A model problem, an empty plan or a plan
-        that fails validation twice falls back to the rank with the named gap ``hunt_plan_unavailable:<code>``;
-        it never fails the run.
+        Bounded, tool-free planner turns over the attack-surface briefs the application builds from accepted
+        data, as many as it takes to show the whole surface; the validated, merged plan orders the hunts. A model
+        problem, an empty plan or a plan that fails validation twice falls back to the rank with the named gap
+        ``hunt_plan_unavailable:<code>`` (for one of several briefs: ``hunt_plan_incomplete``); it never fails the
+        run and never leaves a unit out.
         """
         settings = _settings(unit)
         if not settings.hunting.enabled:
@@ -803,20 +809,24 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 )
         finally:
             core.close()
-        brief = hunt_plan.build_brief(inputs, settings.hunting.brief_bounds, agents=settings.hunting.agents,
-                                      max_areas=settings.hunting.max_areas,
-                                      hunt_max_units=settings.lanes.hunt_max_units)
-        brief_artifact = _write(unit, "hunt-brief.json", dict(brief.document), artifact=INFERENCE_REVIEW_PACKAGES)
+        briefs = hunt_plan.build_briefs(inputs, settings.hunting.brief_bounds, agents=settings.hunting.agents,
+                                        max_areas=settings.hunting.max_areas,
+                                        hunt_max_units=settings.lanes.hunt_max_units)
+        brief_artifacts = [
+            _write(unit, "hunt-brief.json" if number == 1 else f"hunt-brief-{number:03d}.json", dict(brief.document),
+                   artifact=INFERENCE_REVIEW_PACKAGES)
+            for number, brief in enumerate(briefs, 1)]
+        brief_artifact = brief_artifacts[0]
         guidance = hunt_plan.load_planner_guidance(repo(unit))
         pin_bundle(unit.job.run_root, guidance.bundle, files={"prompt.md": guidance.text})
-        outcome = hunt_plan.run_planner(
-            brief, settings=settings.hunting,
+        outcome = hunt_plan.run_planner_batches(
+            briefs, settings=settings.hunting, slots=slots,
             profile=settings.models[settings.hunting.planner_profile],
             infer=infer or _default_infer(), guidance=guidance, schemas=SchemaSet(repo(unit) / SCHEMA_DIRECTORY),
             cell_id=f"hunt-planner-{unit.job.run_id}",
             max_attempts=settings.retry.max_attempts)
         document = {**outcome.document, "run_id": unit.job.run_id, "manifest_sha256": scope.manifest_sha256,
-                    "brief_artifact": brief_artifact}
+                    "brief_artifact": brief_artifact, "brief_artifacts": brief_artifacts}
         gaps = [document["gap"]] if document["gap"] else []
         unit.job.events.write("INFERENCE_REVIEW_HUNT_PLANNED", status=document["status"],
                               model_calls=outcome.model_calls, gap=document["gap"], **document["summary"])
@@ -1032,6 +1042,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             )
             records = []
             per_pkg_gaps: list[str] = []
+            malformed: dict[str, str] = {}
             for package in mine:
                 try:
                     document = package.document()
@@ -1048,7 +1059,13 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                             per_pkg_gaps.append(
                                 f"{lane.value}: fallback rank for unmapped unit_key {package.unit_key}"
                             )
-                        rank = (int(pos), package.package_id)
+                        # A unit about files becomes many packages, those with the most severe leads first. Its later
+                        # ones follow after every unit's first, so a ceiling leaves out the lowest risk.
+                        scope = document["scope"]
+                        part = int(str(scope["partition_key"]).rpartition("#")[2] or 0)
+                        round_index = 0 if scope.get("operation") else part
+                        rank = (round_index * (len(shared.positions) + 1) + int(pos),
+                                f"{part:05d}:{package.package_id}")
                     sanitized = {key: value for key, value in document.items()
                                  if key not in {"package_id", "manifest_sha256", "input_fingerprint", "run_id"}}
                     pkg_entities = shared.entities_by_package.get(package.package_id, ())
@@ -1069,12 +1086,23 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                         pkg_record["review_lens"] = sca_lens
                     records.append(pkg_record)
                 except Exception as exc:  # noqa: BLE001
+                    malformed[package.package_id] = f"{type(exc).__name__}: {str(exc)[:140]}"
                     per_pkg_gaps.append(
-                        f"{lane.value}: skipped malformed package {getattr(package, 'package_id', '<unknown>')}: "
-                        f"{type(exc).__name__}: {str(exc)[:140]}"
+                        f"{lane.value}: skipped malformed package {package.package_id}: "
+                        f"{malformed[package.package_id]}"
                     )
+            accounting = {"packages": account(f"{lane.value}_package_assembly", [item.package_id for item in mine],
+                                              done=[item["package_id"] for item in records], failed=malformed)}
+            if lane is Lane.HUNT:
+                rows = assembly.manifest["units"]
+                accounting["units"] = account(
+                    "hunt_units", [row["unit_key"] for row in rows],
+                    done=[row["unit_key"] for row in rows if row["hunted"]],
+                    waiting={row["unit_key"]: str(row.get("hunt_gap") or "below hunt_max_units")
+                             for row in rows if not row["hunted"]})
             document = {
                 "schema": "appsec-review/inference-review-lane-packages/1", "lane": lane.value,
+                "accounting": accounting,
                 "package_manifest": _artifact(unit.job.run_root, manifest_path),
                 "package_manifest_content_sha256": assembly.manifest["content_sha256"],
                 "lane_counts": {item.value: sum(1 for package in assembly.packages if package.lane == item.value)
@@ -1091,7 +1119,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 # The campaign plan this lane's hunt selection followed: id, status, counts and the gap (T-5030).
                 "hunt_plan": hunt_plan.handoff_summary(shared.plan_doc),
             }
-            gaps = [*_lane_assembly_gaps(lane, assembly.gaps, shared.reference, len(shared.cwe_ids)), *per_pkg_gaps]
+            gaps = [*(text for text in map(unfinished_gap, accounting.values()) if text),
+                    *_lane_assembly_gaps(lane, assembly.gaps, shared.reference, len(shared.cwe_ids)), *per_pkg_gaps]
             unit.job.events.write("INFERENCE_REVIEW_PACKAGES_ASSEMBLED", lane=lane.value, package_count=len(records))
             result = {"artifact": _write(unit, f"{lane.value}-packages.json", document,
                                          artifact=INFERENCE_REVIEW_PACKAGES),
@@ -1177,6 +1206,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         gaps = [f"{lane.value}: {document['counts'].get('gaps', 0)} gaps"] if document["counts"].get("gaps") else []
         if salvage_reason is not None and not gaps:
             gaps = [f"{lane.value}: degraded lane salvage ({salvage_reason[:160]})"]
+        gaps.extend(text for text in map(unfinished_gap, document["accounting"].values()) if text)
         unit.job.events.write("INFERENCE_REVIEW_LANE_COMPLETED", lane=lane.value, **{
             key: value for key, value in document["counts"].items()})
         lane_out: dict[str, Any] = {
@@ -1339,7 +1369,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 document = run_lane(ctx, lane, works, other_lane_count=int(packages_doc["lane_counts"][other.value]),
                                     ledger_path=ledger_path, stream=unit.unit_id,
                                     signal_dir=unit.job.attempt_root / "lanes")
-            except IntegrityError:
+            except (IntegrityError, WorkAccountingError):
                 if ctx is not None and hasattr(ctx.core, "close"):
                     ctx.core.close()
                 shared_sem.mark_lane_completed(lane, status="FAILED")
@@ -1537,7 +1567,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                      for seed in _read(unit.job.run_root, lane["chain_seeds"])["seeds"]]
             ledger_path = unit.unit_root / "ledger.jsonl"
             document = chains.compose(ctx, projection, adjudications, seeds=seeds,
-                                      out_dir=unit.unit_root / "proposals", ledger_path=ledger_path, stream=unit.unit_id)
+                                      out_dir=unit.unit_root / "proposals", ledger_path=ledger_path, stream=unit.unit_id,
+                                      slots=slots)
         finally:
             ctx.core.close()
         unit.job.events.write("INFERENCE_REVIEW_ATTACK_CHAIN_COMPOSITION_COMPLETED",
@@ -1559,7 +1590,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             try:
                 document = chains.challenge(ctx, composition, previous, kind=kind,
                                             out_dir=unit.job.output_dir(ATTACK_CHAINS),
-                                            ledger_path=ledger_path, stream=unit.unit_id)
+                                            ledger_path=ledger_path, stream=unit.unit_id, slots=slots)
             finally:
                 ctx.core.close()
             result = {"artifact": _write(unit, f"{kind}-challenges.json", document, artifact=ATTACK_CHAINS),
@@ -1571,7 +1602,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 "INFERENCE_REVIEW_ATTACK_CHAIN_CHALLENGE_COMPLETED", kind=kind,
                 challenges=len(document["challenges"]), outcomes=status_counts,
                 independent=sum(item["independent"] for item in document["challenges"]),
-                gaps=sum(len(item["gaps"]) for item in document["challenges"]),
+                gaps=sum(item["gap_count"] for item in document["challenges"]),
                 duration_ms=max(0, int((time.monotonic() - started) * 1000)))
             if "attack_chain_manifest" in document:
                 result["attack_chain_manifest"] = document["attack_chain_manifest"]
@@ -1713,8 +1744,10 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         paths = shard_paths(unit, LEDGER_UNITS)
         accounting, projection, merged = stages.audit(lane_documents(unit), paths, settings.lanes.incomplete_gap_ratio,
                                                      additional_cells=chain_cells(unit))
-        if ledger_file.read_bytes() != b"".join(canonical_json(event) for event in merged.events):
-            raise IntegrityError("published claim ledger does not revalidate from its shards")
+        with ledger_file.open("rb") as published:
+            same = all(published.readline() == canonical_json(event) for event in merged.events)
+            if not same or published.read(1):
+                raise IntegrityError("published claim ledger does not revalidate from its shards")
         completeness_doc = _read(unit.job.run_root, unit.output("completeness.audit")["artifact"])
         if accounting.to_json() != completeness_doc["accounting"]:
             raise IntegrityError("claim accounting is not deterministic between audit and publication")
@@ -1871,6 +1904,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             gaps.append("independent_review_club: blind verification or upstream club reported coverage gaps")
         if handoff_input_gaps:
             gaps.extend(bounded_gap_messages(handoff_input_gaps, 16))
+        unfinished = [text for document in (hunt_packages, lead_packages, *lanes_docs)
+                      for text in map(unfinished_gap, document.get("accounting", {}).values()) if text]
+        gaps.extend(unfinished)
         origin, config_ref = audit.trusted_origin(unit, scope, artifact, settings.decision_audit)
         inputs = audit.AuditInputs(
             handoff=artifact, ledger=ledger_out["ledger"], projection=ledger_out["projection"],
@@ -1912,6 +1948,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 "item_count": accounting.claims_total, "gaps": gaps,
                 "terminal_status": "SUCCEEDED"
                 if handoff["status"] == "COMPLETE" and not audit_gap and not club_gap and not irc_gap and not handoff_input_gaps
+                and not unfinished
                 else "COMPLETED_WITH_GAPS",
                 **({"independent_club_verification": irc_verification.report_ref}
                    if irc_verification is not None else {}),

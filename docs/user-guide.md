@@ -438,7 +438,7 @@ verification and deterministic adjudication contract:
   resolution via `nm`, then hashes and discards the `.o` files. **No generated PoC is ever linked
   into an executable or executed.**
 - **Remediation Planning & Validation (`job_remediation_planning`, `job_remediation_validation`):**
-  For `confirmed` findings only (up to `max_candidates = 256`, `max_packages = 100000`,
+  For `confirmed` findings only (`max_candidates = "all"`, `max_packages = 100000`,
   `max_source_bytes = 262144`), `remediation_writer` receives line-numbered multi-language workspace
   sources and `compiled_binary_facts` (`peelf_dissection/1`), while Python-local `WireCodec`
   canonicalizes edits into inert JSON byte-offset patches (`appsec-review/remediation-exact-patch/1`,

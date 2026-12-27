@@ -345,6 +345,10 @@ def test_sequential_lane_package_assembly_calls_assemble_and_publish_once(
             f"cwe_reference: {lead_doc['cwe_reference']['gap']}; claim CWEs validate against the "
             f"{len(lead_doc['accepted_cwe_ids'])} rule/crosswalk CWE ids only"
         )
+    units = hunt_doc["accounting"]["units"]
+    assert units["done"] + units["failed"] + units["waiting"] == units["total"] and not units["complete"]
+    expected_gap_messages.add(f"hunt_units_unfinished: 0 failed and {units['waiting']} waiting of {units['total']}: "
+                              f"below_hunt_cutoff ({units['waiting']})")
     assert set(combined_gaps) == expected_gap_messages
     assert any(msg.startswith("lane_b_hunt:") for msg in hunt_out["gaps"])
     assert any(msg.startswith("lead_admission:") for msg in lead_out["gaps"])

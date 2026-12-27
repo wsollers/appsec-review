@@ -998,7 +998,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
     (``PROFILE_BUDGET_KEYS``), the two lane exploration settings, team capacity, active-claim cap and the values of the
     first check. Every other key, wrong type and empty table is rejected by name.
     """
-    from .inference_review import JOB_ID, parse_team_package_budget
+    from .inference_review import BUDGET_COUNTS, JOB_ID
 
     def table(value: object, field: str, allowed: set[str] | None = None) -> Mapping[str, Any]:
         if not isinstance(value, Mapping) or not value:
@@ -1125,7 +1125,10 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             settings = table(job["settings"], f"{field}.settings", allowed_named)
             if "enabled" in settings:
                 keys += typed({"enabled": settings["enabled"]}, f"{field}.settings", {"enabled": bool})
-            for int_key in ("max_candidates", "max_excerpt_lines", "formulation_workers", "workers", "total_seconds"):
+            if "max_candidates" in settings:
+                keys += typed({"max_candidates": settings["max_candidates"]}, f"{field}.settings", {},
+                              counts=("max_candidates",))
+            for int_key in ("max_excerpt_lines", "formulation_workers", "workers", "total_seconds"):
                 if int_key in settings:
                     keys += typed({int_key: settings[int_key]}, f"{field}.settings", {int_key: int},
                                   counts=("max_candidates",) if int_key == "max_candidates" else (),
@@ -1295,13 +1298,8 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
         if "budgets" in settings:
             budget_field = f"{field}.settings.budgets"
             budgets = table(settings["budgets"], budget_field, set(PROFILE_BUDGET_KEYS))
-            if "budget_team_packages" in budgets:
-                parse_team_package_budget(budgets["budget_team_packages"], f"{budget_field}.budget_team_packages")
-                keys.append(f"{budget_field}.budget_team_packages")
-            counters = {key: value for key, value in budgets.items() if key != "budget_team_packages"}
-            if counters:
-                keys += typed(counters, budget_field, {key: int for key in PROFILE_BUDGET_KEYS
-                                                       if key != "budget_team_packages"})
+            counts = ("budget_team_packages", *BUDGET_COUNTS)
+            keys += typed(budgets, budget_field, {key: int for key in PROFILE_BUDGET_KEYS if key not in counts}, counts)
     return tuple(sorted(keys))
 
 

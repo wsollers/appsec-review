@@ -453,7 +453,7 @@ def test_triage_withdrawn_and_request_cutoff_reconcile_cleanly(
         )
 
     c_admitted = mk_claim("1")
-    c_capped = mk_claim("2")
+    c_second = mk_claim("2")
     c_unresolvable = mk_claim("3")
 
     def mk_group(cl: Claim, cited_entity: str, support: int, reqs: list[dict[str, object]]) -> dict[str, object]:
@@ -490,10 +490,10 @@ def test_triage_withdrawn_and_request_cutoff_reconcile_cleanly(
         predicate=Predicate.SOURCE_TO_SINK_REACHABILITY, requested_kind="dataflow_path",
         anchors=[ids["sink_vuln"]], question="Check path 2",
     )
-    req_capped = _req_dict(
-        cell_id=red_id, claim_id=c_capped.claim_id,
+    req_second = _req_dict(
+        cell_id=red_id, claim_id=c_second.claim_id,
         predicate=Predicate.MISSING_OR_INEFFECTIVE_GUARD, requested_kind="guard_fact",
-        anchors=[ids["sink_vuln"]], question="Capped claim request",
+        anchors=[ids["sink_vuln"]], question="Second claim request",
         specialist="memory_safety_native",
     )
     req_unres = _req_dict(
@@ -506,7 +506,7 @@ def test_triage_withdrawn_and_request_cutoff_reconcile_cleanly(
     missing_entity = _eid(EntityKind.SYMBOL, "src/missing.c::gone")
     groups = [
         mk_group(c_admitted, ids["sink_vuln"], 2, [req_adm_1, req_adm_2]),
-        mk_group(c_capped, ids["sink_vuln"], 1, [req_capped]),
+        mk_group(c_second, ids["sink_vuln"], 1, [req_second]),
         mk_group(c_unresolvable, missing_entity, 3, [req_unres]),
     ]
     team = TeamResult(
@@ -524,12 +524,12 @@ def test_triage_withdrawn_and_request_cutoff_reconcile_cleanly(
     )
 
     admitted = _triage(ctx, work, groups, team)
-    assert [g["claim"].claim_id for g in admitted] == [c_admitted.claim_id]
+    assert [g["claim"].claim_id for g in admitted] == [c_admitted.claim_id, c_second.claim_id]
     _, _ = _round_state(ctx, work, team)
     pending = _pending_requests(ctx, work, team)
-    # max_evidence_requests=1 selects 1 open obligation and marks the 2nd open obligation cutoff!
+    # max_evidence_requests=1 selects 1 open obligation and marks the other open obligations cutoff!
     assert len(pending) == 1
-    assert len(team.cutoff_obligation_ids) == 1
+    assert len(team.cutoff_obligation_ids) == 2
 
     ledger_path = tmp_path / "triage-run" / "hunt-ledger.jsonl"
     doc = _seal(ctx, Lane.HUNT, [team], {Lane.LEAD: 0, Lane.HUNT: 1}, ledger_path, "hunt_review.teams")
@@ -537,8 +537,7 @@ def test_triage_withdrawn_and_request_cutoff_reconcile_cleanly(
     _obligation_schema_validator().validate(raw_obs)
     parsed = {ob.origin_request_ids[0]: ob for ob in (obligation_from_json(i) for i in raw_obs["items"])}
 
-    assert parsed[str(req_capped["request_id"])].state is ObligationState.WITHDRAWN
-    assert parsed[str(req_capped["request_id"])].budget_disposition is BudgetDisposition.CLAIMS_PER_PACKAGE_CAP
+    assert parsed[str(req_second["request_id"])].state is ObligationState.UNSATISFIED
     assert parsed[str(req_unres["request_id"])].state is ObligationState.WITHDRAWN
 
     adm_obs = [parsed[str(req_adm_1["request_id"])], parsed[str(req_adm_2["request_id"])]]
@@ -550,7 +549,10 @@ def test_triage_withdrawn_and_request_cutoff_reconcile_cleanly(
     events = verify_chain(ledger_path)
     proj = ledger_project(events)
     # Withdrawn specialist requests do NOT create spurious unresolved_specialist_referral gaps!
-    assert not any(gap.reason.startswith("unresolved_specialist_referral:") for gap in proj.gaps)
+    assert {gap.reason for gap in proj.gaps if gap.reason.startswith("unresolved_specialist_referral:")} == {
+        "unresolved_specialist_referral:memory_safety_native"}
+    # The refused claim is settled; the two admitted ones had no verifier here, so the lane is not complete.
+    assert doc["accounting"]["claims"]["done"] == 1 and doc["accounting"]["claims"]["waiting"] == 2
     merge_doc = stages.merge_claims([doc], [ledger_path], {package_id: pkg_entities}, ())
     adj_path = tmp_path / "triage-run" / "adjudicate-ledger.jsonl"
     stages.apply_policy(merge_doc, proj, adj_path, "adjudicate.apply_policy")
@@ -565,8 +567,8 @@ def test_triage_withdrawn_and_request_cutoff_reconcile_cleanly(
     assert report.evidence_requests_by_outcome == {
         EvidenceRequestOutcome.SATISFIED: 0,
         EvidenceRequestOutcome.SUPERSEDED: 0,
-        EvidenceRequestOutcome.UNSATISFIED: 2,
-        EvidenceRequestOutcome.WITHDRAWN: 2,
+        EvidenceRequestOutcome.UNSATISFIED: 3,
+        EvidenceRequestOutcome.WITHDRAWN: 1,
     }
 
 

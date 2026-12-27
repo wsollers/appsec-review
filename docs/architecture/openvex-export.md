@@ -527,9 +527,9 @@ role = "Automated local application-security review"
 action_statement = "Review and remediate the confirmed findings using the accompanying evidence; validate any fix before relying on it."
 repository_iri = ""
 max_packages = 10000
-max_bindings = 30000
-max_document_bytes = 33554432
-max_manifest_bytes = 134217728
+max_bindings = 3000000
+max_document_bytes = 536870912
+max_manifest_bytes = 1073741824
 max_action_bytes = 8192
 max_identifier_bytes = 2048
 timeout_seconds = "long_tool"   # a shared timeout, 1800 s
@@ -880,10 +880,10 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
 | `settings.max_action_bytes` | `8192` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_bindings` | `30000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_document_bytes` | `33554432` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_bindings` | `3000000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_document_bytes` | `536870912` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_identifier_bytes` | `2048` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.max_manifest_bytes` | `134217728` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_manifest_bytes` | `1073741824` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_packages` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.timeout_seconds` | `"long_tool"` (1800) | execution | a [shared timeout](../operations/job-tuning.md#shared-timeouts) or a positive integer; exact parser/cross-field bounds† |
 

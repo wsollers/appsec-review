@@ -377,9 +377,10 @@ class _BoundReader:
                 if info.st_size > cap:
                     raise AuditBoundExceeded("decision audit max_input_bytes or shard_bytes exhausted")
                 with os.fdopen(handle, "rb", closefd=False) as stream:
-                    data = stream.read(cap + 1)
-                if len(data) > cap:
-                    raise AuditBoundExceeded("decision audit max_input_bytes exhausted during read")
+                    # A read of the whole allowance would reserve that much memory before the first byte.
+                    data = stream.read(info.st_size + 1)
+                if len(data) > info.st_size:
+                    raise AuditBoundExceeded("decision audit artifact grew during read")
             finally:
                 os.close(handle)
         except OSError as exc:
@@ -938,7 +939,7 @@ def verify_decision_audit(run_root: Path, *, accepted: Any, published: Mapping[s
                           projection: Mapping[str, Any], projection_ref: Mapping[str, str],
                           findings: Sequence[tuple[Mapping[str, str], Mapping[str, Any]]],
                           hunter_cell: str | None = None) -> AcceptedAudit:
-    """Verify control inputs under the fixed default 64 MiB bootstrap bound.
+    """Verify control inputs under the default bootstrap bound.
 
     A strictly validated unavailable publication returns its frozen settings without
     opening payloads. Available audits charge all control bytes, including original
