@@ -1656,7 +1656,8 @@ _RESULTS_REPO_PUSH_KEYS = frozenset(
 )
 _RESULTS_REPO_ALLOWLIST_RE = re.compile(r"^william-sollers_xbox/[A-Za-z0-9._-]+$")
 # Jobs that apply the host's accepted risks. Each is after job_code_graph_index, so a changed list
-# leaves collection, scanning, indexing and prioritization accepted (docs/operations/risk-exceptions.md).
+# leaves collection, scanning, indexing and prioritization accepted. The review gets no finding ids, so
+# listing a finding changes only the reports (docs/operations/risk-exceptions.md).
 RISK_EXCEPTION_JOBS = ("job_inference_security_review", "job_final_report_publication",
                        "job_detailed_finding_report")
 _LOCAL_EXCLUSIONS_SETTINGS_JOBS = frozenset(
@@ -2916,7 +2917,10 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         accepted_risks = parse_risk_exceptions(document["risk_exceptions"], product=effective_product)
         for excepted_job_id in RISK_EXCEPTION_JOBS:
             if excepted_job_id in jobs:
-                jobs[excepted_job_id] = _replace_excepted(jobs[excepted_job_id], risk_exceptions=accepted_risks)
+                jobs[excepted_job_id] = _replace_excepted(
+                    jobs[excepted_job_id],
+                    risk_exceptions=(accepted_risks.review_part() if excepted_job_id == "job_inference_security_review"
+                                     else accepted_risks))
     openvex_job = jobs.get("job_openvex_export")
     if openvex_job is not None and openvex_job.settings["enabled"]:
         for prerequisite in ("job_final_publication_gate", "job_inference_security_review"):

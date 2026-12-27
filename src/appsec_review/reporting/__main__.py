@@ -161,15 +161,22 @@ def _parser() -> argparse.ArgumentParser:
     )
     exceptions = commands.add_parser(
         "exceptions",
-        help="write a finished run's reports without the findings an active risk exception covers",
-        description="Applies the [risk_exceptions] table of --exceptions to a finished run, as of --as-of, and "
-                    "writes filtered reports plus risk-exceptions.json/.md to --out. No job or model runs and the "
-                    "run directory is only read (docs/operations/risk-exceptions.md).",
+        help="make a finished run's reports again without the rules and findings you list",
+        description="Makes the final report, the detailed report and the issue trackers of a finished run again "
+                    "without what you list, plus risk-exceptions.json/.md naming what was left out, in --out. No "
+                    "review job or model runs and the run directory is only read "
+                    "(docs/operations/risk-exceptions.md). Give at least one of --exceptions, --suppress-rule and "
+                    "--suppress-finding.",
     )
     exceptions.add_argument("--run", required=True, help="run id (under --runs-dir) or a run directory")
     exceptions.add_argument("--runs-dir", default="runs", help="directory holding run directories (default: runs)")
-    exceptions.add_argument("--exceptions", required=True, help="TOML file with a [risk_exceptions] table")
-    exceptions.add_argument("--as-of", required=True, help="date (YYYY-MM-DD) on which expiry is decided")
+    exceptions.add_argument("--exceptions", help="TOML file with a [risk_exceptions] table")
+    exceptions.add_argument("--suppress-rule", action="append", default=[], metavar="RULE",
+                            help="leave out everything this rule reports, e.g. pe.guard_cf (repeatable)")
+    exceptions.add_argument("--suppress-finding", action="append", default=[], metavar="ID",
+                            help="leave out one finding, by the id shown in a report or tracker (repeatable)")
+    exceptions.add_argument("--as-of", help="date (YYYY-MM-DD) on which expiry is decided, for a list with "
+                                            "expiry dates (default: the list's evaluation_date, else the run's date)")
     exceptions.add_argument("--out", "--output-dir", dest="out", required=True,
                             help="output directory outside the run (created; must be empty)")
     return root
@@ -574,7 +581,9 @@ def _exceptions(args: argparse.Namespace) -> int:
         print(f"error: {run_dir} is not a run directory (no data/ subdirectory)", file=sys.stderr)
         return 2
     try:
-        summary = filter_run_reports(run_dir, Path(args.exceptions), args.as_of, Path(args.out))
+        summary = filter_run_reports(
+            run_dir, Path(args.out), exceptions_file=Path(args.exceptions) if args.exceptions else None,
+            suppress_rules=args.suppress_rule, suppress_findings=args.suppress_finding, as_of=args.as_of)
     except (OSError, ValueError, KeyError, RuntimeError) as exc:
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2

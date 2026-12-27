@@ -1,15 +1,17 @@
-"""The operator's private list of accepted risks: known findings that will not be fixed.
+"""The operator's private list of known results that are not to be reported.
 
 The ``[risk_exceptions]`` table lives only in the host's untracked local-exclusions layer
-(``data/local-exclusions.toml``), never in the repository. Each entry names what it covers, who
-accepted it and the date it stops applying (docs/operations/risk-exceptions.md). This module is the
-strict parser; what an entry matches is decided in one place, ``review/risk_exceptions.py``.
+(``data/local-exclusions.toml``), never in the repository. Its plain ``rules`` and ``findings`` lists are
+enough on their own; ``entries`` can limit a rule to paths and may carry an owner, a reason and an expiry
+date (docs/operations/risk-exceptions.md). This module is the strict parser; what an entry matches is
+decided in one place, ``review/risk_exceptions.py``.
 """
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import datetime
+import hashlib
 import re
 from typing import Any
 
@@ -18,9 +20,10 @@ from appsec_review.path_globs import validate_glob_patterns
 TABLE = "risk_exceptions"
 MAX_ENTRIES = 1000
 MAX_VALUES = 256
-REQUIRED_FIELDS = ("id", "product", "reason", "approved_by", "recorded_on", "expires_on")
+MAX_LABEL = 120
+METADATA_FIELDS = ("product", "reason", "approved_by", "recorded_on", "expires_on", "reference")
 MATCH_FIELDS = ("rules", "scanners", "cwes", "paths", "fingerprints")
-ENTRY_FIELDS = (*REQUIRED_FIELDS, *MATCH_FIELDS, "reference")
+ENTRY_FIELDS = ("id", *METADATA_FIELDS, *MATCH_FIELDS)
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -45,9 +48,9 @@ def _text(value: Any, field: str, limit: int) -> str:
     return value.strip()
 
 
-def _values(value: Any, field: str) -> tuple[str, ...]:
-    if not isinstance(value, list) or not value or len(value) > MAX_VALUES:
-        raise ValueError(f"{field} must be a non-empty list of at most {MAX_VALUES} strings")
+def _values(value: Any, field: str, *, limit: int = MAX_VALUES, empty: bool = False) -> tuple[str, ...]:
+    if not isinstance(value, list) or not (value or empty) or len(value) > limit:
+        raise ValueError(f"{field} must be a {'' if empty else 'non-empty '}list of at most {limit} strings")
     items = tuple(_text(item, field, 256) for item in value)
     if len(set(items)) != len(items):
         raise ValueError(f"{field} repeats a value")
@@ -60,54 +63,83 @@ def _catch_all(pattern: str) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class RiskException:
-    """One accepted risk. Every kind of criterion that is given must match; within a kind, any value."""
+    """One thing to hide. Every kind of criterion that is given must match; within a kind, any value.
+
+    ``id`` is what the record shows as the reason a result was hidden. An entry written without one is
+    labelled by its criteria; only such a label contains a space. An entry without ``expires_on`` never expires.
+    """
 
     id: str
-    product: str
-    reason: str
-    approved_by: str
-    recorded_on: str
-    expires_on: str
+    product: str | None = None
+    reason: str | None = None
+    approved_by: str | None = None
+    recorded_on: str | None = None
+    expires_on: str | None = None
+    reference: str | None = None
     rules: tuple[str, ...] = ()
     scanners: tuple[str, ...] = ()
     cwes: tuple[str, ...] = ()
     paths: tuple[str, ...] = ()
     fingerprints: tuple[str, ...] = ()
-    reference: str | None = None
+    findings: tuple[str, ...] = ()               # only from the plain ``findings`` list
 
     def view(self) -> dict[str, Any]:
-        """The entry as it is written in the file, with the criteria it does not use left out."""
-        document: dict[str, Any] = {name: getattr(self, name) for name in REQUIRED_FIELDS}
-        document.update({name: list(getattr(self, name)) for name in MATCH_FIELDS if getattr(self, name)})
-        if self.reference is not None:
-            document["reference"] = self.reference
+        """The entry as it is written in the file, with everything it leaves out left out."""
+        document: dict[str, Any] = {} if " " in self.id else {"id": self.id}
+        document.update({name: getattr(self, name) for name in METADATA_FIELDS if getattr(self, name) is not None})
+        document.update({name: list(getattr(self, name)) for name in (*MATCH_FIELDS, "findings")
+                         if getattr(self, name)})
         return document
 
 
 @dataclass(frozen=True, slots=True)
 class RiskExceptions:
-    """The validated list, with the evaluation date and product of the run it is applied to.
+    """The validated table, with the product of the run it is applied to.
 
-    ``evaluation_date`` is ``None`` when the list leaves it out: the run's own recorded date applies.
+    ``evaluation_date`` matters only to entries that expire; ``None`` means the run's own recorded date.
     """
 
-    entries: tuple[RiskException, ...]
+    entries: tuple[RiskException, ...] = ()
+    rules: tuple[str, ...] = ()
+    findings: tuple[str, ...] = ()
     evaluation_date: str | None = None
     product: str | None = None
 
+    @property
+    def items(self) -> tuple[RiskException, ...]:
+        """Everything the table hides: each plain rule and finding is an item of its own."""
+        return (*(RiskException(f"rule {rule}", rules=(rule,)) for rule in self.rules),
+                *(RiskException(f"finding {finding}", findings=(finding,)) for finding in self.findings),
+                *self.entries)
+
+    @property
+    def expires(self) -> bool:
+        return any(entry.expires_on is not None for entry in self.entries)
+
+    def review_part(self) -> RiskExceptions | None:
+        """What applies before a report exists. Finding ids do not: they are known only once it does."""
+        return replace(self, findings=()) if self.rules or self.entries else None
+
     def view(self) -> dict[str, Any]:
-        return {"entries": [entry.view() for entry in self.entries], "evaluation_date": self.evaluation_date,
+        return {"rules": list(self.rules), "findings": list(self.findings),
+                "entries": [entry.view() for entry in self.entries], "evaluation_date": self.evaluation_date,
                 "product": self.product}
 
     @classmethod
     def from_view(cls, value: Any) -> RiskExceptions:
         """Read back what :meth:`view` wrote."""
-        if not isinstance(value, Mapping) or set(value) != {"entries", "evaluation_date", "product"}:
-            raise ValueError("risk exceptions record must hold entries, evaluation_date and product")
-        table = {"entries": value["entries"]}
-        if value["evaluation_date"] is not None:
-            table["evaluation_date"] = value["evaluation_date"]
-        return parse_risk_exceptions(table, product=value["product"])
+        if not isinstance(value, Mapping) or set(value) != {"rules", "findings", "entries", "evaluation_date",
+                                                            "product"}:
+            raise ValueError("risk exceptions record must hold rules, findings, entries, evaluation_date and product")
+        return parse_risk_exceptions({name: item for name, item in value.items()
+                                      if name != "product" and item is not None}, product=value["product"])
+
+
+def _label(criteria: Mapping[str, tuple[str, ...]]) -> str:
+    text = "entry " + "; ".join(f"{name} {', '.join(items)}" for name, items in criteria.items() if items)
+    if len(text) <= MAX_LABEL:
+        return text
+    return f"{text[:MAX_LABEL - 12]}... {hashlib.sha256(text.encode('utf-8')).hexdigest()[:8]}"
 
 
 def _entry(value: Any, position: int) -> RiskException:
@@ -119,15 +151,15 @@ def _entry(value: Any, position: int) -> RiskException:
     unknown = sorted(str(key) for key in set(value) - set(ENTRY_FIELDS))
     if unknown:
         raise ValueError(f"{where} has unknown keys: {', '.join(unknown)}")
-    missing = [name for name in REQUIRED_FIELDS if name not in value]
-    if missing:
-        raise ValueError(f"{where} is missing: {', '.join(missing)}")
-    if not isinstance(value["id"], str) or not _ID.fullmatch(value["id"]):
-        raise ValueError(f"{where}.id must match {_ID.pattern}")
-    where = f"{TABLE} entry {value['id']}"
-    product = resolve_product_slug(value["product"])
-    if product is None:
-        raise ValueError(f"{where}: product must not be empty")
+    if "id" in value:
+        if not isinstance(value["id"], str) or not _ID.fullmatch(value["id"]):
+            raise ValueError(f"{where}.id must match {_ID.pattern}")
+        where = f"{TABLE} entry {value['id']}"
+    product = None
+    if "product" in value:
+        product = resolve_product_slug(value["product"])
+        if product is None:
+            raise ValueError(f"{where}: product must not be empty")
     rules, scanners, cwes, fingerprints = (
         _values(value[name], f"{where}: {name}") if name in value else ()
         for name in ("rules", "scanners", "cwes", "fingerprints"))
@@ -146,34 +178,42 @@ def _entry(value: Any, position: int) -> RiskException:
         raise ValueError(f"{where} would match far too much: name a rule or a fingerprint, or limit it to paths")
     if any(_catch_all(pattern) for pattern in paths) and len(paths) > 1:
         raise ValueError(f"{where}: a catch-all path makes the other paths meaningless")
-    recorded = parse_date(value["recorded_on"], f"{where}: recorded_on")
-    expires = parse_date(value["expires_on"], f"{where}: expires_on")
-    if expires < recorded:
+    recorded, expires = (parse_date(value[name], f"{where}: {name}") if name in value else None
+                         for name in ("recorded_on", "expires_on"))
+    if recorded is not None and expires is not None and expires < recorded:
         raise ValueError(f"{where}: expires_on is before recorded_on")
+    reason, approved_by, reference = (
+        _text(value[name], f"{where}: {name}", limit) if name in value else None
+        for name, limit in (("reason", 1000), ("approved_by", 200), ("reference", 500)))
+    criteria = {"rules": rules, "scanners": scanners, "cwes": cwes, "paths": paths, "fingerprints": fingerprints}
     return RiskException(
-        id=value["id"], product=product, reason=_text(value["reason"], f"{where}: reason", 1000),
-        approved_by=_text(value["approved_by"], f"{where}: approved_by", 200), recorded_on=recorded,
-        expires_on=expires, rules=rules, scanners=scanners, cwes=cwes, paths=paths, fingerprints=fingerprints,
-        reference=_text(value["reference"], f"{where}: reference", 500) if "reference" in value else None)
+        id=value["id"] if "id" in value else _label(criteria), product=product, reason=reason,
+        approved_by=approved_by, recorded_on=recorded, expires_on=expires, reference=reference, **criteria)
 
 
 def parse_risk_exceptions(value: Any, *, product: str | None = None) -> RiskExceptions:
     """Validate one ``[risk_exceptions]`` table. Unknown keys and match-everything entries are refused."""
     if not isinstance(value, Mapping):
         raise ValueError(f"[{TABLE}] must be a table")
-    unknown = sorted(str(key) for key in set(value) - {"entries", "evaluation_date"})
+    unknown = sorted(str(key) for key in set(value) - {"rules", "findings", "entries", "evaluation_date"})
     if unknown:
         raise ValueError(f"[{TABLE}] has unknown keys: {', '.join(unknown)}")
-    rows = value.get("entries")
-    if not isinstance(rows, list) or not rows or len(rows) > MAX_ENTRIES:
-        raise ValueError(f"[[{TABLE}.entries]] must hold between 1 and {MAX_ENTRIES} entries")
+    rules, findings = (
+        tuple(sorted(_values(value[name], f"{TABLE}.{name}", limit=MAX_ENTRIES, empty=True))) if name in value else ()
+        for name in ("rules", "findings"))
+    rows = value.get("entries", [])
+    if not isinstance(rows, list) or len(rows) > MAX_ENTRIES:
+        raise ValueError(f"[[{TABLE}.entries]] must hold at most {MAX_ENTRIES} entries")
+    if not (rules or findings or rows):
+        raise ValueError(f"[{TABLE}] lists nothing: give it rules, findings or entries, or remove the table")
     entries = tuple(sorted((_entry(row, position) for position, row in enumerate(rows)), key=lambda item: item.id))
     repeated = sorted({one.id for one, two in zip(entries, entries[1:]) if one.id == two.id})
     if repeated:
-        raise ValueError(f"{TABLE} repeats an entry id: {', '.join(repeated)}")
+        raise ValueError(f"{TABLE} repeats an entry: {', '.join(repeated)}")
     date = value.get("evaluation_date")
-    return RiskExceptions(entries, None if date is None else parse_date(date, f"{TABLE}.evaluation_date"), product)
+    return RiskExceptions(entries, rules, findings,
+                          None if date is None else parse_date(date, f"{TABLE}.evaluation_date"), product)
 
 
-__all__ = ["ENTRY_FIELDS", "MATCH_FIELDS", "RiskException", "RiskExceptions", "TABLE", "parse_date",
-           "parse_risk_exceptions"]
+__all__ = ["ENTRY_FIELDS", "MATCH_FIELDS", "METADATA_FIELDS", "RiskException", "RiskExceptions", "TABLE",
+           "parse_date", "parse_risk_exceptions"]

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Write a finished review run's reports without the findings an active risk exception covers.
+# Make a finished review run's reports again without the rules and findings you list.
 #
-#   scripts/apply-risk-exceptions.sh --run <run-id|run-dir> --exceptions <toml> --as-of <YYYY-MM-DD> [options]
+#   scripts/apply-risk-exceptions.sh --run <run-id|run-dir> --suppress-rule pe.guard_cf --suppress-finding <id>
+#   scripts/apply-risk-exceptions.sh --run <run-id|run-dir> --exceptions data/local-exclusions.toml
 #
-# Delegates to `python -m appsec_review.reporting exceptions`. No review job, model or container runs, and
-# the run directory is only read. See docs/operations/risk-exceptions.md.
+# Delegates to `python -m appsec_review.reporting exceptions`. No review job or model runs, and the run
+# directory is only read. See docs/operations/risk-exceptions.md.
 #
 # Works from any current directory. Exit status: 0 success, 2 usage or input error.
 set -euo pipefail
@@ -14,19 +15,24 @@ repo="$(cd "$script_dir/.." && pwd)"
 
 usage() {
   cat <<EOF
-Usage: scripts/apply-risk-exceptions.sh --run <run-id|run-dir> --exceptions <toml> --as-of <YYYY-MM-DD> [options]
+Usage: scripts/apply-risk-exceptions.sh --run <run-id|run-dir> <what to leave out> [options]
 
-Write a finished run's reports without the findings an active risk exception covers.
+Make a finished run's reports again without the rules and findings you list.
 
 Required:
-  --run <id|dir>         run id (looked up in --runs-dir) or a run directory
-  --exceptions <toml>    file with a [risk_exceptions] table (e.g. data/local-exclusions.toml)
-  --as-of <YYYY-MM-DD>   the date on which expiry is decided
+  --run <id|dir>           run id (looked up in --runs-dir) or a run directory
+
+What to leave out (at least one; all can be combined):
+  --suppress-rule <rule>   everything this rule reports, e.g. pe.guard_cf (repeatable)
+  --suppress-finding <id>  one finding, by the id shown in a report or tracker (repeatable)
+  --exceptions <toml>      a file with a [risk_exceptions] table (e.g. data/local-exclusions.toml)
 
 Options:
+  --as-of <YYYY-MM-DD>   the date on which expiry is decided, for a file with expiry dates
+                         (default: the file's evaluation_date, else the run's date)
   --runs-dir <dir>       directory holding run directories (default: <repo>/runs)
   --output-dir <dir>     new or empty directory outside the run
-                         (default: <repo>/runs/reports/<run-id>-exceptions-<as-of>)
+                         (default: <repo>/runs/reports/<run-id>-exceptions[-<as-of>])
   -h, --help             show this help
 
 Environment:
@@ -37,14 +43,16 @@ EOF
 die() { echo "apply-risk-exceptions: $*" >&2; exit 2; }
 need_value() { [[ $# -ge 2 && -n "$2" ]] || die "$1 needs a value"; }
 
-run="" exceptions="" as_of="" runs_dir="$repo/runs" output_dir=""
+run="" as_of="" runs_dir="$repo/runs" output_dir=""
+listed=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --*=*) option="${1%%=*}"; value="${1#*=}"; shift; set -- "$option" "$value" "$@" ;;
   esac
   case "$1" in
     --run) need_value "$@"; run="$2"; shift 2 ;;
-    --exceptions) need_value "$@"; exceptions="$2"; shift 2 ;;
+    --exceptions) need_value "$@"; [[ -f "$2" ]] || die "'$2' is not a file"; listed+=("$1" "$2"); shift 2 ;;
+    --suppress-rule|--suppress-finding) need_value "$@"; listed+=("$1" "$2"); shift 2 ;;
     --as-of) need_value "$@"; as_of="$2"; shift 2 ;;
     --runs-dir) need_value "$@"; runs_dir="$2"; shift 2 ;;
     --output-dir) need_value "$@"; output_dir="$2"; shift 2 ;;
@@ -54,9 +62,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$run" ]] || { usage >&2; die "--run is required"; }
-[[ -n "$exceptions" ]] || die "--exceptions is required"
-[[ -f "$exceptions" ]] || die "'$exceptions' is not a file"
-[[ "$as_of" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "--as-of must be a date such as 2026-01-31"
+[[ ${#listed[@]} -gt 0 ]] || die "nothing to leave out: give --suppress-rule, --suppress-finding or --exceptions"
+[[ -z "$as_of" || "$as_of" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "--as-of must be a date such as 2026-01-31"
 
 python_bin="${APPSEC_PYTHON:-}"
 if [[ -z "$python_bin" ]]; then
@@ -78,7 +85,8 @@ elif [[ -d "$runs_dir/$run/data" ]]; then
 else
   die "run '$run' not found: neither '$run/data' nor '$runs_dir/$run/data' is a directory"
 fi
-[[ -n "$output_dir" ]] || output_dir="$repo/runs/reports/$(basename "$run_dir")-exceptions-$as_of"
+[[ -n "$output_dir" ]] || output_dir="$repo/runs/reports/$(basename "$run_dir")-exceptions${as_of:+-$as_of}"
 
-exec "$python_bin" -m appsec_review.reporting exceptions --run "$run_dir" --exceptions "$exceptions" \
-  --as-of "$as_of" --output-dir "$output_dir"
+[[ -z "$as_of" ]] || listed+=(--as-of "$as_of")
+
+exec "$python_bin" -m appsec_review.reporting exceptions --run "$run_dir" --output-dir "$output_dir" "${listed[@]}"

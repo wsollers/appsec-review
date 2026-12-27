@@ -139,7 +139,7 @@ def test_powershell_script_parses_and_prints_help() -> None:
 @needs_bash
 @pytest.mark.parametrize("args, code, message", [
     (["--help"], 0, "--as-of <YYYY-MM-DD>"),
-    (["--run", "x"], 2, "--exceptions is required"),
+    (["--run", "x"], 2, "nothing to leave out"),
     (["--run", "x", "--exceptions", "/nonexistent.toml"], 2, "is not a file"),
     (["--run", "x", "--exceptions", __file__, "--as-of", "today"], 2, "--as-of must be a date"),
     (["--run", "no-such-run", "--exceptions", __file__, "--as-of=2026-01-31"], 2, "not found"),
@@ -157,4 +157,4 @@ def test_the_risk_exception_powershell_wrapper_checks_its_arguments() -> None:
     help_text = subprocess.run([pwsh, "-NoProfile", "-File", script, "-Help"], capture_output=True, text=True, timeout=60)
     assert help_text.returncode == 0 and "-AsOf <YYYY-MM-DD>" in help_text.stdout
     done = subprocess.run([pwsh, "-NoProfile", "-File", script, "-Run", "x"], capture_output=True, text=True, timeout=60)
-    assert done.returncode == 2 and "-Exceptions is required" in done.stderr
+    assert done.returncode == 2 and "nothing to leave out" in done.stderr

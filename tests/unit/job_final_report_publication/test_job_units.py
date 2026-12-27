@@ -57,7 +57,8 @@ PDF = b"%PDF-1.5\n" + b"synthetic executive report " * 4 + b"\n%%EOF\n"
 EXCERPT = "SECRET_EXCERPT_memcpy(buf, input, length);"
 
 
-def fake_executor(seen: list, *, render_status: int = 0, pdf: bytes | None = PDF, timed_out: bool = False):
+def fake_executor(seen: list, *, render_status: int = 0, pdf: bytes | None = PDF, timed_out: bool = False,
+                  image_id: str = IMAGE_ID):
     """A ContainerExecutor whose docker runner writes a PDF into the scratch mount instead of running an image."""
 
     class FixtureExecutor(ContainerExecutor):
@@ -68,7 +69,7 @@ def fake_executor(seen: list, *, render_status: int = 0, pdf: bytes | None = PDF
         def runner(argv, timeout):
             seen.append(tuple(argv))
             if argv[1:3] == ("image", "inspect"):
-                return CommandOutcome(0, IMAGE_ID.encode(), b"")
+                return CommandOutcome(0, image_id.encode(), b"")
             if "run" in argv:
                 mounts = [argv[i + 1] for i, value in enumerate(argv) if value == "--mount"]
                 spec = next(item for item in mounts if "dst=/scratch" in item)
@@ -109,8 +110,9 @@ def _setup_run(
     render_pdf: bool = True,
     dossier: bool = False,
     verified: dict[str, Any] | None = None,
+    run_id: str = "run-report",
 ) -> SimpleNamespace:
-    root = tmp_path / "run-report"
+    root = tmp_path / run_id
     verified = deepcopy(verified) if verified is not None else verified_document()
     verified["run_id"] = root.name
     for name in verified["inputs"]:

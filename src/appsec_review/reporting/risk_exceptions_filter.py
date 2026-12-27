@@ -1,12 +1,15 @@
-"""Rewrite a finished run's reports under a list of accepted risks, without reviewing anything again.
+"""Make a finished run's reports again without the rules and findings the operator lists.
 
 This is the operator's post-filter (docs/operations/risk-exceptions.md). It reads the accepted gate and
 indices, applies the matcher the jobs use (``review/risk_exceptions.py``) and writes new reports outside the
-run. No job, model or container is started, and nothing under the run directory is written.
+run. No review job or model is started and nothing under the run directory is written; the only container is
+the report renderer that turns the finished LaTeX into PDF, as in the run itself.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections import ChainMap
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -14,11 +17,12 @@ import tomllib
 from types import SimpleNamespace
 from typing import Any
 
-from appsec_review.config.risk_exceptions import TABLE, parse_date, parse_risk_exceptions
+from appsec_review.config.risk_exceptions import TABLE, RiskExceptions, parse_date, parse_risk_exceptions
+from appsec_review.jobs.bound_artifacts import artifact_ref
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.risk_exceptions import (
-    RECORD_NAME, ExceptionPolicy, ExceptionView, gate_review_record, gate_view, lead_rows, prior_rows, pruned,
-    pruned_lean, shown_chains, write_record,
+    RECORD_NAME, ExceptionPolicy, ExceptionView, gate_review_record, gate_view, lead_rows, policy_for, prior_rows,
+    pruned, pruned_lean, shown_chains, write_record,
 )
 from appsec_review.storage import atomic_bytes, canonical_json, file_sha256
 
@@ -28,12 +32,24 @@ DETAILED_JOB = "job_detailed_finding_report"
 _LINUX_LINK_TAG = 0xA000001D
 
 
-def load_list(path: Path, *, product: str | None) -> Any:
+def load_list(path: Path, *, product: str | None) -> RiskExceptions:
     """The ``[risk_exceptions]`` table of ``path``; the other tables of a local exclusions file are ignored."""
     document = tomllib.loads(Path(path).read_text(encoding="utf-8"))
     if TABLE not in document:
         raise ValueError(f"{path} has no [{TABLE}] table")
     return parse_risk_exceptions(document[TABLE], product=product)
+
+
+def _suppressed(path: Path | None, rules: Iterable[str], findings: Iterable[str], *,
+                product: str | None) -> RiskExceptions:
+    """The list in ``path``, if any, plus the rules and finding ids given on the command line."""
+    given = {"rules": sorted(set(rules)), "findings": sorted(set(findings))}
+    if path is None and not any(given.values()):
+        raise ValueError("nothing to suppress: give --exceptions, --suppress-rule or --suppress-finding")
+    extra = parse_risk_exceptions(given, product=product) if any(given.values()) else RiskExceptions()
+    listed = load_list(path, product=product) if path is not None else RiskExceptions(product=product)
+    return replace(listed, rules=tuple(sorted({*listed.rules, *extra.rules})),
+                   findings=tuple(sorted({*listed.findings, *extra.findings})))
 
 
 def _check_links(run_root: Path) -> None:
@@ -57,8 +73,8 @@ def _attempt_configuration(run_root: Path, job_id: str) -> str | None:
     return None if bound is None else str(bound[0].handoff["resolved_config_sha256"])
 
 
-def _hidden_leads(run_root: Path, gate: Mapping[str, Any], policy: ExceptionPolicy) -> list[dict[str, Any]]:
-    """The scanner results the review itself would have set aside under ``policy``.
+def _hidden_leads(run_root: Path, gate: Mapping[str, Any], policy: ExceptionPolicy) -> dict[str, list[dict[str, Any]]]:
+    """The scanner results the review itself would have set aside under ``policy``, as record rows.
 
     The scope and lead filters are those of the review attempt the gate accepted.
     """
@@ -74,12 +90,28 @@ def _hidden_leads(run_root: Path, gate: Mapping[str, Any], policy: ExceptionPoli
         _configuration(run_root, claim["resolved_config_sha256"])["jobs"][REVIEW_JOB]["settings"])
     scope = accept_manifest(run_root, manifest_path=run_root / claim["input_manifest_path"],
                             manifest_sha256=claim["input_manifest_sha256"], dispositions=settings.source_dispositions)
-    return lead_rows(scope, collect_leads(scope, filters=settings.lead_filters, exceptions=policy).excluded, policy)
+    return lead_rows(scope, collect_leads(scope, filters=settings.lead_filters, exceptions=policy), policy)
+
+
+# Makes one report's PDFs in the output directory once its files are there; returns each PDF's result.
+PdfStage = Callable[[Path, Any], dict[str, Mapping[str, Any]]]
+
+
+def _pdf(render: Callable[[], Mapping[str, Any]]) -> Mapping[str, Any]:
+    """One PDF's status and, when there is none, the reason. A missing PDF never costs the other reports."""
+    try:
+        result = render()
+    except (IntegrityError, OSError, ValueError) as exc:
+        return {"status": "render_failed", "reason": str(exc)}
+    if result["pdf_sha256"] is not None:
+        return {"status": result["status"], "sha256": result["pdf_sha256"]}
+    return {"status": result["status"], "reason": "; ".join(result["gaps"]) or result["reason"]}
 
 
 def _final_report(run_root: Path, repository_root: Path, accepted: Any, gate: Mapping[str, Any],
-                  view: ExceptionView, config_sha256: str) -> tuple[dict[str, Any], dict[str, bytes]]:
+                  view: ExceptionView, config_sha256: str) -> tuple[dict[str, Any], dict[str, bytes], PdfStage]:
     from appsec_review.jobs.job_final_report_publication import job as reports
+    from appsec_review.jobs.job_final_report_publication import pdf
     from appsec_review.jobs.job_final_report_publication.render import render_markdown
     from appsec_review.jobs.job_final_report_publication.report import build_report, report_schema_name
     from appsec_review.jobs.job_final_report_publication.sarif import chain_manifest_items, gate_sarif
@@ -87,7 +119,7 @@ def _final_report(run_root: Path, repository_root: Path, accepted: Any, gate: Ma
     from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
     from appsec_review.observability.funnel import run_model_costs
     from appsec_review.reporting import executive_candidates as candidates
-    from appsec_review.reporting.executive_report import render_executive_html
+    from appsec_review.reporting.executive_report import render_executive_html, with_attached_records
     from appsec_review.reporting.live_issue_trackers import render_issue_tracker_artifacts
     from appsec_review.reporting.sarif_contracts import SARIF_DOCUMENT_NAME, SARIF_RESULT_NAME
 
@@ -125,6 +157,7 @@ def _final_report(run_root: Path, repository_root: Path, accepted: Any, gate: Ma
             report, dossiers, poc_metadata=poc, remediation_metadata=remediation, claim_metadata=claims,
             independent_club_verification=club, source_only_judgment=source_only).encode("utf-8"),
     }
+    candidate_tex = {}
     for name in candidates.CANDIDATE_IDS:
         document = candidates.build_executive_candidate_document(
             name, report, dossiers=dossiers, source_date_epoch=reports.SOURCE_DATE_EPOCH, claim_metadata=claims,
@@ -133,15 +166,35 @@ def _final_report(run_root: Path, repository_root: Path, accepted: Any, gate: Ma
             candidates.render_executive_candidate_markdown(document).encode("utf-8"))
         files[f"executive-report-candidate-{name}.html"] = (
             candidates.render_executive_candidate_html(document).encode("utf-8"))
+        candidate_tex[name] = candidates.render_executive_candidate_latex(
+            document, template_dir=pdf.template_dir(repository_root)).encode("utf-8")
     files.update(render_issue_tracker_artifacts(
         run_root, include_inflight=False, repository_root=repository_root,
         observed_at=reports._deterministic_tracker_observed_at(run_root), stage_hint="final_report_published",
         final_report_doc=report, risk_exceptions=view.trackers)["files"])
-    return report, files
+
+    def render_pdfs(output: Path, executor_factory: Any) -> dict[str, Mapping[str, Any]]:
+        common = {"report_ref": artifact_ref(output, output / reports.REPORT_JSON), "settings": settings,
+                  "repository_root": repository_root, "executor_factory": executor_factory}
+        document = (report if club is None or "independent_club_verification" in report
+                    else ChainMap({"independent_club_verification": club}, report))
+        attached = with_attached_records(document, source_only_judgment=source_only)
+        made = {pdf.PDF_NAME: _pdf(lambda: pdf.render_executive_pdf(
+            output, output / "pdf", attached, dossiers, **common))}
+        for name, tex in candidate_tex.items():
+            stem = f"executive-report-candidate-{name}"
+            made[f"{stem}.pdf"] = _pdf(lambda name=name, tex=tex, stem=stem: pdf.render_executive_pdf(
+                output, output / "pdf", report, dossiers, stem=stem, receipt_name=f"receipt-candidate-{name}.json",
+                artifact_prefix=f"candidate-{name}-", latex_bytes=tex,
+                template_identity_fn=pdf.dossier_template_identity, gap_prefix=f"executive_candidate_{name}_pdf",
+                **common))
+        return made
+
+    return report, files, render_pdfs
 
 
 def _detailed_report(run_root: Path, repository_root: Path, view: ExceptionView,
-                     config_sha256: str) -> tuple[dict[str, Any], dict[str, bytes]]:
+                     config_sha256: str) -> tuple[dict[str, Any], dict[str, bytes], PdfStage]:
     from appsec_review.jobs.bound_artifacts import resolve_bound
     from appsec_review.jobs.job_detailed_finding_report import job as detailed
     from appsec_review.jobs.job_detailed_finding_report.settings import DetailedFindingReportSettings
@@ -159,8 +212,8 @@ def _detailed_report(run_root: Path, repository_root: Path, view: ExceptionView,
                             "reason": str(loaded["code_graph_gap_reason"])})
     if loaded.get("build_binaries"):
         limitations.append({"code": "exe_viewer_graphs_not_rendered", "reason": (
-            "Binary control-flow graphs need a container, so the post-filter does not draw them; "
-            "see the run's own detailed report.")})
+            "Drawing the binary control-flow graphs writes into the run's own output, so the post-filter "
+            "leaves them out; see the run's own detailed report.")})
     with validation_scope(run_root):
         bound = detailed._bind_gate_dossiers(run_root, view.gate)
         report, _ = build_detailed_finding_report(
@@ -176,11 +229,19 @@ def _detailed_report(run_root: Path, repository_root: Path, view: ExceptionView,
         report = json.loads(canonical_json(report))
         dossiers = collect_report_dossiers(view.gate, bound, include_backlog=settings.include_backlog,
                                            run_root=run_root)
+
+    def render_pdfs(output: Path, executor_factory: Any) -> dict[str, Mapping[str, Any]]:
+        return {detailed.PDF_NAME: _pdf(lambda: detailed._render_detailed_pdf(
+            output, output / "pdf" / "detailed", report,
+            report_ref=artifact_ref(output, output / detailed.REPORT_JSON),
+            certified_dossier_count=len(view.gate["attachments"].get("dossiers", ())), read_dossier_count=len(bound),
+            settings=settings, repository_root=repository_root, executor_factory=executor_factory))}
+
     return report, {
         detailed.REPORT_JSON: canonical_json(report),
         detailed.REPORT_MARKDOWN: render_detailed_markdown(report).encode("utf-8"),
         detailed.REPORT_HTML: render_detailed_html(report, dossiers_by_pkg=dossiers).encode("utf-8"),
-    }
+    }, render_pdfs
 
 
 def _fresh_output(run_root: Path, output: Path) -> Path:
@@ -192,9 +253,16 @@ def _fresh_output(run_root: Path, output: Path) -> Path:
     return output
 
 
-def filter_run_reports(run_root: Path, exceptions_file: Path, as_of: str, output: Path, *,
-                       repository_root: Path | None = None) -> dict[str, Any]:
-    """Write the run's reports as they read under ``exceptions_file`` on ``as_of``; return a short summary."""
+def filter_run_reports(run_root: Path, output: Path, *, exceptions_file: Path | None = None,
+                       suppress_rules: Iterable[str] = (), suppress_findings: Iterable[str] = (),
+                       as_of: str | None = None, repository_root: Path | None = None,
+                       executor_factory: Any = None) -> dict[str, Any]:
+    """Write the run's reports as they read without what is listed; return a short summary.
+
+    ``as_of`` matters only when an entry of ``exceptions_file`` expires; it defaults to the list's own
+    ``evaluation_date``, else the run's date.
+    """
+    from appsec_review.container_runtime.executor import ContainerExecutor
     from appsec_review.jobs.job_final_publication_gate.verify import load_accepted_gate
     from appsec_review.jobs.job_final_report_publication.job import SCHEMA_ROOT
     from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
@@ -203,23 +271,28 @@ def filter_run_reports(run_root: Path, exceptions_file: Path, as_of: str, output
     run_root = Path(run_root).resolve()
     repository_root = Path(repository_root or Path(__file__).resolve().parents[3])
     output = _fresh_output(run_root, output)
-    as_of = parse_date(as_of, "--as-of")
+    as_of = None if as_of is None else parse_date(as_of, "--as-of")
     _check_links(run_root)
     config_sha256 = _attempt_configuration(run_root, REPORT_JOB)
     if config_sha256 is None:
         raise ValueError(f"{run_root.name} has no published final report to filter")
     product = _configuration(run_root, config_sha256).get("product")
-    policy = ExceptionPolicy(load_list(exceptions_file, product=product), as_of, "--as-of")
+    exceptions = _suppressed(exceptions_file, suppress_rules, suppress_findings, product=product)
+    policy = (ExceptionPolicy(exceptions, as_of, "--as-of") if as_of is not None and exceptions.expires
+              else policy_for(exceptions, run_root))
     accepted, gate = load_accepted_gate(run_root, SchemaSet(repository_root / SCHEMA_ROOT))
-    prior = {**prior_rows(gate_review_record(run_root, gate), policy), "leads": _hidden_leads(run_root, gate, policy)}
+    prior = prior_rows(gate_review_record(run_root, gate), policy)
+    if exceptions.review_part() is not None:
+        prior = {**prior, **_hidden_leads(run_root, gate, policy)}
     view = gate_view(run_root, gate, policy, prior=prior)
     assert view is not None
 
-    report, files = _final_report(run_root, repository_root, accepted, gate, view, config_sha256)
+    report, files, *stages = _final_report(run_root, repository_root, accepted, gate, view, config_sha256)
     detailed_sha256, detailed = _attempt_configuration(run_root, DETAILED_JOB), None
     if detailed_sha256 is not None:
-        detailed, detailed_files = _detailed_report(run_root, repository_root, view, detailed_sha256)
+        detailed, detailed_files, detailed_stage = _detailed_report(run_root, repository_root, view, detailed_sha256)
         files.update(detailed_files)
+        stages.append(detailed_stage)
 
     output.mkdir(parents=True, exist_ok=True)
     for name, content in sorted(files.items()):
@@ -227,9 +300,20 @@ def filter_run_reports(run_root: Path, exceptions_file: Path, as_of: str, output
     if detailed is not None:
         write_defect_diagram_files(detailed, output)
     write_record(output, view.record)
-    return {"run_id": run_root.name, "as_of": as_of, "output_dir": str(output),
+    pdfs: dict[str, Mapping[str, Any]] = {}
+    for stage in stages:
+        pdfs.update(stage(output, executor_factory or ContainerExecutor))
+    missing = [f"{name}: {row['reason']}" for name, row in sorted(pdfs.items()) if "reason" in row]
+    if detailed is None:
+        missing.append("detailed finding report: the run published none")
+    else:
+        missing += [f"{row['code']}: {row['reason']}" for row in detailed["limitations"]
+                    if row.get("code") == "exe_viewer_graphs_not_rendered"]
+    return {"run_id": run_root.name, "as_of": policy.as_of, "output_dir": str(output),
             "findings_reported": len(report["findings"]) + len(report["verification_backlog"]),
             "summary": view.record["summary"],
+            "matched_nothing": [row["id"] for row in view.record["entries"] if row["unused"]],
+            "not_regenerated": missing, "pdf": pdfs,
             "files": {path.relative_to(output).as_posix(): file_sha256(path)
                       for path in sorted(output.rglob("*")) if path.is_file()},
             "record": str(output / RECORD_NAME)}
