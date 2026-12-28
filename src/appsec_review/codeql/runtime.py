@@ -16,7 +16,7 @@ from typing import Any, Protocol
 from uuid import uuid4
 
 from appsec_review.application_paths import application_asset
-from appsec_review.codeql import query_runner
+from appsec_review.codeql import query_runner, source_only_runner
 from appsec_review.codeql.sarif_bounds import SarifBoundsError
 from appsec_review.container_runtime.build_executor import Runner, _run, resolve_host_bind_path
 from appsec_review.container_runtime.identity import application_runtime_user
@@ -756,8 +756,10 @@ class CodeQLExecutor:
                              f"is unavailable: {reason}")
         effective = resolve_host_bind_path(scratch, self.runner)
         timeout = action_timeout(self.settings, action)
-        # Export reads a staged database and pack without network access.
-        network = "none" if action in {"export", "compile"} else "bridge"
+        source_only = action == "database" and source_only_runner.is_staged(scratch)
+        # Export reads a staged database and pack without network access. Source-only extraction would
+        # otherwise contact the package feeds named in the target's own configuration.
+        network = "none" if action in {"export", "compile"} or source_only else "bridge"
         executable_tmp = action == "database" and replay_needs_executable_tmp(scratch, argv)
         threads, ram_mb = action_resources(self.settings, action)
         database_name = None
@@ -817,7 +819,9 @@ class CodeQLExecutor:
             "--env", "HOME=/tmp/codeql-home", "--env", "LANG=C.UTF-8", "--env", "LC_ALL=C.UTF-8",
             "--env", "TZ=UTC", "--entrypoint", "python3", self.image.image_id,
             *((f"/scratch/{query_runner.STAGED_DIRECTORY}/{query_runner.STAGED_NAME}",
-               *query_runner.limit_arguments(timeout)) if staged_query else (RUNNER_CONTAINER_PATH,)), action,
+               *query_runner.limit_arguments(timeout)) if staged_query else
+              (f"/scratch/{source_only_runner.STAGED_DIRECTORY}/{source_only_runner.STAGED_NAME}",)
+              if source_only else (RUNNER_CONTAINER_PATH,)), action,
             *(("--staged-database",) if staged_database else ()), *argv,
         ]
         started, monotonic = _stamp(), time.monotonic()
@@ -844,7 +848,8 @@ class CodeQLExecutor:
                         "duration_ms": max(0, int((time.monotonic() - monotonic) * 1000)),
                         "exit_code": code, "timed_out": timed_out, "cleanup": "PENDING",
                         "container": container_name, "volume": volume_name})
-                    if timed_out or code != 0:
+                    # Source-only extraction is a best-effort fallback: its failure is a reported gap.
+                    if (timed_out or code != 0) and not source_only:
                         safety.latch(f"CodeQL {action} failed; evidence: {scratch / logs}", action=f"codeql.{action}")
             container_removed = True
         finally:

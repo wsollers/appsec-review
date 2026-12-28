@@ -30,7 +30,7 @@ import time
 from appsec_review.codeql import (
     CodeQLExecutor, CodeQLImageResolver, SarifBoundsError, load_sarif, reduce_sarif, reduction_gap)
 from appsec_review.application_paths import application_asset
-from appsec_review.codeql import execution_metrics, query_policy, query_runner
+from appsec_review.codeql import execution_metrics, query_policy, query_runner, source_only_runner
 from appsec_review.codeql.windows_runtime import windows_image
 from appsec_review.codeql.runtime import (
     CodeQLExecutor as _RuntimeCodeQLExecutor,
@@ -69,11 +69,12 @@ from appsec_review.codeql.scheduler import ready_scopes
 from appsec_review.observability.spans import operation_span
 from appsec_review.runtime.resources import ImagePreparationUnavailable, Reservation, ResourceAdmission
 from appsec_review.runtime import execution_safety as safety
+from appsec_review.runtime.configuration import configuration_snapshot
 
 from . import batch_export, source_coverage
 from .planning import (
-    CodeQLPlan, CodeQLScope, build_codeql_plan, codeql_language_for_path, export_lock_mismatches,
-    plan_graph_exports, replay_commands,
+    SOURCE_ONLY_LIMITATION, CodeQLPlan, CodeQLScope, build_codeql_plan, codeql_language_for_path,
+    export_lock_mismatches, plan_graph_exports, replay_commands,
 )
 from appsec_review import seeding
 from .sarif import (
@@ -713,7 +714,40 @@ def _plan_from(unit: UnitContext) -> CodeQLPlan:
                       tuple(_scope_from(item) for item in value["scopes"]),
                       tuple(value.get("gaps", ())), tuple(value.get("non_applicable", ())),
                       tuple(value.get("decisions", ())),
-                      tuple(value.get("subsumed_scopes", ())))
+                      tuple(value.get("subsumed_scopes", ())),
+                      tuple(value.get("source_fallbacks", ())))
+
+
+def _source_only_csharp(scope: CodeQLScope) -> bool:
+    return scope.language == "csharp" and scope.mode == "none"
+
+
+def _csharp_source_runtime(unit: UnitContext, settings: CodeQLAnalysisSettings,
+                           files: Iterable[Mapping[str, Any]]) -> Mapping[str, Any] | None:
+    """Name the image for source-only C# extraction, or why there is none; ``None`` when it is off.
+
+    The C# extractor needs the ``dotnet`` command, which the CodeQL source image does not have, so
+    this uses the run's configured .NET build image.
+    """
+    if (not getattr(settings, "csharp_source_fallback", False)
+            or not any(PurePosixPath(str(item["path"])).suffix.lower() == ".cs" for item in files)):
+        return None
+    try:
+        document = configuration_snapshot(unit.job.run_root, unit.job.resolved_config_sha256).document
+        profile = document["jobs"]["job_project_build"]["settings"]["profiles"]["dotnet"]
+        image = {"image_tag": str(profile["tag"]), "image_id": str(profile["image_id"]),
+                 "user": str(profile.get("user") or settings.runtime_user)}
+    except (KeyError, TypeError, OSError, ValueError):
+        return {"unavailable": "this run has no pinned .NET build image"}
+    try:
+        CodeQLImageResolver(
+            repository_root=unit.job.repository_root, metadata_root=unit.job.metadata_root,
+            settings=settings, timeout_seconds=settings.database_timeout_seconds,
+            output_bytes=settings.output_bytes, releases=_policy(unit).releases,
+        ).declared_identity(build_image_id=image["image_id"], runtime_user=image["user"])
+    except ValueError as exc:
+        return {"unavailable": f"the .NET build image has no usable CodeQL runtime ({exc})"}
+    return {"image": image}
 
 
 def _receipt_map(unit: UnitContext) -> Mapping[str, Mapping[str, Any]]:
@@ -926,6 +960,13 @@ def _stage_workspace(unit: UnitContext, scope: CodeQLScope,
         except FrameworkIntegrityError as exc:
             raise FrameworkIntegrityError(
                 f"CodeQL scope {scope.scope_id!r} ({scope.root!r}): {exc}") from exc
+    if _source_only_csharp(scope):
+        # The extractor takes every C# file it finds; the others belong to a build scope or were skipped.
+        selected = {item["path"] for item in scope.files}
+        for path in sorted(workspace.rglob("*")):
+            if (path.suffix.lower() == ".cs" and not path.is_dir()
+                    and path.relative_to(workspace).as_posix() not in selected):
+                path.unlink()
     _verify_workspace_scope(workspace, scope)
     _make_workspace_accessible(workspace, _runtime_user(unit))
 
@@ -978,6 +1019,8 @@ def _database_identity(unit: UnitContext, scope: CodeQLScope, *, image_identity:
             )
             tree_sha = ext_manifest["tree_sha256"]
         payload["external_database_tree_sha256"] = tree_sha
+    if _source_only_csharp(scope):
+        payload["source_only_runner"] = source_only_runner.SCHEMA
     return hashlib.sha256(canonical_json(payload)).hexdigest()
 
 
@@ -1054,8 +1097,11 @@ def _windows_enabled(settings: Any) -> bool:
 
 
 def _uses_windows(settings: Any, scope: CodeQLScope) -> bool:
-    """A manual scope replays Linux build commands, so it always stays on the Linux image."""
-    return _windows_enabled(settings) and scope.mode != "manual"
+    """A manual scope replays Linux build commands, so it always stays on the Linux image.
+
+    Source-only C# also stays there: its extractor needs ``dotnet``, which the Windows image lacks.
+    """
+    return _windows_enabled(settings) and scope.mode != "manual" and not _source_only_csharp(scope)
 
 
 def _windows_image(unit: UnitContext) -> CodeQLImage:
@@ -1118,7 +1164,7 @@ def _import_predecessor_databases(unit: UnitContext, scopes: Sequence[CodeQLScop
             "platform", "build_toolchain", "codeql", "codeql_runner", f"extractor_{scope.language}")
         if not allowed:
             raise FrameworkIntegrityError("selected predecessor database lacks required release declarations")
-        receipt = receipts.get(scope.build_unit_id or "")
+        receipt = receipts.get(scope.build_unit_id or scope.scope_id)
         if scope.build_unit_id and receipt is None:
             raise FrameworkIntegrityError("selected predecessor database lacks its accepted build unit")
         image = receipt.get("image") if receipt is not None else {
@@ -1145,7 +1191,7 @@ def _scope_image_value(scope: CodeQLScope, receipts: Mapping[str, Mapping[str, A
             "image_id": settings.source_image_id,
             "user": settings.runtime_user,
         }
-    receipt = receipts.get(scope.build_unit_id or "")
+    receipt = receipts.get(scope.build_unit_id or scope.scope_id)
     if scope.build_unit_id and receipt is None:
         raise FrameworkIntegrityError("CodeQL planned build unit disappeared")
     image_value = (receipt.get("image") if receipt is not None else {
@@ -1485,6 +1531,13 @@ def _database_imported_one(
     }
 
 
+def _source_only_gap(scope: CodeQLScope, *, failed: bool = False) -> str:
+    if failed:
+        return (f"csharp: {len(scope.files)} C# file(s) without a usable build were not assessed by CodeQL: "
+                "source-only extraction failed")
+    return f"csharp: {len(scope.files)} C# file(s): {SOURCE_ONLY_LIMITATION}"
+
+
 def _database_one(unit: UnitContext, scope: CodeQLScope,
                   receipts: Mapping[str, Mapping[str, Any]]) -> Mapping[str, Any]:
     from uuid import uuid4
@@ -1536,6 +1589,8 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
             if existing.get("predecessor_import") is not None:
                 raise FrameworkIntegrityError("selected predecessor database holds none of its expected source files")
             existing = None
+        elif _source_only_csharp(scope):
+            gaps = [*gaps, _source_only_gap(scope)]
     if existing is not None:
         unit.job.events.write("TOOL_INVOCATION_STARTED", unit_id=unit.unit_id, tool_id="codeql", tool_invocation_id=invocation,
                               **_metrics_scope(scope), action="database",
@@ -1571,6 +1626,8 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
         atomic_json(root / "protected-replay.json", replay)
         (root / "protected-replay.json").chmod(0o444)
         argv[4:4] = ["--replay", "protected-replay.json"]
+    if _source_only_csharp(scope):
+        _stage_source_only_runner(root, image.runtime_user)
     executor = CodeQLExecutor(image=image, run_root=unit.job.run_root, settings=settings)
     unit.job.events.write("TOOL_INVOCATION_STARTED", unit_id=unit.unit_id, tool_id="codeql", tool_invocation_id=invocation,
                           **_metrics_scope(scope), action="database",
@@ -1584,12 +1641,15 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
     coverage, coverage_gaps = (None, []) if failed or left else _source_coverage(
         unit, scope, receipt, root / "database")
     unusable = failed or bool(left) or coverage is not None and coverage["status"] == source_coverage.MISSING
-    safety.failed_result(unusable, "CodeQL database creation failed", action="codeql.database")
+    safety.failed_result(unusable and not _source_only_csharp(scope), "CodeQL database creation failed",
+                         action="codeql.database")
     status = "FAILED" if unusable else "SUCCEEDED"
     gaps = (["CodeQL database creation timed out"] if result.timed_out else
             [f"CodeQL database creation exited {result.exit_code}"] if result.exit_code != 0 else
             [f"CodeQL database creation left an entry at {name}, which only later steps may write"
              for name in left] or coverage_gaps)
+    if _source_only_csharp(scope):
+        gaps = [*gaps, _source_only_gap(scope, failed=unusable)]
     execution = _execution_artifact(unit, root, "database")
     unit.job.events.write("TOOL_INVOCATION_COMPLETED", unit_id=unit.unit_id, tool_id="codeql", tool_invocation_id=invocation,
                           **_metrics_scope(scope), action="database",
@@ -2029,6 +2089,15 @@ def _stage_batch_export_runner(staging: Path, runtime_user: str) -> Path:
     destination.chmod(0o444)
     grant_runtime_user(destination, runtime_user)
     return destination
+
+
+def _stage_source_only_runner(root: Path, runtime_user: str) -> None:
+    directory = root / source_only_runner.STAGED_DIRECTORY
+    directory.mkdir()
+    destination = directory / source_only_runner.STAGED_NAME
+    shutil.copyfile(Path(source_only_runner.__file__), destination)
+    destination.chmod(0o444)
+    grant_runtime_user(directory, runtime_user, recursive=True)
 
 
 def _stage_query_runner(root: Path, runtime_user: str, policy: Mapping[str, Any]) -> Path:
@@ -2868,8 +2937,9 @@ def _validate_config(context, _result) -> None:
 def _validate_scope_assets(scope: CodeQLScope, settings: CodeQLAnalysisSettings,
                            lock: Mapping[str, Any]) -> None:
     configured = settings.languages.get(scope.language)
+    source_only = _source_only_csharp(scope) and getattr(settings, "csharp_source_fallback", False)
     if (configured is None or not configured.enabled or
-            (scope.mode != "imported" and configured.runtime_mode is not None and configured.runtime_mode != scope.mode)):
+            (scope.mode != "imported" and not source_only and configured.runtime_mode is not None and configured.runtime_mode != scope.mode)):
         raise FrameworkIntegrityError(f"CodeQL {scope.language} mode differs from central configuration")
     locked = lock["query_packs"].get(scope.language)
     if not isinstance(locked, Mapping) or any((
@@ -2999,12 +3069,10 @@ def build_job() -> Job:
             build_capture_disabled=bool(
                 build_capture_cfg is not None and str(build_capture_cfg.mode.value) == "disabled"
             ),
-            external_databases=external_entries)
+            external_databases=external_entries,
+            csharp_source_fallback=_csharp_source_runtime(unit, settings, catalog.files))
         if runtime_gaps:
-            planned = CodeQLPlan(planned.schema, planned.source_fingerprint,
-                planned.extractor_inventory, planned.scopes,
-                tuple(dict.fromkeys([*runtime_gaps, *planned.gaps])), planned.non_applicable,
-                planned.decisions, planned.subsumed_scopes)
+            planned = replace(planned, gaps=tuple(dict.fromkeys([*runtime_gaps, *planned.gaps])))
         for scope in planned.scopes:
             _validate_scope_assets(scope, settings, lock)
         export_mismatches = export_lock_mismatches(
@@ -3047,6 +3115,8 @@ def build_job() -> Job:
 
     def execute_scopes(unit: UnitContext) -> Mapping[str, Any]:
         plan_value, receipts, settings = _plan_from(unit), _receipt_map(unit), _settings(unit)
+        receipts = {**receipts, **{item["scope_id"]: {"image": item["image"]}
+                                   for item in getattr(plan_value, "source_fallbacks", ())}}
         _preflight_runtime_environments(unit, plan_value.scopes, receipts, settings)
         imported = _import_predecessor_databases(unit, plan_value.scopes, receipts, settings)
         budget = unit.job.review_policy.resources
@@ -3344,7 +3414,9 @@ def build_job() -> Job:
                    "processing_decisions": processing_decisions,
                    "observation_count": normalized["observation_count"], "security_findings": [],
                    **({"subsumed_scopes": [dict(item) for item in getattr(plan_value, "subsumed_scopes", ())]}
-                      if getattr(plan_value, "subsumed_scopes", ()) else {})}
+                      if getattr(plan_value, "subsumed_scopes", ()) else {}),
+                   **({"source_fallbacks": [dict(item) for item in getattr(plan_value, "source_fallbacks", ())]}
+                      if getattr(plan_value, "source_fallbacks", ()) else {})}
         summary_path = _job_output_file(unit.job, CODEQL_PLAN_AND_SUMMARY, "summary.json")
         artifact = _json_artifact(unit.job.run_root, summary_path, summary)
         unit.job.events.write("CODEQL_SCOPES_RECORDED", unit_id=unit.unit_id,
