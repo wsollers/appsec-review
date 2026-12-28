@@ -300,3 +300,57 @@ def test_the_subjects_and_the_gaps_of_one_file_share_one_scan(monkeypatch):
     parse_gaps(text, language=C_CPP)
     assert {item.name for item in subjects} >= {"log_message", "serve_file"}
     assert len(scans) == 1
+
+
+def file_path_lines(text: str, name: str = "f") -> tuple[int, ...]:
+    return by_name(text)[name].families.get(c.FILE_PATH, ())
+
+
+@pytest.mark.parametrize("statement", [
+    "remove(p);", "::remove(p);", "std::remove(p);", "std::remove(p.c_str());", "return ::remove(p);",
+    "std::filesystem::remove(p, ec);", "fs::rename(p, q);", "FileTools::remove(p);", "if (access(p, R_OK) != 0) return;",
+    "if (ok && !access(p, mode)) return;", "rename(p, q);", "IGNORE(remove(p));", "MUST_CHECK remove(p);",
+    "if (ok) remove(p);", "else_case: remove(p);", "stat(p, &st);", "struct stat st; stat(p, &st);", "open(p);",
+    "int fd = open(p, O_RDONLY, 0600);", "x = 0 > ::remove(p);", "handle h(fopen(p, mode));", "items.each([&] { remove(p); });",
+])
+def test_a_call_that_can_be_a_file_operation_is_a_file_path_site(statement: str) -> None:
+    assert file_path_lines("void f(const char *p, const char *q) {\n" + statement + "\n}\n") == (2,)
+
+
+@pytest.mark.parametrize("statement", [
+    "v.erase(std::remove(v.begin(), v.end(), x), v.end());", "v.erase(std::remove(begin(v), end(v), x), end(v));",
+    "remove(v.begin(), v.end(), x);", "std::ranges::remove(v, x);", "ranges::remove(v, x);",
+    "list.remove(x);", "list->remove(x);", "list\n  .remove(x);", "list ->\n  access(x, y);", "Registry::remove(x);",
+    "List<int>::remove(x);", "Accessor access(x);", "const Guard<Key, int> &access(x);", "auto *open(x);",
+    "ns::Guard remove(x);", "auto remove = [&](int a) { use(a); }; remove(x);", "Accessor access{x}; access(x, y);",
+    "open();", "access(x);", "stat(x);", "unlink(a, b);", "Guard fopen(x);",
+])
+def test_an_everyday_name_that_is_not_a_file_operation_is_no_file_path_site(statement: str) -> None:
+    assert file_path_lines("void f(Items &v, Key x) {\n" + statement + "\n}\n") == ()
+
+
+def test_the_project_s_own_function_of_that_name_is_no_file_path_site() -> None:
+    members = ("bool Table::remove(Key k) {\n  return drop(k);\n}\n"
+               "void Table::f(Key k) {\n  remove(k);\n  ::remove(path(k));\n}\n"
+               "void Other::g(const char *p) {\n  remove(p);\n}\n")
+    assert file_path_lines(members, "Table::remove") == ()
+    assert file_path_lines(members, "Table::f") == (6,)
+    assert file_path_lines(members, "Other::g") == (9,)
+    free = "static void f(Node *n) {\n  link(n, n->next);\n  rename(a, b);\n}\nstatic void link(Node *a, Node *b) {\n  a->to = b;\n}\n"
+    assert file_path_lines(free) == (3,)
+
+
+def test_a_project_function_that_stands_in_for_the_library_function_keeps_its_calls() -> None:
+    text = "int remove(const char *path) {\n  return drop_file(path);\n}\nvoid f(const char *p) {\n  remove(p);\n}\n"
+    assert file_path_lines(text, "remove") == ()
+    assert file_path_lines(text) == (5,)
+
+
+def test_a_constructor_initialiser_can_open_a_file_but_its_member_names_are_no_calls() -> None:
+    text = "Log::Log(const char *p, Key k)\n  : file(fopen(p, mode)),\n    access(k, k)\n{\n}\n"
+    assert file_path_lines(text, "Log::Log") == (2,)
+
+
+def test_a_variable_hides_the_file_function_only_where_it_is_in_scope() -> None:
+    text = "void f(const char *p) {\n  {\n    Action remove = pick();\n    remove(p);\n  }\n  remove(p);\n}\n"
+    assert file_path_lines(text) == (6,)
