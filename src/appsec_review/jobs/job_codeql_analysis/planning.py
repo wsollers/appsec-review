@@ -350,6 +350,14 @@ def _scope(*, language: str, source_languages: Iterable[str], mode: str, root: s
     )
 
 
+def source_only_csharp_scope(files: Iterable[Mapping[str, Any]], image: Mapping[str, Any]) -> CodeQLScope:
+    """One source-only C# scope. Its id depends only on the files and the image, so a resume finds it again."""
+    ordered = tuple(sorted((dict(item) for item in files), key=lambda item: item["path"]))
+    return _scope(language="csharp", source_languages=_source_labels("csharp", ordered), mode="none", root=".",
+                  files=ordered, receipt=None,
+                  environment_identity=str(image["image_id"]).removeprefix("sha256:"))
+
+
 def _skipped_receipt_reason(receipt: Mapping[str, Any]) -> str:
     for candidate in (receipt.get("reason_code"), receipt.get("reason")):
         if isinstance(candidate, str) and candidate.strip():
@@ -914,10 +922,7 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
                     language_modes={**modes, "csharp": "source"},
                     configuration_sha256=configuration_sha256)
                 decisions.append(decision.as_dict())
-                scope = _scope(
-                    language="csharp", source_languages=_source_labels("csharp", fallback_files),
-                    mode="none", root=".", files=fallback_files, receipt=None,
-                    environment_identity=str(image["image_id"]).removeprefix("sha256:"))
+                scope = source_only_csharp_scope(fallback_files, image)
                 scopes.append(scope)
                 source_fallbacks.append({
                     "language": "csharp", "scope_id": scope.scope_id, "mode": "none",

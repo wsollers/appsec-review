@@ -532,7 +532,12 @@ class CodeQLExecutor:
         return volume
 
     def execute(self, action: str, argv: Sequence[str], *, scratch_root: Path,
-                database_source: Path | None = None) -> CodeQLExecution:
+                database_source: Path | None = None, failure_is_gap: bool = False) -> CodeQLExecution:
+        """Run one action in its container.
+
+        ``failure_is_gap`` says the caller reports a timeout or a failing exit code as a named gap, so
+        neither stops the review. Container, volume and identity faults stop it either way.
+        """
         if action not in ACTIONS or any(
                 not isinstance(value, str) or "\0" in value for value in argv):
             raise ValueError("CodeQL execution request is invalid")
@@ -542,7 +547,8 @@ class CodeQLExecutor:
         if self.image.platform == "windows":
             from .windows_runtime import execute_windows
             try:
-                return execute_windows(self, action, argv, scratch=scratch, database_source=database_source)
+                return execute_windows(self, action, argv, scratch=scratch, database_source=database_source,
+                                       failure_is_gap=failure_is_gap)
             finally:
                 _close_write_window(scratch)
         from appsec_review.runtime.resources import reserve_execution
@@ -550,7 +556,8 @@ class CodeQLExecutor:
         with reserve_execution(cpu=str(threads), memory=f"{ram_mb + 1024}m",
                                action=f"codeql.{action}", timeout_seconds=action_timeout(self.settings, action)):
             try:
-                return self._execute(action, argv, scratch=scratch, database_source=database_source)
+                return self._execute(action, argv, scratch=scratch, database_source=database_source,
+                                     failure_is_gap=failure_is_gap)
             finally:
                 _close_write_window(scratch)
 
@@ -696,7 +703,7 @@ class CodeQLExecutor:
         return extra_mounts
 
     def _execute(self, action: str, argv: Sequence[str], *, scratch: Path,
-                 database_source: Path | None = None) -> CodeQLExecution:
+                 database_source: Path | None = None, failure_is_gap: bool = False) -> CodeQLExecution:
         scratch.mkdir(parents=True, exist_ok=True)
         native = native_execution_requested()
         runtime_user = application_runtime_user(self.image.runtime_user)
@@ -848,8 +855,8 @@ class CodeQLExecutor:
                         "duration_ms": max(0, int((time.monotonic() - monotonic) * 1000)),
                         "exit_code": code, "timed_out": timed_out, "cleanup": "PENDING",
                         "container": container_name, "volume": volume_name})
-                    # Source-only extraction is a best-effort fallback: its failure is a reported gap.
-                    if (timed_out or code != 0) and not source_only:
+                    # 125 is Docker's own failure to start the container as asked, so it is never a gap.
+                    if (timed_out or code != 0) and (not failure_is_gap or code == 125):
                         safety.latch(f"CodeQL {action} failed; evidence: {scratch / logs}", action=f"codeql.{action}")
             container_removed = True
         finally:

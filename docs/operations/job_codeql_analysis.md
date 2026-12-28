@@ -458,7 +458,8 @@ Source: [handler graph](../../src/appsec_review/jobs/job_codeql_analysis/job.py)
    and Java databases are never rejected for size or hashed file-by-file. Timeout/nonzero exit
    yields failed database evidence. Creating a database clears that scope's folder first. The files in
    the finished database are then compared with the files the scope should hold (`source_coverage`):
-   some missing is a gap, all missing fails the scope.
+   some missing is a gap, all missing fails the scope. When C# build replays gave no database, a second pass
+   runs one [source-only scope](codeql-analysis.md#c-without-a-build) over their files.
 3. For each query profile, skip with a named reason if database creation failed. Otherwise mount
    the finalized `CODEQL_DATABASE` directory clump (`db_dir`) read-only into the per-action
    scratch container via `database_source=db_dir` (`database_storage="readonly-clump-bind"`, zero

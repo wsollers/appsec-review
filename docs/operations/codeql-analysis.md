@@ -112,7 +112,15 @@ C# files that no usable build covers are put in one source-only scope: executor 
   no .NET Framework types: SQL injection through `System.Data.SqlClient` is then not found.
 - The container has no network. The extractor tries a package restore for each project; a failed restore
   is not an error, and the references of that project stay unresolved.
-- A failed extraction is a gap that names the files as not assessed. It does not stop the other scopes.
+- If the build replay of a C# scope fails, times out or captures no source file, a second source-only scope takes
+  exactly its files, except files that another C# scope has in a finished database. The plan is written before
+  the replay, so this scope is not in `plan.json`: `source_fallbacks` in the published summary has its reason and
+  the replaced scope IDs, and `graph-exports.json` lists it under `fallback_scopes`. With
+  `csharp_source_fallback = false`, a failed C# replay stops the review as for the other languages.
+- A failed extraction is a gap that counts the files as not assessed. It does not stop the other scopes.
+- A failed or timed-out query set, or graph export, on a source-only scope is a gap with the scope and the file
+  count. The results of the other query sets are kept. A fault of the container, its volumes or its permitted
+  output still stops the review, and so does every query failure on a built scope.
 - A Windows analysis image built before the .NET runtime was added fails with a gap that says to rebuild it. The
   scope does not move to the Linux image.
 - A review without builds (`no_build`) keeps C# as `SKIPPED_POLICY`, because the package restore evaluates the

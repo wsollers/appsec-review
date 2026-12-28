@@ -237,12 +237,13 @@ def _remove(client: _WindowsDockerClient, reference: str, track_key: str, *, fin
 
 
 def execute_windows(executor: Any, action: str, argv: Sequence[str], *, scratch: Path,
-                    database_source: Path | None = None):
+                    database_source: Path | None = None, failure_is_gap: bool = False):
     with _slot(executor.settings.windows_analysis.concurrency):
-        return _execute(executor, action, list(argv), scratch, database_source)
+        return _execute(executor, action, list(argv), scratch, database_source, failure_is_gap)
 
 
-def _execute(executor: Any, action: str, argv: list[str], scratch: Path, database_source: Path | None):
+def _execute(executor: Any, action: str, argv: list[str], scratch: Path, database_source: Path | None,
+             failure_is_gap: bool = False):
     from .runtime import (
         EXECUTION_SCHEMA, CodeQLExecution, _bounded_stream, _stamp, action_resources, action_timeout,
         batch_export_timeout_seconds, compile_cache_volume, write_output_json,
@@ -313,8 +314,7 @@ def _execute(executor: Any, action: str, argv: list[str], scratch: Path, databas
                 "duration_ms": max(0, int((time.monotonic() - monotonic) * 1000)),
                 "exit_code": code, "timed_out": timed_out, "cleanup": "PENDING",
                 "container": name, "volume": None})
-            # As on Linux, a failed source-only extraction is a reported gap and does not stop the run.
-            if (timed_out or code != 0) and not source_only:
+            if (timed_out or code != 0) and not failure_is_gap:
                 safety.latch(f"CodeQL {action} failed; evidence: {scratch / logs}", action=f"codeql.{action}")
         client.deadline = time.monotonic() + _TRANSFER_SECONDS
         if action == "query" and not timed_out:
