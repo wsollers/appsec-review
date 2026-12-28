@@ -471,7 +471,7 @@ actual guidance, contracts and limits. It hoists shared evidence/component conte
 and common procedure fields across each row's obligations, not all procedure text across rows.
 Oversized multi-row batches bisect recursively. An oversized singleton trims graph context,
 nonclassifying routing context, shared limitations, source the assessor looked up (in a review) and uncited
-evidence, in that order.
+evidence, in that order. Of the uncited evidence, callers and called checks that the code graph linked go last.
 A list of more than 12 coverage gaps enters a request as a count per reason, plus the few gaps on the lines of an
 asked function (`gap_counts.py`). The finding package and the row's published limitations keep every line. For
 Copilot requests this changes nothing: their wire form never carried the gap lists.
@@ -523,7 +523,15 @@ function, has no call to it, or the callers are over the bound, in another compo
 This is missing information, not evidence that nothing calls the function. The graph leaves out a call from the
 source text that more than 4 functions could be meant by, links a call through a base class only to that class, and
 does not follow every pointer or macro. The same causes are counted in the job's gaps. The question is still asked.
-Packages of all other controls are unchanged by this step.
+
+Questions of every other control get near functions within smaller bounds, to spare a round of asking for them: up
+to 3 functions that the asked one calls and 6,000 bytes, checks first, then functions that change something, then the
+rest; and, when `caller_dependence` is `callers`, up to 2 callers and 6,000 bytes. A caller that is not sent is
+counted and named as above. A called function that is not sent is not a gap, because the asked function shows the call.
+
+Functions of the same component that the discovery itself matched by name join the package within its byte bound in
+the same order: called checks, callers, called functions that change something, the rest. One that does not fit is
+passed over and the next is tried.
 
 The access control questions (V8.2.1, V8.2.2 and V8.3.1) get the same callers and also what the asked function
 calls (`relation: callee`), because the check is often one call away. Up to 4 called functions go with a question,

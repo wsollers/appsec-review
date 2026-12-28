@@ -363,8 +363,7 @@ flowchart LR
    reference them by `evidence_ids` and `procedure`. A request whose estimate exceeds the profile's
    `max_input_tokens` is split in halves down to one row; a lone row that still does not fit is trimmed
    tier by tier (`graph_context`, non-classifying `routing_context`, component limitations, source the
-   assessor looked up, uncited
-   evidence, excerpts) with a row gap that names the estimate and the limit. Trimmed material stays
+   assessor looked up, uncited evidence with linked callers and called checks last, excerpts) with a row gap that names the estimate and the limit. Trimmed material stays
    reachable only through the existing bounded expansion by identity; a row that cannot fit after every
    tier is not dispatched and says so (`input_budget`, estimate, limit).
 

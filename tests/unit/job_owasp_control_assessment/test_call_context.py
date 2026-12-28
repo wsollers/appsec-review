@@ -110,7 +110,7 @@ def world(accepted, settings, tmp_path):
         core._database = connect
         evidence, _ = component_evidence(fixture.resolver, "api", fixture.files, settings)
 
-        def package(control_id="V16.5.1", *, callers=True):
+        def package(control_id="V16.5.1", *, callers=True, **bounds):
             parts.database.commit()
             merged.database.commit()
             provider = CallContext(lambda: fixture.resolver, evidence) if callers else None
@@ -126,7 +126,8 @@ def world(accepted, settings, tmp_path):
                 {"batch_id": "batch", "row_ids": ["r"], "required_tools": []}, [row], [control],
                 [{"component_id": "api", "roles": ["network_service"], "evidence": [],
                   "source_support": {"languages": ["c-cpp"]}}], evidence,
-                retrieval_manifest={}, assessment_mode="assessment", max_subjects=40, call_context=provider)
+                retrieval_manifest={}, assessment_mode="assessment", max_subjects=40, call_context=provider,
+                **bounds)
             return result, provider
         return SimpleNamespace(graph=parts, merged=merged, package=package, resolver=fixture.resolver, fixture=fixture)
     return make
@@ -184,12 +185,73 @@ def test_a_call_the_graph_does_not_establish_is_only_possible(world, change, rea
     assert link["match"] == "possible" and reason in link["reason"]
 
 
-def test_a_control_that_needs_no_caller_keeps_its_exact_package(world):
-    item = world({**SOURCES, "src/run.c": "int run(const char *line) {\n  return system(line);\n}\n"})
-    item.resolver.core._database = None
-    package, provider = item.package("V1.2.5")
-    assert package == item.package("V1.2.5", callers=False)[0]
-    assert _questions(package) and not provider.gaps()
+NEAR = {
+    "src/run.c": "int run(const char *line) {\n  write_log(line);\n  if (!check_line(line)) return 1;\n"
+                 "  set_last(line);\n  trace(line);\n  return system(line);\n}\n",
+    "src/parts.cpp": "void write_log(const char *a) {\n  puts(a);\n}\nbool check_line(const char *a) {\n"
+                     "  return a[0] == 'l';\n}\nvoid set_last(const char *a) {\n  last = a;\n}\n"
+                     "void trace(const char *a) {\n  puts(a);\n}\n",
+    "src/user.cpp": "void Shell::start() {\n  run(\"ls\");\n}\n"}
+
+
+def _near(world, how="qualified"):
+    item = world(NEAR)
+    item.merged.symbol("run", "src/run.c", 1, 7)
+    item.merged.symbol("start", "src/user.cpp", 1, 3)
+    for name, first, line in (("write_log", 1, 2), ("check_line", 4, 3), ("set_last", 7, 4), ("trace", 10, 5)):
+        item.merged.symbol(name, "src/parts.cpp", first, first + 2)
+        item.merged.call("run", name, "src/run.c", line, how)
+    item.merged.call("start", "run", "src/user.cpp", 2, how)
+    return item
+
+
+def _linked_to(package, path):
+    records = {item["evidence_id"]: item for item in package["evidence_references"]}
+    return [(link["relation"], records[link["evidence_id"]]["source_subject"]["name"].split("::")[-1])
+            for link in package.get("call_context", {}).get("links", ())
+            if records[link["primary_evidence_id"]]["reference"]["locator"]["path"] == path]
+
+
+def test_a_question_the_code_itself_decides_gets_what_it_calls_checks_first_and_no_caller(world):
+    package, provider = _near(world).package("V1.2.5")
+    assert _linked_to(package, "src/run.c") == [
+        ("callee", "check_line"), ("callee", "set_last"), ("callee", "write_log")]
+    # The rest is visible as a call in the asked function; it is neither a gap nor an unknown caller.
+    assert "unknown" not in package["call_context"] and not provider.gaps()
+    assert "called by it" in package["call_context"]["rule"]
+
+
+def test_a_question_that_depends_on_the_callers_gets_them_too_within_smaller_bounds(world, monkeypatch):
+    monkeypatch.setitem(NEAR, "src/run.c", NEAR["src/run.c"].replace("system(line)", 'fopen(line, "r") != 0'))
+    package, _ = _near(world).package("V5.3.2")
+    assert _linked_to(package, "src/run.c") == [
+        ("callee", "check_line"), ("callee", "set_last"), ("callee", "write_log"), ("caller", "start")]
+    monkeypatch.setattr(call_context, "NEAR_BYTES", 1)
+    package, provider = _near(world).package("V5.3.2")
+    assert not _linked_to(package, "src/run.c")
+    assert any("1 caller(s) of 1 asked function(s) are over the bound" in reason for reason in provider.gaps())
+
+
+def test_called_checks_and_callers_are_the_last_context_a_full_request_gives_up(world):
+    package, _ = _near(world).package("V1.2.5")
+    view = assemble((package,))
+    size = len(json.dumps(view))
+    trimmed, _, after = trim(view, estimate=lambda value: len(json.dumps(value)), budget=size - 1_500, before=size)
+    assert after < size
+    assert [name for _, name in _linked_to({**package, **trimmed["packages"][0],
+                                            "evidence_references": list(trimmed["evidence"].values())},
+                                           "src/run.c")] == ["check_line"]
+
+
+def test_optional_context_that_does_not_fit_makes_room_for_what_does(world):
+    item = world(NEAR | {"src/run.c": NEAR["src/run.c"] + "bool check_line(const char *a) {\n  return a[0];\n}\n"
+                         + "void trace(const char *a) {\n" + "  puts(a);\n" * 80 + "}\n"})
+    package, _ = item.package("V1.2.5", callers=False)
+    sizes = {record["source_subject"]["name"]: len(json.dumps(record)) for record in package["evidence_references"]}
+    assert {"run", "check_line", "trace"} <= set(sizes)
+    bounded, _ = item.package("V1.2.5", callers=False, max_evidence_bytes=sizes["run"] + sizes["check_line"] + 200)
+    names = {record["source_subject"]["name"] for record in bounded["evidence_references"]}
+    assert "check_line" in names and "trace" not in names
 
 
 @pytest.mark.parametrize("prepare, expected, said", [

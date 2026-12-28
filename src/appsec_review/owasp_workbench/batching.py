@@ -25,6 +25,7 @@ from appsec_review.storage import canonical_json
 
 from .call_context import keep_links
 from .gap_counts import asked_places, condensed, condensed_reason, with_condensed_gaps
+from .request_code import called_function
 
 REQUEST_RULE = "appsec-review/owasp-request-assembly/2"
 # Package fields that hold batch-shared material and leave the row view.
@@ -39,7 +40,8 @@ _PROCEDURE_KEYS = ("rule_version", "control_identity", "component_id", "procedur
                    "caller_dependence", "prerequisites",
                    "subject_scope", "criteria", "evidence_mode", "required_categories", "static_limits",
                    "insufficient")
-TRIM_TIERS = ("graph_context", "routing_context", "limitations", "looked_up_source", "uncited_evidence")
+TRIM_TIERS = ("graph_context", "routing_context", "limitations", "looked_up_source", "distant_evidence",
+              "uncited_evidence")
 READING_RULE = ("Each row cites its evidence by evidence_ids into `evidence`; its component context is under "
                 "`components`; the fields of a row's `procedure` apply to every one of its proof_obligations. "
                 "`trimmed` names material omitted for the input budget; it stays reachable only through the "
@@ -183,10 +185,17 @@ def _apply(view: dict[str, Any], tier: str) -> dict[str, Any] | None:
         for item in view["components"].values():
             item["limitations"] = []
         return {"component_limitations_omitted": count}
-    if tier in {"looked_up_source", "uncited_evidence"}:
+    if tier in {"looked_up_source", "distant_evidence", "uncited_evidence"}:
         cited = _cited(view)
-        omitted = sorted(identity for identity, record in view["evidence"].items() if identity not in cited
-                         and (tier == "uncited_evidence" or record.get("looked_up")))
+        kept = {link["evidence_id"] for row in view["packages"] for link in row.get("call_context", {}).get("links", ())
+                if link["relation"] == "caller" or called_function(str((view["evidence"].get(link["evidence_id"], {}).get(
+                    "source_subject") or {}).get("name", ""))) == 0}
+        chosen = {"looked_up_source": lambda identity, record: record.get("looked_up"),
+                  # The callers and the called checks that the code graph linked are the last context to go.
+                  "distant_evidence": lambda identity, record: identity not in kept,
+                  "uncited_evidence": lambda identity, record: True}[tier]
+        omitted = sorted(identity for identity, record in view["evidence"].items()
+                         if identity not in cited and chosen(identity, record))
         if not omitted:
             return None
         cited = set(view["evidence"]) - set(omitted)

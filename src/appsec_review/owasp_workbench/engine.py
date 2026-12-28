@@ -20,6 +20,7 @@ from .build_files import NOT_COMPILED
 from .call_context import CallContext
 from .c_subjects import CRYPTOGRAPHY, LOGIN_CHECK, REMOTE_REQUEST, of_family, only_apart
 from .guidance import assign, load_registry
+from .request_code import called_function
 from .standards import StandardCatalog, control_records, digest
 
 
@@ -697,6 +698,13 @@ def _may_call(first: Mapping[str, Any], second: Mapping[str, Any]) -> bool:
                for name, text in zip(names, reversed(texts)))
 
 
+def _importance(binding: Mapping[str, Any], record: Mapping[str, Any]) -> int:
+    """Which optional context goes first: called checks, callers, called functions that change something, the rest."""
+    if binding["kind"] == "caller":
+        return 1
+    return {0: 0, 1: 2}.get(called_function(record["source_subject"]["name"]), 3)
+
+
 def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str, Any]],
                            controls: Sequence[Mapping[str, Any]],
                            classifications: Sequence[Mapping[str, Any]],
@@ -766,7 +774,7 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
             cited = {identity for item in package["proof_obligations"] for identity in item["evidence_ids"]}
             primary_records = sorted((record for record in observations if record.get("evidence_id") in cited),
                                      key=lambda record: str(record["evidence_id"]))
-            prereq_records: list[dict[str, Any]] = []
+            prereqs: list[tuple[int, dict[str, Any]]] = []
             if any(
                 item.get("supported") and (item.get("subject") or {}).get("language") == "c-cpp"
                 for item in package["proof_obligations"]
@@ -775,15 +783,17 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
                     (record for record in observations if record.get("evidence_id") not in cited),
                     key=lambda record: str(record.get("evidence_id", "")),
                 ):
+                    ranks = []
                     for primary in primary_records:
                         if not _may_call(primary, candidate):
                             continue
                         try:
-                            prerequisite_binding(primary, candidate)
-                            prereq_records.append(candidate)
-                            break
+                            ranks.append(_importance(prerequisite_binding(primary, candidate), candidate))
                         except (ValueError, KeyError, TypeError):
                             continue
+                    if ranks:
+                        prereqs.append((min(ranks), candidate))
+            prereq_records = [record for _, record in sorted(prereqs, key=lambda item: item[0])]
             observations = [*primary_records, *prereq_records]
             package["evidence_references"] = observations
             package["limitations"] = [
@@ -801,7 +811,7 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
             for item in prereq_records:
                 size = len(canonical_json(item))
                 if used + size > max_evidence_bytes:
-                    break
+                    continue
                 kept.append(item)
                 used += size
             package["expansion_identities"] = sorted({
