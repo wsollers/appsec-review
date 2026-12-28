@@ -675,9 +675,17 @@ def test_lookups_answer_from_disk_what_the_graph_in_memory_answers(tmp_path):
         arguments = {"source": None, "sink": None, "sink_class": None, "entrypoint_only": False, "language": None,
                      **search}
         diagnostics = {}
-        paths = alt.find_interprocedural_paths(cpg, max_hops=8, max_paths=50, diagnostics=diagnostics, **arguments)
-        response = core.query_call_paths(max_hops=8, limit=20, **arguments)
-        assert [{key: path[key] for key in paths[0]} for path in response["results"]] == paths[:20], search
+        paths = alt.find_interprocedural_paths(cpg, max_hops=8, max_paths=101, diagnostics=diagnostics, **arguments)
+        response = core.query_call_paths(max_hops=8, limit=100, **arguments)
+        answer = [{key: path[key] for key in paths[0]} for path in response["results"]]
+        if len(paths) <= 100 and not set(diagnostics["cuts"]) - {"hop_limit"}:
+            assert answer == paths, search
+        else:
+            # One path to each kind of sink comes first. The other ones keep their order.
+            kinds = len({(path["language"], path["sink_class"]) for path in paths})
+            assert len({(path["language"], path["sink_class"]) for path in answer[:kinds]}) == kinds, search
+            places = [paths.index(path) for path in answer]
+            assert places[kinds:] == sorted(places[kinds:]) and len(set(places)) == min(100, len(paths)), search
         assert all(any(gap in item for item in response["coverage_gaps"]) for gap in diagnostics["gaps"])
         found += len(paths)
     assert found > 20

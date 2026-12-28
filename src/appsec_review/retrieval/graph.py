@@ -23,8 +23,8 @@ from appsec_review.graph.contract import (
 )
 from appsec_review.retrieval._query_work import _QUERY, read_packed
 from appsec_review.retrieval.cpg_index import (
-    ALTERNATE_CPG_SHARD_ID, DiskCpgView, GraphLookupUnavailable, alternate_cpg_shards, open_graph_lookup,
-    reuse_verified_digest,
+    ALTERNATE_CPG_SHARD_ID, DiskCpgView, GraphLookupUnavailable, alternate_cpg_shards, cover_sinks,
+    open_graph_lookup, reuse_verified_digest,
 )
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity, RelationKind, normalize_relative_path
 from appsec_review.retrieval.router import deep_clone_json, summarize_shard_coverage_gaps
@@ -929,24 +929,19 @@ def query_call_paths(
                 return [], gaps, False, offset, False
             core._check_deadline(deadline)
             diagnostics: dict[str, Any] = {}
-            chains = interprocedural_path_chains(
-                graph,
-                source=source,
-                sink=sink,
-                sink_class=sink_class,
-                entrypoint_only=bool(entrypoint_only),
-                language=language,
-                max_hops=max_hops,
-                max_paths=max(offset + limit + 1, 50),
-                stats=diagnostics,
-                check_deadline=lambda: core._check_deadline(deadline),
-            )
-            gaps.extend(diagnostics.get("gaps", ()))
-            if not chains:
-                gaps.append(
-                    f"no Alternate CPG inter-procedural path matched within max_hops={max_hops}; "
-                    "absence beyond the hop bound or unresolved dynamic dispatch is not excluded"
-                )
+            search: dict[str, Any] = {
+                "source": source, "sink": sink, "sink_class": sink_class, "entrypoint_only": bool(entrypoint_only),
+                "language": language, "max_hops": max_hops, "check_deadline": lambda: core._check_deadline(deadline),
+            }
+            chains = interprocedural_path_chains(graph, max_paths=max(offset + limit + 1, 50), stats=diagnostics,
+                                                 **search)
+            # That search looks at every path, so common sinks can use up its limits before it comes to the others.
+            last = deadline - core.limits.timeout_ms / 4000
+            chains, found = cover_sinks(graph, chains, diagnostics["cuts"], limit=limit,
+                                        out_of_time=lambda: core.clock() > last, **search)
+            # Readers may cut long lists of gaps, and why there is no path matters most.
+            gaps[:0] = found
+            gaps.extend(diagnostics["gaps"])
             page = chains[offset : offset + limit]
             walked = [edge for _, chain, _ in page for edge in chain]
             # The search goes from function to function, not from node to node, and it knows the direction of a
