@@ -284,7 +284,8 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["rule", "call_depth", "chain", "bound", "slice", "function", "sinks", "ranges", "guards",
-                   "callers", "callees", "flows", "entries", "memory"],
+                   "flows", "entries", "memory"],
+      "oneOf": [{"required": ["callers", "callees"]}, {"required": ["callers_and_callees"]}],
       "properties": {
         "rule": {"type": ["string", "null"]},
         "call_depth": {"type": ["integer", "null"], "minimum": 1},
@@ -351,6 +352,10 @@
         "guards": {"type": "array", "items": {"$ref": "#/$defs/row_G"}},
         "callers": {"type": "array", "items": {"$ref": "#/$defs/row_F"}},
         "callees": {"type": "array", "items": {"$ref": "#/$defs/row_F"}},
+        "callers_and_callees": {
+          "description": "In a hunt view, in place of the two lists: they were not looked up, and how to ask for them.",
+          "type": "string"
+        },
         "flows": {"type": "array", "items": {"$ref": "#/$defs/row_P"}},
         "entries": {"type": "array", "items": {"$ref": "#/$defs/row_E"}},
         "memory": {"type": "array", "items": {"$ref": "#/$defs/row_M"}}

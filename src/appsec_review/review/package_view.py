@@ -62,7 +62,7 @@ from appsec_review.review.artifact_context import (
 )
 from appsec_review.review.neighborhood import function_extent, type_names
 from appsec_review.review.packages import (
-    CALLER_PRODUCER, MAX_CONTROL_ASSESSMENT_TIER, MAX_INLINE_GAP, compact_control_assessment,
+    CALLER_PRODUCER, GRAPH_MISSES, MAX_CONTROL_ASSESSMENT_TIER, MAX_INLINE_GAP, compact_control_assessment,
 )
 from appsec_review.review.schemas import VIEW_SCHEMA_FILE, validate as validate_schema
 from appsec_review.review.secret_redaction import redact_source_line, redact_source_text
@@ -1851,6 +1851,18 @@ def _gap_text(gap: Mapping[str, Any]) -> str:
     return f"{gap.get('producer')}: {gap.get('state')}: {gap.get('reason')}"
 
 
+def _calls_note(package: Mapping[str, Any]) -> str | None:
+    """What a hunt view states in place of two empty lists: assembly looks up the calls of a lead's function only, so
+    here empty lists would read as "nothing calls it"."""
+    nb = package.get("neighborhood") or {}
+    if package.get("kind") != "hunt" or nb.get("call_depth") is None or nb.get("callers") or nb.get("callees"):
+        return None
+    if "graph" not in ((package.get("retrieval") or {}).get("indexes") or ()):
+        return "not looked up: there is no code graph"
+    return ("not looked up: find (indexes graph, kind symbol, definition line), then query_code_graph callers or "
+            f"callees; {GRAPH_MISSES}")
+
+
 def _inline_gap_text(gap: Mapping[str, Any]) -> tuple[str, bool]:
     """The gap as the document states it, and whether that is all of it. What the package itself cut keeps its
     whole text, because the text ends with the way to the rest."""
@@ -2318,6 +2330,7 @@ def build_view(
         chain_view = {"reached": bool(chain.get("reached")), "depth_limit": chain.get("depth_limit"),
                       "hops": labelled("F", chain.get("hops", ())), "entries": labelled("E", chain.get("entries", ()))}
         slice_record = nb.get("slice") if isinstance(nb.get("slice"), Mapping) else None
+        calls_note = _calls_note(package)
         neighborhood = {
             "rule": nb.get("rule"), "call_depth": nb.get("call_depth"), "chain": chain_view,
             "bound": dict(nb["bound"]) if isinstance(nb.get("bound"), Mapping) else None,
@@ -2331,7 +2344,8 @@ def build_view(
                          if nb.get("function") else None),
             "sinks": labelled("K", rows["sinks"]), "ranges": labelled("R", rows["ranges"]),
             "guards": labelled("G", rows["guards"]),
-            "callers": labelled("F", rows["callers"]), "callees": labelled("F", rows["callees"]),
+            **({"callers_and_callees": calls_note} if calls_note else
+               {"callers": labelled("F", rows["callers"]), "callees": labelled("F", rows["callees"])}),
             "flows": labelled("P", rows["flows"]), "entries": labelled("E", rows["entries"]),
             "memory": labelled("M", rows["memory"]),
         }

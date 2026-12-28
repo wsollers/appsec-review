@@ -16,7 +16,7 @@ from appsec_review.review.package_view import ViewLimits, build_view, file_bytes
 from appsec_review.review.packages import PackageSettings, assemble_packages
 from appsec_review.review.scope import accept_manifest
 from tests.fixtures.inference_review.builder import FIXTURE_SECRET, SECRET_FILE, build_accepted_index_set
-from tests.review.test_packages_graph_context import attach_graph
+from tests.review.test_packages_graph_context import PARSE, attach_graph
 
 ALONE = PackageSettings(lead_cluster_lines=0)   # per-lead context: leads of one site do not share a package here
 
@@ -458,6 +458,33 @@ def test_neighborhood_is_selected_by_function_scope_with_callers_and_callees(sco
     assert hop["summary"].startswith("q -> p") and view.document["neighborhood"]["callers"] == []
     assert view.document["neighborhood"]["function"]["name"] == "p"
     assert view.labels[span["label"]] == ids["p"]
+
+
+def test_a_hunt_view_says_that_calls_were_not_looked_up_and_how_to_ask(scoped) -> None:
+    fixture, assembly, core, ids = scoped
+
+    def neighborhood(indexes=None, **changes) -> dict:
+        document = next(item for item in (item.resolved() for item in assembly.packages if item.kind == "hunt")
+                        if item["scope"]["build_unit_id"] == "native-main")
+        retrieval = {**document["retrieval"], **({"indexes": indexes} if indexes else {})}
+        document = {**document, "retrieval": retrieval, "neighborhood": {**document["neighborhood"], **changes}}
+        return build_view(document, core, LIMITS).document["neighborhood"]
+
+    shown = neighborhood()
+    note = shown["callers_and_callees"]
+    assert not {"callers", "callees"} & set(shown) and note.startswith("not looked up: ")
+    assert "lambdas" in note and "std::make_unique" in note and len(f"callers_and_callees: {note}") <= 300
+    # The way the note names works: the definition line gives the symbol, and both modes take it as their subject.
+    lines = (fixture.target / PARSE).read_text(encoding="utf-8").splitlines()
+    line = next(number for number, text in enumerate(lines, 1) if "p(char" in text)
+    found = core.find(kind="symbol", path=PARSE, line=line, indexes=("graph",))["results"]
+    assert "indexes graph" in note and ids["p"] in [row["identity"] for row in found]
+    for mode in ("callers", "callees"):
+        assert mode in note and core.query_code_graph(mode=mode, subject=ids["p"])["status"] == "ok"
+    # Without a code graph the note names no lookup, and a package assembled without a neighborhood says nothing.
+    assert neighborhood(indexes=["source"])["callers_and_callees"] == "not looked up: there is no code graph"
+    promoted = neighborhood(call_depth=None)
+    assert (promoted["callers"], promoted["callees"]) == ([], []) and "callers_and_callees" not in promoted
 
 
 def test_the_entry_chain_runs_from_the_lead_function_up_to_the_nearest_entry_point(scoped) -> None:

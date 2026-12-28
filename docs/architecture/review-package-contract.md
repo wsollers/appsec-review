@@ -323,6 +323,8 @@ verifier cells. The view:
   inline, and gaps with the same text share one row with their number, each one listed in `gaps.jsonl`;
 - has a byte budget (`max_view_bytes`) and drops the least valuable rows first, counted in `omitted`, named by a
   material gap and written whole to `omitted_rows.jsonl`, reachable with `expand`;
+- says in a hunt package's neighborhood that callers and callees were not looked up, how a cell asks for them and
+  which calls the code graph can miss (`callers_and_callees`), in place of two empty lists;
 - omits `retrieval.entity_ids` and every raw identity that is not a labelled row;
 - redacts the literal on the line(s) of every `secret` lead (`secret-redaction/1`; see gate 2);
 - under the `dataflow_path` bound, shows only the slice's lines in the `S` source section: one `slice` row per slice
