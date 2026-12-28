@@ -262,6 +262,12 @@ Maps evidence to a closed interaction vocabulary:
 A call that only encrypts, hashes or computes a checksum has no interaction of its own: it is not
 a secret read and does not create a secret store.
 
+The names of the C socket functions (`accept`, `bind`, `connect`, `listen`, `recv` and their variants)
+are ordinary words that other code uses too, for example to connect a button to a handler or to close
+a dialog. Such a call counts as network use only when it is written without a class or object in front
+of it, has as many arguments as the socket function takes, and passes no `&Class::member`,
+`SIGNAL`/`SLOT` or lambda. The calls left out are counted in a gap.
+
 A program that signs in to somebody else's service (`InitializeSecurityContext`, an LDAP bind, a game
 platform login) counts as `network_connect`, not `auth_verify`: it proves its own identity and
 checks nobody's. When the authentication piece has no `auth_verify` site, its summary says so and

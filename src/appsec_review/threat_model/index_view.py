@@ -64,7 +64,7 @@ from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import observed_digest, validation_scope
 from appsec_review.threat_model.contract import EvidenceRecord, EvidenceRef, InputState, Publication, SourceSpan
-from appsec_review.threat_model.view import CapturedBuild, InputStatus, Page
+from appsec_review.threat_model.view import CallArgument, CapturedBuild, InputStatus, Page
 
 
 class UpstreamIntegrityError(ValueError):
@@ -130,6 +130,22 @@ _CALLS_FTS = (f"SELECT {_ENTITY_COLUMNS} FROM search_fts JOIN entities e ON e.id
               f"LEFT JOIN locations l ON l.entity_id = e.identity WHERE search_fts MATCH ? AND {_CALL} "
               "ORDER BY e.identity LIMIT ?")
 _CALLS_SCAN = f"{_ENTITIES} WHERE {_CALL} ORDER BY e.identity LIMIT ?"
+_ARGUMENT_BATCH = 400
+# One row per child of a call's argument list, or one row without a child when the list is empty.
+_CALL_ARGUMENTS = """
+SELECT listed.source_id AS call, json_extract(item.payload_json, '$.child_index') AS position,
+       json_extract(a.payload_json, '$.grammar_native_type') AS node_type,
+       json_extract(a.payload_json, '$.named') AS named,
+       json_extract(a.payload_json, '$.syntax.written_name') AS callee,
+       json_extract(a.payload_json, '$.grammar_native_type') = 'pointer_expression' AND EXISTS (
+           SELECT 1 FROM relations part JOIN entities p ON p.identity = part.target_id
+           WHERE part.source_id = a.identity AND part.kind = 'CONTAINS'
+             AND json_extract(p.payload_json, '$.grammar_native_type') = 'qualified_identifier') AS scoped
+FROM relations listed
+LEFT JOIN relations item ON item.source_id = listed.target_id AND item.kind = 'CONTAINS'
+LEFT JOIN entities a ON a.identity = item.target_id
+WHERE listed.kind = 'CONTAINS' AND json_extract(listed.payload_json, '$.field') = 'arguments'
+  AND listed.source_id IN ({})"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -707,6 +723,31 @@ class IndexEvidenceView:
                     records.append(record)
         page = self._page(records, bound)
         return Page(page.records, page.truncated or overflow)
+
+    def call_arguments(self, records: tuple[EvidenceRecord, ...]) -> dict[str, tuple[CallArgument, ...]]:
+        """The written arguments of tree-sitter calls, read from the syntax tree in the calls' own shards."""
+        found = self._producer(SYNTAX_INPUT[0]) if SYNTAX_INPUT in self._inputs else None
+        wanted: dict[Publication, list[str]] = {}
+        for record in records:
+            wanted.setdefault(record.publication, []).append(record.entity_id)
+        arguments: dict[str, list[tuple[int, CallArgument]]] = {}
+        for shard in () if found is None else found.owned.get(SYNTAX_INPUT[1], ()):
+            calls = sorted(wanted.get(self._publication(*SYNTAX_INPUT, shard), ()))
+            if not calls:
+                continue
+            with closing(self._open(found, shard)) as database:
+                for start in range(0, len(calls), _ARGUMENT_BATCH):
+                    batch = calls[start:start + _ARGUMENT_BATCH]
+                    for row in database.execute(_CALL_ARGUMENTS.format(",".join("?" * len(batch))), batch):
+                        listed = arguments.setdefault(str(row["call"]), [])
+                        node_type = row["node_type"]
+                        if node_type is None or row["named"] == 0 or node_type == "comment":
+                            continue
+                        listed.append((int(row["position"] or 0), CallArgument(
+                            str(node_type), row["callee"] if isinstance(row["callee"], str) else None,
+                            bool(row["scoped"]))))
+        return {call: tuple(item for _position, item in sorted(listed, key=lambda pair: pair[0]))
+                for call, listed in arguments.items()}
 
     def owasp_records(self, family: str, *, limit: int) -> Page:
         """Records from ``job_owasp_control_assessment/owasp_workbench`` shards of ``family``."""

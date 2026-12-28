@@ -70,6 +70,7 @@ from appsec_review.threat_model.reference import load_reference
 from appsec_review.threat_model.render import render_markdown, render_mermaid
 from appsec_review.threat_model.validate import validate_documents
 from tests.handoff_fixture import write_fixture_handoff
+from tests.threat_model_support import with_socket_arguments
 
 ROOT = Path(__file__).resolve().parents[3]
 RUN_ID = "2026-11-15-0036"
@@ -214,8 +215,11 @@ class SyntheticAttempt:
         fingerprint = hashlib.sha256(f"{producer}/{index}/{shard_id}/{self._shard_seq}".encode()).hexdigest()
         path = self.run_root / "data" / "indices" / index / f"{producer}-{shard_id}-{fingerprint[:8]}.sqlite"
         builder = IndexBuilder(path, name=index, fingerprint=fingerprint, target_snapshot=SNAPSHOT, shard_id=shard_id)
-        for item in entities:
+        records, relations = with_socket_arguments(entities)
+        for item in records:
             builder.add_entity(item)
+        for relation in relations:
+            builder.add_relation(relation)
         builder.add_coverage("unit", "complete")
         unit = f"indexing.shard{self._shard_seq}"
         return IndexIdentity(

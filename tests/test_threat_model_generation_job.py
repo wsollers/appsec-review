@@ -23,6 +23,7 @@ from appsec_review.runtime.contracts import TargetAccess
 from appsec_review.runtime.registry import builtin_registry
 from appsec_review.threat_model.contract import JOB_ID, Limits
 from appsec_review.threat_model.index_view import DECLARED_INPUTS, _infer_legacy_shard_owner
+from tests.threat_model_support import with_socket_arguments
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "threat_model" / "client_server_c"
@@ -215,8 +216,11 @@ def test_job_runner_executes_generation_and_report_end_to_end(tmp_path: Path) ->
                     )
                     shard_path = unit.job.open_sqlite_output(owner_art, f"{shard_id or 'default'}.sqlite")
                     b = IndexBuilder(shard_path, name=idx_name, fingerprint=fp, target_snapshot=snapshot, shard_id=shard_id or "default")
-                    for ent in entities:
+                    records, relations = with_socket_arguments(entities)
+                    for ent in records:
                         b.add_entity(ent)
+                    for relation in relations:
+                        b.add_relation(relation)
                     b.add_coverage(cov_domain, "complete")
                     sha = b.build()
                     ident = IndexIdentity(

@@ -31,6 +31,14 @@ class Page:
 
 
 @dataclass(frozen=True, slots=True)
+class CallArgument:
+    """The shape of one written argument of a call. ``callee`` is set when it is itself a call."""
+    node_type: str
+    callee: str | None = None
+    names_scoped_symbol: bool = False  # ``&Class::member``
+
+
+@dataclass(frozen=True, slots=True)
 class CapturedBuild:
     """What one accepted build is recorded to have compiled, from its captured CodeQL database.
 
@@ -58,6 +66,9 @@ class EvidenceView(Protocol):
 
     def search_calls(self, name: str, *, limit: int, languages: tuple[str, ...] | None = None) -> Page:
         """Exact written-name calls, optionally language-bounded; unknown languages remain diagnostic."""
+
+    def call_arguments(self, records: tuple[EvidenceRecord, ...]) -> Mapping[str, tuple[CallArgument, ...]]:
+        """Arguments, by entity id, of calls ``search_calls`` returned; a call without a recorded list is left out."""
 
     def owasp_records(self, family: str, *, limit: int) -> Page:
         """Records from ``job_owasp_control_assessment/owasp_workbench`` shards by family."""

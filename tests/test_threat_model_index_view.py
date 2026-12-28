@@ -46,7 +46,7 @@ from appsec_review.threat_model.index_view import (
 from appsec_review.threat_model.lanes.interactions import interactions
 from appsec_review.threat_model.lanes.structure import structure
 from appsec_review.threat_model.reference import load_reference
-from appsec_review.threat_model.view import Page
+from appsec_review.threat_model.view import CallArgument, Page
 from tests.handoff_fixture import write_fixture_handoff
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -87,6 +87,39 @@ def call(key: str, written: str, line: int, *, category: str = "call_expression"
         "syntax": {"category": category, "written_name": written, "enclosing_definition": "asr:ast_node:" + "1" * 64,
                    "syntactic_qualifiers": ["serve"], "resolution": "unresolved"}},
         name="call_expression", text=f"call_expression {written}", line=line)
+
+
+def written_call(key: str, written: str, line: int, *arguments: str) -> tuple[list[EntityRecord], list[RelationRecord]]:
+    """A call with its argument list as normalize.py publishes it; ``&A::b`` and ``f()`` keep their own shape."""
+    node = call(key, written, line)
+    records, relations = [node], []
+
+    def child(parent: EntityRecord, name: str, kind: str, position: int, field: str | None = None, *,
+              named: bool = True, callee: str | None = None) -> EntityRecord:
+        payload: dict[str, Any] = {"grammar_native_type": kind, "field": field, "named": named, "language": "c"}
+        if callee is not None:
+            payload["syntax"] = {"category": "call_expression", "written_name": callee}
+        made = entity(EntityKind.AST_NODE, f"{key}/{name}", payload, name=kind, line=line)
+        records.append(made)
+        relations.append(RelationRecord(RelationKind.CONTAINS, parent.identity.value, made.identity.value, True, 1.0,
+                                        payload={"field": field, "child_index": position, "syntax_relation": True}))
+        return made
+
+    child(node, "function", "identifier", 0, "function")
+    listed = child(node, "arguments", "argument_list", 1, "arguments")
+    child(listed, "open", "(", 0, named=False)
+    for index, text in enumerate(arguments):
+        if text.startswith("&") and "::" in text:
+            pointer = child(listed, f"a{index}", "pointer_expression", 2 * index + 1)
+            child(pointer, f"a{index}/scope", "qualified_identifier", 1, "argument")
+        elif text.endswith(")"):
+            child(listed, f"a{index}", "call_expression", 2 * index + 1, callee=text.partition("(")[0])
+        elif text.startswith("//"):
+            child(listed, f"a{index}", "comment", 2 * index + 1)
+        else:
+            child(listed, f"a{index}", "identifier", 2 * index + 1)
+        child(listed, f"c{index}", ",", 2 * index + 2, named=False)
+    return records, relations
 
 
 class Run:
@@ -453,6 +486,34 @@ def test_shard_of_another_output_kind_of_the_same_producer_is_not_returned(tmp_p
     assert ast.sha256 in opened and coverage.sha256 not in opened
 
 
+def test_call_arguments_are_read_from_the_syntax_tree_of_the_calls_own_shard(tmp_path: Path) -> None:
+    run = Run(tmp_path)
+    calls = [written_call("socket", "connect", 1, "fd", "// peer", "address", "sizeof(address)"),
+             written_call("hookup", "connect", 2, "button", "&Button::clicked", "SLOT(close())"),
+             written_call("empty", "accept", 3)]
+    bare = call("bare", "accept", 4)
+    run.accept(SYNTAX[0], [
+        run.shard(SYNTAX[0], "analysis", "ts-c", [item for records, _ in calls for item in records] + [bare],
+                  [item for _, relations in calls for item in relations]),
+        run.shard(SYNTAX[0], "analysis", "ts-other", [call("other", "connect", 9)])])
+    with admitted(run):
+        view = run.view()
+        found = view.call_arguments(view.search_calls("connect", limit=9).records
+                                    + view.search_calls("accept", limit=9).records)
+        result = interactions(view, load_reference(ROOT), Limits())
+    identity = {key: calls[index][0][0].identity.value for index, key in enumerate(("socket", "hookup", "empty"))}
+    assert found == {
+        identity["socket"]: (CallArgument("identifier"), CallArgument("identifier"),
+                             CallArgument("call_expression", "sizeof")),
+        identity["hookup"]: (CallArgument("identifier"), CallArgument("pointer_expression", None, True),
+                             CallArgument("call_expression", "SLOT")),
+        identity["empty"]: (),
+    }, "a call without a recorded argument list is left out, not reported as having none"
+    (fact,) = result.facts
+    assert fact.evidence[0].entity_id == identity["socket"]
+    assert any(gap["scope_id"] == "syntax.socket_call" and gap["reason"].startswith("4 calls") for gap in result.gaps)
+
+
 def test_changed_shard_bytes_are_refused(tmp_path: Path) -> None:
     run, shards = _graph_run(tmp_path, 2)
     with pytest.raises(UpstreamIntegrityError, match="bytes changed after acceptance"):
@@ -522,7 +583,8 @@ def test_the_real_lanes_run_over_the_view(tmp_path: Path) -> None:
         "build_unit_id": UNIT, "artifact_origin": "build-output"})
     run.accept_catalog(build=[unit])
     run.accept(INDEXING, [run.shard(INDEXING, "artifacts", f"catalog-{UNIT}-native", [binary])])
-    run.accept(SYNTAX[0], [run.shard(SYNTAX[0], "analysis", "ts-c", [call("a", "recv", 42)])])
+    run.accept(SYNTAX[0], [run.shard(SYNTAX[0], "analysis", "ts-c",
+                                     *written_call("a", "recv", 42, "fd", "buffer", "size", "flags"))])
     rules = load_reference(ROOT)
     assert "recv" in rules.callee_names()
     with admitted(run):

@@ -5,11 +5,14 @@ import random
 from dataclasses import replace
 from typing import Any
 
+import pytest
+
 from appsec_review.interchange import GAP_SCHEMA, GapCode
 from appsec_review.threat_model.contract import (
     Basis, EvidenceRecord, FactKind, InputState, Interaction, LaneResult, Limits, canonical,
 )
-from appsec_review.threat_model.lanes.interactions import interactions
+from appsec_review.threat_model.lanes.interactions import _callee_interaction, interactions
+from appsec_review.threat_model.view import CallArgument
 from tests.threat_model_support import FakeEvidenceView, record, span
 
 GRAPH = ("job_code_graph_index", "code_graph_facts")
@@ -260,9 +263,58 @@ def test_a_callee_name_outside_the_catalog_yields_nothing() -> None:
     view.add_call("recv", call_site("ast:2", "recvfrom", "src/a.c", 4), call_site("ast:3", "RECV", "src/a.c", 5))
     result = run(view)
     assert result.facts == ()
-    assert [query[1] for query in view.queries if query[0] == "search_calls"] == ["accept", "connect", "recv"]
+    assert [query[1] for query in view.queries if query[0] == "search_calls"] == [
+        "accept", "::accept", "connect", "::connect", "recv", "::recv"]
     assert result.ledger[1].records_read == 2
     assert codes(result)[-1] == (GapCode.EMPTY_RESULT.value, "interactions")
+
+
+def _hookup(entity_id: str, line: int, *arguments: CallArgument) -> tuple[EvidenceRecord, tuple[CallArgument, ...]]:
+    return call_site(entity_id, "connect", "src/ui/window.cpp", line), arguments
+
+
+def test_only_calls_written_like_the_socket_function_are_network_use() -> None:
+    plain = CallArgument("identifier")
+    others = [
+        _hookup("ast:member", 1, plain, CallArgument("pointer_expression", None, True), plain),
+        _hookup("ast:macro", 2, plain, CallArgument("call_expression", "SIGNAL"), plain),
+        _hookup("ast:lambda", 3, plain, plain, CallArgument("lambda_expression")),
+        _hookup("ast:four", 4, plain, plain, plain, plain),
+        (call_site("ast:dialog", "accept", "src/ui/window.cpp", 5), ()),
+        (call_site("ast:unknown", "accept", "src/ui/window.cpp", 6), None),
+    ]
+    view = FakeEvidenceView()
+    view.add_call("connect", call_site("ast:real", "connect", "src/net/client.cpp", 7))
+    view.add_call("::connect", call_site("ast:global", "::connect", "src/net/client.cpp", 8))
+    for site, arguments in others:
+        view.add_call(site.payload["syntax"]["written_name"], site).set_arguments(site.entity_id, arguments)
+    result = run(view)
+    assert sorted(fact.evidence[0].entity_id for fact in result.facts) == ["ast:global", "ast:real"]
+    assert {fact.attributes["interaction"] for fact in result.facts} == {"network_connect"}
+    (gap,) = [gap for gap in result.gaps if gap["scope_id"] == "syntax.socket_call"]
+    assert gap["reason"].startswith("6 calls ")
+    assert result.ledger[1].records_read == 8
+
+
+def test_an_outbound_signal_on_a_socket_name_needs_the_socket_call_it_points_at() -> None:
+    def outbound(entity_id: str, callee: str, line: int) -> EvidenceRecord:
+        found = signal(entity_id, "sink.outbound.c-family", "semantic_path", "dataflow", "src/net/client.cpp", line)
+        return replace(found, payload={**found.payload, "detail": {"callee": callee, "receiver": ""}})
+
+    view = FakeEvidenceView().add(outbound("sig:real", "connect", 7), outbound("sig:hookup", "connect", 9),
+                                  outbound("sig:curl", "curl_easy_perform", 11))
+    view.add_call("connect", call_site("ast:real", "connect", "src/net/client.cpp", 7))
+    result = run(view)
+    assert {item.entity_id for fact in result.facts for item in fact.evidence} == {"ast:real", "sig:real", "sig:curl"}
+    (gap,) = [gap for gap in result.gaps if gap["scope_id"] == "signal.socket_call"]
+    assert gap["reason"].startswith("1 outbound-request signals ")
+
+
+@pytest.mark.parametrize("name,known", [("connect", True), ("::connect", True), ("QObject::connect", False),
+                                        ("widget.connect", False), ("net::connect", False)],
+                         ids=["bare", "global", "class", "member", "namespace"])
+def test_a_qualified_name_is_not_the_socket_function(name: str, known: bool) -> None:
+    assert (_callee_interaction(name, "cpp", FakeRules()) is not None) is known
 
 
 def _populated(order: random.Random | None) -> FakeEvidenceView:
@@ -323,19 +375,25 @@ def test_nothing_established_is_an_empty_result_gap() -> None:
 
 def test_cpp_clangd_svf_and_binary_inputs_yield_verified_and_heuristic_interactions() -> None:
     clangd_rec = record(*CLANGD, "symbol", "sym:1",
-                        {"lang": "cpp", "name": "recv", "scope": "net::", "build_unit_id": "unit-1"},
-                        at=span("src/net.cpp", 44), name="recv")
+                        {"lang": "cpp", "name": "fetch", "scope": "net::", "build_unit_id": "unit-1"},
+                        at=span("src/net.cpp", 44), name="fetch")
     svf_rec = record(*SVF, "indirect_call_targets", "svf:1",
                      {"function_demangled": "net::dispatch", "targets": [{"demangled": "connect"}]},
                      at=span("src/net.cpp", 58))
+    clangd_socket = record(*CLANGD, "symbol", "sym:2",
+                           {"lang": "cpp", "name": "recv", "scope": "net::", "build_unit_id": "unit-1"},
+                           at=span("src/net.cpp", 50), name="recv")
+    exported = record(*BINARY, "binary_function", "bin:2", {"name": "connect"}, at=span("src/net.cpp", 90),
+                      name="connect")
     bin_rec = record(*BINARY, "binary_call_site", "bin:1",
                      {"resolved_name": "accept", "caller_name": "net::listen"},
                      at=span("src/net.cpp", 72), name="accept")
-    view = FakeEvidenceView().add(clangd_rec, svf_rec, bin_rec)
-    result = run(view)
+    rules = FakeRules()
+    rules.callees = {**rules.callees, "fetch": Interaction.NETWORK_RECEIVE}
+    result = interactions(FakeEvidenceView().add(clangd_rec, clangd_socket, svf_rec, bin_rec, exported), rules, Limits())
     by_rule = {fact.evidence[0].rule: fact for fact in result.facts}
-    assert sorted(by_rule) == ["binary.call_site.accept", "clangd.symbol.recv", "svf.indirect_call.connect"]
-    assert by_rule["clangd.symbol.recv"].basis is Basis.VERIFIED_SEMANTIC
+    assert sorted(by_rule) == ["binary.call_site.accept", "clangd.symbol.fetch", "svf.indirect_call.connect"]
+    assert by_rule["clangd.symbol.fetch"].basis is Basis.VERIFIED_SEMANTIC
     assert by_rule["svf.indirect_call.connect"].basis is Basis.VERIFIED_SEMANTIC
     assert by_rule["binary.call_site.accept"].basis is Basis.OBSERVED_SYNTAX
 

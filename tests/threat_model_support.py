@@ -1,11 +1,13 @@
 """In-memory evidence for threat-model unit tests (T-107). No files, no shards, no shared state."""
 from __future__ import annotations
 
-from typing import Any, Iterator, Mapping
+from typing import Any, Iterator, Mapping, Sequence
 
+from appsec_review.retrieval import EntityKind, EntityRecord, LogicalIdentity, RelationKind, RelationRecord
 from appsec_review.threat_model.contract import EvidenceRecord, InputState, Publication, SourceSpan
+from appsec_review.threat_model.lanes.interactions import SOCKET_CALL_ARGUMENTS
 from appsec_review.threat_model.reference import language_matches
-from appsec_review.threat_model.view import CapturedBuild, InputStatus, Page
+from appsec_review.threat_model.view import CallArgument, CapturedBuild, InputStatus, Page
 
 SHA_A = "a" * 64
 SHA_B = "b" * 64
@@ -20,6 +22,26 @@ def span(path: str, start_line: int = 1, end_line: int | None = None, *, file_sh
     return SourceSpan(path, file_sha256, start_line, end_line if end_line is not None else start_line)
 
 
+def with_socket_arguments(records: Sequence[EntityRecord]) -> tuple[list[EntityRecord], list[RelationRecord]]:
+    """The records plus, for every bare socket call, the argument list its syntax tree would hold."""
+    found, relations = list(records), []
+    for item in records:
+        count = SOCKET_CALL_ARGUMENTS.get(str((item.payload.get("syntax") or {}).get("written_name")), 0)
+        parent = item
+        for position in range(count + 1):
+            field, kind = ("arguments", "argument_list") if position == 0 else (None, "identifier")
+            made = EntityRecord(
+                LogicalIdentity.derive(EntityKind.AST_NODE, item.identity.value, {"argument": position}),
+                f"{item.native_id}/{position}", kind, kind, {"grammar_native_type": kind, "field": field, "named": True},
+                item.location)
+            if count:
+                found.append(made)
+                relations.append(RelationRecord(RelationKind.CONTAINS, parent.identity.value, made.identity.value, True,
+                                                1.0, payload={"field": field, "child_index": position}))
+                parent = made if position == 0 else parent
+    return found, relations
+
+
 def record(producer: str, output_kind: str, kind: str, entity_id: str, payload: Mapping[str, Any] | None = None, *,
            name: str | None = None, at: SourceSpan | None = None) -> EvidenceRecord:
     return EvidenceRecord(entity_id, kind, name or entity_id, payload or {}, publication(producer, output_kind), at)
@@ -32,6 +54,7 @@ class FakeEvidenceView:
         self._records: dict[tuple[str, str], list[EvidenceRecord]] = {}
         self._status: dict[tuple[str, str], InputStatus] = {}
         self._calls: dict[str, list[EvidenceRecord]] = {}
+        self._arguments: dict[str, tuple[CallArgument, ...] | None] = {}
         self._owasp: dict[str, list[EvidenceRecord]] = {}
         self._artifacts: dict[tuple[str, str], list[EvidenceRecord]] = {}
         self._builds: tuple[CapturedBuild, ...] = ()
@@ -88,6 +111,22 @@ class FakeEvidenceView:
                         or not item.payload["language"].strip() or language_matches(item.payload["language"], languages)),
                        key=lambda item: item.entity_id)
         return Page(tuple(found[:limit]), len(found) > limit)
+
+    def set_arguments(self, entity_id: str, arguments: tuple[CallArgument, ...] | None) -> "FakeEvidenceView":
+        """The written arguments of one call; ``None`` when the syntax tree holds no argument list."""
+        self._arguments[entity_id] = arguments
+        return self
+
+    def call_arguments(self, records: tuple[EvidenceRecord, ...]) -> dict[str, tuple[CallArgument, ...]]:
+        """A socket call without configured arguments is written with plain ones, as many as it takes."""
+        found = {}
+        for item in records:
+            name = str(item.payload.get("syntax", {}).get("written_name")).removeprefix("::")
+            arguments = self._arguments.get(
+                item.entity_id, (CallArgument("identifier"),) * SOCKET_CALL_ARGUMENTS.get(name, 0))
+            if arguments is not None:
+                found[item.entity_id] = arguments
+        return found
 
     def add_captured_build(self, *builds: CapturedBuild) -> "FakeEvidenceView":
         self._builds += builds
