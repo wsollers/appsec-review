@@ -333,14 +333,34 @@ def test_targets_narrow_one_call_and_not_another(program):
     program.load(binaries=())
     assert [program.pair(caller, "second")["result"] for caller in ("parse", "setup")] == ["unknown", "unknown"]
     found = program.load((ONE, [target_set("hook", ["first"]), call_targets("parse", "hook")]))
-    assert (found["open_calls_closed"], found["calls_with_target_set"], found["edges_added"]) == (1, 1, 0)
+    assert (found["open_calls_closed"], found["calls_with_target_set"], found["edges_added"]) == (1, 0, 1)
     assert program.pair("parse", "second")["result"] == "not_reachable"
     assert program.pair("setup", "second")["result"] == "unknown"
     [answer] = program.pair("parse", "first")["builds"]
-    assert (answer["result"], answer["binary_edges"]) == ("unknown", 1)
+    assert (answer["result"], answer["binary_edges"]) == ("reachable", 1)
     assert {name: answer["path"][1][name] for name in ("edge", "certain", "via", "call_path", "call_line")} == {
-        "edge": "binary_call", "certain": False, "via": f"bin/1 sha256 {ONE} (reader 4), proven: data flow", "call_path": FILE,
-        "call_line": 7}
+        "edge": "binary_direct_call", "certain": True, "via": f"bin/1 sha256 {ONE} (reader 4), proven: data flow",
+        "call_path": FILE, "call_line": 7}
+
+
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize(("certainty", "kind", "result"), [
+    ("proven", "binary_direct_call", "reachable"), ("candidate", "binary_call", "unknown")])
+def test_a_proven_call_is_as_certain_as_a_call_in_the_source(program, shared, certainty, kind, result):
+    changes = {"line": 8, "complete": False, "certainty": certainty}
+    rows = [target_set(1, ["helper", "idle"]), call_targets("parse", 1, **changes)] if shared else [
+        call_targets("parse", ["helper", "idle"], **changes)]
+    program.load((ONE, rows), calls=[row("parse", "helper", "possible_call", 20), row("helper", "lonely")], gaps=())
+    assert program.results("helper", "idle", "lonely") == [result] * 3
+    [answer] = program.pair("parse", "idle")["builds"]
+    assert (answer["result"], answer["path"][1]["edge"], answer["binary_edges"]) == (result, kind, 1)
+
+
+def test_a_proven_call_to_more_targets_than_a_row_each_is_worth_stays_possible(program):
+    names = (*NAMES, *(f"many{at}" for at in range(65)))
+    program.load((ONE, [target_set(1, names[-65:]), call_targets("parse", 1, line=8)]), names=names)
+    [answer] = program.ask("many7")["many7"]["builds"]
+    assert (answer["result"], answer["path"][-1]["edge"]) == ("unknown", "binary_call")
 
 
 @pytest.mark.parametrize("shared", [False, True])
@@ -376,8 +396,7 @@ def test_candidates_of_every_binary_do_not_close_a_call(program):
 def test_two_binaries_with_different_lists_leave_the_call_open_with_both(program):
     found = program.load((ONE, [call_targets("parse", ["first"])]), (TWO, [call_targets("parse", ["idle"])]), binaries=(ONE, TWO))
     assert (found["disagreements"], found["open_calls_left_open"]) == ({"complete_lists_differ": 1}, {"complete_lists_differ": 1})
-    for target in ("first", "idle", "second"):
-        assert program.pair("parse", target)["result"] == "unknown"
+    assert [program.pair("parse", name)["result"] for name in ("first", "idle", "second")] == ["reachable", "reachable", "unknown"]
 
 
 @pytest.mark.parametrize("targets", [["first"], []])
@@ -390,8 +409,8 @@ def test_a_source_target_that_the_binary_lacks_leaves_the_call_open(program, tar
 
 def test_a_source_target_that_the_binary_lists_too_is_no_objection(program):
     found = program.load((ONE, [call_targets("parse", ["first"])]), calls=[row("parse", "first", "function_pointer", 7)])
-    assert (found["open_calls_closed"], found["edges_added"], found["disagreements"]) == (1, 0, {})
-    assert program.ask("first")["first"]["builds"][0]["binary_edges"] == 0
+    assert (found["open_calls_closed"], found["disagreements"]) == (1, {})
+    assert program.results("first") == ["reachable"]
 
 
 @pytest.mark.parametrize(("calls", "reason"), [
@@ -416,8 +435,16 @@ def test_only_pointer_and_virtual_calls_can_be_closed(program, kind):
 def test_a_call_of_the_binary_stays_beside_a_possible_call_in_another_place(program, kind, line, added):
     """An answer about the source's call says nothing about the other one."""
     calls = [row("parse", target, kind, line) for target in ("helper", "idle")]
-    found = program.load((ONE, [call_targets("parse", ["helper"], line=9, complete=False)]), calls=calls)
+    found = program.load((ONE, [candidates("parse", ["helper"], line=9)]), calls=calls)
     assert found["edges_added"] == added
+
+
+@pytest.mark.parametrize(("kind", "added"), [("direct", 0), ("function_pointer", 1), ("address_taken", 1)])
+def test_a_proven_call_is_dropped_only_beside_a_certain_one(program, kind, added):
+    calls = [row("parse", target, kind, 9) for target in ("helper", "idle")]
+    found = program.load((ONE, [call_targets("parse", ["helper"], line=9, complete=False), candidates("parse", ["helper"], line=9)]),
+                         calls=calls)
+    assert (found["edges_added"], program.results("helper")) == (added, ["reachable"])
 
 
 @pytest.mark.parametrize(("kind", "added"), [("direct", 0), ("address_taken", 0), ("callback", 0), ("function_pointer", 1), ("virtual", 1)])
@@ -445,10 +472,11 @@ def test_input_may_be_handed_back_to_a_caller_from_a_binary(program):
     assert answer["path"][-1]["via"].startswith("bin/1 ")
 
 
-def test_a_path_without_a_binary_is_preferred(program):
-    """Even if it is longer and has more possible calls."""
-    calls = [row("parse", "helper", "possible_call", 20), row("helper", "idle", "possible_call", 21), row("idle", "lonely", line=22)]
-    program.load((ONE, [call_targets("parse", ["idle", "lonely"], complete=False)]), calls=calls)
+@pytest.mark.parametrize(("kind", "certainty"), [("possible_call", "candidate"), ("direct", "proven")])
+def test_a_path_without_a_binary_is_preferred(program, kind, certainty):
+    """Even if it is longer, among the paths that are as certain."""
+    calls = [row("parse", "helper", kind, 20), row("helper", "idle", kind, 21), row("idle", "lonely", line=22)]
+    program.load((ONE, [call_targets("parse", ["idle", "lonely"], complete=False, certainty=certainty)]), calls=calls)
     [answer] = program.ask("lonely")["lonely"]["builds"]
     assert ([step["name"] for step in answer["path"]], answer["binary_edges"]) == (["recv", "parse", "helper", "idle", "lonely"], 0)
 

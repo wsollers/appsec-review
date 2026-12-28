@@ -1,7 +1,7 @@
-"""Facts that another tool read from the linked binaries of a build: more possible calls and fewer open questions.
+"""Facts that another tool read from the linked binaries of a build: more calls and fewer open questions.
 
 One JSON-lines file per binary. The format, and what each row may change, are in docs/architecture/reachability-core.md. A
-row only ever adds possible calls and gaps. It closes an open call or lifts a gap only if every binary of the build proves it.
+row only ever adds calls and gaps. It closes an open call or lifts a gap only if every binary of the build proves it.
 """
 from __future__ import annotations
 
@@ -18,11 +18,12 @@ import re
 import sqlite3
 from typing import Any
 
-from .store import _RAW as RAW, BINARY, BY_SITE, CODES, Builder, FromBinaries, Gap, clean_path, packed, short_name
+from .store import _RAW as RAW, BINARY, BINARY_DIRECT, BY_SITE, CODES, Builder, FromBinaries, Gap, clean_path, packed, short_name
 from .tables import KEY_VERSION
 
 SCHEMA = "appsec-review/program-evidence/1"
 CERTAINTIES = ("proven", "candidate")
+_SMALL = 64     # the largest target set whose proven calls are certain: each target gets a row for each caller
 BASES, BASIS_CHARS = 1000, 500      # per file and per text: they stay in memory, and name a method, not a place
 
 _HEADER = frozenset(("schema", "build", "key_version", "database_sha256", "tool", "tool_version", "binary", "binary_sha256",
@@ -146,7 +147,7 @@ class Evidence:
         self._source = source
         self._name = self._names[source]
         self._vias: dict[tuple[str, str], int] = {}
-        self._sets: dict[str | int, tuple[bytes, int, int]] = {}
+        self._sets: dict[str | int, tuple[bytes, int, int, array[int] | None]] = {}
         digest = hashlib.sha256()
         kinds = {"call_targets": self._call_targets, "target_set": self._target_set, "no_other_callers": self._no_other_callers,
                  "not_in_binary": self._not_in_binary}
@@ -212,13 +213,13 @@ class Evidence:
             via = self._vias[what, basis] = vias.setdefault(f"{self._name}, {what}: {basis}", len(vias))
         return via
 
-    def _calls(self, callers: Iterable[int], targets: Iterable[int], file: int, line: int, via: int) -> None:
-        """More possible calls, from each caller to each target."""
+    def _calls(self, callers: Iterable[int], targets: Iterable[int], file: int, line: int, via: int, kind: int = BINARY) -> None:
+        """More calls, from each caller to each target."""
         degree, before = self._builder._degree, len(self._data)
         targets = list(targets)
         for caller in callers:
             degree[caller] += len(targets)
-            self._data += b"".join([RAW.pack(caller, target, BINARY, file, line, via) for target in targets])
+            self._data += b"".join([RAW.pack(caller, target, kind, file, line, via) for target in targets])
         self._waiting += len(self._data) - before
 
     def _put(self, table: str, *row: Any) -> None:
@@ -256,7 +257,7 @@ class Evidence:
         if name in self._sets:
             raise ValueError(f"the set {name!r} is defined twice")
         targets, missing = self._find(row["targets"], "targets")
-        self._sets[name] = self._list(targets), len(targets), missing
+        self._sets[name] = self._list(targets), len(targets), missing, targets if len(targets) <= _SMALL else None
         self._used["target_set"] += 1
 
     def _call_targets(self, row: dict[str, Any]) -> None:
@@ -271,7 +272,7 @@ class Evidence:
         if shared:
             if row["target_set"] not in self._sets:
                 raise ValueError(f"the set {row['target_set']!r} wasn't defined before this row")
-            digest, size, missing = self._sets[row["target_set"]]
+            digest, size, missing, small = self._sets[row["target_set"]]
         else:
             targets, missing = self._find(row["targets"], "targets")
             size = len(targets)
@@ -289,14 +290,17 @@ class Evidence:
         if not file:
             line = 0
         state = 1 if not complete else 2 if missing else 3 if certainty == "candidate" else 0
+        kind = BINARY_DIRECT if certainty == "proven" else BINARY
         if targets is None:
-            if size:
+            if small is not None and kind == BINARY_DIRECT:
+                self._calls((caller,), small, file, line, via, kind)
+            elif size:
                 self._put("set_calls", caller, digest, file, line, via)
         else:
             digest = b"" if state else self._list(targets)
             for target in targets:
                 self._target[target] = 1
-            self._calls((caller,), targets, file, line, via)
+            self._calls((caller,), targets, file, line, via, kind)
         if not line:
             self._not_open += 1
         else:

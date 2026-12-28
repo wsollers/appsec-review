@@ -43,6 +43,7 @@ _INCOMPLETE = frozenset(("calls_incomplete", "caller_files_missing", "calls_cut_
 _ROOT = """SELECT r.kind,r.basis,r.source,r.detail,p.path,r.line FROM roots r JOIN files p ON p.id=r.file WHERE r.function=?
 ORDER BY r.kind<>'untrusted_input',r.basis<>'data_flow',
   CASE r.source WHEN 'network' THEN 0 WHEN 'ipc' THEN 1 WHEN 'file' THEN 2 ELSE 3 END,r.rowid LIMIT 1"""
+FROM_BINARY = frozenset(("binary_call", "binary_direct_call"))
 Item = Mapping[str, Any]
 Answer = dict[str, Any]
 Located = tuple[list[tuple[int, str]], list[str]]
@@ -50,7 +51,7 @@ Located = tuple[list[tuple[int, str]], list[str]]
 
 def _handed_back(call: Answer) -> Answer:
     """The step from a function to its caller. If only a binary shows the call, the step says which one."""
-    return {**call, "edge": "input_returned_assumed", "certain": False, "via": call["via"] if call["edge"] == "binary_call" else None}
+    return {**call, "edge": "input_returned_assumed", "certain": False, "via": call["via"] if call["edge"] in FROM_BINARY else None}
 
 
 class View:
@@ -131,7 +132,7 @@ class View:
                 before = at
             root = self.root(chain[0], order)
         possible = [step["edge"] for step in path if step["certain"] is False]
-        binary = sum(step["edge"] == "binary_call" or step["edge"] == "input_returned_assumed" and step["via"] is not None for step in path)
+        binary = sum(step["edge"] in FROM_BINARY or step["edge"] == "input_returned_assumed" and step["via"] is not None for step in path)
         if order in (POSSIBLE, HANDED_BACK):
             still = [step["edge"].startswith("input_returned") for step in path if step["certain"] is False and not step.get("judged")]
             reasons = ["only_through_possible_calls"] * (False in still) + ["input_return_not_proved"] * (True in still)

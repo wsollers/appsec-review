@@ -95,6 +95,7 @@ An edge goes from the function that calls to the function that is called; `input
 | `inlined_call` | certain | the target was inlined into the source |
 | `import_call` | certain | call through an import slot, joined to the export of another binary |
 | `thread_start` | certain | starts a thread whose function is known |
+| `binary_direct_call` | certain | only a linked binary shows it, and there it is proven: see [evidence from binaries](#evidence-from-binaries). `load` writes it, not a producer |
 | `input_returned_possible` | possible | untrusted data may get from the source to the target |
 | `virtual_call` | possible | one edge per override that a virtual call may choose |
 | `pointer_call` | possible | one edge per function that a call through a pointer may choose |
@@ -102,7 +103,7 @@ An edge goes from the function that calls to the function that is called; `input
 | `address_taken` | possible | the source takes the address, including a lambda that is stored or passed on |
 | `thread_start_possible` | possible | starts a thread; this is one of several possible functions |
 | `data_table` | possible | the source refers to a table or vtable that holds the function |
-| `binary_call` | possible | only a linked binary says so: see [evidence from binaries](#evidence-from-binaries). `load` writes it, not a producer |
+| `binary_call` | possible | only a linked binary says so, and it isn't proven. `load` writes it, not a producer |
 
 Two more names have a special use. `virtual_call_by_site` is for producers that write one row per possible target: the
 builder stores `virtual_call_single` if the call line has one target and `virtual_call` if it has more.
@@ -457,9 +458,10 @@ python -m appsec_review.reachability load --export EXPORT --build server --outpu
     --binary-of-build SHA256_OF_SERVER --binary-of-build SHA256_OF_PLUGIN
 ```
 
-**What evidence may do.** It adds possible calls (`binary_call`). It closes an open call or lifts a function's
+**What evidence may do.** It adds calls: a `proven` one is certain (`binary_direct_call`) like a call in the source, any other is
+possible (`binary_call`). So a function can become `reachable` by it. It closes an open call or lifts a function's
 `callers_not_recorded` only if every binary of the build proves it. If a binary has a caller of a function that nobody can name,
-the function gets a gap. Evidence never removes a call of the export and never makes anything `reachable`. If two sources
+the function gets a gap. Evidence never removes a call of the export. If two sources
 disagree, all their calls stay, the open call or the gap stays too, and the summary counts it.
 The tool is trusted to be honest about what it doesn't know: a row that says `complete` and isn't can't be detected in general.
 
@@ -491,8 +493,9 @@ Every field is required, and no other field is allowed.
 | `end`, the last line | how many rows are between the header and this one, so that a file that was cut off is noticed |
 
 `complete: true` says that the list has every function that *any* call through a pointer on that line of that caller can run,
-in the whole process. If a target has no key, the row must say `complete: false`. `certainty` is `proven` if the targets come
-from the value of the pointer, and `candidate` if they only fit. **Candidates never close a call**, whatever `complete` says: a
+in the whole process. If a target has no key, the row must say `complete: false`. `certainty` is `proven` if
+**each** of the targets is run from there: by a direct call, or because the pointer has this value on some path. It is
+`candidate` if they only fit, or if only one of several is right and the tool can't say which. **Candidates never close a call**, whatever `complete` says: a
 list by type leaves out a function of another type that a cast put into the pointer.
 
 `basis` names the method, not the place: at most 500 characters, and at most 1,000 different texts per file.
@@ -584,17 +587,19 @@ whether a reference without a key is code or data. A tool that knows that it is 
 
 A closed call isn't in `unresolved` any more. It is in `closed_calls`, and its targets are the only functions that it may run.
 Other calls of the same function or type stay as they were. A target set is stored once, and each call that uses it is one row in
-`set_calls`, so calls and targets are never multiplied. The gaps stay in `gaps`, and `lifted_gaps` says which functions they no
+`set_calls`, so calls and targets are never multiplied. Only a proven call with a set of at most 64 targets gets a row for each
+target, because it is certain; one with a larger set stays possible. The gaps stay in `gaps`, and `lifted_gaps` says which functions they no
 longer count for.
 
 Each of these has a `via` that names its source, such as
 `bin/server sha256 1111... (example-reader 1.0), candidate: address-taken functions of this type`. After the bracket comes
 `proven`, `candidate`, `reference`, `inlined copy` or `not in the binary`. The export's calls always stay. If the export
-has a call from the same function to the same target, the binary's isn't added when the export's is certain or in the same
-place, or when the binary has only a reference and the export takes the address there. Otherwise both stay, and a question to a
+has a call from the same function to the same target, the binary's isn't added when the export's is certain. A `binary_call`
+isn't added either when the export's is in the same place, or when the binary has only a reference and the export takes the
+address there. Otherwise both stay, and a question to a
 model about the pair names both.
 
-A `binary_call` is possible, never certain, also if it is `proven`. A path has one only if no path of the same strength does
+Both kinds are used last: a path has one only if no path of the same strength does
 without, and `binary_edges` in the answer counts them. `callers_known_from` cites the evidence that lifted the
 gap of the function itself. `not_reachable` can also rest on calls and gaps of other functions that evidence closed, so a report
 that cites it should add the store's `evidence` summary.

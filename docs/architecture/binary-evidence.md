@@ -111,7 +111,8 @@ whether all callers of a function are known, or whether a function is provably a
 
 - direct calls are proven, and pointer and virtual calls get candidates only
 - there are no `no_other_callers`, `not_in_binary` or empty rows
-- **no open call closes and no `callers_not_recorded` gap lifts.** The evidence only adds possible calls (`binary_call`).
+- **no open call closes and no `callers_not_recorded` gap lifts.** The evidence only adds calls: certain
+  ones (`binary_direct_call`) for direct calls, possible ones (`binary_call`) for the rest.
 - a target whose direct caller has no match gets the gap `caller_not_named_in_binary`
 - **some callers stay hidden.** A direct call to a function that has no match itself is only counted (`target_*`). If that
   function is in the export after all, for example because two store functions fit it, nothing marks it. The same is true for

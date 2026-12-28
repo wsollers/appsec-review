@@ -28,18 +28,19 @@ except ModuleNotFoundError:         # Windows
 
 CORE_VERSION = "reachability-core/1"
 # Raise this when a store needs another version of the code to be read correctly, also if its tables stay the same.
-FORMAT = "appsec-review/reachability-program/3"
+FORMAT = "appsec-review/reachability-program/4"
 
-# The position is the stored code. Certain kinds come first, handed-back input first in each class, and what only a binary
-# says last: the sweep relies on all of this.
+# The position is the stored code. Certain kinds come first. In each class handed-back input is first, and what only a binary
+# says is last: the sweep relies on all of this.
 KINDS = ("input_returned", "direct_call", "constructor_call", "destructor_call", "virtual_call_single", "inlined_call",
-         "import_call", "thread_start",
+         "import_call", "thread_start", "binary_direct_call",
          "input_returned_possible", "virtual_call", "pointer_call", "callback", "address_taken", "thread_start_possible",
          "data_table", "binary_call")
 CODES = {kind: code for code, kind in enumerate(KINDS)}
 RETURNED, RETURNED_POSSIBLE = CODES["input_returned"], CODES["input_returned_possible"]
 FIRST_POSSIBLE = RETURNED_POSSIBLE
-BINARY = CODES["binary_call"]
+BINARY, BINARY_DIRECT = CODES["binary_call"], CODES["binary_direct_call"]
+FROM_BINARY = frozenset((BINARY, BINARY_DIRECT))
 BY_SITE = len(KINDS)
 _STAGED = {**CODES, "virtual_call_by_site": BY_SITE}
 _HANDS_BACK = frozenset(range(1, CODES["thread_start"]))  # certain calls whose caller gets what the function returns
@@ -535,7 +536,7 @@ class Builder:
                 source, target, file = ids[source], ids[target], files[file]
                 held[bucket[source]] += _SORTED.pack(source, kind, target, file, line, vias[via])
                 # A caller that only a binary shows gets no such edge: the sweep assumes that input is handed back to it.
-                if target in outputs and kind not in (RETURNED, RETURNED_POSSIBLE, BINARY):
+                if target in outputs and kind not in (RETURNED, RETURNED_POSSIBLE, *FROM_BINARY):
                     held[bucket[target]] += _SORTED.pack(target, RETURNED if kind in _HANDS_BACK else RETURNED_POSSIBLE,
                                                          source, file, line, vias[outputs[target]])
             for path, block in zip(parts, held, strict=True):
@@ -613,7 +614,7 @@ def _call_rows(records: list[bytes], counts: Counter[int], compared: FromBinarie
                 kinds.append(kind)
                 targets.append(target)
                 sites += site
-                if kind == BINARY:
+                if kind in FROM_BINARY:
                     compared.cited[site[2]] += 1
         counts.update(kinds)
         yield source, sum(kind < FIRST_POSSIBLE for kind in kinds), packed(targets), bytes(kinds), packed(sites)
@@ -637,18 +638,20 @@ def _beside_source(edges: list[tuple[int, ...]], compared: FromBinaries) -> list
     listed = {edge[1] for edge in edges if edge[0] == BINARY and edge[4] in referring}
     source: dict[int, tuple[int, ...]] = {}
     for edge in edges:
-        if edge[0] not in (RETURNED, RETURNED_POSSIBLE, BINARY):
+        if edge[0] not in (RETURNED, RETURNED_POSSIBLE, BINARY):    # a call that the binary proves stands in for the source's
             source.setdefault(edge[1], edge)
         if edge[0] in _REFERRED and edge[1] not in listed:
             compared.doubted[edge[1]] = 1
 
-    def covered(target: int, file: int, line: int, via: int) -> bool:
-        kind, _, *place, _ = source.get(target, (BINARY, 0, 0, 0, 0))
-        if kind < FIRST_POSSIBLE:
+    def covered(kind: int, target: int, file: int, line: int, via: int) -> bool:
+        found, _, *place, _ = source.get(target, (BINARY, 0, 0, 0, 0))
+        if kind == BINARY_DIRECT:
+            return found < BINARY_DIRECT
+        if found < FIRST_POSSIBLE:
             return True
-        return bool(line) and place == [file, line] if kind in _CALLED else kind != BINARY and via in compared.references
+        return bool(line) and place == [file, line] if found in _CALLED else found != BINARY and via in compared.references
 
-    return [edge for edge in edges if edge[0] != BINARY or not covered(*edge[1:])]
+    return [edge for edge in edges if edge[0] not in FROM_BINARY or not covered(*edge)]
 
 
 def content_hash(store: sqlite3.Connection, meta: dict[str, Any]) -> str:
@@ -801,7 +804,7 @@ class Program:
         try:
             while True:
                 at = targets.index(target, at + 1)
-                if kinds[at] == BINARY or not binary and (not calls_only or kinds[at] not in (RETURNED, RETURNED_POSSIBLE)):
+                if kinds[at] in FROM_BINARY or not binary and (not calls_only or kinds[at] not in (RETURNED, RETURNED_POSSIBLE)):
                     break
         except ValueError:
             return None

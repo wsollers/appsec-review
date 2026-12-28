@@ -17,15 +17,15 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .store import (ANY, BINARY, CODES, CORE_VERSION, GAPS, INPUT, OWN, POINTER, RETURNED, RETURNED_POSSIBLE, Meter, Program, Progress,
-                    numbers, packed, publish, short_name)
+from .store import (ANY, BINARY, BINARY_DIRECT, CODES, CORE_VERSION, GAPS, INPUT, KINDS, OWN, POINTER, RETURNED, RETURNED_POSSIBLE,
+                    Meter, Program, Progress, numbers, packed, publish, short_name)
 
 NOTHING, DATA, CERTAIN, POSSIBLE, HANDED_BACK, PROGRAM, UNCOVERED, JUDGED, CLOSED = range(9)
 ORDERS = ("not_reached", "data", "certain", "possible", "handed_back", "program", "uncovered", "judged", "ruled_out")
 # Marks of a judged sweep: may hold input; and what else may lead here: a recorded gap, code outside the program, or a
 # call through an unknown pointer in code that has input.
 HOLDS, GAP, OUTSIDE, POINTED = 1, 2, 4, 8
-RULES = 4           # raise it when the same store gets another pass, so that kept passes aren't used
+RULES = 5           # raise it when the same store gets another pass, so that kept passes aren't used
 STARTS = ("main", "entry_point", "export")   # without one of these nobody knows where the program starts
 BY_NAME = ("virtual", "template")   # unresolved calls that say what they call, but not of which class
 _ADDRESS_TAKEN = frozenset(CODES[kind] for kind in (
@@ -58,6 +58,7 @@ class Graph:
         self.count = count = program.count
         self.targets = array("I")
         self.begin = array("Q", bytes(8 * (count + 1)))   # first target of each function
+        self.proven = array("Q", bytes(8 * count))        # its first certain target that only a binary shows
         self.middle = array("Q", bytes(8 * count))        # its first possible target
         self.extra = array("Q", bytes(8 * count))         # its first target that only a binary shows; these come last
         self.returned: dict[int, int] = {}                # number of input_returned edges, which come first
@@ -81,7 +82,8 @@ class Graph:
         self.named_callers: list[array[int]] = []
         self._load_unresolved()
         self.by_set: dict[int, tuple[int, ...]] = {}        # the same as ``by_name`` for sets of targets from a binary
-        self.from_binaries = "evidence" in program.meta or "binary_call" in program.meta["counts"]["edges"]
+        self.from_binaries = "evidence" in program.meta or not program.meta["counts"]["edges"].keys().isdisjoint(
+            (KINDS[BINARY], KINDS[BINARY_DIRECT]))
         self._load_sets()
 
     def _load_unresolved(self) -> None:
@@ -128,16 +130,18 @@ class Graph:
                     of[number] = alike.setdefault(names, names)
 
     def _load_calls(self, meter: Meter) -> None:
-        begin, middle, extra, targets, indirect = self.begin, self.middle, self.extra, self.targets, self.indirect
+        begin, proven, middle, extra, targets = self.begin, self.proven, self.middle, self.extra, self.targets
+        indirect = self.indirect
         following = 0
         for row, (source, certain, blob, kinds) in enumerate(self.program.store.execute(
                 "SELECT source,certain,targets,kinds FROM calls ORDER BY source"), 1):
             at = len(targets)
             for number in range(following, source + 1):
-                begin[number] = middle[number] = extra[number] = at
+                begin[number] = proven[number] = middle[number] = extra[number] = at
             following = source + 1
             found = numbers(blob)
             targets.extend(found)
+            proven[source] = at + certain - kinds.count(BINARY_DIRECT)
             middle[source] = at + certain
             extra[source] = len(targets) - kinds.count(BINARY)
             if kinds[0] == RETURNED:
@@ -155,7 +159,7 @@ class Graph:
             if row % 100_000 == 0:
                 meter.report("load", row)
         for number in range(following, self.count):
-            begin[number] = middle[number] = extra[number] = len(targets)
+            begin[number] = proven[number] = middle[number] = extra[number] = len(targets)
         begin[self.count] = len(targets)
 
     def _load_gaps(self) -> None:
@@ -415,17 +419,19 @@ class Pass:
     def step(self, sources: Iterable[int], possible: bool, order: int, binary: bool = False) -> list[int]:
         """Visit the certain or the possible targets of ``sources``. The first source of a target becomes its parent.
 
-        ``binary``: the possible targets that only a binary shows, instead of the others.
+        ``binary``: the targets that only a binary shows, instead of the others.
         """
         graph, seen, parent, targets = self.graph, self.order, self.parent, self.graph.targets
         possible_returns = {} if binary else graph.returned_possible
-        if binary:
+        if binary and not possible:
+            begin, end, shift, by_name = graph.proven, graph.middle, 0, {}
+        elif binary:
             begin, end, shift, by_name = graph.extra, graph.begin, 1, graph.by_set
         elif possible:
             begin, end, shift, by_name = graph.middle, graph.extra, 0, graph.by_name
         else:
-            begin, end, shift, by_name = graph.begin, graph.middle, 0, {}
-        returned = {} if not self.calls_only else possible_returns if possible else graph.returned
+            begin, end, shift, by_name = graph.begin, graph.proven, 0, {}
+        returned = {} if binary or not self.calls_only else possible_returns if possible else graph.returned
         found = []
         for source in sources:
             low, high = begin[source], end[source + shift]
@@ -463,18 +469,25 @@ class Pass:
         return not self.wanted
 
     def certain(self, frontier: list[int], order: int) -> list[int]:
-        """Everything behind certain edges, nearest first."""
+        """Everything behind certain edges, nearest first. A path has a call that only a binary shows if there is no other."""
         visited: list[int] = []
-        while frontier and not self.done():
-            visited += frontier
-            frontier = self.step(frontier, False, order)
+        at = 0
+        while frontier:
+            while frontier and not self.done():
+                visited += frontier
+                frontier = self.step(frontier, False, order)
+            if self.graph.from_binaries and not self.done():
+                frontier = self.step(islice(visited, at, None), False, order, binary=True)
+                at = len(visited)
+            else:
+                break
         return visited
 
     def spread(self, frontier: list[int], order: int, before: Iterable[int] = ()) -> list[int]:
         """Everything behind certain and possible edges; the fewest possible edges first.
 
-        Calls that only a binary shows are followed when nothing else is left, also from the functions in ``before``. So a
-        path has such a call only if there is no path of this order without one.
+        Possible calls that only a binary shows are followed when nothing else is left, also from the functions in
+        ``before``. So a path has such a call only if there is no path of this order without one.
         """
         visited: list[int] = []
         at = 0
