@@ -75,6 +75,18 @@ fallback to inline control fields, private task files or a floating pointer. Sco
 basenames and languages are never guessed to be build-unit IDs; source-only scopes remain
 language coverage without inventing a build unit.
 
+A scope that read a database captured during a build has no build-unit ID. It is joined to the build
+whose accepted receipt recorded the same database ID and path, and only when exactly one build did.
+A build unit without CodeQL of its own, while CodeQL ran for its language without naming a unit, is
+`partial` with that reason and the `unlinked_shards`, not `unavailable`.
+
+The compiled lane of a build unit reduces the coverage of each branch (`compiled`, `ast`, `ir`,
+`infer`, `binary`), not the number of files. A branch that was blocked, for example because the build
+cannot be replayed on this host, is `unavailable` with its reason. A branch whose producer recorded a
+complete run with no entities is `complete`, and the basis says that it found nothing. `count` is the
+number of entities. The language-level compiled and symbol lanes are `unavailable` when every recorded
+row is, and otherwise stay `partial`.
+
 `max_links_per_rule` limits emitted relationships across all candidates, including ambiguous
 fan-out. An advisory match reserves its `AFFECTED_BY` edge and both provenance edges together;
 insufficient space omits the entire bundle and its new entities. Receipts conserve candidate

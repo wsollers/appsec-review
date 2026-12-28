@@ -619,9 +619,11 @@ publishes the accepted inventory before `job_review_package_assembly`. Implement
   `degraded`, and the gap that says so comes before the model's own gaps.
   `build_provenance` adds safe ordered command and environment facts per build action.
 - **Language and build-unit matrices** are published as coverage cells: source and Tree-sitter per
-  catalogued language; compiled/clangd only for C/C++ with accepted shards (partial extraction);
+  catalogued language; compiled/clangd only for C/C++ where a producer recorded that it ran
+  (partial extraction), with the recorded reason when it was blocked;
   broader CPG graph coverage remains distinct from any bounded seeded CPG records;
-  CodeQL only where an accepted shard exists.
+  CodeQL only where an accepted shard exists. CodeQL that ran without a recorded build unit is
+  reported as such ([rules](../operations/review-data-indexing.md#coverage-and-bounded-projections)).
   The `code_graph` lane reads only accepted `graph` shards of `job_code_graph_index` and their
   per-family coverage rows: `complete` only when all seven fact families are complete,
   `unavailable` (with the basis) when no accepted `graph` shard exists or every family is

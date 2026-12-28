@@ -44,7 +44,9 @@ def _shard(run, index, shard_id, job, entities=(), *, coverage=("complete",), pr
     for item in entities:
         builder.add_entity(item)
     for number, status in enumerate(coverage):
-        builder.add_coverage(f"scope-{number}", status, None if status == "complete" else f"scope-{number} failed")
+        area, status, gap = status if isinstance(status, tuple) else (
+            f"scope-{number}", status, None if status == "complete" else f"scope-{number} failed")
+        builder.add_coverage(area, status, gap)
     return asdict(IndexIdentity(index, "appsec-review/retrieval-index/2", builder.build(), fp,
                                 path.relative_to(run).as_posix(), {"job": job, **(producer or {})}, (), shard_id))
 
@@ -99,6 +101,44 @@ def test_codeql_failed_scope_does_not_contaminate_other_languages_or_units(tmp_p
     units = {row["build_unit_id"]: row["lanes"]["codeql"]["state"] for row in matrix.build_unit_matrix(store)}
     assert languages == {"javascript/typescript": "complete", "python": "partial"}
     assert units == {"js-ok": "complete", "py-failed": "unavailable", "py-ok": "complete"}
+
+
+def test_native_lanes_follow_the_recorded_status_and_not_the_shard_count(tmp_path):
+    reason = "this host cannot replay the unit's build"
+
+    def compiled(unit, branch, coverage, entities=()):
+        return _shard(tmp_path, "analysis", f"cpp-{unit}-{branch}", "job_cpp_compiled_analysis", entities,
+                      coverage=[coverage], producer={"unit": f"analysis.{branch}", "branch": branch})
+
+    def lanes(shards):
+        store = ShardSet(tmp_path, [source, *shards])
+        return ({row["build_unit_id"]: row["lanes"]["compiled"] for row in matrix.build_unit_matrix(store)},
+                next(row["lanes"] for row in matrix.language_matrix(store, {}) if row["language"] == "c/c++"))
+
+    source = _shard(tmp_path, "source", "files", "job_target_catalog",
+                    [_entity(EntityKind.SOURCE_FILE, "src/a.cpp", {"language": "cpp", "path": "src/a.cpp"})])
+    blocked = [*(compiled("win-app", branch, (branch, "unavailable", reason)) for branch in matrix.COMPILED_BRANCHES),
+               _shard(tmp_path, "analysis", "clangd-coverage-attempt_0001", "job_cpp_symbol_index",
+                      coverage=[("clangd:win-app", "unavailable", reason)])]
+    _seed_codeql_summary(tmp_path, [])
+    units, language = lanes(blocked)
+    assert set(units) == {"win-app"}
+    assert (units["win-app"]["state"], units["win-app"]["count"]) == ("unavailable", 0)
+    assert {item["state"] for item in units["win-app"]["branches"].values()} == {"unavailable"}
+    for cell in (units["win-app"], language["compiled"], language["symbols"]):
+        assert cell["state"] == "unavailable" and cell["basis"] == f"blocked: {reason}"
+
+    symbol = _entity(EntityKind.SYMBOL, "main", {"path": "src/a.cpp"})
+    ran = [compiled("lib", branch, (branch, "complete", None), () if branch == "infer" else [symbol])
+           for branch in matrix.COMPILED_BRANCHES]
+    units, language = lanes([*blocked, *ran])
+    assert (units["lib"]["state"], units["lib"]["count"]) == ("complete", 4)
+    assert units["lib"]["basis"].endswith("ran and found nothing: infer")
+    assert units["win-app"]["state"] == "unavailable"
+    assert language["compiled"]["state"] == "partial" and any(reason in gap for gap in language["compiled"]["gaps"])
+
+    units, _ = lanes([shard for shard in ran if not shard["shard_id"].endswith("-infer")])
+    assert units["lib"]["state"] == "partial" and "infer (unavailable)" in units["lib"]["basis"]
 
 
 @pytest.mark.parametrize("bound,pairs,emitted,omitted", [(1, 1, 0, 3), (3, 1, 3, 0), (4, 2, 3, 3)])

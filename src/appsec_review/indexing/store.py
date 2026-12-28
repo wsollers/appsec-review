@@ -1077,6 +1077,10 @@ class ShardSet:
                             for row in database.execute("SELECT area, status, gap FROM coverage ORDER BY area, status, gap"))
         return rows
 
+    def entity_count(self, shard: Mapping[str, Any]) -> int:
+        with closing(self._open_shard(shard)) as database:
+            return int(database.execute("SELECT COUNT(*) FROM entities").fetchone()[0])
+
     def entity_ids(self) -> set[str]:
         found: set[str] = set()
         for shard in self.shards:
