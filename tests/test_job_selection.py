@@ -120,7 +120,7 @@ def test_direct_graph_routes_enabled_owasp_after_tags_and_before_hunting(
     captured_force: list[str | None] = []
 
     class CapturingGraph:
-        def __init__(self, _config, selected_jobs):
+        def __init__(self, _config, selected_jobs, **_kwargs):
             captured_jobs.extend(job.job_id for job in selected_jobs)
 
         def plan(self, *_args, restart_from_job=None, force_from=None, **_kwargs):
