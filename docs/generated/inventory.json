@@ -49826,7 +49826,7 @@
     "src/appsec_review/jobs/job_openvex_export/contracts.py": "b781ca6dafdc630c950be0546f6c3e694efe628650ff9b1df562985c70737b65",
     "src/appsec_review/jobs/job_openvex_export/cve_reachability.py": "0463077cb7b501250019dd31e92af473c051a8ee947ea24272e3af3031ee7886",
     "src/appsec_review/jobs/job_openvex_export/dependencies.py": "6197881d2d12004fe12888d34cc40798e1e91e71b9314b110632a5fcf1a4a701",
-    "src/appsec_review/jobs/job_openvex_export/inputs.py": "d8a51baaf78d06c11e49d7ef71cc746c54c58a5f16fd68efe0bf96bc2ac9bd85",
+    "src/appsec_review/jobs/job_openvex_export/inputs.py": "15fe3e692c5c59076182cdbb50de8a849065d202d0397ec5e6ffc917e486ff48",
     "src/appsec_review/jobs/job_openvex_export/job.py": "98a01ba1a222c807733d5835e2bb957bc2bab547aa6ff77bdb9625dd627b8b1b",
     "src/appsec_review/jobs/job_openvex_export/metrics.py": "dc016bb8f8bb5e1690b297dff327ffeea6c8102eae22a6450316a79cb24862b1",
     "src/appsec_review/jobs/job_openvex_export/projection.py": "f61019d5f704ada74175f97aff3b550b4fabe2efe8c187b6fc0bb39aaed0a06f",

@@ -14,10 +14,13 @@ from unittest.mock import Mock
 
 import pytest
 
+from appsec_review.jobs.artifacts import PRECOMPUTED_PRODUCTS
+from appsec_review.jobs.job_final_publication_gate import classify as classifier
 from appsec_review.jobs.job_openvex_export import contracts as c, inputs
 from appsec_review.jobs.job_openvex_export.settings import OpenVexExportSettings
 from appsec_review.interchange import HANDOFF_SCHEMA, decode_handoff
 from appsec_review.review.models import IntegrityError
+from appsec_review.runtime.artifacts import GapStreamWriter, write_instance_status
 
 from tests.openvex_input_support import AcceptedInputDisk
 from tests.openvex_support import ROOT, enabled_settings
@@ -323,6 +326,26 @@ def test_real_hash_bound_disk_and_exact_classifier_projection(tmp_path, monkeypa
         assert all((disk.root / ref.path).is_file() for ref in finding.score_refs)
     assert c.VerifiedInputs.from_mapping(verified.to_json()) == verified
     inputs.reprove_inputs(disk.root, verified, disk.settings, ROOT)
+
+
+def test_a_gate_that_names_a_stale_reference_feed_is_still_exported(tmp_path, monkeypatch):
+    disk = AcceptedInputDisk(tmp_path, monkeypatch)
+    index = disk.root / "jobs" / PRECOMPUTED_PRODUCTS.job / "default" / "attempt_0001"
+    index.mkdir(parents=True)
+    writer = GapStreamWriter(index / "gaps.jsonl", job_id=PRECOMPUTED_PRODUCTS.job)
+    gap = writer.write("epss_stale_feed: the pinned EPSS snapshot is too old", unit_id="precompute.dependency_advisories")
+    writer.close()
+    write_instance_status(index, run_id=disk.root.name, job_id=PRECOMPUTED_PRODUCTS.job, instance="default",
+                          attempt_id="attempt_0001", terminal_status="COMPLETED_WITH_GAPS", gap_count=1, duration_ms=1,
+                          started_at="2026-10-28T09:00:00Z", completed_at="2026-10-28T09:01:00Z")
+    (index.parent / "current").symlink_to("attempt_0001")
+    disk.authority["reference_feed_gaps"] = classifier.reference_feed_gaps([gap])
+    disk.publish_gate()
+    del disk.authority["reference_feed_gaps"]                         # the accepted review doesn't carry it
+    assert "reference_feed_stale" in {row["limitation_id"] for row in disk.gate["limitations"]}
+    assert c.json_body(disk.verify().gate) == disk.gate
+    disk.publish_gate()                                               # a gate that doesn't name the feed
+    assert_failure(disk.verify, c.ExportFailureReason.INPUT_STALE)
 
 
 @pytest.mark.parametrize("field", ["status", "bucket", "score", "binding", "count", "limitation", "lead", "hunt"])

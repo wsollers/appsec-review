@@ -24,6 +24,7 @@ def deadline_scope(remaining_seconds: float) -> Iterator[None]:
         _ACTIVE_REMAINING.reset(token)
 
 from appsec_review.applicability import resolved_configuration_identity
+from appsec_review.runtime.artifacts import completed_instances, iter_instance_gaps
 from appsec_review.runtime.configuration import configuration_snapshot, configurations_compatible
 from appsec_review.config.inference_review import parse_frozen_inference_review_settings, semantic_settings_sha256
 from appsec_review.indexing.store import AcceptedHandoff, accepted_handoff
@@ -39,6 +40,7 @@ from appsec_review.jobs.accepted_review import (
     load_accepted_review,
     project_score,
 )
+from appsec_review.jobs.artifacts import PRECOMPUTED_PRODUCTS
 from appsec_review.jobs.engineering_contracts import (
     FINAL_PUBLICATION_GATE_HANDOFF_SCHEMA, FINAL_PUBLICATION_GATE_SCHEMA,
 )
@@ -1222,6 +1224,10 @@ def verify_inputs(
                     "attachments": gate["attachments"], "bindings": gate["bindings"]}
         document["_decision_audit"] = classifier.decision_audit_summary(
             authoritative.decision_audit, document["inputs"]["job_handoff"]["sha256"])
+        # The gate names a missing or stale reference feed as a limitation, so the projection needs the same gaps.
+        document["reference_feed_gaps"] = classifier.reference_feed_gaps(
+            gap for _instance, attempt, _status in completed_instances(reader.root, PRECOMPUTED_PRODUCTS.job)
+            for gap in iter_instance_gaps(attempt))
         expected = classifier.gate_document(FINAL_PUBLICATION_GATE_SCHEMA, document, classifier.classify(document))
         _require(canonical_bytes(gate) == canonical_bytes(expected),
                  "accepted gate does not exactly equal its authoritative classifier projection", Reason.INPUT_STALE)
