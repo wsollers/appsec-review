@@ -256,10 +256,16 @@ Maps evidence to a closed interaction vocabulary:
 | `environment_read` / `argument_read` | graph `environment`, `argv` sources |
 | `local_ipc` | graph `ipc` sources |
 | `privilege_change` | prioritization `privilege_shift` |
+| `auth_verify` | calls that check somebody's identity, such as `pam_authenticate`, `LogonUser`, `AcceptSecurityContext`, `BeginAuthSession` and `jwt_decode` |
 | `secret_read` | calls that read a stored key or credential, such as `CredRead`, `CryptUnprotectData` and `PEM_read_PrivateKey` |
 
 A call that only encrypts, hashes or computes a checksum has no interaction of its own: it is not
 a secret read and does not create a secret store.
+
+A program that signs in to somebody else's service (`InitializeSecurityContext`, an LDAP bind, a game
+platform login) counts as `network_connect`, not `auth_verify`: it proves its own identity and
+checks nobody's. When the authentication piece has no `auth_verify` site, its summary says so and
+a gap is recorded.
 
 It also holds a dependency-name table (package or library name to `database`, `tls`,
 `compression`, `scripting`, `http_client`, `serialization`), because `dependency_context` has no

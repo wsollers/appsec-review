@@ -50325,7 +50325,7 @@
     "src/appsec_review/threat_model/lanes/structure.py": "fe3c9d54a0de37e9c40cd164f33b15539c669fd50461fc18ea1235e686d5a72b",
     "src/appsec_review/threat_model/layout.py": "67b199a163c2e9210539d566f6e98fe250d541fdff0de13eb876cd2c62788645",
     "src/appsec_review/threat_model/otm.py": "3d5c769a9ba27f44416e10fe0653d8bd3a6476f57df707a2541fae56e2a736fd",
-    "src/appsec_review/threat_model/pieces.py": "00bc23bec753c85476238041425def606f4fd28fe782752887159392ac2564fd",
+    "src/appsec_review/threat_model/pieces.py": "bb7f7a3b26652a89cae4bf3b99636b9bb5bd1411da7393497b4e4bec14c24770",
     "src/appsec_review/threat_model/reference.py": "a17073c53a961e26b54b32700ba1c37dc00247e4759ab9763d410b3ad0174ff1",
     "src/appsec_review/threat_model/render.py": "3f757dbaa558da7a185d720729867c09b9dabb72a5b7fa67d4c609f48cb965b8",
     "src/appsec_review/threat_model/sarif.py": "13e0b605c5817e6f3cacd8fbcc807732b6fa13bb815cd356214746467a2eb605",

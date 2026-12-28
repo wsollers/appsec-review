@@ -184,3 +184,18 @@ def test_piece_subsystem_boundaries_do_not_leak_across_pieces() -> None:
         any(b["kind"] != "subsystem" for b in project_piece_documents(p["id"], dfd, tm)[0]["boundaries"])
         for p in tm["pieces"]
     )
+
+
+def test_authentication_piece_without_an_authentication_site_says_so() -> None:
+    def pieces_of(assembly: Assembly):
+        decomposed = assign_pieces(assembly, reference(), Limits(min_piece_elements=1))
+        piece = next(p for p in decomposed.pieces if p.kind is PieceKind.AUTHENTICATION)
+        return piece, [gap for gap in decomposed.gaps if gap["scope_id"] == "assembly.authentication_piece"]
+
+    server = process("server", unit="u-1", roots=("src/",))
+    piece, gaps = pieces_of(built(server, site(Interaction.SECRET_READ, "src/auth/keys.cpp", 11)))
+    assert len(gaps) == 1 and gaps[0]["code"] == GapCode.LOCATION_UNRESOLVED.value
+    assert piece.summary.startswith("No place that checks who is signing in was found.")
+
+    piece, gaps = pieces_of(built(server, site(Interaction.AUTH_VERIFY, "src/auth/login.cpp", 11)))
+    assert not gaps and not piece.summary.startswith("No place")
