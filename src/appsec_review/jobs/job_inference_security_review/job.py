@@ -670,20 +670,26 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                  "rates claims before it vets them")
         stores = published_stores(unit.job.run_root, unit.job.metadata_root)
 
-        def open_sources():
-            core = open_worker_core(unit.job.run_root, manifest_sha256=scope.manifest_sha256,
-                                    manifest_path=scope.manifest_path, limits=retrieval_limits(unit.job))
-            return _function_sources(core, collect_leads(scope, filters=settings.lead_filters)), core.close
-
         step = ReachStep(
             settings=settings, infer=infer or _default_infer(), repository_root=repo(unit),
             schemas=SchemaSet(repo(unit) / SCHEMA_DIRECTORY), shared=SharedArtifacts.for_job(unit.job), slots=slots,
-            cache=Path(unit.job.attempt_root) / "issue-gate" / "sweeps", open_sources=open_sources,
+            cache=Path(unit.job.attempt_root) / "issue-gate" / "sweeps", open_sources=_open_function_sources(unit, scope),
             pin=lambda guidance: pin_bundle(unit.job.run_root, guidance.bundle, files={"prompt.md": guidance.text}),
             calls_settle=not stores.gaps)
         parsed = bool(scope.select(lambda shard: shard.get("producer", {}).get("job") == SYNTAX_JOB))
         return IssueGate(unit.job.attempt_root, vetting=vetting, stores=stores, judge=step, parsed=parsed,
                          record=unit.job.events.write, close=step.close)
+
+    def _open_function_sources(
+            unit: UnitContext, scope: AcceptedScope) -> Callable[[], tuple[AcceptedFunctionSources, Callable[[], None]]]:
+        settings = _settings(unit)
+
+        def open_sources():
+            core = open_worker_core(unit.job.run_root, manifest_sha256=scope.manifest_sha256,
+                                    manifest_path=scope.manifest_path, limits=retrieval_limits(unit.job))
+            return _function_sources(core, collect_leads(scope, filters=settings.lead_filters)), core.close
+
+        return open_sources
 
     def _function_sources(core: RetrievalCore, collection) -> AcceptedFunctionSources:
         return AcceptedFunctionSources(core, job_id=JOB_ID, secret_paths=secret_paths(
@@ -749,6 +755,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 repository_root=bg_repo,
                 infer=bg_infer,
                 schemas=bg_schemas,
+                issue_gate=_attempt_issue_gate(unit),
+                open_sources=_open_function_sources(unit, scope),
             )
             with club_preverify_lock:
                 prior = club_preverify_futures.pop(attempt_key, None)
@@ -1983,7 +1991,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         else:
             irc_verification = independent_club_bridge.verify_independent_club_propositions(
                 unit=unit, scope=scope, settings=settings, repository_root=repo(unit),
-                infer=infer or _default_infer(), schemas=schemas, projection=projection)
+                infer=infer or _default_infer(), schemas=schemas, projection=projection,
+                issue_gate=_attempt_issue_gate(unit), open_sources=_open_function_sources(unit, scope))
         # The club verification is the last step that decides about an issue.
         issue_gate = merge_records(unit.job.attempt_root, unit.job.output_dir(ISSUE_GATE),
                                    vetting=unit.job.config.vetting)
@@ -2132,6 +2141,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 repository_root=repo_root,
                 infer=infer or _default_infer(),
                 schemas=SchemaSet(repo_root / SCHEMA_DIRECTORY),
+                issue_gate=_attempt_issue_gate(unit),
+                open_sources=_open_function_sources(unit, scope),
             )
         if preverify_out is None:
             return {"enabled": False, "propositions_total": 0, "gaps": [], "terminal_status": "SUCCEEDED"}

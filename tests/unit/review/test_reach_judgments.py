@@ -841,3 +841,12 @@ def test_source_is_found_by_a_windows_path_only_when_one_file_fits():
 
     both = AcceptedFunctionSources(Core({"src/Net/run.cpp": body, "src/net/Run.cpp": body}), job_id="job")
     assert both.block("SRC/net/run.cpp", 1, 3, name="run", limit=100) is None
+
+
+def test_a_function_is_found_whole_however_long_it_is():
+    long = ["int run() {", *("  step();" for _ in range(900)), "}", "int other;"]
+    sources = AcceptedFunctionSources(Core({"src/run.cpp": long}), job_id="job")
+    assert sources.function_range("src/run.cpp", 1) == sources.function_range("src\\run.cpp", 850) == (1, 902)
+    assert sources.function_at("src/run.cpp", 850) is None                      # too long for one question
+    for path, line in (("src/run.cpp", 903), ("src/run.cpp", 904), ("src/gone.cpp", 1)):
+        assert sources.function_range(path, line) is None

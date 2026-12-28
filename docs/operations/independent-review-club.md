@@ -149,6 +149,11 @@ Exit status is `0` on verified read (including `{"available": false, "reason": "
 when the run predates or disabled the club) and `2` on integrity mismatch, missing bound artifact,
 or unusable input (see [`finding-metrics.md`](finding-metrics.md)).
 
+`downstream_verification.status` is `not_vetted` for a proposition that
+[the filter before verification](../architecture/filtered-issue-stream.md#the-clubs-propositions) set aside, and `reason` says
+why. That says nothing about whether it is real. The summary counts these as `propositions_not_vetted`, not as
+`propositions_verifier_not_run`.
+
 ## Telemetry and metrics catalog
 
 ### 1. Cohort accounting (`appsec-review/independent-club-accounting/1`)

@@ -1,0 +1,255 @@
+"""The club's propositions are rated and checked for reachability before the blind verifiers see them."""
+from __future__ import annotations
+
+import threading
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from appsec_review.inference import ModelResult
+from appsec_review.jobs.bound_artifacts import read_bound_json
+from appsec_review.jobs.job_inference_security_review.club_gate import ClaimPlaces, gate_propositions
+from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
+    verify_independent_club_propositions,
+)
+from appsec_review.observability.findings.independent_club import _enrich_propositions
+from appsec_review.review.claims import claim_identity
+from appsec_review.review.lead_first_check import LeadCheckOutageError
+from appsec_review.review.models import SecurityPredicate
+from appsec_review.review.pre_vetting import IssueLocation
+from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
+from tests.unit.jobs.test_club_bridge_streaming_concurrency import (  # noqa: F401 - _no_fsync is a fixture
+    REPO_ROOT, SNAPSHOT, _build_two_hop_club_fixture, _labels_by_kind, _no_fsync, _publish_club_handoff,
+)
+from tests.unit.review.test_claim_gate import EVERY_SEVERITY, PathJudge
+from tests.unit.review.test_issue_gate import gate
+from tests.unit.review.test_pre_vetting import _context, fresh, settings  # noqa: F401 - pytest fixtures
+from tests.unit.review.test_reach_judgments import Core
+
+SCORE = "appsec-review/pre-vetting-score-result/1"
+WORKER = "src/service/worker.cpp"
+WORKER_LINES = ["int dispatch_job(const char* cmd) {", "    return run_worker_cmd(cmd);", "}",
+                "int run_worker_cmd(const char* cmd) {", "    return exec_shell_sink(cmd);", "}"]
+LONG = "src/long.cpp"
+FLAW = 650
+
+
+class Model:
+    """Rates every claim ``severity``, naming the line that holds ``cite``, and supports whatever it has to verify."""
+
+    def __init__(self, severity: str = "high", cite: str = "") -> None:
+        self.severity, self.cite = severity, cite
+        self.rated: list[Any] = []
+        self.verified: list[str] = []
+        self._lock = threading.Lock()
+
+    def __call__(self, request: Any, *, timeout_seconds: int) -> ModelResult:
+        if request.schema != SCORE:
+            assert request.role == "independent_verifier"
+            with self._lock:
+                self.verified.append(request.task_input["input"]["claim"]["proposition_id"])
+            return ModelResult(proposal={"action": "final", "result": _supported(request)},
+                               input_tokens=85, output_tokens=40)
+        with self._lock:
+            self.rated.append(request)
+        shown = request.task_input["sources"]
+        cited = {label: f"{label}:{text.partition('|')[0]}" for label, source in shown.items()
+                 for text in source["text"] if self.cite in text}
+        return ModelResult({"schema": SCORE, "items": [{
+            "issue_id": row["issue_id"], "severity": self.severity, "ceiling": None, "depends_on": None,
+            "reason": "As the source shows.", "lines": [cited[label] for label in row["sources"] if label in cited][:1],
+        } for row in request.task_input["issues"]]}, input_tokens=100, output_tokens=10)
+
+    @property
+    def sources(self) -> list[dict[str, Any]]:
+        """What the first rating request showed."""
+        return list(self.rated[0].task_input["sources"].values())
+
+
+def _supported(request: Any) -> dict[str, Any]:
+    label = _labels_by_kind(request)
+    supports = {"affected_construct": [label["sink_site"], label["symbol"]],
+                "source_to_sink_reachability": [label["call_site"]], "missing_or_ineffective_guard": [label["symbol"]]}
+    return {"schema": "appsec-review/verifier-compact/1", "disposition": "supported", "why": "The slice shows the call.",
+            "per_predicate": {
+                "attacker_input_control": {"stance": "unresolved", "cites": [], "why": "No entry point."},
+                **{part: {"stance": "supports", "cites": cites, "why": "Seen."} for part, cites in supports.items()}}}
+
+
+@pytest.fixture
+def club(tmp_path: Path) -> dict[str, Any]:
+    return _build_two_hop_club_fixture(tmp_path, include_second_hop=False, max_reanalysis_bounces=0)
+
+
+def _verify(club: dict[str, Any], model: Model, issue_gate: Any, files: Any = None) -> tuple[Any, dict[str, Any]]:
+    sources = AcceptedFunctionSources(Core({WORKER: WORKER_LINES} if files is None else files), job_id="job")
+    verified = verify_independent_club_propositions(
+        unit=club["unit"], scope=club["scope"], settings=club["settings"], repository_root=REPO_ROOT, infer=model,
+        schemas=club["schemas"], projection=club["projection"], issue_gate=issue_gate,
+        open_sources=lambda: (sources, lambda: None))
+    return verified, read_bound_json(club["run_root"], verified.report_ref)
+
+
+def _gated(root: Path, settings: Any, model: Model, places: ClaimPlaces, files: dict[str, list[str]], prop: Any,  # noqa: F811
+           judge: Any = None) -> Any:
+    record, = gate_propositions(
+        gate(root, judge or PathJudge({})), [prop], places=[places], context=_context(root, settings, model),
+        settings=settings, open_sources=lambda: (AcceptedFunctionSources(Core(files), job_id="job"), lambda: None),
+        slots=1)
+    return record
+
+
+def _long(lines: int = 900, filler: str = "    step({n});") -> list[str]:
+    """A function of ``lines`` lines with its flaw on line ``FLAW``."""
+    body = [filler.format(n=n) for n in range(2, lines)]
+    body[FLAW - 2] = "    copy(buffer, packet, size);"
+    return ["int run(char* packet, int size) {", *body, "}"]
+
+
+def test_a_proposition_rated_below_the_line_gets_no_verifier_and_is_listed(club, tmp_path) -> None:
+    model, judge = Model("low", cite="exec_shell_sink"), PathJudge({})
+    verified, report = _verify(club, model, gate(tmp_path / "gate", judge))
+
+    assert (model.verified, judge.asked) == ([], [])                                 # severity first, and it costs nothing more
+    assert {name: count for name, count in verified.counts.items() if count} == {"propositions_total": 1, "not_vetted": 1}
+    assert report["propositions"] == []
+    row, = report["not_vetted"]
+    prop = club["prop"]
+    assert {key: row[key] for key in ("proposition_id", "claim_id", "area_id", "cwe_id", "outcome", "reachability")} == {
+        "proposition_id": prop.proposition_id, "claim_id": prop.claim_id, "area_id": "area:worker", "cwe_id": "CWE-78",
+        "outcome": "below_severity", "reachability": None}
+    assert row["rating"]["floor"] == "low" and row["rating"]["lines"] == [f"{WORKER}:5"]
+    assert not {"false", "safe", "rejected"} & set(row["label"].lower().split())
+
+
+def test_a_proposition_that_no_input_reaches_gets_no_verifier_and_is_listed(club, tmp_path) -> None:
+    model, judge = Model(), PathJudge({WORKER: "not_reachable"})
+    verified, report = _verify(club, model, gate(tmp_path / "gate", judge, vetting=EVERY_SEVERITY))
+
+    assert (model.rated, model.verified) == ([], [])                                 # every severity goes on, so none is asked for
+    assert sorted(judge.where) == [(WORKER, 4), (WORKER, 5)]                         # what it is about, not the rest of its evidence
+    assert (verified.counts["propositions_total"], verified.counts["not_vetted"]) == (1, 1)
+    assert [row["outcome"] for row in report["not_vetted"]] == ["not_reachable"]
+
+
+@pytest.mark.parametrize(("severity", "files", "gated", "rated"), [
+    ("high", None, True, 1),                                # severe, and nothing says whether input reaches it
+    ("low", {}, True, 1),                                   # its source couldn't be shown, so the rating settles nothing
+    ("low", None, False, 0),                                # no gate
+])
+def test_everything_else_is_verified(club, tmp_path, severity, files, gated, rated) -> None:
+    model = Model(severity)
+    verified, report = _verify(club, model, gate(tmp_path / "gate", PathJudge({})) if gated else None, files)
+
+    assert (len(model.rated), model.verified) == (rated, [club["prop"].proposition_id])
+    assert (verified.counts["supported"], verified.counts["not_vetted"], report["not_vetted"]) == (1, 0, [])
+
+
+def test_only_what_goes_on_is_verified_and_all_of_it_is_counted(club, tmp_path) -> None:
+    prop = club["prop"]
+    symbol, sink = prop.affected_entities
+    caller = prop.admitted_evidence_ids[0]
+    other = replace(prop, proposition_id="prop-other", area_id="area:other", affected_entities=(caller,),
+                    claim_id=claim_identity((caller,), "CWE-78", SecurityPredicate.COMMAND_INJECTION))
+    _publish_club_handoff(
+        club["run_root"], target_snapshot=SNAPSHOT, manifest_sha=club["scope"].manifest_sha256,
+        prod_pairs=(("job_target_catalog", "source"), ("job_code_graph_index", "graph")), propositions=[other, prop],
+        board_items=[{"area_id": area, "component_id": "component:worker", "source_paths": [WORKER],
+                      "entity_ids": sorted({caller, symbol, sink})} for area in ("area:other", "area:worker")])
+
+    class LineJudge(PathJudge):
+        def __call__(self, stores, items, output):
+            return super().__call__(stores, [
+                {**item, "path": "never.cpp" if item["line"] == 1 else WORKER} for item in items], output)
+
+    model = Model()
+    verified, report = _verify(club, model, gate(
+        tmp_path / "gate", LineJudge({"never.cpp": "not_reachable"}), vetting=EVERY_SEVERITY))
+
+    assert model.verified == [prop.proposition_id]
+    assert [row["proposition_id"] for row in report["propositions"]] == [prop.proposition_id]
+    assert [row["proposition_id"] for row in report["not_vetted"]] == ["prop-other"]
+    assert (verified.counts["propositions_total"], verified.counts["supported"], verified.counts["not_vetted"]) == (2, 1, 1)
+
+
+def test_no_model_for_the_reachability_question_stops_the_job(club, tmp_path) -> None:
+    model = Model()
+    outage = LeadCheckOutageError("no model answers")
+    with pytest.raises(LeadCheckOutageError, match="no model answers"):
+        _verify(club, model, gate(tmp_path / "gate", PathJudge({}, *[outage] * 5), pause=lambda _seconds: None))
+    assert model.verified == []
+
+
+def test_a_claim_raised_in_two_areas_goes_on_if_one_of_them_does(club, tmp_path, settings) -> None:  # noqa: F811
+    props = [replace(club["prop"], proposition_id=name, area_id=name) for name in ("dead", "open", "dead-too")]
+    places = [ClaimPlaces(affected=(IssueLocation(f"src/{name}.cpp", 1, 1),)) for name in ("dead", "open", "dead-too")]
+    judge = PathJudge({"src/dead.cpp": "not_reachable", "src/dead-too.cpp": "not_reachable"})
+
+    def outcomes(count: int, root: Path) -> list[str]:
+        return [record.outcome for record in gate_propositions(
+            gate(root, judge, vetting=EVERY_SEVERITY), props[::count], places=places[::count],
+            context=_context(root, settings, Model()), settings=settings, open_sources=None, slots=2)]
+
+    assert outcomes(1, tmp_path / "all") == ["passed"] * 3
+    assert outcomes(2, tmp_path / "dead") == ["not_reachable"] * 2
+
+
+@pytest.mark.parametrize("places", [
+    ClaimPlaces(affected=(IssueLocation(LONG, FLAW, FLAW),)),
+    ClaimPlaces(affected=(IssueLocation(LONG, 1, 900),)),
+    ClaimPlaces(affected=(IssueLocation(LONG, 1, 1),)),              # the index often has only the first line
+    ClaimPlaces(affected=(IssueLocation(LONG, 1, 1),), evidence=(IssueLocation(LONG, FLAW, FLAW),)),
+])
+def test_a_flaw_deep_in_a_long_function_is_shown(club, tmp_path, settings, places) -> None:  # noqa: F811
+    model = Model("low", cite="copy(")
+    record = _gated(tmp_path, settings, model, places, {LONG: _long()}, club["prop"])
+
+    size = settings.reach_judgments.max_function_lines
+    assert [(row["lines"], row["shows"], row["partial"]) for row in model.sources] == [
+        (f"1-{size}", "part 1 of 3", True), (f"{size + 1}-{2 * size}", "part 2 of 3", True),
+        (f"{2 * size + 1}-900", "part 3 of 3", True)]
+    assert (record.outcome, record.rating.lines) == ("below_severity", (f"{LONG}:{FLAW}",))
+
+
+def test_the_function_that_holds_the_evidence_is_shown_too(club, tmp_path, settings) -> None:  # noqa: F811
+    model = Model()
+    _gated(tmp_path, settings, model, ClaimPlaces(
+        affected=(IssueLocation(WORKER, 4, 4),),
+        evidence=(IssueLocation(WORKER, 5, 6), IssueLocation(LONG, FLAW, FLAW), IssueLocation("src/gone.cpp", 3, 3))),
+        {WORKER: WORKER_LINES, LONG: _long(700)}, club["prop"])
+
+    assert [(row["path"], row["lines"]) for row in model.sources] == [
+        (LONG, "1-400"), (LONG, "401-700"), (WORKER, "4-6")]         # each once, whole
+
+
+@pytest.mark.parametrize(("evidence", "shown", "outcome"), [
+    ((IssueLocation(LONG, FLAW, FLAW),), ["401-800"], "below_severity"),             # the part with the evidence stays
+    ((), [], "passed"),                                                              # no part can stand for the rest
+    ((IssueLocation(LONG, 1, 1),), [], "passed"),                                    # neither can the first line
+])
+def test_a_function_too_long_for_a_request_is_never_judged_by_its_start(
+        club, tmp_path, settings, evidence, shown, outcome) -> None:  # noqa: F811
+    model = Model("low")
+    record = _gated(tmp_path, settings, model, ClaimPlaces(affected=(IssueLocation(LONG, 1, 2),), evidence=evidence),
+                    {LONG: _long(9000, "    filler(value_{n}, value_{n}, value_{n}, value_{n});")}, club["prop"])
+
+    assert [row["lines"] for row in model.sources] == shown
+    assert record.outcome == outcome
+
+
+def test_a_claim_without_a_place_goes_on(club, tmp_path, settings) -> None:  # noqa: F811
+    record = _gated(tmp_path, settings, Model("low"), ClaimPlaces(), {}, club["prop"])
+    assert (record.outcome, record.locations) == ("passed", ())
+
+
+def test_the_status_command_names_what_was_not_vetted() -> None:
+    row = {"proposition_id": "p1", "claim_id": "c1", "not_vetted": True, "verifier_ran": False, "reason": "not vetted: low"}
+    rows, summary = _enrich_propositions(
+        [{"proposition_id": "p1", "claim_id": "c1"}, {"proposition_id": "p2", "claim_id": "c2"}],
+        area_teams={}, challenge_teams={},
+        downstream={"available": True, "by_proposition": {"p1": row}, "by_claim": {"c1": row}})
+
+    assert rows[0]["downstream_verification"]["status"] == "not_vetted"
+    assert (summary["propositions_not_vetted"], summary["propositions_verifier_not_run"]) == (1, 1)

@@ -100,6 +100,23 @@ telemetry report above the numbers:
 `plan-resume` and `plan-repair` print the same sentences before a run starts, under `vetting` with the severities that
 will apply and the program stores that will be used. They do so whenever `job_inference_security_review` runs again.
 
+### The club's propositions
+
+The review club stays blind: it neither rates its propositions nor sees any rating. They are rated and checked for
+reachability when the inference review takes them over, before the blind verification
+([`club_gate.py`](../../src/appsec_review/jobs/job_inference_security_review/club_gate.py)). The propositions of one area are
+settled together, and the areas side by side. If the club raised the same claim in several areas, all of its propositions go on
+as soon as one of them does.
+
+- **What the scorer sees:** the whole functions that the claim is about and those that hold the evidence the club admitted
+  for it. A function longer than `reach_judgments.max_function_lines` is shown in consecutive parts of that length, not cut. If
+  one request can't hold them all, the parts with the evidence stay.
+- **Reachability** is checked only at the places the claim is about. A claim without a place stays `unknown` and goes on.
+- **A rating without source** never sets a claim aside, because a rating below the setting has to name a line it was shown.
+
+A proposition that is set aside gets no verifier and causes no gap. The club verification report lists it under `not_vetted`
+with its rating and reason. `counts.not_vetted` counts these, and `counts.propositions_total` includes them.
+
 ### Severity after vetting
 
 Vetting can change the severity. A finding whose final severity doesn't reach the setting stays an ordinary

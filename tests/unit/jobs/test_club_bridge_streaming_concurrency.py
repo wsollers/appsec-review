@@ -711,6 +711,8 @@ def test_club_verification_runs_concurrently_with_lane_teams_in_job_execution(tm
 
     def concurrent_infer(request: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
         assert timeout_seconds > 0
+        if request.schema == "appsec-review/pre-vetting-score-result/1":
+            return ScriptedInfer({"ids": {}})(request, timeout_seconds=timeout_seconds)
         claim_block = (request.task_input.get("input") or {}).get("claim")
         if (
             request.role == "independent_verifier"
@@ -825,6 +827,7 @@ def test_club_verification_runs_concurrently_with_lane_teams_in_job_execution(tm
     club_unit_out = outputs["club_verification.verify_propositions"]
     assert club_unit_out["enabled"] is True
     assert club_unit_out["propositions_total"] == 1
+    assert club_unit_out["not_vetted"] == 0
     preverified_doc = _read(run_root, club_unit_out["preverified"])
     assert preverified_doc["schema"] == PREVERIFIED_CLUB_PROPOSITIONS_SCHEMA
 

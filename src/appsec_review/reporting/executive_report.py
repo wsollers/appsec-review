@@ -500,6 +500,7 @@ def _summary_blocks(
             f"{club.confirmed} confirmed, {club.supported} supported, {club.contradicted} contradicted, "
             f"{club.insufficient_evidence} insufficient evidence "
             f"({club.novel} novel with no primary-lane overlap; {club.overlapping} overlapping with primary lanes)."
+            + (f" {club.not_vetted_text}" if club.not_vetted else "")
         ))
     scope_items.append(
         _table(
@@ -593,6 +594,7 @@ def _attachment_blocks(report: Mapping[str, Any]) -> list[Any]:
             _fields((
                 ("SAST-blind isolation", "yes" if club.sast_blind else "unknown"),
                 ("Propositions evaluated", str(club.evaluated)),
+                *((("Not vetted", str(club.not_vetted)),) if club.not_vetted else ()),
                 (
                     "Adjudicated outcomes",
                     f"{club.confirmed} confirmed, {club.supported} supported, "

@@ -16,6 +16,7 @@ from appsec_review.review.lead_first_check_sources import AcceptedLookSources, S
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
 from appsec_review.review.line_owners import ParsedFile, read_parsed
 from appsec_review.review.neighborhood import function_extent
+from appsec_review.review.slicing import spans
 
 # The source index always reports that it leaves out the folder of the version control, which holds no source.
 _NO_SOURCE_THERE = frozenset(gap["gap_id"] for gap in path_gap_records(
@@ -88,6 +89,16 @@ class AcceptedFunctionSources(AcceptedLookSources):
             return None
         found = self._extent(file, line)
         return (found.name, found.first, found.last) if found is not None and found.name and not found.truncated else None
+
+    def function_range(self, path: str, line: int) -> tuple[int, int] | None:
+        """First and last line of the function around the line, however long it is."""
+        file = self._code_file(path.replace("\\", "/"), "")
+        if file is None or not 1 <= line <= len(file.lines):
+            return None
+        found = spans.resolve(file.lines, line, file.path, file.sha256, max_lines=len(file.lines)).extent
+        if found is None or found.truncated or not found.first <= line <= found.last:
+            return None
+        return found.first, found.last
 
     def naming(self, word: str) -> tuple[tuple[str, ...], bool]:
         """The files with the word, maybe as part of a longer one or in another case, and whether these are all."""

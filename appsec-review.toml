@@ -3871,8 +3871,9 @@ batch_size = 20
 # scope only: does this function hand untrusted input on, can this call happen. A yes keeps an item in with the basis
 # "model_judged". A no counts only when a second, independent answer agrees and both cite source lines; everything else
 # leaves the item unknown and in scope. max_function_lines: a longer function is shown in part, and a no about it doesn't
-# count. A single unanswered question leaves its items in scope. outage_fallback_model as above: when no model can be
-# reached, the job stops instead of vetting everything. enabled = false: no questions, only the program store decides.
+# count. The rating of the club's propositions shows such a function in parts of this length instead. A single unanswered
+# question leaves its items in scope. outage_fallback_model as above: when no model can be reached, the job stops instead of
+# vetting everything. enabled = false: no questions, only the program store decides.
 [jobs.job_inference_security_review.settings.reach_judgments]
 enabled = true
 batch_size = 10
