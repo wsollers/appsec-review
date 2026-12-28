@@ -13,6 +13,7 @@ from appsec_review.jobs.artifacts import POC_GENERATION_SUMMARY, POC_REPRODUCERS
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
 from appsec_review.jobs.completion_contracts import nonexecution_assurance
 from appsec_review.jobs.engineering_contracts import POC_GENERATION_SCHEMA
+from appsec_review.jobs.job_poc_generation import buildctx
 from appsec_review.jobs.job_poc_generation.poc_execution_gate import (
     SANDBOX_EXECUTION_SCHEMA,
     SANDBOX_REPRO_VALIDATION_SCHEMA,
@@ -219,15 +220,16 @@ def test_consumes_declares_poc_artifacts_and_preserves_default_settings_hash() -
         (True, False, True, "build_checked", "passed"),
         (True, True, False, "rejected", "failed"),
         (False, False, True, "build_checked", "passed"),
+        (True, False, None, "build_checked", "unavailable"),
     ],
-    ids=["patch-stops-repro", "asan-crash-persists", "baseline-and-patched-replay"],
+    ids=["patch-stops-repro", "asan-crash-persists", "baseline-and-patched-replay", "no-room-for-the-third-copy"],
 )
 def test_opt_in_sandbox_reverification_proves_patch_stops_repro_without_workspace_contamination(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     with_pre_receipt: bool,
     patched_crashes: bool,
-    expected_stops: bool,
+    expected_stops: bool | None,
     expected_val_status: str,
     expected_check_status: str,
 ) -> None:
@@ -402,6 +404,8 @@ def test_opt_in_sandbox_reverification_proves_patch_stops_repro_without_workspac
     v_job = build_job(infer=support.Writer(), builds_factory=lambda _r: builds, repository_root=support.ROOT)
 
     before_bytes = src_file.read_bytes()
+    if expected_stops is None:
+        monkeypatch.setattr(buildctx.shutil, "disk_usage", lambda _path: SimpleNamespace(free=2 * len(before_bytes)))
     with _first_error(root / "metadata", monkeypatch) as guardian:
         res = v_job.execute(val_ctx)
         assert not res["failed_units"], res
@@ -414,6 +418,9 @@ def test_opt_in_sandbox_reverification_proves_patch_stops_repro_without_workspac
     val_doc = read_bound_json(root, row["validation"])
     assert val_doc["checks"]["regression_compile"]["status"] == expected_check_status
     assert val_doc["checks"]["runtime_regression"]["status"] == "not_performed_by_policy"
+    if expected_stops is None:
+        assert "3 copies of it are needed together" in val_doc["checks"]["regression_compile"]["reason"]
+        return
     repro_ref = val_doc["checks"]["regression_compile"]["artifact"]
     assert repro_ref is not None
     assert val_doc["checks"]["runtime_regression"]["artifact"] == repro_ref

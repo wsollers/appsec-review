@@ -15,13 +15,14 @@ from __future__ import annotations
 
 from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import math
 import threading
 import time
 from pathlib import Path
 import shutil
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from appsec_review.config.limits import limit_count
 from appsec_review.container_runtime import BuildContainerExecutor, BuildProfile
@@ -69,7 +70,9 @@ from appsec_review.storage import atomic_json, canonical_json
 
 from . import buildcheck, inputs as review_inputs, sandbox
 from .brief import Brief, BriefTooLarge, build_brief, build_non_native_brief
-from .buildctx import AcceptedBuilds, BuildUnit, Headers, MissingBuild, WorkspaceSourceFile, declarations
+from .buildctx import (
+    AcceptedBuilds, BuildUnit, CopyDoesNotFit, Headers, MissingBuild, WorkspaceSourceFile, copy_room, declarations,
+)
 from .candidates import PocCandidate, parse_candidates
 from .package import describe, source_file_name, write_candidate
 from .policy import check_ast
@@ -820,22 +823,20 @@ def _validate_candidate(unit: UnitContext, settings: PocGenerationSettings, serv
     if lost_context:
         base["gaps"] = lost_context
     scratch_root = unit.unit_root / "scratch"
-    scratch = None
     try:
-        scratch = buildcheck.prepare(builds, build, scratch_root, name=candidate.claim_id, poc_text=text,
-                                     settings=settings, synthesized_header=plan_entry.get("synthesized_header"))
-        executor = services.executor(unit, settings, build, executors)
-        step = buildcheck.ast_step(executor, build, scratch, settings)
-        reduced, why = buildcheck.reduced_ast(step)
+        with _workspace_copy(unit, candidate.claim_id, build, scratch_root / candidate.claim_id) as copied:
+            scratch = buildcheck.prepare(builds, build, scratch_root, name=candidate.claim_id, poc_text=text,
+                                         settings=settings, synthesized_header=plan_entry.get("synthesized_header"))
+            copied()
+            executor = services.executor(unit, settings, build, executors)
+            step = buildcheck.ast_step(executor, build, scratch, settings)
+            reduced, why = buildcheck.reduced_ast(step)
     except (RuntimeError, TimeoutError, OSError, ValueError) as exc:
         if isinstance(exc, IntegrityError):
             raise
         return {**base, "terminal": _terminal(ARTIFACT_GENERATED, f"the validators could not run: {exc}"[:300]),
                 "gaps": [*lost_context, f"the build image or the accepted workspace was unavailable for the "
                          f"validators: {type(exc).__name__}"]}
-    finally:
-        if scratch is not None:
-            shutil.rmtree(scratch.root, ignore_errors=True)
     if reduced is None:
         return {**base, "terminal": _terminal(ARTIFACT_GENERATED, f"the validators could not run: {why}"),
                 "gaps": [*lost_context, why]}
@@ -861,6 +862,44 @@ def _expectation(plan_entry: Mapping[str, Any], answer: WriterAnswer) -> Any:
     expected = plan_entry["expectation"]
     return Brief({}, {"triggers": expected["triggers"], "path_calls": expected["path_calls"]},
                  tuple(expected["sink_names"]), ()).expectation(answer.functions)
+
+
+def _sandbox_unavailable(settings: PocGenerationSettings, claim: str, reason: str) -> dict[str, Any]:
+    return {
+        "schema": sandbox.SANDBOX_EXECUTION_SCHEMA,
+        "claim_id": claim,
+        "status": "unavailable",
+        "reason": reason[:300],
+        "crash_reproduced": False,
+        "negative_control_passed": False,
+        "sanitizer_flags": [],
+        "isolation": {
+            "network": "none",
+            "cap_drop": ["ALL"],
+            "no_new_privileges": True,
+            "read_only_rootfs": True,
+            "read_only_workspace": True,
+            "scratch_tmpfs": "/tmp:rw,noexec,nosuid,size=256m",
+            "timeout_seconds": settings.sandbox_timeout_seconds,
+            "output_bytes": settings.build.output_bytes,
+            "host_execution": False,
+        },
+        "link_step": None,
+        "trigger": None,
+        "negative_control": None,
+    }
+
+
+@contextmanager
+def _workspace_copy(unit: UnitContext, claim: str, build: BuildUnit | WorkspaceSourceFile,
+                    scratch: Path) -> Iterator[Callable[[], None]]:
+    """Room on the disk for one copy of ``build``'s workspace; ``scratch`` is removed before the room is given back."""
+    with copy_room(unit.job.metadata_root, scratch, build.workspace, build.workspace_manifest,
+                   waits=lambda waiting: unit.job.events.write("WORKSPACE_COPY_WAITS_FOR_DISK", claim_id=claim, **waiting)) as copied:
+        try:
+            yield copied
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
 
 
 def _compile_non_native_sandbox_candidate(
@@ -914,44 +953,28 @@ def _compile_non_native_sandbox_candidate(
             )
         )
     if sandbox_executor is None:
-        sandbox_doc = {
-            "schema": sandbox.SANDBOX_EXECUTION_SCHEMA,
-            "claim_id": claim,
-            "status": "unavailable",
-            "reason": "accepted non-native build has no pinned container image for sandbox execution",
-            "crash_reproduced": False,
-            "negative_control_passed": False,
-            "sanitizer_flags": [],
-            "isolation": {
-                "network": "none",
-                "cap_drop": ["ALL"],
-                "no_new_privileges": True,
-                "read_only_rootfs": True,
-                "read_only_workspace": True,
-                "scratch_tmpfs": "/tmp:rw,noexec,nosuid,size=256m",
-                "timeout_seconds": settings.sandbox_timeout_seconds,
-                "output_bytes": settings.build.output_bytes,
-                "host_execution": False,
-            },
-            "link_step": None,
-            "trigger": None,
-            "negative_control": None,
-        }
+        sandbox_doc = _sandbox_unavailable(
+            settings, claim, "accepted non-native build has no pinned container image for sandbox execution")
     else:
-        sandbox_doc = sandbox.run_non_native_poc_sandbox(
-            sandbox_executor,
-            ws_file,
-            scratch_parent=unit.unit_root / "sandbox-scratch",
-            scratch_directory=settings.build.scratch_directory,
-            answer=answer,
-            poc_source_text=source["text"],
-            claim_id=claim,
-            evidence_root=unit.unit_root / "sandbox-evidence" / claim,
-            timeout_seconds=settings.sandbox_timeout_seconds,
-            output_bytes=settings.build.output_bytes,
-            run_root=run_root,
-            execute_in_sandbox=settings.execute_in_sandbox,
-        )
+        scratch_parent = unit.unit_root / "sandbox-scratch"
+        try:
+            with _workspace_copy(unit, claim, ws_file, scratch_parent / f"sandbox-{claim}"):
+                sandbox_doc = sandbox.run_non_native_poc_sandbox(
+                    sandbox_executor,
+                    ws_file,
+                    scratch_parent=scratch_parent,
+                    scratch_directory=settings.build.scratch_directory,
+                    answer=answer,
+                    poc_source_text=source["text"],
+                    claim_id=claim,
+                    evidence_root=unit.unit_root / "sandbox-evidence" / claim,
+                    timeout_seconds=settings.sandbox_timeout_seconds,
+                    output_bytes=settings.build.output_bytes,
+                    run_root=run_root,
+                    execute_in_sandbox=settings.execute_in_sandbox,
+                )
+        except CopyDoesNotFit as exc:
+            sandbox_doc = _sandbox_unavailable(settings, claim, str(exc))
     sandbox_ref = _write_json(unit, f"sandbox/{claim}.json", sandbox_doc)
     unit.job.events.write(
         "POC_SANDBOX_EXECUTED",
@@ -972,12 +995,14 @@ def _compile_candidate(unit: UnitContext, settings: PocGenerationSettings, servi
         return {"terminal": _terminal(NOT_APPLICABLE, located.reason), "record": None, "sandbox": None}
     build = located.unit
     source = read_bound_json(run_root, validated["source"])
-    scratch = None
+    scratch_root = unit.unit_root / "scratch"
     try:
-        scratch = buildcheck.prepare(builds, build, unit.unit_root / "scratch", name=claim, poc_text=source["text"],
-                                     settings=settings, synthesized_header=plan_entry.get("synthesized_header"))
-        executor = services.executor(unit, settings, build, executors)
-        outcome = buildcheck.check_build(executor, builds, build, scratch, settings, claim_id=claim)
+        with _workspace_copy(unit, claim, build, scratch_root / claim) as copied:
+            scratch = buildcheck.prepare(builds, build, scratch_root, name=claim, poc_text=source["text"],
+                                         settings=settings, synthesized_header=plan_entry.get("synthesized_header"))
+            copied()
+            executor = services.executor(unit, settings, build, executors)
+            outcome = buildcheck.check_build(executor, builds, build, scratch, settings, claim_id=claim)
     except (RuntimeError, TimeoutError, OSError, ValueError) as exc:
         if isinstance(exc, IntegrityError):
             raise
@@ -989,40 +1014,39 @@ def _compile_candidate(unit: UnitContext, settings: PocGenerationSettings, servi
         return {"terminal": _terminal(ARTIFACT_GENERATED, record["reason"]),
                 "record": _write_json(unit, f"compile/{claim}.json", record),
                 "sandbox": None}
-    finally:
-        if scratch is not None:
-            shutil.rmtree(scratch.root, ignore_errors=True)
     unit.job.events.write("POC_COMPILE_CHECKED", claim_id=claim, status=outcome.status)
     sandbox_ref = None
     if settings.execute_in_sandbox and outcome.status == COMPILE_VERIFIED:
         sandbox_ws = unit.unit_root / "sandbox-scratch" / claim
         try:
-            builds.materialize(
-                build,
-                sandbox_ws,
-                file_limit=settings.build.workspace_file_limit,
-            )
-            executor = services.executor(unit, settings, build, executors)
-            answer = WriterAnswer.from_result({**validated["answer"], "claim": claim})
-            sandbox_doc = sandbox.run_native_poc_sandbox(
-                executor,
-                build,
-                workspace_root=sandbox_ws,
-                scratch_directory=settings.build.scratch_directory,
-                answer=answer,
-                poc_source_text=source["text"],
-                claim_id=claim,
-                evidence_root=unit.unit_root / "sandbox-evidence" / claim,
-                timeout_seconds=settings.sandbox_timeout_seconds,
-                output_bytes=settings.build.output_bytes,
-                sanitizer_flags=settings.build.sanitizer_flags,
-                debug_flags=settings.build.debug_flags,
-                synthesized_header=plan_entry.get("synthesized_header"),
-                run_root=run_root,
-                execute_in_sandbox=settings.execute_in_sandbox,
-            )
-        finally:
-            shutil.rmtree(sandbox_ws, ignore_errors=True)
+            with _workspace_copy(unit, claim, build, sandbox_ws) as copied:
+                builds.materialize(
+                    build,
+                    sandbox_ws,
+                    file_limit=settings.build.workspace_file_limit,
+                )
+                copied()
+                executor = services.executor(unit, settings, build, executors)
+                answer = WriterAnswer.from_result({**validated["answer"], "claim": claim})
+                sandbox_doc = sandbox.run_native_poc_sandbox(
+                    executor,
+                    build,
+                    workspace_root=sandbox_ws,
+                    scratch_directory=settings.build.scratch_directory,
+                    answer=answer,
+                    poc_source_text=source["text"],
+                    claim_id=claim,
+                    evidence_root=unit.unit_root / "sandbox-evidence" / claim,
+                    timeout_seconds=settings.sandbox_timeout_seconds,
+                    output_bytes=settings.build.output_bytes,
+                    sanitizer_flags=settings.build.sanitizer_flags,
+                    debug_flags=settings.build.debug_flags,
+                    synthesized_header=plan_entry.get("synthesized_header"),
+                    run_root=run_root,
+                    execute_in_sandbox=settings.execute_in_sandbox,
+                )
+        except (CopyDoesNotFit, OSError) as exc:
+            sandbox_doc = _sandbox_unavailable(settings, claim, f"the workspace copy was not possible: {exc}")
         sandbox_ref = _write_json(unit, f"sandbox/{claim}.json", sandbox_doc)
         unit.job.events.write(
             "POC_SANDBOX_EXECUTED",

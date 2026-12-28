@@ -5,6 +5,7 @@ from dataclasses import replace
 import hashlib
 from pathlib import Path
 import shutil
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -654,17 +655,25 @@ def test_validate_patch_semantic_adapter_and_integrity_branches(tmp_path: Path, 
     )
     monkeypatch.setattr(validation_inputs, "accepted_handoff", lambda _r, _j: env.accepted_box[0])
 
-    # WorkspaceLimit caught -> manual_validation_required
+    # Room for one of the two copies only -> the build check is unavailable, the finished review stays
+    accepted = env.builds.locate("native/src/parse.c").unit
+    size = sum((accepted.workspace / name).stat().st_size for name in accepted.workspace_manifest)
     with monkeypatch.context() as full_disk:
-        full_disk.setattr(buildctx.shutil, "disk_usage", lambda _path: SimpleNamespace(free=4))
+        full_disk.setattr(buildctx.shutil, "disk_usage", lambda _path: SimpleNamespace(free=2 * size - 1))
         res_wslim = build_job(
             infer=support.Writer(semantic="supported"),
             executor_factory=lambda _u, _p: support.Executor(),
             builds_factory=lambda _r: env.builds,
         ).execute(_val_ctx(env.root, support.validation_settings(), "att-wslim"))
     sum_wslim = read_bound_json(env.root, res_wslim["outputs"]["acceptance.publish_handoff"]["artifact"])
-    assert sum_wslim["items"][0]["status"] == Status.MANUAL_VALIDATION_REQUIRED.value
-    assert sum_wslim["items"][0]["reason"].startswith("not enough free disk space: the accepted workspace has")
+    refused = sum_wslim["items"][0]
+    assert (refused["status"], refused["reason"]) == (
+        Status.STATIC_CHECKED.value, "build_unavailable_static_checks_only")
+    checks = read_bound_json(env.root, refused["validation"])["checks"]
+    assert (checks["build"]["status"], checks["build"]["reason"]) == ("unavailable", (
+        f"not enough free disk space: the accepted workspace has {size} bytes, 2 copies of it are needed together, "
+        f"{2 * size - 1} bytes are free"))
+    assert checks["semantic_review"]["status"] == "analyst_supported"
 
     # Mutating compiler -> IntegrityError
     res_mut = build_job(
@@ -953,3 +962,38 @@ def test_reviewer_task_bounds_accepted_evidence_and_discloses_bounds(
     v_summary = read_bound_json(root, v_pub["artifact"])
     assert v_summary["items"][0]["status"] == Status.BUILD_CHECKED.value
     assert "evidence_relation_bound_reached" in v_summary["items"][0]["gap_ids"]
+
+
+def test_no_workspace_copy_waits_on_disk_for_a_reviewer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A copy is as large as the target's workspace: at most one pair per local worker may exist."""
+    env = _seed_env(tmp_path, monkeypatch, candidate_count=3)
+    context = _val_ctx(env.root, support.validation_settings())
+    copies_during_review: list[Path] = []
+    pairs_during_compile: list[int] = []
+    all_reviewers_waiting = threading.Barrier(3)
+
+    def copies() -> list[Path]:
+        return [path for name in ("baseline", "patched") for path in context.attempt_root.rglob(f"scratch/{name}")]
+
+    class Reviewer(support.Writer):
+        def __call__(self, request, *, timeout_seconds):
+            all_reviewers_waiting.wait(timeout=8)
+            copies_during_review.extend(copies())
+            all_reviewers_waiting.wait(timeout=8)
+            return super().__call__(request, timeout_seconds=timeout_seconds)
+
+    class Compiler(support.Executor):
+        def execute(self, argv, **kwargs):
+            pairs_during_compile.append(len({path.parent for path in copies()}))
+            return super().execute(argv, **kwargs)
+
+    result = build_job(
+        infer=Reviewer(), executor_factory=lambda _u, _p: Compiler(), builds_factory=lambda _r: env.builds,
+        max_workers=3,
+    ).execute(context)
+
+    summary = read_bound_json(env.root, result["outputs"]["acceptance.publish_handoff"]["artifact"])
+    assert [row["status"] for row in summary["items"]] == [Status.BUILD_CHECKED.value] * 3
+    assert copies_during_review == []
+    assert pairs_during_compile == [1] * 6
+    assert copies() == []

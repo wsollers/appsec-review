@@ -13,6 +13,7 @@ integrity rules (accepted pointer, receipt set hash, swift policy) are the ones 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
@@ -25,7 +26,7 @@ from appsec_review.container_runtime.project_images import derived_base_image_id
 from appsec_review.config.windows_msvc import uses_windows_container
 from appsec_review.indexing.build_facts import classify_command
 from appsec_review.review.models import IntegrityError
-from appsec_review.storage import canonical_json, file_sha256
+from appsec_review.storage import DiskRoom, NoDiskRoom, canonical_json, file_sha256
 
 COMPILE_DATABASE_SCHEMA = "appsec-review/protected-compile-commands/1"
 SOURCE_SUFFIXES = {".c": "c", ".cc": "cxx", ".cpp": "cxx", ".cxx": "cxx", ".c++": "cxx"}
@@ -193,12 +194,8 @@ class CopyDoesNotFit(ValueError):
     """The disk of the copy has less free space than the accepted files need."""
 
 
-def workspace_sizes(workspace: Path, manifest: Mapping[str, str], destination: Path) -> dict[str, int]:
-    """The size of each accepted file, sorted by path; refused when ``destination``'s disk cannot take them all.
-
-    Only the manifest's files count, because only they are copied. The accepted build decides how large they
-    are; the free space decides whether a copy is possible.
-    """
+def _accepted_sizes(workspace: Path, manifest: Mapping[str, str]) -> dict[str, int]:
+    """The size of each accepted file, sorted by path; only the manifest's files count, because only they are copied."""
     sizes: dict[str, int] = {}
     for relative in sorted(manifest):
         source = _owned_path(workspace, relative, "accepted workspace manifest")
@@ -206,6 +203,38 @@ def workspace_sizes(workspace: Path, manifest: Mapping[str, str], destination: P
             sizes[relative] = source.stat().st_size
         except OSError as exc:
             raise IntegrityError(f"accepted build workspace file is missing: {relative}") from exc
+    return sizes
+
+
+@contextmanager
+def copy_room(metadata_root: Path, destination: Path, workspace: Path, manifest: Mapping[str, str], *,
+              copies: int = 1, waits: Callable[[Mapping[str, int]], None] | None = None) -> Iterator[Callable[[], None]]:
+    """Room for ``copies`` copies of the accepted files, held until the caller has removed them.
+
+    Waits while the copies of others take the space; refused only when the disk could not take these copies
+    with no other copy on it. Ask for all copies that exist together at once, and call the yielded function when
+    one of them is complete: its bytes are then on the disk and no longer only promised.
+    """
+    size = sum(_accepted_sizes(workspace, manifest).values())
+    room = DiskRoom(metadata_root / "workspace-copies", destination, size * copies, waits=waits)
+    try:
+        room.__enter__()
+    except NoDiskRoom as exc:
+        together = f"{copies} copies of it are needed together, " if copies > 1 else ""
+        raise CopyDoesNotFit(f"not enough free disk space: the accepted workspace has {size} bytes, "
+                             f"{together}{exc.free} bytes are free") from exc
+    try:
+        yield lambda: room.wrote(size)
+    finally:
+        room.__exit__()
+
+
+def workspace_sizes(workspace: Path, manifest: Mapping[str, str], destination: Path) -> dict[str, int]:
+    """The size of each accepted file, sorted by path; refused when ``destination``'s disk cannot take them all.
+
+    The accepted build decides how large they are; the free space decides whether a copy is possible.
+    """
+    sizes = _accepted_sizes(workspace, manifest)
     needed, free = sum(sizes.values()), shutil.disk_usage(destination).free
     if needed > free:
         raise CopyDoesNotFit(f"not enough free disk space: the accepted workspace has {needed} bytes, "

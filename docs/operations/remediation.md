@@ -36,8 +36,13 @@ contract; [strict artifact schemas](../schemas/remediation/README.md) define exa
 
 By default every selected finding is worked on (`max_candidates = "all"`). The shared dispatcher decides how
 many writer and reviewer calls run at once. `steps.assess.workers` of validation limits only the local
-work on a patch: workspace copy, application, compile and sandbox. An item keeps its workspace copy on disk
-while it waits for its reviewer, but gives its worker slot to the next one.
+work on a patch: patch application, workspace copies, compile and sandbox. An item gives its worker slot to
+the next one while it waits for its reviewer. The two workspace copies (baseline and patched) are written only
+for an item that is compiled, after its review, so at most two copies per worker are on disk at a time (up to two
+more while `execute_in_sandbox` replays a proof of concept). An item reserves room for all its copies at once, in the
+same place as [proof-of-concept generation](poc-generation.md), and waits while copies under way hold that room. If
+they would not fit with no other copy present, `checks.build` is `unavailable` with the byte counts, the row ends as
+`static_checked` and the finished review stays. If only the sandbox copies do not fit, only that check is unavailable.
 
 Every selected finding has exactly one terminal row, including work beyond an integer `max_candidates`.
 Findings outside the stream never enter planning, even if a PoC compiled. Rows carry
