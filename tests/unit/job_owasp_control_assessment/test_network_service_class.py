@@ -1,8 +1,9 @@
 """D2/D3/D4 (run 2026-11-16-0005): a raw-socket listener admits the transport-agnostic ASVS chapters.
 
 The smoke-cpp request server is ``target:cli`` plus ``target:network-service``. ASVS admits that class
-for V1, V2, V5, V7 and V16 only (ASVS 5.0 chapter ids; V1.4 holds the memory-safety controls), the
-web-only chapters stay ``not_applicable`` citing the class, and MASVS is a not-applicable ledger line.
+for V1, V2, V5, V7, V8 and V16 (ASVS 5.0 chapter ids; V1.4 holds the memory-safety controls), the
+web-only chapters stay ``not_applicable`` citing the class, the other chapters apply but have no reviewed
+question for such a program, and MASVS is a not-applicable ledger line.
 With no supported source language the admitted rows are ``unsupported_missing_evidence`` naming that
 cause (T-5011/T-5013), never ``cannot_determine``.
 """
@@ -22,7 +23,8 @@ from appsec_review.owasp_workbench import (
 from appsec_review.owasp_workbench import engine
 
 ROOT = Path(__file__).resolve().parents[3]
-ADMITTED = ["V1", "V2", "V5", "V7", "V16"]
+ADMITTED = ["V1", "V2", "V5", "V7", "V8", "V16"]
+WEB_ONLY = {"V3", "V4", "V10", "V17"}
 
 
 @pytest.fixture(scope="module")
@@ -66,20 +68,27 @@ def test_network_service_admits_the_transport_agnostic_chapters_and_names_the_mi
     controls = control_records(catalogs, asvs_level=2, masvs_profile="L2")
     expected_admitted = sum(1 for item in controls if item["family"] == "ASVS" and engine.chapter_of(item["id"]) in ADMITTED)
     by_outcome = Counter(row["outcome"] for row in asvs)
-    # Pinned ASVS 5.0.0 at L2: 253 controls, 81 in the admitted chapters (27+11+9+18+16), 172 web-only.
-    assert by_outcome == {"unsupported_missing_evidence": expected_admitted, "not_applicable": 253 - expected_admitted}
-    assert expected_admitted == 81
+    web_only = sum(engine.chapter_of(row["control_id"]) in WEB_ONLY for row in asvs)
+    # Pinned ASVS 5.0.0 at L2: 253 controls, 88 in the admitted chapters (27+11+9+18+7+16).
+    assert by_outcome == {"unsupported_missing_evidence": 253 - web_only, "not_applicable": web_only}
+    assert expected_admitted == 88 and web_only
     for row in asvs:
         assert row["target_classes"] == ["target:cli", "target:network-service"]
-        assert row["basis_class"] == "target:network-service" and row["admitted_chapters"] == ADMITTED
+        chapter = engine.chapter_of(row["control_id"])
+        # V8 has a chapter set of its own, so that the rows of the other chapters keep their exact content.
+        assert row["basis_class"] == "target:network-service"
+        assert row["admitted_chapters"] == (["V8"] if chapter == "V8" else [item for item in ADMITTED if item != "V8"])
         assert row["rule_version"] == engine.APPLICABILITY_RULE
-        if engine.chapter_of(row["control_id"]) in ADMITTED:
+        if chapter in ADMITTED:
             assert row["outcome"] == "unsupported_missing_evidence"
             assert row["reason"] == "no supported source language for this component"
             assert row["gaps"] and "T-5011/T-5013" in row["gaps"][0]
+        elif chapter not in WEB_ONLY:
+            assert row["outcome"] == "unsupported_missing_evidence" and "web-only" not in row["reason"]
+            assert row["gaps"] == [row["reason"]] and "no reviewed question covers it" in row["reason"]
         else:
             assert row["outcome"] == "not_applicable" and row["gaps"] == []
-            assert "target:network-service admits ASVS only for the transport-agnostic chapters V1, V2, V5, V7, V16" in row["reason"]
+            assert "target:network-service admits ASVS only for the transport-agnostic chapters V1, V2, V5, V7, V8, V16" in row["reason"]
             assert f"{engine.chapter_of(row['control_id'])} is web-only" in row["reason"]
             assert "basis tag:target:cli, tag:target:network-service" in row["reason"]
     assert len(masvs) == 24 and {row["outcome"] for row in masvs} == {"not_applicable"}
@@ -87,7 +96,7 @@ def test_network_service_admits_the_transport_agnostic_chapters_and_names_the_mi
     ledger = {entry["family"]: entry for entry in target_class_ledger([classification], rows)["entries"]}
     assert ledger["ASVS"]["verdict"] == "partially_applicable"
     assert ledger["ASVS"]["basis_class"] == "target:network-service" and ledger["ASVS"]["admitted_chapters"] == ADMITTED
-    assert ledger["ASVS"]["outcomes"] == {"not_applicable": 253 - expected_admitted, "unsupported_missing_evidence": expected_admitted}
+    assert ledger["ASVS"]["outcomes"] == by_outcome
     assert ledger["MASVS"]["verdict"] == "not_applicable" and ledger["MASVS"]["basis_class"] is None
     assert all(entry["citations"] for entry in ledger.values())
     assert partition_work(rows, ROOT)["batches"] == []
@@ -122,11 +131,37 @@ def test_web_api_class_still_admits_every_chapter_and_a_cli_alone_admits_none(ca
                       ("tool", "ASVS"): "not_applicable", ("tool", "MASVS"): "not_applicable"}
 
 
+def _entry_point(source_class, membership=None):
+    return {"kind": "entry_point", "context": {"result": {
+        "source_class": source_class, **({"build_membership": membership} if membership else {})}}}
+
+
+@pytest.mark.parametrize("records, graph, asked", [
+    ([routing("mechanism:networked-listener", "declared")], [], True),
+    ([], [_entry_point("remote")], True),
+    ([], [_entry_point("local")], False),
+    ([], [_entry_point("remote", "not_compiled")], False),
+    ([], [], False),
+])
+def test_a_component_without_a_class_is_asked_only_with_network_evidence(catalogs, records, graph, asked) -> None:
+    [classification] = classify_components([component("part", records, graph_context=graph)])
+    assert classification["target_classes"] == []
+    rows = build_applicability(catalogs, [classification], select_profiles(catalogs, asvs_level=2, masvs_profile="L2"),
+                               assessment_mode="assessment")
+    undetermined = {engine.chapter_of(row["control_id"]) for row in rows if row["outcome"] == "cannot_determine"}
+    assert bool(set(ADMITTED) & undetermined) is not asked
+    assert {"V3", "MASVS-STORAGE-1"} <= undetermined, "nothing shows that these do or do not apply"
+    assert any("receives data over a network" in gap for gap in classification["gaps"]) is asked
+    assert all(row["outcome"] != "not_applicable" for row in rows)
+
+
 def test_class_admission_rule() -> None:
     assert engine.class_admission("ASVS", "V1.4.2", {"target:web-api"}) == (True, "target:web-api", None)
     assert engine.class_admission("ASVS", "V1.4.2", {"target:network-service", "target:cli"}) == (
         True, "target:network-service", engine.FAMILY_PARTIAL_TARGET_CLASSES["ASVS"]["target:network-service"])
     assert engine.class_admission("ASVS", "V6.2.1", {"target:network-service"})[0] is False
+    assert engine.class_admission("ASVS", "V8.3.1", {"target:network-service"}) == (
+        True, "target:network-service", frozenset({"V8"}))
     assert engine.class_admission("ASVS", "V6.2.1", {"target:cli"}) == (False, None, None)
     assert engine.class_admission("MASVS", "MASVS-STORAGE-1", {"target:network-service"}) == (False, None, None)
     assert engine.class_admission("MASVS", "MASVS-STORAGE-1", {"target:mobile"}) == (True, "target:mobile", None)

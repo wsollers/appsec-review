@@ -58,6 +58,17 @@ _SIGN_IN_PREREQUISITES = (
     "Resolve where that credential is verified and whether the result decides what happens next.",
     "Resolve whether the code runs in the client, which its user controls, or in a trusted backend service.",
 )
+_REQUEST_PREREQUISITES = (
+    "Resolve where the message or request comes from and which of its values the sender can choose.",
+    "Resolve how the function knows who the sender is: from the authenticated connection, or from the message.",
+    "Resolve the checks that dominate the change: in this function, in the functions it calls and in its callers.",
+    "Resolve whether the function runs in the trusted service or in the client, which its user controls.",
+)
+_REQUEST_LIMITS = (
+    "A function is recognised by a parameter that says who sent a message, by the names around it and by a call that "
+    "changes something. A handler that gets its sender from a global or a member is not recognised.",
+    "Which rights the operation needs is a decision of the product; only what the source shows about it counts.",
+)
 _LOG_PREREQUISITES = (
     "Resolve what the function writes, to which stream or facility, and which values of the message "
     "are client-controlled.",
@@ -627,6 +638,83 @@ C_PROCEDURE_FIELDS: tuple[Mapping[str, Any], ...] = (
         static_limits=("SQL calls are recognised by client function name, by database method name, or by an object "
                        "or namespace whose name says database. Other wrappers, and statement objects that take "
                        "the text in a constructor, are not recognised.",),
+    ),
+    _procedure(
+        "V8.2.1",
+        "Verify that the application ensures that function-level access is restricted to consumers with explicit "
+        "permissions.",
+        c.REMOTE_REQUEST,
+        invariant="The named function carries out its operation only for a sender who is allowed to use it.",
+        subject_scope="One complete function that carries out an operation for a remote sender.",
+        prerequisites=_REQUEST_PREREQUISITES,
+        questions=(
+            "Is the operation meant for every signed-in sender, or only for some role, state or relation?",
+            "Is that right decided from state the service holds, before the operation has an effect?",
+            "Can a sender reach the operation without that right, for example before sign-in or in another state?",
+        ),
+        support="A check on state the service holds decides whether this sender may use the operation, before any "
+                "effect.",
+        contradiction="A resolved path carries out a restricted operation for a sender whose right to it is not "
+                      "checked.",
+        satisfied=("Cited source shows the check, what it is based on, and that it dominates the operation's effect.",
+                   "The source shows which senders are allowed, or that the operation is open to every sender."),
+        not_satisfied=("Cited source shows that the operation is restricted and that a sender without the right "
+                       "reaches its effect.",
+                       "The callers and called functions that could hold the check are resolved."),
+        static_limits=_REQUEST_LIMITS,
+    ),
+    _procedure(
+        "V8.2.2",
+        "Verify that the application ensures that data-specific access is restricted to consumers with explicit "
+        "permissions to specific data items to mitigate insecure direct object reference (IDOR) and broken object "
+        "level authorization (BOLA).",
+        c.REMOTE_REQUEST,
+        invariant="The named function acts on an object that the sender names only if the sender has a right to that "
+                  "object.",
+        subject_scope="One complete function that acts, for a remote sender, on an object that the sender names by an "
+                      "identifier, handle or index.",
+        prerequisites=_REQUEST_PREREQUISITES,
+        questions=(
+            "Which object does the sender's identifier select, and whose objects can it select?",
+            "Is the object looked up among the sender's own objects, or is its owner or access right compared with "
+            "the sender before it is used?",
+            "Can another sender's object be read, changed, moved or destroyed with a chosen identifier?",
+        ),
+        support="The selected object is tied to the sender by its lookup or by an ownership or access check before "
+                "it is used.",
+        contradiction="A resolved path uses an object that the sender selected without tying it to the sender.",
+        satisfied=("Cited source shows the lookup or check that ties the object to the sender and dominates its use.",
+                   "Every identifier of the message that the function uses is covered."),
+        not_satisfied=("Cited source shows the sender's identifier selecting an object that is used without such a "
+                       "lookup or check.",
+                       "The callers and called functions that could hold the check are resolved, and the object can "
+                       "belong to somebody else."),
+        cannot_verify=("If the lookup is in a function that is not shown, whether it is limited to the sender's own "
+                       "objects is unknown.",),
+        static_limits=_REQUEST_LIMITS,
+    ),
+    _procedure(
+        "V8.3.1",
+        "Verify that the application enforces authorization rules at a trusted service layer and doesn't rely on "
+        "controls that an untrusted consumer could manipulate, such as client-side JavaScript.",
+        c.REMOTE_REQUEST,
+        invariant="The named function does not rely on a value that the sender claims where the service must decide.",
+        subject_scope="One complete function that acts, for a remote sender, on a claimed value such as an amount, a "
+                      "price, a position, an owner or a role.",
+        prerequisites=_REQUEST_PREREQUISITES,
+        questions=(
+            "Which values of the message decide what the sender gets, pays, reaches or may do?",
+            "Does the service compute or check each of them from its own state, or does it take the sender's word?",
+            "Is there a check that exists only in the client that sends the message?",
+        ),
+        support="The service computes or checks the claimed value from its own state before it has an effect.",
+        contradiction="A resolved path lets a value that the sender claims decide a right, a cost or a result without "
+                      "a check by the service.",
+        satisfied=("Cited source shows the service's own check or computation, and that it dominates the effect.",
+                   "Every claimed value that has an effect is covered."),
+        not_satisfied=("Cited source shows the claimed value reaching its effect without a check by the service.",
+                       "The callers and called functions that could hold the check are resolved."),
+        static_limits=_REQUEST_LIMITS,
     ),
 )
 
