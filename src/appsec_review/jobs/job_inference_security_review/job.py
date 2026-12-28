@@ -22,6 +22,7 @@ from appsec_review.interchange import GapCode, bounded_gap_messages, producer_ga
 from collections import defaultdict
 from dataclasses import dataclass, replace
 import json
+import math
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -964,6 +965,12 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         )
 
     def shared_package_assembly(unit: UnitContext) -> _SharedPackageAssembly:
+        # Both lanes need the same set and run in separate processes. The first one builds it; the other waits here and
+        # then finds the stamp. The kernel drops the lock when the builder dies, and the waiting lane builds the set.
+        with bounded_file_lock(job_data(unit) / "package-assembly" / "build.lock", math.inf):
+            return build_or_load_package_assembly(unit)
+
+    def build_or_load_package_assembly(unit: UnitContext) -> _SharedPackageAssembly:
         settings = _settings(unit)
         accept_out = unit.output("scope.accept_manifest")
         triage_ref = unit.output("triage.lead_severity")["artifact"]
@@ -1029,8 +1036,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         if stamped is not None:
             assembly, manifest_path, manifest_sha = stamped
         else:
-            # Heavy read-only package computation runs outside assembly.lock so assemble_lead_packages
-            # and assemble_hunt_packages execute concurrently; assembly.lock guards only disk commit.
+            # build.lock is held here (one build for both lanes); assembly.lock guards only the stamp and the disk commit.
             core = open_worker_core(
                 unit.job.run_root,
                 manifest_sha256=accept_out["manifest_sha256"],

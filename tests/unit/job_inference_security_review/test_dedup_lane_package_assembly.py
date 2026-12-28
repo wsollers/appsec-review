@@ -5,9 +5,11 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import shutil
+import signal
 import threading
 import time
 from types import SimpleNamespace
@@ -426,6 +428,86 @@ def test_concurrent_two_thread_lane_package_assembly_eliminates_race_and_runs_on
     assert all(p["lane"] == "hunt" for p in hunt_doc["packages"]) and hunt_doc["packages"]
     assert set(lead_out["gaps"]).isdisjoint(hunt_out["gaps"])
     assert max(Counter(list(lead_out["gaps"]) + list(hunt_out["gaps"])).values()) == 1
+
+
+def test_waiting_lane_builds_the_packages_when_the_building_lane_fails(
+    _pre_assembly_template, tmp_path: Path, monkeypatch
+) -> None:
+    job, job_ctx, _settings, outputs = _clone_case(_pre_assembly_template, tmp_path, attempt_id="attempt_0005")
+    building, other_lane_started, calls = threading.Event(), threading.Event(), []
+
+    def first_build_fails(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            building.set()
+            assert other_lane_started.wait(timeout=5.0)
+            raise RuntimeError("simulated failure of the building lane")
+        return real_assemble_packages(*args, **kwargs)
+
+    monkeypatch.setattr(job_mod, "assemble_packages", first_build_fails)
+
+    def waiting_lane() -> dict[str, Any]:
+        assert building.wait(timeout=5.0)
+        other_lane_started.set()
+        return _run_unit(job, job_ctx, "packages.assemble_hunt_packages", dict(outputs))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        lead = pool.submit(_run_unit, job, job_ctx, "packages.assemble_lead_packages", dict(outputs))
+        hunt = pool.submit(waiting_lane)
+        with pytest.raises(RuntimeError, match="simulated failure of the building lane"):
+            lead.result(timeout=9.0)
+        assert hunt.result(timeout=9.0)["package_count"] >= 1
+    assert len(calls) == 2
+
+
+def test_waiting_lane_builds_the_packages_when_the_building_process_is_killed(
+    _pre_assembly_template, tmp_path: Path, monkeypatch
+) -> None:
+    """The builder's lookup processes are stopped here, so that they outlive it: the lock must not stay with them."""
+    job, job_ctx, _settings, outputs = _clone_case(_pre_assembly_template, tmp_path, attempt_id="attempt_0006")
+    this_process, report = os.getpid(), tmp_path / "lookup-processes.json"
+
+    def assemble(*args, behavior_core, **kwargs):
+        if os.getpid() == this_process:
+            return real_assemble_packages(*args, behavior_core=behavior_core, **kwargs)
+        behavior_core.find(kind="symbol", limit=1)
+        pids = [behavior_core.lookups._helper.pid, *(worker.pid for worker in behavior_core.lookups._workers)]
+        atomic_json(report, pids)
+        time.sleep(60)
+
+    def open_files(pid: int) -> set[str]:
+        return {os.readlink(link) for link in Path(f"/proc/{pid}/fd").iterdir()}
+
+    monkeypatch.setattr(job_mod, "assemble_packages", assemble)
+    builder = multiprocessing.get_context("fork").Process(
+        target=_run_unit, args=(job, job_ctx, "packages.assemble_lead_packages", dict(outputs)))
+    builder.start()
+    pool = ThreadPoolExecutor(max_workers=1)
+    lookup_processes: list[int] = []
+    try:
+        deadline = time.monotonic() + 8
+        while not report.is_file():
+            assert builder.is_alive() and time.monotonic() < deadline
+            time.sleep(0.01)
+        lookup_processes = json.loads(report.read_text(encoding="utf-8"))
+        assert len(lookup_processes) == 2
+        [lock] = job_ctx.run_root.rglob("build.lock")
+        assert str(lock) in open_files(builder.pid)
+        for pid in lookup_processes:
+            os.kill(pid, signal.SIGSTOP)
+        hunt = pool.submit(_run_unit, job, job_ctx, "packages.assemble_hunt_packages", dict(outputs))
+        time.sleep(0.3)
+        assert not hunt.done()
+        os.kill(builder.pid, signal.SIGKILL)
+        assert hunt.result(timeout=5.0)["package_count"] >= 1
+        assert not any(str(lock) in open_files(pid) for pid in lookup_processes)
+    finally:
+        builder.kill()
+        builder.join()
+        for pid in reversed(lookup_processes):
+            os.kill(pid, signal.SIGKILL)
+        pool.shutdown()
+    assert _run_unit(job, job_ctx, "packages.assemble_lead_packages", dict(outputs))["package_count"] >= 1
 
 
 def test_cross_instance_stamp_reuses_published_assembly_across_subprocesses(
