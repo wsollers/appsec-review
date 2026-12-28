@@ -492,6 +492,9 @@ def _c_sites(rule: Procedure, evidence: Mapping[str, Any], ref: Mapping[str, Any
         if (rule.recognizer == c_subjects.SESSION_STATE
                 and session_code.CONTROL_PHASE[rule.control] not in item.session_phases):
             continue
+        if (rule.recognizer == c_subjects.SIGN_IN
+                and not session_code.SIGN_IN_PHASES[rule.control] & item.sign_in_phases):
+            continue
         pieces = original_lines[item.first - 1:item.last]
         site_locator = {"kind": "source", "path": path, "file_sha256": sha,
                         "source_custody": locator.get("source_custody"),
@@ -640,6 +643,10 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
             action = session_code.PHASE_LABELS[session_code.CONTROL_PHASE[rule.control]]
             gaps.append(f"no accepted source function or type was recognised as {action} an authenticated session; "
                         "the control is not assessed and nothing is concluded about it")
+        elif rule.recognizer == c_subjects.SIGN_IN:
+            gaps.append("no accepted source function was recognised as "
+                        f"{session_code.SIGN_IN_LABELS[rule.control]}; the control is not assessed and nothing is "
+                        "concluded about it")
     elif len(rules) > 1:
         found = {item.language for item in site_rules.values()}
         gaps.extend(f"no resolving {language} subject/evidence for this bounded procedure"
