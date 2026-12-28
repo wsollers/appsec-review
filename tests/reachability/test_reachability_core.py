@@ -175,7 +175,12 @@ def test_input_goes_back_only_to_callers_that_may_run(tmp_path):
     {"functions": [Function("handler", "Plugin::handler", "handler.cpp", 1, 9, True, True)]}, {"gaps": [Gap("callers_not_recorded", "handler")]},
     {"gaps": [Gap("caller_files_missing", name="handler")]}, {"gaps": [Gap("callers_not_recorded", path="handler.cpp")]},
     {"gaps": [Gap("calls_cut_by_limit", "main")]}, {"gaps": [Gap("producer_gap")]}, {"complete": False},
-    {"unresolved": [Unresolved("main", "it->handler", "m.cpp", 4, "template")]}], ids=lambda options: next(iter(options)))
+    {"unresolved": [Unresolved("main", "it->handler", "m.cpp", 4, "template")]},
+    {"unresolved": [Unresolved("main", "(*hook)()", "m.cpp", 4, "pointer")], "edges": [("main", "handler", "address_taken")]},
+    {"unresolved": [Unresolved("main", "it->handler", "m.cpp", 4, "virtual")],
+     "functions": [Function("handler", "Plugin::handler", "handler.cpp", 1, 9, True, True)]},
+    {"functions": [Function("atexit", "atexit", "/usr/include/stdlib.h", 1, 1, False, False)],
+     "edges": [("main", "atexit"), ("main", "handler", "callback")]}], ids=lambda options: "+".join(options))
 def test_input_still_goes_back_to_a_caller_that_something_may_start(tmp_path, options):
     edges = [("reader", "copy"), ("handler", "copy"), ("handler", "below"), *options.pop("edges", ())]
     roots = [MAIN, READER, COPY, *options.pop("roots", ())]
