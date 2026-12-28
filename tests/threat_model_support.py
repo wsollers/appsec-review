@@ -60,6 +60,7 @@ class FakeEvidenceView:
         self._builds: tuple[CapturedBuild, ...] = ()
         self._projects: tuple[BuildProject, ...] = ()
         self._texts: dict[tuple[str, str], str] = {}
+        self._native: dict[str, tuple[Any, ...] | None] = {}
         self.queries: list[tuple[Any, ...]] = []
 
     def add(self, *records: EvidenceRecord) -> "FakeEvidenceView":
@@ -89,6 +90,13 @@ class FakeEvidenceView:
             self._artifacts.setdefault(key, []).append(item)
             self._status.setdefault(key, InputStatus(InputState.READ, item.publication.sha256, "complete"))
         return self
+
+    def set_native_results(self, entity_id: str, *results: Any) -> "FakeEvidenceView":
+        self._native[entity_id] = results
+        return self
+
+    def native_results(self, record: EvidenceRecord) -> tuple[Any, ...] | None:
+        return self._native.get(record.entity_id)
 
     def set_status(self, producer: str, output_kind: str, state: InputState, *, coverage: str | None = None,
                    upstream_gap_count: int = 0) -> "FakeEvidenceView":

@@ -7,15 +7,15 @@ from dataclasses import replace
 from appsec_review.interchange import GapCode
 from appsec_review.threat_model.assemble import Assembly
 from appsec_review.threat_model.contract import (
-    AssetKind, AssetSensitivity, Basis, ControlAssessmentState, ElementKind, Fact, FactKind, Interaction, Limits,
+    Asset, AssetKind, AssetSensitivity, Basis, ControlAssessmentState, ElementKind, Fact, FactKind, Interaction, Limits,
     Mitigation, MitigationState, Origin,
-    ThreatState, canonical, cite, element_id,
+    ThreatPriority, ThreatState, canonical, cite, element_id,
 )
 from appsec_review.threat_model.documents import build_documents, plain
 from appsec_review.threat_model.pieces import assign_pieces, link_piece_threats
 from appsec_review.threat_model.lanes.interactions import interactions
 from appsec_review.threat_model.lanes.declarations import extract_declarations
-from appsec_review.threat_model.threats import bind_boundary_controls, enumerate_threats
+from appsec_review.threat_model.threats import _SECRET_TEMPLATES, bind_boundary_controls, enumerate_threats
 from appsec_review.threat_model.validate import resolve_citations, validate_documents
 from tests.test_threat_model_assembly import LIMITS, built, hint_fact, process, reference, site
 from tests.threat_model_support import FakeEvidenceView, record, span
@@ -147,7 +147,59 @@ def test_a_program_with_very_many_assets_does_not_repeat_them_all_in_each_threat
 
     listed = [threat for threat in threats if program in threat.element_ids]
     assert listed and all(len(threat.asset_ids) == 100 and key.id in threat.asset_ids for threat in listed)
-    assert all("100 most sensitive of the 151 assets" in str(threat.impact_summary) for threat in listed)
+    assert all("lists 100 of the 151 assets held there" in str(threat.impact_summary) for threat in listed)
+
+
+def _with_key(assembly: Assembly, path: str) -> Assembly:
+    """The assembly with a signing key at ``path``, held by its program."""
+    (program,) = [e.id for e in assembly.elements if e.kind is ElementKind.PROCESS]
+    found = cite(record("job_evidence_collection", "static_tool_observations", "tool_observation", "ent:key",
+                        at=span(path, 1)), Basis.OBSERVED_SYNTAX, "declarations.fixture")
+    key = Asset(element_id("asset", {"n": "key"}), "Signing key", (program,), Basis.OBSERVED_SYNTAX, (found,),
+                AssetKind.CREDENTIAL_SECRET, AssetSensitivity.RESTRICTED_SECRET)
+    return replace(assembly, assets=(key,))
+
+
+def _raised_by(assembly: Assembly, path: str) -> set[str]:
+    """Templates of the threats whose priority changes when the program holds a key at ``path``."""
+    before = {t.id: t.priority for t in enumerate_threats(replace(assembly, assets=()), reference(), LIMITS)[0]}
+    after = enumerate_threats(_with_key(assembly, path), reference(), LIMITS)[0]
+    return {str(threat.template_id) for threat in after if threat.priority is not before[threat.id]}
+
+
+def test_a_secret_raises_only_threats_about_secrets_and_threats_in_its_own_file() -> None:
+    assembly = _assembly()
+    by_flow = {flow.id: flow.interaction for flow in assembly.flows}
+    receive = {str(threat.template_id) for threat in enumerate_threats(assembly, reference(), LIMITS)[0]
+               if threat.flow_ids and by_flow[threat.flow_ids[0]] is Interaction.NETWORK_RECEIVE}
+
+    assert _raised_by(assembly, "server/keys.c") == {"argument-secret-exposure"}
+    assert _raised_by(assembly, "server/net.c") == {"argument-secret-exposure", *receive}
+    assert _raised_by(assembly, "server\\net.c") == _raised_by(assembly, "server/net.c")
+
+
+def test_a_file_beyond_the_listed_evidence_still_ties_a_secret_to_a_flow() -> None:
+    limits = Limits(max_evidence_refs_per_element=1)
+    assembly = built(process("server"), site(Interaction.NETWORK_RECEIVE, "server/a.c", 1),
+                     site(Interaction.NETWORK_RECEIVE, "server/b.c", 2), limits=limits)
+    (flow,) = assembly.flows
+    assert len(flow.evidence) == 1 and assembly.evidence_files[flow.id] == ("server/a.c", "server/b.c")
+
+    assert _raised_by(assembly, "server/a.c") == _raised_by(assembly, "server/b.c") != set()
+
+
+def test_threats_on_a_secret_read_stay_at_the_top() -> None:
+    assembly = built(process("server"), site(Interaction.SECRET_READ, "server/keys.c", 5),
+                     site(Interaction.NETWORK_RECEIVE, "server/net.c", 40))
+    reads = {flow.id for flow in assembly.flows if flow.interaction is Interaction.SECRET_READ}
+    threats, _ = enumerate_threats(assembly, reference(), LIMITS)
+
+    top = {threat.id for threat in threats if threat.priority is ThreatPriority.PRIORITY_1_IMMEDIATE}
+    assert top == {threat.id for threat in threats if reads & set(threat.flow_ids)} != set()
+
+
+def test_the_templates_about_secrets_are_in_the_catalog() -> None:
+    assert _SECRET_TEMPLATES <= {template.template_id for template in (*reference().templates, *reference().element_templates)}
 
 
 def _mitigation_fact(

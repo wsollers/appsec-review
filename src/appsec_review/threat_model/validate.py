@@ -290,7 +290,7 @@ def resolve_citations(assembly: Assembly, threats: Sequence[Threat], resolves: C
     return (Assembly(
         elements, flows, tuple(boundaries), entry_points, actors,
         tuple(unknowns[identity] for identity in sorted(unknowns)), assembly.gaps,
-        assets, roles, assumptions, pieces, assembly.supplied_documents,
+        assets, roles, assumptions, pieces, assembly.supplied_documents, assembly.evidence_files,
     ), remaining, tuple(gaps))
 
 

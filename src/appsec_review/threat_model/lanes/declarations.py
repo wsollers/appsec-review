@@ -21,6 +21,7 @@ from dataclasses import dataclass
 import re
 from typing import Any, Callable, Mapping, Sequence
 
+from appsec_review.generic_key_hits import GENERIC_KEY_RULE, ORDINARY_CODE_REASON, KeyHit, key_hit
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.tag_subjects import subject_components
 from appsec_review.threat_model import view as views
@@ -1101,7 +1102,12 @@ def _extract_static_observations(
     *,
     source_name: str = "static_tool_observations",
     basis: Basis = Basis.OBSERVED_SYNTAX,
+    key_hits: Callable[[EvidenceRecord, str | None], KeyHit] = lambda _record, _path: KeyHit.LITERAL,
 ) -> None:
+    """Secret material and control gaps from scanner results.
+
+    ``key_hits`` says what a ``generic-api-key`` hit shows; one that shows an ordinary code name is no secret material.
+    """
     for rec in records:
         if _is_gap_entity(rec):
             continue
@@ -1127,7 +1133,7 @@ def _extract_static_observations(
         is_secret = any(w in combined for w in ("secret", "credential", "api_key", "apikey", "private_key",
                                                 "hardcoded_password", "token_leak", "gitleaks", "trufflehog",
                                                 "cwe-798"))
-        if is_secret:
+        if is_secret and (rule_id != GENERIC_KEY_RULE or key_hits(rec, path) is not KeyHit.ORDINARY_CODE):
             out.append(_PendingFact(
                 kind=FactKind.ASSET_HINT,
                 native_identity=["static_secret_asset", *id_prefix, owner_key, rule_id, locator_key],
@@ -1145,9 +1151,8 @@ def _extract_static_observations(
                     "rule_id": rule_id,
                 },
             ))
-            stride_hints: tuple[str, ...] = (Stride.INFORMATION_DISCLOSURE.value, Stride.SPOOFING.value)
-        else:
-            stride_hints = _normalize_strides(payload.get("stride_hints"), combined)
+        stride_hints = ((Stride.INFORMATION_DISCLOSURE.value, Stride.SPOOFING.value) if is_secret
+                        else _normalize_strides(payload.get("stride_hints"), combined))
 
         out.append(_PendingFact(
             kind=FactKind.MITIGATION_HINT,
@@ -1594,6 +1599,13 @@ def extract_declarations(
                   lambda records, out: _extract_ci_records((), records, out))
 
     # 6. Static & semantic SAST tool observations
+    key_counts: Counter[KeyHit] = Counter()
+
+    def key_hits(record: EvidenceRecord, path: str | None) -> KeyHit:
+        found = key_hit(path, view.native_results(record))
+        key_counts[found] += 1
+        return found
+
     for source, kinds, name, basis in (
             (STATIC_OBS_INPUT, ("tool_observation", "observation", "static_observation", "finding"),
              "static_tool_observations", Basis.OBSERVED_SYNTAX),
@@ -1601,7 +1613,19 @@ def extract_declarations(
             (CLANG_STATIC_OBS_INPUT, ("tool_observation",), "clang_static_observations", Basis.VERIFIED_SEMANTIC),
             (INFER_OBS_INPUT, ("tool_observation",), "infer_observations", Basis.VERIFIED_SEMANTIC)):
         read_entities(source, kinds, lambda records, out, name=name, basis=basis: _extract_static_observations(
-            records, out, source_name=name, basis=basis))
+            records, out, source_name=name, basis=basis, key_hits=key_hits))
+    if key_counts[KeyHit.ORDINARY_CODE]:
+        gaps.append(producer_gap(
+            GapCode.PRODUCER_REPORTED_GAP,
+            f"{key_counts[KeyHit.ORDINARY_CODE]} of {key_counts.total()} {GENERIC_KEY_RULE} hits are not counted as "
+            f"secret material: {ORDINARY_CODE_REASON}; the scanner findings themselves are kept",
+            unit_id=unit_id, scope_id="declarations.generic_key.ordinary_code"))
+    if key_counts[KeyHit.UNCHECKED]:
+        gaps.append(producer_gap(
+            GapCode.INPUT_UNAVAILABLE,
+            f"{key_counts[KeyHit.UNCHECKED]} {GENERIC_KEY_RULE} hits in program source are counted as secret material "
+            "without a check for ordinary code, because the scanner's own result could not be read",
+            unit_id=unit_id, scope_id="declarations.generic_key.unchecked"))
 
     # 7. OWASP workbench shards & control gaps (when declared on the view; omitted in midstream pre-OWASP DFD runs)
     declared_view_inputs = getattr(view, "_inputs", None)

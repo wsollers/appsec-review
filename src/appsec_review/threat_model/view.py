@@ -108,6 +108,9 @@ class EvidenceView(Protocol):
     def owasp_batches(self, family: str, *, batch: int) -> Iterator[tuple[EvidenceRecord, ...]]:
         """Every record of the family, at most ``batch`` at a time; nothing is left out."""
 
+    def native_results(self, record: EvidenceRecord) -> tuple[Any, ...] | None:
+        """The scanner's own results behind an observation; ``None`` when one of them cannot be read."""
+
     def artifacts(self, producer: str, output_kind: str, *, limit: int) -> Page:
         """Artifact-level records published by one producer output, in entity-id order."""
 

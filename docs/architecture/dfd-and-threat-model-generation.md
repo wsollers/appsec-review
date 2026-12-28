@@ -481,6 +481,11 @@ How elements are established:
   gives, a program that lists the asset's file or the other half of its module, or the only program
   its build, source root or component can mean. Otherwise it is empty, the asset raises no threat's
   priority, and a `location_unresolved` gap (`assembly.assets_without_holder`) counts such assets.
+  A `generic-api-key` hit is an asset only when its value is literal: a hit whose own retained scanner
+  result shows a name without quotes in program source (an identifier, enum constant or macro) is not.
+  Values in configuration, shell and unknown files stay, quoted or not. The scanner finding is kept and
+  the gap `declarations.generic_key.ordinary_code` counts what was set aside
+  ([`generic_key_hits.py`](../../src/appsec_review/generic_key_hits.py), shared with the inference review).
 - `actors[]`: one per external entity, with the attacker-position candidates the crosswalk gives
   for its crossings.
 - `entry_points[]`: `{id, process, interaction, source_class, enclosing_symbol, basis,
@@ -495,6 +500,10 @@ How elements are established:
   citation does not resolve, the assessment loses credit rather than keeping a surviving half
   of the proof. The threat-level mitigation summarizes the scoped assessments; no assessment
   status is a job status or a finding. Historical `/1` artifacts contain no such decisions.
+  The sensitivity of an asset raises the priority of a threat only when the threat is tied to it: a
+  secret and a threat about secrets (a secret read, an authentication check, a secret in arguments or
+  the environment), an asset with evidence in a file of the threat's flow, or an asset in the data
+  store the threat is about. Other assets of the program are listed after those and change nothing.
 - `obligations[]`: what a reviewer would need to establish to answer a threat's question, in the
   form the review protocol's proof obligations use.
 - `supplied_documents[]`: ids of any target-supplied `dfd` or `threat_model` records, listed for

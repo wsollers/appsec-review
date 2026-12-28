@@ -384,6 +384,8 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
    batch sizes here, and `max_declaration_records` limits only the facts kept. A component is said
    to satisfy its applicable controls only when every applicable result was assessed and satisfied;
    when none was assessed, the assumption says so and stays `unverified`.
+   A `generic-api-key` hit counts as secret material unless its retained scanner result shows a name
+   without quotes in program source; the finding itself is kept.
 4. Each lane reports only its own unavailable/partial inputs, truncations, empty result, and
    provenance/location gaps. Write immutable working references for later assembly.
 
@@ -404,8 +406,10 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
    complete DFD. At `max_assets`, secrets and what the programs and stores of the model hold
    stay before application data named after a class or module. An asset or assumption that no
    evidence ties to an element names none; a gap counts these. The same asset seen twice (name, kind and
-   holder, or file when the holder is unknown) is one record. A threat lists at most the 100 most
-   sensitive assets of its elements and says how many they hold. `max_assets` (5000) can be
+   holder, or file when the holder is unknown) is one record. A threat lists at most 100
+   assets of its elements, those it is tied to first and then the most sensitive, and says how many they
+   hold. Only the tied ones count for its priority: secrets for a threat about secrets, otherwise assets
+   with evidence in a file of the threat's flow or in the data store it is about. `max_assets` (5000) can be
    raised for a large target: 5,000 assets add about 5 MB to the documents, and an existing run accepts
    the new value and runs this job again.
 4. In `assembly.pieces`, partition the assembled model into bounded functional subsystem pieces
@@ -508,9 +512,9 @@ repair upstream coverage. **Nonretryable does not mean advisory.** See
 
 | Code | Scope and walk meaning |
 | --- | --- |
-| `input_unavailable` | Absent or disabled optional producer, or unregistered deployment inventory ([T-108](../TODO.md)) when `require_deployment_inventory = true`. |
+| `input_unavailable` | Absent or disabled optional producer, or unregistered deployment inventory ([T-108](../TODO.md)) when `require_deployment_inventory = true`. Also: `generic-api-key` hits whose scanner result could not be read, kept as secret material (`declarations.generic_key.unchecked`). |
 | `output_missing` | Declared producer `Artifact` published no material. |
-| `producer_reported_gap` | Upstream `Artifact` completed with partial coverage; readable, not complete. |
+| `producer_reported_gap` | Upstream `Artifact` completed with partial coverage; readable, not complete. Also: `generic-api-key` hits set aside as ordinary code (`declarations.generic_key.ordinary_code`). |
 | `truncated` | With the number left out where it is known: named query, element/role/assumption/piece/threat/bundle bound, SVG/render node-edge limit, or `.tm7` export cap. |
 | `empty_result` | Fact lane read inputs but established no facts, or a published input gave zero records. |
 | `provenance_unavailable` | Structure names/paths were redacted or truncated by the index; affected processes are identified by record instead of name. Also: the files a captured build compiled could not be established. |

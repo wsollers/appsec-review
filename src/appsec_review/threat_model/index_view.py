@@ -54,6 +54,7 @@ import sqlite3
 from types import MappingProxyType
 from typing import Any, Iterable, Iterator, Mapping
 
+from appsec_review.generic_key_hits import native_results
 from appsec_review.indexing.inventory import compile_glob
 from appsec_review.indexing.matrix import canonical_language
 from appsec_review.indexing.store import accepted_handoff_outline, handoff_manifests, open_shard
@@ -63,7 +64,9 @@ from appsec_review.runtime.selection import resolved_job_is_enabled
 from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import observed_digest, validation_scope
-from appsec_review.threat_model.contract import EvidenceRecord, EvidenceRef, InputState, Publication, SourceSpan
+from appsec_review.threat_model.contract import (
+    EvidenceRecord, EvidenceRef, InputState, Publication, SourceSpan, canonical,
+)
 from appsec_review.threat_model.msbuild_projects import read_build_projects
 from appsec_review.threat_model.view import (
     BuildProject, CallArgument, CapturedBuild, CapturedText, InputStatus, Page,
@@ -384,6 +387,7 @@ class IndexEvidenceView:
         self._producers: dict[str, _Producer | None] = {}
         self._control_rows_cache: tuple[str, list[Any]] | None = None
         self._disabled_jobs: frozenset[str] | None = None
+        self._native_report: dict[str, Any] = {}
         self._resolved_config_sha256 = resolved_config_sha256
 
     # -- admission -------------------------------------------------------------------------------
@@ -869,6 +873,10 @@ class IndexEvidenceView:
             normalized_gaps.append(entry)
         payload["gaps"] = normalized_gaps
         return payload
+
+    def native_results(self, record: EvidenceRecord) -> tuple[Any, ...] | None:
+        # Records are frozen; the metadata parser takes plain JSON.
+        return native_results(self.run_root, json.loads(canonical(record.payload)), self._native_report)
 
     def artifacts(self, producer: str, output_kind: str, *, limit: int) -> Page:
         """Artifact-level JSON records owned by ``(producer, output_kind)`` in ``entity_id`` order."""
