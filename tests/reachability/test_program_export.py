@@ -157,6 +157,25 @@ def test_what_the_database_says_about_a_declaration_is_said_about_the_function_w
     assert ("callers_not_recorded", "src/main.cpp", "Item::set(Mode const)") in case.gaps()
 
 
+def test_a_body_may_be_the_one_of_a_declaration_with_callers_that_was_not_joined(tmp_path):
+    names = {"Box<int>::put(int)": 1, "Box<Mode>::put(Mode)": 1, "Box<int>::put(int, int)": 2, "Box<int>::take(int)": 1, "Bag::put(int)": 1,
+             "Item::operator<<(int)": 1, "Item::operator()<int>(int)": 1, "Item::operator<(int)": 1, "lone(int)": 1, "handler(int)": 1}
+    keys = {name: f"k2|src/box.cpp:{10 * at}:3:{name}" for at, name in enumerate(names, 1)}
+    declared = {"Box<Kind>::put(Kind)": 1, "Item::operator<<(Kind)": 1, "Item::operator()<Kind>(Kind)": 1, "lone(Kind)": 1, "handler(Kind)": 1,
+                "Bag::put(Kind, int)": 2}
+    rows = [[f"k2|{name}", name.rpartition("(")[0], "src/box.h", 1, 1, "false", "false", "function", "true", name] for name in declared]
+    called = [name for name in declared if not name.startswith(("lone", "handler"))]
+    case = Case(tmp_path,
+                functions__functions=[function(MAIN), *([key, name.rpartition("(")[0], *function(key)[2:]] for name, key in keys.items()), *rows],
+                shapes__shapes=[[key, names[name], "false", ""] for name, key in keys.items()]
+                + [[f"k2|{name}", number, "false", ""] for name, number in declared.items()],
+                roots__roots=[[MAIN, "main", "src/main.cpp", 1], ["k2|handler(Kind)", "address_in_global_data", "src/main.cpp", 2]],
+                calls__calls=[call(MAIN, f"k2|{name}") for name in called] + [call(MAIN, keys["Box<int>::put(int)"], line=8)])
+    assert case.export()["source_files"]["functions_with_a_declaration_not_joined"] == 5
+    assert case.gaps() == {("callers_not_recorded", "", name) for name in (
+        "Box<int>::put(int)", "Box<Mode>::put(Mode)", "Item::operator<<(int)", "Item::operator()<int>(int)", "handler(int)")}
+
+
 def test_nothing_is_ruled_out_if_the_results_do_not_say_which_functions_the_database_has_twice(tmp_path):
     case = Case(tmp_path)
     (case.results / "functions.same_function.csv").unlink()

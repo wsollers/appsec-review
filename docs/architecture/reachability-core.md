@@ -334,7 +334,9 @@ file that only sees the declaration go to the other. The body then looks as if n
 one if they have the same qualified name, template arguments, parameter types (without the `const` or `volatile` of the
 parameter itself, which C++ ignores), qualifiers and kind of linkage, and only one key with this text has a body. Static functions
 outside a class and everything in an unnamed namespace stay as they are, because each file has its own. If several bodies fit, or
-the complete mangled names differ, nothing is joined. A virtual call of one of the two may run what overrides the other. `left_out.declarations_of_functions_with_a_body` counts the pairs. Results of a query pack without this table still convert,
+the complete mangled names differ, nothing is joined. Then the calls stay with the declaration, so `export` gives
+`callers_not_recorded` to every function with a body that has the plain name (without template arguments) and the number of parameters of such
+a declaration with callers (`functions_with_a_declaration_not_joined` in the manifest). A virtual call of one of the two may run what overrides the other. `left_out.declarations_of_functions_with_a_body` counts the pairs. Results of a query pack without this table still convert,
 but the export isn't `complete`, so nothing is ruled out.
 
 **What a virtual call can run.** The rows of a virtual call are the function that it names, unless that is pure virtual, and every

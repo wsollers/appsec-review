@@ -100,6 +100,10 @@ class _Tables:
         self.unconstructed: dict[str, str] = {}     # overrides for a library, of a class without a known constructor
         # Constructors, destructors and assignments, and what each calls, unless it calls something else than such functions.
         self.trivial: dict[str, set[str]] = {}
+        # Plain name and number of parameters of the functions that the database only has a declaration of.
+        self.declarations: dict[str, tuple[str, int]] = {}
+        self.bodies: dict[str, list[tuple[int, str]]] = {}      # number of parameters and key, by plain name
+        self.used: set[str] = set()                 # the declarations that something calls or names
 
     def rows(self, query: str, result_set: str) -> Iterator[dict[str, str]]:
         """The rows of a table. What one says about a declaration, it says about the function with the body."""
@@ -121,6 +125,10 @@ class _Tables:
         for row in self._read_rows(result_set, result_set):
             if row["function_key"] not in self.same:
                 yield row
+
+    def use(self, key: str) -> None:
+        if key in self.declarations:
+            self.used.add(key)
 
     def write(self, stream: TextIO, table: str, *row: Any) -> None:
         stream.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
@@ -318,6 +326,17 @@ def _special_member(name: str) -> bool:
     return last.startswith("~") or re.search(rf"\b{re.escape(last)}(<.*>)?::{re.escape(last)}$", name) is not None
 
 
+def _plain_name(name: str) -> str:
+    """A qualified name without template arguments, because one type can be written in several ways."""
+    if parts := split_name(name)[0]:
+        return "::".join(parts)
+    scope, operator, symbol = name.rpartition("operator")
+    if not operator:
+        return name
+    found = re.match(r"\s*(<=>|<<=|<<|<=|<|[^\w\s<]+|[\w: ]+)", symbol)
+    return "::".join((*split_name(scope.removesuffix("::"))[0], f"operator{found[1].strip() if found else symbol}"))
+
+
 def _program_roots(tables: _Tables) -> list[tuple[str, str, str, int]]:
     rows = []
     for row in tables.rows("roots", "roots"):
@@ -382,6 +401,9 @@ def _functions(tables: _Tables, has_shapes: bool) -> None:
                     tables.linked.setdefault(short, set()).add(key)
                 if _special_member(row["name"]):
                     tables.trivial[key] = set()
+                tables.bodies.setdefault(_plain_name(row["name"]), []).append((parameters, key))
+            elif row["kind"] != "shared_code":
+                tables.declarations[key] = _plain_name(row["name"]), parameters
             tables.write(stream, "functions", key, row["name"], row["path"], int(row["start_line"] or 0),
                          int(row["end_line"] or 0), has_body, row["is_virtual"] == "true", parameters, variadic, signature,
                          row["kind"] == "compiler_generated", *(_column_and_full_name(tables, row) if has_body else ()))
@@ -397,6 +419,7 @@ def _column_and_full_name(tables: _Tables, row: dict[str, str]) -> tuple[int | N
 def _roots(tables: _Tables, roots: list[tuple[str, str, str, int]], exports: list[tuple[str, Export]]) -> None:
     with tables.open("roots") as stream:
         for row in roots:
+            tables.use(row[0])
             tables.write(stream, "roots", *row)
         for known, named in exports:
             keys = {known} if known else _exported(tables, named)
@@ -404,6 +427,7 @@ def _roots(tables: _Tables, roots: list[tuple[str, str, str, int]], exports: lis
                 tables.left_out["exports_without_a_function"] += 1
             for key in sorted(keys):
                 tables.program_roots.add(key)
+                tables.use(key)
                 tables.write(stream, "roots", key, "export", named.path, named.line)
 
 
@@ -447,6 +471,7 @@ def _calls(tables: _Tables, pointers: bool, has_shapes: bool) -> None:
                 elif kind == "shared_code":
                     tables.shared.setdefault(callee, []).append(caller)
                 if callee:
+                    tables.use(callee)
                     tables.write(stream, "calls", caller, callee, kind, row["path"], line, row["text"])
                     continue
                 arguments, absent = -1, ""
@@ -462,6 +487,7 @@ def _calls(tables: _Tables, pointers: bool, has_shapes: bool) -> None:
             caller = tables.key(row["caller_key"]) if row["caller_key"] else ""
             if callee is None or caller is None:
                 continue
+            tables.use(callee)
             if caller:
                 tables.trivial.pop(caller, None)
                 tables.write(stream, "calls", caller, callee, "callback", row["path"], int(row["line"] or 0), "")
@@ -483,6 +509,21 @@ def _calling_nothing(calls: dict[str, set[str]]) -> tuple[set[str], int]:
                 found.remove(caller)
                 other.append(caller)
     return found, sum(bool(calls[key]) for key in found)
+
+
+def _not_joined(tables: _Tables) -> dict[str, str]:
+    """The bodies that may be the one of a declaration with callers, and the name of that declaration.
+
+    ``functions.same_function`` only joins the two if nothing speaks against it. All that a body has in common with such a
+    declaration here is its name and the number of its parameters.
+    """
+    found = {}
+    for declaration in sorted(tables.used):
+        name, parameters = tables.declarations[declaration]
+        for number, key in tables.bodies.get(name, ()):
+            if number == parameters or -1 in (number, parameters):
+                found[key] = name
+    return found
 
 
 def _facts(tables: _Tables, records: dict[str, dict[str, Any]]) -> None:
@@ -534,6 +575,7 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
             if not row["detail"]:
                 tables.lost.append((row["path"], int(row["line"] or 0), "it calls a function that isn't known"))
             elif (key := tables.key(row["detail"])) is not None:
+                tables.use(key)
                 called.append((key, row["path"], int(row["line"] or 0)))
         elif not tables.probe(row["path"]):         # also in a library: its code can call the reviewed source
             faulty.setdefault(row["path"], f"{kind} in line {row['line']}: {row['detail']}")
@@ -609,6 +651,10 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
         for key in trivial:
             gap("callers_not_recorded", "", "it is a constructor, destructor or assignment that calls nothing but other such "
                 "functions, and the database doesn't record every use of such a function", function=key)
+        not_joined = _not_joined(tables)
+        for key, name in sorted(not_joined.items()):
+            gap("callers_not_recorded", "", f"the database also has a declaration of {name} with callers and as many parameters, "
+                "and doesn't say that it is another function", function=key)
         for key, path, line in called:
             gap("callers_not_recorded", path, "code calls it, and nobody knows which function has that code",
                 function=key, line=line)
@@ -624,6 +670,7 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
                 f"is known; declared at {place}", function=key)
     counts.update(functions_named_in_them=len(mentioned), functions_with_c_linkage=len(c_functions),
                   special_members_that_call_nothing=len(trivial), special_members_that_call_only_such=calling_others,
+                  functions_with_a_declaration_not_joined=len(not_joined),
                   functions_called_by_code_without_function=len({key for key, _, _ in called}),
                   functions_without_a_row=len(tables.without_row), places_of_lost_code=len(tables.lost))
     return dict(counts), compile_list
