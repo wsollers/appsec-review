@@ -535,7 +535,7 @@ It counts the rest and goes on with less:
 | `unknown_reference`, `inlined_copies_unknown` | a key isn't in the export; `inlined_at` is `null` |
 | `binaries_not_listed`, `binary_without_row` | see above |
 | `inlined_copies_differ` | a `not_in_binary` row of the same file has other functions in `inlined_at`. This is a disagreement. |
-| `source_call_not_referenced` | the export has a call to the function that no binary refers to. This is a disagreement. A call that the optimizer removed looks the same, so the gap stays then too. |
+| `source_call_not_referenced` | the export has a function that calls this one or takes its address, and no binary has it in `references` or `inlined_at`. A `call_targets` row doesn't make up for that. This is a disagreement. Code that the optimizer removed looks the same, so the gap stays then too. |
 | `target_without_reference` | a `call_targets` row lists the function as a target, but nothing refers to it. This is a disagreement. |
 
 #### In the store and in answers

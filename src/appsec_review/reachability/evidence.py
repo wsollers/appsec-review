@@ -85,6 +85,8 @@ class Evidence:
         self._unknown: Counter[str] = Counter()
         self._left_open: Counter[str] = Counter()
         self._disagreements: Counter[str] = Counter()
+        self.references: set[int] = set()       # the vias of rows that list the references to a function
+        self.copies: set[int] = set()           # the same for the functions that hold a copy of it
         self._closed = 0
         self._not_open = 0
 
@@ -282,6 +284,8 @@ class Evidence:
             self._ignored["unknown_function"] += 1
             return
         self._used["no_other_callers"] += 1
+        self.references.add(via)
+        self.copies.add(copies)
         self._calls(references, (function,), 0, 0, via)
         self._calls(inlined or (), (function,), 0, 0, copies)
         state = 1 if without_key else 2 if image_gaps else 3 if missing or unknown else 4 if inlined is None else 0

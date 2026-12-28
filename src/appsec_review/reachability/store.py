@@ -43,8 +43,9 @@ BINARY = CODES["binary_call"]
 BY_SITE = len(KINDS)
 _STAGED = {**CODES, "virtual_call_by_site": BY_SITE}
 _HANDS_BACK = frozenset(range(1, CODES["thread_start"]))  # certain calls whose caller gets what the function returns
-# Calls that a binary refers to wherever it has the code of the caller.
-_REFERRED = frozenset(CODES[kind] for kind in ("direct_call", "constructor_call", "destructor_call", "import_call", "thread_start"))
+# What a binary refers to wherever it has the code of the caller.
+_REFERRED = frozenset(CODES[kind] for kind in ("direct_call", "constructor_call", "destructor_call", "import_call", "thread_start",
+                                               "callback", "address_taken"))
 
 ROOTS = ("untrusted_input", "main", "entry_point", "export", "thread_start", "static_initialiser",
          "address_in_global_data", "local_input")
@@ -234,15 +235,20 @@ class Meter:
 
 
 class FromBinaries:
-    """What the edges say about the evidence: how many calls each source added, and the functions with a known call from code
-    whose references the evidence lists without this one."""
+    """What the edges say about the evidence: how many calls each source added, and the functions that code of the export
+    refers to although no list of references has it. ``references`` and ``copies``: the vias of what such a list has."""
 
     def __init__(self, functions: int) -> None:     # 0 without evidence
         self.cited: Counter[int] = Counter()
         self.doubted = bytearray(functions)
+        self.references: frozenset[int] = frozenset()
+        self.copies: frozenset[int] = frozenset()
 
 
 class Settles(Protocol):
+    references: set[int]
+    copies: set[int]
+
     def settle(self, store: sqlite3.Connection, ids: array[int], files: array[int], vias: array[int],
                compared: FromBinaries) -> dict[str, Any]: ...
 
@@ -504,6 +510,9 @@ class Builder:
             outputs[ids[staged]] = self._vias.setdefault(text, len(self._vias))
         if outputs:
             vias[:] = _ranks(self._vias)
+        if self.evidence is not None:
+            compared.references = frozenset(vias[via] for via in self.evidence.references)
+            compared.copies = frozenset(vias[via] for via in self.evidence.copies)
         degree = array("I", bytes(4 * len(ids)))
         for staged, number in enumerate(ids):
             degree[number] = self._degree[staged]
@@ -620,10 +629,11 @@ def _by_site(edges: list[tuple[int, ...]]) -> list[tuple[int, ...]]:
 
 def _beside_source(edges: list[tuple[int, ...]], compared: FromBinaries) -> list[tuple[int, ...]]:
     """Without the calls of a binary that the source has too, in whatever way."""
-    binary = {edge[1] for edge in edges if edge[0] == BINARY}
+    referring = compared.references | compared.copies
+    listed = {edge[1] for edge in edges if edge[0] == BINARY and edge[4] in referring}
     source = {edge[1] for edge in edges if edge[0] not in (RETURNED, RETURNED_POSSIBLE, BINARY)}
     for kind, target, *_ in edges:
-        if kind in _REFERRED and target not in binary:
+        if kind in _REFERRED and target not in listed:
             compared.doubted[target] = 1
     return [edge for edge in edges if edge[0] != BINARY or edge[1] not in source]
 

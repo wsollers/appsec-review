@@ -198,6 +198,22 @@ def test_a_source_call_that_the_binary_lacks_keeps_the_gap(program):
     assert (found["gaps_lifted"], found["edges_added"], found["disagreements"]) == (1, 0, {})
 
 
+@pytest.mark.parametrize("kind", ["address_taken", "callback"])
+def test_a_reference_of_the_source_that_the_binary_lacks_keeps_the_gap(program, kind):
+    calls = [row("helper", "lonely", kind)]
+    found = program.load((ONE, [no_other_callers("lonely")]), calls=calls)
+    assert (found["gaps_lifted"], found["disagreements"]) == (0, {"source_call_not_referenced": 1})
+    found = program.load((ONE, [no_other_callers("lonely", ["helper"])]), calls=calls)
+    assert (found["gaps_lifted"], found["disagreements"]) == (1, {})
+
+
+def test_the_target_of_a_pointer_does_not_stand_for_a_missing_reference(program):
+    """``helper`` calls ``lonely`` by name and through a pointer. The binary's list of references has neither."""
+    found = program.load((ONE, [no_other_callers("lonely", ["main"]), call_targets("helper", ["lonely"], line=20)]),
+                         calls=[row("helper", "lonely")])
+    assert (found["gaps_lifted"], found["disagreements"]) == (0, {"source_call_not_referenced": 1})
+
+
 def test_a_target_of_a_call_without_any_reference_keeps_the_gap(program):
     found = program.load((ONE, [no_other_callers("lonely"), call_targets("setup", ["lonely"], complete=False)]))
     assert (found["gaps_lifted"], found["disagreements"]) == (0, {"target_without_reference": 1})
