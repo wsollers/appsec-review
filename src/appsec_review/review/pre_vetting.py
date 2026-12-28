@@ -578,9 +578,14 @@ def _guidance(repository_root: Path, role: str, task: str) -> TriageGuidance:
     return load_triage_guidance(repository_root, role=role, task_id=task)
 
 
-@lru_cache(maxsize=2)
+_loading = threading.Lock()
+_loaded_reference = lru_cache(maxsize=2)(lambda run_root: load_cwe_reference(run_root))
+
+
 def _reference(run_root: Path) -> CweReference:
-    return load_cwe_reference(run_root)
+    """The catalog, read once. Threads that ask at the same time wait: each reading holds the run's whole input list."""
+    with _loading:
+        return _loaded_reference(run_root)
 
 
 def _ask(context: Any, settings: Any, kind: _Kind, *, scope_id: str, lane: str, entries: Sequence[_Entry],

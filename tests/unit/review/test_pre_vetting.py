@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[3]
 SCHEMAS = SchemaSet(ROOT / "docs/schemas/inference-security-review")
 RESULT = "appsec-review/pre-vetting-score-result/1"
 MAIN, SECOND = "gemini-4-hydrogen", "claude-haiku-5.5"
+READ_REFERENCE = pre_vetting._reference        # ``fresh`` puts a small catalog in its place
 EXCERPT = SourceExcerpt("src/a.c", 10, 12, ("10| read(size);", "11| copy(buffer, size);", "12| done();"), "main")
 
 
@@ -546,3 +547,20 @@ def test_issues_hold_what_the_finder_said_once_and_the_places_of_the_claim() -> 
         "claim-1", "CWE-787", "The size is not checked.", (IssueLocation("src/a.c", 10, 12),),
         "Consequence: The copy leaves the buffer.\nAttacker controls: the size field\nPrecondition: a connection\n"
         "Input: size: > 64\nExpected result: a crash", (EXCERPT,), "memory_corruption")
+
+
+def test_threads_that_ask_at_the_same_time_read_the_weakness_catalog_once(tmp_path: Path, monkeypatch) -> None:
+    read: list[Path] = []
+    second = threading.Event()
+
+    def load(run_root: Path) -> CweReference:
+        read.append(run_root)
+        if len(read) > 1:
+            second.set()
+        second.wait(0.3)
+        return CweReference("fallback", {})
+
+    monkeypatch.setattr(pre_vetting, "load_cwe_reference", load)
+    with ThreadPoolExecutor(8) as pool:
+        found = list(pool.map(READ_REFERENCE, [tmp_path] * 8))
+    assert read == [tmp_path] and all(item is found[0] for item in found)
