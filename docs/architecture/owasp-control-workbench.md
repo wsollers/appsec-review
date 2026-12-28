@@ -427,15 +427,27 @@ Assumed semantics and requested prerequisites still prevent a decisive
 outcome; Python authorization retains its complete-module prerequisite gate.
 
 The error-handling controls whose procedure asks what the callers do (`V16.3.4`, `V16.5.1`, `V16.5.3`) also
-get direct callers from the accepted code graph (`call_context.py`). The asked function is matched to its graph
-symbol by file hash, place and name, so methods, overloads and functions in unnamed namespaces are found. At
-most 3 calling functions and 16,000 bytes go with each question, established calls first. Each has its own
-cited record, and `call_context.links` in the package ties it to its question as `exact` or `possible`. A link
-is `possible`, with the reason, when the graph matched it by name, when an indirect call has several targets, or
-when the call's place is approximate. An `exact` link can support a prerequisite; a `possible` one is only something
-to read, and neither is ever the assessed subject. Callers that are over the bound, in another component or
-without readable source are counted in the job's gaps, and so are questions the graph has no answer for. The
-question is still asked. Packages of all other controls are unchanged by this step.
+get direct callers from the accepted code graph (`call_context.py`). Two parts of it are searched. The call-site
+facts of the builds hold the calls a compiler resolved, but in a large build only for the neighbourhood of the
+findings. The merged graph (`alternate-cpg`) also holds the functions and calls read from the source text; its
+lookups (`retrieval/cpg_callers.py`) go through the shard's own indexes and never scan it. The asked function is
+matched by file hash, place and name, so methods, overloads and functions in unnamed namespaces are found. One
+that the graph holds without a name, such as an operator, is matched by its exact place.
+
+At most 3 calling functions and 16,000 bytes go with each question, established calls first; calls matched by
+name only and indirect calls with more than 4 possible targets come last. Each has its own cited record, and `call_context.links` in the package ties it to its question as
+`exact` or `possible`. A link is `exact` only if a compiler established the call and its one target. It is
+`possible`, with the reason, when the call was read from the source text, when the graph matched it by name, when
+an indirect call has several targets, when the call's place is approximate, or when the asked function was matched
+by place only. An `exact` link can support a prerequisite; a `possible` one is only something to read, and neither
+is ever the assessed subject.
+
+`call_context.unknown` lists the questions without any linked caller, with the reason: the graph does not have the
+function, has no call to it, or the callers are over the bound, in another component or without readable source.
+This is missing information, not evidence that nothing calls the function. The graph leaves out a call from the
+source text that more than 4 functions could be meant by, links a call through a base class only to that class, and
+does not follow every pointer or macro. The same causes are counted in the job's gaps. The question is still asked.
+Packages of all other controls are unchanged by this step.
 
 An authentic but unrelated reference fails binding. Semantic predicate
 entailment remains **analyst-assessed**, not an extractor-proven fact. Documents, declarations and
