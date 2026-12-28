@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 COLUMNS = {
     "functions": ("key", "name", "path", "start_line", "end_line", "has_body", "is_virtual", "parameters",
-                  "variadic", "signature", "generated"),
+                  "variadic", "signature", "generated", "column", "full_name"),
     "calls": ("caller", "callee", "kind", "path", "line", "target_text", "arguments"),
     "roots": ("function", "kind", "path", "line"),
     "inputs": ("function", "source", "api", "argument", "path", "line"),

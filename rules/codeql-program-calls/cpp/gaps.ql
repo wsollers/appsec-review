@@ -19,6 +19,7 @@ private predicate unexplained(Expr e) {
 /** Code without a function that hands `f` on or, where it can run, calls it, and that no row of `calls` covers. */
 private predicate uses(Expr e, Function f) {
   unexplained(e) and
+  not CompileTime::neverRuns(e) and
   (
     // `Sorter<compare>` outside all functions: the functions of this instance hand `compare` on, if it has any.
     f = Program::handedOn(e) and not exists(Program::instanceFor(e))
@@ -45,6 +46,30 @@ private predicate open(Call call) {
     or
     Program::threadStart(call, _) and
     not exists(Expr routine | Program::threadStart(call, routine) and exists(Program::named(routine)))
+  )
+}
+
+/** A call that the compiler evaluates, never the program: `static_assert`, `requires`, `noexcept`. */
+private predicate compileTimeCall(Call call) { unexplained(call) and not Program::lost(call) }
+
+/** The name of a type with a size that the program computes. A name that `typedef` gives to it isn't followed. */
+private predicate computedSize(Type t) {
+  t.(ArrayType).isVla() or
+  computedSize(t.(DerivedType).getBaseType()) or
+  computedSize(t.(TypeofType).getBaseType()) or
+  computedSize(t.(Decltype).getBaseType())
+}
+
+/** `sizeof(int[count()])` or `(int(*)[count()])p`. The database only has the type here, without the call of `count`. */
+private predicate sizeNotRecorded(Expr e) {
+  not e.isFromUninstantiatedTemplate(_) and
+  not CompileTime::neverRuns(e) and
+  (
+    computedSize(e.(SizeofTypeOperator).getTypeOperand())
+    or
+    computedSize(e.(BuiltInVarArg).getType())
+    or
+    computedSize(e.getType()) and exists(Cast c | c = e and not c.isImplicit())
   )
 }
 
@@ -77,10 +102,16 @@ query predicate gaps(string kind, string path, int line, string detail) {
     path = failed(d)
   )
   or
+  exists(Expr e |
+    sizeNotRecorded(e) and
+    kind = "size_not_recorded" and
+    path = Program::path(e.getFile()) and
+    line = e.getLocation().getStartLine() and
+    detail = e.toString()
+  )
+  or
   exists(Call call |
-    unexplained(call) and
-    not Program::lost(call) and
-    // `static_assert`, `requires`, `noexcept`: evaluated by the compiler, never by the program.
+    compileTimeCall(call) and
     kind = "compile_time_call" and
     path = Program::path(call.getFile()) and
     line = call.getLocation().getStartLine() and
@@ -116,4 +147,17 @@ query predicate files(string path, string compiled, string in_source) {
     (if exists(Compilation c | c.getAFileCompiled() = f) then compiled = "true" else compiled = "false") and
     (if Program::inSource(f) then in_source = "true" else in_source = "false")
   )
+}
+
+/** The number of calls behind `compile_time_call`, by what they are a part of. */
+query predicate compile_time(string context, int calls) {
+  calls =
+    strictcount(Call call |
+      compileTimeCall(call) and
+      (
+        context = CompileTime::contextOf(call)
+        or
+        not exists(CompileTime::contextOf(call)) and context = "other"
+      )
+    )
 }

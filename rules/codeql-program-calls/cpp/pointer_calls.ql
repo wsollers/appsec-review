@@ -33,6 +33,7 @@ query predicate pointer_calls(
 ) {
   exists(Function callee, ExprCall call |
     callee = target(call) and
+    not CompileTime::neverRuns(call) and
     caller_key = Program::ownerKey(call) and
     callee_key = Program::key(callee) and
     kind = "function_pointer" and

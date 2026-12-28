@@ -11,7 +11,7 @@ import pytest
 from appsec_review.config.declared_entry_points import parse_declared_entry_points
 from appsec_review.reachability import Program
 from appsec_review.reachability.__main__ import main
-from appsec_review.reachability.export import load_export
+from appsec_review.reachability.export import COLUMNS, load_export
 from appsec_review.reachability.query import query, view_of
 from appsec_review.reachability.outside import definition_file, export, mentions, pragma_exports, read_compile_list
 from appsec_review.reachability.sweep import sweep
@@ -123,6 +123,38 @@ def test_calls_without_a_target_keep_their_kind_and_argument_count(tmp_path):
     assert sorted(row[-2:] for row in tables["unresolved"]) == [("pointer", -1), ("pointer", -1), ("pointer", 2), ("virtual", -1)]
 
 
+def test_a_function_with_a_body_has_its_column_and_its_name_with_all_template_arguments(tmp_path):
+    get = "k2|src/a.h:4:12:get<std::pair<int, char>>(int) in Shop<long>"
+    probe = function("k2|src/a.h:9:3:Probe::run()")
+    probe[3] = 12                                       # the row is about another definition than the key
+    case = Case(tmp_path, functions__functions=[
+        function(MAIN), [get, "get", "src/a.h", 4, 5, "true", "false", "template_instance", "true", "Shop<...>::get<...>(int)"], probe,
+        ["k2|get<std::pair<int, char>>(char)", "get", "src/a.h", 8, 8, "false", "false", "function", "true", "get<...>(char)"]])
+    case.export()
+    columns = [dict(zip(COLUMNS["functions"], row, strict=False)) for row in case.rows("functions")]
+    assert [(row["signature"], row.get("column"), row.get("full_name")) for row in columns] == [
+        ("main()", 5, "main()"), ("Shop<...>::get<...>(int)", 12, "get<std::pair<int, char>>(int) in Shop<long>"),
+        ("Probe::run()", None, "Probe::run()"), ("get<...>(char)", None, None)]
+    with_columns, _ = case.load()
+    table = case.output / "functions.jsonl"             # an export from before these columns
+    table.write_text("".join(json.dumps(row[:COLUMNS["functions"].index("column")]) + "\n" for row in case.rows("functions")))
+    (tmp_path / "store").unlink()
+    assert case.load()[0]["functions"] == with_columns["functions"]
+
+
+def test_the_manifest_counts_the_calls_of_the_compiler_by_what_they_are_part_of(tmp_path):
+    (tmp_path / "old").mkdir()
+    assert Case(tmp_path / "old").export()["compile_time"] == {"left_out": None, "kept": None, "outside_functions": None}
+    case = Case(tmp_path)
+    (case.results / "calls.compile_time.csv").write_text(
+        "context,kind,left_out,rows\nnoexcept_operator,direct,true,1237\nnoexcept_operator,constructor,true,6\n"
+        "decltype,direct,true,143\nif_constexpr,direct,false,681\n")
+    (case.results / "gaps.compile_time.csv").write_text("context,calls\nrequires,1502\n")
+    assert case.export()["compile_time"] == {
+        "left_out": {"noexcept_operator": {"direct": 1237, "constructor": 6}, "decltype": {"direct": 143}},
+        "kept": {"if_constexpr": {"direct": 681}}, "outside_functions": {"requires": 1502}}
+
+
 def test_a_file_outside_the_build_blocks_nothing(tmp_path):
     source = {"src/tests/parse_test.cpp": "void t() { parse(0); }\n", "src/android/run.cpp": "Run();\n", "src/old.h": "parse(0);\n"}
     case = Case(tmp_path, source)
@@ -203,9 +235,10 @@ def test_linked_code_may_call_a_c_function_that_only_unused_code_calls(tmp_path)
         "c": "unknown", "c++": "not_reachable"}
 
 
-def test_a_compile_error_names_the_file_and_what_its_text_names(tmp_path):
+@pytest.mark.parametrize("kind", ["compile_error", "size_not_recorded"])
+def test_a_file_that_the_database_has_only_in_part_is_a_gap_with_what_its_text_names(tmp_path, kind):
     case = Case(tmp_path, {"src/main.cpp": "int main() {\n  parse(0); }\n"}, gaps__gaps=[
-        ["compile_error", "src/main.cpp", 4, "unknown type"], ["compile_time_call", "src/parse.cpp", 4, "f"]])
+        [kind, "src/main.cpp", 4, "sizeof(int[])"], ["compile_time_call", "src/parse.cpp", 4, "f"]])
     manifest = case.export()
     assert case.gaps() == {("callers_not_recorded", "src/main.cpp", ""), ("callers_not_recorded", "src/main.cpp", "parse")}
     assert manifest["left_out"] == {"compile_time_calls": 1}

@@ -67,7 +67,7 @@ _CALL_KINDS = frozenset(("direct", "constructor", "destructor", "virtual", "lamb
 _UNRESOLVED_KINDS = frozenset(("unresolved", "unresolved_pointer", "unresolved_virtual", "unresolved_thread",
                                "unresolved_template"))
 _ROOT_KINDS = frozenset(("main", "winmain", "dllmain", "export", "static_initializer", "address_in_global_data", "thread_start"))
-_GAP_KINDS = frozenset(("compilation_failed", "compile_error", "compile_time_call", "code_without_function"))
+_GAP_KINDS = frozenset(("compilation_failed", "compile_error", "size_not_recorded", "compile_time_call", "code_without_function"))
 _PROGRAM_ROOTS = ("main", "winmain", "dllmain", "export")
 _ABSENT = {"template_without_instance": "unresolved_calls_in_templates_without_instance",
            "library_pointer": "unresolved_calls_to_library_pointers"}
@@ -199,7 +199,7 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
                          for query, text in WARNINGS.items() if not records[query]["finished"]]
             + _function_warnings(tables) + _list_warnings(compile_list),
             "queries": records, "rows": dict(sorted(tables.written.items())), "left_out": dict(sorted(tables.left_out.items())),
-            "source_files": files, "compile_list": compile_list and compile_list._asdict()}
+            "compile_time": _compile_time(tables), "source_files": files, "compile_list": compile_list and compile_list._asdict()}
         (partial / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         partial.rename(destination)
     finally:
@@ -213,6 +213,18 @@ def _record(results: Path, query: str, result_sets: tuple[str, ...]) -> dict[str
     path = results / f"{query}.json"
     record = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     return {**record, "present": present, "finished": present and record.get("exit_code") == 0}
+
+
+def _compile_time(tables: _Tables) -> dict[str, dict[str, Any] | None]:
+    """The calls in code that the compiler evaluates, by what they are a part of. None: the results are from an older pack."""
+    outside = {row["context"]: int(row["calls"]) for row in tables.rows("gaps", "compile_time")} \
+        if (tables.results / "gaps.compile_time.csv").is_file() else None
+    if not (tables.results / "calls.compile_time.csv").is_file():
+        return {"left_out": None, "kept": None, "outside_functions": outside}
+    found: dict[str, dict[str, Any] | None] = {"left_out": {}, "kept": {}, "outside_functions": outside}
+    for row in tables.rows("calls", "compile_time"):
+        found["left_out" if row["left_out"] == "true" else "kept"].setdefault(row["context"], {})[row["kind"]] = int(row["rows"])
+    return found
 
 
 def _function_warnings(tables: _Tables) -> list[str]:
@@ -328,7 +340,14 @@ def _functions(tables: _Tables, has_shapes: bool) -> None:
                     tables.linked.setdefault(short, set()).add(key)
             tables.write(stream, "functions", key, row["name"], row["path"], int(row["start_line"] or 0),
                          int(row["end_line"] or 0), has_body, row["is_virtual"] == "true", parameters, variadic, signature,
-                         row["kind"] == "compiler_generated")
+                         row["kind"] == "compiler_generated", *(_column_and_full_name(tables, row) if has_body else ()))
+
+
+def _column_and_full_name(tables: _Tables, row: dict[str, str]) -> tuple[int | None, str | None]:
+    """Both are only in the key. It has the first of several definitions, and the row can be about another one."""
+    if (place := tables.place(row["function_key"])) is None:
+        return None, None
+    return int(place[3]) if place.group(1, 2) == (row["path"], row["start_line"]) else None, place[4]
 
 
 def _roots(tables: _Tables, roots: list[tuple[str, str, str, int]], exports: list[tuple[str, Export]]) -> None:

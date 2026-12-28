@@ -1,6 +1,7 @@
 /** Function keys and edges shared by the whole-program tables. */
 
 import cpp
+import CompileTime
 
 module Program {
   /** The path relative to the source root, or the absolute path of a file outside it. */
@@ -574,6 +575,7 @@ module Program {
     not exists(owner(e)) and
     not exists(sharedCode(e)) and
     not staticInitialiser(e, _) and
+    not CompileTime::neverRuns(e) and
     (exists(looseAround(e)) or not e.getLocation().getStartLine() > 0)
   }
 

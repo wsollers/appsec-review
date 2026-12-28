@@ -335,7 +335,8 @@ no list has, the lists aren't the whole build and count as "no compile list" in 
 | assembler, Rust, Go, Swift, D | the same, but only for functions with C linkage and for C++ names in the linker's form |
 | in the compile list, but not in the source | `caller_files_missing`: nothing can be ruled out |
 | compiled with an error, also in a library | its own row, and `callers_not_recorded` for every function that its code names. The text comes from the source, or from the archive in the database (`--source-archive`) if the file is outside it. |
-| the same, but its text is in neither | `caller_files_missing`: nothing can be ruled out |
+| with a type whose size the program computes, in `sizeof`, a cast or `va_arg`, such as `sizeof(int[count()])` | as after a compile error, because the database has no row for the call of `count` |
+| one of the last two, but its text is in neither | `caller_files_missing`: nothing can be ruled out |
 
 Code that isn't in the database can also call these, whether or not a file names them: every function with C linkage, also one
 that has a caller in the database, because that caller may be unused; and an override whose base method a library calls and
@@ -346,6 +347,19 @@ roots, also those that only a `.def` file (Windows) or `#pragma comment(linker, 
 Left out, with the number in `left_out`: unresolved calls in a template that is never instantiated, and calls through a
 pointer that a library filled.
 
+**Code that never runs** (`CompileTime.qll`). The operands of `noexcept(...)`, `decltype`, `sizeof`, `alignof` and
+`static_assert`, those of `typeid` for a type without virtual functions, and `requires` have no rows in `calls`,
+`pointer_calls` and `gaps`. A function that is only named there has no caller. Where the language or the database leaves a
+doubt, the row stays: `sizeof` and `decltype` of an expression whose type has a size that the program computes, `typeid` of a
+class that has virtual functions or no definition, and the body of a lambda. Template arguments, conditions of
+`if constexpr` and the values of `constexpr` variables also stay.
+
+`compile_time` in the manifest counts the rows by what they are part of and by kind: `left_out`, `kept`, and
+`outside_functions` for expressions that no function has. A `null` there means that the results are from a version of the
+pack that didn't count. Results of such a version with the same version of the keys stay valid. Their extra rows only add
+callers. To lose those rows, only `calls` has to run again, then `export` and `load`. `gaps` has to run again only for the
+gap of `sizeof(int[count()])` above.
+
 `appsec_review.reachability.export.load_export(directory, store, build=...)` reads the export and is the only place that knows
 its format. The directory holds `manifest.json` and one JSON-lines file per table. The manifest has `database_sha256`, `key_version`, `complete` (see above; it covers the calls and functions, not the
 data flow) and `finished`: which of `inputs`, `input_returned`, `input_parameters` and `pointer_targets` (the
@@ -354,7 +368,7 @@ and becomes a gap. A row is an object with the names below, or a list in this or
 
 | File | Columns | Becomes |
 |---|---|---|
-| `functions.jsonl` | `key`, `name`, `path`, `start_line`, `end_line`, `has_body`; optional `is_virtual`, `parameters`, `variadic`, `signature`, `generated` | functions |
+| `functions.jsonl` | `key`, `name`, `path`, `start_line`, `end_line`, `has_body`; optional `is_virtual`, `parameters`, `variadic`, `signature`, `generated`, `column`, `full_name` | functions. The store doesn't keep the last two. |
 | `calls.jsonl` | `caller`, `callee`, `kind`, `path`, `line`, `target_text`; optional `arguments` | `direct`: `direct_call`; `virtual`: `virtual_call_by_site`; `function_pointer`: `pointer_call`; `lambda`, `address_taken`: `address_taken`; `thread_start`: `thread_start`; `callback`: `callback`; `shared_code`: `virtual_call` to the shared code and `input_returned_possible` back; `possible_call`: `virtual_call`; `unresolved_pointer`, `_virtual`, `_thread`, `_template`: unresolved call of that kind; `unresolved` or an empty callee: unresolved call |
 | `roots.jsonl` | `function`, `kind`, `path`, `line` | roots; `winmain` is `main`, `dllmain` is `entry_point`, `static_initializer` is `static_initialiser` |
 | `inputs.jsonl` | `function`, `source`, `api`, `argument`, `path`, `line` | `untrusted_input` with `call_path` for network, pipe or IPC, and file; `local_input` for command line and environment. `untrusted_sources` changes that. |
@@ -364,6 +378,12 @@ and becomes a gap. A row is an object with the names below, or a list in this or
 
 A row for a member gives the gap `input_facts_missing`, because the format doesn't say who reads the member. Any
 other missing file is an error.
+
+`column` and `full_name` are there for functions with a body, to compare them with a linked binary. `column` is where the
+function starts in `start_line`; for a lambda, that is its parameter list, or its body if it has none. It is empty if the row
+and the key are about different definitions of the function. `full_name` is the name with all template arguments, parameter
+types and enclosing functions, without the place. The linker's name of a function isn't in the export, because a finished
+database only has a number for it and no text.
 
 ### Functions that the operator listed
 

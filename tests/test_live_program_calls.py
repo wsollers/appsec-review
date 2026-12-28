@@ -143,10 +143,54 @@ int main() {
 }
 """,
     "broken.cpp": "int broken() { return missing; }\n",
+    "never.cpp": """\
+#include <typeinfo>
+struct Name { char text[8]; Name() { text[0] = 0; } };
+struct Less {};
+struct LessValue { LessValue(Less) {} };
+LessValue adapt(Less less) { return LessValue(less); }
+struct Shape { virtual ~Shape() {} };
+Shape shape;
+Shape &any_shape() { return shape; }
+int number() { return 1; }
+int wanted(int v) { return v; }
+int named() { return 1; }
+int checked() noexcept { return 1; }
+int twice() noexcept { return 2; }
+int deduced() { return 1; }
+int in_lambda() { return 1; }
+constexpr int asserted() { return 3; }
+constexpr int chosen() { return 4; }
+constexpr int constant() { return 5; }
+template <class T> concept Wanted = requires(T value) { wanted(value); };
+
+int evaluated(int (*hook)()) {
+  Less less;
+  __decltype(adapt(less)) value(less);
+  static_assert(asserted() == 3);
+  decltype(&named) pointer = nullptr;
+  decltype(auto) result = deduced();
+  decltype([] { return in_lambda(); }) made;
+  if constexpr (chosen() == 4) result += made();
+  constexpr int fixed = constant();
+  result += sizeof(Name().text) + noexcept(checked()) + noexcept(hook()) + noexcept(twice()) + twice();
+  return result + fixed + (typeid(number()) == typeid(any_shape())) + Wanted<int> + (pointer == nullptr);
+}
+""",
+    "never.c": """\
+int length(void) { return 3; }
+int row(void) { return 0; }
+int size(void) { return 1; }
+int measure(void) {
+  int rows[2][length()];
+  return sizeof(rows[row()]) + sizeof(size()) + sizeof(int[length()]);
+}
+""",
 }
 OWNERS_BUILD = "g++ -std=c++17 -c main.cpp -o /tmp/main.o && g++ -std=c++17 -c second.cpp -o /tmp/second.o"
 OWNERS_BUILD += " && (g++ -c broken.cpp -o /tmp/broken.o || true)"
-QUERIES = {"functions": ["functions"], "calls": ["calls"], "roots": ["roots"], "gaps": ["gaps", "files"],
+OWNERS_BUILD += " && g++ -std=c++20 -c never.cpp -o /tmp/never.o && gcc -c never.c -o /tmp/never_c.o"
+QUERIES = {"functions": ["functions"], "calls": ["calls", "compile_time"], "roots": ["roots"], "gaps": ["gaps", "files", "compile_time"],
            "inputs": ["inputs"], "input_returned": ["input_returned"]}
 
 
@@ -258,6 +302,20 @@ def test_live_every_call_has_its_function_and_no_other(tmp_path: Path) -> None:
     # A type in a key has no `public`, so a declared entry with this parameter is found.
     assert callers("Outer::take(Outer::Part const&)") == {key("second(int)")}
 
+    # What is never evaluated calls nothing. One call that does run is enough to keep the function.
+    never = ("Name::Name()", "adapt(Less)", "number()", "wanted(int)", "named()", "checked()", "asserted()", "size()")
+    assert {signature: callers(signature) for signature in never} == dict.fromkeys(never, set())
+    here_too = ("LessValue::LessValue(Less)", "any_shape()", "twice()", "deduced()", "chosen()", "constant()")
+    assert not [signature for signature in here_too if key("evaluated(int ()(*))") not in callers(signature)]
+    assert callers("in_lambda()") and callers("row()") == {key("measure()")}
+    assert not [row for row in calls if row[0] == key("evaluated(int ()(*))") and row[2].startswith("unresolved")]
+    counted = {(row["context"], row["left_out"]) for row in results.rows("calls", "compile_time")}
+    assert counted == {*((name, "true") for name in ("sizeof", "decltype", "static_assert", "noexcept_operator", "typeid")),
+                       ("if_constexpr", "false"), ("constexpr_variable", "false")}
+
+    # The program computes the size of `int[length()]`, and the database has no call for it. That is a gap of the file.
+    assert [(row["path"], row["line"]) for row in results.rows("gaps") if row["kind"] == "size_not_recorded"] == [("never.c", "6")]
+
     # What is written into a member of the returned object is handed back.
     returned = {(row["function_key"], row["output"]) for row in results.rows("input_returned")}
     assert returned >= {(key("receive(int)"), "return"), (key("receive_named(int)"), "return")}
@@ -278,6 +336,7 @@ def test_live_every_call_has_its_function_and_no_other(tmp_path: Path) -> None:
     export, store, answers = tmp_path / "export", tmp_path / "store", tmp_path / "answers"
     manifest = build_export(results.folder / "results", export, database_sha256="d" * 64, source_root=results.folder / "source")
     assert manifest["source_files"]["functions_without_a_row"] == 0
+    assert set(manifest["compile_time"]["kept"]) == {"if_constexpr", "constexpr_variable"}
     load_export(export, store, build="live")
     line = next(row["start_line"] for row in here if row["signature"] == "only_from_lost()")
     query([store], [{"item": "lost", "path": "main.cpp", "line": int(line)}], answers)
