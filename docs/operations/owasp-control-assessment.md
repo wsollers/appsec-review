@@ -67,7 +67,8 @@ The handoff's `gaps` are missing coverage (catalog and result gaps); the method 
 under `limitations`; `coverage_disposition` is `partial` while any row is unresolved and
 `complete` otherwise. `selection.json` records a `reasons` list per family.
 Unit control outputs use `ProducerStatus` and strict `appsec-review/producer-gap/1` records,
-including the publication receipt's complete gap list. Domain rows and the workbench result
+including the publication receipt's complete gap list. Each record names its component and controls in
+`scope_id` and is written once; a pending review is a gap only if the review never answered. Domain rows and the workbench result
 artifact retain their descriptive gap text; those payloads are not additional control records.
 
 Direct CLI `start`, `resume` and `plan-resume` also select security tagging and OWASP after
@@ -290,7 +291,8 @@ of a missing control. Dissent, assumptions, evidence requests and limitations mu
 High/Critical or ship-blocking hypotheses are still provisional.
 
 Review data indexing projects results into PRECOMPUTED `control_evidence`; eligible adverse
-hypotheses become provisional `owasp_control` leads and enter lead/hunt packages. Original refs,
+hypotheses, and failed obligations without one, become provisional `owasp_control` leads and enter
+lead/hunt packages; each lead shows whether an independent review confirmed it. Original refs,
 scope, independent counterevidence and authority links remain intact. Every PRECOMPUTED
 interpretation is indirect for every final predicate; red/blue/verifier roles must retrieve original
 evidence and establish their own predicates. They do not inherit an OWASP verdict as direct proof.

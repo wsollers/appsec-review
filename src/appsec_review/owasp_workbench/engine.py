@@ -1019,6 +1019,9 @@ def fingerprint_inputs(*, standards: Mapping[str, Any], selection: Mapping[str, 
 
 
 OWASP_GAP_SCHEMA = "appsec-review/owasp-control-gap/1"
+MAX_MECHANISM_CHARS = 1024
+# Only controls that stand for one weakness; no other control is given a CWE.
+CONTROL_CWE_IDS = {"V1.2.4": ("CWE-89",), "V6.2.1": ("CWE-521",), "V8.2.1": ("CWE-862",), "V8.3.1": ("CWE-862",)}
 
 
 def verified_control_gap_candidate(record: Mapping[str, Any]) -> bool:
@@ -1046,8 +1049,29 @@ def control_evidence_references(record: Mapping[str, Any]) -> list[Any]:
     return list({_hash(citation): citation for citation in citations}.values())
 
 
+def failing_obligations(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The obligations that make a row fail: the confirmed ones, or all failed ones if none is confirmed."""
+    failed = [item for item in record.get("obligations") or ()
+              if isinstance(item, Mapping) and item.get("final_outcome") == "not_satisfied"]
+    return [item for item in failed if item.get("disposition") == "independently_assessed"] or failed
+
+
+def _failing_references(record: Mapping[str, Any]) -> list[Any]:
+    """Citations of the failing code first, then what else was cited for the same obligations.
+
+    Code cited only for a satisfied obligation is left out: it was judged safe.
+    """
+    failing = failing_obligations(record)
+    if not failing:
+        return control_evidence_references(record)
+    reviews = [item.get("independent_assessment") or {} for item in failing]
+    citations = [citation for relation in ("contradictory", "supporting") for group in (failing, reviews)
+                 for item in group for citation in item.get(relation) or ()]
+    return list({_hash(citation): citation for citation in citations}.values())
+
+
 def _extract_subject_spans(record: Mapping[str, Any], resolver: Any) -> list[dict[str, Any]]:
-    spans: list[dict[str, Any]] = []
+    spans: dict[str, dict[str, Any]] = {}
     if resolver is None:
         raise ValueError("accepted evidence resolver is unavailable")
     for citation in control_evidence_references(record):
@@ -1057,17 +1081,34 @@ def _extract_subject_spans(record: Mapping[str, Any], resolver: Any) -> list[dic
         reference = material["reference"]
         locator = reference["locator"]
         lines = locator.get("lines")
-        spans.append({
+        spans[_hash(citation)] = {
             "citation_type": locator["kind"],
             "ref": reference["source_identity"],
             "path": locator.get("path"),
             "start_line": lines[0] if lines else None,
             "end_line": lines[1] if lines else None,
             "evidence_reference": dict(reference),
-        })
-    if not spans:
+        }
+    # Every citation of the row must resolve; only those of the failing obligations are reported.
+    failing = [spans[_hash(citation)] for citation in _failing_references(record)]
+    if not failing:
         raise ValueError("no resolving evidence was supplied for this control")
-    return spans
+    return failing
+
+
+def _failing_mechanisms(record: Mapping[str, Any]) -> list[str]:
+    failing = failing_obligations(record)
+    failing_ids = {(item.get("obligation") or {}).get("obligation_id") for item in failing}
+    stated: dict[Any, list[str]] = {}
+    for observation in record.get("observations") or ():
+        if (isinstance(observation, Mapping) and str(observation.get("mechanism") or "").strip()
+                and (not failing or observation.get("obligation_id") in failing_ids)):
+            stated.setdefault(observation.get("obligation_id"), []).append(str(observation["mechanism"]))
+    for item in failing:
+        key = (item.get("obligation") or {}).get("obligation_id")
+        if key not in stated and str(item.get("rationale") or "").strip():
+            stated[key] = [str(item["rationale"])]
+    return sorted({text.strip()[:MAX_MECHANISM_CHARS] for texts in stated.values() for text in texts})
 
 
 def extract_verified_control_gaps(
@@ -1099,20 +1140,10 @@ def extract_verified_control_gaps(
         counts[verdict] += 1
         control_identity = str(row.get("control_identity") or "")
         asvs_id = control_identity.split(":")[-1] if ":" in control_identity else control_identity
-        cwe_ids: set[str] = set()
-        mechanisms: set[str] = set()
+        cwe_ids = set(CONTROL_CWE_IDS.get(asvs_id, ()))
         for obs in row.get("observations", ()):
             if isinstance(obs, Mapping):
-                for cwe in obs.get("cwe_ids") or ():
-                    cwe_ids.add(str(cwe))
-                if obs.get("mechanism"):
-                    mechanisms.add(str(obs["mechanism"]))
-        for obl in row.get("obligations", ()):
-            if isinstance(obl, Mapping):
-                if obl.get("procedure_id"):
-                    mechanisms.add(str(obl["procedure_id"]))
-                if obl.get("family"):
-                    mechanisms.add(str(obl["family"]))
+                cwe_ids.update(str(cwe) for cwe in obs.get("cwe_ids") or ())
         row_id = str(row["row_id"])
         gaps.append({
             "gap_id": f"owasp-gap:{row_id[:24]}",
@@ -1125,7 +1156,7 @@ def extract_verified_control_gaps(
             "verification_status": str(row["verification_status"]),
             "lead_eligible": bool(row.get("lead_eligible", False)),
             "cwe_ids": sorted(cwe_ids),
-            "mechanisms": sorted(mechanisms),
+            "mechanisms": _failing_mechanisms(row),
             "subject_spans": spans,
         })
     return {

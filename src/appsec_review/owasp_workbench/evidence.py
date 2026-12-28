@@ -1247,13 +1247,16 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
     available = min(_MAX_EXTRA_RECORDS, max(0, settings.max_evidence_per_component - len(evidence)))
     if len(extra_ids) > available:
         gaps.append(f"evidence cap reached; {len(extra_ids) - available} accepted non-subject records omitted")
+    unreadable: dict[str, list[str]] = {}
     for identity in extra_ids[:available]:
         try:
             value = resolver.materialize(identity, component_id=component_id)
         except (ValueError, OSError, UnicodeError) as exc:
-            gaps.append(f"{identity}: {type(exc).__name__}: {exc}")
+            unreadable.setdefault(f"{type(exc).__name__}: {exc}", []).append(identity)
         else:
             evidence.append({"component_id": component_id, **value})
+    gaps.extend(f"accepted non-subject record could not be read; {len(found)} omitted, first {found[0]}: {error}"
+                for error, found in sorted(unreadable.items()))
     return evidence, [f"{component_id}: {gap}" for gap in gaps]
 
 

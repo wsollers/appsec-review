@@ -11,6 +11,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import threading
 import time
@@ -98,6 +99,8 @@ REVIEWER_SMALL_OUTPUT_TOKENS_PER_OBLIGATION = 1_500
 GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION = 10_000
 COPILOT_GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION = 8_000
 MAX_NAMED_OBLIGATIONS = 8
+REVIEW_NOT_DISPATCHED = "reviewer: not_dispatched"
+CONTROL_UNRESOLVED = "material obligations remain unresolved; no safe/unsafe conclusion"
 MAX_PART_WORKERS = 4
 DYNAMIC_POOL_MAX_WORKERS = 10
 COPILOT_MAX_PART_WORKERS = DYNAMIC_POOL_MAX_WORKERS
@@ -2293,15 +2296,55 @@ def _scope_name(package: Mapping[str, Any]) -> str:
             f"control {control.get('id') or control.get('identity')}")
 
 
-def _named_obligations(items: Sequence[Mapping[str, Any]]) -> str:
-    def name(item: Mapping[str, Any]) -> str:
-        subject = item.get("subject") or {}
-        locator = subject.get("locator") or {}
-        if not locator.get("path"):
-            return str(item["obligation_id"])
-        return f"{subject.get('name')} {locator['path']}:{locator['lines'][0]}"
+def _obligation_name(item: Mapping[str, Any]) -> str:
+    subject = item.get("subject") or {}
+    locator = subject.get("locator") or {}
+    if not locator.get("path"):
+        return str(item["obligation_id"])
+    return f"{subject.get('name')} {locator['path']}:{locator['lines'][0]}"
 
-    named = ", ".join(name(item) for item in items[:MAX_NAMED_OBLIGATIONS])
+
+def _readable(text: str, packages: Sequence[Mapping[str, Any]]) -> str:
+    """Replace row and obligation hashes in a recorded error by what they stand for."""
+    for package in packages:
+        names = [(item["obligation_id"], _obligation_name(item)) for item in package["proof_obligations"]]
+        for identity, name in (*names, (package["row_id"], _scope_name(package))):
+            if identity in text and identity != name:
+                text = re.sub(rf"(?<!\w){re.escape(identity)}(?!\w)", lambda _, name=name: name, text)
+    return text
+
+
+def gaps_before_review(row: Mapping[str, Any]) -> list[str]:
+    """The gaps of an assessed row that stand whatever the review, which is still to run, will say."""
+    waiting = {REVIEW_NOT_DISPATCHED}
+    if all(item.get("outcome") == "satisfied" for item in row.get("obligations", ())):
+        waiting.add(CONTROL_UNRESOLVED)
+    return [gap for gap in row.get("gaps", ()) if gap not in waiting]
+
+
+def _observations(package: Mapping[str, Any], obligation: Mapping[str, Any], disposition: str) -> list[dict[str, Any]]:
+    """What a failed obligation says is wrong, and where.
+
+    The hypotheses are optional in the answer. Without one the rationale states the mechanism, so that a
+    failed obligation always becomes a lead. The state says whether the review confirmed it.
+    """
+    hypotheses = obligation["hypotheses"]
+    if obligation["outcome"] == "not_satisfied" and not any(item["mechanism"].strip() for item in hypotheses):
+        hypotheses = [{"mechanism": obligation["rationale"], "severity": "unknown", "ship_blocking": False}]
+    obligation_id = obligation["obligation"]["obligation_id"]
+    return [{
+        **hypothesis, "observation_id": digest({"row": package["row_id"], "hypothesis": hypothesis}
+                                               if hypotheses is obligation["hypotheses"] else
+                                               {"row": package["row_id"], "obligation": obligation_id}),
+        "state": "provisional_independently_assessed" if disposition == "independently_assessed"
+                 else "awaiting_independent_verification",
+        "obligation_id": obligation_id,
+        "evidence": obligation["contradictory"], "verification_outcome": disposition,
+    } for hypothesis in hypotheses]
+
+
+def _named_obligations(items: Sequence[Mapping[str, Any]]) -> str:
+    named = ", ".join(_obligation_name(item) for item in items[:MAX_NAMED_OBLIGATIONS])
     more = len(items) - MAX_NAMED_OBLIGATIONS
     return f"{named} and {more} more" if more > 0 else named
 
@@ -2409,15 +2452,11 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                           "final_outcome": status})
             states.append(status)
             refs.extend((*first["supporting"], *first["contradictory"], *second["supporting"], *second["contradictory"]))
-            gaps.extend((*first["gaps"], *second["gaps"]))
-            for hypothesis in first["hypotheses"]:
-                observations.append({
-                    **hypothesis, "observation_id": digest({"row": package["row_id"], "hypothesis": hypothesis}),
-                    "state": "provisional_independently_assessed" if disposition == "independently_assessed"
-                             else "awaiting_independent_verification",
-                    "obligation_id": first["obligation"]["obligation_id"],
-                    "evidence": first["contradictory"], "verification_outcome": disposition,
-                })
+            gaps.extend(first["gaps"])
+            # A reviewer that was never asked did not leave an obligation out.
+            if row_reviewer["status"] != "not_dispatched":
+                gaps.extend(second["gaps"])
+            observations.extend(_observations(package, first, disposition))
         status = ("not_satisfied" if "not_satisfied" in states else "satisfied"
                   if states and all(item == "satisfied" for item in states) else "cannot_verify")
         supported_items = [item for item in assessed if item["obligation"].get("supported")]
@@ -2438,14 +2477,14 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             f"review not independent ({_scope_name(package)}): {model} both answered and reviewed {count} obligation(s)"
             for model, count in sorted(same_model.items()))
         if status == "cannot_verify":
-            gaps.append("material obligations remain unresolved; no safe/unsafe conclusion")
+            gaps.append(CONTROL_UNRESOLVED)
         # A batch dispatched in parts (batching.plan_parts) reports each row's own status and budget gaps.
         row_completion = row_worker.get("row_status", {}).get(package["row_id"], row_worker["status"])
         for role, result in (("worker", row_worker), ("reviewer", row_reviewer)):
             role_status = result.get("row_status", {}).get(package["row_id"], result["status"])
             if role_status not in {"succeeded", "reused"}:
                 gaps.append(f"{role}: {role_status}{_lost_to_budget(package, role, role_status, answered_ids, reviewed_ids)}")
-            gaps.extend(f"{role}: {gap}" for gap in result.get("row_gaps", {}).get(package["row_id"], ()))
+            gaps.extend(f"{role}: {_readable(gap, packages)}" for gap in result.get("row_gaps", {}).get(package["row_id"], ()))
         results.append({
             "row_id": package["row_id"], "package_id": package["package_id"],
             "status": status, "execution_completion": row_completion,

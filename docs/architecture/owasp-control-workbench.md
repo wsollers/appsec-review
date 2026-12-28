@@ -414,6 +414,14 @@ enforced against the model. Exhausted retries preserve the original
 validation reason as a row gap rather than throwing away earlier batches in the cell.
 
 - `not_satisfied` is a scoped adverse assessment, **not an exploitable vulnerability**.
+- Every obligation judged `not_satisfied` gives a lead. When the worker wrote no hypothesis for that code, the
+  obligation's rationale is the mechanism and its contradicting citations are the locations; a hypothesis for the
+  same place is not doubled. A lead without an independent confirmation keeps the state
+  `awaiting_independent_verification`.
+- A failed row in the control-gap projection takes its spans from its failing obligations, the confirmed ones when
+  there are any: contradicting citations first, then what else was cited for them. Code cited only for a satisfied
+  obligation is left out. `mechanisms` holds the
+  failing rationale; `cwe_ids` stays empty unless the evidence or the control names one.
 - `satisfied` is scoped counterevidence, **not component safety**.
 - Unsupported/`not_assessed`, failed work and `cannot_verify` are unresolved coverage, not control
   failures or clean results.
