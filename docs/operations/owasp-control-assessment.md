@@ -177,7 +177,7 @@ and `max_requests_per_turn` inherit from `[turn_limits]` when omitted from the j
 | `max_components_per_batch` | 5 | 1–16 | Distinct components per batch |
 | `max_components` | 10000 | 1–100000 | Components accepted for tag-based classification |
 | `max_discovery_files` | 100000 | 1–1000000 | Candidate accepted source files per component; omission counts remain explicit |
-| `max_discovery_bytes` | 8388608 | 1–16777216 | Total accepted source bytes inspected per component |
+| `max_discovery_bytes` | 8388608 | 1–67108864 | Accepted source bytes inspected per component, not counting the files that a recorded build compiled: those are always read |
 | `max_evidence_per_component` | 60 (`400` in `copilot-prod-hybrid`) | 1–1000 | Accepted evidence, tag-record and priority/graph context bounds per component; a dropped component-level target/facet record is a gap |
 | `max_tag_records` | 500000 | 1–5000000 | `tag_assignment` rows read from the `tags` index for classification; reaching it is a gap |
 | `max_source_lines` | 120 (`800` in `copilot-prod-hybrid`) | 1–2000 | Source materialization cap, recorded in publication `assessment_bounds` |

@@ -237,7 +237,7 @@ Unsupported languages, unrecognized constructs and other controls stay named
 T-146 selects complete original Python subjects rather than the first 120 lines of each file.
 Supported sources precede unsupported files; accepted syntax/graph locations prioritize bounded
 discovery. `max_discovery_files = 100000` and `max_discovery_bytes = 8388608` bound discovery per
-component, while the `copilot-prod-neon*`, `copilot-prod-hybrid` and `copilot-prod-opus-5.6` profiles raise
+component (files that a recorded build compiled are read past the byte bound), while the `copilot-prod-neon*`, `copilot-prod-hybrid` and `copilot-prod-opus-5.6` profiles raise
 `max_source_lines = 800`, `max_queries = 24`, `max_evidence_per_component = 400`, and `max_subjects_per_control = 32` over
 slimmed package context and right-sized Gemini slices, execute split request parts in parallel,
 rescue timed-out Gemini batches onto `gpt-6.3-astra`, dispatch `validation` cells over a dynamic

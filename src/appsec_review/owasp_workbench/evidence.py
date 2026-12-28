@@ -1068,6 +1068,10 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
     others leave, and every source sample carries its ``build_membership``. A file or function that every reviewed
     build left out is no subject, and a chosen function names its ``switched_off_lines``. ``omitted_by_kind``
     receives, for each recogniser, how many matching functions were found but are not in the evidence.
+
+    ``max_discovery_bytes`` bounds what is read of the files no recorded build is known to have compiled. The compiled
+    ones are always searched, and whatever is read once that many bytes were read shares the evidence places that the
+    files before it leave.
     """
     supported = supported_source
     gaps = []
@@ -1135,6 +1139,7 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
     switched_off, only_there = 0, 0
     left_out: list[Collection[str]] = []
     unread_files, displaced_hints = 0, 0
+    read_bytes, past_budget = 0, set()
     for source in ordered[:settings.max_discovery_files]:
         entity = resolver._entity(source.identity)
         location = entity.get("location")
@@ -1152,15 +1157,20 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
             gaps.append(f"{source.path}: unsupported source language; 1 file omitted (subject count unknown); "
                         f"source sha256 {location['file_sha256']}")
             continue
+        compiled_file = builds is not None and membership[source.path] == COMPILED
         try:
-            data = resolver._source(entity, limit=remaining)
+            data = resolver._source(entity, **({} if compiled_file else {"limit": remaining}))
         except ValueError as exc:
             if str(exc) != "source exceeds excerpt verification bound":
                 raise
             gaps.append(f"{source.path}: max_discovery_bytes reached; 1 file omitted (subject count unknown)")
             unread_files += 1
             continue
-        remaining -= len(data)
+        read_bytes += len(data)
+        if read_bytes > settings.max_discovery_bytes:
+            past_budget.add(source.path)
+        if not compiled_file:
+            remaining -= len(data)
         language = subject_language(source.path, source.language)
         try:
             text = workbench_text(data)
@@ -1220,11 +1230,9 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
         if requests := [item for item in parsed if item.requests]:
             acting.append((source, location, requests, off))
     evidence, omitted_subjects, omitted_context, omitted_uncompiled = [], 0, 0, 0
-    # The files left out by every build are last in the order, so they share only what the others leave.
-    first_uncompiled = next((number for number, (source, *_) in enumerate(chosen)
-                             if membership[source.path] == NOT_COMPILED), len(chosen))
-    places = _choose_subjects([selected for _, _, selected, _ in chosen], range(first_uncompiled, len(chosen)),
-                              settings.max_evidence_per_component)
+    late = {number for number, (source, *_) in enumerate(chosen)
+            if source.path in past_budget or membership[source.path] == NOT_COMPILED}
+    places = _choose_subjects([selected for _, _, selected, _ in chosen], late, settings.max_evidence_per_component)
     samples: dict[str, int] = {}
     for (source, location, selected, off), positions in zip(chosen, places):
         label = membership[source.path]
