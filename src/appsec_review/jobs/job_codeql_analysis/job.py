@@ -726,12 +726,16 @@ def _csharp_source_runtime(unit: UnitContext, settings: CodeQLAnalysisSettings,
                            files: Iterable[Mapping[str, Any]]) -> Mapping[str, Any] | None:
     """Name the image for source-only C# extraction, or why there is none; ``None`` when it is off.
 
-    The C# extractor needs the ``dotnet`` command, which the CodeQL source image does not have, so
-    this uses the run's configured .NET build image.
+    The C# extractor needs the ``dotnet`` command. The Windows analysis image has it; the Linux CodeQL
+    source image does not, so a host without the Windows image uses the run's .NET build image.
     """
     if (not getattr(settings, "csharp_source_fallback", False)
             or not any(PurePosixPath(str(item["path"])).suffix.lower() == ".cs" for item in files)):
         return None
+    if _windows_enabled(settings):
+        windows = settings.windows_analysis
+        return {"image": {"image_tag": windows.docker_image, "image_id": windows.docker_image_id,
+                          "user": settings.runtime_user}}
     try:
         document = configuration_snapshot(unit.job.run_root, unit.job.resolved_config_sha256).document
         profile = document["jobs"]["job_project_build"]["settings"]["profiles"]["dotnet"]
@@ -1097,11 +1101,8 @@ def _windows_enabled(settings: Any) -> bool:
 
 
 def _uses_windows(settings: Any, scope: CodeQLScope) -> bool:
-    """A manual scope replays Linux build commands, so it always stays on the Linux image.
-
-    Source-only C# also stays there: its extractor needs ``dotnet``, which the Windows image lacks.
-    """
-    return _windows_enabled(settings) and scope.mode != "manual" and not _source_only_csharp(scope)
+    """A manual scope replays Linux build commands, so it always stays on the Linux image."""
+    return _windows_enabled(settings) and scope.mode != "manual"
 
 
 def _windows_image(unit: UnitContext) -> CodeQLImage:
@@ -1531,11 +1532,20 @@ def _database_imported_one(
     }
 
 
-def _source_only_gap(scope: CodeQLScope, *, failed: bool = False) -> str:
+def _source_only_gap(scope: CodeQLScope, *, failed: bool = False, detail: str | None = None) -> str:
     if failed:
         return (f"csharp: {len(scope.files)} C# file(s) without a usable build were not assessed by CodeQL: "
-                "source-only extraction failed")
+                "source-only extraction failed" + (f" ({detail})" if detail else ""))
     return f"csharp: {len(scope.files)} C# file(s): {SOURCE_ONLY_LIMITATION}"
+
+
+def _source_only_failure(root: Path) -> str | None:
+    """The one failure cause an operator can fix, when the staged runner named it."""
+    try:
+        logged = (root / "executions" / "database" / "stderr.bin").read_bytes()
+    except OSError:
+        return None
+    return source_only_runner.NO_DOTNET if source_only_runner.NO_DOTNET.encode() in logged else None
 
 
 def _database_one(unit: UnitContext, scope: CodeQLScope,
@@ -1649,7 +1659,8 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
             [f"CodeQL database creation left an entry at {name}, which only later steps may write"
              for name in left] or coverage_gaps)
     if _source_only_csharp(scope):
-        gaps = [*gaps, _source_only_gap(scope, failed=unusable)]
+        gaps = [*gaps, _source_only_gap(scope, failed=unusable,
+                                        detail=_source_only_failure(root) if failed else None)]
     execution = _execution_artifact(unit, root, "database")
     unit.job.events.write("TOOL_INVOCATION_COMPLETED", unit_id=unit.unit_id, tool_id="codeql", tool_invocation_id=invocation,
                           **_metrics_scope(scope), action="database",

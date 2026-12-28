@@ -20,7 +20,7 @@ from typing import Any
 from uuid import uuid4
 
 from appsec_review.application_paths import application_asset
-from appsec_review.codeql import query_runner
+from appsec_review.codeql import query_runner, source_only_runner
 from appsec_review.container_runtime.windows_codeql_build import (
     _SHA_HEX_RE, _wait_for_container_exit, _WindowsDockerClient,
 )
@@ -155,6 +155,8 @@ def _inputs(action: str, argv: Sequence[str], scratch: Path, database_source: Pa
             raise ValueError("Windows CodeQL analysis does not replay Linux build commands")
         name = _argument(argv, "--workspace")
         result.append((scratch / name, name))
+        if source_only_runner.is_staged(scratch):
+            result.append((scratch / source_only_runner.STAGED_DIRECTORY, source_only_runner.STAGED_DIRECTORY))
     elif action in {"compile", "export"}:
         result.append((scratch / "export", "export"))
     elif action == "query" and query_runner.is_staged(scratch):
@@ -255,6 +257,7 @@ def _execute(executor: Any, action: str, argv: list[str], scratch: Path, databas
     threads, ram_mb = action_resources(settings, action)
     cpu_count, memory_mb = windows.cpu_count or threads, ram_mb + windows.memory_overhead_mb
     staged_query = action == "query" and query_runner.is_staged(scratch)
+    source_only = action == "database" and source_only_runner.is_staged(scratch)
     if action == "export" and (scratch / _BATCH_RUNNER).is_file():
         command = [GUEST_BATCH_RUNNER, "export", "--precompiled"]
         if "--batch-timeout-seconds" not in argv:
@@ -265,6 +268,8 @@ def _execute(executor: Any, action: str, argv: list[str], scratch: Path, databas
     elif staged_query:
         command = [_guest(f"{query_runner.STAGED_DIRECTORY}/{query_runner.STAGED_NAME}"),
                    *query_runner.limit_arguments(timeout), action, *argv]
+    elif source_only:
+        command = [_guest(f"{source_only_runner.STAGED_DIRECTORY}/{source_only_runner.STAGED_NAME}"), action, *argv]
     else:
         command = [GUEST_RUNNER, action, *argv]
     logs = f"executions/{action}"
@@ -308,7 +313,8 @@ def _execute(executor: Any, action: str, argv: list[str], scratch: Path, databas
                 "duration_ms": max(0, int((time.monotonic() - monotonic) * 1000)),
                 "exit_code": code, "timed_out": timed_out, "cleanup": "PENDING",
                 "container": name, "volume": None})
-            if timed_out or code != 0:
+            # As on Linux, a failed source-only extraction is a reported gap and does not stop the run.
+            if (timed_out or code != 0) and not source_only:
                 safety.latch(f"CodeQL {action} failed; evidence: {scratch / logs}", action=f"codeql.{action}")
         client.deadline = time.monotonic() + _TRANSFER_SECONDS
         if action == "query" and not timed_out:

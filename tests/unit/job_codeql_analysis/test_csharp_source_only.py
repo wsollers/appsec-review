@@ -9,10 +9,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from appsec_review.codeql import source_only_runner
+from appsec_review.codeql import source_only_runner, windows_runtime
 from appsec_review.codeql.runtime import CodeQLExecutor, CodeQLImage
 from appsec_review.config import load_config
 from appsec_review.config.assurance import ComponentReleases, ReviewPolicy
+from appsec_review.config.codeql import parse_windows_analysis
 from appsec_review.config.loader import _apply_local_exclusions, local_exclusions_keys
 from appsec_review.config.operational import operational_changes
 from appsec_review.jobs.job_codeql_analysis import job as mod
@@ -24,6 +25,8 @@ from tests.unit.job_codeql_analysis.test_planning import IMAGE, _file, _receipt
 ROOT = Path(__file__).resolve().parents[3]
 DOTNET = {"image_tag": "dotnet:local", "image_id": "sha256:" + "d" * 64, "user": "10001:10001"}
 AVAILABLE = {"image": DOTNET}
+WINDOWS = parse_windows_analysis({"enabled": True, "docker_network": "offline", "docker_image": "codeql-windows:1",
+                                  "docker_image_id": "sha256:" + "e" * 64})
 SETTINGS = load_config(ROOT / "appsec-review.toml").job("job_codeql_analysis").typed_settings
 OTHERS = (_file("native/a.cpp"), _file("web/app.js"), _file("tools/run.py"))
 BUILT, UNBUILT = _file("Built/Program.cs"), _file("Loose/Tool.cs")
@@ -129,21 +132,27 @@ def test_the_runtime_is_the_pinned_dotnet_build_image(tmp_path: Path, monkeypatc
     assert mod._csharp_source_runtime(unit, replace(settings, csharp_source_fallback=False), [UNBUILT]) is None
 
 
-@pytest.mark.parametrize("exit_code", [0, 2])
-def test_the_database_step_runs_offline_on_the_selected_files_only(tmp_path: Path, monkeypatch, exit_code) -> None:
+def test_with_the_windows_container_on_the_runtime_is_its_image() -> None:
+    settings = replace(SETTINGS, windows_analysis=WINDOWS)
+    image = {"image_tag": WINDOWS.docker_image, "image_id": WINDOWS.docker_image_id, "user": settings.runtime_user}
+
+    assert mod._csharp_source_runtime(None, settings, [UNBUILT]) == {"image": image}
+    assert mod._csharp_source_runtime(None, settings, OTHERS) is None
+
+
+def _database_step(tmp_path: Path, monkeypatch, settings, image) -> tuple:
     run_root = tmp_path / "run"
     attempt = run_root / "jobs/job_codeql_analysis/default/attempt_0001"
     attempt.mkdir(parents=True)
     unit = SimpleNamespace(unit_id="execution.scopes", unit_root=attempt, job=SimpleNamespace(
         run_root=run_root, attempt_root=attempt, attempt_id="attempt_0001", metadata_root=tmp_path / "metadata",
-        repository_root=ROOT, source_fingerprint="f" * 64, config=SimpleNamespace(typed_settings=SETTINGS),
+        repository_root=ROOT, source_fingerprint="f" * 64, config=SimpleNamespace(typed_settings=settings),
         events=SimpleNamespace(write=lambda *_a, **_k: None),
         review_policy=ReviewPolicy(releases=ComponentReleases({name: "x" for name in (
             "platform", "build_toolchain", "codeql", "codeql_runner", "extractor_csharp")}))))
-    image = CodeQLImage("appsec-review/codeql-derived-image/3", "a" * 64, IMAGE, IMAGE, "fixture", IMAGE,
-                        "fixture", "1000:1000", "fixture", "fixture", True, "fixture.json")
-    used: list[str] = []
-    monkeypatch.setattr(mod, "_resolve_image", lambda *_a, **k: (used.append(k["build_image_id"]) or image, b"", b""))
+    used: list[tuple[str, bool]] = []
+    monkeypatch.setattr(mod, "_resolve_image", lambda *_a, **k: (
+        used.append((k["build_image_id"], k["windows"])) or image, b"", b""))
     monkeypatch.setattr(mod, "_verify_scope_sources", lambda *_a: None)
     monkeypatch.setattr(mod, "_verify_workspace_scope", lambda *_a: None)
 
@@ -154,7 +163,14 @@ def test_the_database_step_runs_offline_on_the_selected_files_only(tmp_path: Pat
 
     monkeypatch.setattr(mod, "_copy_clean_target", copy_target)
     scope = next(scope for scope in _plan((UNBUILT,)).scopes if scope.language == "csharp")
-    root = mod._scope_scratch_root(unit, scope.scope_id)
+    return unit, scope, mod._scope_scratch_root(unit, scope.scope_id), used
+
+
+@pytest.mark.parametrize("exit_code", [0, 2])
+def test_the_database_step_runs_offline_on_the_selected_files_only(tmp_path: Path, monkeypatch, exit_code) -> None:
+    image = CodeQLImage("appsec-review/codeql-derived-image/3", "a" * 64, IMAGE, IMAGE, "fixture", IMAGE,
+                        "fixture", "1000:1000", "fixture", "fixture", True, "fixture.json")
+    unit, scope, root, used = _database_step(tmp_path, monkeypatch, SETTINGS, image)
     script = f"/scratch/{source_only_runner.STAGED_DIRECTORY}/{source_only_runner.STAGED_NAME}"
     commands, workspaces = [], []
 
@@ -175,7 +191,7 @@ def test_the_database_step_runs_offline_on_the_selected_files_only(tmp_path: Pat
 
     database = mod._database_one(unit, scope, {scope.scope_id: AVAILABLE})
 
-    assert used == [DOTNET["image_id"]] and workspaces == [["Tool.cs", "Tool.csproj"]]
+    assert used == [(DOTNET["image_id"], False)] and workspaces == [["Tool.cs", "Tool.csproj"]]
     [command] = commands
     assert command[command.index("--network") + 1] == "none"
     assert command[command.index("--mode") + 1] == "none"
@@ -191,11 +207,59 @@ def test_the_database_step_runs_offline_on_the_selected_files_only(tmp_path: Pat
             assert any(SOURCE_ONLY_LIMITATION in gap for gap in value["gaps"])
 
 
-def test_source_only_csharp_stays_on_the_linux_image() -> None:
+@pytest.mark.parametrize("stderr", [None, f"codeql-runner: RuntimeError: {source_only_runner.NO_DOTNET}\n", "x\n"],
+                         ids=["extracted", "no_dotnet", "other_failure"])
+def test_the_windows_container_runs_the_same_step_with_the_same_gaps(tmp_path: Path, monkeypatch, stderr) -> None:
+    settings = replace(SETTINGS, windows_analysis=WINDOWS)
+    unit, scope, root, used = _database_step(
+        tmp_path, monkeypatch, settings, windows_runtime.windows_image(settings, releases={}, repository_root=ROOT))
+    created, sent, latched = [], [], []
+
+    class Client:
+        def __init__(self, *_a) -> None:
+            self.deadline = 0.0
+
+        def verify_daemon_and_image(self) -> str:
+            return WINDOWS.docker_image_id
+
+        def checked(self, *arguments, **_k) -> bytes:
+            if arguments[0] == "create":
+                created.append(arguments)
+            return b"e" * 64
+
+    def collect(_client, _id, _action, _argv, scratch) -> None:
+        (scratch / "database").mkdir()
+        write_source_archive(scratch / "database", ("Loose/Tool.cs",))
+
+    for name, value in {
+            "_WindowsDockerClient": Client, "_send": lambda _c, _i, inputs: sent.extend(name for _p, name in inputs),
+            "_wait": lambda *_a: 2 if stderr else 0, "_logs": lambda *_a: (b"", (stderr or "").encode()),
+            "_collect": collect, "_remove": lambda *_a, **_k: None,
+            "safety": SimpleNamespace(active=lambda: True, check_running=lambda: None,
+                                      latch=lambda *a, **_k: latched.append(a))}.items():
+        monkeypatch.setattr(windows_runtime, name, value)
+
+    database = mod._database_one(unit, scope, {scope.scope_id: mod._csharp_source_runtime(unit, settings, [UNBUILT])})
+
+    assert used == [(WINDOWS.docker_image_id, True)] and sent == ["workspace", "runner"] and latched == []
+    [command] = created
+    assert "--network=offline" in command
+    assert command[command.index(WINDOWS.docker_image_id) + 1:][:2] == (
+        r"C:\scratch\runner\source_only_runner.py", "database")
+    if stderr is None:
+        assert database["terminal_status"] == "SUCCEEDED"
+        assert any(SOURCE_ONLY_LIMITATION in gap for gap in database["gaps"])
+    else:
+        assert database["terminal_status"] == "FAILED"
+        [gap] = [gap for gap in database["gaps"] if "1 C# file(s)" in gap and "not assessed" in gap]
+        assert (source_only_runner.NO_DOTNET in gap) == ("RuntimeError" in stderr)
+
+
+def test_with_the_windows_container_on_only_replayed_builds_stay_on_linux() -> None:
     settings = SimpleNamespace(windows_analysis=SimpleNamespace(enabled=True))
     uses = {scope.language: mod._uses_windows(settings, scope)
             for scope in _plan((*OTHERS, UNBUILT)).scopes}
-    assert uses == {"cpp": False, "csharp": False, "javascript": True, "python": True}
+    assert uses == {"cpp": False, "csharp": True, "javascript": True, "python": True}
 
 
 @pytest.mark.parametrize(("mode", "language", "code"), [
@@ -211,6 +275,7 @@ def test_the_staged_runner_accepts_only_source_only_csharp(tmp_path: Path, monke
         return runner
 
     monkeypatch.setattr(source_only_runner, "_load", load_image_runner)
+    monkeypatch.setattr(source_only_runner.shutil, "which", lambda _name: "dotnet")
     result = source_only_runner.main([
         "database", "--staged-database", "--mode", mode, "--language", language, "--workspace", "workspace",
         "--source-subroot", ".", "--database", "database", "--threads", "1", "--ram", "1024"])
