@@ -1492,6 +1492,7 @@ def build_job(*, providers: Providers = registry_providers,
                 if isinstance(syntax_reference, Mapping):
                     syntax = _read(run_root, syntax_reference)
                 evidence = accepted_handoff(run_root, "job_evidence_collection")
+                from appsec_review.indexing.bytecode_origin import ORIGIN_RULE, NativeOrigins, project_sources
                 from appsec_review.indexing.sast import scanner_handoff_payload
                 scanner = scanner_handoff_payload(run_root, evidence.handoff) if evidence else None
                 dispositions = list((scanner or {}).get("dispositions") or [])
@@ -1501,13 +1502,31 @@ def build_job(*, providers: Providers = registry_providers,
                 if owners.problem:
                     scanner_gaps += (f"component ownership: {owners.problem}; scanner leads keep the older "
                                      "folder-root component",)
-                inputs.update(sast_shards=ShardSet.identities([*view.select("observations"), *view.select("priority")]),
+                catalog = accepted_handoff(run_root, "job_target_catalog")
+                archives_reference = next(
+                    (ref for ref in ((catalog.handoff.get("artifacts") if catalog is not None else None) or ())
+                     if isinstance(ref, Mapping) and Path(str(ref.get("path", ""))).name == "artifact-inputs.json"),
+                    None)
+                source_shards = view.select("source", job="job_target_catalog")
+                inputs.update(origin_rule=ORIGIN_RULE, origin_sources=ShardSet.identities(source_shards),
+                              origin_archives=(archives_reference or {}).get("sha256"),
+                              sast_shards=ShardSet.identities([*view.select("observations"), *view.select("priority")]),
                               syntax_sha256=(syntax_reference or {}).get("sha256"), dispositions=digest(dispositions),
                               scanner_gaps=scanner_gaps, component_owners=owners.identity,
                               menu_partition_size=int(settings["menu_partition_size"]))
-                build = lambda: to_derived(build_scanner_correlation(
-                    view, syntax, dispositions, settings, version, scanner_gaps=scanner_gaps,
-                    source_dispositions=source_dispositions, component_owners=owners.lookup), snapshot, max_facts)
+
+                def build() -> Derived:
+                    native_origins = NativeOrigins(
+                        run_root, project_sources(view.entities(source_shards, ("source_file",)), syntax,
+                                                  source_dispositions), source_dispositions,
+                        _read(run_root, archives_reference) if archives_reference is not None else None)
+                    correlation = build_scanner_correlation(
+                        view, syntax, dispositions, settings, version, scanner_gaps=scanner_gaps,
+                        source_dispositions=source_dispositions, component_owners=owners.lookup,
+                        origins=native_origins.origins)
+                    for gap in native_origins.gaps:
+                        correlation.partial(gap)
+                    return to_derived(correlation, snapshot, max_facts)
             elif query_set == "history_context":
                 inputs["metric_shards"] = ShardSet.identities([*view.select("history"), *view.select("priority")])
                 inputs["composition_rule"] = "final-fact-budget/1"

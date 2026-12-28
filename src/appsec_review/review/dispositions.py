@@ -11,9 +11,13 @@ the run observed.
 The disposition is derived from configured target-relative POSIX globs
 (``[jobs.job_inference_security_review.settings.source_dispositions]``; glob semantics of
 ``path_globs.py``). Classes are tested in the fixed order ``vendored``, ``sdk``,
-``generated``, ``test``, so a test file inside a vendored tree is ``vendored``. An unmatched path,
-and a lead with no location, is ``first_party``: the review never silently drops what it cannot
-place. The settings are semantic: they change which leads and units reach the lanes.
+``generated``, ``test``, so a test file inside a vendored tree is ``vendored``. An unmatched path is
+``first_party``. The settings are semantic: they change which leads and units reach the lanes.
+
+A scanner lead without a source path has no file to classify. Data indexing decides its disposition from the
+class and archive the scanner named (``indexing/bytecode_origin.py``); if nothing decides, it is ``undecided``.
+An undecided lead stays in review, because the review never silently drops what it cannot place, and is counted
+apart from first-party leads. ``undecided`` is never the disposition of a file.
 """
 from __future__ import annotations
 
@@ -27,6 +31,8 @@ FIRST_PARTY = "first_party"
 # Fixed classification order; the first matching class wins.
 EXCLUDED_DISPOSITIONS = ("vendored", "sdk", "generated", "test")
 DISPOSITIONS = (FIRST_PARTY, *EXCLUDED_DISPOSITIONS)
+UNDECIDED = "undecided"                             # a lead without a source path and without decisive evidence
+IN_SCOPE_DISPOSITIONS = (FIRST_PARTY, UNDECIDED)    # what a lead may have and still reach the review lanes
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,4 +86,5 @@ class SourceDispositions:
         return {"rule": DISPOSITION_RULE, **{name: list(getattr(self, name)) for name in EXCLUDED_DISPOSITIONS}}
 
 
-__all__ = ["DISPOSITIONS", "DISPOSITION_RULE", "EXCLUDED_DISPOSITIONS", "FIRST_PARTY", "SourceDispositions"]
+__all__ = ["DISPOSITIONS", "DISPOSITION_RULE", "EXCLUDED_DISPOSITIONS", "FIRST_PARTY", "IN_SCOPE_DISPOSITIONS",
+           "SourceDispositions", "UNDECIDED"]

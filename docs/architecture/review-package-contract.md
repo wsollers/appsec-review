@@ -461,7 +461,9 @@ The three view bounds live next to the package bounds:
    `settings.source_dispositions`, T-165); a lead located in a vendored, SDK, generated or test file,
    or matching a stylistic rule class (`settings.lead_filters`, T-167), is listed in the manifest's
    `admission` as `not_admitted` with `residual_coverage: outside_review_scope` and its `exclusion`
-   reason, counted under `counts.dispositions`, and never a gap.
+   reason, counted under `counts.dispositions`, and never a gap. A lead without a source path follows the
+   [origin that indexing decided](indexing-and-query-reuse.md#whose-code-a-bytecode-finding-is-in): a library
+   finding is excluded, an `undecided` one stays in scope and is counted apart from `first_party`.
    The manifest retains source identities and `coverage_scope` even below the hunt cutoff.
    Operation-only review is not whole-file coverage. Generated model identities remain
    routing context; `review/behavior.py` verifies their origin, hashes and original citations.

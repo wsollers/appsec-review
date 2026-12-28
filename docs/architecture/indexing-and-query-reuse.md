@@ -391,7 +391,7 @@ admissibility, job topology and implementation plan.
 | `build_provenance` | capture, plans, compiled and artifact indices, compile databases, CodeQL extractor logs | source/build action/compiler flags class/artifact chain; one `compile_flags` fact per distinct flag set with every source it compiled | missing capture, non-replayable build, redacted exact argv, sources without a recorded command (counted), native compiler options that were not recorded (counted) |
 | `artifact_inventory` | build and artifact indices, SBOM | package/member/binary inventory by build unit | unrecognized format or truncated extraction |
 | `dependency_advisories` | SBOM, scanner output, pinned OSV, NVD, KEV and EPSS snapshots (`dependency-advisories/5`) | package/version→advisory matches with evidence and fix range; CVE ids from the advisory id or OSV aliases joined to NVD (CVSS, CWEs, description, status, dates), KEV (listed, date added, due date, ransomware use) and EPSS (score, percentile, date), each with its feed reference | per feed and per join: feed unavailable, identity mismatch, stale feed, rejected CVE, no CVE identity; uncertain package identity, missing version. Joins are bounded (4 CVEs per advisory); a failed join publishes `partial`, never a complete empty fact |
-| `scanner_correlation` | SAST, artifact scanners, CodeQL, suppression and tags | deduplicated leads with independent supporting observations, each filed under its file's component owner | first-party leads without an owner (counted), unusable owner lists, conflicting locations or rules, unavailable scanners |
+| `scanner_correlation` | SAST, artifact scanners, CodeQL, suppression and tags | deduplicated leads with independent supporting observations, each filed under its file's component owner | first-party leads without an owner (counted), leads without a source path whose origin is undecided (counted), unusable owner lists, conflicting locations or rules, unavailable scanners |
 | `ci_trust` | CI graph, build artifacts, deployment metadata | untrusted trigger→permission/secret/build/deploy paths | dynamic expression or external workflow |
 | `redacted_secret_exposure` | secret scanners and safe build/CI facts | location, sink and redacted fingerprint only | scanner unavailable; never return secret bytes |
 | `history_context` | Git, review/deployment data, SII and change context | bounded change/owner/fix/test context per file or symbol | missing VCS/review metadata or attribution |
@@ -542,6 +542,32 @@ or `unassigned`) and the audit counts leads by basis. When the lists cannot be u
 belong to another snapshot, the lead keeps the component of its producer or of the prioritization facts and
 the product carries a `component ownership` gap. First-party leads that stay unassigned are counted in one
 `unassigned component` gap.
+
+#### Whose code a bytecode finding is in
+
+A bytecode scanner names a class, not a file of the checkout, and it also reads the libraries a project
+bundles. `indexing/bytecode_origin.py` reads the class and its source file back from the scanner's retained
+native result, and the entry lists, Maven properties and manifests from the scanned archives that
+`job_target_catalog` accepted. The first rule that applies gives the lead its `source_disposition`; the lead's
+`origin` field keeps the rule (`basis`), the class, the archives and the evidence in words:
+
+| Basis | Evidence | Disposition |
+|---|---|---|
+| `class_source` | A catalogued source file has the package and file name of the class | That file's; `undecided` (`mixed_source`) when several differ |
+| `project_package` | First-party source declares, or lies in the folder of, exactly this package | `first_party` |
+| `archive_path` | Every archive holding the class lies in a path that `source_dispositions` keeps out of review | That path's |
+| `archive_identity` | The archive is one published library: its only Maven coordinate matches its file name, or its manifest names the package that holds most of its classes | `vendored` |
+| `bundled_coordinates` | The package lies in a Maven group that the archive says it bundles | `vendored` |
+| `source_name_only`, `no_decisive_evidence`, `class_not_located`, `no_location`, `report_unreadable` | None of the above; the basis says what was missing | `undecided` |
+
+A library name counts only when it is unrelated to the packages of the project's own source, and never for an
+archive that holds project classes. There is no list of library names. An `undecided` lead is not called
+first-party: it stays in review and in the menus, has its own counts (`undecided_lead_facts`,
+`undecided_high_critical`, `lead_origin:<basis>`) and one `origin undecided` gap. A `vendored` lead leaves review
+scope like a lead in a vendored file. Archives inside archives are not opened, and a prebuilt archive of the same
+organisation whose source is not in the checkout counts as a library when its names are unrelated to that source.
+Any other lead without a source path, such as a whole-application finding of a mobile scanner, is `undecided` with
+basis `no_location`.
 
 Packages carry the exact history and complexity features that support ranking: added/deleted
 lines, relative churn, revision count, author count/entropy, fix-on-fix cadence, SII and tier;

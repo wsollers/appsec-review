@@ -16,7 +16,7 @@ from appsec_review.jobs.accepted_review import SOURCE_CONTEXT_ARTIFACTS
 from appsec_review.jobs.artifacts import ACCEPTED_INPUT_SUMMARY, ASSEMBLED_REVIEW_PACKAGES
 from appsec_review.retrieval.core import RetrievalCore, resolve_context_manifest
 from appsec_review.retrieval.model import canonical_json
-from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
+from appsec_review.review.dispositions import FIRST_PARTY, IN_SCOPE_DISPOSITIONS, SourceDispositions
 import appsec_review.review_packages as _review_packages
 from appsec_review.review_packages import (
     ASSEMBLY_RULE,
@@ -221,7 +221,7 @@ def _filter_non_first_party_package_gaps(
             continue
 
         lead_disps = [_lead_disposition(lead, dispositions) for lead in leads]
-        if all(disp == FIRST_PARTY for disp in lead_disps):
+        if all(disp in IN_SCOPE_DISPOSITIONS for disp in lead_disps):
             new_packages.append(pkg)
             continue
 
@@ -230,13 +230,13 @@ def _filter_non_first_party_package_gaps(
             new_packages.append(pkg)
             continue
 
-        if all(disp != FIRST_PARTY for disp in lead_disps):
+        if all(disp not in IN_SCOPE_DISPOSITIONS for disp in lead_disps):
             new_gaps: list[dict[str, str]] = []
         else:
             non_fp_obs = {
                 str(lead["observation_id"])
                 for lead, disp in zip(leads, lead_disps)
-                if disp != FIRST_PARTY and isinstance(lead.get("observation_id"), str)
+                if disp not in IN_SCOPE_DISPOSITIONS and isinstance(lead.get("observation_id"), str)
             }
             new_gaps = _filter_mixed_package_gaps(
                 list(old_gaps),

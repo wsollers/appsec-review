@@ -72,7 +72,9 @@ FAMILY_RULES.update({family: f"appsec-review/lead-family/{family}/2"
 # source_sast/3: shellcheck and psalm follow from their true categories (``shell_lint``, ``source_sast``) instead of
 # a scanner-id decision, so they also join the accepted ``scanner_correlation/2`` lead facts (suppression and
 # duplicate state); severity unchanged.
-FAMILY_RULES["source_sast"] = "appsec-review/lead-family/source_sast/3"
+# source_sast/4: a lead without a source path leaves review scope when indexing found that its class belongs to a
+# library; one whose origin nothing decides stays in scope as ``undecided``.
+FAMILY_RULES["source_sast"] = "appsec-review/lead-family/source_sast/4"
 # artifact_scanner/3: one lead per artifact FINDING (a blint check result, a SpotBugs bug instance, an OSV
 # vulnerability), at its own native severity; scan-run summaries and inventory rows are deliberate non-leads.
 # (/2 admitted one lead per artifact scan, nested findings collapsed to ``unknown``.)
@@ -355,6 +357,9 @@ class Lead:
     # high, medium or low as the CERT rule's author tagged the rule. It rates the rule, not this finding, so it is
     # never the reported severity and takes no part in admission or ranking.
     rule_author_severity_tag: str | None = None
+    # What data indexing decided for a lead without a source path, and from which evidence (indexing.bytecode_origin).
+    unlocated_disposition: str | None = None
+    unlocated_detail: str | None = field(default=None, compare=False, hash=False)
 
     @property
     def effective_severity(self) -> str:
@@ -1146,6 +1151,8 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                 flow_ids=tuple(sorted(str(item) for item in state.get("flow_ids") or ())),
                 related=related, advisory=context, reported_flow=reported_flow, mapped_cwe=mapped_cwe,
                 rule_author_severity_tag=cert_severity_tag(payload),
+                unlocated_disposition=str(state["source_disposition"]) if "origin" in state else None,
+                unlocated_detail=str(state["origin"]["detail"]) if "origin" in state else None,
                 coverage_gaps=tuple(ScopeGap(scanner_of(payload), row["identity"], "partial", gap)
                                     for gap in payload.get("gaps", ()) if isinstance(gap, str) and gap),
                 package_hint=(
@@ -1394,8 +1401,9 @@ def scope_leads(scope: AcceptedScope, leads: Iterable[Lead], filters: LeadFilter
 
     The disposition decides first: a lead located in a non-first-party file is excluded with that disposition,
     whatever its rule. A first-party lead whose observation matches a stylistic rule class is excluded as
-    ``stylistic``. An unlocated lead has no disposition and stays in scope. Both outcomes are kept in
-    lead-identity order; nothing here is a coverage gap.
+    ``stylistic``. A lead without a source path has the disposition that data indexing found for its class and
+    archive; ``undecided``, and no disposition at all, stay in scope. Both outcomes are kept in lead-identity
+    order; nothing here is a coverage gap.
     """
     kept: list[Lead] = []
     excluded: list[ExcludedLead] = []
@@ -1406,6 +1414,9 @@ def scope_leads(scope: AcceptedScope, leads: Iterable[Lead], filters: LeadFilter
             detail = (f"{lead.path} matches source_dispositions.{matched[0]} pattern {matched[1]}" if matched
                       else f"{lead.path} is catalogued as {disposition}")
             excluded.append(ExcludedLead(lead, disposition, detail))
+            continue
+        if lead.path is None and lead.unlocated_disposition in EXCLUDED_DISPOSITIONS:
+            excluded.append(ExcludedLead(lead, lead.unlocated_disposition, lead.unlocated_detail or "no detail"))
             continue
         rule_class = filters.stylistic_class(lead.scanner, lead.native_severity, lead.rule_id)
         if rule_class is None:
