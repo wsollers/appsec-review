@@ -345,15 +345,17 @@ def test_copilot_prod_opus_5_6_profile_sizing_preflight_and_operator_parity() ->
 def test_opus_5_6_cyber_refusal_failover_and_funnel_rate_card(tmp_path: Path) -> None:
     for key in ("claude-opus-5.6", "claude-opus-5-6"):
         assert dict(DEFAULT_MODEL_RATES_USD_PER_MILLION[key]) == {
-            "input": 15.0,
-            "output": 75.0,
-            "cache": 1.5,
+            "input": 4.0,
+            "output": 20.0,
+            "cache": 0.2,
+            "cache_write": 5.0,
         }
     for key in ("claude-sonnet-5.6", "claude-sonnet-5-6"):
         assert dict(DEFAULT_MODEL_RATES_USD_PER_MILLION[key]) == {
-            "input": 3.0,
-            "output": 15.0,
-            "cache": 0.3,
+            "input": 2.0,
+            "output": 10.0,
+            "cache": 0.1,
+            "cache_write": 2.5,
         }
 
     costs = estimate_model_costs(
@@ -393,8 +395,8 @@ def test_opus_5_6_cyber_refusal_failover_and_funnel_rate_card(tmp_path: Path) ->
     )
     assert costs["pricing_complete"] is True
     assert costs["unpriced_models"] == []
-    # Opus: (800k * 15 + 100k * 75 + 200k * 1.5) / 1M = 12.0 + 7.5 + 0.3 = 19.8 OR total_in=1M depending on cache accounting
-    assert costs["estimated_usd_cost"] > 0
+    # Opus: 1M * $4 + 100k * $20 = $6 (the events carry no `cache_tokens`); Sonnet: 1M * $2 + 100k * $10 = $3
+    assert costs["estimated_usd_cost"] == 9.0
 
     spec = CellSpec(
         manifest_sha256=MANIFEST_SHA,

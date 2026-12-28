@@ -591,6 +591,7 @@ def _safe_effectiveness_funnel(
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "cache_tokens": 0,
+                "cache_write_tokens": 0,
                 "estimated_usd_cost": 0.0,
                 "confirmed_findings": None,
                 "cost_per_confirmed_finding": None,
@@ -827,7 +828,8 @@ def render_report(report: Mapping[str, Any]) -> str:
             )
         )
         est_usd = f_costs.get("estimated_usd_cost")
-        est_usd_txt = f"${float(est_usd):.4f}" if isinstance(est_usd, (int, float)) and not isinstance(est_usd, bool) else "unknown"
+        est_usd_txt = (f"${float(est_usd):.4f}" if isinstance(est_usd, (int, float)) and not isinstance(est_usd, bool)
+                       else "no price" if f_costs.get("unpriced_models") else "unknown")
         cpf = f_costs.get("cost_per_confirmed_finding")
         cpf_txt = f"${float(cpf):.4f}" if isinstance(cpf, (int, float)) and not isinstance(cpf, bool) else "unknown"
         crit_s = f_timing.get("critical_path_seconds")
@@ -840,7 +842,9 @@ def render_report(report: Mapping[str, Any]) -> str:
         if lanes := f_costs.get("inference_lanes"):
             def dollars(rows: Sequence[Mapping[str, Any]]) -> str:
                 partial = any(row["missing_usage_calls"] or row["unpriced_models"] for row in rows)
-                return f"${sum(row['estimated_usd_cost'] for row in rows):.2f}" + ("+" if partial else "")
+                called = [row for row in rows if row["dispatched_calls"]]
+                priced = [row["estimated_usd_cost"] for row in called if row["estimated_usd_cost"] is not None]
+                return "no price" if called and not priced else f"${sum(priced):.2f}" + ("+" if partial else "")
 
             lines.append(
                 f"Inference review cost so far, rate-card est, all attempts: {dollars(lanes)} = "

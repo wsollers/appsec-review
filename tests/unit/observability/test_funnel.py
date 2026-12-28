@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
@@ -19,6 +20,7 @@ from appsec_review.observability import (
     compute_report_funnel,
     compute_run_funnel,
     estimate_model_costs,
+    model_call_usd,
     render_funnel_markdown_section,
 )
 from appsec_review.observability import funnel as funnel_module
@@ -161,7 +163,7 @@ def test_rate_card_pricing_overrides_unpriced_models_and_cost_per_confirmed() ->
 
     events = [
         # 1M input (of which 200k cached) + 100k output on gemini-4-carbon:
-        # uncached = 800k * $1.25/M = $1.00; output = 100k * $5.00/M = $0.50; cache = 200k * $0.3125/M = $0.0625 -> $1.5625
+        # uncached = 800k * $4/M = $3.20; output = 100k * $20/M = $2.00; cache = 200k * $0.20/M = $0.04 -> $5.24
         {
             "event_type": "MODEL_CALL_COMPLETED",
             "sequence": 1,
@@ -242,8 +244,8 @@ def test_rate_card_pricing_overrides_unpriced_models_and_cost_per_confirmed() ->
     assert costs_unpriced["input_tokens"] == 1_500_000
     assert costs_unpriced["output_tokens"] == 150_000
     assert costs_unpriced["cache_tokens"] == 200_000
-    assert costs_unpriced["estimated_usd_cost"] == 1.5625
-    assert costs_unpriced["cost_per_confirmed_finding"] == round(1.5625 / 2, 4)
+    assert costs_unpriced["estimated_usd_cost"] == 5.24
+    assert costs_unpriced["cost_per_confirmed_finding"] == round(5.24 / 2, 4)
     assert costs_unpriced["unpriced_models"] == ["mystery-model-x9"]
     assert costs_unpriced["pricing_complete"] is False
 
@@ -251,7 +253,7 @@ def test_rate_card_pricing_overrides_unpriced_models_and_cost_per_confirmed() ->
     assert estimate_model_costs(events, confirmed_findings=0)["cost_per_confirmed_finding"] is None
     assert estimate_model_costs(events, confirmed_findings=None)["cost_per_confirmed_finding"] is None
 
-    # Supplying price_overrides prices mystery-model-x9 ($2/M in -> $1.00, $10/M out -> $0.50 => +$1.50 => $3.0625)
+    # Supplying price_overrides prices mystery-model-x9 ($2/M in -> $1.00, $10/M out -> $0.50 => +$1.50 => $6.74)
     costs_overridden = estimate_model_costs(
         events,
         confirmed_findings=2,
@@ -259,10 +261,56 @@ def test_rate_card_pricing_overrides_unpriced_models_and_cost_per_confirmed() ->
     )
     assert costs_overridden["unpriced_models"] == []
     assert costs_overridden["pricing_complete"] is True
-    assert costs_overridden["estimated_usd_cost"] == 3.0625
-    assert costs_overridden["cost_per_confirmed_finding"] == round(3.0625 / 2, 4)
+    assert costs_overridden["estimated_usd_cost"] == 6.74
+    assert costs_overridden["cost_per_confirmed_finding"] == round(6.74 / 2, 4)
     assert len(costs_overridden["by_model"]) == 2
     assert len(costs_overridden["by_job"]) == 2
+
+
+@pytest.mark.parametrize("model, tokens, usd", [
+    # The first paid reachability question: the old table made $0.0045 of it.
+    ("gemini-4-hydrogen", {"input_tokens": 7_226, "output_tokens": 1_928}, "0.025299"),
+    # Reads and writes are part of the input tokens; Anthropic's writes cost more than plain input.
+    ("claude-haiku-5.5", {"input_tokens": 90_000, "output_tokens": 0, "cache_tokens": 40_000,
+                          "cache_write_tokens": 50_000}, "0.00665"),
+    # Without a published write price a written token costs what an input token costs.
+    ("gemini-4-hydrogen", {"input_tokens": 100_000, "output_tokens": 0, "cache_write_tokens": 100_000}, "0.15"),
+    ("claude-haiku-5.5", {"input_tokens": 100_000, "output_tokens": 1_000}, "0.0105"),
+    ("claude-haiku-5.5", {"input_tokens": 100_001, "output_tokens": 1_000}, "0.0525005"),
+    ("claude-haiku-5-5", {"input_tokens": 200_000, "output_tokens": 0, "cache_write_tokens": 200_000}, "0.125"),
+    # Several requests in one call: the largest one decides which prices apply.
+    ("claude-haiku-5.5", {"input_tokens": 200_000, "output_tokens": 0, "peak_input_tokens": 60_000}, "0.02"),
+    ("gpt-6.3-astra", {"input_tokens": 272_001, "output_tokens": 1_000, "cache_tokens": 272_001}, "0.2776008"),
+    ("mai-code-1.1-flash", {"input_tokens": 1, "output_tokens": 1}, None),
+])
+def test_a_call_costs_what_the_published_prices_say(model: str, tokens: dict[str, int], usd: str | None) -> None:
+    assert model_call_usd("copilot-sdk", model, **tokens) == (None if usd is None else Decimal(usd))
+
+
+def test_a_model_without_a_price_shows_as_no_price_and_not_as_zero(tmp_path: Path) -> None:
+    log = PipelineLog(tmp_path)
+
+    def call(invocation: str, step: str, model: str) -> tuple[dict[str, Any], str]:
+        log.write("MODEL_CALL_COMPLETED", run_id=tmp_path.name, job_id="job_inference_security_review",
+                  attempt_id="attempt_0001", step_id=step,
+                  details={"model_invocation_id": invocation, "provider": "p", "model": model,
+                           "terminal_status": "SUCCEEDED", "input_tokens": 1_000_000, "output_tokens": 0,
+                           "cache_tokens": 0, "cache_write_tokens": 1_000_000})
+        return run_model_costs(tmp_path), render_report(poll_run(tmp_path))
+
+    costs, text = call("one", "lead_review", "mystery")
+    assert costs["estimated_usd_cost"] is costs["by_job"][0]["estimated_usd_cost"] is None
+    assert estimate_model_costs([], confirmed_findings=1)["estimated_usd_cost"] == 0
+    assert "rate-card est no price" in text and "all attempts: no price = " in text
+    assert "lead_review no price (1 calls)" in text
+    funnel = compute_report_funnel({}, run_funnel={"costs": costs})
+    assert funnel["costs"]["estimated_usd_cost"] is None
+    assert "no price across 1 dispatched" in "\n".join(render_funnel_markdown_section(funnel))
+
+    costs, text = call("two", "hunt_review", "claude-opus-5.6")
+    assert (costs["estimated_usd_cost"], costs["cache_write_tokens"]) == (5.0, 2_000_000)
+    assert costs["pricing_complete"] is False
+    assert "all attempts: $5.00+ = " in text and "hunt_review $5.00 (1 calls)" in text
 
 
 def test_run_costs_count_calls_logged_after_the_event_line_cap(tmp_path: Path) -> None:
@@ -329,15 +377,15 @@ def test_monitor_shows_lane_costs_growing_while_calls_finish(tmp_path: Path) -> 
     assert "Inference review cost" not in render_report(poll_run(tmp_path))
     usage = {"input_tokens": 1_000_000, "output_tokens": 0, "cache_tokens": 0}
     first = finish("one", "lead_review", **usage)
-    assert ": $15.00 = " in first and "lead_review $15.00 (1 calls), hunt_review $0.00 (0 calls)" in first
+    assert ": $4.00 = " in first and "lead_review $4.00 (1 calls), hunt_review $0.00 (0 calls)" in first
     second = finish("two", "hunt_review", **usage)
-    assert ": $30.00 = " in second and "hunt_review $15.00 (1 calls)" in second
-    assert "lead_review $15.00+ (2 calls)" in finish("three", "lead_review")
+    assert ": $8.00 = " in second and "hunt_review $4.00 (1 calls)" in second
+    assert "lead_review $4.00+ (2 calls)" in finish("three", "lead_review")
 
     # A process killed while appending leaves half a line; the finished calls still count.
     whole = log.path.read_bytes()
     log.path.write_bytes(whole + whole.splitlines()[-1][:-20])
-    assert ": $30.00+ = " in render_report(poll_run(tmp_path))
+    assert ": $8.00+ = " in render_report(poll_run(tmp_path))
 
 
 def test_monitor_shows_the_findings_and_pairs_for_attack_chains_while_packages_finish(tmp_path: Path) -> None:
@@ -648,9 +696,9 @@ def test_complete_10_stage_funnel_scanner_matrix_and_fast_triage_truncations(tmp
         "has_truncations_or_skips": True,
     }
 
-    # Cost calculation: 400k * $2.50/M + 50k * $10.00/M = $1.00 + $0.50 = $1.50; / 4 confirmed = $0.375
-    assert funnel["costs"]["estimated_usd_cost"] == 1.5
-    assert funnel["costs"]["cost_per_confirmed_finding"] == 0.375
+    # Long-context prices above 272k input: 400k * $16/M + 50k * $60/M = $6.40 + $3.00 = $9.40; / 4 confirmed = $2.35
+    assert funnel["costs"]["estimated_usd_cost"] == 9.4
+    assert funnel["costs"]["cost_per_confirmed_finding"] == 2.35
 
     # Pure deterministic report funnel + Markdown section
     report_doc = {

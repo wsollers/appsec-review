@@ -1352,7 +1352,8 @@ def _render_funnel_dashboard_html(funnel: Mapping[str, Any]) -> str:
     )
     if has_cost_telemetry:
         usd = costs.get("estimated_usd_cost")
-        usd_disp = f"${float(usd):.4f}" if isinstance(usd, (int, float)) and not isinstance(usd, bool) else "N/A"
+        usd_disp = (f"${float(usd):.4f}" if isinstance(usd, (int, float)) and not isinstance(usd, bool)
+                    else "no price" if costs.get("unpriced_models") else "N/A")
         cpf = costs.get("cost_per_confirmed_finding")
         cpf_disp = f"${float(cpf):.4f}" if isinstance(cpf, (int, float)) and not isinstance(cpf, bool) else "N/A"
         tok_disp = f"{_fmt_int(in_tok)} in / {_fmt_int(out_tok)} out / {_fmt_int(cache_tok)} cache ({_fmt_int(disp_calls)} calls)"

@@ -6,7 +6,8 @@ counts for stages whose producer artifacts are absent or unrun.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 import json
@@ -22,7 +23,7 @@ from appsec_review.reporting.telemetry.inputs import JOB_TERMINALS, RUN_TERMINAL
 
 SCHEMA = "appsec-review/effectiveness-funnel/1"
 COST_BASIS = "rate_card_estimate_not_billing"
-RATE_CARD_VERSION = "appsec-review-rate-card/2026-12"
+RATE_CARD_VERSION = "appsec-review-rate-card/2026-12-27"
 
 INFERENCE_REVIEW_JOB = "job_inference_security_review"
 INFERENCE_LANES: tuple[str, ...] = (
@@ -101,48 +102,82 @@ def scanner_owner_job(scanner_name: str) -> str:
         return "job_post_build_security_assessment"
     return "job_evidence_collection"
 
-_RAW_MODEL_RATES: dict[str, dict[str, float]] = {
-    "gemini-4-carbon": {"input": 1.25, "output": 5.00, "cache": 0.3125},
-    "gemini-4-neon": {"input": 2.50, "output": 10.00, "cache": 0.625},
-    "gemini-4-hydrogen": {"input": 0.30, "output": 1.20, "cache": 0.075},
-    # The Copilot catalog lists the same price as for Hydrogen.
-    "gemini-helium": {"input": 0.30, "output": 1.20, "cache": 0.075},
-    "gpt-6.3-astra": {"input": 2.50, "output": 10.00, "cache": 0.625},
-    "gpt-6.2-astra": {"input": 2.50, "output": 10.00, "cache": 0.625},
-    "gpt-6.2-sol": {"input": 2.00, "output": 8.00, "cache": 0.50},
-    "gpt-6.1-sol": {"input": 2.00, "output": 8.00, "cache": 0.50},
-    "gpt-6.1-terra": {"input": 1.50, "output": 6.00, "cache": 0.375},
-    "gpt-6-astra": {"input": 2.50, "output": 10.00, "cache": 0.625},
-    "gpt-6-sol": {"input": 2.00, "output": 8.00, "cache": 0.50},
-    "gpt-6-luna": {"input": 0.40, "output": 1.60, "cache": 0.10},
-    "gpt-5.6-sol": {"input": 1.75, "output": 7.00, "cache": 0.4375},
-    "gpt-5.6-luna": {"input": 0.35, "output": 1.40, "cache": 0.0875},
-    "gpt-5.3-codex": {"input": 1.50, "output": 6.00, "cache": 0.375},
-    "claude-opus-5-6": {"input": 15.00, "output": 75.00, "cache": 1.50},
-    "claude-opus-5.6": {"input": 15.00, "output": 75.00, "cache": 1.50},
-    "claude-opus-5-5": {"input": 15.00, "output": 75.00, "cache": 1.50},
-    "claude-opus-5.5": {"input": 15.00, "output": 75.00, "cache": 1.50},
-    "claude-sonnet-5-6": {"input": 3.00, "output": 15.00, "cache": 0.30},
-    "claude-sonnet-5.6": {"input": 3.00, "output": 15.00, "cache": 0.30},
-    "claude-sonnet-5-5": {"input": 3.00, "output": 15.00, "cache": 0.30},
-    "claude-sonnet-5.5": {"input": 3.00, "output": 15.00, "cache": 0.30},
-    "claude-sonnet-5": {"input": 3.00, "output": 15.00, "cache": 0.30},
-    "claude-haiku-5-5": {"input": 0.80, "output": 4.00, "cache": 0.08},
-    "claude-haiku-5.5": {"input": 0.80, "output": 4.00, "cache": 0.08},
-    "claude-haiku-4-5": {"input": 0.80, "output": 4.00, "cache": 0.08},
-    "claude-haiku-4.5": {"input": 0.80, "output": 4.00, "cache": 0.08},
-    "claude-fable-5-2": {"input": 3.00, "output": 15.00, "cache": 0.30},
-    "claude-fable-5.2": {"input": 3.00, "output": 15.00, "cache": 0.30},
-    "grok-4.7": {"input": 3.00, "output": 15.00, "cache": 0.75},
-    "mai-code-2": {"input": 1.50, "output": 6.00, "cache": 0.375},
-    "mai-code-2-flash": {"input": 0.35, "output": 1.40, "cache": 0.0875},
-    "mai-code-1.1-flash": {"input": 0.30, "output": 1.20, "cache": 0.075},
+# USD per million tokens as GitHub publishes them for Copilot, read on 2026-12-27:
+# https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing
+# A model that is not on that page is left out: it then shows as having no price.
+# Order: input, cached input, cache write (None: writes have no price of their own), output.
+_PUBLISHED_RATES: dict[str, tuple[float, float, float | None, float]] = {
+    "claude-haiku-5.5": (0.10, 0.01, 0.125, 0.50),
+    "claude-haiku-4.5": (1.00, 0.10, 1.25, 5.00),
+    "claude-sonnet-5.6": (2.00, 0.10, 2.50, 10.00),
+    "claude-sonnet-5.5": (2.00, 0.10, 2.50, 10.00),
+    "claude-sonnet-5": (2.00, 0.20, 2.50, 10.00),
+    "claude-sonnet-4.6": (3.00, 0.30, 3.75, 15.00),
+    "claude-sonnet-4": (3.00, 0.30, 3.75, 15.00),
+    "claude-opus-5.6": (4.00, 0.20, 5.00, 20.00),
+    "claude-opus-5.5": (4.00, 0.20, 5.00, 20.00),
+    "claude-opus-4.8": (5.00, 0.50, 6.25, 25.00),
+    "claude-fable-5.2": (8.00, 0.20, 10.00, 40.00),
+    "claude-fable-5.1": (10.00, 0.25, 12.50, 50.00),
+    "gemini-4-hydrogen": (1.50, 0.075, None, 7.50),
+    "gemini-helium": (1.50, 0.075, None, 7.50),
+    "gemini-4-neon": (3.00, 0.15, None, 15.00),
+    "gemini-4-carbon": (4.00, 0.20, None, 20.00),
+    "gpt-6.3-astra": (8.00, 0.40, 10.00, 40.00),
+    "gpt-6.2-astra": (8.00, 0.40, 10.00, 40.00),
+    "gpt-6.2-sol": (2.00, 0.10, 2.50, 10.00),
+    "gpt-6.1-sol": (2.00, 0.10, 2.50, 10.00),
+    "gpt-6.1-terra": (1.00, 0.05, 1.25, 5.00),
+    "gpt-6-astra": (10.00, 1.00, 12.50, 50.00),
+    "gpt-6-sol": (2.00, 0.20, 2.50, 10.00),
+    "gpt-6-luna": (0.10, 0.01, 0.125, 0.50),
+    "gpt-5.6-sol": (4.00, 0.40, 5.00, 20.00),
+    "gpt-5.6-luna": (0.20, 0.02, 0.25, 1.20),
+    "gpt-5.4-nano": (0.20, 0.02, None, 1.25),
+    "gpt-5.3-codex": (1.75, 0.175, None, 14.00),
+    "grok-4.7": (2.00, 0.50, None, 6.00),
+    "grok-4.5": (2.00, 0.50, None, 6.00),
+    "mai-code-2": (0.50, 0.025, None, 2.50),
+    "mai-code-2-flash": (0.05, 0.005, None, 0.25),
+    "kimi-k3.1-pro": (2.00, 0.20, None, 10.00),
+}
+# The dearer prices of a request with more input tokens than the first number; then in the order above.
+_LONG_CONTEXT_RATES: dict[str, tuple[int, float, float, float | None, float]] = {
+    "claude-haiku-5.5": (100_000, 0.50, 0.05, 0.625, 2.50),
+    "gpt-6.3-astra": (272_000, 16.00, 0.80, 20.00, 60.00),
+    "gpt-6.2-astra": (272_000, 16.00, 0.80, 20.00, 60.00),
+    "gpt-6.2-sol": (272_000, 4.00, 0.20, 5.00, 15.00),
+    "gpt-6.1-sol": (272_000, 4.00, 0.20, 5.00, 15.00),
+    "gpt-6.1-terra": (272_000, 2.00, 0.10, 2.50, 7.50),
+    "gpt-6-astra": (272_000, 20.00, 2.00, 25.00, 75.00),
+    "gpt-6-sol": (272_000, 4.00, 0.40, 5.00, 15.00),
+    "gpt-6-luna": (272_000, 0.20, 0.02, 0.25, 0.75),
+    "gpt-5.6-sol": (272_000, 8.00, 0.80, 10.00, 30.00),
+    "gpt-5.6-luna": (200_000, 0.40, 0.04, 0.50, 1.80),
+    "grok-4.7": (200_000, 4.00, 1.00, None, 12.00),
+    "grok-4.5": (200_000, 4.00, 1.00, None, 12.00),
 }
 
-DEFAULT_MODEL_RATES_USD_PER_MILLION: Mapping[str, Mapping[str, float]] = MappingProxyType({
-    model_name: MappingProxyType(dict(rates))
-    for model_name, rates in _RAW_MODEL_RATES.items()
-})
+
+def _published_rates() -> dict[str, Mapping[str, Any]]:
+    def prices(row: tuple[float, float, float | None, float]) -> dict[str, Any]:
+        price, cache, cache_write, output = row
+        rates = {"input": price, "output": output, "cache": cache}
+        return rates if cache_write is None else {**rates, "cache_write": cache_write}
+
+    table: dict[str, Mapping[str, Any]] = {}
+    for name, row in _PUBLISHED_RATES.items():
+        rates = prices(row)
+        if long_context := _LONG_CONTEXT_RATES.get(name):
+            above, *dearer = long_context
+            rates["long_context"] = MappingProxyType({"above_input_tokens": above, **prices(tuple(dearer))})
+        table[name] = MappingProxyType(rates)
+        if name.startswith("claude-"):
+            table[name.replace(".", "-")] = table[name]
+    return table
+
+
+DEFAULT_MODEL_RATES_USD_PER_MILLION: Mapping[str, Mapping[str, Any]] = MappingProxyType(_published_rates())
 
 _MAX_JSON_READ_BYTES = 32 * 1024 * 1024
 _MAX_LOG_LINES = 200_000
@@ -841,22 +876,38 @@ def _compute_timing_section(
     }
 
 
-def _lookup_model_rate(
-    provider: str,
-    model: str,
-    overrides: Mapping[str, Any] | None,
-) -> tuple[Decimal, Decimal, Decimal] | None:
-    def _extract_triple(entry: Any) -> tuple[Decimal, Decimal, Decimal] | None:
+@dataclass(frozen=True, slots=True)
+class _Rates:
+    input: Decimal
+    output: Decimal
+    cache: Decimal
+    cache_write: Decimal
+    long_context: tuple[Decimal, _Rates] | None = None
+
+    @classmethod
+    def parse(cls, entry: Any) -> _Rates | None:
         if not isinstance(entry, Mapping):
             return None
-        in_r = _decimal_rate(entry.get("input", entry.get("input_per_million")))
-        out_r = _decimal_rate(entry.get("output", entry.get("output_per_million")))
-        cache_raw = entry.get("cache", entry.get("cache_per_million", 0.0))
-        cache_r = _decimal_rate(cache_raw)
-        if in_r is None or out_r is None or cache_r is None:
+        price = _decimal_rate(entry.get("input", entry.get("input_per_million")))
+        output = _decimal_rate(entry.get("output", entry.get("output_per_million")))
+        cache = _decimal_rate(entry.get("cache", entry.get("cache_per_million", 0.0)))
+        if price is None or output is None or cache is None:
             return None
-        return in_r, out_r, cache_r
+        write = entry.get("cache_write", entry.get("cache_write_per_million"))
+        cache_write = price if write is None else _decimal_rate(write)
+        if cache_write is None:
+            return None
+        long_context = None
+        if (dearer := entry.get("long_context")) is not None:
+            rates = cls.parse(dearer)
+            above = _decimal_rate(dearer.get("above_input_tokens")) if rates is not None else None
+            if rates is None or above is None:
+                return None
+            long_context = above, rates
+        return cls(price, output, cache, cache_write, long_context)
 
+
+def _lookup_model_rate(provider: str, model: str, overrides: Mapping[str, Any] | None) -> _Rates | None:
     alt_hyphen = model.replace(".", "-")
     alt_dot = re.sub(r"-(\d+)-(\d+)$", r"-\1.\2", model)
     keys = (
@@ -867,18 +918,46 @@ def _lookup_model_rate(
         f"{provider}/{alt_dot}",
         alt_dot,
     )
-    if overrides is not None:
-        for k in keys:
-            if k in overrides:
-                parsed = _extract_triple(overrides[k])
-                if parsed is not None:
-                    return parsed
-    for k in keys:
-        if k in DEFAULT_MODEL_RATES_USD_PER_MILLION:
-            parsed = _extract_triple(DEFAULT_MODEL_RATES_USD_PER_MILLION[k])
-            if parsed is not None:
-                return parsed
+    for table in (overrides or {}, DEFAULT_MODEL_RATES_USD_PER_MILLION):
+        for key in keys:
+            if key in table and (rates := _Rates.parse(table[key])) is not None:
+                return rates
     return None
+
+
+def model_call_usd(
+    provider: str,
+    model: str,
+    *,
+    input_tokens: int,
+    output_tokens: int,
+    cache_tokens: int = 0,
+    cache_write_tokens: int = 0,
+    peak_input_tokens: int | None = None,
+    price_overrides: Mapping[str, Any] | None = None,
+) -> Decimal | None:
+    """Rate-card price of one model call in USD, or ``None`` if the model has no known price.
+
+    ``input_tokens`` includes the tokens read from and written to the cache, as providers report it. A call may
+    consist of several requests: ``peak_input_tokens`` is then the largest one, which decides whether the
+    long-context prices apply. Without it the sum decides, so the estimate can only be too high.
+    """
+    rates = _lookup_model_rate(provider, model, price_overrides)
+    if rates is None:
+        return None
+    if rates.long_context is not None:
+        above, dearer = rates.long_context
+        if (input_tokens if peak_input_tokens is None else peak_input_tokens) > above:
+            rates = dearer
+    cached = cache_tokens + cache_write_tokens
+    plain = input_tokens - cached if cached <= input_tokens else input_tokens
+    return (plain * rates.input + cache_tokens * rates.cache + cache_write_tokens * rates.cache_write
+            + output_tokens * rates.output) / Decimal(1_000_000)
+
+
+def _cost_so_far(usd: Decimal, priced_calls: int, unpriced: Collection[str]) -> float | None:
+    """The sum of the calls with a known price; ``None``, not zero, if there are only calls without one."""
+    return None if unpriced and not priced_calls else round(float(usd), 6)
 
 
 def estimate_model_costs(
@@ -895,7 +974,9 @@ def estimate_model_costs(
     total_in = 0
     total_out = 0
     total_cache = 0
+    total_cache_write = 0
     total_usd = Decimal(0)
+    priced_calls = 0
     unpriced_models: set[str] = set()
 
     by_model_acc: dict[tuple[str, str], dict[str, Any]] = {}
@@ -933,28 +1014,28 @@ def estimate_model_costs(
         in_tok = _nonneg_int(details.get("input_tokens"))
         out_tok = _nonneg_int(details.get("output_tokens"))
         cache_tok = _nonneg_int(details.get("cache_tokens"))
+        cache_write_tok = _nonneg_int(details.get("cache_write_tokens"))
         if in_tok is None or out_tok is None:
             missing_usage_calls += 1
 
         eff_in = in_tok or 0
         eff_out = out_tok or 0
         eff_cache = cache_tok or 0
+        eff_cache_write = cache_write_tok or 0
         total_in += eff_in
         total_out += eff_out
         total_cache += eff_cache
+        total_cache_write += eff_cache_write
 
-        rate = _lookup_model_rate(prov, mod, price_overrides)
-        call_usd: Decimal | None = None
-        if rate is None:
+        call_usd = model_call_usd(
+            prov, mod, input_tokens=eff_in, output_tokens=eff_out, cache_tokens=eff_cache,
+            cache_write_tokens=eff_cache_write, peak_input_tokens=_nonneg_int(details.get("peak_input_tokens")),
+            price_overrides=price_overrides,
+        )
+        if call_usd is None:
             unpriced_models.add(mod)
         else:
-            in_rate, out_rate, cache_rate = rate
-            uncached_in = max(0, eff_in - eff_cache) if eff_cache <= eff_in else eff_in
-            call_usd = (
-                Decimal(uncached_in) * in_rate
-                + Decimal(eff_out) * out_rate
-                + Decimal(eff_cache) * cache_rate
-            ) / Decimal(1_000_000)
+            priced_calls += 1
             total_usd += call_usd
 
         m_bucket = by_model_acc.setdefault(
@@ -966,14 +1047,16 @@ def estimate_model_costs(
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "cache_tokens": 0,
+                "cache_write_tokens": 0,
                 "usd": Decimal(0),
-                "priced": rate is not None,
+                "priced": call_usd is not None,
             },
         )
         m_bucket["dispatched_calls"] += 1
         m_bucket["input_tokens"] += eff_in
         m_bucket["output_tokens"] += eff_out
         m_bucket["cache_tokens"] += eff_cache
+        m_bucket["cache_write_tokens"] += eff_cache_write
         if call_usd is not None:
             m_bucket["usd"] += call_usd
         else:
@@ -987,7 +1070,9 @@ def estimate_model_costs(
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "cache_tokens": 0,
+                "cache_write_tokens": 0,
                 "usd": Decimal(0),
+                "priced_calls": 0,
                 "unpriced": set(),
             },
         )
@@ -995,15 +1080,17 @@ def estimate_model_costs(
         j_bucket["input_tokens"] += eff_in
         j_bucket["output_tokens"] += eff_out
         j_bucket["cache_tokens"] += eff_cache
+        j_bucket["cache_write_tokens"] += eff_cache_write
         if call_usd is not None:
+            j_bucket["priced_calls"] += 1
             j_bucket["usd"] += call_usd
         else:
             j_bucket["unpriced"].add(mod)
 
-    total_usd_float = round(float(total_usd), 6)
+    total_usd_float = _cost_so_far(total_usd, priced_calls, unpriced_models)
     cost_per_confirmed = (
         round(total_usd_float / confirmed_findings, 4)
-        if confirmed_findings is not None and confirmed_findings > 0
+        if total_usd_float is not None and confirmed_findings is not None and confirmed_findings > 0
         else None
     )
 
@@ -1015,6 +1102,7 @@ def estimate_model_costs(
             "input_tokens": item["input_tokens"],
             "output_tokens": item["output_tokens"],
             "cache_tokens": item["cache_tokens"],
+            "cache_write_tokens": item["cache_write_tokens"],
             "estimated_usd_cost": round(float(item["usd"]), 6) if item["priced"] else None,
             "priced": item["priced"],
         }
@@ -1027,7 +1115,8 @@ def estimate_model_costs(
             "input_tokens": item["input_tokens"],
             "output_tokens": item["output_tokens"],
             "cache_tokens": item["cache_tokens"],
-            "estimated_usd_cost": round(float(item["usd"]), 6),
+            "cache_write_tokens": item["cache_write_tokens"],
+            "estimated_usd_cost": _cost_so_far(item["usd"], item["priced_calls"], item["unpriced"]),
             "unpriced_models": sorted(item["unpriced"]),
         }
         for _key, item in sorted(by_job_acc.items())
@@ -1041,6 +1130,7 @@ def estimate_model_costs(
         "input_tokens": total_in,
         "output_tokens": total_out,
         "cache_tokens": total_cache,
+        "cache_write_tokens": total_cache_write,
         "estimated_usd_cost": total_usd_float,
         "confirmed_findings": confirmed_findings,
         "cost_per_confirmed_finding": cost_per_confirmed,
@@ -2138,7 +2228,9 @@ def compute_report_funnel(
     rf_costs = (run_funnel or {}).get("costs") if isinstance(run_funnel, Mapping) else None
     confirmed_cnt = base_stages["confirmed_findings"]
     if isinstance(rf_costs, Mapping):
-        est_usd = _nonneg_float(rf_costs.get("estimated_usd_cost")) or 0.0
+        est_usd = _nonneg_float(rf_costs.get("estimated_usd_cost"))
+        if est_usd is None and not rf_costs.get("unpriced_models"):
+            est_usd = 0.0
         costs = {
             "cost_basis": COST_BASIS,
             "rate_card_version": str(rf_costs.get("rate_card_version") or RATE_CARD_VERSION),
@@ -2147,11 +2239,12 @@ def compute_report_funnel(
             "input_tokens": _nonneg_int(rf_costs.get("input_tokens")) or 0,
             "output_tokens": _nonneg_int(rf_costs.get("output_tokens")) or 0,
             "cache_tokens": _nonneg_int(rf_costs.get("cache_tokens")) or 0,
-            "estimated_usd_cost": round(est_usd, 6),
+            "cache_write_tokens": _nonneg_int(rf_costs.get("cache_write_tokens")) or 0,
+            "estimated_usd_cost": None if est_usd is None else round(est_usd, 6),
             "confirmed_findings": confirmed_cnt,
             "cost_per_confirmed_finding": (
                 round(est_usd / confirmed_cnt, 4)
-                if confirmed_cnt is not None and confirmed_cnt > 0
+                if est_usd is not None and confirmed_cnt is not None and confirmed_cnt > 0
                 else None
             ),
             "unpriced_models": sorted(str(m) for m in (rf_costs.get("unpriced_models") or ())),
@@ -2169,6 +2262,7 @@ def compute_report_funnel(
             "input_tokens": 0,
             "output_tokens": 0,
             "cache_tokens": 0,
+            "cache_write_tokens": 0,
             "estimated_usd_cost": 0.0,
             "confirmed_findings": confirmed_cnt,
             "cost_per_confirmed_finding": None,
@@ -2358,16 +2452,18 @@ def render_funnel_markdown_section(funnel: Mapping[str, Any]) -> list[str]:
     costs = funnel.get("costs")
     if isinstance(costs, Mapping):
         usd = costs.get("estimated_usd_cost")
-        usd_str = f"${float(usd):.4f}" if isinstance(usd, (int, float)) and not isinstance(usd, bool) else "N/A"
+        unpriced = costs.get("unpriced_models") or ()
+        usd_str = (f"${float(usd):.4f}" if isinstance(usd, (int, float)) and not isinstance(usd, bool)
+                   else "no price" if unpriced else "N/A")
         cpf = costs.get("cost_per_confirmed_finding")
         cpf_str = f"${float(cpf):.4f}" if isinstance(cpf, (int, float)) and not isinstance(cpf, bool) else "N/A"
-        unpriced = costs.get("unpriced_models") or ()
         unpriced_note = f"; unpriced models: `{', '.join(str(m) for m in unpriced)}`" if unpriced else ""
         lines.append(
             f"Estimated model cost (`{costs.get('cost_basis', COST_BASIS)}`): "
             f"{usd_str} across {_fmt_int(costs.get('dispatched_calls'))} dispatched calls "
             f"({_fmt_int(costs.get('input_tokens'))} in / {_fmt_int(costs.get('output_tokens'))} out / "
-            f"{_fmt_int(costs.get('cache_tokens'))} cache tokens); "
+            f"{_fmt_int(costs.get('cache_tokens'))} cache / "
+            f"{_fmt_int(costs.get('cache_write_tokens'))} cache write tokens); "
             f"cost per confirmed finding: {cpf_str}{unpriced_note}."
         )
         lines.append("")
