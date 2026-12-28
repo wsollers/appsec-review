@@ -227,6 +227,82 @@ def find_identity(core: Any, identity: str) -> tuple[Mapping[str, Any] | None, b
     return None, timed_out
 
 
+def _file_symbols(core: Any, path: str, indexes: Sequence[str],
+                  diagnostics: list[str] | None) -> tuple[list[Mapping[str, Any]], bool]:
+    """The symbols on every page of a file, and whether the listing reached its end."""
+    rows: list[Mapping[str, Any]] = []
+    page: dict[str, Any] = {}
+    while True:
+        found = core_find(core, path=path, kind="symbol", indexes=indexes, limit=200, **page)
+        rows += [row for row in found.get("results") or () if isinstance(row, Mapping)]
+        cursor = (found.get("pagination") or {}).get("next_cursor")
+        if cursor is not None and cursor != page.get("cursor"):
+            page = {"cursor": cursor}
+            continue
+        timed_out = found.get("status") == "timeout"
+        complete = not timed_out and not found.get("truncated")
+        if not complete and diagnostics is not None:
+            diagnostics.append(f"retrieval_timeout: core.find timed out scanning symbols in {path}" if timed_out
+                               else f"retrieval_incomplete: core.find did not list every symbol in {path}")
+        return rows, complete
+
+
+def _function_at(core: Any, path: str, line: int, indexes: Sequence[str],
+                 diagnostics: list[str] | None) -> tuple[Mapping[str, Any] | None, bool]:
+    """The smallest function around a line, else the nearest one that starts above it; and which of the two it is.
+
+    The nearest one above is only named when every symbol of the file was read: a later page could hold the function
+    around the line.
+    """
+    rows, complete = _file_symbols(core, path, indexes, diagnostics)
+    best_enclosing: tuple[int, int, int, Mapping[str, Any]] | None = None
+    best_preceding: tuple[int, int, Mapping[str, Any]] | None = None
+    for sym in rows:
+        sym_payload = sym.get("payload") if isinstance(sym.get("payload"), Mapping) else {}
+        cpg_obj: Mapping[str, Any] | None = None
+        cpg_raw = sym_payload.get("cpg_node_json")
+        if isinstance(cpg_raw, str) and cpg_raw:
+            try:
+                parsed_cpg = json.loads(cpg_raw)
+                if isinstance(parsed_cpg, Mapping):
+                    cpg_obj = parsed_cpg
+            except ValueError:
+                cpg_obj = None
+        raw_kind = str(
+            sym_payload.get("node_kind")
+            or sym_payload.get("symbol_kind")
+            or sym_payload.get("kind")
+            or (cpg_obj.get("node_kind") if cpg_obj else "")
+            or ""
+        ).strip().lower()
+        if raw_kind in _NON_FUNCTION_SYMBOL_KINDS:
+            continue
+        name = sym.get("name") or sym_payload.get("name") or (cpg_obj.get("name") if cpg_obj else None)
+        loc = sym.get("location") if isinstance(sym.get("location"), Mapping) else {}
+        start = int(loc.get("start_line") or loc.get("line") or sym_payload.get("start_line") or 0)
+        end = int(loc.get("end_line") or sym_payload.get("end_line") or start)
+        if start > 0 and end <= start and cpg_obj is not None:
+            cpg_loc = cpg_obj.get("location") if isinstance(cpg_obj.get("location"), Mapping) else {}
+            cpg_end = int(cpg_obj.get("end_line") or cpg_loc.get("end_line") or 0)
+            if cpg_end > end:
+                end = cpg_end
+        if not isinstance(name, str) or not name or start <= 0 or end < start:
+            continue
+        index_pref = 0 if sym.get("index") == "graph" else 1
+        if (end > start and start <= line <= end) or (start == line == end):
+            span = end - start
+            rank = (span, -start, index_pref)
+            if best_enclosing is None or rank < best_enclosing[:3]:
+                best_enclosing = (span, -start, index_pref, sym)
+        elif start <= line:
+            prec_rank = (line - start, index_pref)
+            if best_preceding is None or prec_rank < best_preceding[:2]:
+                best_preceding = (line - start, index_pref, sym)
+    if best_enclosing is not None:
+        return best_enclosing[3], True
+    return (best_preceding[2] if best_preceding is not None and complete else None), False
+
+
 def sink_of(package: Mapping[str, Any], *, core: Any = None,
             diagnostics: list[str] | None = None) -> Mapping[str, Any] | None:
     """The function that holds the sink, from the package neighborhood or Hunt enclosing symbol via core."""
@@ -329,56 +405,7 @@ def sink_of(package: Mapping[str, Any], *, core: Any = None,
             op_line = item_line
 
     if op_path and op_line > 0:
-        sym_resp = core_find(core, path=op_path, kind="symbol", indexes=("graph", "analysis"), limit=200)
-        if sym_resp.get("status") == "timeout" and diagnostics is not None:
-            diagnostics.append(f"retrieval_timeout: core.find timed out scanning symbols in {op_path}")
-        best_enclosing: tuple[int, int, int, Mapping[str, Any]] | None = None
-        best_preceding: tuple[int, int, Mapping[str, Any]] | None = None
-        for sym in sym_resp.get("results") or ():
-            if not isinstance(sym, Mapping):
-                continue
-            sym_payload = sym.get("payload") if isinstance(sym.get("payload"), Mapping) else {}
-            cpg_obj: Mapping[str, Any] | None = None
-            cpg_raw = sym_payload.get("cpg_node_json")
-            if isinstance(cpg_raw, str) and cpg_raw:
-                try:
-                    parsed_cpg = json.loads(cpg_raw)
-                    if isinstance(parsed_cpg, Mapping):
-                        cpg_obj = parsed_cpg
-                except ValueError:
-                    cpg_obj = None
-            raw_kind = str(
-                sym_payload.get("node_kind")
-                or sym_payload.get("symbol_kind")
-                or sym_payload.get("kind")
-                or (cpg_obj.get("node_kind") if cpg_obj else "")
-                or ""
-            ).strip().lower()
-            if raw_kind in _NON_FUNCTION_SYMBOL_KINDS:
-                continue
-            name = sym.get("name") or sym_payload.get("name") or (cpg_obj.get("name") if cpg_obj else None)
-            loc = sym.get("location") if isinstance(sym.get("location"), Mapping) else {}
-            start = int(loc.get("start_line") or loc.get("line") or sym_payload.get("start_line") or 0)
-            end = int(loc.get("end_line") or sym_payload.get("end_line") or start)
-            if start > 0 and end <= start and cpg_obj is not None:
-                cpg_loc = cpg_obj.get("location") if isinstance(cpg_obj.get("location"), Mapping) else {}
-                cpg_end = int(cpg_obj.get("end_line") or cpg_loc.get("end_line") or 0)
-                if cpg_end > end:
-                    end = cpg_end
-            if not isinstance(name, str) or not name or start <= 0 or end < start:
-                continue
-            index_pref = 0 if sym.get("index") == "graph" else 1
-            if (end > start and start <= op_line <= end) or (start == op_line == end):
-                span = end - start
-                rank = (span, -start, index_pref)
-                if best_enclosing is None or rank < best_enclosing[:3]:
-                    best_enclosing = (span, -start, index_pref, sym)
-            elif start <= op_line:
-                prec_rank = (op_line - start, index_pref)
-                if best_preceding is None or prec_rank < best_preceding[:2]:
-                    best_preceding = (op_line - start, index_pref, sym)
-        chosen = (best_enclosing[3] if best_enclosing is not None
-                  else (best_preceding[2] if best_preceding is not None else None))
+        chosen, _encloses = _function_at(core, op_path, op_line, ("graph", "analysis"), diagnostics)
         if chosen is not None:
             loc = chosen.get("location") if isinstance(chosen.get("location"), Mapping) else {}
             chosen_payload = chosen.get("payload") if isinstance(chosen.get("payload"), Mapping) else {}
@@ -431,21 +458,9 @@ def sink_from_evidence(candidate: PocCandidate, projection: Any, core: Any,
                 return {"name": encl, "path": ipath, "line": iline, "symbol": None}
         # Fallback: find enclosing symbol in same file covering iline
         if ipath and iline > 0:
-            found_syms = core_find(core, indexes=("source", "graph"), kind="symbol", path=ipath, limit=64)
-            best: tuple[int, Mapping[str, Any]] | None = None
-            for srow in found_syms.get("results") or ():
-                if not isinstance(srow, Mapping) or not srow.get("name"):
-                    continue
-                sl = srow.get("location") if isinstance(srow.get("location"), Mapping) else {}
-                st = int(sl.get("start_line") or 0)
-                en = int(sl.get("end_line") or st)
-                if st and st <= iline <= max(en, st + 120):
-                    span = max(1, en - st)
-                    if best is None or span < best[0]:
-                        best = (span, srow)
-            if best is not None:
-                srow = best[1]
-                sl = srow.get("location") if isinstance(srow.get("location"), Mapping) else {}
+            srow, encloses = _function_at(core, ipath, iline, ("source", "graph"), diagnostics)
+            sl = srow.get("location") if srow is not None and isinstance(srow.get("location"), Mapping) else {}
+            if srow is not None and srow.get("name") and (encloses or iline - int(sl.get("start_line") or 0) <= 120):
                 return {"name": str(srow["name"]), "path": ipath,
                         "line": int(sl.get("start_line") or iline), "symbol": srow.get("identity")}
     return None
