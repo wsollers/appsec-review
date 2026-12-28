@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections import Counter, defaultdict, deque
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import closing
 from dataclasses import asdict, dataclass, fields
 import hashlib
@@ -1244,6 +1244,36 @@ def _clang_callable_line_span(row: Any) -> tuple[int, int]:
     return start_line, end_line
 
 
+def _shard_query_rows(
+    view: AcceptedShards, shards: Sequence[Mapping[str, Any]], sql: str, arguments: Sequence[Any]
+) -> Iterator[tuple[Mapping[str, Any], list[Any]]]:
+    """The rows of one query over many shards, several read at once and returned in the given shard order."""
+    from appsec_review.observability.inventory import inventory_active
+    from appsec_review.retrieval._query_work import query_active
+    from appsec_review.runtime import host_sizing
+    from appsec_review.runtime.capacity import CapacityExecutor
+
+    def read(shard: Mapping[str, Any]) -> list[Any]:
+        with closing(view.store._open_shard(shard)) as conn:
+            return conn.execute(sql, arguments).fetchall()
+
+    # The per-query recorders belong to the calling thread.
+    if len(shards) < 2 or inventory_active() or query_active():
+        for shard in shards:
+            yield shard, read(shard)
+        return
+    size = host_sizing.slots("package-syntax-shards", host_sizing.SQLITE_THREADS, fixed=4)
+    with CapacityExecutor(size, thread_name_prefix="package-syntax-shards") as pool:
+        futures = deque((shard, pool.submit(read, shard)) for shard in shards)
+        try:
+            while futures:
+                shard, future = futures.popleft()
+                yield shard, future.result()
+        finally:
+            for _, future in futures:
+                future.cancel()
+
+
 def _load_analysis_scopes_and_compiled(
     view: AcceptedShards,
     coverage_rows: Iterable[Mapping[str, Any]],
@@ -1294,38 +1324,39 @@ def _load_analysis_scopes_and_compiled(
             f"AND l.path IN (SELECT value FROM json_each(?)) "
             f"ORDER BY e.identity"
         )
-        for shard in sorted(ts_shards, key=shard_key):
+        for shard, db_rows in _shard_query_rows(
+            view, sorted(ts_shards, key=shard_key), ts_sql, (*_TREE_SITTER_FUNCTION_KINDS, wanted_paths)
+        ):
             s_name = str(shard["name"])
             s_id = str(shard.get("shard_id", "default"))
             s_sha = view._sha[(s_name, s_id)]
-            with closing(view.store._open_shard(shard)) as conn:
-                for db_row in conn.execute(ts_sql, (*_TREE_SITTER_FUNCTION_KINDS, wanted_paths)):
-                    rel_path = str(db_row["path"])
-                    fsha = str(db_row["file_sha256"])
-                    if db_row["kind"] == "source_file":
-                        if rel_path not in incomplete_ast_paths:
-                            ast_complete_files.add((rel_path, fsha))
-                        continue
-                    if db_row["ambiguous"]:
-                        continue
-                    dedup_key = (
-                        rel_path,
-                        fsha,
-                        int(db_row["start_byte"]),
-                        int(db_row["end_byte"]),
-                        str(db_row["name"]),
-                    )
-                    if dedup_key in ts_seen:
-                        continue
-                    ts_seen.add(dedup_key)
-                    loc = {col: db_row[col] for col in _SHARD_LOCATION_COLUMNS}
-                    entity_row = Row(
-                        s_name, s_id, s_sha, str(db_row["identity"]), "ast_node",
-                        str(db_row["native_id"]), str(db_row["name"]), {}, loc,
-                    )
-                    ts_functions_by_path.setdefault(rel_path, []).append(
-                        (int(loc["start_line"]), int(loc["end_line"]), entity_row)
-                    )
+            for db_row in db_rows:
+                rel_path = str(db_row["path"])
+                fsha = str(db_row["file_sha256"])
+                if db_row["kind"] == "source_file":
+                    if rel_path not in incomplete_ast_paths:
+                        ast_complete_files.add((rel_path, fsha))
+                    continue
+                if db_row["ambiguous"]:
+                    continue
+                dedup_key = (
+                    rel_path,
+                    fsha,
+                    int(db_row["start_byte"]),
+                    int(db_row["end_byte"]),
+                    str(db_row["name"]),
+                )
+                if dedup_key in ts_seen:
+                    continue
+                ts_seen.add(dedup_key)
+                loc = {col: db_row[col] for col in _SHARD_LOCATION_COLUMNS}
+                entity_row = Row(
+                    s_name, s_id, s_sha, str(db_row["identity"]), "ast_node",
+                    str(db_row["native_id"]), str(db_row["name"]), {}, loc,
+                )
+                ts_functions_by_path.setdefault(rel_path, []).append(
+                    (int(loc["start_line"]), int(loc["end_line"]), entity_row)
+                )
 
     cpg_shards = view.select("analysis", shard_prefix="alternate-cpg")
     if cpg_shards:
