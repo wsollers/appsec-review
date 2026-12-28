@@ -22,7 +22,7 @@ from pathlib import PurePosixPath
 import textwrap
 from typing import Any, Mapping, Sequence
 
-from . import c_subjects
+from . import c_subjects, session_code
 from .c_procedures import C_PROCEDURE_FIELDS
 from .standards import digest
 
@@ -489,6 +489,9 @@ def _c_sites(rule: Procedure, evidence: Mapping[str, Any], ref: Mapping[str, Any
         marked = item.families.get(rule.recognizer)
         if not marked:
             continue
+        if (rule.recognizer == c_subjects.SESSION_STATE
+                and session_code.CONTROL_PHASE[rule.control] not in item.session_phases):
+            continue
         pieces = original_lines[item.first - 1:item.last]
         site_locator = {"kind": "source", "path": path, "file_sha256": sha,
                         "source_custody": locator.get("source_custody"),
@@ -634,9 +637,9 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
     if not ordered:
         gaps.append("no resolving subject/evidence for this bounded procedure")
         if rule.recognizer == c_subjects.SESSION_STATE:
-            gaps.append("no accepted source function or type was recognised as creating, refreshing, validating, "
-                        "expiring or destroying an authenticated session; the control is not assessed and nothing "
-                        "is concluded about it")
+            action = session_code.PHASE_LABELS[session_code.CONTROL_PHASE[rule.control]]
+            gaps.append(f"no accepted source function or type was recognised as {action} an authenticated session; "
+                        "the control is not assessed and nothing is concluded about it")
     elif len(rules) > 1:
         found = {item.language for item in site_rules.values()}
         gaps.extend(f"no resolving {language} subject/evidence for this bounded procedure"

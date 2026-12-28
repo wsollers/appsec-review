@@ -527,6 +527,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5309 | [Find the vulnerable function of more library CVEs](#t-5309-find-the-vulnerable-function-of-more-library-cves) | data | open |
 | T-5310 | [Report a library CVE once and export it without a dependency bundle](#t-5310-report-a-library-cve-once-and-export-it-without-a-dependency-bundle) | evidence | open |
 | T-5311 | [Record the compiler's own options in a Windows project build](#t-5311-record-the-compilers-own-options-in-a-windows-project-build) | windows | open |
+| T-5312 | [Assess session controls in C# and Python code](#t-5312-assess-session-controls-in-c-and-python-code) | review | open |
 
 ## Active entries
 
@@ -6996,6 +6997,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Make the Windows build runner publish the arguments it can see for each compiler process: the MSBuild tracking logs (`*.command.*.tlog`, UTF-16), response files, and standard input when the build uses it. Publish them as a protected compile database with the source prefix of the build, and let `indexing/compile_facts.py` map its drive paths. The runner is part of the Windows CodeQL image, so this needs an image build.
 - **Done when:** a fresh Windows build that passes its arguments by standard input has `compile_flags` facts with `native_options_recorded: true`, and the counted gap for those files is gone.
 - **Refs:** `containers/tools/codeql/windows_codeql_runner.ps1`, `src/appsec_review/jobs/job_language_build/windows.py`, `src/appsec_review/indexing/compile_facts.py`
+
+### T-5312 — Assess session controls in C# and Python code
+
+- **State:** open
+- **Area:** review
+- **Why:** Only C and C++ source has a recogniser for session code. No C# source is read at all, and Python has no session procedure, so `V7.2.2`, `V7.2.3`, `V7.3.1`, `V7.3.2` and `V7.4.1` are not assessed for a C# or Python component even when it creates, checks and ends sessions itself. The row says so, but nobody looks at the code.
+- **Scope:** Recognise functions, methods and types that create, keep or end a session in C# and Python, with the phases of `session_code.py`, and add reviewed procedures for the five controls. Include sessions that the framework manages through configuration. Do not add a word match: an id getter, a telemetry session and an issue tracker's ticket stay out.
+- **Done when:** a C# and a Python component with session code get questions for each phase their code has, each with its own source, and a component without session code still gets none and says why.
+- **Refs:** T-5011, T-5013, `src/appsec_review/owasp_workbench/session_code.py`, `src/appsec_review/owasp_workbench/c_procedures.py`, `src/appsec_review/owasp_workbench/engine.py`, `docs/architecture/owasp-control-workbench.md`
 
 ## Legacy backlog
 
