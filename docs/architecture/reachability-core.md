@@ -380,9 +380,10 @@ Code that isn't in the database can also call these, whether or not a file names
 that has a caller in the database, because that caller may be unused; and an override whose base method a library calls and
 whose class has no known constructor. The database also has no call for some uses of a constructor, a destructor or an
 assignment that does nothing: `CItem aItems[4];` runs `CItem() = default` four times without one. So each of these that calls
-nothing counts as well (`special_members_that_call_nothing` in the manifest). Each gets
-`callers_not_recorded` with its key. Nobody has to call the start of a program, so roots never get this gap. Exports are
-roots, also those that only a `.def` file (Windows) or `#pragma comment(linker, "/EXPORT:...")` names.
+nothing, or only others that call nothing, counts as well (`special_members_that_call_nothing` in the manifest, and
+`special_members_that_call_only_such` of them call another one). Each gets `callers_not_recorded` with its key. Nobody has to
+call the start of a program, so roots never get this gap. Exports are roots, also those that only a `.def` file (Windows) or
+`#pragma comment(linker, "/EXPORT:...")` names.
 
 Left out, with the number in `left_out`: unresolved calls in a template that is never instantiated, and calls through a
 pointer that a library filled.

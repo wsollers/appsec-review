@@ -98,7 +98,8 @@ class _Tables:
         # Keys and scopes of the functions that share their short name with a program root or an export.
         self.watched: dict[str, dict[str, tuple[str, ...]]] = {}
         self.unconstructed: dict[str, str] = {}     # overrides for a library, of a class without a known constructor
-        self.trivial: set[str] = set()              # constructors, destructors and assignments that call nothing
+        # Constructors, destructors and assignments, and what each calls, unless it calls something else than such functions.
+        self.trivial: dict[str, set[str]] = {}
 
     def rows(self, query: str, result_set: str) -> Iterator[dict[str, str]]:
         """The rows of a table. What one says about a declaration, it says about the function with the body."""
@@ -380,7 +381,7 @@ def _functions(tables: _Tables, has_shapes: bool) -> None:
                 if linkage:
                     tables.linked.setdefault(short, set()).add(key)
                 if _special_member(row["name"]):
-                    tables.trivial.add(key)
+                    tables.trivial[key] = set()
             tables.write(stream, "functions", key, row["name"], row["path"], int(row["start_line"] or 0),
                          int(row["end_line"] or 0), has_body, row["is_virtual"] == "true", parameters, variadic, signature,
                          row["kind"] == "compiler_generated", *(_column_and_full_name(tables, row) if has_body else ()))
@@ -432,7 +433,11 @@ def _calls(tables: _Tables, pointers: bool, has_shapes: bool) -> None:
                 callee = tables.key(row["callee_key"]) if row["callee_key"] else ""
                 if caller is None or callee is None:
                     continue
-                tables.trivial.discard(caller)
+                if (special := tables.trivial.get(caller)) is not None:
+                    if callee in tables.trivial:
+                        special.add(callee)
+                    else:
+                        del tables.trivial[caller]
                 kind = _kind(tables, row, _CALL_KINDS if callee else _UNRESOLVED_KINDS)
                 kind, line = _CALLS.get(kind, kind), int(row["line"] or 0)
                 if kind == "virtual" and row.get("candidates") == "1":
@@ -458,10 +463,26 @@ def _calls(tables: _Tables, pointers: bool, has_shapes: bool) -> None:
             if callee is None or caller is None:
                 continue
             if caller:
-                tables.trivial.discard(caller)
+                tables.trivial.pop(caller, None)
                 tables.write(stream, "calls", caller, callee, "callback", row["path"], int(row["line"] or 0), "")
             else:
                 tables.unconstructed[callee] = f"{row['path']}:{row['line']}"
+
+
+def _calling_nothing(calls: dict[str, set[str]]) -> tuple[set[str], int]:
+    """The special members that call nothing but others of these, and how many of them call one."""
+    callers: dict[str, list[str]] = {}
+    for caller, callees in calls.items():
+        for callee in callees:
+            callers.setdefault(callee, []).append(caller)
+    other = [callee for callee in callers if callee not in calls]
+    found = set(calls)
+    while other:
+        for caller in callers.get(other.pop(), ()):
+            if caller in found:
+                found.remove(caller)
+                other.append(caller)
+    return found, sum(bool(calls[key]) for key in found)
 
 
 def _facts(tables: _Tables, records: dict[str, dict[str, Any]]) -> None:
@@ -583,10 +604,11 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
         c_functions = sorted(set().union(*tables.linked.values()) - tables.program_roots)
         for key in c_functions:
             gap("callers_not_recorded", "", "it has C linkage, so other linked code can call it by its name", function=key)
-        trivial = sorted(tables.trivial - tables.program_roots)
+        calling_nothing, calling_others = _calling_nothing(tables.trivial)
+        trivial = sorted(calling_nothing - tables.program_roots)
         for key in trivial:
-            gap("callers_not_recorded", "", "it is a constructor, destructor or assignment that calls nothing, and the "
-                "database doesn't record every use of such a function", function=key)
+            gap("callers_not_recorded", "", "it is a constructor, destructor or assignment that calls nothing but other such "
+                "functions, and the database doesn't record every use of such a function", function=key)
         for key, path, line in called:
             gap("callers_not_recorded", path, "code calls it, and nobody knows which function has that code",
                 function=key, line=line)
@@ -601,7 +623,7 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
             gap("callers_not_recorded", "", "a library may call it through its base class, and no constructor of the class "
                 f"is known; declared at {place}", function=key)
     counts.update(functions_named_in_them=len(mentioned), functions_with_c_linkage=len(c_functions),
-                  special_members_that_call_nothing=len(trivial),
+                  special_members_that_call_nothing=len(trivial), special_members_that_call_only_such=calling_others,
                   functions_called_by_code_without_function=len({key for key, _, _ in called}),
                   functions_without_a_row=len(tables.without_row), places_of_lost_code=len(tables.lost))
     return dict(counts), compile_list

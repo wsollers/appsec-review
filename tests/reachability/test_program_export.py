@@ -497,6 +497,17 @@ def test_a_constructor_that_calls_nothing_may_run_without_a_recorded_call(tmp_pa
     assert case.gaps() == {("callers_not_recorded", "", f"{name}()") for name in quiet}
 
 
+def test_a_constructor_that_calls_only_constructors_that_call_nothing_counts_as_one(tmp_path):
+    calls = {"Item::Item": [], "Pair::Pair": ["Item::Item"], "Grid::Grid": ["Pair::Pair", "Item::Item"],
+             "Pool::Pool": ["reset"], "Page::Page": ["Item::Item", "Pool::Pool"], "Book::Book": ["Page::Page"], "reset": []}
+    keys = {name: f"k2|src/w.h:{10 * at}:3:{name}()" for at, name in enumerate(calls, 1)}
+    case = Case(tmp_path, functions__functions=[function(MAIN), *([key, name, *function(key)[2:]] for name, key in keys.items())],
+                calls__calls=[call(keys[caller], keys[callee], "constructor") for caller in calls for callee in calls[caller]])
+    counts = case.export()["source_files"]
+    assert case.gaps() == {("callers_not_recorded", "", f"{name}()") for name in ("Item::Item", "Pair::Pair", "Grid::Grid")}
+    assert (counts["special_members_that_call_nothing"], counts["special_members_that_call_only_such"]) == (3, 2)
+
+
 def test_a_library_may_call_an_override_through_its_base_class(tmp_path):
     made, unmade = "k2|src/w.h:4:8:Window::paint()", "k2|src/w.h:9:8:Plugin::load()"
     case = Case(tmp_path, functions__functions=[function(MAIN), *(function(key, virtual=True) for key in (made, unmade))],
