@@ -86,7 +86,7 @@ def test_a_greedy_turn_leaves_room_and_the_missing_reads_can_be_asked_again(case
     part, = result["worker"]["parts"]
     assert part["unread_sources"]
     [obligation] = [item for item in result["results"][0]["obligations"] if item["obligation"]["supported"]]
-    assert any("was not returned because the request was full: big_" in note for note in obligation["limitations"])
+    assert any("was not given in full, for lack of room: big_" in note for note in obligation["limitations"])
 
 
 def test_reads_without_room_for_a_useful_excerpt_are_named_and_not_counted(case, tmp_path):

@@ -287,7 +287,16 @@ same estimator and limit as the request check, for the assessor, the rescue mode
 
 - Answers that fit are added unchanged. When the model may still read again, a quarter of the free room is kept
   for later turns.
-- Otherwise the smaller answers stay whole and the others share the room that is left as shorter excerpts: whole
+- A whole-file read that `max_source_lines` would cut is replaced by the lines the questions are about
+  (`owasp_workbench/read_focus.py`): the asked function, the functions it calls, its callers, the types,
+  declarations and macros it uses, then names seen in earlier reads. The start of the file is given only when the
+  file names none of these. If the turn still does not fit, every whole-file read over 120 lines gets the same
+  treatment. Lines that a cited record or an earlier turn already gave are not given again.
+- For each such file the model gets a note with the file's length, the chosen lines and an outline of the other
+  definitions near them. When it may read again, the note also says how to ask for a range: the same
+  `source_identity` and `"locator": {"lines": [first, last]}`. The application fills in the path, hash and custody
+  from the accepted record.
+- If there is still too little room, the smaller answers stay whole and the others share the room that is left as shorter excerpts: whole
   lines, correct line numbers, marked truncated. An answer without room for a useful excerpt is not added.
 - A notice in the same evidence list names every shortened and every missing read, and says whether the model can
   ask again (next turn, or for a narrower range) or whether no further read is possible. Reads that were not

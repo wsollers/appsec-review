@@ -70,8 +70,9 @@ from .evidence import EvidenceResolver, prerequisite_binding, redact
 from .guidance import compose, pin_bundle
 from .obligations import VERSION, procedure_for, subjects
 from .read_budget import (
-    NOT_RETURNED, SHORTENED, TurnReads, UnreadSource, add_limitations, fit_turn, tokens_of,
+    COMPLETE, NOT_RETURNED, SHORTENED, TurnReads, UnreadSource, add_limitations, fit_turn, tokens_of,
 )
+from .read_focus import FocusedReads, ReadFocus
 from .stages import (
     CONCLUSION_CITATION_RULE, REBINDABLE_FIELDS, STAGE_SCHEMA, Stage, StagedReview, obligation_scope,
     question_view, reference_identity, stage_contract,
@@ -216,6 +217,17 @@ def _strings(value: object, field: str, *, max_items: int = DEFAULT_MAX_LIST_ITE
     return [_text(item, field, max_chars=max_chars) for item in value]
 
 
+def _line_pair(span: object) -> None:
+    if (not isinstance(span, list) or len(span) != 2 or any(type(n) is not int for n in span)
+            or not 1 <= span[0] <= span[1]):
+        raise ValueError("OWASP citation locator.lines must be an ordered integer pair")
+
+
+def _is_line_range(value: object) -> bool:
+    """The short read locator, only lines; the application fills in the rest from the accepted record."""
+    return isinstance(value, Mapping) and set(value) == {"lines"}
+
+
 def _locator(value: object, *, optional: bool = False, max_chars: int = DEFAULT_MAX_TEXT_CHARS) -> None:
     if value is None and optional:
         return
@@ -223,10 +235,7 @@ def _locator(value: object, *, optional: bool = False, max_chars: int = DEFAULT_
         raise ValueError("OWASP citation locator must be an object")
     kind = _text(value.get("kind"), "locator.kind", max_chars=max_chars)
     if kind == "source":
-        span = value.get("lines")
-        if (not isinstance(span, list) or len(span) != 2 or any(type(n) is not int for n in span)
-                or not 1 <= span[0] <= span[1]):
-            raise ValueError("OWASP citation locator.lines must be an ordered integer pair")
+        _line_pair(value.get("lines"))
         for field in ("path", "file_sha256"):
             _text(value.get(field), f"locator.{field}", max_chars=max_chars)
         if value.get("source_custody") is not None and not isinstance(value["source_custody"], Mapping):
@@ -276,7 +285,10 @@ def _validate_retrieval(proposal: Mapping[str, Any], *,
         if not isinstance(query, Mapping) or set(query) != {"source_identity", "locator"}:
             raise ValueError('OWASP retrieval request must have exact keys {"source_identity", "locator"}')
         _text(query["source_identity"], "source_identity", max_chars=max_text_chars)
-        _locator(query["locator"], optional=True, max_chars=max_text_chars)
+        if _is_line_range(query["locator"]):
+            _line_pair(query["locator"]["lines"])
+        else:
+            _locator(query["locator"], optional=True, max_chars=max_text_chars)
 
 
 def validate_final(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, Any]],
@@ -1345,7 +1357,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         return estimate_tokens(candidate_request)
 
     def _fit_reads(asked: Mapping[str, Any], answers: Sequence[Mapping[str, Any]], *, cell_id: str,
-                   can_read_again: bool) -> TurnReads:
+                   can_read_again: bool, ranks: Sequence[int] | None = None) -> TurnReads:
         """Keep this turn's answers within the budget the next request is checked against."""
         reserve = 0
         if staged:
@@ -1377,7 +1389,20 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                                                    locator=locator, max_lines=settings.max_source_lines))
 
         return fit_turn(answers, view=current_view, limit=turn_trim_budget, can_read_again=can_read_again,
-                        wire=is_copilot_sdk, measure=measure, narrow=narrow)
+                        wire=is_copilot_sdk, measure=measure, narrow=narrow, ranks=ranks)
+
+    def _focus_reads(requests: Sequence[Mapping[str, Any]], answers: Sequence[Mapping[str, Any]], *, cell_id: str,
+                     can_read_again: bool, cut_only: bool) -> FocusedReads | None:
+        """Choose the lines of long files that this part's questions are about; None when nothing needs it."""
+        def read(identity: str, locators: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            with retrieval_caller(job_id="job_owasp_control_assessment", caller_kind="owasp_assessment",
+                                  cell_id=cell_id, role=role, turn=turn):
+                return _clean(resolver.materialize_each(identity, component_id=allowed[identity], locators=locators,
+                                                        max_lines=settings.max_source_lines))
+
+        return ReadFocus.of(packages, transcript).apply(
+            requests, answers, cut_only=cut_only, can_read_again=can_read_again,
+            max_lines=settings.max_source_lines, open_source=resolver.source_text, read=read)
 
     def _halves() -> list[Part] | None:
         split_budget = (
@@ -2009,8 +2034,14 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             try:
                 with retrieval_caller(job_id="job_owasp_control_assessment", caller_kind="owasp_assessment",
                                       cell_id=request.cell_id, role=role, turn=turn):
+                    locator = query["locator"]
+                    if _is_line_range(locator):
+                        source = resolver.source_text(query["source_identity"])
+                        first = locator["lines"][0]
+                        locator = source.locator(first, min(
+                            locator["lines"][1], len(source.lines), first + settings.max_source_lines - 1))
                     responses.append(resolver.materialize(query["source_identity"],
-                        component_id=allowed[query["source_identity"]], locator=query["locator"],
+                        component_id=allowed[query["source_identity"]], locator=locator,
                         max_lines=settings.max_source_lines))
             except (ValueError, OSError, UnicodeError) as exc:
                 resolver.metrics["denials"] += 1
@@ -2025,16 +2056,47 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         if not stopped and any("reference" in answer for answer in safe_responses):
             can_read_again = (not staged and turn + 2 < settings.max_turns
                               and queries - refunded < settings.max_queries + len(safe_responses))
-            reads = _fit_reads(_clean(proposal), safe_responses, cell_id=request.cell_id,
-                               can_read_again=can_read_again)
-            unread.note(safe_responses, reads)
-            for record, given, state in zip(reads_done, reads.answers, reads.states, strict=True):
+            asked = _clean(proposal)
+            reading = {"cell_id": request.cell_id, "can_read_again": can_read_again}
+
+            def fit(chosen: FocusedReads | None) -> TurnReads:
+                if chosen is None:
+                    return _fit_reads(asked, safe_responses, **reading)
+                return _fit_reads({**asked, "requests": chosen.requests}, chosen.answers, ranks=chosen.ranks, **reading)
+
+            focused = _focus_reads(requests, safe_responses, cut_only=True, **reading)
+            reads = fit(focused)
+            if any(state != COMPLETE for state in reads.states):
+                every = _focus_reads(requests, safe_responses, cut_only=False, **reading)
+                if every and (focused is None or len(every.files) > len(focused.files)):
+                    focused, reads = every, fit(every)
+            for name, identity, spans in (focused.files.values() if focused else ()):
+                unread.expect(name, identity, spans)
+            unread.note(focused.answers if focused else safe_responses, reads)
+            left_out = 0
+            owners = focused.owners if focused else range(len(reads.states))
+            given: dict[int, list[tuple[Mapping[str, Any], str]]] = {}
+            for owner, answer, state in zip(owners, reads.answers, reads.states, strict=True):
+                given.setdefault(owner, []).append((answer, state))
+            for number, record in enumerate(reads_done):
+                if focused and number in focused.files:
+                    # The first entry is the note about the file; the chosen lines follow.
+                    pieces = [answer["reference"]["locator"]["lines"] for answer, _ in given[number]
+                              if "reference" in answer]
+                    record.update(truncated=True, returned="chosen_lines", chosen_lines=pieces)
+                    left_out += not pieces and len(given[number]) > 1
+                    continue
+                (answer, state), = given[number]
                 if state == SHORTENED:
-                    record.update(truncated=True, returned=state, returned_lines=given["reference"]["locator"]["lines"])
+                    record.update(truncated=True, returned=state,
+                                  returned_lines=answer["reference"]["locator"]["lines"])
                 elif state == NOT_RETURNED:
                     record["returned"] = state
+                    left_out += 1
             if can_read_again:
-                refunded += reads.states.count(NOT_RETURNED)
+                refunded += left_out
+            if focused:
+                requests = focused.requests
             safe_responses, evidence = reads.answers, reads.evidence
         for record in (*reads_done, *([skipped] if skipped else ())):
             log.write("OWASP_RETRIEVAL_COMPLETED", **correlation, details=record)

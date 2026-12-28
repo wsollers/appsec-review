@@ -138,11 +138,13 @@ part for the ordered `stage_products` and final proposal; a failed staged dispat
 retains its completed products on the part. Neither a plan nor an intermediate outcome
 is a verified control result.
 
-Reads are fitted to the model's input limit. If a turn asks for more than fits, the answers are shortened to whole
+Reads are fitted to the model's input limit. A file that is too long is given as the lines the questions are
+about, not as its first lines. If a turn asks for more than fits, the answers are shortened to whole
 lines or left out, and the model is told which. In the direct flow it can ask again; the staged flow has one read
 batch. Source that was asked for and never delivered is a limitation on the affected obligations, and
 `parts[].unread_sources` counts it. In `pipeline.jsonl`, such an `OWASP_RETRIEVAL_COMPLETED` event has
-`returned` (`shortened` or `not_returned`) and, for a shortened read, `returned_lines`. If you see many of these,
+`returned` (`chosen_lines`, `shortened` or `not_returned`) and the lines given: `chosen_lines` (a list of ranges)
+or, for a shortened read, `returned_lines`. If you see many of these,
 use a model with a larger `max_input_tokens`, or lower `max_source_lines`.
 
 For comparison, set `review_flow = "direct"` in the OWASP settings of the base config or
