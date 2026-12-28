@@ -204,7 +204,8 @@ flowchart LR
    `Windows MSVC CodeQL extraction is not commissioned`. Preserve failed or non-applicable
    sibling builds, unsupported inputs, missing prerequisites/extractors and policy-disabled
    languages as decisions or reasons. Do not silently substitute autobuild for a missing manual
-   replay contract.
+   replay contract. C# files without a usable build get one explicit source-only scope
+   (`csharp_source_fallback`), whose results always carry a gap.
 4. Verify configured query/export assets against the lock. Plan per-scope exports separately from
    queries, recording consumed upstream `current` attempt bindings.
 5. Write `plan.json` and extractor inventory under `out/codeql_plan_and_summary/`; generated

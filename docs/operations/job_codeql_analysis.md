@@ -33,9 +33,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3228) |
-| `execution` | `execution.scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3048) |
-| `plan` | `plan.inventory` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2919) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3298) |
+| `execution` | `execution.scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3116) |
+| `plan` | `plan.inventory` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2989) |
 
 ### Accepted input declarations
 
@@ -432,7 +432,8 @@ Source: [handler graph](../../src/appsec_review/jobs/job_codeql_analysis/job.py)
    `Windows MSVC CodeQL extraction is not commissioned`. Preserve failed or non-applicable
    sibling builds, unsupported inputs, missing prerequisites/extractors and policy-disabled
    languages as decisions or reasons. Do not silently substitute autobuild for a missing manual
-   replay contract.
+   replay contract. C# files without a usable build get one explicit source-only scope
+   (`csharp_source_fallback`), whose results always carry a gap.
 4. Verify configured query/export assets against the lock. Plan per-scope exports separately from
    queries, recording consumed upstream `current` attempt bindings.
 5. Write `plan.json` and extractor inventory under `out/codeql_plan_and_summary/`; generated

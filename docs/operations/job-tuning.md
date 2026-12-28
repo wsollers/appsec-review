@@ -150,7 +150,7 @@ The same file takes these other tables. Any other key is refused, and the messag
 | --- | --- |
 | `job_inference_security_review` | `source_dispositions.{vendored,sdk,generated,test}` |
 | `job_source_history_analysis` | `filters.{generated,lockfile,fixture,documentation,vendored,test}` |
-| `job_codeql_analysis` | `external_databases`, `export_queries`, `windows_analysis`, `minimum_codeql_query_level`, and its time, thread and memory limits |
+| `job_codeql_analysis` | `external_databases`, `export_queries`, `windows_analysis`, `minimum_codeql_query_level`, `csharp_source_fallback`, and its time, thread and memory limits |
 | `job_code_graph_index` | the numeric limits under `graph` |
 | `job_independent_review_club` | `coordination.max_areas_per_run` |
 | `job_threat_model_generation` | the limits on the size of the model: `max_processes`, `max_data_stores`, `max_external_entities`, `max_boundaries`, `max_roles`, `max_assumptions`, `max_threats`, `max_threats_per_piece`, `max_tm7_threats`, `max_declaration_records`, `max_core_bundle_kb` |

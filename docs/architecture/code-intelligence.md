@@ -76,7 +76,7 @@ into vendored code resolve, while query results in non-`first_party` files are c
 incomplete diagnostic evidence without producing successful observations; zero observations is
 explicitly not a clean classification. Manual database creation uses admitted replay/environment
 identities rather than inventing a build command. Captured and buildless scopes run in the Linux
-CodeQL image, or in a Windows container that the operator configures in
+CodeQL image (source-only C# always does), or in a Windows container that the operator configures in
 `[jobs.job_codeql_analysis.settings.windows_analysis]`. When `job_project_build` runs a declared
 Windows build script, the same execution also produces the captured database that this job analyses
 (see [build execution](build-environments-and-execution-capture.md#windows-build-scripts-and-container-hosts)).
