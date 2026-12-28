@@ -568,6 +568,7 @@ def _classify_owasp_obligation_evidence(
     ev_status_by_id: Mapping[str, Mapping[str, Any]],
     ev_to_alias: Mapping[str, str],
     admitted_source_identities: set[str],
+    linked: Mapping[str, str],
 ) -> tuple[list[str], list[str], list[str], bool]:
     from appsec_review.owasp_workbench.evidence import prerequisite_binding
     from appsec_review.owasp_workbench.obligations import subjects
@@ -647,8 +648,8 @@ def _classify_owasp_obligation_evidence(
             src_id = status["source_identity"]
             if admitted_source_identities and (not src_id or src_id not in admitted_source_identities):
                 continue
-            bound = False
-            for prim_id in primary_ev_ids:
+            bound = linked.get(ev_id) == "exact"
+            for prim_id in () if bound else primary_ev_ids:
                 try:
                     prerequisite_binding(raw_ev_by_id[prim_id], rec)
                     bound = True
@@ -660,12 +661,19 @@ def _classify_owasp_obligation_evidence(
         if prereq_ev_ids:
             prereq_set = set(prereq_ev_ids)
             context_ev_ids = [eid for eid in context_ev_ids if eid not in prereq_set]
+    placed = {*primary_ev_ids, *prereq_ev_ids, *context_ev_ids}
+    context_ev_ids.extend(eid for eid in linked if eid in raw_ev_by_id and eid not in placed)
 
     decisive_aliases = [ev_to_alias.get(eid, eid) for eid in [*primary_ev_ids, *prereq_ev_ids]]
     primary_aliases = [ev_to_alias.get(eid, eid) for eid in primary_ev_ids]
     context_aliases = [ev_to_alias.get(eid, eid) for eid in context_ev_ids]
     must_be_cannot_verify = len(primary_aliases) == 0
     return decisive_aliases, context_aliases, primary_aliases, must_be_cannot_verify
+
+
+def _call_links(row: Any) -> list[Mapping[str, Any]]:
+    context = row.get("call_context") if isinstance(row, Mapping) else None
+    return list(context["links"]) if isinstance(context, Mapping) else []
 
 
 def _encode_owasp_packages(
@@ -678,6 +686,15 @@ def _encode_owasp_packages(
 ) -> list[dict[str, Any]]:
     exp_counter = 0
     compact_rows: list[dict[str, Any]] = []
+    # A record sent only as the caller of one row's function is not evidence for the other rows.
+    links_by_row = [_call_links(row) for row in packages]
+    linked_only = {link["evidence_id"] for links in links_by_row for link in links}
+    for row, links in zip(packages, links_by_row):
+        if linked_only and isinstance(row, Mapping):
+            linked_only -= ({str(x) for x in (row.get("evidence_ids") or ())}
+                            - {link["evidence_id"] for link in links})
+            linked_only -= {str(x) for ob in (row.get("proof_obligations") or ()) if isinstance(ob, Mapping)
+                            for x in (ob.get("evidence_ids") or ())}
     for r_idx, row in enumerate(packages, start=1):
         if not isinstance(row, Mapping) or "row_id" not in row:
             continue
@@ -693,6 +710,7 @@ def _encode_owasp_packages(
             else str(row.get("component") or "")
         ) or None
         row_ev_ids = [str(x) for x in (row.get("evidence_ids") or ()) if x is not None]
+        row_links = links_by_row[r_idx - 1]
         admitted_src_ids: set[str] = {str(x) for x in (row.get("expansion_identities") or ()) if x}
         for reid in row_ev_ids:
             st = ev_status_by_id.get(reid)
@@ -786,7 +804,8 @@ def _encode_owasp_packages(
                     *(
                         eid
                         for eid, st in ev_status_by_id.items()
-                        if row_comp_id is None or st["component_id"] is None or st["component_id"] == row_comp_id
+                        if (row_comp_id is None or st["component_id"] is None or st["component_id"] == row_comp_id)
+                        and eid not in linked_only
                     ),
                 ):
                     if cid_src not in seen_cand and cid_src in raw_ev_by_id:
@@ -805,6 +824,8 @@ def _encode_owasp_packages(
                     ev_status_by_id=ev_status_by_id,
                     ev_to_alias=codec.ev_to_alias,
                     admitted_source_identities=admitted_src_ids,
+                    linked={link["evidence_id"]: link["match"] for link in row_links
+                            if link["primary_evidence_id"] in (ob.get("evidence_ids") or ())},
                 )
                 ob_entry["decisive_evidence_ids"] = decisive_ids
                 ob_entry["context_only_evidence_ids"] = context_ids
@@ -857,6 +878,10 @@ def _encode_owasp_packages(
             crow["procedure"] = cproc
         if exp_aliases:
             crow["expansion_identities"] = exp_aliases[:24]
+        if row_links:
+            crow["call_context"] = {**row["call_context"], "links": [
+                {**link, **{key: codec.ev_to_alias.get(link[key], link[key])
+                            for key in ("evidence_id", "primary_evidence_id")}} for link in row_links]}
         compact_rows.append(crow)
     return compact_rows
 

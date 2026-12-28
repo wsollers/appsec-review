@@ -199,6 +199,15 @@ controls are `unsupported_missing_evidence`: nothing is dispatched, and the gap 
 assessed and that nothing is concluded about it. Recognition is lexical, so session code under names that
 say nothing about sessions is missed.
 
+Each session control asks only about the subjects that do what it is about: `V7.2.2` and `V7.2.3` about code
+that creates a session or gives it a new identifier or token, `V7.3.1` and `V7.3.2` about code that renews,
+looks up, validates or expires one, `V7.4.1` about code that ends one. A subject that does several is asked
+about by each. An expiring function counts as both keeping and ending, and a type that ties a session to a
+user as both creating and keeping, because such a type without a lifetime is what the timeout controls look
+for. A control whose own kind is missing is not assessed, and its gap names the kind. Which functions are
+selected as evidence does not depend on this split, so the counts of subjects left out by the evidence
+limit are for session code as a whole.
+
 The shared rule in `sql_execution.py` decides which C/C++ calls are SQL executions. A `V1.2.4` subject
 also carries `subject.sites.query_lines`: the lines of the same function that declare, assign, extend or
 format a variable of the query argument. A call with a visibly constant text and the argument-less
@@ -416,6 +425,18 @@ or comments, and the original re-resolved qualified subject name cannot be repla
 obtained by rescanning an inline excerpt outside its class.
 Assumed semantics and requested prerequisites still prevent a decisive
 outcome; Python authorization retains its complete-module prerequisite gate.
+
+The error-handling controls whose procedure asks what the callers do (`V16.3.4`, `V16.5.1`, `V16.5.3`) also
+get direct callers from the accepted code graph (`call_context.py`). The asked function is matched to its graph
+symbol by file hash, place and name, so methods, overloads and functions in unnamed namespaces are found. At
+most 3 calling functions and 16,000 bytes go with each question, established calls first. Each has its own
+cited record, and `call_context.links` in the package ties it to its question as `exact` or `possible`. A link
+is `possible`, with the reason, when the graph matched it by name, when an indirect call has several targets, or
+when the call's place is approximate. An `exact` link can support a prerequisite; a `possible` one is only something
+to read, and neither is ever the assessed subject. Callers that are over the bound, in another component or
+without readable source are counted in the job's gaps, and so are questions the graph has no answer for. The
+question is still asked. Packages of all other controls are unchanged by this step.
+
 An authentic but unrelated reference fails binding. Semantic predicate
 entailment remains **analyst-assessed**, not an extractor-proven fact. Documents, declarations and
 tags are context, not proof; downstream/self publications cannot serve as original upstream proof.

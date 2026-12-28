@@ -64,6 +64,7 @@ from .batching import (
     plan_parts,
     trim,
 )
+from .call_context import exact_link
 from .containment import PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .evidence import EvidenceResolver, prerequisite_binding, redact
 from .guidance import compose, pin_bundle
@@ -2172,6 +2173,9 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                     bindings = []
                     reasons = []
                     for subject in primary:
+                        if linked := exact_link(package.get("call_context"), subject, resolved):
+                            bindings.append(linked)
+                            continue
                         try:
                             bindings.append(prerequisite_binding(subject, resolved))
                         except ValueError as exc:

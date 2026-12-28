@@ -4,6 +4,9 @@ A word such as ``session`` or ``token`` alone says little: a getter of a session
 tokenizer and the tickets of an issue tracker all carry one. A definition counts only when it creates, refreshes,
 validates, expires or destroys a session: by its own name, by a call it makes, or by reading or writing the lifetime
 state of a session. Only the text of the definition itself is read, because a citation is resolved from that text.
+
+Each place also has its phases: a session is created, kept (renewed, validated, checked for its age) or ended. A
+control asks about one phase only.
 """
 from __future__ import annotations
 
@@ -11,6 +14,12 @@ from functools import lru_cache
 import re
 from typing import Callable, Collection, Sequence
 
+
+CREATED, KEPT, ENDED = "created", "kept", "ended"
+PHASES = frozenset({CREATED, KEPT, ENDED})
+# The phase each reviewed session control asks about.
+CONTROL_PHASE = {"V7.2.2": CREATED, "V7.2.3": CREATED, "V7.3.1": KEPT, "V7.3.2": KEPT, "V7.4.1": ENDED}
+PHASE_LABELS = {CREATED: "creating", KEPT: "refreshing, validating or expiring", ENDED: "ending"}
 
 _IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 _IDENTIFIER = re.compile(_IDENT)
@@ -49,6 +58,10 @@ _END = frozenset({"expire", "expires", "expired", "timeout", "invalidate", "revo
 _ACTIONS = _CREATE | _KEEP | _END
 # These say it only of the function that does it: every request handler may call ``ensure_session``.
 _OWN_ACTIONS = frozenset({"ensure", "rekey", "reauthenticate", "reauth", "sign", "decode", "decrypt", "seal"})
+# Words whose phase is not that of their set above.
+_NEW_SECRET = frozenset({"rotate", "regenerate", "rekey", "ensure", "sign", "seal"})
+_CHECKS = (_KEEP - {"reset"}) | frozenset({"expire", "expires", "expired", "timeout", "evict", "purge", "reap", "prune",
+                                           "ensure", "reauthenticate", "reauth", "decode", "decrypt"})
 _LEAVE = frozenset({"logout", "logoff", "signout", "signoff"})
 # Actions that on their own say that a token or ticket is a credential; the others also fit a text scanner's token.
 _CREDENTIAL_ACTIONS = frozenset({"issue", "mint", "revoke", "validate", "verify", "renew", "expire", "expired",
@@ -89,6 +102,8 @@ _TESTED = re.compile(r"(?:(?<![-<>])[<>]=?|[!=]=|!|&&|\|\||\bif\s*\()\s*$")
 _SEARCHES = re.compile(r"(?i)\b(?:for|while)\s*\(|\b\w*(?:find|lookup|cmp|select|query|hget)\w*\s*\(|\w\s*\[\s*\w")
 _COMPARING_CALL = re.compile(r"(?i)\b\w*(?:cmp|compare|equal)\w*\s*\([^;{}]*$")
 _GIVEN = re.compile(r"\s*=(?!=)")
+_EMPTY = re.compile(r"\s*=\s*(?:0[uUlL]*|false|FALSE|NULL|nullptr|\"\s*\"|'\s*'|\{\s*\})\s*[;,)]")
+_ENDED_COOKIE = re.compile(r"(?i)max-age\s*=\s*0(?!\d)|1970")
 _COMPARED = re.compile(r"\s*[!=]=(?!\s*(?:nullptr\b|NULL\b|[\"'0-9]))")
 _COMPARED_BEFORE = re.compile(r"[\w)\]]\s*[!=]=\s*$")
 _SESSION_COOKIE = re.compile(r"(?i)sess|\bsid\b|auth|token")
@@ -196,11 +211,32 @@ def _acts(name: str, scopes: Sequence[str], body: str | None) -> bool:
     return bool(actions) and (_is_session(scopes[-1]) or not actions <= _HOLDER_ACTIONS)
 
 
+def _phases(name: str, scopes: Sequence[str] = ()) -> frozenset[str]:
+    """What a name that acts on a session does to it; every phase when the name leaves that open."""
+    own = words(name)
+    if scopes and name.lstrip("~") == scopes[-1]:
+        return frozenset({ENDED if name.startswith("~") else CREATED})
+    # ``validate_refresh_token``: there "refresh" is the kind of the token, not what is done to it.
+    kind = any(pair[0] == "refresh" and pair[1] in _CREDENTIALS for pair in zip(own, own[1:]))
+    said = set(own) - {"refresh"} if kind and (_ACTIONS - {"refresh"}).intersection(own) else set(own)
+    if _lifetime(name) and own[0] in {"is", "has", "check", "set", "update", "reset", "extend", "refresh"}:
+        return frozenset({KEPT})
+    found = set()
+    if (said & (_CREATE | _NEW_SECRET) or own[0] in {"set", "save", "store", "write"}
+            or said & {"refresh", "renew"} and said & {"jwt", *_CREDENTIALS}):
+        found.add(CREATED)
+    if said & (_CHECKS | _CONDITIONS) or own[0] in _LOOKUPS and not said & (_CREATE | _END):
+        found.add(KEPT)
+    if said & (_END | {"reset"}):
+        found.add(ENDED)
+    return frozenset(found) or PHASES
+
+
 def _has_lifetime(body: str) -> bool:
     return any(_lifetime(item) for item in set(_IDENTIFIER.findall(body)))
 
 
-def _state_uses(body: str) -> list[int]:
+def _state_uses(body: str) -> list[tuple[int, frozenset[str]]]:
     """Where the code writes or tests the lifetime state of a session, sets or compares its secret, or frees it."""
     compact = re.sub(r"\s+", " ", body)
     declared = {name for kind, name in _DECLARED.findall(compact) if _is_session(kind)}
@@ -214,67 +250,82 @@ def _state_uses(body: str) -> list[int]:
         if not any(item in declared or item in taken or _is_session(item) for item in parts[:-1]):
             continue
         before, last = body[max(0, match.start() - 80):match.start()], words(parts[-1])
+        given, emptied = _GIVEN.match(body, match.end()), _EMPTY.match(body, match.end())
         if _session_state(parts[-1]):
             used = (_WRITTEN_OR_COMPARED.match(body, match.end())
                     or _TESTED.search(before) and not body[match.end():match.end() + 40].lstrip().startswith("("))
+            phase = {KEPT}
+            if given and (emptied is not None) != bool({"revoked", "invalid", "expired"}.intersection(last)):
+                phase.add(ENDED)
+            elif given and not _lifetime(parts[-1]):
+                phase.add(CREATED)  # ``session->authenticated = true``
         else:  # The id or secret of a session: given to it, or held against what the client sent.
             used = last and last[-1] in _SECRETS and (
-                _GIVEN.match(body, match.end()) or _COMPARING_CALL.search(before) or _COMPARED.match(body, match.end())
+                given or _COMPARING_CALL.search(before) or _COMPARED.match(body, match.end())
                 or _COMPARED_BEFORE.search(before))
+            phase = {KEPT} if not given else {ENDED} if emptied else {CREATED}
         if used:
-            found.append(match.start())
+            found.append((match.start(), frozenset(phase)))
     for match in _RELEASED.finditer(body):
         parts = _IDENTIFIER.findall(match.group(1))
         if parts and (parts[-1] in declared or _is_session(parts[-1])):
-            found.append(match.start())
+            found.append((match.start(), frozenset({ENDED})))
     return found
 
 
 def function_sites(raw: str, body: str, name: str, *, callee: Callable[[str, int], str],
-                   keywords: Collection[str]) -> list[int]:
-    """Offsets in one function definition where it acts on an authenticated session; empty when it does not.
+                   keywords: Collection[str]) -> dict[int, frozenset[str]]:
+    """Offsets in one function definition where it acts on an authenticated session, each with its phases.
 
     ``body`` is ``raw`` with comments and literal contents blanked, ``name`` the name as this text writes it and
     ``callee`` returns the objects and scopes of the call at an offset.
     """
     if _ANY.search(raw) is None:
-        return []
+        return {}
     *scopes, own = name.replace("~", "").split("::")
     if _OTHER_SESSION.intersection(_all_words((*scopes, own))):
-        return []
+        return {}
     opening = body.find("{") + 1
     inside = body[opening:]
-    found = [0] if _acts(own, scopes, inside) else []
+    found = [(0, _phases(name.split("::")[-1], scopes))] if _acts(own, scopes, inside) else []
     if _USER_INTERFACE.intersection(_all_words((*scopes, own))):
-        return found if not _USER_INTERFACE.intersection(words(own)) else []
+        return dict(found) if not _USER_INTERFACE.intersection(words(own)) else {}
     for match in _CALL.finditer(body, opening):
         short = match.group(1)
         if short in keywords or short == own or not (_ACTIONS | _CONDITIONS).intersection(words(short)):
             continue
         parts = _IDENTIFIER.findall(callee(body, match.start(1)))
         if _acts(short, parts[:-1], None):
-            found.append(match.start(1))
-    found.extend(match.start() for match in _CONSTRUCTED.finditer(body, opening)
+            found.append((match.start(1), _phases(short, parts[:-1])))
+    found.extend((match.start(), frozenset({CREATED})) for match in _CONSTRUCTED.finditer(body, opening)
                  if _is_session(match.group(1).rsplit("::", 1)[-1].strip()))
     found.extend(_state_uses(body))
     for match in re.finditer(r"\"Set-Cookie\b", raw, re.IGNORECASE):
         end = body.find(";", match.end())
-        if body[match.start()] == "\"" and _SESSION_COOKIE.search(raw, match.end(), end if end > 0 else len(raw)):
-            found.append(match.start())
-    return sorted(set(found))
+        end = end if end > 0 else len(raw)
+        if body[match.start()] == "\"" and _SESSION_COOKIE.search(raw, match.end(), end):
+            ended = _ENDED_COOKIE.search(raw, match.end(), end)
+            found.append((match.start(), frozenset({ENDED if ended else CREATED})))
+    sites: dict[int, frozenset[str]] = {}
+    for offset, phases in sorted(found, key=lambda item: item[0]):
+        sites[offset] = sites.get(offset, frozenset()) | phases
+    return sites
 
 
-def is_session_type(name: str, body: str) -> bool:
-    """A named type that holds the lifetime of a session, or ties a session to a user."""
+def type_phases(name: str, body: str) -> frozenset[str]:
+    """What a named type shows about a session: it holds its lifetime, ties it to a user or acts on it."""
     value = words(name)
     if (_USER_INTERFACE | _REPORTING).intersection(value) or not (_names_session(value) or _names_credential(value)):
-        return False
+        return frozenset()
     inside = set(_IDENTIFIER.findall(body[body.find("{") + 1:])) - {name, "new", "delete"}
-    if any(_lifetime(item) for item in inside):
-        return True
+    found = {KEPT} if any(_lifetime(item) for item in inside) else set()
     if not _names_session(value):
-        return False
+        return frozenset(found)
+    for item in inside:
+        if _acts(item, (name,), None):
+            found.update(_phases(item, (name,)))
     fields = [words(item) for item in inside]
-    return (any(_acts(item, (name,), None) for item in inside)
-            or any(_PRINCIPALS.intersection(item) for item in fields)
-            and any(item and item[-1] in _SECRETS and not _PRINCIPALS.intersection(item) for item in fields))
+    if (any(_PRINCIPALS.intersection(item) for item in fields)
+            and any(item and item[-1] in _SECRETS and not _PRINCIPALS.intersection(item) for item in fields)):
+        found.update({CREATED, KEPT})  # Such a type without any lifetime is what the timeout controls look for.
+    return frozenset(found)

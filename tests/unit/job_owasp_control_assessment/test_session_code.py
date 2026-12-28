@@ -93,9 +93,54 @@ def test_code_that_handles_a_session_is_kept_and_its_excerpt_says_so_too(case) -
     assert c.SESSION_STATE in whole.families and c.SESSION_STATE in excerpt.families
 
 
+PHASES = {
+    "create": ("void create_session(int user) { put(user); }", "created"),
+    "constructor": ("UserSession::UserSession(int user) { user_ = user; }", "created"),
+    "issues": ("std::string IssueRefreshToken(int user) { return sign(user); }", "created"),
+    "gives-an-id": ("void enter(Request &r) { auto &s = sessions_[r.id]; s.session_id = next(); }", "created"),
+    "sets-cookie": ("void enter(Response &r) { r.header(\"Set-Cookie\", \"session=\" + id + \"; HttpOnly\"); }", "created"),
+    "regenerates": ("void regenerate_session(Session *s) { put(s); }", "created kept"),
+    "refreshes-token": ("void refresh_token(Session *s) { s->token = next(); }", "created kept"),
+    "creates-with-expiry": ("void create_session(Session *s) { s->expires_at = now() + 60; }", "created kept"),
+    "ensures": ("State &ensure_session(const Request &r) { return table[r.id]; }", "created kept"),
+    "session-type": ("struct Session { int user_id; char token[33]; };", "created kept"),
+    "validates": ("bool validate_refresh_token(const std::string &t) { return known(t); }", "kept"),
+    "is-expired": ("bool Session::IsExpired() const { return expires_ < now(); }", "kept"),
+    "touches": ("void keep(struct session *s) { s->last_seen = time(0); }", "kept"),
+    "timeout": ("void ResetSessionTimeout(int seconds) { limit = seconds; }", "kept"),
+    "expiry-type": ("struct AuthToken { long expires_at; };", "kept"),
+    "expires": ("void SessionManager::Expire(const std::string &id) { gone(id); }", "ended kept"),
+    "logout": ("void logout(int user) { forget(user); }", "ended"),
+    "destructor": ("UserSession::~UserSession() { gone(); }", "ended"),
+    "deletes": ("void drop(Session *s) { delete s; }", "ended"),
+    "revokes": ("void RevokeRefreshToken(const std::string &id) { gone(id); }", "ended"),
+    "clears-cookie": ("void leave(Response &r) { r.header(\"Set-Cookie\", \"session=; Max-Age=0\"); }", "ended"),
+    "clears-token": ("void leave(Session *s) { s->token = \"\"; }", "ended"),
+    "marks-revoked": ("void leave(Session *s) { s->revoked = true; }", "ended kept"),
+    "signs-in": ("void enter(Session *s) { s->authenticated = true; }", "created kept"),
+    "signs-out": ("void leave(Session *s) { s->authenticated = false; }", "ended kept"),
+    "both": ("void renew(Session *s) { session_close(s); create_session(1); }", "created ended"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(PHASES))
+def test_session_code_is_told_apart_by_what_it_does_to_the_session(case) -> None:
+    code, expected = PHASES[case]
+    assert " ".join(sorted(_only(code).session_phases)) == expected
+
+
+@pytest.mark.parametrize("case", sorted(HANDLES_A_SESSION))
+def test_every_session_subject_is_asked_about_by_some_control(case) -> None:
+    text = "int before;\n\n" + HANDLES_A_SESSION[case] + "\nint after;\n"
+    [whole] = c.scan(text).functions
+    [excerpt] = c.scan(text[whole.start:whole.end] + "\n").functions
+    assert whole.session_phases and whole.session_phases == excerpt.session_phases
+
+
 @pytest.mark.parametrize("case", sorted(ONLY_MENTIONS_ONE))
 def test_code_that_only_mentions_a_session_is_not_asked_about(case) -> None:
-    assert c.SESSION_STATE not in _only(ONLY_MENTIONS_ONE[case]).families
+    item = _only(ONLY_MENTIONS_ONE[case])
+    assert c.SESSION_STATE not in item.families and not item.session_phases
 
 
 def test_a_mention_stays_in_the_record_so_other_controls_send_the_same_request() -> None:

@@ -316,10 +316,19 @@ def test_c_sites_bind_the_procedure_family_to_the_complete_function(accepted, se
     assert subjects(c_rule("V1.2.5"), query) == []
 
 
-@pytest.mark.parametrize("control_id", ["V7.2.2", "V7.2.3", "V7.3.1", "V7.3.2", "V7.4.1"])
-def test_a_component_without_session_code_is_not_asked_about_sessions_and_says_why(accepted, settings, control_id):
+@pytest.mark.parametrize(("control_id", "asked_about", "action"), [
+    ("V7.2.2", "enter", "creating"), ("V7.2.3", "enter", "creating"),
+    ("V7.3.1", "stay", "refreshing, validating or expiring"),
+    ("V7.3.2", "stay", "refreshing, validating or expiring"), ("V7.4.1", "leave", "ending"),
+])
+def test_a_session_control_asks_only_about_its_own_phase_and_says_why_it_asks_nothing(
+        accepted, settings, control_id, asked_about, action):
     getter = "int session_id(Session *session) {\n  if (!session) {\n    return -1;\n  }\n  return session->id;\n}\n"
-    closer = "int leave(Session *session) {\n  session_close(session);\n  return -1;\n}\n"
+    code = {
+        "enter": "int enter(int user) {\n  create_session(user);\n  return -1;\n}\n",
+        "stay": "int stay(Session *session) {\n  session->last_seen = now();\n  return -1;\n}\n",
+        "leave": "int leave(Session *session) {\n  session_close(session);\n  return -1;\n}\n",
+    }
     rule = c_rule(control_id)
     control = {"family": rule.family, "version": rule.version, "id": rule.control}
 
@@ -330,12 +339,15 @@ def test_a_component_without_session_code_is_not_asked_about_sessions_and_says_w
                "target_id": items[0]["reference"]["target_snapshot"], "evidence_mode": "static_source"}
         return items, instantiate(control, row, items, max_subjects=8)
 
-    items, [gap] = asked(getter)
-    assert [item["source_subject"]["name"] for item in items] == ["session_id"]
-    assert not gap["supported"] and gap["required_outcome"] == "cannot_verify"
-    assert "the control is not assessed and nothing is concluded about it" in gap["reason"]
-    _, obligations = asked(getter + closer)
-    assert [item["subject"]["name"].rsplit(" ", 1)[-1] for item in obligations if item["supported"]] == ["leave"]
+    others = "".join(text for name, text in code.items() if name != asked_about)
+    for source in (getter, getter + others):
+        items, [gap] = asked(source)
+        assert "session_id" in [item["source_subject"]["name"] for item in items]
+        assert not gap["supported"] and gap["required_outcome"] == "cannot_verify"
+        assert f"recognised as {action} an authenticated session" in gap["reason"]
+        assert "the control is not assessed and nothing is concluded about it" in gap["reason"]
+    _, obligations = asked(getter + "".join(code.values()))
+    assert [item["subject"]["name"].rsplit(" ", 1)[-1] for item in obligations if item["supported"]] == [asked_about]
 
 
 def test_c_obligation_names_entry_and_sink_lines_in_file_coordinates(accepted, settings):

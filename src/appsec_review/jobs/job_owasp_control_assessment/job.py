@@ -41,6 +41,7 @@ from appsec_review.owasp_workbench import (
     partition_work, publish_manifest, publish_shard, select_profiles,
     standards_manifest, target_class_ledger, verify_results,
 )
+from appsec_review.owasp_workbench.call_context import CallContext
 from appsec_review.jobs.artifacts import (
     ALTERNATE_CPG_INDEX,
     ANALYSIS_PLAN,
@@ -1602,18 +1603,29 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             int(unit.job.config.settings["model"]["max_input_tokens"]),
             int(unit.job.config.settings["models"][settings.reviewer_profile]["max_input_tokens"]),
         ) * 4
+        # Callers from the code graph have a bound of their own, per question.
+        callers = (CallContext(lambda: _resolver(unit), loaded["evidence"])
+                   if loaded["assessment_mode"] == "assessment" else None)
+        built = {}
+        try:
+            for batch in unit.output("batching.partition_work")["work"]["batches"]:
+                built[batch["batch_id"]] = [
+                    scope_package_context(pkg)
+                    for pkg in build_finding_packages(
+                        batch, rows, controls, classifications,
+                        loaded["evidence"], retrieval_manifest=loaded["retrieval_manifest"],
+                        assessment_mode=loaded["assessment_mode"],
+                        max_subjects=settings.max_subjects_per_control,
+                        max_evidence=settings.max_evidence_per_component,
+                        max_evidence_bytes=max(1, input_bytes // 2 // max(1, len(batch["row_ids"]))),
+                        call_context=callers,
+                    )
+                ]
+        finally:
+            if callers is not None:
+                callers.close()
         for batch in unit.output("batching.partition_work")["work"]["batches"]:
-            values = [
-                scope_package_context(pkg)
-                for pkg in build_finding_packages(
-                    batch, rows, controls, classifications,
-                    loaded["evidence"], retrieval_manifest=loaded["retrieval_manifest"],
-                    assessment_mode=loaded["assessment_mode"],
-                    max_subjects=settings.max_subjects_per_control,
-                    max_evidence=settings.max_evidence_per_component,
-                    max_evidence_bytes=max(1, input_bytes // 2 // max(1, len(batch["row_ids"]))),
-                )
-            ]
+            values = built[batch["batch_id"]]
             guidance = prepare_guidance(unit.job.repository_root, unit.job.run_root, batch, settings.review_flow)
             for value in values:
                 value["guidance"] = guidance["control_assessor"]
@@ -1627,6 +1639,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         value = {"schema": "appsec-review/finding-package-set/1", "batches": output}
         return {"packages": output, "artifact": _artifact(unit, "finding-packages.json", value),
                 "non_dispatch_dispositions": sorted(nondispatch, key=lambda item: item["row_id"]),
+                "gaps": _gap_records(unit, callers.gaps() if callers is not None else {}),
                 "package_count": sum(len(items) for items in output.values())}
 
     def make_cell(cell_id: str):
@@ -2528,14 +2541,15 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             unit.output("applicability.build_matrix")["rows"],
             name_uncompiled_citations(review["verified_results"],
                                       unit.output("characterization.load_inputs").get("evidence", ())))
-        gaps = _characterization_gaps(unit)
-        gapped = bool(gaps) or any(item["gaps"] for item in joined["results"])
+        caller_gaps = unit.output("batching.build_packages").get("gaps", ())
+        gapped = bool(_characterization_gaps(unit)) or bool(caller_gaps) or any(item["gaps"] for item in joined["results"])
         disposition = coverage_disposition(joined["results"], gaps=gapped)
         return {"joined": joined, "artifact": _artifact(unit, "control-results.json", joined),
                 "result_count": len(joined["results"]),
                 "gaps": _distinct_gaps([
                     *unit.output("characterization.load_inputs").get("gaps", ()),
                     *unit.output("characterization.classify_components").get("gaps", ()),
+                    *caller_gaps,
                     *_row_gaps(unit, joined["results"], _row_places(joined["results"]), [
                         (review["verified_results"], review.get("gaps", ()))])]),
                 "coverage_disposition": disposition,
@@ -2657,6 +2671,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         value["target_class_ledger"] = unit.output("applicability.build_matrix")["ledger"]
         value["gaps"] = sorted(set([*value["gaps"],
                                     *_characterization_gaps(unit),
+                                    *(gap["reason"] for gap in
+                                      unit.output("batching.build_packages").get("gaps", ())),
                                     *unit.output("standards_selection.ingest_catalogs")["manifest"]["gaps"]]))
         # D5: the typed coverage disposition is part of the recorded result and of its receipt.
         disposition = coverage_disposition(results, gaps=bool(value["gaps"]), failed=any(validation.values()))

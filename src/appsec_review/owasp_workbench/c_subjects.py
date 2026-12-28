@@ -133,6 +133,8 @@ class CFunction:
     query_lines: tuple[int, ...] = ()
     # Lines whose names only resemble a family. They describe the subject in its record and select nothing.
     mentions: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
+    # Session state only: whether the code creates, keeps or ends the session (``session_code.PHASES``).
+    session_phases: frozenset[str] = frozenset()
 
     @property
     def recognized(self) -> bool:
@@ -618,8 +620,9 @@ def _function(text: str, blanked: str, name: str, first: int, last: int, start: 
     sql_calls, query_builds = _sql_calls(text[start:end], body)
     for offset in sql_calls:
         mark(SQL_SINK, offset)
-    for offset in session_code.function_sites(text[start:end], body, written_name, callee=_callee,
-                                              keywords=_KEYWORDS):
+    session_sites = session_code.function_sites(text[start:end], body, written_name, callee=_callee,
+                                                keywords=_KEYWORDS)
+    for offset in session_sites:
         mark(SESSION_STATE, offset)
     if session_function:
         mark(SESSION_STATE, 0, mentions)
@@ -633,12 +636,14 @@ def _function(text: str, blanked: str, name: str, first: int, last: int, start: 
                      {family: tuple(sorted(lines)) for family, lines in sorted(families.items())},
                      tuple(sorted(set(entries))),
                      tuple(sorted({lines_offset + body.count("\n", 0, offset) for offset in query_builds})),
-                     {family: tuple(sorted(lines)) for family, lines in sorted(mentions.items())})
+                     {family: tuple(sorted(lines)) for family, lines in sorted(mentions.items())},
+                     frozenset().union(*session_sites.values()))
 
 
 def _type(text: str, blanked: str, name: str, first: int, last: int, start: int, end: int) -> CFunction:
-    families = {SESSION_STATE: (first,)} if session_code.is_session_type(name, blanked[start:end]) else {}
-    return CFunction("type", name, first, last, start, end, families, ())
+    phases = session_code.type_phases(name, blanked[start:end])
+    return CFunction("type", name, first, last, start, end, {SESSION_STATE: (first,)} if phases else {}, (),
+                     session_phases=phases)
 
 
 def normalized(text: str, item: CFunction) -> str:

@@ -146,6 +146,16 @@ CPP_SERVER = (
     "  Session session = {};\n"
     "  return handle_request(line, (size_t)n, sock, &session);\n"
     "}\n"
+    "\n"
+    "Session *create_session(const char *name) {\n"
+    "  Session *session = (Session *)calloc(1, sizeof(Session));\n"
+    "  strncpy(session->name, name, sizeof(session->name) - 1);\n"
+    "  return session;\n"
+    "}\n"
+    "\n"
+    "void close_session(Session *session) {\n"
+    "  free(session);\n"
+    "}\n"
 )
 ADMITTED = {"V1", "V2", "V5", "V7", "V16"}
 
@@ -199,7 +209,7 @@ def test_cpp_network_service_is_assessed_through_the_worker_pool(tmp_path) -> No
             for item in supported:
                 assert item["subject"]["language"] == "c-cpp" and item["subject"]["sites"]["recogniser"]
                 assert item["procedure"]["language"] == "c-cpp"
-    assert supported_by_control["V1.2.5"] >= 2 and supported_by_control["V7.4.1"] >= 1
+    assert supported_by_control["V1.2.5"] >= 2 and supported_by_control["V7.4.1"] == 1
     assert supported_by_control["V1.4.1"] >= 1 and supported_by_control["V16.4.1"] >= 1
     # The reviewer profile and the worker both ran, over C/C++ packages only for the native component.
     roles = {request.role for request in transport.calls}
@@ -214,6 +224,9 @@ def test_cpp_network_service_is_assessed_through_the_worker_pool(tmp_path) -> No
     assert all(row["worker_attempt_count"] >= 1 for row in joined if row["component_id"] == "component:0002"
                and any(item["obligation"].get("supported") for item in row["obligations"]))
     assert outputs["join.deterministic_join"]["joined"]["accounting"]["exactly_once"]
+    # Callers the graph cannot name are a counted gap of the job, not a silent omission.
+    callers = [gap for gap in outputs["join.deterministic_join"]["gaps"] if gap["reason"].startswith("caller context: ")]
+    assert callers and "asked function(s)" in callers[0]["reason"], callers
 
 
 def test_failed_cell_leaves_cpp_rows_cannot_verify_with_a_gap(tmp_path) -> None:
