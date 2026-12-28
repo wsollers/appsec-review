@@ -389,6 +389,10 @@ def _fts_phrase(name: str) -> str:
     return '{text} : "' + name.replace('"', '""') + '"'
 
 
+def _text_or_none(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
+
+
 class IndexEvidenceView:
     """``EvidenceView`` over the accepted shards of the declared inputs of one attempt.
 
@@ -960,10 +964,12 @@ class IndexEvidenceView:
         receipts = None if builds is None else self._document(
             builds, BUILD_RECEIPTS_INPUT, "accepted-language-builds.json")
         units: dict[str, set[str]] = {}
+        languages: dict[str, str | None] = {}
         for receipt in () if receipts is None else _maps(receipts[0], "receipts"):
             captured, unit = receipt.get("captured_codeql_database"), receipt.get("build_unit_id")
             if isinstance(captured, Mapping) and isinstance(unit, str) and unit:
                 units.setdefault(str(captured.get("id") or unit), set()).add(unit)
+                languages[unit] = _text_or_none(captured.get("language"))
         recorded: dict[str, list[Mapping[str, Any]]] = {}
         for row in () if summary is None else _maps(summary[0], "scopes"):
             coverage = row.get("source_coverage")
@@ -985,10 +991,12 @@ class IndexEvidenceView:
                 continue
             matched.add(unit)
             paths, problem = self._captured_paths(codeql, scope, recorded.get(scope_id, []))
-            captures.append(CapturedBuild(unit, scope_id, paths, evidence, problem))
+            captures.append(CapturedBuild(unit, scope_id, paths, evidence, problem,
+                                          _text_or_none(scope.get("language"))))
         for unit in sorted({unit for found in units.values() for unit in found} - matched):
             captures.append(CapturedBuild(unit, None, evidence=(receipts[1],),
-                                          problem="no CodeQL scope read the sources its build captured"))
+                                          problem="no CodeQL scope read the sources its build captured",
+                                          language=languages[unit]))
         return tuple(sorted(captures, key=lambda item: (item.build_unit_id, item.scope_id or "")))
 
     def build_projects(self) -> tuple[BuildProject, ...]:
@@ -1017,20 +1025,27 @@ class IndexEvidenceView:
         The database has no published digest, so a file counts only when its bytes have the SHA-256
         the digest-checked plan recorded for that target file.
         """
+        return self._archived(scope_id, paths, by_any_scope=False)
+
+    def _archived(self, scope_id: str, paths: tuple[str, ...], *, by_any_scope: bool) -> CapturedText:
+        """``by_any_scope`` also accepts the digest other scopes recorded for a file, when they all agree on it."""
         from appsec_review.jobs.job_codeql_analysis.source_coverage import archived_texts
 
         for key in (CODEQL_DATABASE_INPUT, CODEQL_PLAN_INPUT):
             self._declared(*key)
         codeql = self._producer(CODEQL_PLAN_INPUT[0])
         plan = None if codeql is None else self._document(codeql, CODEQL_PLAN_INPUT, "plan.json")
-        scope = next((item for item in (() if plan is None else _maps(plan[0], "scopes"))
-                      if item.get("scope_id") == scope_id), None)
+        scopes = () if plan is None else tuple(_maps(plan[0], "scopes"))
+        scope = next((item for item in scopes if item.get("scope_id") == scope_id), None)
         found = None if codeql is None or scope is None else self._scope_database(codeql, scope)
         asked = set(paths)
         if scope is None or found is None:
             return CapturedText({}, len(asked))
-        digests = {str(item["path"]): str(item["sha256"]) for item in _maps(scope, "files")
-                   if item.get("path") in asked and isinstance(item.get("sha256"), str)}
+        recorded: dict[str, set[str]] = {}
+        for item in (item for planned in (scopes if by_any_scope else (scope,)) for item in _maps(planned, "files")):
+            if item.get("path") in asked and isinstance(item.get("sha256"), str):
+                recorded.setdefault(str(item["path"]), set()).add(item["sha256"])
+        digests = {path: next(iter(known)) for path, known in recorded.items() if len(known) == 1}
         texts = archived_texts(found[0], digests, source_prefix=found[1])
         return CapturedText(texts, len(asked) - len(texts))
 
@@ -1039,13 +1054,14 @@ class IndexEvidenceView:
 
         One build's records are held at a time. They are what its CodeQL extractor logged and
         archived, which has no published digest: the log count must be the accepted one, and a file's
-        text counts only with the digest the plan recorded. A scope whose records cannot be used
-        settles nothing.
+        text counts only with the digest the plan recorded. A build whose records cannot be used, or
+        whose capture no scope read, settles nothing. Only a file no compiler run read is left out as
+        a whole; one read from outside the scope's own folder is not.
         """
         from appsec_review.threat_model import build_presence as presence
 
-        builds = [item for item in self.captured_builds() if item.scope_id is not None]
-        read = {item.scope_id: set(item.paths) for item in builds}
+        builds = [item for item in self.captured_builds() if item.language in {None, "cpp"}]
+        read = {item.scope_id or item.build_unit_id: set(item.paths) for item in builds}
         compiled = set().union(*read.values())
         asked: dict[str, set[LineRange]] = {}
         for item in ranges:
@@ -1056,14 +1072,14 @@ class IndexEvidenceView:
         paths = tuple(sorted(asked))
         states: dict[LineRange, dict[str, str]] = {item: {} for found in asked.values() for item in found}
         for captured in builds:
-            scope = str(captured.scope_id)
+            scope = captured.scope_id or captured.build_unit_id
             build = None if captured.problem else self._recorded_build(scope)
-            texts = {} if build is None else self.captured_sources(
-                scope, tuple(path for path in paths if path in read[scope])).texts
+            held = {path for path in paths if path in read[scope] or build is not None and build.was_read(path)}
+            texts = {} if build is None else self._archived(scope, tuple(sorted(held)), by_any_scope=True).texts
             for path in paths:
                 if build is None:
                     found: Any = presence.NO_RECORDS
-                elif path in read[scope]:
+                elif path in held:
                     found = presence.arms(build, path, texts[path]) if path in texts else presence.NOT_ACCEPTED_TEXT
                 else:
                     found = presence.OUT
@@ -1075,7 +1091,7 @@ class IndexEvidenceView:
 
     def _recorded_build(self, scope_id: str) -> Build | None:
         """What the scope's build recorded of its compiler runs; ``None`` when that is not accepted as complete."""
-        from appsec_review.jobs.job_owasp_control_assessment.recorded_builds import NotRecorded, recorded_build
+        from appsec_review.jobs.job_owasp_control_assessment.recorded_builds import recorded_build
 
         codeql = self._producer(CODEQL_PLAN_INPUT[0])
         plan = None if codeql is None else self._document(codeql, CODEQL_PLAN_INPUT, "plan.json")
@@ -1092,8 +1108,8 @@ class IndexEvidenceView:
             return None
         try:
             return recorded_build(found[0], source_prefix=found[1], extraction=extractions[0])
-        except (NotRecorded, OSError):
-            return None
+        except (KeyError, OSError, TypeError, ValueError):
+            return None  # not accepted as complete, or a damaged or oversized log or archive
 
     def _codeql_fact_scopes(self, asked: Mapping[str, set[LineRange]]) -> dict[LineRange, set[str]]:
         """The CodeQL scopes that published a graph fact inside each range."""

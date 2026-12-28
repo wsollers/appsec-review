@@ -44,13 +44,14 @@ class CapturedBuild:
 
     ``scope_id`` is the CodeQL scope that read the capture, which code-graph records name.
     ``paths`` are the target files in the capture; empty when the list could not be confirmed, and
-    ``problem`` then says why.
+    ``problem`` then says why. ``language`` is the CodeQL language of the capture, when it is named.
     """
     build_unit_id: str
     scope_id: str | None
     paths: tuple[str, ...] = ()
     evidence: tuple[EvidenceRecord, ...] = ()
     problem: str | None = None
+    language: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +87,7 @@ class CapturedText:
 class BuildPresence:
     """What each captured build's own records say about one range of source lines, by CodeQL scope id.
 
+    A build whose capture no scope read is named by its build unit, always under ``unknown``.
     ``unknown`` says per scope why its records do not settle it. ``proven`` is the part of
     ``contained`` a published CodeQL fact shows; the rest follows from the preprocessor conditions
     around the lines and that build's settings.

@@ -13,7 +13,8 @@ from typing import Any
 
 from appsec_review.interchange import GapCode
 from appsec_review.threat_model.assemble import (
-    NOT_COMPILED_SCOPE, PARTLY_SETTLED_SCOPE, UNSETTLED_SCOPE, Assembly, assemble,
+    NOT_COMPILED_SCOPE, PARTLY_HELD_SCOPE, PARTLY_SETTLED_SCOPE, SHARED_BUILD_SCOPE, UNOWNED_SCOPE, UNSETTLED_SCOPE, Assembly,
+    assemble,
 )
 from appsec_review.threat_model.contract import (
     AssetKind, AssetSensitivity, AssumptionCategory, AssumptionState, Basis, BoundaryKind, ElementKind, EntryPoint, Fact,
@@ -428,6 +429,41 @@ def test_unusable_records_do_not_take_a_site_from_the_only_program_that_can_have
     assert PARTLY_SETTLED_SCOPE in {item["scope_id"] for item in assembly.gaps}
 
 
+def _tools_of_one_build(*names: str) -> tuple[Fact, ...]:
+    """Programs one captured build made, none of which lists ``SHARED``."""
+    return tuple(replace(fact, attributes={**fact.attributes, "codeql_scope_ids": ("scope-t",)}) for fact in (
+        process(name, unit="u-tools", paths=(f"{name}/main.cpp",), roots=()) for name in names))
+
+
+def test_a_build_with_several_possible_programs_does_not_take_a_site_from_a_certain_one() -> None:
+    client, server = _two_builds()
+    assembly = built(client, server, *_tools_of_one_build("tool-a", "tool-b"),
+                     _handler(10, contained=("scope-c", "scope-t"), excluded=("scope-s",)),
+                     _handler(20, contained=("scope-c",), excluded=("scope-s", "scope-t")),
+                     _handler(30, contained=("scope-t",), excluded=("scope-c", "scope-s")))
+    assert _names_with(assembly, 10) == _names_with(assembly, 20) == ["client"]
+    assert _names_with(assembly, 30) == []
+    gaps = {item["scope_id"]: item["reason"] for item in assembly.gaps}
+    assert gaps[PARTLY_SETTLED_SCOPE].startswith("1 of 3 interaction sites") and f"{SHARED} (1)" in gaps[PARTLY_SETTLED_SCOPE]
+    assert gaps[SHARED_BUILD_SCOPE].startswith("1 of 3 interaction sites")
+
+
+def test_a_build_of_no_known_program_does_not_settle_that_an_open_build_lacks_the_site() -> None:
+    assembly = built(*_two_builds(), _handler(10, contained=("scope-x",), unknown=("scope-s",)))
+    assert _names_with(assembly, 10) == []
+    assert {UNSETTLED_SCOPE} == {item["scope_id"] for item in assembly.gaps
+                                 if item["scope_id"] in {UNSETTLED_SCOPE, UNOWNED_SCOPE}}
+
+
+def test_a_sender_is_not_doubted_because_of_a_site_that_may_be_in_another_program_too() -> None:
+    client, server = _two_builds()
+    assembly = built(client, server, *_tools_of_one_build("tool-a", "tool-b"),
+                     _handler(10, contained=("scope-c", "scope-t"), sender="server_only"),
+                     _handler(20, contained=("scope-c",)), _handler(30, contained=("scope-s",)))
+    assert {item.source_class for item in assembly.entry_points} == {"server_only", "logged_in_user"}
+    assert not any("declared for a logged-in user" in item.statement for item in assembly.unknowns)
+
+
 def test_the_declared_sender_is_qualified_only_in_the_program_a_server_feeds() -> None:
     client, server = _two_builds()
     user, only_client, only_server, both = "logged_in_user", _handler(20, contained=("scope-c",)), _handler(
@@ -785,6 +821,44 @@ def test_an_asset_in_a_shared_file_is_held_by_each_program_whose_build_has_a_pla
     (reason,) = [gap["reason"] for gap in assembly.gaps if gap["scope_id"] == "assembly.assets_without_holder"]
     assert reason.startswith("2 of 4 assets")
     assert "For 1 of them no captured build compiled" in reason and "For 1 of them the builds' records" in reason
+
+
+def test_an_asset_that_another_build_may_hold_too_keeps_its_holder_and_is_counted() -> None:
+    def asset(name: str, *places: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]], path: str = SHARED) -> Fact:
+        return hint_fact(FactKind.ASSET_HINT, name, path=path, build_presence=tuple(
+            {"path": SHARED, "contained": contained, "excluded": excluded,
+             "unknown": {scope: UNREADABLE for scope in unknown}, "proven": ()}
+            for contained, excluded, unknown in places))
+
+    client, server = _two_builds()
+    assembly = built(client, server, *_tools_of_one_build("tool-a", "tool-b"),
+                     asset("settled", (("scope-c",), ("scope-s", "scope-t"), ())),
+                     asset("open", (("scope-c",), (), ("scope-s",))),
+                     asset("open elsewhere", (("scope-c",), ("scope-s",), ()), ((), ("scope-c",), ("scope-s",))),
+                     asset("ambiguous", (("scope-c", "scope-t"), ("scope-s",), ())),
+                     # What no build recorded about another cited file is not "no build compiled it".
+                     asset("half known", ((), ("scope-c", "scope-s", "scope-t"), ()), path="unknown/other.cpp"))
+    names = {item.id: item.name for item in assembly.elements}
+    holders = {name: [names[key] for key in held] for name, held in _asset_holders(assembly).items()}
+    assert holders == {"half known": []} | dict.fromkeys(("settled", "open", "open elsewhere", "ambiguous"), ["client"])
+    gaps = {item["scope_id"]: item["reason"] for item in assembly.gaps}
+    assert gaps[PARTLY_HELD_SCOPE].startswith("3 of 5 assets") and f"{SHARED} (3)" in gaps[PARTLY_HELD_SCOPE]
+    assert "no captured build compiled" not in gaps["assembly.assets_without_holder"]
+
+
+def test_merged_assets_keep_the_doubt_of_each_of_them() -> None:
+    def asset(number: int, contained: tuple[str, ...], excluded: tuple[str, ...], unknown: tuple[str, ...]) -> Fact:
+        return replace(hint_fact(FactKind.ASSET_HINT, f"key-{number}", path=SHARED, build_presence=(
+            {"path": SHARED, "contained": contained, "excluded": excluded,
+             "unknown": {scope: UNREADABLE for scope in unknown}, "proven": ()},)), name="key")
+
+    for order in ((1, 2), (2, 1)):
+        for held in ((), ("scope-c",)):
+            assembly = built(*_two_builds(), asset(order[0], held, ("scope-s",), ()),
+                             asset(order[1], held, (), ("scope-s",)))
+            said = " ".join(item["reason"] for item in assembly.gaps)
+            assert sum(item.name == "key" for item in assembly.assets) == 1
+            assert "1 of 1 assets have a holder" in said if held else "For 1 of them the builds' records" in said
 
 
 def test_the_asset_limit_leaves_out_generic_application_data_first_and_says_so() -> None:
