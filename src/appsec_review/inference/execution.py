@@ -664,6 +664,7 @@ class Execution:
                     queue_delay_ms=receipt.queue_delay_ms, call_latency_ms=receipt.call_latency_ms,
                     client_reused=receipt.client_reused, client_cold_start_ms=receipt.client_cold_start_ms,
                     cache_write_tokens=usage.actual_cache_write_tokens,
+                    peak_input_tokens=usage.peak_input_tokens if usage.source == "provider" else None,
                     queue_scope="accounting_reserve", latency_scope="infer_dispatch",
                     failure_category=receipt.category, served_provider=served_provider, served_model=served_model,
                     failure_code=receipt.failure_code,

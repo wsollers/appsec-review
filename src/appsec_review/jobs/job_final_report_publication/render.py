@@ -349,10 +349,11 @@ def _effectiveness_funnel_lines(funnel: Mapping[str, Any]) -> list[str]:
     )
     if has_cost_telemetry:
         usd = costs.get("estimated_usd_cost")
-        usd_txt = f"${float(usd):.4f}" if isinstance(usd, (int, float)) and not isinstance(usd, bool) else "N/A"
         cpf = costs.get("cost_per_confirmed_finding")
         cpf_txt = f"${float(cpf):.4f}" if isinstance(cpf, (int, float)) and not isinstance(cpf, bool) else "N/A"
         unpriced = [str(m) for m in (costs.get("unpriced_models") or ()) if m]
+        usd_txt = (f"${float(usd):.4f}" if isinstance(usd, (int, float)) and not isinstance(usd, bool)
+                   else "no price" if unpriced else "N/A")
         unpriced_note = (
             "; unpriced models: " + ", ".join(code(m) for m in unpriced)
             if unpriced

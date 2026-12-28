@@ -259,8 +259,8 @@ def test_quick_review_defaults_to_copilot_fast_triage_and_outputs_report_sarif_a
     assert stages["analyzed_claims"] == 3
     assert stages["verified_claims"] == 2
     assert stages["confirmed_findings"] == 1
-    assert funnel_summary["estimated_usd_cost"] == pytest.approx(0.175)
-    assert funnel_summary["cost_per_confirmed_finding"] == pytest.approx(0.175)
+    assert funnel_summary["estimated_usd_cost"] == pytest.approx(0.6)
+    assert funnel_summary["cost_per_confirmed_finding"] == pytest.approx(0.6)
     assert funnel_summary["truncation_and_exclusions"]["skipped_medium_leads"] == 2
 
 

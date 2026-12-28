@@ -178,7 +178,8 @@
             "input_tokens": {"type": "integer", "minimum": 0},
             "output_tokens": {"type": "integer", "minimum": 0},
             "cache_tokens": {"type": "integer", "minimum": 0},
-            "estimated_usd_cost": {"type": "number", "minimum": 0},
+            "cache_write_tokens": {"type": "integer", "minimum": 0},
+            "estimated_usd_cost": {"type": ["number", "null"], "minimum": 0},
             "confirmed_findings": {"type": ["integer", "null"], "minimum": 0},
             "cost_per_confirmed_finding": {"type": ["number", "null"], "minimum": 0},
             "unpriced_models": {
@@ -203,6 +204,7 @@
                   "input_tokens": {"type": "integer", "minimum": 0},
                   "output_tokens": {"type": "integer", "minimum": 0},
                   "cache_tokens": {"type": "integer", "minimum": 0},
+                  "cache_write_tokens": {"type": "integer", "minimum": 0},
                   "estimated_usd_cost": {"type": ["number", "null"], "minimum": 0},
                   "priced": {"type": "boolean"}
                 }
@@ -223,7 +225,8 @@
                   "input_tokens": {"type": "integer", "minimum": 0},
                   "output_tokens": {"type": "integer", "minimum": 0},
                   "cache_tokens": {"type": "integer", "minimum": 0},
-                  "estimated_usd_cost": {"type": "number", "minimum": 0},
+                  "cache_write_tokens": {"type": "integer", "minimum": 0},
+                  "estimated_usd_cost": {"type": ["number", "null"], "minimum": 0},
                   "unpriced_models": {
                     "type": "array", "maxItems": 256,
                     "items": {"type": "string", "minLength": 1}

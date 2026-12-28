@@ -11,6 +11,7 @@ from .funnel import (
     compute_report_funnel,
     compute_run_funnel,
     estimate_model_costs,
+    model_call_usd,
     render_funnel_markdown_section,
 )
 from .telemetry import FindingLifecycle, aggregate_run_metrics, emit_model_event, validate_event, write_run_metrics
@@ -30,6 +31,7 @@ __all__ = [
     "compute_run_funnel",
     "emit_model_event",
     "estimate_model_costs",
+    "model_call_usd",
     "render_funnel_markdown_section",
     "sync_all",
     "validate_event",

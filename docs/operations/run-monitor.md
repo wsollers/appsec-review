@@ -110,7 +110,8 @@ status command, names its observation time and resolves conflicting evidence exp
   approved questions). It is `effectiveness_funnel.costs.inference_lanes` in the JSON. Each poll adds it up
   from the run's completed model calls, which are logged as each call ends, so a crash loses nothing
   and the review waits for nothing. Prices are the rate card in `observability/funnel.py`, not a bill,
-  for the model that answered. All attempts of the run count; calls still running do not. A `+` means
+  for the model that answered: the prices GitHub publishes for Copilot, with cache reads, cache writes and the
+  dearer prices of long requests. "no price" means that none of these calls used a model with a known price. All attempts of the run count; calls still running do not. A `+` means
   that some calls reported no usage or have no price, so the real cost is higher.
 - Input/output/cache/reasoning usage is included only when explicitly measured as nonnegative
   integers. Missing values remain null with measured/missing counts and reasons. `known_sum` is
