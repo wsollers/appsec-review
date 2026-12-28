@@ -304,8 +304,12 @@ def _match_backwards(text: str, close: int, opener: str = "(", closer: str = ")"
     return -1
 
 
+@lru_cache(maxsize=1)
 def scan(text: str) -> CScan:
-    """Every complete function and named type definition of a C/C++ translation unit, in line order."""
+    """Every complete function and named type definition of a C/C++ translation unit, in line order.
+
+    The latest result is kept: the subjects and the gaps of one file are asked for one after the other.
+    """
     blanked = _blanked(text)
     functions: list[CFunction] = []
     gaps: list[str] = []
