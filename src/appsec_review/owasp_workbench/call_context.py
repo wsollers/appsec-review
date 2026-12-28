@@ -155,7 +155,7 @@ class CallContext:
         self._databases: list[sqlite3.Connection] = []  # call-site facts of the builds
         self._graphs: list[sqlite3.Connection] = []  # the merged graph
         self._deadline = 0.0
-        self._found: dict[tuple[str, str, str, bool], tuple[list[tuple[dict[str, Any], dict[str, Any]]], list[Any]]] = {}
+        self._found: dict[tuple[Any, ...], tuple[list[tuple[dict[str, Any], dict[str, Any]]], list[Any]]] = {}
         self._causes = {name: _Cause(text) for name, text in _CAUSES.items()}
         self._callee_causes = {name: _Cause(text) for name, text in _CALLEE_CAUSES.items()}
 
@@ -187,7 +187,8 @@ class CallContext:
                 if not found:
                     unknown[primary["evidence_id"]] = "; ".join(_UNKNOWN[name] for name, _ in missing)
             if not checks:
-                called, absent = self._linked("callee", primary, component_id, near=True)
+                logs = (item.get("procedure") or {}).get("recognizer") == c_subjects.LOG_SINK
+                called, absent = self._linked("callee", primary, component_id, near=True, logs=logs)
             else:
                 called, absent = self._linked("callee", primary, component_id)
                 self._count(self._callee_causes, absent, primary, (component_id, control))
@@ -298,22 +299,23 @@ class CallContext:
                                for item in self._records.values() if item.get("build_membership")
                                and "path" in item["reference"]["locator"]}}
 
-    def _linked(self, relation: str, primary: Mapping[str, Any], component_id: str, *, near: bool = False):
-        key = (relation, component_id, primary["evidence_id"], near)
+    def _linked(self, relation: str, primary: Mapping[str, Any], component_id: str, *, near: bool = False,
+                logs: bool = False):
+        key = (relation, component_id, primary["evidence_id"], near, logs)
         if key not in self._found:
             self._start()
             core = self._resolver.core
             self._deadline = core.clock() + core.limits.timeout_ms / 1000
             try:
                 look_up = self._look_up if relation == "caller" else self._look_up_callees
-                self._found[key] = look_up(primary, component_id, near=near)
+                self._found[key] = look_up(primary, component_id, near=near, logs=logs)
             except sqlite3.OperationalError as exc:
                 if "interrupted" not in str(exc):
                     raise
                 self._found[key] = [], [("unfinished", ())]
         return self._found[key]
 
-    def _look_up(self, primary: Mapping[str, Any], component_id: str, *, near: bool):
+    def _look_up(self, primary: Mapping[str, Any], component_id: str, *, near: bool, logs: bool):
         if not self._databases and not self._graphs:
             return [], [("no_graph", ())]
         symbols = self._symbols(primary)
@@ -333,10 +335,11 @@ class CallContext:
             gaps.append(("no_caller", ()))
         return links, gaps
 
-    def _look_up_callees(self, primary: Mapping[str, Any], component_id: str, *, near: bool):
+    def _look_up_callees(self, primary: Mapping[str, Any], component_id: str, *, near: bool, logs: bool):
         """What the asked function calls to check or to change something, in turns, best established first.
 
-        With ``near`` everything it calls: the checks first, then what changes something, then the rest.
+        With ``near`` everything it calls: the checks first, then what changes something, then the rest. With ``logs``
+        the logging functions come before all others: what they add to an entry decides every question about it.
         """
         if not self._graphs:
             return [], [("no_graph", ())]
@@ -355,7 +358,8 @@ class CallContext:
                                                              item["caller"])):
             kind = request_code.called_function(call["caller"])
             kinds[2 if kind is None else kind].append(call)
-        ordered = [call for calls in kinds for call in calls] if near else [call for _, _, call in sorted(
+        ordered = sorted((call for calls in kinds for call in calls), key=lambda call: not (
+            logs and c_subjects.logging_name(call["caller"]))) if near else [call for _, _, call in sorted(
             ((turn, kind, call) for kind, calls in enumerate(kinds[:2]) for turn, call in enumerate(calls)),
             key=lambda item: item[:2])]
         links, gaps = self._links("callee", ordered, NEAR_CALLEES if near else MAX_CALLEES, primary, component_id,

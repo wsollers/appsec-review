@@ -232,6 +232,25 @@ def test_a_question_that_depends_on_the_callers_gets_them_too_within_smaller_bou
     assert any("1 caller(s) of 1 asked function(s) are over the bound" in reason for reason in provider.gaps())
 
 
+def test_logging_questions_get_the_shared_logging_function_first_and_once(world):
+    item = world({
+        "src/run.c": "".join(f"void run{n}(const char *a) {{\n  check_line(a);\n  is_ready(a);\n  has_room(a);\n"
+                             "  write_log(a);\n}\n" for n in range(3)),
+        "src/parts.cpp": "".join(f"void {name}(const char *a) {{\n  puts(a);\n}}\n"
+                                 for name in ("check_line", "is_ready", "has_room", "write_log"))})
+    for name, first in (("check_line", 1), ("is_ready", 4), ("has_room", 7), ("write_log", 10)):
+        item.merged.symbol(name, "src/parts.cpp", first, first + 2)
+    for n in range(3):
+        item.merged.symbol(f"run{n}", "src/run.c", 6 * n + 1, 6 * n + 6)
+        for line, name in enumerate(("check_line", "is_ready", "has_room", "write_log"), 2):
+            item.merged.call(f"run{n}", name, "src/run.c", 6 * n + line, "qualified")
+    package, _ = item.package("V16.2.1")
+    linked = _linked_to(package, "src/run.c")
+    assert len(linked) == 9 and [name for _, name in linked].count("write_log") == 3
+    names = [record["source_subject"]["name"] for record in assemble((package,))["evidence"].values()]
+    assert names.count("write_log") == 1
+
+
 def _listed(view):
     return [view["expansion_paths"].get(identity) for identity in view["packages"][0]["expansion_identities"]]
 

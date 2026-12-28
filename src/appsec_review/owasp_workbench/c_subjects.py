@@ -557,7 +557,7 @@ def _argument_spans(body: str, open_index: int) -> list[tuple[int, int]] | None:
     return spans
 
 
-def _logging_name(name: str) -> bool:
+def logging_name(name: str) -> bool:
     for part in name.split("_"):
         if _LOG_NAME.search(part) and _LOGARITHM.fullmatch(part) is None:
             words = session_code.words(part)
@@ -614,9 +614,9 @@ def _function(text: str, blanked: str, name: str, first: int, last: int, start: 
                                    and any("stderr" in argument for argument in arguments)):
             mark(LOG_SINK, offset)
         elif short in _STDOUT_CALLS and logging_function:
-            mark(LOG_SINK, offset, families if _logging_name(bare) else mentions)
+            mark(LOG_SINK, offset, families if logging_name(bare) else mentions)
         elif short not in _STDOUT_CALLS and _LOG_NAME.search(short) and short != bare:
-            mark(LOG_SINK, offset, families if _logging_name(short) else mentions)
+            mark(LOG_SINK, offset, families if logging_name(short) else mentions)
         if _SESSION_NAME.search(short) and short != bare:
             mark(SESSION_STATE, offset, mentions)
         if short in _ERROR_CALLS:

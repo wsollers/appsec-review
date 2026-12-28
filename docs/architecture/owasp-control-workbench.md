@@ -528,10 +528,11 @@ This is missing information, not evidence that nothing calls the function. The g
 source text that more than 4 functions could be meant by, links a call through a base class only to that class, and
 does not follow every pointer or macro. The same causes are counted in the job's gaps. The question is still asked.
 
-Questions of every other control get near functions within smaller bounds, to spare a round of asking for them: up
+Questions of every other control get near functions within smaller bounds, to spare a round of asking for them. Up
 to 3 functions that the asked one calls and 6,000 bytes, checks first, then functions that change something, then the
-rest; and, when `caller_dependence` is `callers`, up to 2 callers and 6,000 bytes. A caller that is not sent is
-counted and named as above. A called function that is not sent is not a gap, because the asked function shows the call.
+rest, but logging functions before all others for questions about logging. A function that many questions share is in
+a request once; each question links to it. When `caller_dependence` is `callers`, up to 2 callers and 6,000 bytes go
+with the question too. A caller that is not sent is counted and named as above. A called function that is not sent is not a gap, because the asked function shows the call.
 
 Functions of the same component that the discovery itself matched by name join the package within its byte bound in
 the same order: called checks, callers, called functions that change something, the rest. One that does not fit is
