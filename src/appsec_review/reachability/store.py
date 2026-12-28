@@ -53,8 +53,9 @@ ROOTS = ("untrusted_input", "main", "entry_point", "export", "thread_start", "st
 SOURCES = ("network", "ipc", "file", "command_line", "environment", "")
 # What a gap hides: calls to the named functions, calls that could go anywhere, calls through pointers, or facts about input.
 OWN, ANY, POINTER, INPUT = "own", "any", "pointer", "input"
-GAPS = {"source_file_not_compiled": OWN, "callers_not_recorded": OWN, "caller_files_missing": ANY,
-        "calls_cut_by_limit": ANY, "producer_gap": ANY, "pointer_targets_missing": POINTER, "input_facts_missing": INPUT}
+GAPS = {"source_file_not_compiled": OWN, "callers_not_recorded": OWN, "caller_not_named_in_binary": OWN,
+        "caller_files_missing": ANY, "calls_cut_by_limit": ANY, "producer_gap": ANY, "pointer_targets_missing": POINTER,
+        "input_facts_missing": INPUT}
 # How a call without a known target picks its target. Without a kind nothing is known about that.
 UNRESOLVED = ("pointer", "virtual", "thread", "template")
 
@@ -70,6 +71,7 @@ REASONS = {
     "pointer_targets_missing": "the targets of calls through pointers are missing or partial, and such a call may call this function",
     "caller_files_missing": "functions of this build that may call this function couldn't be exported",
     "callers_not_recorded": "the producer says that calls to this function may be missing",
+    "caller_not_named_in_binary": "the binary shows a caller of this function that it can't name, or can't rule one out",
     "calls_cut_by_limit": "the producer cut calls that may lead here",
     "calls_incomplete": "the producer didn't state that the store is complete",
     "no_program_roots": "no `main`, entry point or export of this build is known, so unused code can't be told apart",
@@ -678,6 +680,9 @@ class Program:
             if self.meta["format"] != FORMAT:
                 raise StoreError(f"the store has format {self.meta['format']} and this version of the code reads {FORMAT}: "
                                  "load the export again with this version, or use the version that made the store")
+            if "functions_with_unnamed_callers" not in self.meta.get("evidence", {"functions_with_unnamed_callers": {}}):
+                raise StoreError("an older version of the code loaded this store and its binary evidence. It has no gap for a function "
+                                 "whose caller a binary shows without a name: load the export and the evidence again")
             self.build: str = self.meta["build"]
             self.sha256: str = self.meta["content_sha256"]
             self.count: int = self.meta["counts"]["functions"]

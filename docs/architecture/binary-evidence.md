@@ -85,6 +85,8 @@ whether all callers of a function are known, or whether a function is provably a
 - direct calls are proven, and pointer and virtual calls get candidates only
 - there are no `no_other_callers`, `not_in_binary` or empty rows
 - **no open call closes and no `callers_not_recorded` gap lifts.** The evidence only adds possible calls (`binary_call`).
+- a call whose caller has no match gets no row, so the loader can't give its target the gap `caller_not_named_in_binary`
+  ([Callers without a name](reachability-core.md#callers-without-a-name)). Such calls are only counted, in `calls`.
 
 The converter can write the other rows already; a later schema only needs a change in `peelf_index.py`. A function without a
 caller in the index is no proof that nothing calls it.

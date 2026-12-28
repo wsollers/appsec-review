@@ -170,6 +170,7 @@ The kinds are a closed list, and each is also a reason in the answers.
 |---|---|---|---|
 | `source_file_not_compiled` | path | the file isn't part of this build | findings in that file. It hides no caller of anything else. |
 | `callers_not_recorded` | function, path or name | calls to it may be missing. `path` and `line` say where such a call may be; a function or a name says to what. | those functions, and what they call |
+| `caller_not_named_in_binary` | function | a binary shows a caller of it that has no name here. `load` writes this one from evidence (see "Callers without a name"). | as `callers_not_recorded` |
 | `caller_files_missing` | path or nothing | a file is part of this build, but its functions couldn't be exported | every function that nothing leads to |
 | `caller_files_missing` | name | a text search found the name in such a file. If all such files were searched, give these rows **instead of** the path rows: the gap stays small. | functions with that name, and what they call |
 | `calls_cut_by_limit` | function, path or nothing | rows were cut | every function that nothing leads to; if a function is named, only if it may run |
@@ -186,6 +187,7 @@ export is really incomplete, and there is nothing to show about it:
 |---|---|---|
 | `callers_not_recorded` with a function or a name; `caller_files_missing`, `calls_cut_by_limit` and `producer_gap` with a name | a possible way into those functions | yes, by the question about the gap or about the item |
 | `callers_not_recorded` with only a path | a possible way into the functions of that file. The file itself is damaged, for example by a compile error, so an item in it is kept in. A row that also has a function or a name doesn't say this about its file: that is the file of the call, and it may be whole. | what they call: yes. An item in the file: no |
+| `caller_not_named_in_binary` | a possible way into that function | what it calls: yes. An item in the function: no, because there is no code of the caller to show |
 | `caller_files_missing`, `calls_cut_by_limit` and `producer_gap` without a name (with a function only if it may run), and a store without `complete` | anything may be called from code that nobody has seen | no: items that no certain path reaches pass unasked |
 | `source_file_not_compiled` | none, except for an item in that file | no: the item isn't in this build |
 | a function without a body | none for other functions. An item in it isn't in this build | no |
@@ -446,8 +448,9 @@ python -m appsec_review.reachability load --export EXPORT --build server --outpu
 ```
 
 **What evidence may do.** It adds possible calls (`binary_call`). It closes an open call or lifts a function's
-`callers_not_recorded` only if every binary of the build proves it. It never removes a call of the export and never makes
-anything `reachable`. If two sources disagree, all their calls stay, the open call or the gap stays too, and the summary counts it.
+`callers_not_recorded` only if every binary of the build proves it. If a binary has a caller of a function that nobody can name,
+the function gets a gap. Evidence never removes a call of the export and never makes anything `reachable`. If two sources
+disagree, all their calls stay, the open call or the gap stays too, and the summary counts it.
 The tool is trusted to be honest about what it doesn't know: a row that says `complete` and isn't can't be detected in general.
 
 #### Format
@@ -507,15 +510,19 @@ The list is the operator's statement. A plugin that isn't on it, or that is load
 - a set that is used before it is defined, or defined twice; no `end` row or a wrong number in it
 - two files for one binary; a file for a binary that isn't on the list; the list without any file
 
+A store that an older version of the code loaded with evidence may lack the gap for callers without a name. Opening it is
+refused; load the export and the evidence again. Stores without evidence aren't affected.
+
 It counts the rest and goes on with less:
 
 | Case | Effect | Count |
 |---|---|---|
-| the caller of a call, or the function of a row, isn't in the export | the row is ignored | `rows_ignored` |
+| the function of a row isn't in the export | the row is ignored | `rows_ignored` |
+| the caller of a call isn't in the export | no call is added; each target gets the gap `caller_not_named_in_binary` | `rows_ignored` and `functions_with_unnamed_callers` |
 | a target, a reference or a function in `inlined_at` isn't in the export | the others are added; nothing is closed or lifted | `unknown_keys` |
 | the export has no open call at that place | the calls are added | `call_rows_without_open_call` |
 | the function has no such gap | the calls are added | `functions_without_that_gap` |
-| the same, and the binaries may have callers without a name (`without_key`, `image_gaps`, `unknown_reference`, `inlined_copies_unknown`) | none: the function can still be `not_reachable`. The load warns about it. | `callers_not_named` |
+| the binaries may have callers of the function without a name | the function gets that gap | `functions_with_unnamed_callers`, by what says so |
 | the row or the rows of all binaries don't prove enough | the calls are added; the call or gap stays | `open_calls_left_open` and `gaps_kept`, by the first reason that applies |
 
 | Reason for an open call | Meaning |
@@ -538,6 +545,30 @@ It counts the rest and goes on with less:
 | `inlined_copies_differ` | a `not_in_binary` row of the same file has other functions in `inlined_at`. This is a disagreement. |
 | `source_call_not_referenced` | the export has a function that calls this one or takes its address, and no binary has it in `references` or `inlined_at`. A `call_targets` row doesn't make up for that. This is a disagreement. Code that the optimizer removed looks the same, so the gap stays then too. |
 | `target_without_reference` | a `call_targets` row lists the function as a target, but nothing refers to it. This is a disagreement. |
+| `unknown_caller` | a `call_targets` row lists the function as a target, and its caller isn't in the export |
+
+#### Callers without a name
+
+A function can have a caller in a binary that nobody can name: the export doesn't have the caller, or the tool found no key for it.
+Such a function gets the gap `caller_not_named_in_binary`. It and what it calls become `unknown` instead of `not_reachable`, with
+or without `--binary-of-build`. These things give the gap:
+
+| What | From |
+|---|---|
+| `unknown_caller`, `unknown_caller_candidate` | a proven or candidate `call_targets` row whose caller isn't in the export; each target gets the gap |
+| `unknown_reference`, `unknown_copy` | a key in `references` or `inlined_at` that isn't in the export |
+| `without_key` | references without a key. Not for a virtual function, see below. |
+| `image_gaps`, `inlined_copies_unknown` | a `no_other_callers` row with unread parts, or with `inlined_at: null`. They show no caller but can't rule one out. Not for a virtual function. |
+
+A function has one such gap, however many rows and binaries say so. Its `detail` starts with the build and the number of references,
+calls and copies without a name, and then lists each binary with its counts. A call that a tool lists as a call and as a
+reference counts twice.
+
+The vtable refers to every virtual function, so `without_key` is rarely 0 for one. That is no caller, and the gap isn't needed: a
+virtual function that nothing leads to is `unknown` in the program anyway, because a library may call it. The format doesn't say
+whether a reference without a key is code or data. A tool that knows that it is code should put a key for that code in
+`references`, even if the export doesn't have it. That gives the gap for a virtual function too, which matters for
+[pairs](#pairs), where a virtual function isn't always open.
 
 #### In the store and in answers
 
@@ -864,6 +895,7 @@ This list is closed and stable. A name keeps its meaning; a new cause gets a new
 | `pointer_targets_missing` | the targets of calls through pointers are missing or partial, and such a call may call this function |
 | `caller_files_missing` | functions of this build that may call this function couldn't be exported |
 | `callers_not_recorded` | the producer says that calls to this function may be missing |
+| `caller_not_named_in_binary` | the binary shows a caller of this function that it can't name, or can't rule one out |
 | `calls_cut_by_limit` | the producer cut calls that may lead here |
 | `calls_incomplete` | the producer didn't state that the store is complete |
 | `no_program_roots` | no `main`, entry point or export of this build is known, so unused code can't be told apart |

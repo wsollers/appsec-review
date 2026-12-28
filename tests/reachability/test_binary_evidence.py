@@ -4,16 +4,18 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import random
+import sqlite3
 
 import pytest
 
-from appsec_review.reachability import Program, query, query_pairs
+from appsec_review.reachability import Program, StoreError, query, query_pairs
 from appsec_review.reachability.__main__ import main
 from appsec_review.reachability.evidence import SCHEMA
 from appsec_review.reachability.export import load_export
 
 ONE, TWO, THREE = "1" * 64, "2" * 64, "3" * 64
 FILE = "src/a.cpp"
+UNNAMED = "caller_not_named_in_binary"
 OF_TYPE = "every address-taken function of this type in this binary"
 DOC = Path(__file__).parents[2] / "docs" / "architecture" / "reachability-core.md"
 
@@ -47,11 +49,11 @@ class Case:
         self.manifest = {"schema": "x", "key_version": "k2", "database_sha256": "d" * 64, "complete": True,
                          "finished": ["inputs", "input_returned", "input_parameters", "pointer_targets"]}
 
-    def export(self, calls=(), gaps=("lonely",), names=NAMES, base=CALLS):
+    def export(self, calls=(), gaps=("lonely",), names=NAMES, base=CALLS, virtual=None):
         folder = self.folder / "export"
         folder.mkdir(exist_ok=True)
         tables = {
-            "functions": [[key(name), name, FILE, 1000 + at, 1000 + at, True, False, 0, False, name, False]
+            "functions": [[key(name), name, FILE, 1000 + at, 1000 + at, True, (virtual or {}).get(name, False), 0, False, name, False]
                           for at, name in enumerate(names)],
             "calls": [*base, *calls], "roots": [[key("main"), "main", FILE, 1]],
             "gaps": [["callers_not_recorded", FILE, "why", "", key(name), 0] for name in gaps],
@@ -89,6 +91,14 @@ class Case:
 
     def results(self, *names):
         return [self.ask(name)[name]["result"] for name in names]
+
+    def unnamed(self):
+        """What the gap for callers without a name says, by function."""
+        with Program(self.store) as program:
+            rows = program.store.execute("SELECT f.name,g.detail FROM gaps g JOIN functions f ON f.id=g.function WHERE g.kind=?",
+                                         (UNNAMED,)).fetchall()
+        assert len(dict(rows)) == len(rows)
+        return dict(rows)
 
     def pair(self, source, target):
         output = self.folder / "pairs"
@@ -198,15 +208,86 @@ def test_a_source_call_that_the_binary_lacks_keeps_the_gap(program):
     assert (found["gaps_lifted"], found["edges_added"], found["disagreements"]) == (1, 0, {})
 
 
-@pytest.mark.parametrize(("more", "reason"), [
-    ({"without_key": 1}, "without_key"), ({"image_gaps": 1}, "image_gaps"), ({"inlined_at": None}, "inlined_copies_unknown"),
-    ({"references": ["nobody"]}, "unknown_reference"), ({}, None)])
-def test_callers_without_a_name_are_counted_for_a_function_without_the_gap(program, more, reason):
-    """The export knows no caller of ``helper`` and has no gap for it. The binary has one that can't be named."""
-    found = program.load((ONE, [no_other_callers("helper", **more)]))
-    assert found["callers_not_named"] == ({reason: 1} if reason else {})
-    assert any("answers don't show it" in warning for warning in found["warnings"]) == bool(reason)
+# ---- callers that a binary shows without a name. The export knows no caller of ``helper`` and has no gap for it.
 
+@pytest.mark.parametrize("binaries", [(), (ONE,)])
+@pytest.mark.parametrize(("rows", "reason", "shown"), [
+    ([no_other_callers("helper", without_key=1)], "without_key", 1), ([no_other_callers("helper", image_gaps=1)], "image_gaps", 0),
+    ([no_other_callers("helper", ["nobody"])], "unknown_reference", 1),
+    ([no_other_callers("helper", inlined_at=["nobody"])], "unknown_copy", 1),
+    ([no_other_callers("helper", inlined_at=None)], "inlined_copies_unknown", 0),
+    ([call_targets("nobody", ["helper"])], "unknown_caller", 1),
+    ([target_set(1, ["helper", "first"]), call_targets("nobody", 1)], "unknown_caller", 1),
+    ([candidates("nobody", ["helper"], complete=False)], "unknown_caller_candidate", 1),
+    ([not_in_binary("helper", ["nobody"])], "unknown_copy", 1)],
+    ids=("without_key", "image_gaps", "reference", "copy", "copies_not_known", "call", "call_of_a_set", "possible_call", "only_a_copy"))
+def test_a_caller_without_a_name_keeps_a_function_and_what_it_calls_open(program, rows, reason, shown, binaries):
+    calls = [row("helper", "below")]
+    program.load(binaries=(), calls=calls, names=(*NAMES, "below"))
+    assert program.results("helper", "below") == ["not_reachable", "not_reachable"]
+    found = program.load((ONE, rows), calls=calls, names=(*NAMES, "below"), binaries=binaries)
+    assert [program.ask(name)[name]["builds"][0]["reasons"] for name in ("helper", "below")] == [[UNNAMED], ["caller_not_covered"]]
+    assert program.results("helper", "below") == ["unknown", "unknown"]
+    assert f" in build b: {shown}; bin/1 sha256 {ONE} (reader 4): " in program.unnamed()["helper"]
+    assert found["functions_with_unnamed_callers"] == {reason: len(program.unnamed())}
+    assert any(UNNAMED in warning for warning in found["warnings"])
+
+
+def test_a_function_that_nothing_refers_to_stays_ruled_out(program):
+    found = program.load((ONE, [no_other_callers("helper"), call_targets("nobody", ["first"]), not_in_binary("helper")]))
+    assert (program.results("helper"), list(program.unnamed())) == (["not_reachable"], ["first"])
+    assert found["functions_with_unnamed_callers"] == {"unknown_caller": 1}
+
+
+@pytest.mark.parametrize("virtual", [True, None], ids=("virtual", "not_known"))
+def test_a_vtable_is_no_caller_of_a_virtual_function(program, virtual):
+    """The sweep keeps such a function open anyway. A caller in code still gets the gap."""
+    options = {"virtual": {"helper": virtual}}
+    program.load(binaries=(), **options)
+    before = program.ask("helper")["helper"]["builds"][0]
+    assert (before["result"], before["reasons"]) == ("unknown", ["unresolved_calls"])
+    found = program.load((ONE, [no_other_callers("helper", without_key=1)]), **options)
+    after = program.ask("helper")["helper"]["builds"][0]
+    assert (after["result"], after["reasons"]) == ("unknown", ["unresolved_calls"])
+    assert (program.unnamed(), found["functions_with_unnamed_callers"], found["warnings"]) == ({}, {}, [])
+    program.load((ONE, [no_other_callers("helper", ["nobody"], without_key=1)]), **options)
+    assert program.ask("helper")["helper"]["builds"][0]["reasons"] == [UNNAMED]
+
+
+def test_all_rows_and_binaries_make_one_gap_with_a_count(program):
+    calls = [call_targets("nobody", ["helper"]), call_targets("no one", ["helper"], line=8), call_targets("nobody", ["helper"], line=9)]
+    first = ONE, [target_set(1, ["helper"]), *calls, call_targets("nobody", 1, line=10), candidates("nobody", 1, line=11),
+                  *[no_other_callers("helper", ["nobody"], without_key=2)] * 2]
+    found = program.load(first, (TWO, [no_other_callers("helper", without_key=3, image_gaps=1)]), binaries=(ONE, TWO))
+    assert program.unnamed() == {"helper": (
+        f"references without a named caller in build b: 14; bin/1 sha256 {ONE} (reader 4): calls from functions that the export "
+        "doesn't have: 4, possible calls from functions that the export doesn't have: 1, references from functions that the export "
+        "doesn't have: 2, references that belong to no function with a key: 4; "
+        f"bin/2 sha256 {TWO} (reader 4): references that belong to no function with a key: 3, parts of the binary that couldn't be read: 1")}
+    assert set(found["functions_with_unnamed_callers"].values()) == {1}
+
+
+@pytest.mark.parametrize("extra", [call_targets("nobody", ["lonely"]), candidates("nobody", ["lonely"])])
+def test_a_call_from_an_unknown_caller_keeps_the_gap(program, extra):
+    """The other row says that nothing calls the function, and a lifted function would lose its gaps."""
+    found = program.load((ONE, [no_other_callers("lonely"), extra]))
+    assert (found["gaps_lifted"], found["gaps_kept"]) == (0, {"unknown_caller": 1})
+    assert program.ask("lonely")["lonely"]["builds"][0]["reasons"] == [UNNAMED, "callers_not_recorded"]
+
+
+def test_a_store_whose_evidence_an_older_version_loaded_is_refused(program):
+    """It may lack that gap. A store without evidence has no such row and is read as before."""
+    program.load((ONE, []))
+    store = sqlite3.connect(program.store)
+    [evidence] = store.execute("SELECT value FROM meta WHERE key='evidence'").fetchone()
+    store.execute("UPDATE meta SET value=? WHERE key='evidence'", (evidence.replace("functions_with_unnamed_callers", "callers_not_named"),))
+    store.commit()
+    store.close()
+    with pytest.raises(StoreError, match="load the export and the evidence again"):
+        Program(program.store)
+
+
+# ---- what else keeps a gap
 
 @pytest.mark.parametrize("kind", ["address_taken", "callback"])
 def test_a_reference_of_the_source_that_the_binary_lacks_keeps_the_gap(program, kind):
@@ -449,7 +530,7 @@ def test_an_export_that_does_not_say_its_key_version_takes_no_evidence(program):
 
 @pytest.mark.parametrize("seed", range(12))
 def test_what_input_reaches_is_never_ruled_out(program, seed):
-    """The export lacks calls and says so. The binaries know some of them and say what they don't know."""
+    """The export lacks calls and says so, unless a binary has them. The binaries know some and say what they don't know."""
     chance = random.Random(seed)
     names = ["recv", *(f"f{number}" for number in range(11)), "setup"]
     ruled_out = []
@@ -461,11 +542,8 @@ def test_what_input_reaches_is_never_ruled_out(program, seed):
         taken = set().union(*opened.values())
         seen = {name for name in taken if chance.random() < .6}
         table = {name for name in taken - seen if chance.random() < .3}          # its address is in data only
-        export = program.export([*(row(*edge) for edge in sorted(direct)), *(pointer(*place) for place in sorted(opened)),
-                                 *(row("setup", name, "address_taken", 30) for name in sorted(seen))],
-                                sorted({target for _, target in hidden} | taken - seen), ("main", *names), base=())
         references = direct | hidden | {("setup", name) for name in taken - table}
-        files = []
+        files, told = [], set()
         for binary, sha in enumerate((ONE, TWO)):
             rows = []
             for (caller, line), targets in sorted(opened.items()):
@@ -478,7 +556,11 @@ def test_what_input_reaches_is_never_ruled_out(program, seed):
                 keyless = chance.random() < .2
                 if chance.random() < .9:
                     rows.append(no_other_callers(name, callers[keyless:], without_key=int(name in table or keyless)))
+                    told.update((caller, name) for caller in callers)
             files.append((sha, rows))
+        export = program.export([*(row(*edge) for edge in sorted(direct)), *(pointer(*place) for place in sorted(opened)),
+                                 *(row("setup", name, "address_taken", 30) for name in sorted(seen))],
+                                sorted({target for _, target in hidden - told} | taken - seen), ("main", *names), base=())
         reached, todo = {"recv"}, ["recv"]
         while todo:
             source = todo.pop()

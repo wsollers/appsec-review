@@ -1,13 +1,13 @@
 """Facts that another tool read from the linked binaries of a build: more possible calls and fewer open questions.
 
 One JSON-lines file per binary. The format, and what each row may change, are in docs/architecture/reachability-core.md. A
-row only ever adds possible calls. It closes an open call or lifts a gap only if every binary of the build proves it.
+row only ever adds possible calls and gaps. It closes an open call or lifts a gap only if every binary of the build proves it.
 """
 from __future__ import annotations
 
 from array import array
 from collections import Counter
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Iterator
 from functools import lru_cache
 import hashlib
 from itertools import groupby
@@ -18,7 +18,7 @@ import re
 import sqlite3
 from typing import Any
 
-from .store import _RAW as RAW, BINARY, BY_SITE, CODES, Builder, FromBinaries, clean_path, packed, short_name
+from .store import _RAW as RAW, BINARY, BY_SITE, CODES, Builder, FromBinaries, Gap, clean_path, packed, short_name
 from .tables import KEY_VERSION
 
 SCHEMA = "appsec-review/program-evidence/1"
@@ -36,6 +36,17 @@ _SHA = re.compile("[0-9a-f]{64}")
 # Why one row can't close a call or lift a gap, the first that applies. 0 is no reason.
 _OPEN = ("", "not_complete", "unknown_target", "candidate")
 _KEPT = ("", "without_key", "image_gaps", "unknown_reference", "inlined_copies_unknown")
+# What a binary says about callers that have no name here. The last two show none, but one may be there. What comes from
+# ``without_key`` on can also mean a vtable, so it says nothing about a virtual function: the sweep holds those open anyway.
+_UNNAMED = {"unknown_caller": "calls from functions that the export doesn't have",
+            "unknown_caller_candidate": "possible calls from functions that the export doesn't have",
+            "unknown_reference": "references from functions that the export doesn't have",
+            "unknown_copy": "inlined copies in functions that the export doesn't have",
+            "without_key": "references that belong to no function with a key",
+            "image_gaps": "parts of the binary that couldn't be read",
+            "inlined_copies_unknown": "rows that don't know the inlined copies"}
+_WHAT = {name: number for number, name in enumerate(_UNNAMED)}
+_COUNT = "INSERT INTO unnamed VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET number=number+excluded.number"
 _POINTER, _VIRTUAL = CODES["pointer_call"], frozenset((CODES["virtual_call_single"], CODES["virtual_call"], BY_SITE))
 _CLOSABLE = ("pointer", "virtual")   # a thread start hands its target on, and a template isn't in the binary
 _NOT_LISTED, _OTHER_CALL = "source_call_not_listed", "other_calls_on_the_line"
@@ -51,6 +62,7 @@ CREATE TABLE callers(function INTEGER, source INTEGER, rows INTEGER, state INTEG
   PRIMARY KEY(function, source)) WITHOUT ROWID;
 CREATE TABLE absent(function INTEGER, source INTEGER, copies INTEGER, inlined BLOB, via INTEGER,
   PRIMARY KEY(function, source, copies, inlined, via)) WITHOUT ROWID;
+CREATE TABLE unnamed(function INTEGER, source INTEGER, what INTEGER, number INTEGER, PRIMARY KEY(function, source, what)) WITHOUT ROWID;
 CREATE TABLE open(caller INTEGER, file INTEGER, line INTEGER, key TEXT, calls INTEGER, kind TEXT,
   PRIMARY KEY(caller, file, line)) WITHOUT ROWID;
 CREATE TABLE closing(caller INTEGER, file INTEGER, line INTEGER, list BLOB, reason TEXT, PRIMARY KEY(caller, file, line)) WITHOUT ROWID;
@@ -87,7 +99,8 @@ class Evidence:
         self._disagreements: Counter[str] = Counter()
         self.references: set[int] = set()       # the vias of rows that list the references to a function
         self.copies: set[int] = set()           # the same for the functions that hold a copy of it
-        self._unnamed: Counter[str] = Counter()     # functions without the gap that may have a caller without a name
+        self._unnamed: Counter[str] = Counter()     # functions that may have a caller without a name, by what says so
+        self._unnamed_functions = 0
         self._closed = 0
         self._not_open = 0
 
@@ -104,13 +117,17 @@ class Evidence:
             if path:
                 self._files.setdefault(self._same(path), builder._files[path])
         self._data = bytearray()
-        self._rows: dict[str, list[tuple[Any, ...]]] = {"lists": [], "places": [], "set_calls": [], "absent": []}
+        self._rows: dict[str, list[tuple[Any, ...]]] = {"lists": [], "places": [], "set_calls": [], "absent": [], "unnamed": []}
+        self._sets_unnamed: Counter[tuple[int, int, bytes]] = Counter()     # calls of a target set from an unknown caller
+        self._names = [f"{header['binary']} sha256 {header['binary_sha256']} ({header['tool']} {header['tool_version']})"
+                       for header, _ in self.sources]
         self._waiting = 0
         self._hashes = []
         with builder._meter.phase("read_evidence"):
             for number, (header, path) in enumerate(self.sources):
                 self._read(number, header, path)
             self._write()
+            builder.add_gaps(self._gaps())
         with builder._meter.phase("close_calls"):
             self._close_calls(exported)
         builder.evidence = self
@@ -127,7 +144,7 @@ class Evidence:
 
     def _read(self, source: int, header: dict[str, Any], path: Path) -> None:
         self._source = source
-        self._name = f"{header['binary']} sha256 {header['binary_sha256']} ({header['tool']} {header['tool_version']})"
+        self._name = self._names[source]
         self._vias: dict[tuple[str, str], int] = {}
         self._sets: dict[str | int, tuple[bytes, int, int]] = {}
         digest = hashlib.sha256()
@@ -208,6 +225,10 @@ class Evidence:
         self._rows[table].append(row)
         self._waiting += 300 + (len(row[1]) if table == "lists" else 0)
 
+    def _unnamed_callers(self, function: int, what: str, number: int) -> None:
+        if number:
+            self._put("unnamed", function, self._source, _WHAT[what], number)
+
     def _write(self) -> None:
         self._builder._edges.write(self._data)
         self._builder._edge_count += len(self._data) // RAW.size
@@ -215,7 +236,8 @@ class Evidence:
         for table, rows in self._rows.items():
             if rows:
                 rows.sort()
-                self._stage.executemany(f"INSERT OR IGNORE INTO {table} VALUES({','.join('?' * len(rows[0]))})", rows)  # noqa: S608
+                self._stage.executemany(_COUNT if table == "unnamed" else
+                                        f"INSERT OR IGNORE INTO {table} VALUES({','.join('?' * len(rows[0]))})", rows)  # noqa: S608
                 rows.clear()
         self._waiting = 0
 
@@ -256,6 +278,11 @@ class Evidence:
         caller = self._id(row["caller"])
         if caller is None:
             self._ignored["unknown_caller"] += 1
+            what = "unknown_caller" if certainty == "proven" else "unknown_caller_candidate"
+            if targets is None:
+                self._sets_unnamed[self._source, _WHAT[what], digest] += 1
+            for target in targets or ():
+                self._unnamed_callers(target, what, 1)
             return
         self._used["call_targets"] += 1
         file = self._file(path)
@@ -290,6 +317,9 @@ class Evidence:
         self._calls(references, (function,), 0, 0, via)
         self._calls(inlined or (), (function,), 0, 0, copies)
         state = 1 if without_key else 2 if image_gaps else 3 if missing or unknown else 4 if inlined is None else 0
+        for what, number in (("unknown_reference", missing), ("unknown_copy", unknown), ("without_key", without_key),
+                             ("image_gaps", image_gaps), ("inlined_copies_unknown", int(inlined is None))):
+            self._unnamed_callers(function, what, number)
         others = len({*references, *(inlined or ())} - {function})
         self._stage.execute("INSERT INTO callers VALUES(?,?,1,?,?,?,?) ON CONFLICT DO UPDATE SET rows=rows+1",
                             (function, self._source, state, others, inlined.tobytes() if inlined is not None else None, via))
@@ -303,11 +333,33 @@ class Evidence:
             return
         self._used["not_in_binary"] += 1
         self._calls(inlined or (), (function,), 0, 0, copies)
+        self._unnamed_callers(function, "unknown_copy", unknown)
         known = 0 if inlined is None else -1 if unknown else 1          # -1: also in a function that the export doesn't have
         self._put("absent", function, self._source, known, inlined.tobytes() if inlined is not None and known > 0 else b"", via)
 
     def _inlined(self, keys: Any) -> tuple[array[int] | None, int]:
         return (None, 0) if keys is None else self._find(keys, "inlined_at")
+
+    # -- callers without a name -------------------------------------------------------------------------
+    def _gaps(self) -> Iterator[Gap]:
+        """One gap for each function that a binary shows a caller of without a name, or can't rule one out for."""
+        for (source, what, digest), calls in self._sets_unnamed.items():
+            targets = array("I")
+            targets.frombytes(self._stage.execute("SELECT targets FROM lists WHERE digest=?", (digest,)).fetchone()[0])
+            self._stage.executemany(_COUNT, ((target, source, what, calls) for target in targets))
+        names, texts = tuple(_UNNAMED), tuple(_UNNAMED.values())
+        for key, found in groupby(self._stage.execute(
+                "SELECT key,source,what,number FROM functions f CROSS JOIN unnamed u ON u.function=f.id "
+                "WHERE what<? OR NOT (is_virtual=1 OR is_virtual<>0 AND rank=0) ORDER BY key,source,what",
+                (_WHAT["without_key"],)), key=itemgetter(0)):
+            rows = list(found)
+            self._unnamed.update({names[what] for _, _, what, _ in rows})
+            self._unnamed_functions += 1
+            shown = sum(number for _, _, what, number in rows if what <= _WHAT["without_key"])
+            by_binary = [f"{self._names[source]}: " + ", ".join(f"{texts[what]}: {number}" for _, _, what, number in told)
+                         for source, told in groupby(rows, key=itemgetter(1))]
+            yield Gap("caller_not_named_in_binary", key, detail="; ".join(
+                (f"references without a named caller in build {self._builder._identity['build']}: {shown}", *by_binary)))
 
     # -- closing calls ----------------------------------------------------------------------------------
     def _close_calls(self, exported: int) -> None:
@@ -441,11 +493,11 @@ class Evidence:
         lifted = without = 0
         for staged, found in groupby(self._stage.execute(
                 "SELECT function,source,rows,state,others,via,EXISTS(SELECT 1 FROM absent a WHERE a.function=c.function "
-                "AND a.source=c.source AND (a.copies<0 OR a.copies>0 AND a.inlined<>c.inlined)) "
-                "FROM callers c ORDER BY function,source"), key=itemgetter(0)):
+                "AND a.source=c.source AND (a.copies<0 OR a.copies>0 AND a.inlined<>c.inlined)), "
+                "EXISTS(SELECT 1 FROM unnamed u WHERE u.function=c.function AND u.what<=?) "
+                "FROM callers c ORDER BY function,source", (_WHAT["unknown_caller_candidate"],)), key=itemgetter(0)):
             rows, function = list(found), ids[staged]
-            unnamed = _KEPT[min((row[3] for row in rows if row[3]), default=0)]
-            reason = "listed_twice" if any(row[2] > 1 for row in rows) else unnamed
+            reason = "listed_twice" if any(row[2] > 1 for row in rows) else _KEPT[min((row[3] for row in rows if row[3]), default=0)]
             if not reason:
                 # The export's own calls stay, so this only says that something about the evidence is wrong.
                 disagreement = ("inlined_copies_differ" if any(row[6] for row in rows) else
@@ -454,11 +506,10 @@ class Evidence:
                 if disagreement:
                     self._disagreements[disagreement] += 1
                 reason = ("binaries_not_listed" if not self.binaries else
-                          "binary_without_row" if self._all != {row[1] for row in rows} else disagreement)
+                          "binary_without_row" if self._all != {row[1] for row in rows} else
+                          disagreement or ("unknown_caller" if rows[0][7] else ""))
             if not gap[function]:
                 without += 1
-                if unnamed:
-                    self._unnamed[unnamed] += 1
             elif reason:
                 kept[reason] += 1
             else:
@@ -485,9 +536,9 @@ class Evidence:
                      for sha in sorted(self.binaries - given)]
         if self._unknown:
             warnings.append(f"{self._unknown.total()} function keys of the evidence aren't in the export")
-        if self._unnamed:
-            warnings.append(f"{self._unnamed.total()} functions have callers in the binaries that may be missing here, and the export "
-                            "has no gap for them, so their answers don't show it")
+        if self._unnamed_functions:
+            warnings.append(f"{self._unnamed_functions} functions may have callers in the binaries that have no name here. Each has the "
+                            "gap caller_not_named_in_binary, so nothing is ruled out below them")
         if self._disagreements.total():
             warnings.append(f"{self._disagreements.total()} times the evidence disagrees with the source or with itself; "
                             "those calls and gaps stay open")
@@ -502,7 +553,7 @@ class Evidence:
             "open_calls_closed": self._closed, "open_calls_left_open": dict(sorted(self._left_open.items())),
             "call_rows_without_open_call": self._not_open,
             "gaps_lifted": lifted, "gaps_kept": kept, "functions_without_that_gap": without,
-            "callers_not_named": dict(sorted(self._unnamed.items())),
+            "functions_with_unnamed_callers": dict(sorted(self._unnamed.items())),
             "disagreements": {name: count for name, count in sorted(self._disagreements.items()) if count},
             "by_source": {store.execute("SELECT text FROM vias WHERE id=?", (via,)).fetchone()[0]: counts
                           for via, counts in sorted(cited.items())},

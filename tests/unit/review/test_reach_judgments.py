@@ -328,6 +328,7 @@ def test_only_two_noes_close_a_gap_and_the_item_is_asked_about_otherwise(tmp_pat
 
 def test_a_gap_whose_place_cannot_be_shown_is_not_asked_about(tmp_path):
     for name, gap, missing in (("line", Gap("callers_not_recorded", "hidden", "macro.cpp"), ()),
+                               ("binary", Gap("caller_not_named_in_binary", "hidden", detail="references without a named caller"), ()),
                                ("file", Gap("callers_not_recorded", "hidden", "macro.cpp", line=5), ("macro.cpp",))):
         model = Model(lambda *_: "no")
         decisions, _ = judge(build(tmp_path / f"{name}.sqlite", HIDDEN, gaps=[gap]), model, "hidden", *LATE, sources=Sources(missing))
