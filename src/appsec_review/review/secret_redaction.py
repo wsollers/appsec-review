@@ -21,6 +21,10 @@ A passphrase made of words has the shape of a symbol, so the text around a value
 (:mod:`.credential_context`): a value presented as a credential is hidden, and only a path to a known kind of file
 without anything to hide stays readable there. The user information of a URL is hidden whatever it looks like, and so
 is the password that a well-known command takes as an option (:mod:`.command_secrets`).
+
+A caller that shows source to a model without a scanner lead beside it can ask for ``named_credentials``: a literal
+written beside a credential name (:mod:`.named_credentials`) is then hidden however short or plain it is, and a code
+symbol of several words stays readable even when it mixes digits and letter cases.
 """
 from __future__ import annotations
 
@@ -35,6 +39,7 @@ from appsec_review.review.credential_context import (
     names_credential,
     presented_as_credential,
 )
+from appsec_review.review.named_credentials import named_credential_values
 from appsec_review.review.readable_names import reads_as_name, reads_as_symbol, split_known_suffix
 
 REDACTION_RULE = "appsec-review/secret-redaction/1"
@@ -433,6 +438,38 @@ def _is_safe_snake_identifier(core: str) -> bool:
     return sum(ch.isdigit() for ch in cleaned) <= 2
 
 
+def _is_compound_symbol(core: str, longest_word: int) -> bool:
+    """Whether ``core`` is made of code symbols of three or more words, such as ``X509_STORE_CTX_get1_certs``."""
+    if _KNOWN_SECRET_TOKEN.search(core) and _valid_known_secret_match(core):
+        return False
+    parts = [part for part in re.split(r"[=+./-]+", core) if part]
+    compound = [
+        re.fullmatch(r"_*[A-Za-z][A-Za-z0-9]*(?:_+[A-Za-z0-9]+){2,}_*", part) is not None
+        and max(map(len, part.split("_"))) <= longest_word
+        for part in parts
+    ]
+    return any(compound) and all(
+        whole or part.isdigit() or re.fullmatch(r"[A-Za-z_]{1,24}|0x[0-9A-Fa-f]{1,16}", part) is not None
+        for whole, part in zip(compound, parts)
+    )
+
+
+def _is_used_as_code(text: str, start: int, end: int) -> bool:
+    """Whether an unquoted name at ``start`` is dereferenced, called or used as a scope (``name->``, ``name(``)."""
+    name = text[start:end]
+    after = text[end:end + 2]
+    if name.endswith("-") and after.startswith(">"):
+        name = name[:-1]
+    elif not after.startswith("(") and after != "::":
+        return False
+    return (
+        re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) is not None
+        and not re.search(r"[0-9a-fA-F]{16,}", name)
+        and not (_KNOWN_SECRET_TOKEN.search(name) and _valid_known_secret_match(name))
+        and all(text.count(quote, 0, start) % 2 == 0 for quote in "\"'`")
+    )
+
+
 def _is_safe_prose_snake_identifier(core: str) -> bool:
     return bool(
         re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", core)
@@ -779,9 +816,36 @@ def _redact_pem_line_preserving_syntax(body: str, *, is_begin: bool, is_end: boo
     return placeholder(len(body))
 
 
-def _redact_single_code_line(body: str, *, secrets: tuple[str, ...], around: _Around = _Around()) -> str:
+def _redact_named_credentials(body: str, keep: Callable[[str], bool] | None) -> str:
+    pieces: list[str] = []
+    cursor = 0
+    for found in named_credential_values(body, keep):
+        value = body[found.start:found.end]
+        if (
+            _already(value)
+            or _is_non_secret_protocol_or_alg(value)
+            or _TEMPLATE_VALUE.fullmatch(value)
+            or (_URL_SCHEME_RE.match(value) and not _BASIC_AUTH_URL.search(value))
+            or (found.compared and found.is_token and not _is_genuine_code_secret_literal(value, on_secret_lhs=True))
+        ):
+            continue
+        pieces += (body[cursor:found.start], placeholder(len(value)))
+        cursor = found.end
+    return "".join((*pieces, body[cursor:])) if pieces else body
+
+
+def _redact_single_code_line(
+    body: str,
+    *,
+    secrets: tuple[str, ...],
+    around: _Around = _Around(),
+    named_credentials: bool = False,
+    keep: Callable[[str], bool] | None = None,
+) -> str:
     out = _apply_scanner_secrets(body, secrets) if secrets else body
     out = _redact_url_logins(out)
+    if named_credentials:
+        out = _redact_named_credentials(out, keep)
 
     def code_bearer(match: re.Match[str]) -> str:
         val = match.group("value")
@@ -825,9 +889,14 @@ def _redact_single_code_line(body: str, *, secrets: tuple[str, ...], around: _Ar
             return match.group(0)
         if _is_quoted_lookup_or_key_context(out, match.start(), match.end(), inner):
             return match.group(0)
-        if _is_genuine_code_secret_literal(
-            inner, on_secret_lhs=False, place=around.place(match.string, match.start("body"))
+        place = around.place(match.string, match.start("body"))
+        if (
+            named_credentials
+            and _is_compound_symbol(inner, 16)
+            and not presented_as_credential(place[0], place[1], place[1] + len(inner))
         ):
+            return match.group(0)
+        if _is_genuine_code_secret_literal(inner, on_secret_lhs=False, place=place):
             return f"{match.group('open')}{placeholder(len(inner))}{match.group('open')}"
         return match.group(0)
 
@@ -843,7 +912,9 @@ def _redact_single_code_line(body: str, *, secrets: tuple[str, ...], around: _Ar
             return value
         if _is_charset_table(core) or _preserve_non_secret_token(out, match.start(), match.end(), value):
             return value
-        if _is_safe_code_identifier(core):
+        if _is_safe_code_identifier(core) or (named_credentials and (
+            _is_compound_symbol(core, 24) or _is_used_as_code(out, match.start(), match.end())
+        )):
             return value
         if not _is_genuine_code_secret_literal(
             core, on_secret_lhs=False, place=around.place(match.string, match.start())
@@ -859,8 +930,14 @@ def redact_source_text(
     *,
     secret_context: bool = False,
     scanner_secrets: Iterable[str] = (),
+    named_credentials: bool = False,
+    keep: Callable[[str], bool] | None = None,
 ) -> tuple[str, bool]:
-    """Redact credentials in source text while preserving syntax, line counts, and trailing newlines."""
+    """Redact credentials in source text while preserving syntax, line counts, and trailing newlines.
+
+    ``named_credentials`` also hides a short or plain literal beside a credential name; ``keep`` says which
+    ``word:word`` labels only look like one.
+    """
     if not text:
         return text, False
     if secret_context:
@@ -892,7 +969,10 @@ def redact_source_text(
             if has_end:
                 in_private_key = False
             continue
-        redacted_body = _redact_single_code_line(body, secrets=secrets, around=_Around(_previous(raw_lines, index)))
+        redacted_body = _redact_single_code_line(
+            body, secrets=secrets, around=_Around(_previous(raw_lines, index)),
+            named_credentials=named_credentials, keep=keep,
+        )
         out_lines.append(f"{indent}{redacted_body}{suffix}")
     result = "".join(out_lines)
     return result, result != text

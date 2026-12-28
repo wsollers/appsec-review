@@ -91,6 +91,7 @@ from appsec_review.jobs.artifacts import (
 from appsec_review.jobs.job_owasp_control_assessment.build_files import accepted_build_files
 import sqlite3
 from appsec_review.owasp_workbench.assessment import (
+    DISPUTED,
     DYNAMIC_POOL_MAX_WORKERS,
     MAX_PART_WORKERS,
     gaps_before_review,
@@ -2458,6 +2459,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             "confirmed_observation_count": states.count("confirmed"),
             "refuted_observation_count": states.count("refuted"),
             "pending_independent_verification_count": states.count("awaiting_independent_verification"),
+            "disputed_observation_count": states.count(DISPUTED),
             "gap_count": gap_count})
         value = {"schema": "appsec-review/verified-control-results/1", "results": verified}
         return {"verified_results": verified, "artifact": _artifact(unit, "verified-results.json", value),

@@ -1206,7 +1206,8 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
         if status == "cannot_verify" or result.get("unresolved_evidence") or assessment_gaps:
             gaps.append(ScopeGap("owasp_control", f"{result.get('control_identity')}:{result.get('component_id')}",
                                  "partial", _format_owasp_collection_gap(assessment_gaps)))
-        if (status != "not_satisfied" or result.get("assessment_mode") != "assessment"
+        disputed = status == "cannot_verify" and bool(result.get("dispute"))
+        if ((status != "not_satisfied" and not disputed) or result.get("assessment_mode") != "assessment"
                 or result.get("production_eligible") is not True):
             continue
         reported, native, basis = severity_for("owasp_control", result)

@@ -21,12 +21,13 @@ from appsec_review.retrieval.source_resolution import read_source_bytes
 from appsec_review.retrieval.source_text import decode_source_text
 from appsec_review.review.dispositions import FIRST_PARTY
 from appsec_review.review.scope import AcceptedScope, accept_manifest
-from appsec_review.review.secret_redaction import REDACTION_RULE, placeholder
+from appsec_review.review.secret_redaction import REDACTION_RULE, placeholder, redact_source_text
 from appsec_review.storage.validation import validation_scope
 from .standards import digest
 from . import c_subjects
 from .obligations import PROCEDURES
 from .build_files import COMPILED, NOT_COMPILED, UNKNOWN, BuildFiles, is_header
+from .linked_classes import apply_linked_classes
 from .subject_selection import (
     LANGUAGE_LABELS, SELECTION_RULE, SourceSubject, max_excerpt_chars, parse_gaps, parse_subjects, select_subjects,
     subject_language,
@@ -63,35 +64,6 @@ UPSTREAM_INDEXES = ("source", "components", "build", "artifacts", "build_securit
                     "analysis", "evidence", "inventory", "observations", "documents", "tags",
                     "priority", "graph")
 _SECRET_NAME = r"(?:api[_-]?key|password|passwd|secret|credential|private[_-]?key|(?:access[_-]?)?token|authorization)"
-_ASSIGNMENT = re.compile(
-    rf"""(?ix)(?<![\w$.-])(?P<head>["']?[\w$.-]*{_SECRET_NAME}[\w$.-]*["']?\s*[:=]\s*(?:Bearer\s+)?)
-    (?P<value>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[^\s,;}}\])]+)""")
-_CREDENTIAL = re.compile(
-    r"\b(?:(?:sk|rk)_(?:live|test)_|gh[pousr]_|github_pat_|(?:AKIA|ASIA)|eyJ[A-Za-z0-9_-]{8,}\.)[A-Za-z0-9_./-]+"
-)
-_BASIC_AUTH = re.compile(r"(?P<head>https?://[^/\s:@]+:)(?P<value>[^@\s/]+)(?=@)")
-_NON_SECRET_KEY_SUFFIX = re.compile(
-    r"(?i)(?:[_.-](?:endpoint|endpoints|url|urls|uri|uris|path|paths|dir|file|filename|"
-    r"header|headers|scheme|schemes|type|types|alg|algorithm|algorithms|method|methods|"
-    r"supported|field|fields|column|table|table_name|name|names|env|var|count|len|length|"
-    r"min_length|max_length|ttl|timeout|exp|expiry|expires|expires_in|at|enabled|disabled|"
-    r"required|policy|regex|pattern|format|prefix|suffix|scope|scopes|issuer|audience|"
-    r"error|msg|message|validator|handler|provider|providers|service|store|cache|bucket|"
-    r"status|id|ids))$"
-)
-_NON_SECRET_LITERAL_VALUES = frozenset({
-    "bearer", "basic", "digest", "negotiate", "ntlm", "hoba", "mutual", "vapid", "token",
-    "authorization", "proxy-authorization", "www-authenticate", "proxy-authenticate",
-    "cookie", "set-cookie", "x-api-key", "x-auth-token", "x-csrf-token", "x-xsrf-token",
-    "true", "false", "null", "nullptr", "none", "nil", "undefined",
-    "redacted", "[redacted]", "<redacted>",
-})
-_CRYPTO_ALG_LITERAL = re.compile(
-    r"^(?:(?:RS|HS|ES|PS)(?:256|384|512)K?|Ed(?:DSA|25519|448)|S(?:256|384|512)|plain|"
-    r"SHA-?(?:1|224|256|384|512)|A(?:128|192|256)(?:GCM|KW|CBC))$",
-    re.IGNORECASE,
-)
-_PLAIN_CODE_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _ROUTING_INDEXES = frozenset({"tags", "priority", "graph"})
 # D1 (run 2026-11-16-0005): tag discovery reads the tags index alone; priority and graph rows are a
 # separately capped context list, so a large graph shard can no longer hide the target class.
@@ -140,6 +112,7 @@ _AUTHORITATIVE_INDEX = {
 }
 _REBOUND_OWNERSHIP = frozenset({"ambiguous", "shared", "unowned"})
 _MAX_MANIFEST_BYTES = 16_777_216
+_REDACTION_REACH = 4096
 EVIDENCE_RULE = "appsec-review/owasp-evidence-binding/5"
 
 
@@ -179,93 +152,22 @@ def workbench_text(data: bytes) -> str:
     return _LEADING_FORM_FEED.sub("", decode_source_text(data).text).translate(_INLINE_SEPARATORS)
 
 
-def _split_eol(raw_line: str) -> tuple[str, str]:
-    if raw_line.endswith("\r\n"):
-        return raw_line[:-2], "\r\n"
-    if raw_line.endswith(("\n", "\r")):
-        return raw_line[:-1], raw_line[-1:]
-    return raw_line, ""
-
-
 def redact(text: str) -> tuple[str, bool]:
-    if not text:
-        return "", False
-    out_lines: list[str] = []
-    changed, private = False, False
-    for raw_line in text.splitlines(keepends=True):
-        line, eol = _split_eol(raw_line)
-        if not line:
-            out_lines.append(raw_line)
-            continue
-        if "-----BEGIN " in line and "PRIVATE KEY-----" in line:
-            private = True
+    """The shared source redaction, also for short literals beside a credential name; taxonomy tags stay."""
+    return redact_source_text(text, named_credentials=True, keep=_is_taxonomy_tag)
 
-        def assigned(match: re.Match[str]) -> str:
-            value = match["value"]
-            if value.startswith("<redacted") or value.lstrip("\"'`").startswith("<redacted"):
-                return match[0]
-            quote = value[0] if value[:1] in {'"', "'", "`"} else ""
-            body = value[1:-1] if quote else value
-            if not body:
-                return match[0]
-            if _is_taxonomy_tag(body) or _is_taxonomy_tag(match[0].strip("\"'`")):
-                return match[0]
-            prefix = line[:match.start()]
-            leading = re.search(r"""(?:["'`])?([a-z][a-z0-9-]*(?::[a-z0-9][a-z0-9.-]*)*:)$""", prefix)
-            head_raw = re.split(r"[:=]", match["head"], maxsplit=1)[0].strip()
-            lhs_quoted = head_raw[:1] in {'"', "'", "`"}
-            head_key = head_raw.strip("\"'`")
-            if leading is not None:
-                if _is_taxonomy_tag((leading.group(1) + match[0]).strip("\"'`")):
-                    return match[0]
-                if _is_taxonomy_tag(leading.group(1) + head_key):
-                    return match[0]
-            has_bearer = bool(re.search(r"(?i)\bbearer\s+$", match["head"]))
-            lhs_leaf = re.split(r"[$.]", head_key)[-1]
-            if not has_bearer and _NON_SECRET_KEY_SUFFIX.search(lhs_leaf):
-                if not _CREDENTIAL.search(body) and not _BASIC_AUTH.search(body):
-                    return match[0]
-            stripped_body = body.strip()
-            if (
-                not has_bearer
-                and (
-                    stripped_body.lower() in _NON_SECRET_LITERAL_VALUES
-                    or bool(_CRYPTO_ALG_LITERAL.fullmatch(stripped_body))
-                )
-            ):
-                return match[0]
-            if quote:
-                if re.match(r"^https?://", stripped_body, re.I) and not _BASIC_AUTH.search(stripped_body):
-                    return match[0]
-            elif not has_bearer and not _CREDENTIAL.search(body):
-                rest = line[match.end():].lstrip(" \t")
-                if (
-                    body[0] in "{([<*&!~"
-                    or any(tok in body for tok in ("(", "[", "{", "<", "->", "::"))
-                    or rest.startswith(("(", "[", ".", "->", "::", "+", "-", "*", "/", "%", "?", "==", "!="))
-                ):
-                    return match[0]
-                if _PLAIN_CODE_IDENT.fullmatch(body) or body.isdigit():
-                    if lhs_quoted or body.isdigit():
-                        return match[0]
-                    has_spaced_assign = bool(re.search(r"\s=\s", match["head"]))
-                    if has_spaced_assign or rest.startswith((",", ")", ";", "}", "]")):
-                        return match[0]
-            return match["head"] + quote + placeholder(len(body)) + quote
 
-        value = placeholder(len(line)) if private else _ASSIGNMENT.sub(assigned, line)
-        value = _CREDENTIAL.sub(
-            lambda match: match[0] if "<redacted:" in match[0] else placeholder(len(match[0])),
-        value)
-        value = _BASIC_AUTH.sub(
-            lambda match: match[0] if "<redacted:" in match["value"] else match["head"] + placeholder(len(match["value"])),
-            value,
-        )
-        out_lines.append(value + eol)
-        changed = changed or value != line
-        if "-----END " in line and "PRIVATE KEY-----" in line:
-            private = False
-    return "".join(out_lines), changed
+def _redact_window(raw: str, cap: int) -> tuple[str, bool, int]:
+    """Redact only what an excerpt of ``cap`` characters can show; also return how many characters were not read.
+
+    The text read goes past the bound and ends between two words, so no credential is cut before it is hidden.
+    """
+    window = raw[:cap + _REDACTION_REACH]
+    if len(window) < len(raw):
+        spaces = [match.start() for match in re.finditer(r"\s", window[cap:])]
+        window = window[:cap + spaces[-1]] if spaces else window
+    text, changed = redact(window)
+    return text, changed, len(raw) - len(window)
 
 
 def _redact_data(value: Any) -> Any:
@@ -807,6 +709,7 @@ class EvidenceResolver:
         location = entity.get("location")
         payload = entity.get("payload", {})
         gaps, truncated, source_subject = [], False, None
+        excerpt_cap = max_excerpt_chars(max_lines)
         if shard.get("gaps"):
             gaps.extend(redact(str(item))[0] for item in shard["gaps"])
         if location is not None:
@@ -846,7 +749,8 @@ class EvidenceResolver:
                     source_subject = {**subject.record(), "complete": True,
                                       "outside_lines": len(lines) - (end - start + 1)}
             private = opened.inside_private_key(start)
-            excerpt, was_redacted = redact(("-----BEGIN PRIVATE KEY-----\n" if private else "") + raw)
+            excerpt, was_redacted, unread = _redact_window(
+                ("-----BEGIN PRIVATE KEY-----\n" if private else "") + raw, excerpt_cap)
             if private:
                 excerpt = excerpt.split("\n", 1)[1]
                 was_redacted = excerpt != raw
@@ -877,8 +781,9 @@ class EvidenceResolver:
                               if field == "tag" and payload[field] == "<redacted>" and _is_taxonomy_tag(entity.get("name"))
                               else payload[field])
             excerpt = json.dumps(_redact_data(rendered_field), sort_keys=True)
-            excerpt, text_redacted = redact(excerpt)
-            was_redacted = text_redacted or excerpt != json.dumps(rendered_field, sort_keys=True)
+            was_redacted = excerpt != json.dumps(rendered_field, sort_keys=True)
+            excerpt, text_redacted, unread = _redact_window(excerpt, excerpt_cap)
+            was_redacted = was_redacted or text_redacted
             category = "declaration" if entity["index"] in {
                 "components", "build", "documents", "inventory", *_ROUTING_INDEXES} else "static_fact"
             gaps.append("accepted structured metadata; not proof of implemented or deployed behavior")
@@ -896,9 +801,9 @@ class EvidenceResolver:
                 "identity": identity, "payload": payload, "location": location,
                 "locator": expected, "content": raw}),
         }
-        excerpt_cap = max_excerpt_chars(max_lines)
-        if len(excerpt) > excerpt_cap:
-            gaps.append(f"excerpt character cap reached; {len(excerpt) - excerpt_cap} redacted characters omitted")
+        omitted = max(0, len(excerpt) - excerpt_cap) + unread
+        if omitted:
+            gaps.append(f"excerpt character cap reached; {omitted} redacted characters omitted")
             truncated = True
         return {
             "evidence_id": digest(reference), "reference": reference, "category": category,
@@ -1639,6 +1544,7 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
             }),
             "limitations": [item for item in limitations if item.startswith(component.component_id + ":")],
         })
+    limitations.extend(apply_linked_classes(resolver, components))
     scope.verify()
     return {
         "components": components, "evidence": evidence, "input_mode": "accepted_indexes",

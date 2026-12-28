@@ -2322,6 +2322,9 @@ def gaps_before_review(row: Mapping[str, Any]) -> list[str]:
     return [gap for gap in row.get("gaps", ()) if gap not in waiting]
 
 
+DISPUTED = "disputed"
+
+
 def _observations(package: Mapping[str, Any], obligation: Mapping[str, Any], disposition: str) -> list[dict[str, Any]]:
     """What a failed obligation says is wrong, and where.
 
@@ -2341,6 +2344,21 @@ def _observations(package: Mapping[str, Any], obligation: Mapping[str, Any], dis
         "obligation_id": obligation_id,
         "evidence": obligation["contradictory"], "verification_outcome": disposition,
     } for hypothesis in hypotheses]
+
+
+def _disputed_observations(package: Mapping[str, Any], obligation: Mapping[str, Any],
+                           review: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """What the reviewer says is wrong with an obligation that the assessor passed, on the reviewer's evidence.
+
+    The obligation itself stays unverified; only the lead is added, and it says that it is disputed.
+    """
+    if (obligation["outcome"], review["outcome"]) != ("satisfied", "not_satisfied"):
+        return []
+    dispute = {"assessor": obligation["outcome"], "independent_reviewer": review["outcome"]}
+    return [{**item, "observation_id": digest({"observation": item["observation_id"], "dispute": dispute,
+                                               "obligation": item["obligation_id"]}),
+             "state": DISPUTED, "dispute": dispute}
+            for item in _observations(package, review, "dissent")]
 
 
 def _named_obligations(items: Sequence[Mapping[str, Any]]) -> str:
@@ -2457,6 +2475,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             if row_reviewer["status"] != "not_dispatched":
                 gaps.extend(second["gaps"])
             observations.extend(_observations(package, first, disposition))
+            if disposition == "dissent":
+                observations.extend(_disputed_observations(package, first, second))
         status = ("not_satisfied" if "not_satisfied" in states else "satisfied"
                   if states and all(item == "satisfied" for item in states) else "cannot_verify")
         supported_items = [item for item in assessed if item["obligation"].get("supported")]

@@ -116,6 +116,7 @@ def accepted_fixture(
     source: str | None = None,
     facets: bool | str = True,
     extra_files: Mapping[str, tuple[str, str]] | None = None,
+    extra_components: Mapping[str, tuple[str, str]] | None = None,
 ) -> SimpleNamespace:
     patched_files = dict(builder.FILES)
     patched_files["svc/api/handler.py"] = ("Python", source if source is not None else DEFAULT_SVC_SOURCE)
@@ -141,6 +142,7 @@ def accepted_fixture(
             stale_feeds=(),
             publish_v1_packages=False,
             facets=facets,
+            extra_components=extra_components,
         )
     manifest_path, manifest_sha256 = resolve_accepted_manifest(fx.run_root)
     return SimpleNamespace(

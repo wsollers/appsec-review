@@ -42,7 +42,7 @@ from dataclasses import asdict, dataclass, field
 import json
 import random
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from appsec_review.indexing import products
 from appsec_review.indexing.derive import publish_derived
@@ -331,7 +331,9 @@ def build_accepted_index_set(base: Path, *, run_id: str = RUN_ID, omit: Iterable
                              third_party: bool = False, config: Path | None = None,
                              facets: bool | str = False,
                              codeql_flows: Iterable[tuple[int, str, int | None, str]] = (), codeql_line: int = 5,
-                             publish_v1_packages: bool = True) -> FixtureRun:
+                             publish_v1_packages: bool = True,
+                             extra_components: Mapping[str, tuple[str, str]] | None = None) -> FixtureRun:
+    """``extra_components`` adds accepted components as ``{component_id: (root, manifest)}``."""
     omit = frozenset(omit)
     unknown = omit - set(SHARDS)
     if unknown:
@@ -409,7 +411,10 @@ def build_accepted_index_set(base: Path, *, run_id: str = RUN_ID, omit: Iterable
         EntityRecord(LogicalIdentity.parse(ids["component:svc"]), "component:0001", "component:0001", "svc",
                      {"component_id": "component:0001", "root": "svc", "manifest": "svc/pyproject.toml"}),
         EntityRecord(LogicalIdentity.parse(ids["component:native"]), "component:0002", "component:0002", "native",
-                     {"component_id": "component:0002", "root": "native", "manifest": "native/Makefile"})])
+                     {"component_id": "component:0002", "root": "native", "manifest": "native/Makefile"}),
+        *(EntityRecord(LogicalIdentity.derive(EntityKind.COMPONENT, SNAPSHOT, {"component_id": cid}), cid, cid, root,
+                       {"component_id": cid, "root": root, "manifest": manifest})
+          for cid, (root, manifest) in (extra_components or {}).items())])
     ids["unit:py-svc"] = LogicalIdentity.derive(EntityKind.BUILD_ACTION, SNAPSHOT, {"id": "py-svc"}).value
     ids["unit:native-main"] = LogicalIdentity.derive(EntityKind.BUILD_ACTION, SNAPSHOT, {"id": "native-main"}).value
     shard("build", "build", "default", catalog, [
