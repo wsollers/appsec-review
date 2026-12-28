@@ -287,7 +287,16 @@ same estimator and limit as the request check, for the assessor, the rescue mode
 
 - Answers that fit are added unchanged. When the model may still read again, a quarter of the free room is kept
   for later turns.
-- Otherwise the smaller answers stay whole and the others share the room that is left as shorter excerpts: whole
+- A whole-file read that `max_source_lines` would cut is replaced by the lines the questions are about
+  (`owasp_workbench/read_focus.py`): the asked function, the functions it calls, its callers, the types,
+  declarations and macros it uses, then names seen in earlier reads. The start of the file is given only when the
+  file names none of these. If the turn still does not fit, every whole-file read over 120 lines gets the same
+  treatment. Lines that a cited record or an earlier turn already gave are not given again.
+- For each such file the model gets a note with the file's length, the chosen lines and an outline of the other
+  definitions near them. When it may read again, the note also says how to ask for a range: the same
+  `source_identity` and `"locator": {"lines": [first, last]}`. The application fills in the path, hash and custody
+  from the accepted record.
+- If there is still too little room, the smaller answers stay whole and the others share the room that is left as shorter excerpts: whole
   lines, correct line numbers, marked truncated. An answer without room for a useful excerpt is not added.
 - A notice in the same evidence list names every shortened and every missing read, and says whether the model can
   ask again (next turn, or for a narrower range) or whether no further read is possible. Reads that were not
@@ -449,6 +458,23 @@ source text that more than 4 functions could be meant by, links a call through a
 does not follow every pointer or macro. The same causes are counted in the job's gaps. The question is still asked.
 Packages of all other controls are unchanged by this step.
 
+### The same question in several components
+
+A file can belong to several components, so the same function can meet the same control several times.
+`owasp_workbench/repeats.py` asks such a question once and records the answer with every component. Two questions
+are the same only when all of these are equal: the control and its profile, the component roles, the obligation
+(function, procedure, scope), the source records it is sent with, and its callers. Only identifiers that name the
+component itself are left out of the comparison. Routing and graph context, which the request labels as not
+evidence, and the package's limitations are not compared.
+
+- The component with the most readable sources asks. The other obligations carry `not_asked` with the row they
+  repeat, and leave the requests together with source that only they needed.
+- At the join each copy gets the assessor's and the reviewer's answer. Its citations are read again for its own
+  component and pass the same acceptance checks. One that this component cannot read is rejected, so the copy is
+  `cannot_verify`.
+- A row decided only by such answers has `execution_completion: reused` and no attempts of its own.
+- When the question got no answer, the copies stay unresolved and name the row that was asked.
+
 An authentic but unrelated reference fails binding. Semantic predicate
 entailment remains **analyst-assessed**, not an extractor-proven fact. Documents, declarations and
 tags are context, not proof; downstream/self publications cannot serve as original upstream proof.
@@ -456,6 +482,20 @@ Secret literals are redacted without erasing security-relevant identifiers, by t
 `review/secret_redaction.py` with short literals beside a credential name also hidden; only the text an excerpt can
 show is read. Redaction, clipping,
 ambiguity and omissions remain metadata and coverage gaps.
+
+An optional first pass (`owasp_workbench/first_pass.py`, off by default) lets a cheaper model say, before the worker
+is asked, which questions have nothing the control applies to in the source shown. It sends every function and
+control once per call. Only one plain, reasoned `no` sets a question aside. Everything else goes to the worker:
+`yes`, `unsure`, a missing, repeated or malformed answer, a failed call, and a question whose source is incomplete or
+redacted. A question set aside is not an answer: it stays `cannot_verify` with the reason, its row stays partial, and
+it is counted. How often the first pass misses a real problem has not been measured, so nothing enables it.
+
+Controls can also be assessed by group (`owasp_workbench/control_groups.py`, every group in full by default). The
+configuration lists the controls whose failure can realistically have only a low or medium result, judged from the
+text of the control and not from the results of any target; every other control is high. A group may be asked in full,
+by a fixed share, by a cheaper model or not at all. The share is drawn from the control and the function, so it does
+not depend on the batch, the order or the component. Questions are left out when the packages are built, before
+repeated questions are joined. They are recorded as not assessed and counted by control.
 
 Assessment dispatches actual configured `Infer` requests over bounded packages. A separate fresh
 **blinded reviewer** receives the original evidence, never the worker's answer or transcript.

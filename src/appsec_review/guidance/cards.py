@@ -695,6 +695,8 @@ def request_card(request: Any) -> dict[str, Any]:
             citation = "lead_fact"
             scope_ids("lead_ids", [row.get("lead_id") for row in task.get("findings", ())])
             rows = [dataset("lead_excerpts", available=bool(task.get("findings")), authority="provisional")]
+        elif request.role == "applicability_router":
+            rows = [dataset("accepted_component_evidence", available=bool(task.get("evidence")))]
         elif request.role in WORKBENCH_DISPATCHED:
             citation = "owasp_typed_reference"
             # The assembled request (owasp_workbench/batching.py) carries each evidence record once under

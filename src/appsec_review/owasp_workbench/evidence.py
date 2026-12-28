@@ -31,6 +31,7 @@ from . import c_subjects
 from .obligations import PROCEDURES
 from .build_files import COMPILED, NOT_COMPILED, UNKNOWN, BuildFiles, is_header
 from .linked_classes import apply_linked_classes
+from .read_focus import SourceText
 from .subject_selection import (
     LANGUAGE_LABELS, SELECTION_RULE, SourceSubject, max_excerpt_chars, parse_gaps, parse_subjects, select_subjects,
     subject_language,
@@ -728,6 +729,21 @@ class EvidenceResolver:
             with _PARSING:
                 self._parse_gap_cache[sha, language] = parse_gaps(text, language=language)
         return self._parse_gap_cache[sha, language]
+
+    def source_text(self, identity: str) -> SourceText:
+        """The accepted file behind a source record, for choosing lines; excerpts still come from `materialize`."""
+        entity = self._entity(identity)
+        location = entity.get("location")
+        if location is None:
+            raise ValueError("only a source record has lines")
+        data = self._source(entity)
+        language = subject_language(location["path"])
+        try:
+            subjects = self._subjects(data, location["file_sha256"], language) if language else ()
+        except (SyntaxError, ValueError, RecursionError):
+            subjects = ()
+        return SourceText(location["path"], location["file_sha256"], workbench_text(data).splitlines(), subjects,
+                          language, location.get("producer_location"))
 
     def materialize(self, identity: str, *, component_id: str,
                     locator: Mapping[str, Any] | None = None, max_lines: int | None = None) -> dict[str, Any]:

@@ -1,0 +1,203 @@
+"""Ask a question once when several components hold the same source, and record its answer for each of them.
+
+A file that several components build is packaged for each of them, so the same function meets the same control more
+than once. Two questions are the same only when everything the answer rests on is: the reviewed procedure, the
+function, its evidence, the linked callers and callees, and the roles of the component. Routing and graph context
+name the component itself and are never evidence, so they do not count. Any other difference is a separate question.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from copy import deepcopy
+from typing import Any
+
+from .assessment import (
+    CONTROL_UNRESOLVED, NOT_SELECTED_FOR_REVIEW, REVIEW_NOT_DISPATCHED, TURN_SCHEMA, _merge_status, run_batch,
+)
+from .batching import _slice_package_obligations
+from .standards import digest
+
+_BOUND = frozenset({"component_id", "evidence_id", "evidence_ids", "primary_evidence_id", "primary_evidence_ids",
+                    "obligation_id", "subject_id", "omitted_subject_ids"})
+_NOT_ASKED = {"status": "not_dispatched", "proposal": None, "attempts": []}
+
+
+def _unbound(value: Any) -> Any:
+    """``value`` without the identities that only say which component or package it belongs to."""
+    if isinstance(value, Mapping):
+        return {key: _unbound(item) for key, item in value.items() if key not in _BOUND}
+    if isinstance(value, (list, tuple)):
+        return [_unbound(item) for item in value]
+    return value
+
+
+def _same(values: Iterable[Any]) -> list[str]:
+    return sorted(digest(_unbound(value)) for value in values)
+
+
+def _asked_about(package: Mapping[str, Any], item: Mapping[str, Any]) -> str:
+    """What the question asks; cheap, so that only questions that share it are compared in full."""
+    return digest([package.get("standard"), package.get("version"), package.get("profile"), package["control"],
+                   sorted(package["component"].get("roles") or ()), _unbound(item)])
+
+
+def _rests_on(package: Mapping[str, Any], item: Mapping[str, Any]) -> str:
+    """The source sent with the question: its own, and the callers and callees linked to it."""
+    sent = _slice_package_obligations(package, [item])
+    own = {record["evidence_id"]: digest(_unbound(record)) for record in sent["evidence_references"]}
+    context = sent.get("call_context") or {}
+    return digest([
+        sorted(own[identity] for identity in item["evidence_ids"] if identity in own), sorted(own.values()),
+        sorted(digest([own.get(link["primary_evidence_id"]), own.get(link["evidence_id"]), _unbound(link)])
+               for link in context.get("links", ())),
+        _same(context.get("unknown", ()))])
+
+
+def ask_once(packages_by_batch: Mapping[str, Sequence[dict[str, Any]]]) -> int:
+    """Mark every question that another component already asks; return how many were marked.
+
+    The component that may read the most files asks it. A marked question names the one that is asked.
+    """
+    questions: dict[str, list[tuple[dict[str, Any], int]]] = {}
+    for packages in packages_by_batch.values():
+        for package in packages:
+            for position, item in enumerate(package["proof_obligations"]):
+                if item.get("supported"):
+                    questions.setdefault(_asked_about(package, item), []).append((package, position))
+    marked = 0
+    for candidates in questions.values():
+        if len({package["component"]["component_id"] for package, _ in candidates}) < 2:
+            continue
+        same: dict[str, list[tuple[dict[str, Any], int]]] = {}
+        for package, position in candidates:
+            same.setdefault(_rests_on(package, package["proof_obligations"][position]), []).append((package, position))
+        for group in same.values():
+            group.sort(key=lambda value: (-len(value[0].get("expansion_identities", ())),
+                                          str(value[0]["component"]["component_id"]), value[0]["row_id"], value[1]))
+            asker, position = group[0]
+            component = asker["component"]["component_id"]
+            for package, copy in group[1:]:
+                if package["component"]["component_id"] == component:
+                    continue
+                items = list(package["proof_obligations"])
+                items[copy] = {
+                    **items[copy], "supported": False,
+                    "reason": f"asked once, for component {component}, which holds the same source; "
+                              "no answer to that question was accepted",
+                    "not_asked": {"why": "repeat", "row_id": asker["row_id"], "component_id": component,
+                                  "obligation_id": asker["proof_obligations"][position]["obligation_id"]}}
+                package["proof_obligations"] = items
+                marked += 1
+    return marked
+
+
+def is_repeat(item: Mapping[str, Any]) -> bool:
+    return (item.get("not_asked") or {}).get("why") == "repeat"
+
+
+def _answers(batch_results: Iterable[Mapping[str, Any]], role: str) -> dict[tuple[str, str], dict[str, Any]]:
+    found = {}
+    for batch in batch_results:
+        outcome = batch.get(role) or {}
+        for row in (outcome.get("proposal") or {}).get("results", ()):
+            models = outcome.get("answered_by", {}).get(row["row_id"], {})
+            for item in row["obligations"]:
+                found[row["row_id"], item["obligation_id"]] = {
+                    "item": item, "models": models.get(item["obligation_id"])}
+    return found
+
+
+def _bound_to(package: Mapping[str, Any], question: Mapping[str, Any], answer: Mapping[str, Any],
+              resolver: Any) -> dict[str, Any]:
+    """The answer with its citations read again for this component; one it cannot read is left to be rejected."""
+    item = {**deepcopy(dict(answer)), "obligation_id": question["obligation_id"], "subject_id": question["subject_id"]}
+    for relation in ("supporting", "contradictory"):
+        references = []
+        for reference in item[relation]:
+            try:
+                references.append(resolver.materialize(
+                    reference["source_identity"], component_id=package["component"]["component_id"],
+                    locator=reference["locator"])["reference"])
+            except (ValueError, OSError, UnicodeError):
+                references.append(reference)
+        item[relation] = references
+    return item
+
+
+def _row_only_gaps(row: Mapping[str, Any]) -> set[str]:
+    """What went wrong with a row as a whole; the rest of its gaps follow from its answers and are decided again."""
+    decided = {gap for item in row.get("obligations", ())
+               for gap in (*item.get("gaps", ()), *(item.get("independent_assessment") or {}).get("gaps", ()))}
+    return {gap for gap in row.get("gaps", ()) if gap not in decided
+            and gap not in {CONTROL_UNRESOLVED, REVIEW_NOT_DISPATCHED} and NOT_SELECTED_FOR_REVIEW not in gap}
+
+
+def record_repeats(packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
+                   batch_results: Sequence[Mapping[str, Any]], results: Sequence[Mapping[str, Any]], *,
+                   resolver: Any, **run: Any) -> list[dict[str, Any]]:
+    """``results`` with every accepted answer also recorded for the components whose question was not asked again.
+
+    The rows are decided by the same rules as any other, over the answers they own and the ones they share.
+    """
+    written, checked = (_answers(batch_results, role) for role in ("worker", "independent_review"))
+    batches = {batch["batch_id"]: batch for batch in batch_results}
+    rows = {row["row_id"]: dict(row) for row in results}
+    # The state of the rows before anything is shared: an answer is only ever taken from the row that asked.
+    original = {row["row_id"]: row for row in results}
+    left_out = {(row["row_id"], (item.get("obligation") or item).get("obligation_id")) for row in results
+                for item in row.get("obligations", ()) if NOT_SELECTED_FOR_REVIEW in
+                (item.get("independent_assessment") or {}).get("gaps", ())}
+    for batch_id, packages in packages_by_batch.items():
+        for package in packages:
+            shared = {item["obligation_id"]: (item["not_asked"]["row_id"], item["not_asked"]["obligation_id"])
+                      for item in package["proof_obligations"] if is_repeat(item)}
+            shared = {identity: key for identity, key in shared.items() if key in written}
+            if not shared or package["row_id"] not in original:
+                continue
+            row_id, before = package["row_id"], original[package["row_id"]]
+            questions = [{**{key: value for key, value in item.items() if key not in {"not_asked", "reason"}},
+                          "supported": True} if item["obligation_id"] in shared else item
+                         for item in package["proof_obligations"]]
+            full = {**package, "proof_obligations": questions}
+            asks = any(item.get("supported") for item in package["proof_obligations"])
+            sources = {item["obligation_id"]: shared.get(item["obligation_id"], (row_id, item["obligation_id"]))
+                       for item in questions if item.get("supported")}
+            outcomes = {}
+            for role, answers in (("worker", written), ("independent_review", checked)):
+                held = {identity: answers[key] for identity, key in sources.items() if key in answers}
+                own = (batches.get(batch_id) or {}).get(role) or _NOT_ASKED
+                states = [{"status": "reused"}] if any(identity in shared for identity in held) else []
+                if asks:
+                    states.append({"status": own.get("row_status", {}).get(row_id, own["status"])})
+                if role == "independent_review":
+                    states = [state for state in states if state["status"] != "not_dispatched"]
+                outcomes[role] = {
+                    "status": _merge_status(states), "attempts": [], "review_flow": run["settings"].review_flow.value,
+                    "answered_by": {row_id: {identity: value["models"] for identity, value in held.items()
+                                             if value["models"]}},
+                    "proposal": {"schema": TURN_SCHEMA, "action": "final", "results": [{
+                        "row_id": row_id, "obligations": [
+                            _bound_to(package, item, held[item["obligation_id"]]["item"], resolver)
+                            for item in questions if item["obligation_id"] in held]}]},
+                } if states else dict(_NOT_ASKED)
+                if own.get("first_pass"):
+                    outcomes[role]["first_pass"] = own["first_pass"]
+            decided, = run_batch(
+                **run, batch={"batch_id": batch_id, "fingerprint": ""}, packages=[full], resolver=resolver,
+                infer=_never, worker_result=outcomes["worker"], review_result=(
+                    outcomes["independent_review"],
+                    {row_id: {identity for identity, key in sources.items() if key in left_out}}))["results"]
+            told = _row_only_gaps(before) if asks else set()
+            for key in set(shared.values()) - checked.keys() - left_out:
+                told |= {gap for gap in _row_only_gaps(original.get(key[0]) or {}) if gap.startswith("reviewer: ")}
+            rows[row_id] = {
+                **decided, "gaps": sorted({*decided["gaps"], *told}),
+                **{key: before[key] for key in ("worker_attempt_count", "reviewer_attempt_count")},
+                "limitations": sorted({*decided["limitations"],
+                                       f"{len(shared)} answer(s) are those given for another component that holds "
+                                       "the same source; they were not asked again"})}
+    return [rows[row["row_id"]] for row in results]
+
+
+def _never(*_: Any, **__: Any) -> Any:
+    raise AssertionError("recording a shared answer never calls a model")

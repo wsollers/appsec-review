@@ -12,6 +12,7 @@ import json
 from typing import Any
 
 from .batching import trim
+from .read_focus import spans_text, subtract
 
 
 COMPLETE, SHORTENED, NOT_RETURNED = "complete", "shortened", "not_returned"
@@ -20,6 +21,7 @@ SHARE_WITH_LATER_TURNS = 0.75
 MIN_EXCERPT_LINES = 20
 MIN_EXCERPT_BYTES = 2_000
 MAX_NAMED_READS = 8
+MAX_NAMED_RANGES = 4
 _NOTICE_BYTES = 1_200
 _CONFIRM_ROUNDS = 4
 
@@ -98,20 +100,22 @@ def _shorten(answer: Answer, room: int, *, size: int, wire: bool,
     return None
 
 
-def _fit(answers: Sequence[Answer], sizes: Sequence[int], room: int, *, wire: bool,
+def _fit(answers: Sequence[Answer], sizes: Sequence[int], room: int, *, wire: bool, ranks: Sequence[int] | None,
          narrow: Callable[[Answer, int], dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
     fitted: dict[int, tuple[dict[str, Any], str]] = {}
+    order = sorted(range(len(answers)), key=lambda index: ranks[index]) if ranks else range(len(answers))
     for index, answer in enumerate(answers):
         if "reference" not in answer:
             fitted[index] = dict(answer), COMPLETE
             room -= sizes[index]
     # Only a whole subject can settle an obligation, so those stay whole while they fit.
-    for index, answer in enumerate(answers):
-        if index not in fitted and not answer.get("truncated") and sizes[index] <= room:
-            fitted[index] = dict(answer), COMPLETE
+    # Ranked reads are already the chosen lines of longer files, so the first ones simply go first.
+    for index in order:
+        if index not in fitted and (ranks or not answers[index].get("truncated")) and sizes[index] <= room:
+            fitted[index] = dict(answers[index]), COMPLETE
             room -= sizes[index]
-    rest = [index for index in range(len(answers)) if index not in fitted]
-    # The others share what is left. When a share gets too small to be useful, the last ones asked go.
+    rest = [index for index in order if index not in fitted]
+    # The others share what is left. When a share gets too small to be useful, the last ones go.
     while rest and room // len(rest) < MIN_EXCERPT_BYTES:
         rest.pop()
     for index in sorted(rest, key=lambda item: sizes[item]):
@@ -157,8 +161,10 @@ NO_MORE_READS = ("No further read is possible in this review. Where the missing 
 
 def fit_turn(answers: Sequence[Answer], *, view: Mapping[str, Any], limit: int, can_read_again: bool, wire: bool,
              measure: Callable[[Mapping[str, Any], Sequence[Answer], Sequence[Answer]], int],
-             narrow: Callable[[Answer, int], dict[str, Any]]) -> TurnReads:
+             narrow: Callable[[Answer, int], dict[str, Any]], ranks: Sequence[int] | None = None) -> TurnReads:
     """Fit a turn's answers into the next request, whose real size `measure(view, answers, evidence)` gives.
+
+    `ranks` says which answers matter most (lowest first); without it, those asked first do.
 
     The next turn may trim everything of the view but its source excerpts to make room for the answers.
     """
@@ -181,13 +187,22 @@ def fit_turn(answers: Sequence[Answer], *, view: Mapping[str, Any], limit: int, 
         150 + 2 * len(_label(answer)) for answer in answers if "reference" in answer)
     reads = whole
     for attempt in range(_CONFIRM_ROUNDS):
-        fitted, states = _fit(answers, sizes, room if attempt + 1 < _CONFIRM_ROUNDS else 0, wire=wire, narrow=narrow)
+        fitted, states = _fit(answers, sizes, room if attempt + 1 < _CONFIRM_ROUNDS else 0, wire=wire, ranks=ranks,
+                              narrow=narrow)
         reads = TurnReads(fitted, states, _notice(answers, fitted, states, advice))
         over = measure(view, fitted, reads.evidence) - target
         if over <= 0:
             break
         room -= _bytes_of(over + over // 10) + 512
     return reads
+
+
+def _ranges(ranges: Sequence[tuple[int, int]]) -> str:
+    known = sorted(span for span in ranges if span[1])
+    if not known:
+        return ""
+    more = f" and {len(known) - MAX_NAMED_RANGES} more ranges" if len(known) > MAX_NAMED_RANGES else ""
+    return f" lines {spans_text(known[:MAX_NAMED_RANGES])}{more}"
 
 
 class UnreadSource:
@@ -199,11 +214,17 @@ class UnreadSource:
     def __len__(self) -> int:
         return len(self._missing)
 
+    def expect(self, name: str, identity: str, spans: Sequence[tuple[int, int]]) -> None:
+        _, ranges = self._missing.setdefault(identity, (name, []))
+        for span in spans:
+            ranges.extend(subtract(span, ranges))
+        if not ranges:
+            del self._missing[identity]
+
     def note(self, asked: Sequence[Answer], reads: TurnReads) -> None:
         for answer, state in zip(asked, reads.states, strict=True):
             if state != COMPLETE:
-                _, ranges = self._missing.setdefault(answer["reference"]["source_identity"], (_name(answer), []))
-                ranges.append(_span(answer) or (0, 0))
+                self.expect(_name(answer), answer["reference"]["source_identity"], [_span(answer) or (0, 0)])
         for answer in reads.answers:
             if "reference" in answer:
                 self._delivered(answer)
@@ -213,9 +234,7 @@ class UnreadSource:
         if identity not in self._missing:
             return
         name, ranges = self._missing[identity]
-        first, last = _span(answer) or (0, 0)
-        left = [part for start, end in ranges
-                for part in ((start, min(end, first - 1)), (max(start, last + 1), end)) if part[0] <= part[1]]
+        left = [part for span in ranges for part in subtract(span, [_span(answer) or (0, 0)])]
         if left:
             self._missing[identity] = name, left
         else:
@@ -223,13 +242,12 @@ class UnreadSource:
 
     def limitation(self, identities: set[str], max_chars: int) -> str | None:
         """The missing source among these identities as one bounded sentence."""
-        names = sorted({name + (f" lines {start}-{end}" if end else "")
-                        for identity, (name, ranges) in self._missing.items() if identity in identities
-                        for start, end in ranges})
+        names = sorted({name + _ranges(ranges) for identity, (name, ranges) in self._missing.items()
+                        if identity in identities})
         if not names:
             return None
         more = f" and {len(names) - MAX_NAMED_READS} more" if len(names) > MAX_NAMED_READS else ""
-        return ("source the model asked for was not returned because the request was full: "
+        return ("source the model asked for was not given in full, for lack of room: "
                 + ", ".join(names[:MAX_NAMED_READS]) + more)[:max_chars]
 
 
