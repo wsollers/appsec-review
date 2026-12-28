@@ -106,8 +106,8 @@ synthetic integration exercise, visibly qualification-only, with no production-e
 ### Assessment flow
 
 The default `review_flow = "staged"` gives **each role its own** four model turns per
-dispatched part. The assessor's work products, reads and conclusion never seed the
-independent reviewer's context.
+dispatched part. The assessor's work products and conclusion never seed the independent
+reviewer's context; the source it looked up does, as plain evidence.
 
 | Stage | Public work product |
 |---|---|

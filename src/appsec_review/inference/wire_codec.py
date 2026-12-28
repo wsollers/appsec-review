@@ -588,6 +588,7 @@ def _classify_owasp_obligation_evidence(
     ev_to_alias: Mapping[str, str],
     admitted_source_identities: set[str],
     linked: Mapping[str, str],
+    looked_up: Sequence[str] = (),
 ) -> tuple[list[str], list[str], list[str], bool]:
     from appsec_review.owasp_workbench.evidence import prerequisite_binding
     from appsec_review.owasp_workbench.obligations import subjects
@@ -681,7 +682,8 @@ def _classify_owasp_obligation_evidence(
             prereq_set = set(prereq_ev_ids)
             context_ev_ids = [eid for eid in context_ev_ids if eid not in prereq_set]
     placed = {*primary_ev_ids, *prereq_ev_ids, *context_ev_ids}
-    context_ev_ids.extend(eid for eid in linked if eid in raw_ev_by_id and eid not in placed)
+    context_ev_ids.extend(eid for eid in dict.fromkeys((*linked, *looked_up))
+                          if eid in raw_ev_by_id and eid not in placed)
 
     decisive_aliases = [ev_to_alias.get(eid, eid) for eid in [*primary_ev_ids, *prereq_ev_ids]]
     primary_aliases = [ev_to_alias.get(eid, eid) for eid in primary_ev_ids]
@@ -845,6 +847,7 @@ def _encode_owasp_packages(
                     admitted_source_identities=admitted_src_ids,
                     linked={link["evidence_id"]: link["match"] for link in row_links
                             if link["primary_evidence_id"] in (ob.get("evidence_ids") or ())},
+                    looked_up=[eid for eid in row_ev_ids if raw_ev_by_id.get(eid, {}).get("looked_up")],
                 )
                 ob_entry["decisive_evidence_ids"] = decisive_ids
                 ob_entry["context_only_evidence_ids"] = context_ids

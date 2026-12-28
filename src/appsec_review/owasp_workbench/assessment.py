@@ -71,6 +71,7 @@ from .evidence import EvidenceResolver, prerequisite_binding, redact
 from .first_pass import mark_set_aside, run_first_pass
 from .gap_counts import asked_places, with_condensed_gaps
 from .guidance import compose, pin_bundle
+from .looked_up import lookups_of, with_looked_up
 from .obligations import CALLER_RULES, VERSION, procedure_for, subjects
 from .read_budget import (
     COMPLETE, NOT_RETURNED, SHORTENED, TurnReads, UnreadSource, add_limitations, fit_turn, tokens_of,
@@ -1213,6 +1214,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                   for part, outcome in zip(parts, outcomes, strict=True)],
         "row_status": row_status, "row_gaps": {key: sorted(set(item)) for key, item in row_gaps.items()},
         "answered_by": _merge_answered_by(outcomes),
+        "looked_up": [item for outcome in outcomes for item in outcome.get("looked_up", ())],
     }
     if value["status"] == "reused":
         value["reuse_basis"] = [item for outcome in outcomes for item in outcome.get("reuse_basis", [])]
@@ -1317,7 +1319,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             return {"status": "reused", "proposal": proposal, "attempts": [],
                     "receipt": _candidate.relative_to(run_root).as_posix(),
                     "retrieval_requests": 0, "reuse_basis": cached["attempts"],
-                    "answered_by": _answered_by(proposal, cached["attempts"])}
+                    "answered_by": _answered_by(proposal, cached["attempts"]),
+                    "looked_up": cached.get("looked_up", [])}
     staged = StagedReview(obligation_scope(part.view)) if settings.review_flow is ReviewFlow.STAGED else None
     transcript: list[Mapping[str, Any]] = []
     attempts: list[dict[str, Any]] = []
@@ -1330,6 +1333,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     queries = 0
     refunded = 0  # Reads that were not returned for lack of room; they may be asked again.
     unread = UnreadSource()
+    looked_up: list[dict[str, Any]] = []
     terminal = "turn_limit"
     policy = RetryPolicy(int(profile["retries"]) + 1, True, True, True)
     from appsec_review.inference import PROVIDERS as _INF_PROVIDERS
@@ -1600,6 +1604,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             "retrieval_requests": queries + sum(sub_out["retrieval_requests"] for sub_out in sub_outcomes),
             "row_status": {rid: _merge_status(items) for rid, items in statuses_by_row.items()},
             "answered_by": _merge_answered_by(sub_outcomes),
+            "looked_up": [*looked_up, *(item for sub_out in sub_outcomes for item in sub_out.get("looked_up", ()))],
             "unread_sources": sum(sub_out.get("unread_sources", 0) for sub_out in sub_outcomes),
             **({"split_gaps": split_gaps} if split_gaps else {}),
             **(
@@ -2060,11 +2065,11 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 "schema": "appsec-review/owasp-model-receipt/1", "key": key, "mode": "assessment",
                 "review_flow": settings.review_flow.value, **trace,
                 "proposal": safe, "attempts": [*(dict(a) for a in prior_attempts), *attempts],
-                "retrieval_requests": queries,
+                "retrieval_requests": queries, "looked_up": looked_up,
             }), key=key)
             return {"status": "succeeded", "proposal": safe, "attempts": attempts,
                     "receipt": receipt.relative_to(run_root).as_posix(), "retrieval_requests": queries,
-                    "unread_sources": len(unread),
+                    "unread_sources": len(unread), "looked_up": looked_up,
                     "answered_by": _answered_by(safe, [*prior_attempts, *attempts])}
         if staged:
             staged.advance(_clean(proposal))
@@ -2167,6 +2172,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             if focused:
                 requests = focused.requests
             safe_responses, evidence = reads.answers, reads.evidence
+        looked_up.extend(lookups_of(safe_responses, packages, allowed))
         for record in (*reads_done, *([skipped] if skipped else ())):
             log.write("OWASP_RETRIEVAL_COMPLETED", **correlation, details=record)
         if stopped:
@@ -2183,6 +2189,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         "attempts": attempts,
         "retrieval_requests": queries,
         "unread_sources": len(unread),
+        "looked_up": looked_up,
         **({"stage_products": staged.products} if staged else {}),
     }
     if (
@@ -2223,6 +2230,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             **rescue_outcome,
             "attempts": [*attempts, *rescue_outcome["attempts"]],
             "retrieval_requests": queries + rescue_outcome["retrieval_requests"],
+            "looked_up": [*looked_up, *rescue_outcome.get("looked_up", ())],
             "rescued": rescue_outcome["proposal"] is not None,
         }
     if terminal == "input_budget" and (smaller := _halves()) is not None:
@@ -2448,6 +2456,7 @@ def _merge_reviews(reviews: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "row_status": {row_id: _merge_status(items) for row_id, items in statuses.items()},
         "row_gaps": {row_id: sorted(items) for row_id, items in row_gaps.items()},
         "answered_by": _merge_answered_by(reviews),
+        "looked_up": [item for review in reviews for item in review.get("looked_up", ())],
         **({"reuse_basis": [item for review in reviews for item in review.get("reuse_basis", ())]}
            if status == "reused" else {}),
     }
@@ -2571,7 +2580,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         worker = {"guidance": first_pass.get("guidance"), **worker,
                   "first_pass": {key: value for key, value in first_pass.items() if key != "attempts"},
                   "attempts": [*first_pass["attempts"], *worker["attempts"]]}
-    # A new request context with the original evidence, no worker answer or transcript.
+    # A new request context with the original evidence and the source the assessor looked up, but no worker
+    # answer or transcript.
     reviewer = empty
     left_out: Mapping[str, set[str]] = {}
     to_review: Sequence[Mapping[str, Any]] = []
@@ -2586,6 +2596,10 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             written = worker.get("answered_by", {})
             avoid = {name for package in items for item in package["proof_obligations"]
                      for name in (written.get(package["row_id"], {}).get(item["obligation_id"]) or {}).get("asked", ())}
+            items = with_looked_up(items, worker.get("looked_up", ()), resolver=resolver,
+                                   max_lines=settings.max_source_lines,
+                                   max_input_tokens=int(profile["max_input_tokens"]),
+                                   wire=str(profile.get("provider") or "").strip() == "copilot-sdk")
             reviews.append(investigate(
                 repository_root=repository_root, run_root=run_root, batch=batch, packages=items,
                 role="independent_reviewer", profile=profile, settings=settings, resolver=resolver, infer=infer,

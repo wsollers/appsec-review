@@ -362,7 +362,8 @@ flowchart LR
    carries each evidence record, component context block and proof procedure once per batch, and rows
    reference them by `evidence_ids` and `procedure`. A request whose estimate exceeds the profile's
    `max_input_tokens` is split in halves down to one row; a lone row that still does not fit is trimmed
-   tier by tier (`graph_context`, non-classifying `routing_context`, component limitations, uncited
+   tier by tier (`graph_context`, non-classifying `routing_context`, component limitations, source the
+   assessor looked up, uncited
    evidence, excerpts) with a row gap that names the estimate and the limit. Trimmed material stays
    reachable only through the existing bounded expansion by identity; a row that cannot fit after every
    tier is not dispatched and says so (`input_budget`, estimate, limit).
@@ -410,8 +411,8 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
 ### Step 6: `verification` (5 tasks)
 
 1. In `verification.cell_01` to `verification.cell_04`, and then in `verification.independent_review`,
-   start a fresh reviewer context with original evidence and obligations, not the worker's answer or
-   transcript. Each verification cell takes the batches of the validation cell with the same number,
+   start a fresh reviewer context with original evidence and obligations and the source the worker looked up
+   (at most a quarter of the reviewer's input limit), not the worker's answer or transcript. Each verification cell takes the batches of the validation cell with the same number,
    and only those that need an independent review. Every `satisfied` or `not_satisfied` answer is reviewed;
    of the obligations without a verdict, only the share `cannot_verify_review_share` (0 by default) is. The
    others stay `cannot_verify`, and `coverage.unreviewed_cannot_verify_obligations` counts them.

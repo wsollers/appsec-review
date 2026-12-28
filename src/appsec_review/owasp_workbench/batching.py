@@ -29,7 +29,9 @@ from .gap_counts import asked_places, condensed, condensed_reason, with_condense
 REQUEST_RULE = "appsec-review/owasp-request-assembly/2"
 # Package fields that hold batch-shared material and leave the row view.
 _HOISTED = frozenset({"routing_context", "graph_context", "limitations", "retrieval_manifest", "guidance",
-                      "evidence_references", "proof_obligations", "component"})
+                      "evidence_references", "proof_obligations", "component", "looked_up"})
+# Per looked-up record the questions it is for, so that a split keeps the record with them.
+SLICED_WITH = "looked_up"
 _ROW_COMPONENT_KEYS = ("target_id", "project_id", "component_id")
 _SHARED_COMPONENT_KEYS = ("roles", "evidence")
 # Obligation fields that repeat the control's proof procedure verbatim on every obligation of a row.
@@ -37,7 +39,7 @@ _PROCEDURE_KEYS = ("rule_version", "control_identity", "component_id", "procedur
                    "caller_dependence", "prerequisites",
                    "subject_scope", "criteria", "evidence_mode", "required_categories", "static_limits",
                    "insufficient")
-TRIM_TIERS = ("graph_context", "routing_context", "limitations", "uncited_evidence")
+TRIM_TIERS = ("graph_context", "routing_context", "limitations", "looked_up_source", "uncited_evidence")
 READING_RULE = ("Each row cites its evidence by evidence_ids into `evidence`; its component context is under "
                 "`components`; the fields of a row's `procedure` apply to every one of its proof_obligations. "
                 "`trimmed` names material omitted for the input budget; it stays reachable only through the "
@@ -181,17 +183,19 @@ def _apply(view: dict[str, Any], tier: str) -> dict[str, Any] | None:
         for item in view["components"].values():
             item["limitations"] = []
         return {"component_limitations_omitted": count}
-    if tier == "uncited_evidence":
+    if tier in {"looked_up_source", "uncited_evidence"}:
         cited = _cited(view)
-        omitted = sorted(identity for identity in view["evidence"] if identity not in cited)
+        omitted = sorted(identity for identity, record in view["evidence"].items() if identity not in cited
+                         and (tier == "uncited_evidence" or record.get("looked_up")))
         if not omitted:
             return None
+        cited = set(view["evidence"]) - set(omitted)
         for identity in omitted:
             del view["evidence"][identity]
         for row in view["packages"]:
             row["evidence_ids"] = [identity for identity in row["evidence_ids"] if identity in cited]
         view["packages"] = [keep_links(row, primaries=cited, records=cited) for row in view["packages"]]
-        return {"uncited_evidence_records_omitted": len(omitted)}
+        return {f"{tier}_records_omitted": len(omitted)}
     raise ValueError(f"unknown trim tier: {tier}")
 
 
@@ -254,6 +258,9 @@ def _slice_package_obligations(package: Mapping[str, Any],
     sliced = keep_links(package, primaries=cited, records={record.get("evidence_id") for record in all_refs})
     chosen = {record.get("evidence_id") for record in (*primary_refs, *prereq_refs)}
     linked = {link["evidence_id"] for link in sliced.get("call_context", {}).get("links", ())} - chosen
+    questions = {item.get("obligation_id") for item in obligations}
+    looked_up = [item for item in package.get(SLICED_WITH, ()) if questions & set(item["obligation_ids"])]
+    linked |= {item["evidence_id"] for item in looked_up} - chosen
     refs = [*primary_refs, *prereq_refs, *(record for record in all_refs if record.get("evidence_id") in linked)]
     expansion = sorted(
         set(package.get("expansion_identities", ()))
@@ -261,6 +268,10 @@ def _slice_package_obligations(package: Mapping[str, Any],
            if isinstance(record.get("reference"), Mapping) and record["reference"].get("source_identity")}
     )
     sliced.update(proof_obligations=list(obligations), evidence_references=refs)
+    if looked_up:
+        sliced[SLICED_WITH] = looked_up
+    else:
+        sliced.pop(SLICED_WITH, None)
     if expansion:
         sliced["expansion_identities"] = expansion
     return sliced

@@ -467,7 +467,8 @@ job refuses to start otherwise.
 actual guidance, contracts and limits. It hoists shared evidence/component context per request
 and common procedure fields across each row's obligations, not all procedure text across rows.
 Oversized multi-row batches bisect recursively. An oversized singleton trims graph context,
-nonclassifying routing context, shared limitations and uncited evidence, in that order.
+nonclassifying routing context, shared limitations, source the assessor looked up (in a review) and uncited
+evidence, in that order.
 A list of more than 12 coverage gaps enters a request as a count per reason, plus the few gaps on the lines of an
 asked function (`gap_counts.py`). The finding package and the row's published limitations keep every line. For
 Copilot requests this changes nothing: their wire form never carried the gap lists.
@@ -567,7 +568,10 @@ not depend on the batch, the order or the component. Questions are left out when
 repeated questions are joined. They are recorded as not assessed and counted by control.
 
 Assessment dispatches actual configured `Infer` requests over bounded packages. A separate fresh
-**blinded reviewer** receives the original evidence, never the worker's answer or transcript.
+**blinded reviewer** receives the original evidence and the source the worker looked up, never the worker's
+answer or transcript. Looked-up source is read again from the accepted files and sent as ordinary evidence, in the
+order of the lookups, up to a quarter of the reviewer's input limit (`looked_up.py`). The reviewer is not told what
+the worker concluded from it, asked for in vain or cited.
 It answers every obligation the worker judged `satisfied` or `not_satisfied`. Of those without a verdict it
 answers the share set by `cannot_verify_review_share` (none by default); the others stay `cannot_verify` and
 are counted as not reviewed. `max_assessor_rounds` limits the worker's rounds in the direct flow;
@@ -690,7 +694,7 @@ reuse reopens every searched shard through the current grant/receipt/custody che
 and named receipt identities may be retained, but filesystem state and read permissions are not.
 Unsupported, undispatched batches do not construct an unused resolver. Supported work still
 requires accepted evidence resolution before inference; independent reviews share only the
-unit's accepted-source resolver, never an assessor's conclusions or transcript.
+unit's accepted-source resolver and the locations the assessor read, never its conclusions or transcript.
 
 Attempted or reused, subject-bound results become PRECOMPUTED `control_evidence`, then provisional `owasp_control` leads and
 lead/hunt packages. Deep custody and obligations stay lossless in the hash-pinned workbench
@@ -750,7 +754,7 @@ hand-offs; they do not replace the concrete proof procedure or expand authority.
 | Inference role | Registered runtime skill | Responsibility |
 |---|---|---|
 | `control_assessor` | `effective-control-verification` | Investigate named obligations against accepted evidence and propose scoped outcomes |
-| `independent_reviewer` | `predicate-verification` | Independently assess the same original obligations/evidence in a fresh blinded context, without the worker answer or transcript |
+| `independent_reviewer` | `predicate-verification` | Independently assess the same original obligations/evidence in a fresh blinded context, with the source the worker looked up but without its answer or transcript |
 
 Both calls retain the batch's domain persona. Skills are shared role-specific procedures, not
 bespoke skills for every catalog entry. They are loaded only through
